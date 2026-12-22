@@ -2,7 +2,7 @@ import axios from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { ToastContext } from '@librechat/client';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { filesFamily, presetFamily } from '@librechat/chat/react';
 import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
@@ -315,5 +315,163 @@ describe('onSelectPreset', () => {
     );
 
     expect(result.current.defaultPreset).toEqual(pinned);
+  });
+});
+
+describe('submitPreset', () => {
+  beforeEach(() => {
+    jest.spyOn(axios, 'get').mockResolvedValue({ data: {} });
+  });
+
+  it('sends null for cleared fields without unsetting server-managed metadata', async () => {
+    const stored = {
+      _id: 'mongo-id',
+      presetId: 'preset-1',
+      user: 'user-1',
+      title: 'Preset One',
+      endpoint: 'FakeLocal',
+      endpointType: EModelEndpoint.custom,
+      model: 'fake-echo',
+      promptPrefix: 'Always answer in French.',
+      max_tokens: 512,
+      temperature: 0.3,
+      resendFiles: true,
+      maxContextTokens: 30400,
+      isArchived: false,
+      tags: [],
+      defaultPreset: true,
+      order: 0,
+    } as TPreset;
+
+    const postSpy = jest.spyOn(axios, 'post').mockResolvedValue({
+      data: {
+        presetId: 'preset-1',
+        title: 'Preset One',
+        endpoint: 'FakeLocal',
+        endpointType: EModelEndpoint.custom,
+        model: 'fake-echo',
+        temperature: 0.3,
+        resendFiles: true,
+        maxContextTokens: 30400,
+        defaultPreset: true,
+        order: 0,
+      },
+    });
+
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        setPreset: useSetAtom(presetFamily(0)),
+        defaultPreset: useRecoilValue(store.defaultPreset),
+      }),
+      {
+        wrapper: wrapper(
+          (client) => {
+            client.setQueryData([QueryKeys.presets], [stored]);
+          },
+          ({ set }) => {
+            set(store.defaultPreset, stored);
+          },
+        ),
+      },
+    );
+
+    act(() => {
+      result.current.setPreset({
+        presetId: 'preset-1',
+        title: 'Preset One',
+        endpoint: 'FakeLocal',
+        endpointType: EModelEndpoint.custom,
+        model: 'fake-echo',
+        temperature: 0.3,
+        resendFiles: true,
+        maxContextTokens: 30400,
+      } as TPreset);
+    });
+
+    await act(async () => {
+      result.current.presets.submitPreset();
+    });
+
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+    expect(postSpy.mock.calls[0][0]).toBe('/api/presets');
+
+    const payload = JSON.parse(postSpy.mock.calls[0][1] as string) as Record<string, unknown>;
+    expect(payload).toEqual(
+      expect.objectContaining({
+        presetId: 'preset-1',
+        promptPrefix: null,
+        max_tokens: null,
+        temperature: 0.3,
+      }),
+    );
+    expect(payload).not.toHaveProperty('isArchived');
+    expect(payload).not.toHaveProperty('tags');
+    expect(payload).not.toHaveProperty('defaultPreset');
+    expect(payload).not.toHaveProperty('order');
+    expect(payload).not.toHaveProperty('_id');
+    expect(payload).not.toHaveProperty('user');
+    await waitFor(() => {
+      expect(result.current.defaultPreset?.promptPrefix).toBeUndefined();
+      expect(result.current.defaultPreset?.max_tokens).toBeUndefined();
+    });
+  });
+
+  it('sends null for cleared empty strings on Anthropic presets', async () => {
+    const stored = {
+      presetId: 'preset-anthropic',
+      title: 'Claude Preset',
+      endpoint: EModelEndpoint.anthropic,
+      model: 'claude-sonnet-4-5',
+      promptPrefix: 'Be concise.',
+      maxOutputTokens: 1024,
+    } as TPreset;
+
+    const postSpy = jest.spyOn(axios, 'post').mockResolvedValue({
+      data: {
+        presetId: 'preset-anthropic',
+        title: 'Claude Preset',
+        endpoint: EModelEndpoint.anthropic,
+        model: 'claude-sonnet-4-5',
+      },
+    });
+
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        setPreset: useSetAtom(presetFamily(0)),
+      }),
+      {
+        wrapper: wrapper((client) => {
+          client.setQueryData([QueryKeys.presets], [stored]);
+        }),
+      },
+    );
+
+    act(() => {
+      result.current.setPreset({
+        presetId: 'preset-anthropic',
+        title: 'Claude Preset',
+        endpoint: EModelEndpoint.anthropic,
+        model: 'claude-sonnet-4-5',
+        promptPrefix: '',
+      } as TPreset);
+    });
+
+    await act(async () => {
+      result.current.presets.submitPreset();
+    });
+
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+    expect(postSpy.mock.calls[0][0]).toBe('/api/presets');
+
+    const payload = JSON.parse(postSpy.mock.calls[0][1] as string) as Record<string, unknown>;
+    expect(payload).toEqual(
+      expect.objectContaining({
+        presetId: 'preset-anthropic',
+        promptPrefix: null,
+        maxOutputTokens: null,
+      }),
+    );
   });
 });

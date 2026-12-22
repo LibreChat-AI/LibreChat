@@ -60,7 +60,9 @@ describe('shared component color guardrail', () => {
     sharedDialogComponents.forEach((component) => {
       const source = readFileSync(join(__dirname, '..', 'components', component), 'utf8');
 
-      expect(source).toMatch(/\bbg-surface-dialog\b/);
+      const surface =
+        component === 'AlertDialog.tsx' ? /\bDIALOG_SURFACE_CLASSES\b/ : /\bbg-surface-dialog\b/;
+      expect(source).toMatch(surface);
     });
   });
 });
@@ -704,6 +706,16 @@ describe('syntax highlighting palette', () => {
       expect(declared).toHaveLength(2);
       expect(declared[1]).toBe(darkTheme[token]);
     });
+  });
+
+  it('keeps dark code legible up to the lightest surface a theme is likely to give it', () => {
+    expect(
+      belowAA(darkTheme, syntaxTokens, [
+        'rgb-surface-code',
+        'rgb-surface-code-body',
+        'rgb-chart-widget-surface',
+      ]),
+    ).toEqual([]);
   });
 
   it('leaves no hard-coded syntax hex behind in the stylesheet', () => {

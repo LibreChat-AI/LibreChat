@@ -238,7 +238,7 @@ describe('MistralOCR Service', () => {
               Authorization: 'Bearer test-api-key',
             }),
             maxBodyLength: Infinity,
-            maxContentLength: Infinity,
+            maxContentLength: 128 * 1024,
             maxRedirects: 0,
             httpAgent: expect.anything(),
             httpsAgent: expect.anything(),
@@ -681,6 +681,7 @@ describe('MistralOCR Service', () => {
             apiKey: '${OCR_API_KEY}',
             baseURL: '${OCR_BASEURL}',
             mistralModel: 'mistral-medium',
+            uploadResponseMaxBytes: 256 * 1024,
           },
           timeouts: { ocrMs: 120_000 },
         },
@@ -702,6 +703,12 @@ describe('MistralOCR Service', () => {
 
       expect((fs as jest.Mocked<typeof fs>).createReadStream).toHaveBeenCalledWith(
         '/tmp/upload/file.pdf',
+      );
+      expect(mockAxios.post).toHaveBeenNthCalledWith(
+        1,
+        'https://api.mistral.ai/v1/files',
+        expect.anything(),
+        expect.objectContaining({ maxContentLength: 256 * 1024 }),
       );
 
       expect(mockLoadAuthValues).toHaveBeenCalledWith({
@@ -3095,7 +3102,7 @@ describe('MistralOCR Service', () => {
       };
       expect(config.maxRedirects).toBe(0);
       expect(config.httpsAgent?.proxyUrl).toBe('http://proxy.example.com:8080');
-      expect(config.httpAgent).toBeUndefined();
+      expect(config.httpAgent).toBe(config.httpsAgent);
     });
   });
 });

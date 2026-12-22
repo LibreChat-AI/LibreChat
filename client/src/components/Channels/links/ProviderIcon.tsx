@@ -15,10 +15,10 @@ export default function ProviderIcon({ provider }: { provider: ChannelLinkProvid
   }
   return (
     <span
-      className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border [&_svg]:size-5"
+      className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border"
       aria-hidden="true"
     >
-      <SlackIcon />
+      <SlackIcon className="size-5" />
     </span>
   );
 }

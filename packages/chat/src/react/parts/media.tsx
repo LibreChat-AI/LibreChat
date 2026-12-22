@@ -1,9 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBaseUrl, codeOutputDownload } from 'librechat-data-provider';
-import type { TAttachment, TFile, TMessage } from 'librechat-data-provider';
+import type { TAttachment, TFile, TMessage, UIResource } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ConversationFilesIndex } from '../../core/media';
 import { buildConversationFilesIndex, isLocalImagePath } from '../../core/media';
+import { NO_RESOURCES } from '../../core/apps';
+import { sameMap } from '../../core/same';
+import { useShared } from '../shared';
 
 export const MediaBaseContext: Context<string | undefined> = createContext<string | undefined>(
   undefined,
@@ -87,6 +90,13 @@ export const ConversationFilesContext: Context<
   ConversationFilesIndex | ReadonlyMap<string, TAttachment> | undefined
 > = createContext<ConversationFilesIndex | ReadonlyMap<string, TAttachment> | undefined>(undefined);
 
+/**
+ * UI resources returned anywhere in the conversation, by id, for a reply that places one an
+ * earlier turn produced. Consulted only when the message's own attachments miss.
+ */
+export const ConversationResourcesContext: Context<ReadonlyMap<string, UIResource>> =
+  createContext<ReadonlyMap<string, UIResource>>(NO_RESOURCES);
+
 function sameAttachment(a: TAttachment | undefined, b: TAttachment | undefined): boolean {
   if (a === b) {
     return true;
@@ -157,14 +167,20 @@ export function ConversationFilesProvider({
   children: ReactNode;
 }): ReactNode {
   const stable = useRef<ConversationFilesIndex | null>(null);
-  const value = useMemo(() => {
-    const next = buildConversationFilesIndex(messages);
+  const { value, found } = useMemo(() => {
+    const found = new Map<string, UIResource>();
+    const next = buildConversationFilesIndex(messages, found);
     if (stable.current == null || !sameConversationFiles(stable.current, next)) {
       stable.current = next;
     }
-    return stable.current;
+    return { value: stable.current, found };
   }, [messages]);
+  const resources = useShared(found, sameMap);
   return (
-    <ConversationFilesContext.Provider value={value}>{children}</ConversationFilesContext.Provider>
+    <ConversationFilesContext.Provider value={value}>
+      <ConversationResourcesContext.Provider value={resources}>
+        {children}
+      </ConversationResourcesContext.Provider>
+    </ConversationFilesContext.Provider>
   );
 }

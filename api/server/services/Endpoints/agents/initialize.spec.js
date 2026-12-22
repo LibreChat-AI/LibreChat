@@ -11,6 +11,8 @@ const {
   ErrorTypes,
 } = require('librechat-data-provider');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { readChatTurnState } = require('@librechat/api');
+const { asTurn, setTurn } = require('../../../../test/helpers/turn');
 
 const mockInitializeAgent = jest.fn();
 const mockValidateAgentModel = jest.fn();
@@ -163,7 +165,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     body: { conversationId: 'conv_1', files: [] },
     resolvedConversation: null,
     config: { endpoints: {} },
-    _resumableStreamId: null,
+    ...asTurn({ streamId: 'stream-1' }),
   });
 
   const makeEndpointOption = () => ({
@@ -236,11 +238,66 @@ describe('initializeClient — processAgent ACL gate', () => {
       endpointOption: makeEndpointOption(),
     });
 
-    expect(req._codeEnvironmentDecision).toStrictEqual({
+    expect(readChatTurnState(req).codeEnvironment).toStrictEqual({
       mode,
       ...(codeWorkspaces && { codeWorkspaces }),
     });
     expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
+  });
+
+  describe('without the response', () => {
+    const start = (req, extra = {}) =>
+      initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+        ...extra,
+      });
+
+    it('refuses a run that has no stream', async () => {
+      const req = makeReq();
+      setTurn(req, { streamId: undefined });
+
+      await expect(start(req)).rejects.toThrow('A chat run needs its stream before setup');
+      expect(mockInitializeAgent).not.toHaveBeenCalled();
+    });
+
+    it('refuses a request without its user', async () => {
+      const req = makeReq();
+      delete req.user;
+
+      await expect(start(req)).rejects.toThrow('signed-in user and the loaded config');
+      expect(mockInitializeAgent).not.toHaveBeenCalled();
+    });
+
+    it("reports a disallowed model through the route's reporter", async () => {
+      const reportViolation = jest.fn();
+      const req = makeReq();
+      mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+
+      await start(req, { reportViolation });
+
+      expect(mockValidateAgentModel).toHaveBeenCalledWith({
+        config: req.config,
+        agent: expect.objectContaining({ id: PRIMARY_ID }),
+        getEndpointModels: expect.any(Function),
+        reportViolation,
+      });
+    });
+
+    it('loads tools and agents without the response', async () => {
+      const req = makeReq();
+      mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+
+      await start(req);
+      const [params] = mockInitializeAgent.mock.calls[0];
+      await params.loadTools({ tools: [], agentId: PRIMARY_ID });
+
+      expect(params).not.toHaveProperty('res');
+      expect(loadAgentTools).toHaveBeenCalledTimes(1);
+      expect(loadAgentTools.mock.calls[0][0]).not.toHaveProperty('res');
+    });
   });
 
   it.each([false, true])('defers host credential resolution with restored=%s', async (restored) => {
@@ -248,8 +305,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     const resolveUpstreamTokenProvider = jest.fn().mockResolvedValue(upstreamTokenProvider);
     const hostInitializeClient = createInitializeClient({ resolveUpstreamTokenProvider });
     const req = makeReq();
-    req._isScheduledFire = true;
-    req._isAgentTrigger = !restored;
+    setTurn(req, { scheduled: true, triggered: !restored });
     req.body.agent_id = PRIMARY_ID;
     req.body.agentTrigger = {
       version: 1,
@@ -323,9 +379,7 @@ describe('initializeClient — processAgent ACL gate', () => {
       const bind = jest.fn((identity) => ({ identity, resolve, reject: jest.fn() }));
       const host = createInitializeClient({ scheduledBearerHost: { bind } });
       const req = makeReq();
-      req._resumableStreamId = 'notification-owner';
-      req._isScheduledFire = true;
-      req._isAgentTrigger = !restored;
+      setTurn(req, { streamId: 'notification-owner', scheduled: true, triggered: !restored });
       req.body.agent_id = PRIMARY_ID;
       req.body.agentTrigger = {
         version: 1,
@@ -387,7 +441,7 @@ describe('initializeClient — processAgent ACL gate', () => {
         },
       });
       req.body.agent_id = 'forged';
-      req._resumableStreamId = 'forged-stream';
+      setTurn(req, { streamId: 'forged-stream' });
       const failure = new ScheduledMCPBearerError('consent_revoked', 'Files');
       await headers.recordFailure(failure);
       expect(receipts).toHaveBeenCalledWith({
@@ -422,8 +476,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     const store = new InMemoryJobStore();
     GenerationJobManager.getJobStore.mockReturnValue(store);
     const req = makeReq();
-    req._isAgentTrigger = true;
-    req._resumableStreamId = 'completion-lineage';
+    setTurn(req, { triggered: true, streamId: 'completion-lineage' });
     req.body.conversationId = 'completion-lineage';
     req.body.agentCompletion = {
       version: 1,
@@ -461,7 +514,11 @@ describe('initializeClient — processAgent ACL gate', () => {
       scheduledFor: new Date(),
       status: 'started',
     });
-    const job = await store.createJob(req._resumableStreamId, req.user.id, req.body.conversationId);
+    const job = await store.createJob(
+      readChatTurnState(req).streamId,
+      req.user.id,
+      req.body.conversationId,
+    );
     try {
       mockInitializeAgent.mockImplementationOnce(async () => {
         expect((await store.getJob(job.streamId)).scheduleMCPCompletion).toEqual(identity);
@@ -483,7 +540,7 @@ describe('initializeClient — processAgent ACL gate', () => {
       mockInitializeAgent.mockClear();
       await expect(
         initializeClient({
-          req: { ...req, _isAgentTrigger: false },
+          req: { ...req, ...asTurn({ triggered: false }, req) },
           res: {},
           endpointOption: makeEndpointOption(),
           signal: new AbortController().signal,
@@ -499,7 +556,7 @@ describe('initializeClient — processAgent ACL gate', () => {
 
   it('hands the approved tool calls of a resumed request to scheduled preparation', async () => {
     const req = makeReq();
-    req._isScheduledFire = true;
+    setTurn(req, { scheduled: true });
     const host = require('~/server/services/Schedules/consent');
     const prepare = jest.spyOn(host, 'resolve').mockResolvedValue(undefined);
     mockInitializeAgent.mockImplementationOnce(async () => makePrimaryConfig([]));
@@ -519,7 +576,7 @@ describe('initializeClient — processAgent ACL gate', () => {
 
   it('preserves the owning cancellation before scheduled preparation begins', async () => {
     const req = makeReq();
-    req._isScheduledFire = true;
+    setTurn(req, { scheduled: true });
     const controller = new AbortController();
     const stop = new Error('Owner stopped');
     controller.abort(stop);
@@ -564,7 +621,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     const keyEvent = async (mcpStrict) => {
       const key = await db.createAgentApiKey({ userId: testUser._id, name: 'events', mcpStrict });
       const req = makeReq();
-      req._isAgentTrigger = true;
+      setTurn(req, { triggered: true });
       req.body.agent_id = PRIMARY_ID;
       req.body.clientRequestId = 'trigger_abc';
       req.body.agentTrigger = {
@@ -749,7 +806,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     } = require('~/server/controllers/agents/callbacks');
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
     const req = makeReq();
-    req._resumableStreamId = 'conv_1';
+    setTurn(req, { streamId: 'conv_1' });
 
     await initializeClient({
       req,
@@ -775,14 +832,12 @@ describe('initializeClient — processAgent ACL gate', () => {
       }),
     );
     expect(createAttachmentEmitter).toHaveBeenCalledWith({
-      res: {},
       streamId: 'conv_1',
       jobCreatedAt: 1234,
     });
     /** The PTC trace emitter is generation-fenced like every other resumable
      *  emitter; a stale epoch would leak one run's inner calls into the next. */
     expect(createPtcProgressEmitter).toHaveBeenCalledWith({
-      res: {},
       streamId: 'conv_1',
       jobCreatedAt: 1234,
     });
@@ -804,11 +859,12 @@ describe('initializeClient — processAgent ACL gate', () => {
       .mockResolvedValueOnce(undefined);
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
     const req = makeReq();
-    req._resumableStreamId = 'child-conversation';
+    setTurn(req, { streamId: 'child-conversation' });
     req.body.conversationId = 'child-conversation';
-    req._agentEventTaskId = 'event-task';
-    req._agentEventBindingParentConversationId = 'parent-conversation';
-    req._agentEventBindingParentAgentId = 'parent-agent';
+    setTurn(req, {
+      task: 'event-task',
+      eventBinding: { parentConversationId: 'parent-conversation', parentAgentId: 'parent-agent' },
+    });
 
     await initializeClient({
       req,
@@ -1413,7 +1469,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     const req = makeReq();
     delete req.resolvedConversation;
     const getConvoSpy = jest.spyOn(db, 'getConvo').mockReturnValue(conversation.promise);
-    const getChatProjectSpy = jest.spyOn(db, 'getChatProject').mockReturnValue(project.promise);
+    const getGrantSpy = jest.spyOn(db, 'getChatProjectGrant').mockReturnValue(project.promise);
     getEndpointModelsConfig.mockReturnValueOnce(models.promise);
     mockValidateAgentModel.mockImplementationOnce(async ({ agent, getEndpointModels }) => {
       await getEndpointModels(agent.provider);
@@ -1436,20 +1492,28 @@ describe('initializeClient — processAgent ACL gate', () => {
         tenantId: null,
       });
       await new Promise((resolve) => setImmediate(resolve));
-      expect(getChatProjectSpy).toHaveBeenCalledWith(req.user.id, 'project-1');
+      expect(getGrantSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: req.user.id }),
+        'project-1',
+      );
 
       models.resolve({});
       project.resolve({
-        _id: 'project-1',
-        instructions: '',
-        contextRevision: 0,
-        file_ids: [],
-        tenantId: null,
+        project: {
+          _id: 'project-1',
+          user: req.user.id,
+          instructions: '',
+          contextRevision: 0,
+          file_ids: [],
+          tenantId: null,
+        },
+        owner: true,
+        permissions: 15,
       });
       await initialization;
     } finally {
       getConvoSpy.mockRestore();
-      getChatProjectSpy.mockRestore();
+      getGrantSpy.mockRestore();
     }
   });
 
@@ -1641,7 +1705,7 @@ describe('initializeClient — subagent loading', () => {
         },
       },
     },
-    _resumableStreamId: null,
+    ...asTurn({ streamId: 'stream-1' }),
   });
 
   const makeEndpointOption = () => ({
@@ -1754,7 +1818,7 @@ describe('initializeClient — subagent loading', () => {
     };
     const executionContext = createTriggerExecutionContext({
       user: { id: testUser._id.toString() },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: PRIMARY_ID,
         clientRequestId: 'trigger_abc',
@@ -2004,7 +2068,7 @@ describe('initializeClient — subagent loading', () => {
       await grantView(subAgent);
       const key = await db.createAgentApiKey({ userId: testUser._id, name: 'events', mcpStrict });
       const req = makeSubagentReq();
-      req._isAgentTrigger = true;
+      setTurn(req, { triggered: true });
       req.body.agent_id = PRIMARY_ID;
       req.body.clientRequestId = 'trigger_sub';
       req.body.agentTrigger = {
@@ -2733,8 +2797,10 @@ describe('initializeClient — subagent loading', () => {
 
       const eventReq = makeSubagentReq();
       eventReq.config.endpoints.agents.capabilities.push('skills');
-      eventReq._isAgentTrigger = true;
-      eventReq._agentEventBindingParentConversationId = 'parent-conversation';
+      setTurn(eventReq, {
+        triggered: true,
+        eventBinding: { parentConversationId: 'parent-conversation' },
+      });
       await initializeClient({
         req: eventReq,
         res: {},
@@ -3682,7 +3748,7 @@ describe('initializeClient — subagent loading', () => {
           expect(config.subagentGraphConfigs).toEqual([]);
           expect(initialized).toEqual([[SUBAGENT_ID, SKYNET]]);
           expect(logger.error).toHaveBeenCalledWith(
-            `[initializeClient] Error initializing graph member ${member.id}:`,
+            `[setUpSubagents] Error loading subagent ${member.id}:`,
             expect.objectContaining({
               message: `Graph member ${member.id} has no usable code workspace in this run (worker_unavailable).`,
             }),
@@ -4195,7 +4261,7 @@ describe('initializeClient — subagent loading', () => {
 
     expect(agentClientArgs.agent.lazySubagentConfigs).toEqual([]);
     expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining(`Error loading subagent metadata ${SUBAGENT_ID}`),
+      expect.stringContaining(`Error loading subagent ${SUBAGENT_ID}`),
       expect.any(Error),
     );
   });
@@ -4696,13 +4762,13 @@ describe('initializeClient — subagent loading', () => {
       childId,
     ]);
     expect(logger.error).toHaveBeenCalledWith(
-      `[initializeClient] Error initializing graph member ${memberId}:`,
+      `[setUpSubagents] Error loading subagent ${memberId}:`,
       expect.objectContaining({
         message: `Subagent ${memberId} changed before it could be initialized.`,
       }),
     );
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Skipping incomplete graph subagent',
+      '[setUpSubagents] Skipping incomplete graph subagent',
       expect.objectContaining({
         parentAgentId: childId,
         graphType: 'pinned_team',
@@ -4968,7 +5034,7 @@ describe('initializeClient — subagent loading', () => {
     expect(agentClientArgs.agent.subagentGraphConfigs).toEqual([]);
     expect(agentClientArgs.agentConfigs.has(existingId)).toBe(false);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Skipping incomplete graph subagent',
+      '[setUpSubagents] Skipping incomplete graph subagent',
       expect.objectContaining({ graphType: 'incomplete_team', resolvedMemberCount: 1 }),
     );
   });
@@ -5021,7 +5087,7 @@ describe('initializeClient — subagent loading', () => {
 
     expect(mockInitializeAgent).toHaveBeenCalledTimes(1 + retainedMemberIds.length);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Subagent graph node limit exceeded',
+      '[setUpSubagents] Subagent graph node limit exceeded',
       expect.objectContaining({
         loadedSubagentCount: retainedMemberIds.length + 1,
         stagedSubagentCount: overflowMemberIds.length + 1,
@@ -5057,7 +5123,7 @@ describe('initializeClient — subagent loading', () => {
       }),
     ).rejects.toThrow(`maximum depth of ${MAX_SUBAGENT_DEPTH}`);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Subagent graph depth limit exceeded',
+      '[setUpSubagents] Subagent graph depth limit exceeded',
       expect.objectContaining({
         agentId: ids[MAX_SUBAGENT_DEPTH - 1],
         primaryAgentId: PRIMARY_ID,
@@ -5140,7 +5206,7 @@ describe('initializeClient — subagent loading', () => {
       }),
     ).rejects.toThrow(`maximum of ${MAX_SUBAGENT_GRAPH_NODES} unique agents`);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Subagent graph node limit exceeded',
+      '[setUpSubagents] Subagent graph node limit exceeded',
       expect.objectContaining({
         primaryAgentId: PRIMARY_ID,
         loadedSubagentCount: MAX_SUBAGENT_GRAPH_NODES,
@@ -5201,7 +5267,7 @@ describe('initializeClient — subagent loading', () => {
     expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
     const stagedLimitWarning = logger.warn.mock.calls.find(
       ([message, metadata]) =>
-        message === '[initializeClient] Subagent graph node limit exceeded' &&
+        message === '[setUpSubagents] Subagent graph node limit exceeded' &&
         Number.isInteger(metadata?.stagedSubagentCount),
     );
     expect(stagedLimitWarning).toBeDefined();
@@ -5239,7 +5305,7 @@ describe('initializeClient — subagent loading', () => {
       }),
     ).rejects.toThrow(`maximum of ${MAX_SUBAGENT_RUN_CONFIGS} expanded entries`);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Subagent run configuration limit exceeded',
+      '[setUpSubagents] Subagent run configuration limit exceeded',
       expect.objectContaining({
         expandedConfigCount: MAX_SUBAGENT_RUN_CONFIGS + 1,
         maxSubagentRunConfigs: MAX_SUBAGENT_RUN_CONFIGS,

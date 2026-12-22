@@ -10,6 +10,7 @@ export interface AgentToolFilterDeps {
     tools: string[];
     availableTools: Record<string, unknown>;
     existingTools?: string[];
+    copied?: boolean;
     configServers?: Record<string, unknown>;
     resolvedServerNames: Set<string>;
     resolvedServerGrants?: Map<string, AgentMCPGrant>;

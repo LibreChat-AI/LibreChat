@@ -104,7 +104,7 @@ export async function hasResumeProjectContextChanged(
   }
   let currentKey = getChatProjectContextKey(context);
   if (typeof expectedKey !== 'string') {
-    if (context != null && (context.instructions.trim() !== '' || context.file_ids.length > 0)) {
+    if (context != null && (context.instructions.trim() !== '' || context.files.length > 0)) {
       deps.logger.warn(
         '[ResumeAgentController] Resuming a pause without a recorded project context key under the current project context',
         { conversationId, projectId: context.projectId },

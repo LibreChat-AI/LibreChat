@@ -1,3 +1,4 @@
+import { stripedBar } from '@librechat/client';
 import type { TInsightsResponse } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
 import { percent } from './format';
@@ -29,7 +30,7 @@ function Row({
         className="bg-surface-tertiary mt-2 h-1.5 overflow-hidden rounded-full"
       >
         <div
-          className={cn('h-full rounded-full', tone === 'good' ? 'bg-series-7' : 'bg-series-2')}
+          className={cn(stripedBar, 'h-full', tone === 'good' ? 'text-series-7' : 'text-series-2')}
           style={{ width: `${Math.min(100, Math.max(share > 0 ? 2 : 0, share * 100))}%` }}
         />
       </div>
@@ -45,10 +46,7 @@ export default function Quality({ data, locale }: { data: TInsightsResponse; loc
   const rated = positive + negative;
 
   return (
-    <Card
-      title={localize('com_insights_quality')}
-      description={localize('com_insights_quality_definition')}
-    >
+    <Card title={localize('com_insights_quality')}>
       <ul className="flex flex-col gap-5">
         <Row
           label={localize('com_insights_satisfaction')}

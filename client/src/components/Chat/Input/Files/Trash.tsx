@@ -110,9 +110,7 @@ export default function Trash() {
         {(restore.isError || purge.isError || Boolean(restore.data?.failed.length)) && (
           <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
         )}
-        {isEmpty && (
-          <EmptyState icon={Trash2} title={localize('com_files_trash_empty')} className="flex-1" />
-        )}
+        {isEmpty && <EmptyState icon={Trash2} title={localize('com_files_trash_empty')} />}
         {!small && <div aria-hidden="true" style={{ height: rows[0]?.start ?? 0 }} />}
         {visible.length > 0 && (
           <ul>
@@ -188,7 +186,6 @@ export default function Trash() {
                         disabled: busy,
                         hideOnClick: false,
                         className: 'text-text-destructive',
-                        render: <Button variant="ghost" />,
                         ref: menu === file.file_id ? trigger : undefined,
                         onClick: () => setTarget(file),
                       },

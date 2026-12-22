@@ -1,12 +1,16 @@
+import { useTranslation } from 'react-i18next';
 import {
   Button,
   HoverCard,
   HoverCardContent,
   HoverCardPortal,
   HoverCardTrigger,
+  SlackIcon,
 } from '@librechat/client';
 import type { AgentChannel } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { formatRecentChatDate } from '~/components/Insights/dates';
+import ConnectionTile from '~/components/Channels/ConnectionTile';
 import ChannelStatus, { statusColors } from './ChannelStatus';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -31,9 +35,16 @@ function Row({
   );
 }
 
-/** What identifies a connection: its state, how accounts are used and the IDs support asks for. */
+/**
+ * What identifies a connection: its state, how accounts are used, the IDs support asks for, and
+ * what LibreChat last heard from it. Both times are past events, never a claim that the gateway is
+ * connected now. A shared-workspace connection has no gateway of its own, so it shows no start.
+ */
 export function ChannelDetails({ channel }: { channel: AgentChannel }) {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
+  const active = channel.status === 'active';
   return (
     <dl className="text-sm">
       <Row label={localize('com_ui_channels_status_label')}>
@@ -59,15 +70,38 @@ export function ChannelDetails({ channel }: { channel: AgentChannel }) {
           {channel.slack.appId}
         </Row>
       )}
+      {active && !channel.workspaceId && (
+        <Row label={localize('com_ui_channels_gateway_started')}>
+          {channel.gatewayStartedAt
+            ? formatRecentChatDate(new Date(channel.gatewayStartedAt), locale)
+            : localize('com_ui_channels_gateway_not_started')}
+        </Row>
+      )}
+      {(active || channel.lastMessageAt) && (
+        <Row label={localize('com_ui_channels_last_message')}>
+          {channel.lastMessageAt
+            ? formatRecentChatDate(new Date(channel.lastMessageAt), locale)
+            : localize('com_ui_channels_no_messages')}
+        </Row>
+      )}
     </dl>
   );
 }
 
-/** The Slack mark with a dot for the connection's state; hovering or focusing it shows the details. */
-export function ChannelHeaderIcon({ channel }: { channel: AgentChannel }) {
+/**
+ * The Slack mark with a dot for the connection's state; hovering or focusing it shows the details.
+ * `onOpen` lets the owner refresh the connection, so the activity rows are current when shown.
+ */
+export function ChannelHeaderIcon({
+  channel,
+  onOpen,
+}: {
+  channel: AgentChannel;
+  onOpen?: () => void;
+}) {
   const localize = useLocalize();
   return (
-    <HoverCard openDelay={100}>
+    <HoverCard openDelay={100} onOpenChange={(open) => open && onOpen?.()}>
       <HoverCardTrigger asChild>
         <Button
           type="button"
@@ -75,16 +109,9 @@ export function ChannelHeaderIcon({ channel }: { channel: AgentChannel }) {
           className="relative size-10 shrink-0"
           aria-label={localize('com_ui_channels_connection_details')}
         >
-          <span className="border-border-light bg-surface-secondary flex size-10 items-center justify-center rounded-xl border">
-            <img src="assets/slack.svg" alt="" className="size-5" />
-          </span>
-          <span
-            aria-hidden="true"
-            className={cn(
-              'ring-surface-dialog absolute -end-0.5 -bottom-0.5 size-3 rounded-full ring-2',
-              statusColors[channel.status],
-            )}
-          />
+          <ConnectionTile color={statusColors[channel.status]}>
+            <SlackIcon className="size-5" />
+          </ConnectionTile>
         </Button>
       </HoverCardTrigger>
       <HoverCardPortal>

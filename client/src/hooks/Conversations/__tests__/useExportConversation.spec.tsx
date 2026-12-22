@@ -109,6 +109,26 @@ beforeEach(() => {
   document.body.append(mockScreenshotRef.current);
 });
 
+it.each(['json', 'markdown', 'text'])('records the UTC timestamp in %s exports', async (type) => {
+  const timestamp = '2026-12-16T15:43:18.000Z';
+  mockGetMessages.mockResolvedValueOnce([canonical]);
+  const { result } = setup(type);
+  jest.useFakeTimers({ now: new Date(timestamp) });
+  try {
+    await act(async () => {
+      await result.current.exportConversation();
+    });
+  } finally {
+    jest.useRealTimers();
+  }
+  if (type === 'json') {
+    const saved = await readBlob(jest.mocked(download).mock.calls[0][0] as Blob);
+    expect(JSON.parse(saved).exportAt).toBe(timestamp);
+  } else {
+    expect(jest.mocked(exportFromJSON).mock.calls[0][0].data).toContain(`exportAt: ${timestamp}\n`);
+  }
+});
+
 it('exports acknowledged canonical text rather than a pending private cache value', async () => {
   mockGetMessages.mockResolvedValueOnce([canonical]);
   const { result } = setup('json');

@@ -21,6 +21,7 @@ const {
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config/app');
 const { findUser } = require('~/models');
+const { asTurn } = require('../../../test/helpers/turn');
 
 describe('event subscription wiring', () => {
   it('builds the subscription host from what the packages really export', () => {
@@ -45,7 +46,7 @@ describe('event subscription wiring', () => {
     const adapter = subscriptionSubject(() => require('./subject'));
     const req = {
       user: { id: 'owner' },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'agent_a',
         clientRequestId: 'trigger_delivery',

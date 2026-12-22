@@ -3,24 +3,25 @@ import type { Subscription, SubscriptionIdentity } from 'librechat-data-provider
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentProjectContextRequest, ResolveChatProjectContextDeps } from '~/projects/context';
 import type { EventProjectBinding, GenerationJobMetadata } from '~/types/stream';
+import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { HandoffAdmission } from '~/conversations/handoff';
-import type { ProjectsAccessDeps } from '~/projects/access';
+import type { EventProjectFence } from '~/agents/chat/state';
 import {
   resolveChatProjectContext,
   isSameChatProjectTenant,
   CHAT_PROJECT_CONTEXT_UNAVAILABLE,
 } from '~/projects/context';
+import { canUseProjects, projectReaderFor, projectsAccessFor } from '~/projects/access';
 import { shouldPersistCodeWorkspaceInitializationError } from '~/code/errors';
-import { canUseProjects, projectsAccessFor } from '~/projects/access';
+import { readChatTurnState, updateChatTurnState } from '~/agents/chat/state';
 import { getUnrequestedCodeApprovalMode } from '~/agents/hitl/byom';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { assertChatProjectInstructions } from '~/projects/turn';
+import { isTriggered } from '~/agents/chat/origin';
 
-export type EventProjectDeps = Pick<
-  ResolveChatProjectContextDeps,
-  'getConvo' | 'getChatProject' | 'getProjectFiles'
-> &
+export type EventProjectDeps = Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'> &
+  ProjectGrantDeps &
   ProjectsAccessDeps & {
     getSubscription: (id: string, owner: string) => Promise<Subscription | null>;
     loadOwner: (identity: SubscriptionIdentity) => Promise<IUser | null>;
@@ -31,15 +32,10 @@ export interface EventProjectRequest
     AgentProjectContextRequest,
     'resolvedConversation' | 'chatProjectContext' | 'chatProjectContextEnabled'
   > {
-  _isAgentTrigger?: boolean;
   body?: TurnConversationRequest['body'] & Record<string, unknown>;
   config?: Pick<AppConfig, 'projects' | 'filters' | 'interfaceConfig'>;
-  /** Server-authorized membership required if this turn inserts its conversation. */
-  _eventChatProject?: TurnConversationRequest['_eventChatProject'];
-  _codeEnvironmentDecision?: object;
 }
 
-type ProjectFence = NonNullable<TurnConversationRequest['_eventChatProject']>;
 export type EventProjectJob = Pick<
   GenerationJobMetadata,
   'trigger' | 'eventProject' | 'userId' | 'tenantId' | 'agent_id' | 'conversationId'
@@ -51,7 +47,7 @@ function bindEventProject(
   binding: EventProjectBinding,
   identity: SubscriptionIdentity,
   deps: Verification,
-): ProjectFence {
+): EventProjectFence {
   const { id, revision } = binding;
   return {
     ...binding,
@@ -91,7 +87,7 @@ export function getInitializedAgentJobMetadata(
   /** The run's agents once initialized, whose machines decide what an omitted approval mode means. */
   agents: Parameters<typeof getUnrequestedCodeApprovalMode>[1] = [],
 ): Pick<GenerationJobMetadata, 'mcpRequestBody' | 'eventProject' | 'codeApprovalMode'> | undefined {
-  const project = req._eventChatProject;
+  const { project } = readChatTurnState(req);
   const codeApprovalMode = getUnrequestedCodeApprovalMode(req.body?.codeApprovalMode, agents);
   if (
     project == null &&
@@ -115,7 +111,7 @@ export function getInitializedAgentJobMetadata(
 export function restoreEventProject(
   job: EventProjectJob,
   deps: Verification,
-): ProjectFence | undefined {
+): EventProjectFence | undefined {
   const { eventProject, agent_id: agentId, trigger } = job;
   if (
     eventProject == null ||
@@ -143,7 +139,7 @@ type Refusal = 'binding_mismatch' | 'project_unavailable';
 
 function fireOf(req: EventProjectRequest): Record<string, unknown> | undefined {
   const fire = req.body?.agentTrigger;
-  if (req._isAgentTrigger === true && fire != null && typeof fire === 'object') {
+  if (isTriggered(req) && fire != null && typeof fire === 'object') {
     return fire as Record<string, unknown>;
   }
 }
@@ -161,10 +157,11 @@ function isSubscriptionFire(req: EventProjectRequest): boolean {
 
 /** An initialization refusal must not materialize a new subscription chat as an error turn. */
 export function canPersistEventFireError(req: EventProjectRequest): boolean {
+  const { project, codeEnvironment } = readChatTurnState(req);
   return (
     !isSubscriptionFire(req) ||
     req.resolvedConversation != null ||
-    (req._eventChatProject != null && req._codeEnvironmentDecision != null)
+    (project != null && codeEnvironment != null)
   );
 }
 
@@ -212,7 +209,9 @@ export async function admitEventProject(
     return 'binding_mismatch';
 
   const fence = (id: string | null, deps: EventProjectDeps) => {
-    req._eventChatProject = bindEventProject({ id, conversationId, revision }, identity, deps);
+    updateChatTurnState(req, {
+      project: bindEventProject({ id, conversationId, revision }, identity, deps),
+    });
   };
   if (current && chatProjectId == null) {
     if (deps != null) fence(null, deps);
@@ -234,7 +233,9 @@ export async function admitEventProject(
         includeResources: false,
       },
       {
-        ...deps,
+        getConvo: deps.getConvo,
+        getProjectFiles: deps.getProjectFiles,
+        getChatProject: projectReaderFor(owner, deps),
         canUseProjects: projectsAccessFor(owner, deps),
         projectsConfig: req.config?.projects,
       },

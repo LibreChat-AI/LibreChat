@@ -38,6 +38,7 @@ const {
   applyCspNonce,
   createCspPolicy,
   shellCacheHeaders,
+  shellOpenerHeaders,
   escapeHtmlAttribute,
   ErrorController,
   QUERY_DEVTOOLS_HEADER,
@@ -45,7 +46,7 @@ const {
   performStartupChecks,
   handleJsonParseError,
   initializeFileStorage,
-  loadToolApprovalHooks,
+  loadConfiguredToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
@@ -59,6 +60,8 @@ const {
   configureServerTimeouts,
   setupGracefulShutdown,
   registerShutdownTask,
+  isShutdownInProgress,
+  runFailureShutdown,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -73,10 +76,10 @@ const {
   startDiscordApiWorker,
   createAgentEventTerminalHandler,
   startCodeEnvironmentLifecycleReconciler,
+  stopCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
   mountProtectedSearch,
   waitForKeyvRedisClient,
-  createCodeApiUploadRegistry,
   createSdkFileHost,
   createSdkModelHost,
   cacheConfig,
@@ -90,6 +93,8 @@ const {
   protectSearchTelemetry,
   getAgentCheckpointer,
   parseTrustedProxyHops,
+  publicPageHeaders,
+  createAzureReplacer,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -99,7 +104,13 @@ const { startExpiredFileSweep } = require('./services/Files/process');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const {
+  startArtifactSweep,
+  closeArtifactChecker,
+  mountArtifactOrigin,
+} = require('./services/Exhibits');
+const {
   initializeAgentTriggerService,
+  stopAgentTriggerService,
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
 } = require('./services/Agents/triggers');
@@ -420,7 +431,6 @@ if (cluster.isMaster) {
    */
   const app = express();
   app.locals.automationsUnavailable = 'clustered';
-  app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
@@ -463,7 +473,12 @@ if (cluster.isMaster) {
   };
   // Tear down stream resources before shared caches and telemetry exporters shut down.
   registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
-  const expiredFileSweep = createClusteredFileSweep(cacheConfig.USE_REDIS, startExpiredFileSweep);
+  const expiredFileSweep = createClusteredFileSweep(
+    cacheConfig.USE_REDIS,
+    startExpiredFileSweep,
+    isShutdownInProgress,
+  );
+  registerShutdownTask('file sweeps', expiredFileSweep.stop, { phase: 'pre-drain' });
 
   /** Handle inter-process messages from master */
   process.on('message', (msg) => {
@@ -506,6 +521,7 @@ if (cluster.isMaster) {
 
     app.disable('x-powered-by');
     app.set('trust proxy', trustedProxy);
+    app.set('json replacer', createAzureReplacer(process.env));
 
     /* Registered ahead of every route so health checks carry the headers too. */
     const securityHeaders = createSecurityHeaders();
@@ -567,6 +583,8 @@ if (cluster.isMaster) {
       },
       { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
     );
+    registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
+    await mountArtifactOrigin(app, appConfig);
     await mountProtectedSearch(
       app,
       appConfig,
@@ -589,6 +607,7 @@ if (cluster.isMaster) {
         logger,
       }),
     );
+    registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
     registerShutdownTask(
       'playground history recovery',
       startPlaygroundRecovery(
@@ -598,6 +617,11 @@ if (cluster.isMaster) {
     );
     /** One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
     const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
+    registerShutdownTask(
+      'code environment lifecycle reconciler',
+      stopCodeEnvironmentLifecycleReconciler,
+      { phase: 'pre-drain' },
+    );
     startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
     // This entrypoint deliberately does not arm the schedule engine, but DELETE stays
     // open, so soft-deleted rows still accrue with no reconciler to erase them. Start
@@ -620,9 +644,12 @@ if (cluster.isMaster) {
     app.locals.sdkModelHost = createSdkModelHost(appConfig?.endpoints?.agents?.sdkHostModels);
     initializeFileStorage(appConfig);
     initializeGitHubSkillSync(appConfig);
-    startSkillDeletionSweep(appConfig.skillDeletion);
+    const skillDeletionSweep = startSkillDeletionSweep(appConfig.skillDeletion);
+    registerShutdownTask('skill deletion sweep', skillDeletionSweep.stop, { phase: 'pre-drain' });
+    const artifactSweep = startArtifactSweep(appConfig);
+    registerShutdownTask('artifact sweep', artifactSweep.stop, { phase: 'pre-drain' });
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
-    // Honors the `enabled` kill switch; hooks are registered process-wide.
+    // Hooks are registered process-wide and act only in runs where approval is on.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
     configureTitleStream();
     registerBackgroundTaskShutdown({
@@ -630,8 +657,7 @@ if (cluster.isMaster) {
       getBudgetMs: clusterShutdownBudgetMs,
     });
     configureAgentEventRuntime(appConfig?.endpoints?.agents?.eventDriven);
-    const toolApproval = appConfig?.endpoints?.agents?.toolApproval;
-    await loadToolApprovalHooks(toolApproval?.enabled ? toolApproval.hooks : undefined, {
+    await loadConfiguredToolApprovalHooks(appConfig, {
       basePath: path.resolve(__dirname, '../..'),
     });
     expiredFileSweep.configure({ appConfig, loadAppConfig: getAppConfig });
@@ -688,9 +714,11 @@ if (cluster.isMaster) {
 
     const cspPolicy = createCspPolicy();
     const shellCache = shellCacheHeaders(cspPolicy != null);
+    const shellOpener = shellOpenerHeaders(process.env);
 
     const sendIndexHtml = (req, res) => {
       res.set(shellCache);
+      res.set(shellOpener);
       res.vary(QUERY_DEVTOOLS_HEADER);
 
       const lang = req.cookies.lang || req.headers['accept-language']?.split(',')[0] || 'en-US';
@@ -722,6 +750,7 @@ if (cluster.isMaster) {
     app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
     app.use(requestContextMiddleware);
     app.use(noIndex);
+    app.use('/share/artifact', publicPageHeaders);
     app.use(express.json({ limit: '3mb' }));
     app.use(express.urlencoded({ extended: true, limit: '3mb' }));
 
@@ -792,10 +821,13 @@ if (cluster.isMaster) {
     app.use('/api/messages', routes.messages);
     app.use('/api/convos', routes.convos);
     app.use('/api/pull-requests', preAuthTenantMiddleware, routes.pullRequests);
+    app.use('/api/background-sign-in', preAuthTenantMiddleware, routes.backgroundSignIn);
+    app.use('/api/integrations', preAuthTenantMiddleware, routes.integrations);
     app.use('/api/presets', routes.presets);
     app.use('/api/projects', routes.projects);
     app.use('/api/prompts', routes.prompts);
     app.use('/api/skills', routes.skills);
+    app.use('/api/artifacts', routes.exhibits);
     app.use('/api/categories', routes.categories);
     app.use('/api/endpoints', routes.endpoints);
     app.use('/api/balance', routes.balance);
@@ -810,6 +842,7 @@ if (cluster.isMaster) {
       }),
       routes.staticRoute,
     );
+    app.use('/api/share/artifact', routes.artifactShare);
     app.use('/api/share', preAuthTenantMiddleware, routes.share);
     app.use('/api/roles', routes.roles);
     app.use('/api/agents/events', requireJwtAuth, rejectClusteredAgentEvents);
@@ -838,10 +871,19 @@ if (cluster.isMaster) {
       enqueue: enqueueAgentTrigger,
       isReady: isAgentTriggerServiceReady,
     });
+    registerShutdownTask('agent trigger service', stopAgentTriggerService, {
+      phase: 'pre-drain',
+      priority: 105,
+    });
     const server = app.listen(port, host, async (err) => {
       if (err) {
         logger.error(`Worker ${process.pid} failed to start server:`, err);
+        await runFailureShutdown({
+          server,
+          fallbackCleanup: [closeArtifactChecker, closeFavorites],
+        });
         process.exit(1);
+        return;
       }
 
       logger.info(
@@ -886,6 +928,10 @@ if (cluster.isMaster) {
         readiness.markReady();
       } catch (initErr) {
         logger.error(`Worker ${process.pid} post-listen initialization failed:`, initErr);
+        await runFailureShutdown({
+          server,
+          fallbackCleanup: [closeArtifactChecker, closeFavorites],
+        });
         process.exit(1);
       }
     });
@@ -901,8 +947,10 @@ if (cluster.isMaster) {
   };
 
   startServer().catch(async (err) => {
-    await closeFavorites().catch(() => undefined);
     logger.error(`Failed to start worker ${process.pid}:`, err);
+    await runFailureShutdown({
+      fallbackCleanup: [closeArtifactChecker, closeFavorites],
+    });
     process.exit(1);
   });
 

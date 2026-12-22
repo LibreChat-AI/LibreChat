@@ -113,6 +113,29 @@ test.describe('control radius', () => {
     expect(radii).toEqual({ tab: previous, select: previous });
   });
 
+  /** Row selects were 38px beside 40px buttons (32px in ClickHouse), so a row's controls did not line up. */
+  async function selectMatchesButton(page: Page, theme: ThemeChoice) {
+    await installThemeBridge(page);
+    const dialog = await openGeneralSettings(page, theme);
+    const select = dialog.getByRole('combobox').first();
+    await expect(select).toBeVisible();
+    const button = await probeStyle(page, 'h-theme-button', 'height');
+    const height = await select.evaluate((node) => `${node.getBoundingClientRect().height}px`);
+    expect(height).toBe(button);
+  }
+
+  test('settings selects are as tall as the default Button @scenario:settings-select-matches-button-height-default', async ({
+    page,
+  }) => {
+    await selectMatchesButton(page, 'default');
+  });
+
+  test('settings selects are as tall as the ClickHouse Button @scenario:settings-select-matches-button-height-clickhouse', async ({
+    page,
+  }) => {
+    await selectMatchesButton(page, 'clickhouse');
+  });
+
   test('the marketplace toolbar controls share one corner in every theme @scenario:marketplace-toolbar-shares-one-radius', async ({
     page,
   }) => {

@@ -24,11 +24,13 @@ export const useSharePointBatchDownload = (): UseMutationResult<
   {
     files: SharePointFile[];
     onProgress?: (progress: SharePointBatchProgress) => void;
+    /** Each file as soon as its download settles: its bytes, or `null` when it failed. */
+    onFile?: (file: SharePointFile, downloaded: File | null) => void;
   },
   unknown
 > => {
   return useMutation({
-    mutationFn: async ({ files, onProgress }) => {
+    mutationFn: async ({ files, onProgress, onFile }) => {
       const downloadedFiles: File[] = [];
       const failed: string[] = [];
       let completed = 0;
@@ -78,6 +80,7 @@ export const useSharePointBatchDownload = (): UseMutationResult<
               currentFile: file.name,
               failed,
             });
+            onFile?.(file, downloadedFile);
 
             return downloadedFile;
           } catch (error) {
@@ -90,6 +93,7 @@ export const useSharePointBatchDownload = (): UseMutationResult<
               currentFile: `Error: ${file.name}`,
               failed,
             });
+            onFile?.(file, null);
             throw error;
           }
         });

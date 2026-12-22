@@ -20,6 +20,7 @@ import type { TDeleteUserRequest } from 'librechat-data-provider';
 import BackupCodeInput, { isBackupCode } from '~/components/Auth/BackupCodeInput';
 import { useDeleteUserMutation } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
+import Row from '~/components/Nav/Settings/Row';
 import { LocalizeFunction } from '~/common';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -65,21 +66,18 @@ const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolea
   return (
     <>
       <OGDialog open={isDialogOpen} onOpenChange={setDialogOpen}>
-        <div className="flex items-center justify-between">
-          <Label variant="row" id="delete-account-label">
-            {localize('com_nav_delete_account')}
-          </Label>
+        <Row id="delete-account-label" label={localize('com_nav_delete_account')}>
           <OGDialogTrigger asChild>
             <Button
               aria-labelledby="delete-account-label"
-              variant="destructive-soft"
+              variant="outline"
               onClick={() => setDialogOpen(true)}
               disabled={disabled}
             >
               {localize('com_ui_delete')}
             </Button>
           </OGDialogTrigger>
-        </div>
+        </Row>
         <OGDialogContent className="w-11/12 max-w-md">
           <OGDialogHeader>
             <OGDialogTitle className="text-lg leading-6 font-medium">
@@ -183,6 +181,8 @@ const renderDeleteButton = (
         : 'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover disabled:opacity-100',
     )}
     onClick={handleDeleteUser}
+    aria-busy={isDeleting}
+    aria-label={isDeleting ? localize('com_nav_delete_account_button') : undefined}
     disabled={isDeleting || isLocked}
   >
     {isDeleting ? (

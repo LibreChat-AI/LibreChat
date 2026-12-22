@@ -18,6 +18,7 @@ import type { ServerRequest } from '~/types/http';
 import type { ConversationClaim } from './claim';
 import { isRedisStreamInterrupted, retryRedisFinalization } from '~/stream/redisOutage';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
+import { readEventBinding, extendChatTurnOrigin } from '~/agents/chat/origin';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
 import { logGenerationResumeFailure } from '~/stream/admission';
 import { isStopConfirmed } from '~/stream/interfaces/IJobStore';
@@ -334,16 +335,24 @@ export function createScheduleResume(
       fixed &&
       (!matchesFixedApproval(job, fixed) ||
         !matchesFixedApprovalRequest(req, fixed) ||
-        (req as Request & { _agentEventBindingParentConversationId?: string })
-          ._agentEventBindingParentConversationId != null)
+        readEventBinding(req)?.parentConversationId != null)
         ? targetChanged
         : undefined,
     inactive(job, live, stop, prune) {
       const meta = job.metadata;
       if (!meta?.scheduleId) return;
       // Later pauses must also prove their scheduled checkpoint is durable.
-      (req as Request & { _isScheduledFire?: boolean })._isScheduledFire = true;
       const { scheduleId, scheduledFor, checkpointNamespace } = meta;
+      extendChatTurnOrigin(req, {
+        schedule: {
+          scheduleId,
+          manual: meta.scheduleManual === true,
+          ...(scheduledFor != null && { scheduledFor }),
+          ...(meta.scheduleConfigRevision != null && {
+            configRevision: meta.scheduleConfigRevision,
+          }),
+        },
+      });
       return (async () => {
         if (
           await live(scheduleId, meta.scheduleConfigRevision, {

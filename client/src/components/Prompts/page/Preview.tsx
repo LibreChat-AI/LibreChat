@@ -1,7 +1,7 @@
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
-import supersub from 'remark-supersub';
+import { ScrollText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
+import { EmptyState } from '@librechat/client';
+import { MATH_REMARK } from '@librechat/chat/components';
 import type { PluggableList } from 'unified';
 import {
   DETECT_HIGHLIGHT,
@@ -20,16 +20,12 @@ export default function Preview({ content }: { content: string }) {
     DETECT_HIGHLIGHT,
   );
   if (content.trim() === '') {
-    return <p className="text-text-secondary text-sm">{localize('com_ui_prompt_text_empty')}</p>;
+    return <EmptyState icon={ScrollText} title={localize('com_ui_prompt_text_empty')} />;
   }
   return (
     <ReactMarkdown
-      remarkPlugins={[
-        /** @ts-ignore */
-        supersub,
-        remarkGfm,
-        [remarkMath, { singleDollarTextMath: false }],
-      ]}
+      /** @ts-ignore */
+      remarkPlugins={MATH_REMARK}
       /** @ts-ignore */
       rehypePlugins={rehypePlugins}
       /** @ts-ignore */

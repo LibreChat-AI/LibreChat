@@ -1,7 +1,7 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Clock, Ellipsis, Pencil, Power, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import { Button, DropdownPopup, TooltipAnchor, useToastContext } from '@librechat/client';
+import { Clock, Ellipsis, Pause, Pencil, Play, ShieldCheck, Trash, Zap } from 'lucide-react';
 import type { MenuItemProps } from '@librechat/client';
 import type { ButtonHTMLAttributes } from 'react';
 import type { AutomationItem } from './items';
@@ -9,6 +9,7 @@ import { useRunScheduleNowMutation, useUpdateScheduleMutation } from '~/data-pro
 import { scheduleMCPErrorMessage } from '~/components/SidePanel/Schedules/errors';
 import { eventErrorMessage } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
+import { statusDot } from '~/components/SidePanel/Agents/ChannelStatus';
 import { useEventSubscriptionMutations } from '~/data-provider/Events';
 import { ProviderIcon } from '~/components/Events/Provider';
 import { useLiveAnnouncer } from '~/Providers';
@@ -26,11 +27,7 @@ interface RowProps {
   onError: (message: string | null) => void;
 }
 
-/**
- * One automation row in the side panel list.
- * Status rests in a fixed trailing slot and fades out when the More button reveals on hover or focus,
- * so hovering never shifts layout. On touch devices both stay visible side by side without overlapping.
- */
+/** Reserve the menu button's space so the status stays put on hover and focus. */
 export default function Row({
   item,
   agentName,
@@ -167,7 +164,7 @@ export default function Row({
         label: localize(
           item.enabled ? 'com_ui_automations_turn_off' : 'com_ui_automations_turn_on',
         ),
-        icon: <Power aria-hidden="true" />,
+        icon: item.enabled ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />,
         disabled: toggling,
         onClick: toggle,
       });
@@ -197,7 +194,7 @@ export default function Row({
       entries.push({
         id: `automation-delete-${item.id}`,
         label: localize('com_ui_delete'),
-        icon: <Trash2 className="text-text-destructive" aria-hidden="true" />,
+        icon: <Trash className="text-text-primary" aria-hidden="true" />,
         ariaHasPopup: 'dialog',
         hideOnClick: false,
         ref: deleteItemRef,
@@ -221,6 +218,10 @@ export default function Row({
     runNow,
   ]);
 
+  const state = localize(
+    item.enabled ? 'com_ui_automations_state_on' : 'com_ui_automations_state_off',
+  );
+  const scheduled = item.kind === 'schedule';
   const renderStatus = () => {
     if (item.attention != null) {
       return (
@@ -236,14 +237,10 @@ export default function Row({
         </span>
       );
     }
-    if (!item.enabled) {
-      return <span className="text-text-tertiary">{localize('com_ui_automations_state_off')}</span>;
+    if (scheduled && !item.next) {
+      return null;
     }
-    return (
-      <span className="text-text-tertiary tabular-nums">
-        {item.next ?? localize('com_ui_automations_state_on')}
-      </span>
-    );
+    return <span className="text-text-tertiary tabular-nums">{item.next ?? state}</span>;
   };
 
   const hasMenu = menuItems.length > 0;
@@ -253,7 +250,10 @@ export default function Row({
       data-testid="automation-row"
       data-automation-id={item.id}
       data-automation-kind={item.kind}
-      className="group hover:bg-surface-hover focus-within:bg-surface-hover relative flex items-center rounded-lg"
+      className={cn(
+        'group hover:bg-surface-hover focus-within:bg-surface-hover relative flex items-center rounded-lg',
+        menuOpen && 'bg-surface-hover',
+      )}
     >
       <Button
         ref={rowButtonRef}
@@ -266,10 +266,17 @@ export default function Row({
         <span className="flex min-w-0 flex-1 items-center gap-3 py-2">
           <span
             aria-hidden="true"
-            className="bg-surface-tertiary text-text-primary flex size-8 shrink-0 items-center justify-center rounded-lg"
+            className="bg-surface-tertiary text-text-primary relative flex size-8 shrink-0 items-center justify-center rounded-lg"
           >
-            {item.kind === 'schedule' ? (
-              <Clock className="size-4" aria-hidden="true" />
+            {scheduled ? (
+              <>
+                <Clock className="size-4" aria-hidden="true" />
+                <TooltipAnchor
+                  description={state}
+                  focusable={false}
+                  render={<span className={statusDot(item.enabled ? 'active' : 'disabled')} />}
+                />
+              </>
             ) : (
               <ProviderIcon provider={item.provider ?? 'webhook'} className="size-4" />
             )}
@@ -290,21 +297,13 @@ export default function Row({
           </span>
         </span>
       </Button>
-      <span className="no-touch:w-20 relative me-2 flex shrink-0 items-center justify-end gap-1">
-        <span
-          id={statusId}
-          className={cn(
-            'truncate text-xs transition-opacity motion-reduce:transition-none',
-            hasMenu &&
-              (menuOpen
-                ? 'no-touch:opacity-0'
-                : 'no-touch:group-hover:opacity-0 no-touch:group-focus-within:opacity-0'),
-          )}
-        >
+      <span className="me-2 flex max-w-28 shrink-0 items-center gap-1">
+        <span id={statusId} className="truncate text-xs">
+          {scheduled && <span className="sr-only">{state} </span>}
           {renderStatus()}
         </span>
         {hasMenu && (
-          <span className="no-touch:absolute no-touch:end-0">
+          <span className="shrink-0">
             <DropdownPopup
               portal={true}
               focusLoop={true}
@@ -321,9 +320,7 @@ export default function Row({
                       aria-label={`${localize('com_ui_more_options')}: ${item.name}`}
                       aria-busy={toggling || running}
                       data-open={menuOpen ? '' : undefined}
-                      render={
-                        <Button type="button" variant="row-action-reveal" size="icon-button-sm" />
-                      }
+                      render={<Button type="button" variant="row-action-reveal" size="icon-xs" />}
                     >
                       <Ellipsis className="size-4" aria-hidden="true" />
                     </Ariakit.MenuButton>

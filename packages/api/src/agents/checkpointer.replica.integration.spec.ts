@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { emptyCheckpoint, INTERRUPT } from '@langchain/langgraph-checkpoint';
 import { Annotation, Command, END, interrupt, START, StateGraph } from '@langchain/langgraph';
+import {
+  checkpointDeletionTarget,
+  createCheckpointCatalog,
+  createActorCheckpointPruning,
+  createCheckpointDeletionJournal,
+} from '@librechat/data-schemas';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import {
   getAgentCheckpointer,
@@ -12,6 +18,7 @@ import {
   __resetCheckpointerForTests,
 } from './checkpointer';
 import { createCheckpointNamespace, checkpointOwnerNamespacePrefix } from '../stream/checkpoints';
+import { openCheckpointDeletion } from './checkpoints/deletion';
 
 const cfg = { type: 'mongo' as const };
 const threadId = 'scheduled-approval';
@@ -123,7 +130,16 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const name of ['agent_checkpoints', 'agent_checkpoint_writes']) {
+  for (const name of [
+    'agent_checkpoints',
+    'agent_checkpoint_writes',
+    'agent_checkpoint_deletions',
+    'agent_checkpoint_stores',
+    'conversations',
+    'messages',
+    'toolcalls',
+    'sharedlinks',
+  ]) {
     await mongoose.connection.db!.collection(name).deleteMany({});
   }
   reads.length = 0;
@@ -380,6 +396,137 @@ it.each([0, 1])(
     }
   },
 );
+
+it('reads checkpoint deletion journal, catalog, and pruning state from the primary while secondary lags', async () => {
+  const saver = (await getAgentCheckpointer(cfg))!;
+  const ownerPrefix = checkpointOwnerNamespacePrefix('owner', 'tenant');
+  const firstCheckpoint = emptyCheckpoint();
+  const ownedConfig = config(firstCheckpoint.id);
+  ownedConfig.configurable![LIBRECHAT_CHECKPOINT_OWNER_KEY] = ownerPrefix;
+  await saver.putWrites(ownedConfig, [[INTERRUPT, { id: 'first' }]], 'task');
+  await saver.put(ownedConfig, firstCheckpoint, metadata);
+
+  const deletion = await openCheckpointDeletion('owner', 'tenant', undefined, cfg);
+  await deletion.remember([threadId]);
+
+  /** Ensure the secondary holds the journal row before replication pauses. */
+  await awaitSecondary();
+  expect(
+    await secondary.db('active_checkpoints').collection('agent_checkpoint_deletions').findOne({}),
+  ).not.toBeNull();
+
+  await withReplicationPaused(async () => {
+    reads.length = 0;
+    await deletion.cleanup();
+    await expect(deletion.acknowledge()).resolves.toBeUndefined();
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((read) => read.address === primaryAddress)).toBe(true);
+    /** Secondary still has the deleted journal row, proving primary read avoided the stale hit. */
+    expect(
+      await secondary.db('active_checkpoints').collection('agent_checkpoint_deletions').findOne({}),
+    ).not.toBeNull();
+
+    /** Write fresh records on primary only (invisible to lagging secondary). */
+    const freshThread = 'fresh-deletion-thread';
+    const freshCheckpoint = emptyCheckpoint();
+    const freshRef = {
+      threadId: freshThread,
+      checkpointNs: 'event-actor/fresh',
+      checkpointId: freshCheckpoint.id,
+    };
+    const freshConfig = {
+      configurable: {
+        thread_id: freshThread,
+        checkpoint_ns: freshRef.checkpointNs,
+        checkpoint_id: freshCheckpoint.id,
+        [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: namespace,
+        [LIBRECHAT_CHECKPOINT_OWNER_KEY]: ownerPrefix,
+      },
+    };
+    await saver.putWrites(freshConfig, [[INTERRUPT, { id: 'fresh' }]], 'task');
+    await saver.put(freshConfig, freshCheckpoint, metadata);
+    await mongoose.connection.db!.collection('conversations').insertOne({
+      user: 'owner',
+      tenantId: 'tenant',
+      conversationId: freshThread,
+      subagentThread: true,
+      agentEventActorCleanup: [freshRef],
+    });
+
+    const journal = createCheckpointDeletionJournal();
+    const catalog = createCheckpointCatalog();
+    const pruning = createActorCheckpointPruning();
+    const store = {
+      type: 'mongo' as const,
+      checkpointCollectionName: 'agent_checkpoints',
+      checkpointWritesCollectionName: 'agent_checkpoint_writes',
+    };
+    const storeConfig = { ...store, ttlSeconds: 3600 };
+    const freshTarget = checkpointDeletionTarget(
+      { userId: 'owner', tenantId: 'tenant' },
+      storeConfig,
+      freshThread,
+      'v1',
+    );
+    await journal.remember([freshTarget]);
+
+    expect(
+      await secondary
+        .db('active_checkpoints')
+        .collection('conversations')
+        .findOne({ conversationId: freshThread }),
+    ).toBeNull();
+
+    reads.length = 0;
+    expect(await journal.retained('owner', 'tenant', undefined)).toEqual([freshTarget]);
+    expect(await journal.hasPending('owner', 'tenant', undefined)).toBe(true);
+    expect(await journal.scan(10)).toEqual([freshTarget]);
+    expect(await journal.hasConversation('owner', freshThread)).toBe(true);
+    expect(await journal.hasPersistence(freshTarget)).toBe(true);
+    expect(await catalog.configurations('owner', 'tenant')).toContainEqual(store);
+
+    const refs = [];
+    for await (const ref of catalog.references('owner', 'tenant', [freshThread], store)) {
+      refs.push(ref);
+    }
+    expect(refs.length).toBeGreaterThanOrEqual(1);
+    expect(await pruning.pending('owner', 'tenant', freshThread)).toEqual([freshRef]);
+
+    const historical = [];
+    for await (const ref of pruning.historical('owner', 'tenant', [freshThread])) {
+      historical.push(ref);
+    }
+    expect(historical).toEqual([freshRef]);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((read) => read.address === primaryAddress)).toBe(true);
+    expect(new Set(reads.map((read) => read.collection))).toEqual(
+      new Set([
+        'agent_checkpoint_deletions',
+        'agent_checkpoint_stores',
+        'agent_checkpoints',
+        'agent_checkpoint_writes',
+        'conversations',
+        'messages',
+        'toolcalls',
+        'sharedlinks',
+      ]),
+    );
+
+    /** Negative case: a concurrently refreshed primary journal row still blocks acknowledgement. */
+    const blocked = await openCheckpointDeletion('owner', 'tenant', undefined, cfg);
+    await blocked.remember([freshThread]);
+    const refreshed = checkpointDeletionTarget(
+      { userId: 'owner', tenantId: 'tenant' },
+      storeConfig,
+      freshThread,
+      'concurrent-newer-version',
+    );
+    await journal.remember([refreshed]);
+    await expect(blocked.acknowledge()).rejects.toThrow(
+      'Checkpoint deletion intent is still pending',
+    );
+  });
+});
 
 it('does not fall back to a readable secondary when no primary is available', async () => {
   const saver = (await getAgentCheckpointer(cfg))!;

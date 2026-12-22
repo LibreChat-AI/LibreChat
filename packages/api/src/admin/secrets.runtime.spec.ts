@@ -28,6 +28,7 @@ import {
 import { createEnvReferencePolicy, neutralizeEnvReferences } from '~/app/allowlist';
 import { resolveTenantCredentials } from '~/langfuse/utils';
 import { resolveConfigOverrides } from '~/app/overrides';
+import { prepareOpenAITTSRequest } from '~/files/speech';
 import { uploadMistralOCR } from '~/files/mistral/crud';
 import { getCustomEndpointConfig } from '~/app/config';
 import { prepareOpenAISTTRequest } from '~/files/stt';
@@ -310,7 +311,17 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
       resolveTenantCredentials({ publicKey: 'pk-lf-runtime', secretKey: stored })?.secretKey,
   },
   'ocr.apiKey': { module: 'packages/api/src/files/mistral/crud.ts', probe: sendOCRUpload },
-  'speech.tts.openai.apiKey': TTS_SERVICE,
+  'speech.tts.openai.apiKey': {
+    module: 'packages/api/src/files/speech.ts',
+    probe: async (stored) => {
+      const [, , headers] = prepareOpenAITTSRequest(
+        { apiKey: stored, model: 'tts-1', voices: ['alloy'] },
+        'hello',
+        'alloy',
+      );
+      return headers.Authorization?.replace(/^Bearer /, '');
+    },
+  },
   'speech.tts.azureOpenAI.apiKey': TTS_SERVICE,
   'speech.tts.elevenlabs.apiKey': TTS_SERVICE,
   'speech.tts.localai.apiKey': TTS_SERVICE,

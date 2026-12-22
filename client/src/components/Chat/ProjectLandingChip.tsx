@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { ControlCombobox, TooltipAnchor } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { OptionWithIcon } from '~/common';
+import { listedProjects } from '~/data-provider/Projects/lists';
 import { useProjectsInfiniteQuery } from '~/data-provider';
 import { ProjectIcon } from '~/components/Projects/icon';
 import { useChatContext } from '~/Providers';
@@ -24,7 +25,7 @@ export default function ProjectLandingChip({ project }: { project: TChatProject 
     { sortBy: 'lastConversationAt', sortDirection: 'desc', limit: 100 },
     { staleTime: 30000 },
   );
-  const projects = useMemo(() => data?.pages.flatMap((page) => page.projects) ?? [], [data?.pages]);
+  const projects = useMemo(() => listedProjects(data), [data]);
   const items = useMemo<OptionWithIcon[]>(
     () =>
       projects.map((item) => ({

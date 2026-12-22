@@ -22,6 +22,7 @@ import type {
 } from './skillFiles';
 import { primeInvokedSkills, primeInvokedSkillsForProfiles, primeSkillFiles } from './skillFiles';
 import { createSkillContentDigest } from './compatibility';
+import { captureChatTurnOrigin } from './chat/origin';
 import { buildSkillPrimeMessage } from './skills';
 import { createCodeApiUploadRegistry } from '~/utils';
 
@@ -38,8 +39,8 @@ function makeDeps(overrides: Partial<PrimeInvokedSkillsDeps> = {}): PrimeInvoked
   return {
     req: {
       user: { id: 'user-1', tenantId: 'tenant-1' },
-      app: { locals: { codeApiUploadRegistry: uploadRegistry } },
     } as unknown as PrimeInvokedSkillsDeps['req'],
+    uploadRegistry,
     payload: [{ role: 'assistant', content: [] }],
     accessibleSkillIds: [SKILL_ID],
     codeEnvAvailable: true,
@@ -91,6 +92,38 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
         contentDigest: expect.any(String),
       },
     ]);
+  });
+
+  it('ends a review skill the caller wrote with the learning footer, except for a trigger run', async () => {
+    const skill = { _id: SKILL_ID, name: 'brand-guidelines', body: 'skill body', version: 1 };
+    const learning = (extra: object = {}) =>
+      makeDeps({
+        codeEnvAvailable: false,
+        skillAuthoringAvailable: true,
+        req: {
+          user: { id: 'user-1' },
+          config: { endpoints: { agents: { skills: { learning: { enabled: true } } } } },
+          ...extra,
+        } as unknown as PrimeInvokedSkillsDeps['req'],
+        getSkillByName: jest.fn().mockResolvedValue({
+          ...skill,
+          fileCount: 0,
+          author: 'user-1',
+          source: 'inline',
+          learning: 'review',
+        }),
+      });
+
+    const guided = await primeInvokedSkills(learning());
+    expect(guided.skills?.get('brand-guidelines')).toBe(
+      buildSkillPrimeMessage(skill, 'sandbox', { guidance: true }).content,
+    );
+    expect(guided.skillManifest?.[0].contentDigest).toBe(createSkillContentDigest('skill body'));
+
+    const triggered = {};
+    captureChatTurnOrigin(triggered, { triggered: true });
+    const unguided = await primeInvokedSkills(learning(triggered));
+    expect(unguided.skills?.get('brand-guidelines')).toBe(buildSkillPrimeMessage(skill).content);
   });
 
   it('enters the batch-upload path when codeEnvAvailable is true', async () => {
@@ -1010,8 +1043,8 @@ function makeSkillFilesDeps(overrides: Partial<PrimeSkillFilesParams> = {}): Pri
     skillFiles: [],
     req: {
       user: { id: 'user-1', tenantId: 'tenant-1' },
-      app: { locals: { codeApiUploadRegistry: uploadRegistry } },
     } as unknown as PrimeSkillFilesParams['req'],
+    uploadRegistry,
     getStrategyFunctions: jest.fn().mockReturnValue({
       getDownloadStream: jest.fn().mockResolvedValue(Readable.from(Buffer.from(''))),
     }),
@@ -1263,7 +1296,6 @@ describe('primeSkillFiles — resource identity propagation', () => {
     const deps = makeSkillFilesDeps({
       req: {
         user: { id: 'user-1', tenantId: 'tenant-1' },
-        app: { locals: { codeApiUploadRegistry: uploadRegistry } },
         config: {
           filters: {
             skills: {
@@ -1314,7 +1346,6 @@ describe('primeSkillFiles — resource identity propagation', () => {
     const deps = makeSkillFilesDeps({
       req: {
         user: { id: 'user-1', tenantId: 'tenant-1' },
-        app: { locals: { codeApiUploadRegistry: uploadRegistry } },
         config: {
           filters: {
             files: {
@@ -1801,7 +1832,6 @@ describe('primeSkillFiles — resource identity propagation', () => {
     const deps = makeSkillFilesDeps({
       req: {
         user: { id: 'user-1', tenantId: 'tenant-1' },
-        app: { locals: { codeApiUploadRegistry: uploadRegistry } },
         config: {
           filters: {
             files: {

@@ -5,8 +5,10 @@ import type { Delivery, RunTrigger } from './trigger';
 import type { ExecutionPrincipal } from './principal';
 import type { AgentRunProtocol } from '../envelope';
 import { readScheduleFireContext } from '~/schedules/trigger';
+import { readChatTurnState } from '~/agents/chat/state';
 import { toDelivery, readRunTrigger } from './trigger';
 import { toDetail, toNotice } from '../events/turn';
+import { isTriggered } from '~/agents/chat/origin';
 
 /**
  * The source type of a delivery an event subscription matched. Only code inside the server
@@ -124,7 +126,7 @@ function triggered(
  * with no context would run it with no grant.
  */
 export function createTriggerExecutionContext(req: TriggerRequest): ExecutionContext | undefined {
-  if (req?._isAgentTrigger !== true) return;
+  if (!isTriggered(req)) return;
   const body = req.body;
   const fire = record(body?.agentTrigger);
   const bound = fire ? undefined : record(body?.agentEventDelivery);
@@ -216,7 +218,6 @@ function toEvent(delivery?: Delivery): TMessageTrigger['event'] | undefined {
 
 /** The request a subscription's turn is served on, as far as `toMessageTrigger` reads it. */
 interface DetailRequest {
-  _isAgentTrigger?: boolean;
   body?: { agentTrigger?: unknown; agentEvent?: unknown } | null;
 }
 
@@ -231,7 +232,7 @@ interface DetailRequest {
  * event id and the type as it was sent stay on the job.
  *
  * On a turn an event subscription started it also records what the event was about, which
- * the trigger host put beside the event on the request only it can make (`_isAgentTrigger`):
+ * the trigger host put beside the event on the request only it can make (`isTriggered`):
  * the pull request (`toDetail`), or for an event about no item what was posted (`toNotice`).
  * Each field is read again and bounded; any other request, and any other subject, gets none.
  */
@@ -245,7 +246,7 @@ export function toMessageTrigger(
   if (!event) return;
   const began = toEvent(source.origin?.delivery);
   const payload =
-    source.subject?.kind === 'subscription' && req?._isAgentTrigger === true
+    source.subject?.kind === 'subscription' && req != null && isTriggered(req)
       ? (record(req.body?.agentTrigger)?.detail ?? record(req.body?.agentEvent)?.detail)
       : undefined;
   const detail = payload === undefined ? undefined : toDetail(payload);
@@ -259,21 +260,16 @@ export function toMessageTrigger(
   };
 }
 
-/** The request a turn is served on, where the chat route keeps what `toMessageTrigger` returned. */
-interface TurnRequest {
-  _messageTrigger?: TMessageTrigger;
-}
-
 /**
  * A first message of the turn a request serves, recording what started the turn. The message
  * is returned as it is when the turn has no such record, so a caller stamps every first
  * message it builds without asking whether a trigger started it.
  */
 export function stampMessageTrigger<T extends object | null | undefined>(
-  req: TurnRequest | undefined,
+  req: object | undefined,
   message: T,
 ): T {
-  const trigger = req?._messageTrigger;
+  const trigger = readChatTurnState(req).trigger;
   return trigger == null || message == null ? message : { ...message, trigger };
 }
 

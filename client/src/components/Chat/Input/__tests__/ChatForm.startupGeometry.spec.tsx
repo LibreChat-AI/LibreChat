@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import axios from 'axios';
 import { RecoilRoot } from 'recoil';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
@@ -18,6 +17,7 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { ChatFormValues } from '~/common';
 import { createMessageCache } from '~/Providers/ChatHostContext';
 import { ChatContext, ChatFormProvider } from '~/Providers';
+import { startupConfig, stubRequests } from 'test/requests';
 import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
@@ -40,21 +40,7 @@ jest.mock('react-i18next', () => {
   };
 });
 
-const startupConfig = { interface: { contextUsage: true }, modelSpecs: { list: [] } };
-const originalAdapter = axios.defaults.adapter;
-
-beforeEach(() => {
-  axios.defaults.adapter = async (config) => {
-    if (config.url === '/api/config') {
-      return { data: startupConfig, status: 200, statusText: 'OK', headers: {}, config };
-    }
-    throw new Error('Composer fixture blocks external API requests');
-  };
-});
-
-afterEach(() => {
-  axios.defaults.adapter = originalAdapter;
-});
+stubRequests();
 
 type HarnessProps = {
   conversationId: string;

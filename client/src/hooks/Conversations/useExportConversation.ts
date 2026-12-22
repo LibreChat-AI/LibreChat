@@ -257,7 +257,7 @@ export default function useExportConversation({
       `- conversationId: ${conversation?.conversationId}\n` +
       `- endpoint: ${conversation?.endpoint}\n` +
       `- title: ${conversation?.title}\n` +
-      `- exportAt: ${new Date().toTimeString()}\n`;
+      `- exportAt: ${new Date().toISOString()}\n`;
 
     if (includeOptions === true) {
       data += '\n## Options\n';
@@ -314,7 +314,7 @@ export default function useExportConversation({
       `conversationId: ${conversation?.conversationId}\n` +
       `endpoint: ${conversation?.endpoint}\n` +
       `title: ${conversation?.title}\n` +
-      `exportAt: ${new Date().toTimeString()}\n`;
+      `exportAt: ${new Date().toISOString()}\n`;
 
     if (includeOptions === true) {
       data += '\nOptions\n########################\n';
@@ -369,7 +369,7 @@ export default function useExportConversation({
       conversationId: conversation?.conversationId,
       endpoint: conversation?.endpoint,
       title: conversation?.title,
-      exportAt: new Date().toTimeString(),
+      exportAt: new Date().toISOString(),
       branches: exportBranches,
       recursive: recursive,
     };

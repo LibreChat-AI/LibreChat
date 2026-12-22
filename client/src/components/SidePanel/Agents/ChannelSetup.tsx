@@ -16,7 +16,7 @@ const STEPS: { step: SetupStep; label: TranslationKeys }[] = [
 ];
 
 /** Slack opens its app-creation screen with this manifest already filled in. */
-const slackCreateUrl = (manifestText: string): string => {
+export const slackCreateUrl = (manifestText: string): string => {
   try {
     const compact = JSON.stringify(JSON.parse(manifestText));
     return `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(compact)}`;
@@ -27,9 +27,9 @@ const slackCreateUrl = (manifestText: string): string => {
 
 interface ManifestViewProps {
   id: string;
-  loading: boolean;
-  failed: boolean;
-  onRetry: () => void;
+  loading?: boolean;
+  failed?: boolean;
+  onRetry?: () => void;
   text: string;
   copied: boolean;
   onCopy: () => void;
@@ -48,8 +48,8 @@ interface ManifestViewProps {
  */
 export function ManifestView({
   id,
-  loading,
-  failed,
+  loading = false,
+  failed = false,
   onRetry,
   text,
   copied,
@@ -61,35 +61,41 @@ export function ManifestView({
   const localize = useLocalize();
   const [open, setOpen] = useState(defaultOpen);
   const field = (
-    <div className="space-y-2 pt-3">
-      <Label className="sr-only" htmlFor={`${id}-manifest`}>
-        {localize('com_ui_channels_manifest')}
-      </Label>
-      <Textarea id={`${id}-manifest`} rows={fallback ? 8 : 14} value={text} readOnly />
+    /* Named by aria-label: a hidden Label keeps the shared w-full and, positioned absolutely,
+     *  widens a scrolling dialog sideways. */
+    <div className="pt-3">
+      <Textarea
+        id={`${id}-manifest`}
+        aria-label={localize('com_ui_channels_manifest')}
+        rows={fallback ? 8 : 14}
+        value={text}
+        readOnly
+      />
     </div>
   );
   return (
     <>
       {loading && <p role="status">{localize('com_ui_channels_loading')}</p>}
-      {failed && (
+      {failed && onRetry && (
         <ErrorCard
           message={localize('com_ui_channels_manifest_error')}
           action={{ label: localize('com_ui_retry'), onClick: onRetry }}
         />
       )}
       {text !== '' && (
-        <div className="text-sm">
+        <div className="w-full text-sm">
           <div className="flex items-center justify-between gap-2">
             <Button
               type="button"
               variant="inline-link"
+              className="min-w-0 shrink text-start whitespace-normal"
               aria-expanded={open}
               aria-controls={`${id}-manifest-panel`}
               onClick={() => setOpen((value) => !value)}
             >
               <ChevronDown
                 className={cn(
-                  'size-4 transition-transform duration-200 ease-(--resize-ease) motion-reduce:transition-none',
+                  'size-4 shrink-0 transition-transform duration-200 ease-(--resize-ease) motion-reduce:transition-none',
                   !open && '-rotate-90',
                 )}
                 aria-hidden="true"
@@ -98,7 +104,7 @@ export function ManifestView({
                 fallback ? 'com_ui_channels_manifest_fallback' : 'com_ui_channels_manifest',
               )}
             </Button>
-            <div className={copyClassName}>
+            <div className={cn('shrink-0', copyClassName)}>
               <CopyButton
                 isCopied={copied}
                 onClick={onCopy}
@@ -108,7 +114,7 @@ export function ManifestView({
             </div>
           </div>
           <div id={`${id}-manifest-panel`}>
-            {fallback ? open && field : <Collapse open={open}>{field}</Collapse>}
+            <Collapse open={open}>{field}</Collapse>
           </div>
         </div>
       )}
@@ -340,7 +346,6 @@ export function SetupActions({
       {step < 3 ? (
         <Button
           type="button"
-          className="flex-1"
           disabled={busy || (step === 2 && !canActivate)}
           onClick={() => onStep((step + 1) as SetupStep)}
         >
@@ -350,7 +355,6 @@ export function SetupActions({
         <Button
           type="button"
           variant="submit"
-          className="flex-1"
           disabled={busy || alreadyActive || !canActivate}
           onClick={onActivate}
         >

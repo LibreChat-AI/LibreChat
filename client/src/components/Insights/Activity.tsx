@@ -1,33 +1,29 @@
 import { useMemo, useState } from 'react';
-import { BarChart, BarLegend, Dropdown, Radio } from '@librechat/client';
+import { SectionIcons, EmptyState, BarChart, BarLegend, Dropdown, Radio } from '@librechat/client';
 import type { TInsightsPoint, TInsightsResponse } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { bucketLabel, compact, exact } from './format';
 import { useLocalize } from '~/hooks';
-import Card, { Quiet } from './Card';
+import Card from './Card';
 
 type Metric = 'messages' | 'conversations' | 'users' | 'totalTokens';
 
-const metrics: Array<{ value: Metric; label: TranslationKeys; description: TranslationKeys }> = [
+const metrics: Array<{ value: Metric; label: TranslationKeys }> = [
   {
     value: 'messages',
     label: 'com_insights_messages',
-    description: 'com_insights_activity_messages',
   },
   {
     value: 'conversations',
     label: 'com_insights_total_conversations',
-    description: 'com_insights_activity_conversations',
   },
   {
     value: 'users',
     label: 'com_insights_people_short',
-    description: 'com_insights_activity_users',
   },
   {
     value: 'totalTokens',
     label: 'com_insights_total_tokens',
-    description: 'com_insights_activity_tokens',
   },
 ];
 
@@ -76,7 +72,6 @@ export default function Activity({ data, locale }: { data: TInsightsResponse; lo
   return (
     <Card
       title={localize('com_insights_activity')}
-      description={localize(selected.description)}
       action={
         <>
           <Dropdown
@@ -88,7 +83,7 @@ export default function Activity({ data, locale }: { data: TInsightsResponse; lo
             className="@3xl/insights:hidden"
           />
           <div className="hidden items-center gap-3 @3xl/insights:flex">
-            <BarLegend series={[...series].reverse()} />
+            <BarLegend striped series={[...series].reverse()} />
             <Radio
               size="sm"
               value={metric}
@@ -101,9 +96,10 @@ export default function Activity({ data, locale }: { data: TInsightsResponse; lo
       }
     >
       {empty ? (
-        <Quiet>{localize('com_insights_empty_period')}</Quiet>
+        <EmptyState icon={SectionIcons.insights} title={localize('com_insights_empty_period')} />
       ) : (
         <BarChart
+          striped
           categories={categories}
           ticks={ticks}
           series={series}
@@ -116,7 +112,7 @@ export default function Activity({ data, locale }: { data: TInsightsResponse; lo
       )}
       {!empty && (
         <div className="mt-3 @3xl/insights:hidden">
-          <BarLegend series={[...series].reverse()} />
+          <BarLegend striped series={[...series].reverse()} />
         </div>
       )}
     </Card>

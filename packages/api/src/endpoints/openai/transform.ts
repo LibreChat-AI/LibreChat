@@ -166,6 +166,8 @@ export function transformToOpenAIConfig({
     hasModelKwargs = true;
   }
 
+  // These custom gateways always use a different provider's cache contract.
+  delete modelKwargs.prompt_cache_options;
   if (hasModelKwargs) {
     openAIConfig.modelKwargs = modelKwargs;
   }

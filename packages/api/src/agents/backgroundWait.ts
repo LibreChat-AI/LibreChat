@@ -406,7 +406,8 @@ function withTimedOut(content: string, timedOut: boolean): string {
  * Runs a `check_background_task` call, first waiting when it carries `wait_s`.
  * `admit` runs once the wait is over and before anything can claim a result:
  * until then a steer may interrupt the call. An aborted wait returns
- * `{ aborted: true }` without polling, so nothing is claimed for a turn that ends.
+ * `{ aborted: true }` without polling, and so does one that ends while a settled result is
+ * still persisting, so nothing is claimed for a turn that ends.
  */
 export async function checkBackgroundTask(
   params: CheckBackgroundTaskParams & {
@@ -475,6 +476,10 @@ export async function checkBackgroundTask(
     }
   } finally {
     wake.close();
+  }
+  /** Nothing was claimed while the result was still persisting; a result that did arrive was. */
+  if (persisting && isAborted(signal)) {
+    return { aborted: true };
   }
   return { aborted: false, content: withTimedOut(content, outcome === 'timed_out' || persisting) };
 }

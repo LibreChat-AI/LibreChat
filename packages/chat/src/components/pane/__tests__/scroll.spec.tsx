@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import userEvent from '@testing-library/user-event';
 import { ContentTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
@@ -365,6 +366,17 @@ describe('ChatPanel scroll control', () => {
     await waitFor(() => expect(control()).toBeNull());
   });
 
+  it('hands the focus to the composer when it goes with it', async () => {
+    await open();
+    scrollTo(200);
+    const button = await shown();
+    act(() => button.focus());
+    fireEvent.click(button);
+    settle();
+    await waitFor(() => expect(control()).toBeNull());
+    expect(screen.getByRole('textbox')).toHaveFocus();
+  });
+
   it('is drawn in the message column, above the composer and clear of the history', async () => {
     await open();
     scrollTo(600);
@@ -401,6 +413,13 @@ describe('ChatPanel scroll control', () => {
 });
 
 describe('ChatPanel scroll position', () => {
+  it('takes the focus of a click on a message, which the host around it would get', async () => {
+    const { container } = await open();
+    container.tabIndex = -1;
+    await userEvent.click(screen.getByText('Tell me everything'));
+    expect(scroller()).toHaveFocus();
+  });
+
   it('keeps a reader on the end through a late layout and a shorter pane', async () => {
     await open();
     grow(300);

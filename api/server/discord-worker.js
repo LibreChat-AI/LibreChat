@@ -14,5 +14,6 @@ void runDiscordWorker({
   bindDispatch: bindAgentTriggerDispatch,
   start: startWorker,
   stop: stopWorker,
-  port: Number(process.env.PORT ?? 3080),
+  port: process.env.PORT,
+  selfUrl: process.env.AGENT_TRIGGERS_SELF_URL,
 });

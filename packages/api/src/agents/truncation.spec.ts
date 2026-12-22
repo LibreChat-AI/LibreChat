@@ -5,6 +5,9 @@ import {
   getModelCallEnding,
   recordModelTruncation,
   settleOutputTruncation,
+  isOutputTruncationError,
+  dropUnresolvedToolCallParts,
+  stripUnresolvedToolCallParts,
 } from './truncation';
 
 /** A streamed Gemini turn as the SDK aggregates it: each chunk carries its candidate's fields. */
@@ -121,6 +124,73 @@ describe('getModelCallEnding', () => {
     ]);
     expect(getModelCallEnding(studio)).toBe(expected);
     expect(getModelCallEnding(vertex)).toBe(expected);
+  });
+
+  it.each([
+    [
+      'OpenAI finish_reason content_filter',
+      { content: 'We the People...', response_metadata: { finish_reason: 'content_filter' } },
+    ],
+    [
+      'OpenAI Responses incomplete_details content_filter',
+      {
+        content: 'Partial answer',
+        response_metadata: {
+          status: 'incomplete',
+          incomplete_details: { reason: 'content_filter' },
+        },
+      },
+    ],
+    [
+      'Azure content_filter_results with a filtered category',
+      {
+        content: 'Partial answer',
+        response_metadata: {
+          finish_reason: 'stop',
+          content_filter_results: {
+            hate: { filtered: false, severity: 'safe' },
+            protected_material_text: { filtered: true, detected: true },
+          },
+        },
+      },
+    ],
+    [
+      'Google partial answer stopped by SAFETY',
+      { content: 'Partial answer', response_metadata: { finishReason: 'SAFETY' } },
+    ],
+    [
+      'Google partial answer with promptFeedback blockReason',
+      {
+        content: 'Partial answer',
+        response_metadata: { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } },
+      },
+    ],
+  ])('judges %s as filtered', (_label, output) => {
+    expect(getModelCallEnding(output)).toBe('filtered');
+  });
+
+  it('ignores Azure content_filter_results when no category was filtered', () => {
+    expect(
+      getModelCallEnding({
+        content: 'Normal answer',
+        response_metadata: {
+          finish_reason: 'stop',
+          content_filter_results: {
+            hate: { filtered: false, severity: 'safe' },
+            violence: { filtered: false, severity: 'safe' },
+          },
+        },
+      }),
+    ).toBe('complete');
+  });
+
+  it('judges an answerless Google blockReason as refused', () => {
+    expect(
+      getModelCallEnding({
+        content: '',
+        response_metadata: { promptFeedback: { blockReason: 'SAFETY' } },
+      }),
+    ).toBe('refused');
   });
 
   it.each([
@@ -246,6 +316,14 @@ describe('settleOutputTruncation', () => {
     expect(parts).toHaveLength(2);
   });
 
+  it('finishes a content-filtered reply as content_filter without touching the content', () => {
+    const parts: TruncationContentPart[] = [{ type: 'text', text: 'We the People...' }];
+    expect(settleOutputTruncation({ calls: { 'agent=a': 'filtered' } }, parts)).toEqual({
+      finish_reason: 'content_filter',
+    });
+    expect(parts).toHaveLength(1);
+  });
+
   it('leaves a run that was not truncated unstamped', () => {
     const parts: TruncationContentPart[] = [think];
     expect(settleOutputTruncation({ calls: { 'agent=a': 'complete' } }, parts)).toBeUndefined();
@@ -280,5 +358,98 @@ describe('settleOutputTruncation', () => {
       settleOutputTruncation({ calls: { 'agent=a': 'exhausted' } }, parts, { continued: true }),
     ).toEqual({ finish_reason: 'stop' });
     expect(parts[parts.length - 1]).toEqual({ type: 'error', error: code });
+  });
+});
+
+describe('truncated tool call cleanup', () => {
+  const makeTruncationError = () =>
+    Object.assign(
+      new Error(
+        'The model response was truncated at the maximum output token limit before the tool call arguments were complete (tool call: bash_tool).',
+      ),
+      { name: 'OutputTruncationError', stopReason: 'length', toolCallNames: ['bash_tool'] },
+    );
+
+  it('detects OutputTruncationError directly and through a cause chain', () => {
+    const direct = makeTruncationError();
+    expect(isOutputTruncationError(direct)).toBe(true);
+    expect(isOutputTruncationError(new Error('outer', { cause: direct }))).toBe(true);
+    expect(isOutputTruncationError(new Error('other'))).toBe(false);
+    expect(isOutputTruncationError(null)).toBe(false);
+  });
+
+  it('strips unresolved failed/cancelled tool calls before history replay without mutating inputs', () => {
+    const completed = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'c1',
+        name: 'search',
+        args: '{"q":"a"}',
+        output: 'ok',
+        runStepStatus: 'completed',
+      },
+    };
+    const failedWithOutput = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'c2',
+        name: 'search',
+        args: '{"q":"b"}',
+        output: 'Error: failed',
+        runStepStatus: 'failed',
+      },
+    };
+    const truncated = {
+      type: 'tool_call',
+      tool_call: { id: 'c3', name: 'bash_tool', args: '', runStepStatus: 'failed' },
+    };
+    const cancelled = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'c4',
+        name: 'bash_tool',
+        args: '{"cmd":"sleep 60"}',
+        runStepStatus: 'cancelled',
+      },
+    };
+    const legacy = {
+      type: 'tool_call',
+      tool_call: { id: 'c5', name: 'legacy_tool', args: '{}' },
+    };
+    const clientDelegated = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'c6',
+        name: 'client_tool',
+        args: '{}',
+        clientToolCall: true,
+        runStepStatus: 'failed',
+      },
+    };
+    const preamble = { type: 'text', text: 'Working on it.', tool_call_ids: ['c3'] };
+    const content = [
+      completed,
+      failedWithOutput,
+      preamble,
+      truncated,
+      cancelled,
+      legacy,
+      clientDelegated,
+    ];
+    const message = { role: 'assistant', content };
+
+    expect(dropUnresolvedToolCallParts(message)).toBe(true);
+    expect(content).toHaveLength(7);
+    expect(preamble.tool_call_ids).toEqual(['c3']);
+    expect(message.content).toEqual([
+      completed,
+      failedWithOutput,
+      { type: 'text', text: 'Working on it.' },
+      legacy,
+      clientDelegated,
+    ]);
+
+    const clean = [{ role: 'assistant', content: [completed] }];
+    expect(stripUnresolvedToolCallParts(clean)).toBe(clean);
   });
 });

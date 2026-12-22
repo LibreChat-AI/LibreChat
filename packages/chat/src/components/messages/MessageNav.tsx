@@ -12,6 +12,7 @@ import {
 } from '@librechat/client';
 import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
+import { withoutMarkers } from '../../core/markdown/markers';
 import { parseWakeupMessage } from '../../core/parts/wakeup';
 import { useMessagesHost } from '../../react/messages/host';
 import { useChatContext } from '../../react/chat/context';
@@ -54,6 +55,8 @@ export function extractPreviewFromContent(content?: StoredContentPart[]): string
 }
 
 const PREVIEW_LIMIT = 80;
+/** How much of a reply is read for its preview, so a long one costs no more than a short one. */
+const PREVIEW_SOURCE = 2000;
 
 function truncatePreview(text: string): string {
   return text.slice(0, PREVIEW_LIMIT) + (text.length > PREVIEW_LIMIT ? '...' : '');
@@ -77,7 +80,9 @@ export function buildEntry(id: string, msg: TMessage, node?: HTMLElement): Messa
     node?.querySelector('[data-system-turn]') != null ||
     parseWakeupMessage(msg)?.kind === 'background_tool';
   const raw = msg.text?.trim() ? msg.text : extractPreviewFromContent(msg.content);
-  const trimmed = raw.trim();
+  const trimmed = (
+    msg.isCreatedByUser ? raw : withoutMarkers(raw.trimStart().slice(0, PREVIEW_SOURCE))
+  ).trim();
   /** Image-, tool-call- and reasoning-only messages carry no text part at all,
    *  so the message alone yields nothing to say. Their rendered body does say
    *  something, and reading it is what keeps a settled message from being

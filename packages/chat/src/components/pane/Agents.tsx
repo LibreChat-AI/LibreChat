@@ -9,22 +9,85 @@ import type { UseInfiniteQueryResult } from '@tanstack/react-query';
 import type { Context, ReactElement, ReactNode } from 'react';
 import type { MenuItemProps } from '@librechat/client';
 import type { ChatBackend } from '../../core/transport/backend';
+import type { ChatTarget } from './target';
 import { ProtectedImageContext, useMediaBase } from '../../react/parts/media';
 import { isLocalImagePath, toAbsoluteFilePath } from '../../core/media';
+import { agentTarget, sameTarget } from './target';
+import { useSpecLabel } from './config';
 import { backendId } from './backend';
 
+const noOptions: readonly ChatTargetOption[] = [];
+
 export type AgentPickerProps = {
-  backend: Pick<ChatBackend, 'listAgents'>;
+  backend: Pick<ChatBackend, 'listAgents' | 'getStartupConfig'>;
   sessionKey: string;
-  /** The selected agent's id, or `''` before one is chosen. */
-  value: string;
-  onChange: (id: string) => void;
+  /** What the next turn runs against, or `null` before anything is chosen. */
+  value: ChatTarget | null;
+  /** The host's own choices, listed above the reader's agents. */
+  options?: readonly ChatTargetOption[];
+  describe?: ChatPanelDescribe;
+  /** `known` is whether the choice came from the reader's agents. */
+  onChange: (target: ChatTarget, known: boolean) => void;
+  /** Rows at the end of the menu, as Ariakit menu items. */
+  children?: ReactNode;
 };
 
-type AgentListProps = Pick<AgentPickerProps, 'backend' | 'sessionKey'>;
+/** One choice a host adds to the panel's picker. */
+export type ChatTargetOption = {
+  target: ChatTarget;
+  label: string;
+  /** A line of text under the label. */
+  description?: string;
+  icon?: ReactNode;
+};
+
+/** Describes one of the reader's agents in the picker. */
+export type ChatPanelDescribe = (
+  agent: Agent,
+) => Pick<ChatTargetOption, 'description' | 'icon'> | undefined;
+
+/** A row of the menu whose label has a line of text under it, which a screen reader hears as the
+ *  row's description. */
+function describedRow({
+  label,
+  description,
+  icon,
+}: Omit<ChatTargetOption, 'target'>): MenuItemProps {
+  if (!description) {
+    return { label, icon };
+  }
+  return {
+    label,
+    ariaLabel: label,
+    render: (props) => (
+      <div {...props} aria-description={description}>
+        {icon != null && (
+          <span className="size-theme-icon me-2 shrink-0 [&>svg]:size-full" aria-hidden="true">
+            {icon}
+          </span>
+        )}
+        <span className="flex min-w-0 flex-col">
+          <span dir="auto">{label}</span>
+          <span dir="auto" className="text-text-secondary max-w-xs text-xs">
+            {description}
+          </span>
+        </span>
+      </div>
+    ),
+  };
+}
+
+type AgentListProps = { backend: Pick<ChatBackend, 'listAgents'>; sessionKey: string };
+
+/** Where one agent read on its own is cached. */
+export const agentKey = (
+  backend: object,
+  sessionKey: string,
+  agentId: string | undefined,
+): unknown[] => [QueryKeys.agent, backendId(backend), sessionKey, agentId];
 
 /** The reader's agents, page by page. Every reader of it in a panel shares one request. */
-function useAgentList({
+export function useAgentList({
   backend,
   sessionKey,
 }: AgentListProps): UseInfiniteQueryResult<AgentListResponse> {
@@ -109,29 +172,56 @@ export function AgentPicker({
   backend,
   sessionKey,
   value,
+  options: added = noOptions,
+  describe,
   onChange,
+  children,
 }: AgentPickerProps): ReactElement {
   const localize = useLocalize();
   const menuId = useId();
   const [open, setOpen] = useState(false);
   const agents = useAgentList({ backend, sessionKey });
   const options = useMemo(() => {
-    const names = new Map<string, string>();
+    const byId = new Map<string, Agent>();
     for (const page of agents.data?.pages ?? []) {
-      for (const agent of page.data) names.set(agent.id, agent.name || agent.id);
+      for (const agent of page.data) byId.set(agent.id, agent);
     }
-    return Array.from(names);
+    return Array.from(byId.values());
   }, [agents.data]);
-  const selected = options.find(([id]) => id === value)?.[1];
+  const picked = added.find(({ target }) => sameTarget(target, value));
+  /* An agent the loaded pages do not hold was read on its own when it was chosen. */
+  const { data: read } = useQuery<Agent>({
+    queryKey: agentKey(backend, sessionKey, value?.agentId),
+    enabled: false,
+  });
+  const spec = useSpecLabel(backend, picked ? undefined : value?.spec);
+  const listed = options.find(({ id }) => id === value?.agentId);
+  const agentName = listed ? listed.name || listed.id : read?.name;
+  /* A spec's own name is an identifier, so it stands in only once there is no label to wait for. */
+  const waiting = value?.spec != null && spec === undefined;
+  const plain = waiting || value?.agentId ? undefined : (spec ?? value?.spec ?? value?.model);
+  const selected = picked?.label ?? agentName ?? plain ?? undefined;
   const label = localize('com_ui_select_agent');
 
-  const items: MenuItemProps[] = options.map(([id, name]) => ({
-    id,
-    label: name,
-    ariaChecked: id === value,
+  const items: MenuItemProps[] = added.map(({ target, ...shown }) => ({
+    ...describedRow(shown),
+    ariaChecked: sameTarget(target, value),
     ariaRole: 'menuitemradio',
-    onClick: () => onChange(id),
+    onClick: () => onChange(target, false),
   }));
+  if (added.length > 0) {
+    items.push({ separate: true });
+  }
+  for (const agent of options) {
+    const { id, name } = agent;
+    items.push({
+      ...describedRow({ label: name || id, ...describe?.(agent) }),
+      id,
+      ariaChecked: id === value?.agentId && !picked,
+      ariaRole: 'menuitemradio',
+      onClick: () => onChange(agentTarget(id), true),
+    });
+  }
   if (agents.isFetching) {
     items.push({ label: localize('com_ui_loading'), disabled: true });
   } else if (agents.isError) {
@@ -180,6 +270,13 @@ export function AgentPicker({
           }
         />
       }
-    />
+    >
+      {children && (
+        <>
+          <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
+          {children}
+        </>
+      )}
+    </DropdownPopup>
   );
 }

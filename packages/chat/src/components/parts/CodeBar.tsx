@@ -7,6 +7,7 @@ import DownloadButton from './DownloadButton';
 import useCopyCode from './useCopyCode';
 import { NAV_CLEARANCE } from './rows';
 import CopyButton from './CopyButton';
+import WrapButton from './WrapButton';
 import { classes } from './classes';
 import LangIcon from './LangIcon';
 
@@ -27,6 +28,9 @@ export interface CodeBarProps {
   blockIndex?: number;
   allowExecution?: boolean;
   codeRef: RefObject<HTMLElement>;
+  /** Whether long lines wrap. The bar offers the toggle only where `onWrap` is given. */
+  isWrapped?: boolean;
+  onWrap?: () => void;
   /** Draws the run button, for a host that can execute code. Without it the bar has none. */
   renderRun?: (props: RunCodeProps) => ReactNode;
 }
@@ -38,6 +42,8 @@ const CodeBar: React.NamedExoticComponent<CodeBarProps> = React.memo(
     codeRef,
     blockIndex,
     renderRun,
+    onWrap,
+    isWrapped = false,
     plugin = null,
     allowExecution = true,
   }: CodeBarProps) => {
@@ -63,6 +69,7 @@ const CodeBar: React.NamedExoticComponent<CodeBarProps> = React.memo(
             {allowExecution === true && renderRun?.({ lang, codeRef, blockIndex })}
             {error !== true && (
               <>
+                {onWrap && <WrapButton isWrapped={isWrapped} onClick={onWrap} />}
                 <DownloadButton
                   isDownloaded={isDownloaded}
                   iconOnly

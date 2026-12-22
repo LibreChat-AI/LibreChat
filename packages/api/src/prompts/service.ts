@@ -113,6 +113,11 @@ export interface PromptService {
       readonly loadedRevision?: PromptRecord | null;
     }>,
   ): Promise<MakePromptProductionResult>;
+  /**
+   * Rejects a `groupId` that is not the revision's own group, and a revision that
+   * neither `loadedRevision` nor the store can supply. A `loadedRevision` deleted
+   * since the access check still finishes its own group's last-revision cleanup.
+   */
   deletePrompt(input: {
     readonly groupId: string;
     readonly promptId: string;
@@ -154,6 +159,10 @@ function readOnly(source: PromptGroupRecord['source']): PromptServiceResult<neve
 function isExternal(group: PromptGroupRecord): boolean {
   return group.source !== 'native';
 }
+
+/** A Marketplace copy a security takedown disabled is not readable through the prompt library. */
+const isDisabled = (group: PromptGroupRecord | null): boolean =>
+  group?.marketplace?.disabled === true;
 
 function inspect(
   input: Parameters<typeof inspectPromptContent>[0],
@@ -249,6 +258,9 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
     },
 
     async getPrompts({ groupId, filters }) {
+      if (isDisabled(await readGroup(groupId))) {
+        return [];
+      }
       // Keyed by groupId against the native `Prompt` collection: a Langfuse group has no
       // rows there, so this already resolves to `[]` for one without a source check.
       const prompts = await withPromptStage('read', () => store.getPrompts(groupId));
@@ -325,7 +337,7 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
 
     async getPromptGroup({ groupId, loadedGroup, filters }) {
       const group = await readGroup(groupId, loadedGroup);
-      if (group == null) {
+      if (group == null || isDisabled(group)) {
         return null;
       }
       return (
@@ -338,7 +350,7 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
 
     async getPrompt({ promptId, loadedRevision, filters }) {
       const revision = await readPrompt(promptId, loadedRevision);
-      if (revision == null) {
+      if (revision == null || isDisabled(await readGroup(revision.groupId))) {
         return null;
       }
       return inspect({ prompt: revision }, filters) ?? { ok: true, value: revision };
@@ -390,13 +402,20 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
         return unsupported('deletePrompt');
       }
       const revision = await readPrompt(input.promptId, input.loadedRevision);
-      if (revision != null) {
-        const group = await readGroup(revision.groupId);
-        if (group != null && isExternal(group)) {
-          return readOnly(group.source);
-        }
+      if (revision == null) {
+        return invalidInput('Prompt not found');
       }
-      return { ok: true, value: await store.deletePrompt(input) };
+      if (revision.groupId !== input.groupId) {
+        return invalidInput('Prompt does not belong to the given group');
+      }
+      const group = await readGroup(revision.groupId);
+      if (group != null && isExternal(group)) {
+        return readOnly(group.source);
+      }
+      return {
+        ok: true,
+        value: await store.deletePrompt({ groupId: revision.groupId, promptId: revision._id }),
+      };
     },
 
     async deletePromptGroup({ groupId, loadedGroup, collectPromptIds }) {

@@ -1,4 +1,10 @@
-import { SCHEDULE_APPROVAL_REASON, SUBSCRIPTION_APPROVAL_REASON } from 'librechat-data-provider';
+import {
+  skillEditTitle,
+  skillChangeTitle,
+  SCHEDULE_APPROVAL_REASON,
+  HOOK_FAILURE_APPROVAL_REASON,
+  SUBSCRIPTION_APPROVAL_REASON,
+} from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 
 const MAX_PREVIEW_CHARS = 16 * 1024;
@@ -7,6 +13,8 @@ const MAX_BATCH_PREVIEW_CHARS = 64 * 1024;
 const MAX_TARGET_CHARS = 1024;
 const MAX_DESCRIPTION_CHARS = 1024;
 const MAX_TOOL_NAME_CHARS = 256;
+/** Mirrors `SKILL_FILE_PREFIX` in `@librechat/api`. */
+const SKILL_FILE_PREFIX = 'skills/';
 
 export interface ApprovalPreview {
   kind: 'command' | 'create' | 'edit' | 'generic';
@@ -14,6 +22,8 @@ export interface ApprovalPreview {
   description?: string;
   target?: string;
   workspace?: string;
+  /** Set when a create or edit writes a file of this skill; `body` is then a diff of the change. */
+  skill?: string;
   body: string;
   truncated: boolean;
 }
@@ -23,20 +33,23 @@ const CONTROL_CHARACTERS =
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/g;
 /* eslint-enable no-control-regex */
 
+type ApprovalDescriptionKey =
+  | 'com_ui_approval_schedule_owner'
+  | 'com_ui_approval_subscription_owner'
+  | 'com_ui_approval_hook_failed';
+
 /** Explanations the server sends as a code, keyed to the copy that says each in the reader's
  *  language. Any other description is the tool's own wording and is shown as sent. */
-const DESCRIPTION_KEYS = new Map<
-  string,
-  'com_ui_approval_schedule_owner' | 'com_ui_approval_subscription_owner'
->([
+const DESCRIPTION_KEYS = new Map<string, ApprovalDescriptionKey>([
   [SCHEDULE_APPROVAL_REASON, 'com_ui_approval_schedule_owner'],
   [SUBSCRIPTION_APPROVAL_REASON, 'com_ui_approval_subscription_owner'],
+  [HOOK_FAILURE_APPROVAL_REASON, 'com_ui_approval_hook_failed'],
 ]);
 
 /** The translation key for a coded approval description, or `undefined` for one shown as sent. */
 export function approvalDescriptionKey(
   description: string | undefined,
-): 'com_ui_approval_schedule_owner' | 'com_ui_approval_subscription_owner' | undefined {
+): ApprovalDescriptionKey | undefined {
   return description == null ? undefined : DESCRIPTION_KEYS.get(description);
 }
 
@@ -125,6 +138,88 @@ function stringifyArguments(args: unknown): string {
   }
 }
 
+/** The skill a `skills/{name}/...` path belongs to. */
+function skillOf(path: string | undefined): string | undefined {
+  if (path == null || !path.startsWith(SKILL_FILE_PREFIX)) {
+    return undefined;
+  }
+  return path.slice(SKILL_FILE_PREFIX.length).split('/')[0] || undefined;
+}
+
+function jsonValue(value: unknown): unknown {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+/** One side of a change as diff rows: an empty side has none, and a trailing newline ends a row. */
+const rows = (text: string, marker: '+' | '-'): string[] =>
+  text
+    ? text
+        .replace(/\n$/, '')
+        .split('\n')
+        .map((line) => `${marker}${line}`)
+    : [];
+
+/** A bare `@@` opens each change and every row keeps its marker, so no line of the file can be
+ *  read as a header, whatever it says. */
+const hunk = (removed: string, added: string): string =>
+  ['@@', ...rows(removed, '-'), ...rows(added, '+')].join('\n');
+
+/** The change a create or an edit proposes, as diff text, or `undefined` when its arguments name
+ *  none, a create overwrites a file, or one of its edits replaces every match. An edit reads the
+ *  way the tool reads it: `edits` (which models may send as JSON text) or a single `old_text` and
+ *  `new_text`. */
+function changeDiff(
+  kind: ApprovalPreview['kind'],
+  args: Record<string, unknown>,
+): { body: string; title?: string } | undefined {
+  let title = skillEditTitle(args.title);
+  if (kind === 'create') {
+    if (args.overwrite === true) {
+      return undefined;
+    }
+    const content = stringField(args, 'content');
+    return content ? { body: hunk('', content), title } : undefined;
+  }
+  const list = 'edits' in args ? jsonValue(args.edits) : [args];
+  if (!Array.isArray(list)) {
+    return undefined;
+  }
+  const hunks: string[] = [];
+  for (const item of list) {
+    const edit = jsonValue(item);
+    if (typeof edit !== 'object' || edit === null) {
+      continue;
+    }
+    const {
+      old_text: removed,
+      new_text: added,
+      replace_all: all,
+    } = edit as Record<string, unknown>;
+    /** A diff of one match would understate an edit that replaces every match, so that edit keeps
+     *  the argument preview, which shows the flag. */
+    if (all === true) {
+      return undefined;
+    }
+    if (typeof removed === 'string' && typeof added === 'string' && (removed || added)) {
+      /** Rows drop a final newline, so an edit that only adds or removes one would read as no
+       *  change; it keeps the argument preview, where the newline shows. */
+      if (removed !== added && removed.replace(/\n$/, '') === added.replace(/\n$/, '')) {
+        return undefined;
+      }
+      title ??= skillChangeTitle(removed, added);
+      hunks.push(hunk(removed, added));
+    }
+  }
+  return hunks.length > 0 ? { body: hunks.join('\n'), title } : undefined;
+}
+
 /** Build a bounded, inert preview from the exact effective arguments in the interrupt. */
 export function buildApprovalPreview(
   request: Agents.ToolApprovalRequest,
@@ -146,11 +241,20 @@ export function buildApprovalPreview(
   } else if (request.source === 'librechat_code' && request.name === 'create_file' && parsed) {
     kind = 'create';
     target = stringField(parsed, 'path', 'file_path') || undefined;
-    rawBody = stringField(parsed, 'content') || stringifyArguments(request.arguments);
+    /** Contents alone would read as a new file, so an overwrite shows its arguments and flag. */
+    rawBody =
+      (parsed.overwrite !== true && stringField(parsed, 'content')) ||
+      stringifyArguments(request.arguments);
   } else if (request.source === 'librechat_code' && request.name === 'edit_file' && parsed) {
     kind = 'edit';
     target = stringField(parsed, 'path', 'file_path') || undefined;
     rawBody = stringifyArguments(parsed.edits ?? parsed);
+  }
+
+  /** A write to a skill's files reads as a change to that skill, in the diff the tool call shows. */
+  const diff = skillOf(target) != null && parsed != null ? changeDiff(kind, parsed) : undefined;
+  if (diff != null) {
+    rawBody = diff.body;
   }
 
   const totalBudget = Math.max(0, maxChars);
@@ -164,10 +268,11 @@ export function buildApprovalPreview(
     ? boundApprovalLabel(workspace, Math.min(MAX_TARGET_CHARS, remainingBudget))
     : undefined;
   remainingBudget = Math.max(0, remainingBudget - (boundedWorkspace?.label.length ?? 0));
+  const description = diff == null ? request.description : diff.title;
   const boundedDescription =
-    request.description == null
+    description == null
       ? undefined
-      : boundApprovalLabel(request.description, Math.min(MAX_DESCRIPTION_CHARS, remainingBudget));
+      : boundApprovalLabel(description, Math.min(MAX_DESCRIPTION_CHARS, remainingBudget));
   remainingBudget = Math.max(0, remainingBudget - (boundedDescription?.label.length ?? 0));
   const boundedTarget =
     target == null
@@ -175,12 +280,15 @@ export function buildApprovalPreview(
       : boundApprovalLabel(target, Math.min(MAX_TARGET_CHARS, remainingBudget));
   remainingBudget = Math.max(0, remainingBudget - (boundedTarget?.label.length ?? 0));
   const boundedBody = boundPreview(rawBody, remainingBudget);
+  /** From the bounded label, so the name is shown with its controls revealed like the path. */
+  const skill = diff != null ? skillOf(boundedTarget?.label) : undefined;
   return {
     kind,
     toolName: boundedToolName.label,
     description: boundedDescription?.label,
     target: boundedTarget?.label,
     ...(boundedWorkspace?.label && { workspace: boundedWorkspace.label }),
+    ...(skill != null && { skill }),
     body: boundedBody.body,
     truncated:
       boundedBody.truncated ||

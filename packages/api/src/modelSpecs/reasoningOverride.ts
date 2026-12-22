@@ -23,6 +23,7 @@ import {
   historyRevision,
   prepareHistoryBranch,
 } from '~/messages/history';
+import { isTriggered } from '~/agents/chat/origin';
 
 /** Override keys whose level also turns thinking on. */
 const THINKING_LEVEL_KEYS: ReadonlySet<string> = new Set([
@@ -333,7 +334,6 @@ async function loadBranchReasoningOverride(
 export async function applyRequestReasoningOverride<T extends EndpointOption>(
   req: BranchReasoningRequest & {
     reasoningOverrideBase?: ReasoningOverrideBase;
-    _isAgentTrigger?: boolean;
     body: BranchReasoningRequest['body'] & {
       endpointOption: T;
       reasoningOverride?: unknown;
@@ -382,7 +382,7 @@ export async function applyRequestReasoningOverride<T extends EndpointOption>(
   };
   const replayed =
     req.resumeReplayed === true ||
-    (req._isAgentTrigger === true && req.body.agentContinuationAdmission != null);
+    (isTriggered(req) && req.body.agentContinuationAdmission != null);
   const request = parseReasoningOverrideRequest(raw);
   if (!request.ok) {
     return replayed ? stripReplayedOverride() : false;

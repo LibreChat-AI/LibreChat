@@ -24,13 +24,16 @@ export interface LimiterDependencies<Score extends string | number = string> {
 interface Policy {
   namespace: string;
   window: string | number;
-  max: string | number;
+  /** A function reads the limit per request, so it can follow live config. */
+  max: string | number | ((req: Request) => number);
   message?: (minutes: number) => string;
   type?: ViolationTypes;
   score?: string;
   limiter?: string;
   key?: (req: Request) => string | undefined;
   skip?: (req: Request) => boolean;
+  /** Counts only requests that end in an error, such as lookups that found nothing. */
+  onlyFailed?: boolean;
   handler?: (req: Request, res: Response) => Promise<void>;
   redirect?: (req: Request, res: Response) => boolean;
 }
@@ -47,17 +50,18 @@ export function createLimiter(
     `Too many attempts, please try again after ${windowInMinutes} minute(s)`;
   return rateLimit({
     windowMs,
-    max: Number(policy.max),
+    max: typeof policy.max === 'function' ? policy.max : Number(policy.max),
     keyGenerator: (policy.key ?? deps.removePorts) as (req: Request) => string,
     store: deps.limiterCache(policy.namespace),
     ...(policy.skip && { skip: policy.skip }),
+    ...(policy.onlyFailed && { skipSuccessfulRequests: true }),
     handler:
       policy.handler ??
       (async (req: Request, res: Response) => {
         if (policy.type && deps.logViolation) {
           const details = {
             type: policy.type,
-            max: policy.max,
+            max: typeof policy.max === 'function' ? policy.max(req) : policy.max,
             windowInMinutes,
             ...(policy.limiter && { limiter: policy.limiter }),
           };

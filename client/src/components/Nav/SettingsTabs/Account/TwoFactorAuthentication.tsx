@@ -254,7 +254,7 @@ const TwoFactorAuthentication: React.FC = () => {
         buttonRef={buttonRef}
       />
 
-      <OGDialogContent className="w-11/12 max-w-lg p-6">
+      <OGDialogContent className="w-11/12 max-w-lg">
         <div id="two-factor-authentication-dialog" className="space-y-6">
           <OGDialogHeader>
             <OGDialogTitle className="mb-2 flex items-center gap-3 text-2xl font-bold">

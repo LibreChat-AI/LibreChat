@@ -5,19 +5,19 @@ import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { AgentForm, StringOption } from '~/common';
-import { Disclosure, RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
+import { Disclosure, Rows, Section } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
-import { validateEmail, getModelLabel, cn } from '~/utils';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { useProviderIcon } from '~/hooks/Endpoint';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
+import { getModelLabel, cn } from '~/utils';
 import Instructions from './Instructions';
 import FileContext from './FileContext';
 import AgentAvatar from './AgentAvatar';
@@ -85,6 +85,7 @@ export default function AgentConfig({
       id="provider"
       type="button"
       onClick={() => setActivePanel(Panel.model)}
+      aria-labelledby="agent-model-label provider-value"
       title={modelDisplayName}
       className={cn(
         'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-ring-primary relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
@@ -102,7 +103,9 @@ export default function AgentConfig({
             />
           </div>
         )}
-        <span className="truncate">{modelDisplayName || localize('com_ui_select_model')}</span>
+        <span id="provider-value" className="truncate">
+          {modelDisplayName || localize('com_ui_select_model')}
+        </span>
       </div>
     </button>
   );
@@ -181,11 +184,15 @@ export default function AgentConfig({
   const modelField = (
     <div className="flex min-w-0 flex-col">
       <Label
+        id="agent-model-label"
         variant="secondary"
         className="text-2xs mb-1 block font-medium tracking-wide uppercase"
         htmlFor="provider"
       >
-        {localize('com_ui_model')} <span className="text-text-destructive">*</span>
+        {localize('com_ui_model')}{' '}
+        <span className="text-text-destructive" aria-hidden="true">
+          *
+        </span>
       </Label>
       {modelButton}
     </div>
@@ -193,13 +200,21 @@ export default function AgentConfig({
   const categoryField = (
     <div className="flex flex-col">
       <Label
+        id="agent-category-label"
         variant="secondary"
         className="text-2xs mb-1 block font-medium tracking-wide uppercase"
         htmlFor="category-selector"
       >
-        {localize('com_ui_category')} <span className="text-text-destructive">*</span>
+        {localize('com_ui_category')}{' '}
+        <span className="text-text-destructive" aria-hidden="true">
+          *
+        </span>
       </Label>
-      <AgentCategorySelector className="w-full rounded-lg" />
+      <AgentCategorySelector
+        className="w-full rounded-lg"
+        labelledBy="agent-category-label"
+        required={true}
+      />
     </div>
   );
   const modelFields = (
@@ -239,84 +254,6 @@ export default function AgentConfig({
       <Starters />
     </>
   );
-  const supportContact = (
-    <div className={workspace ? 'grid gap-2 sm:grid-cols-2' : 'space-y-2'}>
-      <Controller
-        name="support_contact.name"
-        control={control}
-        rules={{
-          minLength: {
-            value: 3,
-            message: localize('com_ui_support_contact_name_min_length', { minLength: 3 }),
-          },
-        }}
-        render={({ field, fieldState: { error } }) => (
-          <div className="flex flex-col">
-            <Input
-              {...field}
-              value={field.value ?? ''}
-              className={cn(
-                !workspace && fieldClass,
-                !workspace && error && 'border-border-destructive border-2',
-              )}
-              id="support-contact-name"
-              type="text"
-              placeholder={localize('com_ui_support_contact_name_placeholder')}
-              aria-label={localize('com_ui_support_contact_name')}
-              aria-invalid={error ? 'true' : 'false'}
-              aria-describedby={error ? 'support-contact-name-error' : undefined}
-            />
-            {!workspace && error && (
-              <span
-                id="support-contact-name-error"
-                className="text-text-destructive mt-1 text-xs"
-                role="alert"
-                aria-live="polite"
-              >
-                {error.message}
-              </span>
-            )}
-          </div>
-        )}
-      />
-      <Controller
-        name="support_contact.email"
-        control={control}
-        rules={{
-          validate: (value) =>
-            validateEmail(value ?? '', localize('com_ui_support_contact_email_invalid')),
-        }}
-        render={({ field, fieldState: { error } }) => (
-          <div className="flex flex-col">
-            <Input
-              {...field}
-              value={field.value ?? ''}
-              className={cn(
-                !workspace && fieldClass,
-                !workspace && error && 'border-border-destructive border-2',
-              )}
-              id="support-contact-email"
-              type="email"
-              placeholder={localize('com_ui_support_contact_email_placeholder')}
-              aria-label={localize('com_ui_support_contact_email')}
-              aria-invalid={error ? 'true' : 'false'}
-              aria-describedby={error ? 'support-contact-email-error' : undefined}
-            />
-            {!workspace && error && (
-              <span
-                id="support-contact-email-error"
-                className="text-text-destructive mt-1 text-xs"
-                role="alert"
-                aria-live="polite"
-              >
-                {error.message}
-              </span>
-            )}
-          </div>
-        )}
-      />
-    </div>
-  );
   const details = (
     <>
       {/* CHANNELS: where else people can talk to the agent */}
@@ -324,17 +261,6 @@ export default function AgentConfig({
 
       {/* EVENTS: what outside events start a run of the agent */}
       {events}
-
-      {/* SUPPORT CONTACT */}
-      <div className="mb-3 flex flex-col">
-        <Label
-          variant="secondary"
-          className="text-2xs mb-1 block font-medium tracking-wide uppercase"
-        >
-          {localize('com_ui_support_contact')}
-        </Label>
-        {supportContact}
-      </div>
     </>
   );
 
@@ -357,11 +283,17 @@ export default function AgentConfig({
               {nameField}
               <div className="col-start-2 flex flex-col gap-1 sm:col-start-3 sm:row-start-1">
                 <FieldLabel
+                  id="agent-category-label"
                   htmlFor="category-selector"
                   label={localize('com_ui_category')}
                   required={true}
                 />
-                <AgentCategorySelector className="w-full" variant="field" />
+                <AgentCategorySelector
+                  className="w-full"
+                  variant="field"
+                  labelledBy="agent-category-label"
+                  required={true}
+                />
               </div>
               <div className="col-span-full sm:col-span-2 sm:col-start-2">{descriptionField}</div>
             </div>
@@ -415,38 +347,14 @@ export default function AgentConfig({
             <Rows>{tools}</Rows>
           </Section>
 
-          <Section title={localize('com_agents_editor_access')}>
-            <Rows>
-              {channels}
-              {events}
-              <div className="pb-2">
-                <RowHead label={localize('com_ui_support_contact')}>
-                  {/* Both fields' messages share the heading line, so the inputs never move. */}
-                  {(errors.support_contact?.name ?? errors.support_contact?.email) != null && (
-                    <span
-                      role="alert"
-                      className="text-status-error truncate text-xs"
-                      title={
-                        errors.support_contact?.name?.message ??
-                        errors.support_contact?.email?.message
-                      }
-                    >
-                      <span id="support-contact-name-error">
-                        {errors.support_contact?.name?.message}
-                      </span>
-                      {errors.support_contact?.name != null && errors.support_contact?.email != null
-                        ? ' · '
-                        : null}
-                      <span id="support-contact-email-error">
-                        {errors.support_contact?.email?.message}
-                      </span>
-                    </span>
-                  )}
-                </RowHead>
-                {supportContact}
-              </div>
-            </Rows>
-          </Section>
+          {(channels != null || events != null) && (
+            <Section title={localize('com_agents_editor_access')}>
+              <Rows>
+                {channels}
+                {events}
+              </Rows>
+            </Section>
+          )}
 
           <Section title={localize('com_ui_advanced')}>
             <AdvancedPanel />

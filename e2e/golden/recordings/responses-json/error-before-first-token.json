@@ -1,0 +1,53 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "golden_refused",
+          "message": "400 The provider said no (Response id: <resp:1>)",
+          "param": null,
+          "type": "invalid_request"
+        }
+      },
+      "status": 400,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "refused",
+      "stream": true,
+      "tools": []
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "outputTokens": 0,
+        "reason": "golden_refused",
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

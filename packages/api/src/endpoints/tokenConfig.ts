@@ -4,6 +4,7 @@ import {
   isGeminiNeon,
   isGeminiArgon,
   isGeminiCarbon,
+  isGeminiHelium,
   isGeminiHydrogen,
   ErrorTypes,
   EModelEndpoint,
@@ -199,6 +200,7 @@ export function createTokenConfigController(
             isGeminiCarbon(model) ||
             isGeminiArgon(model) ||
             isGeminiNeon(model) ||
+            isGeminiHelium(model) ||
             isGeminiHydrogen(model),
         );
       const map = await resolveTokenConfigMap(

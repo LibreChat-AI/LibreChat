@@ -5,7 +5,7 @@ import type { GenerationProtocolVersion } from '../protocol';
 import type { ResumableSubscription } from './subscription';
 import type { ResponsePatcher } from './patches';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
-import { keepLocalCodeApprovalMode } from './messages';
+import { hasConcreteConversationId, keepLocalCodeApprovalMode } from './messages';
 import { toStartGenerationError } from './start';
 
 /** One subscription's terminal handling: the attachment, the app around it, and how a pending
@@ -197,6 +197,14 @@ export async function handoffToReplacement(
     GENERATION_PROTOCOL_VERSION,
   );
   if (sub.startedAsNewConversation) {
+    if (hasConcreteConversationId(conversationId)) {
+      host.pane.updateConversation?.((current) => {
+        if (current == null || hasConcreteConversationId(current.conversationId)) {
+          return current;
+        }
+        return { ...current, conversationId };
+      });
+    }
     host.pane.setGenerationEpoch(
       Constants.NEW_CONVO,
       replacementStatus.createdAt,
@@ -212,6 +220,7 @@ export async function handoffToReplacement(
     replacementStatus.createdAt,
     GENERATION_PROTOCOL_VERSION,
   );
+  host.events.flushPendingDeltas();
   host.events.resetLive(sub.liveSubmission());
   host.events.clearStepMaps();
   run.reconnectAttempt = 0;

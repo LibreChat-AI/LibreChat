@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useCallback } from 'react';
-import { ScrollText } from 'lucide-react';
 import { useSetRecoilState } from 'recoil';
+import { SectionIcons } from '@librechat/client';
 import { useSetAtom, useAtomValue } from 'jotai';
 import { SkillsPopover } from '@librechat/chat/components';
 import { SkillsScope, resolveAgentSkillsScope } from 'librechat-data-provider';
@@ -12,8 +12,6 @@ import { useSkillsInfiniteQuery } from '~/data-provider';
 import { useAgentsMapContext } from '~/Providers';
 import { ephemeralAgentByConvoId } from '~/store';
 import { isEphemeralAgent } from '~/common';
-
-const skillIcon = <ScrollText className="icon-md text-status-info" />;
 
 /**
  * Determines whether a skill should appear in the `$` command popover.
@@ -150,6 +148,7 @@ function SkillsCommandContent({
       }
     }
     const filtered = filterSkillsForPopover(allSkills, { agentSkillIds, isActive });
+    const icon = <SectionIcons.skills className="icon-md text-status-info" />;
     const options: MentionOption[] = [];
     for (const skill of filtered) {
       options.push({
@@ -157,7 +156,7 @@ function SkillsCommandContent({
         value: skill.name,
         description: skill.description,
         type: 'skill',
-        icon: skillIcon,
+        icon,
       });
     }
     return options;

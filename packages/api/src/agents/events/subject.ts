@@ -64,6 +64,7 @@ import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { manualIdentity, manualRevision } from './manual';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isTriggered } from '~/agents/chat/origin';
 import { checkAccess } from '~/middleware/access';
 import { matchesWatchRevision } from './controls';
 import { runSettings } from './settings';
@@ -704,8 +705,7 @@ export function createSubscriptionHost(deps: {
   ): Promise<GenerationFence | undefined> {
     const source = context?.source;
     const user = req.user;
-    if (req._isAgentTrigger !== true || source?.type !== 'trigger' || source.resumed || !user)
-      return;
+    if (!isTriggered(req) || source?.type !== 'trigger' || source.resumed || !user) return;
     const ref = recordOf(context);
     const event = source.delivery?.event;
     const item = eventItem(eventDetail(req));
@@ -1378,7 +1378,7 @@ export function createSubscriptionHost(deps: {
         if (
           ref != null &&
           !source.resumed &&
-          req._isAgentTrigger === true &&
+          isTriggered(req) &&
           event != null &&
           typeof event === 'object' &&
           !matchesWatchRevision('detail' in event ? event.detail : undefined, subscription.revision)
@@ -1392,7 +1392,7 @@ export function createSubscriptionHost(deps: {
         if (
           ref != null &&
           !source.resumed &&
-          req._isAgentTrigger === true &&
+          isTriggered(req) &&
           metadata != null &&
           typeof metadata === 'object' &&
           'watchRecovery' in metadata &&
@@ -1515,7 +1515,7 @@ export function subscriptionGenerationFence(
 ): Promise<GenerationFence | undefined> | undefined {
   const source = context?.source;
   if (
-    req._isAgentTrigger !== true ||
+    !isTriggered(req) ||
     source?.type !== 'trigger' ||
     source.subject?.kind !== 'subscription' ||
     source.origin != null

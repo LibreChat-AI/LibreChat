@@ -290,6 +290,11 @@ export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContex
     return effects;
   }
 
+  if (event.event === StepEvents.ON_ARTIFACT_VERSION) {
+    effects.push({ type: 'artifact-version', event: event.data });
+    return effects;
+  }
+
   if (event.event === StepEvents.ON_SUBAGENT_UPDATE) {
     const { phase } = event.data;
     effects.push(

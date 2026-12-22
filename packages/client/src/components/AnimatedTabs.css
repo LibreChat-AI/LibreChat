@@ -15,19 +15,12 @@
   position: absolute;
   bottom: 0;
   left: 0;
-  width: 1px;
   height: 2px;
   background-color: currentColor;
   pointer-events: none;
   transform-origin: 0 0;
   opacity: 0;
   transition: none;
-}
-
-.animated-tab-list > [data-tab-indicator][data-ready='true'] {
-  transition-property: transform;
-  transition-duration: 200ms;
-  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .animated-tab {
@@ -45,8 +38,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animated-tab-panel,
-  .animated-tab-list > [data-tab-indicator],
-  .animated-tab-list > [data-tab-indicator][data-ready='true'] {
+  .animated-tab-list > [data-tab-indicator] {
     transition: none;
   }
 }

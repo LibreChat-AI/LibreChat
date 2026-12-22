@@ -6,6 +6,7 @@ import type { UsageMetadata } from '../stream/interfaces/IJobStore';
 import type { BulkWriteDeps, PricingFns } from './transactions';
 import {
   getModelEndUsage,
+  buildModelEndUsageEvent,
   createUsageCollector,
   computeUsageCostUSD,
   aggregateEmittedUsage,
@@ -2208,15 +2209,21 @@ describe('createUsageCollector', () => {
     ]);
   });
 
-  it('counts the cache inside the input total for a raw Anthropic fallback', async () => {
-    const { collected, handleLLMEnd } = createUsageCollector('anthropic');
-    handleLLMEnd(
-      output({
-        response_metadata: {
-          usage: { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 },
-        },
-      }),
-    );
+  const separate = { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 };
+  const inside = {
+    prompt_tokens: 1100,
+    completion_tokens: 7,
+    prompt_tokens_details: { cached_tokens: 1000 },
+  };
+  it.each([
+    ['anthropic', 'separate', separate],
+    ['bedrock', 'separate', separate],
+    ['openAI', 'inside', inside],
+    ['bedrock', 'inside', inside],
+    [undefined, 'separate', separate],
+  ])('bills cached input once for %s when raw usage reports it %s', async (provider, _, usage) => {
+    const { collected, handleLLMEnd } = createUsageCollector(provider);
+    handleLLMEnd(output({ response_metadata: { usage } }));
     const deps = {
       spendTokens: jest.fn().mockResolvedValue(undefined),
       spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
@@ -3527,5 +3534,60 @@ describe('hasRecordedPrimaryUsage', () => {
     expect(hasRecordedPrimaryUsage([{ input_tokens: 0, output_tokens: 0 }])).toBe(false);
     expect(hasRecordedPrimaryUsage([])).toBe(false);
     expect(hasRecordedPrimaryUsage(undefined)).toBe(false);
+  });
+});
+
+describe('buildModelEndUsageEvent', () => {
+  it('attaches initial context input while preserving aggregate usage and normalized cache fields', () => {
+    const event = buildModelEndUsageEvent({
+      usage: {
+        input_tokens: 300,
+        output_tokens: 65538,
+        total_tokens: 65838,
+        cache_creation_input_tokens: 50,
+        cache_read_input_tokens: 250,
+        model: 'gemini-4-carbon',
+        provider: 'vertexai',
+        agentId: 'agent-1',
+      },
+      output: { response_metadata: { initial_prompt_token_count: 100 } },
+      runId: 'run-1',
+      seq: 2,
+    });
+
+    expect(event).toEqual({
+      input_tokens: 300,
+      output_tokens: 65538,
+      total_tokens: 65838,
+      context_input_tokens: 100,
+      input_token_details: {
+        cache_creation: 50,
+        cache_creation_1h: undefined,
+        cache_creation_12h: undefined,
+        cache_read: 250,
+      },
+      model: 'gemini-4-carbon',
+      provider: 'vertexai',
+      usage_type: undefined,
+      agentId: 'agent-1',
+      runId: 'run-1',
+      seq: 2,
+    });
+  });
+
+  it('omits context_input_tokens when initial_prompt_token_count is absent or non-positive', () => {
+    const absent = buildModelEndUsageEvent({
+      usage: { input_tokens: 120, output_tokens: 40, total_tokens: 160 },
+      output: {},
+      seq: 1,
+    });
+    const zero = buildModelEndUsageEvent({
+      usage: { input_tokens: 120, output_tokens: 40, total_tokens: 160 },
+      output: { response_metadata: { initial_prompt_token_count: 0 } },
+      seq: 1,
+    });
+
+    expect(absent).not.toHaveProperty('context_input_tokens');
+    expect(zero).not.toHaveProperty('context_input_tokens');
   });
 });

@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 import { useSetAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
-import { isSvgMimeType } from 'librechat-data-provider';
+import { apiBaseUrl, isSvgMimeType } from 'librechat-data-provider';
 import { X, Pin, Star, Plus, Check, Search, ChevronDown } from 'lucide-react';
 import {
   Button,
@@ -32,6 +32,7 @@ import type {
 import type { ExtendedFile } from '../../core/files';
 import { emptyPaletteSources } from '../../react/palette';
 import { composerLiftFamily } from '../../react/lift';
+import { toAbsoluteFilePath } from '../../core/media';
 import { isMacPlatform } from '../../core/shortcuts';
 import { useComposerHost } from '../../react/input';
 import useReducedMotion from '../../react/motion';
@@ -1066,18 +1067,16 @@ function Palette({
                   setActiveKey(row.key);
                   setScrollToActive(false);
                 }}
-                className={cn(
-                  'flex shrink-0 items-center rounded-md',
-                  index === activeIndex && 'bg-surface-hover',
-                )}
+                className="flex shrink-0 items-center self-center"
               >
                 {/* Ends where the check mark of the rows below ends, and its snug size keeps the
                     pill clear of the pin column of the rows above. */}
                 <Button
                   type="button"
-                  variant="section-action"
+                  variant="quiet"
                   size="snug-xs"
                   tabIndex={-1}
+                  data-active={index === activeIndex || undefined}
                   aria-label={localize('com_ui_composer_show_all_label', { 0: row.label })}
                   onClick={(event) => handleRowClick(event, index)}
                 >
@@ -1176,7 +1175,7 @@ function Palette({
                         the previous file's failed load. */}
                     <img
                       key={file.filepath}
-                      src={file.filepath}
+                      src={toAbsoluteFilePath(file.filepath, apiBaseUrl())}
                       alt=""
                       className="h-full w-full object-cover"
                       onError={(event) => {

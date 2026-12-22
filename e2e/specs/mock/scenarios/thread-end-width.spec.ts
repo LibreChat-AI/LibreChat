@@ -58,7 +58,7 @@ function readThread(page: Page): Promise<{ fromEnd: number; width: number }> {
   });
 }
 
-test.describe('thread end across a width change', () => {
+test.describe('long thread scrolling', () => {
   let conversationId: string | undefined;
 
   test.afterEach(async () => {
@@ -68,6 +68,20 @@ test.describe('thread end across a width change', () => {
     await deleteMessagesByConversation([conversationId]);
     await deleteConversations([conversationId]);
     conversationId = undefined;
+  });
+
+  test('PageUp scrolls the thread after clicking reply text @scenario:thread-keyboard-scroll', async ({
+    page,
+  }) => {
+    conversationId = await seedLongChat();
+    await page.goto(`/c/${conversationId}`);
+    const reply = page.getByText('Sentence 1 of a reply').last();
+    await expect(reply).toBeVisible();
+    await expect.poll(async () => (await readThread(page)).fromEnd).toBeLessThanOrEqual(2);
+    await reply.click();
+    const before = await readThread(page);
+    await page.keyboard.press('PageUp');
+    await expect.poll(async () => (await readThread(page)).fromEnd).toBeGreaterThan(before.fromEnd);
   });
 
   test('a reader at the end stays there when a panel narrows the thread, and one further up is left alone @scenario:thread-end-kept-across-width-change', async ({

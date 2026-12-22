@@ -50,6 +50,7 @@ export { default as Composer } from './Composer';
 export { SendActions } from './SendActions';
 export type { SendAction } from './SendActions';
 export type {
+  ComposerFieldAttributes,
   ComposerProps,
   ComposerPropsWithStop,
   ComposerStopProps,
@@ -99,4 +100,3 @@ export type {
 export { floatingLabel } from './floating';
 
 export { IconMotion } from './IconMotion';
-export { ActionIcon } from './IconMotion/ActionIcon';

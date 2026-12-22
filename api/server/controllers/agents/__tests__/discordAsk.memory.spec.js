@@ -3,11 +3,12 @@ const { AgentCapabilities } = require('librechat-data-provider');
 const { resolveMemoryAvailability } = require('~/server/services/Endpoints/agents/skillDeps');
 const AgentClient = require('../client');
 const db = require('~/models');
+const { asTurn } = require('../../../../test/helpers/turn');
 
 describe.each([false, true])('Discord ask personal memory, public=%s', (visible) => {
   it('skips memory retrieval, extraction and writable tools for an otherwise eligible account', async () => {
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         public: visible,
         agentTrigger: { event: { type: 'discord.ask', source: { type: 'discord' } } },
@@ -39,7 +40,7 @@ describe.each([false, true])('Discord ask personal memory, public=%s', (visible)
 
   it('keeps personal memory disabled on background tool and detached subagent completion turns', async () => {
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         public: visible,
         agentCompletion: {

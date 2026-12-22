@@ -1,4 +1,4 @@
-import { Constants, ContentTypes } from 'librechat-data-provider';
+import { Constants, ContentTypes, EModelEndpoint } from 'librechat-data-provider';
 
 import type {
   ChatGptMapping,
@@ -6,7 +6,14 @@ import type {
   ChatGptMappingNode,
   ChatGptExportContent,
 } from './chatgpt';
-import { createChatGptLineage, linkChatGptCitations } from './chatgpt';
+import {
+  buildChatGptConversation,
+  createChatGptLineage,
+  formatChatGptMessageText,
+  isHiddenChatGptMessage,
+  linkChatGptCitations,
+  pruneEmptyMessages,
+} from './chatgpt';
 
 const node = (
   parent: string | null,
@@ -215,5 +222,151 @@ describe('linkChatGptCitations', () => {
     expect(elapsedMs).toBeLessThan(1000);
     expect(linked).not.toContain(marker);
     expect(linked.split(' ([s](https://example.com/s))')).toHaveLength(count + 1);
+  });
+});
+
+describe('ChatGPT visibility, formatting and conversation building', () => {
+  it('classifies non-visible roles, hidden flags, tool recipients and internal content types as hidden', () => {
+    expect(
+      isHiddenChatGptMessage({ author: { role: 'system' }, content: { content_type: 'text' } }),
+    ).toBe(true);
+    expect(
+      isHiddenChatGptMessage({ author: { role: 'tool' }, content: { content_type: 'text' } }),
+    ).toBe(true);
+    expect(
+      isHiddenChatGptMessage({
+        author: { role: 'user' },
+        content: { content_type: 'user_editable_context' },
+        metadata: { is_visually_hidden_from_conversation: true },
+      }),
+    ).toBe(true);
+    expect(
+      isHiddenChatGptMessage({
+        author: { role: 'assistant' },
+        content: { content_type: 'code', text: 'search()' },
+        recipient: 'browser',
+      }),
+    ).toBe(true);
+    expect(
+      isHiddenChatGptMessage({
+        author: { role: 'assistant' },
+        content: { content_type: 'execution_output', text: '42' },
+        recipient: 'all',
+      }),
+    ).toBe(true);
+    expect(
+      isHiddenChatGptMessage({
+        author: { role: 'assistant' },
+        content: { content_type: 'text', parts: ['Hello'] },
+        recipient: 'all',
+      }),
+    ).toBe(false);
+    expect(
+      isHiddenChatGptMessage({
+        author: { role: 'assistant' },
+        content: { content_type: 'text', parts: ['Synthetic fixture without recipient'] },
+      }),
+    ).toBe(false);
+  });
+
+  it('extracts visible text from multimodal parts without dumping asset pointers or unknown objects as JSON', () => {
+    expect(
+      formatChatGptMessageText({
+        author: { role: 'user' },
+        content: {
+          content_type: 'multimodal_text',
+          parts: [
+            { content_type: 'image_asset_pointer', asset_pointer: 'file-service://file-1' },
+            'What is in this diagram?',
+            { content_type: 'audio_transcription', text: 'Focus on the top box.' },
+          ],
+        },
+      }),
+    ).toBe('What is in this diagram? Focus on the top box.');
+
+    expect(
+      formatChatGptMessageText({
+        author: { role: 'user' },
+        content: {
+          content_type: 'multimodal_text',
+          parts: [{ content_type: 'image_asset_pointer', asset_pointer: 'file-service://file-1' }],
+        },
+      }),
+    ).toBe('');
+
+    expect(
+      formatChatGptMessageText({
+        author: { role: 'assistant' },
+        content: { content_type: 'unknown_widget' },
+      }),
+    ).toBe('');
+  });
+
+  it('honors default_model_slug, configuredModels boundaries, safe title/date normalization, and assetNodeIds', () => {
+    const conv = {
+      title: { invalid: 'object-title' },
+      create_time: 'not-a-number',
+      default_model_slug: 'gpt-5-thinking',
+      mapping: {
+        root: { message: null, parent: null },
+        img: {
+          parent: 'root',
+          message: {
+            author: { role: 'user' },
+            create_time: 'bad',
+            content: {
+              content_type: 'multimodal_text',
+              parts: [{ content_type: 'image_asset_pointer', asset_pointer: 'file-service://f1' }],
+            },
+            recipient: 'all',
+          },
+        },
+        reply: {
+          parent: 'img',
+          message: {
+            author: { role: 'assistant' },
+            create_time: 1756000010,
+            content: { content_type: 'text', parts: ['Looks good.'] },
+            recipient: 'all',
+          },
+        },
+      },
+    };
+
+    const unrestricted = buildChatGptConversation(conv, {
+      requestUserId: 'u1',
+      defaultModel: 'gpt-4o-mini',
+      endpoint: EModelEndpoint.openAI,
+      assetNodeIds: new Set(['img']),
+    });
+    expect(unrestricted.title).toBeUndefined();
+    expect(unrestricted.conversationModel).toBe('gpt-5-thinking');
+    expect(unrestricted.messages).toHaveLength(2);
+    expect(Number.isFinite(unrestricted.messages[0].createdAt.getTime())).toBe(true);
+    expect(unrestricted.messages[1].parentMessageId).toBe(unrestricted.messages[0].messageId);
+    expect(unrestricted.messages[1].model).toBe('gpt-5-thinking');
+
+    const restricted = buildChatGptConversation(conv, {
+      requestUserId: 'u1',
+      defaultModel: 'claude-sonnet-4',
+      endpoint: EModelEndpoint.anthropic,
+      configuredModels: ['claude-sonnet-4'],
+    });
+    expect(restricted.conversationModel).toBeUndefined();
+    expect(restricted.messages).toHaveLength(1);
+    expect(restricted.messages[0].endpoint).toBe(EModelEndpoint.anthropic);
+    expect(restricted.messages[0].parentMessageId).toBe(Constants.NO_PARENT);
+  });
+
+  it('prunes empty messages after failed attachment resolution and re-parents children', () => {
+    const pruned = pruneEmptyMessages([
+      { messageId: 'm1', parentMessageId: Constants.NO_PARENT, text: 'First' },
+      { messageId: 'm2', parentMessageId: 'm1', text: '' },
+      { messageId: 'm3', parentMessageId: 'm2', text: 'Reply' },
+    ]);
+    expect(pruned).toEqual([
+      { messageId: 'm1', parentMessageId: Constants.NO_PARENT, text: 'First' },
+      { messageId: 'm3', parentMessageId: 'm1', text: 'Reply' },
+    ]);
   });
 });

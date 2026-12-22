@@ -21,7 +21,7 @@ require('ts-node').register({
   transpileOnly: true,
   esm: false,
   project: path.join(apiRoot, 'tsconfig.json'),
-  compilerOptions: { module: 'commonjs', moduleResolution: 'node' },
+  compilerOptions: { module: 'commonjs' },
 });
 
 require('tsconfig-paths').register({

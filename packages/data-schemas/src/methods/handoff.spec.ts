@@ -1,6 +1,6 @@
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import type { HandoffStore } from './handoff';
+import type { HandoffIntent, HandoffStore } from './handoff';
 import { tenantStorage } from '~/config/tenantContext';
 import { createHandoffStore } from './handoff';
 
@@ -48,10 +48,13 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-async function copy(id: string) {
+const WEEK = 7 * 24 * 60 * 60_000;
+const keepUntil = new Date(Date.now() + WEEK);
+
+async function copy(id: string, deadline: Date) {
   const claim = await store.claim(scope, id);
   if (claim == null) throw new Error('Missing copy claim');
-  expect(await store.record(scope, id, claim, fact)).toBe(true);
+  expect(await store.record(scope, id, claim, fact, { deadline, keepUntil })).toBe(true);
 }
 
 it('binds only a live owner intent with a fork fact and the exact resolved turn', () =>
@@ -59,7 +62,7 @@ it('binds only a live owner intent with a fork fact and the exact resolved turn'
     const draft = intent();
     const { id } = await store.issue(scope, draft);
     await expect(store.bind(scope, id, draft.inputDigest, turn)).resolves.toBe(false);
-    await copy(id);
+    await copy(id, draft.expiresAt);
     await expect(store.bind(scope, id, 'other input', turn)).resolves.toBe(false);
     for (const candidate of [
       { ...turn, agentId: 'substitute' },
@@ -94,7 +97,7 @@ it('grants exactly one concurrent caller, and never grants again after settlemen
   tenantStorage.run(scope, async () => {
     const draft = intent();
     const { id } = await store.issue(scope, draft);
-    await copy(id);
+    await copy(id, draft.expiresAt);
     const outcome = await Promise.all([
       store.bind(scope, id, draft.inputDigest, turn),
       peer.bind(scope, id, draft.inputDigest, turn),
@@ -117,7 +120,7 @@ it('does not grant a retry when a committed binding acknowledgment is lost', () 
   tenantStorage.run(scope, async () => {
     const draft = intent();
     const { id } = await store.issue(scope, draft);
-    await copy(id);
+    await copy(id, draft.expiresAt);
     const candidate = {
       ...turn,
       approvals: ['inherited'],
@@ -138,7 +141,7 @@ it('settles only the original bound generation and does not treat a fork fact as
   tenantStorage.run(scope, async () => {
     const draft = intent();
     const { id } = await store.issue(scope, draft);
-    await copy(id);
+    await copy(id, draft.expiresAt);
     await expect(peer.settle(scope, id, turn)).resolves.toBe(false);
     await expect(store.bind(scope, id, draft.inputDigest, turn)).resolves.toBe(true);
     for (const [key, value] of Object.entries(turn)) {
@@ -155,4 +158,47 @@ it('settles only the original bound generation and does not treat a fork fact as
       peer.settle(scope, id, turn),
     ]);
     expect(results.filter(Boolean)).toHaveLength(1);
+  }));
+
+const at = async <T>(time: number, run: () => Promise<T>): Promise<T> => {
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(time);
+  try {
+    return await run();
+  } finally {
+    clock.mockRestore();
+  }
+};
+const collection = () =>
+  clients[0].db().collection<{ _id: string; intent: HandoffIntent }>('session_handoffs');
+
+it('keeps the receipt of a copy after it stops being confirmable', () =>
+  tenantStorage.run(scope, async () => {
+    const draft = intent();
+    const late = draft.expiresAt.getTime() + 60_000;
+    const started = await store.issue(scope, draft);
+    const copied = await store.issue(scope, draft);
+    const proposed = await store.issue(scope, draft);
+    await copy(started.id, draft.expiresAt);
+    await copy(copied.id, draft.expiresAt);
+    await expect(store.bind(scope, started.id, draft.inputDigest, turn)).resolves.toBe(true);
+
+    await at(late, async () => {
+      await expect(peer.read(scope, started.id)).resolves.toEqual({
+        intent: draft,
+        fact,
+        admission: { turn, status: 'bound' },
+      });
+      await expect(peer.settle(scope, started.id, turn)).resolves.toBe(true);
+      await expect(peer.read(scope, started.id)).resolves.toMatchObject({
+        admission: { status: 'settled' },
+      });
+      await expect(peer.bind(scope, copied.id, draft.inputDigest, turn)).resolves.toBe(false);
+      await expect(peer.read(scope, proposed.id)).resolves.toBeNull();
+      await expect(peer.claim(scope, proposed.id)).resolves.toBeNull();
+    });
+
+    const removal = async (id: string) =>
+      (await collection().findOne({ _id: id }))?.intent.expiresAt.getTime();
+    expect(await removal(started.id)).toBe(keepUntil.getTime());
+    expect(await removal(proposed.id)).toBe(draft.expiresAt.getTime());
   }));

@@ -56,7 +56,7 @@ jest.mock('@librechat/api', () => ({
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
   applyDiscordAskMemoryPolicy: jest.fn(),
-  captureScheduleFireContext: jest.fn(),
+  captureTurnOrigin: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),

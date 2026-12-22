@@ -33,6 +33,7 @@ jest.mock('@librechat/api', () => ({
   hasPersistableAbortContent: jest.requireActual('@librechat/api').hasPersistableAbortContent,
   announceReply: jest.requireActual('@librechat/api').announceReply,
   abortOwnedGeneration: jest.requireActual('@librechat/api').abortOwnedGeneration,
+  omitProviderItemsFromEvent: jest.requireActual('@librechat/api').omitProviderItemsFromEvent,
   countTokens: jest.fn().mockResolvedValue(100),
   isEnabled: jest.fn().mockReturnValue(false),
   sendEvent: jest.fn(),
@@ -325,6 +326,34 @@ describe('abortMiddleware - handleAbort billing', () => {
     );
     const finalEvent = JSON.parse(res.send.mock.calls[0][0]);
     expect(finalEvent.responseMessage.contextMeta).toEqual(contextMeta);
+  });
+
+  it('keeps provider items and signed reasoning out of the aborted client response', async () => {
+    GenerationJobManager.abortJob.mockResolvedValue({
+      success: true,
+      jobData: buildJobData(),
+      content: [
+        {
+          type: 'think',
+          think: 'plan',
+          provider_replay: { anthropic: { blocks: [{ signature: 'SIG' }] } },
+        },
+        {
+          type: 'tool_call',
+          tool_call: { id: 'call_1', name: 'x', providerItems: { origin: 'o', items: [] } },
+        },
+      ],
+      text: 'partial',
+      collectedUsage: [],
+    });
+    const res = buildRes();
+
+    await handleAbort()(buildReq(), res);
+
+    const raw = res.send.mock.calls[0][0];
+    expect(raw).not.toContain('SIG');
+    expect(raw).not.toContain('providerItems');
+    expect(JSON.parse(raw).responseMessage.content[1].tool_call.id).toBe('call_1');
   });
 
   it('unsets context meta on a stopped response when the job carries none', async () => {

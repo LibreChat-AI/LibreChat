@@ -1,6 +1,9 @@
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
+  getModelKey,
+  EModelEndpoint,
+  BedrockProviders,
   isAgentsEndpoint,
   isEphemeralAgentId,
   getEphemeralSender,
@@ -33,9 +36,78 @@ import { getLookupConcurrency } from '~/utils/concurrency';
 import { takeAuthorizedPrimaryAgent } from './authorized';
 import { getCustomEndpointConfig } from '~/app/config';
 import { mapWithConcurrency } from '~/utils/promise';
+import { orderNames } from '~/agents/promptCache';
 
 const { mcp_all, mcp_delimiter } = Constants;
-type ModelParametersWithPromptPrefix = AgentModelParameters & { promptPrefix?: string | null };
+type ModelParametersWithInstructions = AgentModelParameters & {
+  promptPrefix?: string | null;
+  system?: string | null;
+};
+
+export function usesBedrockSystemField(
+  endpoint: string,
+  defaultParamsEndpoint?: string | null,
+): boolean {
+  return endpoint === EModelEndpoint.bedrock || defaultParamsEndpoint === EModelEndpoint.bedrock;
+}
+
+function prefersBedrockSystem(model?: string | null): boolean {
+  if (typeof model !== 'string' || model === '') {
+    return false;
+  }
+  const provider = getModelKey(EModelEndpoint.bedrock, model);
+  return (
+    provider === BedrockProviders.Anthropic ||
+    provider === BedrockProviders.Moonshot ||
+    provider === BedrockProviders.MoonshotAI
+  );
+}
+
+/**
+ * Resolves custom instructions for an ephemeral agent from `promptPrefix` and,
+ * for Bedrock-backed endpoints, `system` (used by the Bedrock Anthropic and
+ * Moonshot parameter panels). Prefers the active model's panel field whenever
+ * it is present (including an explicit empty string so clearing instructions
+ * does not reactivate a stale alternate field), falling back to the alternate
+ * field only when the active field is absent.
+ */
+export function resolveEphemeralInstructions({
+  endpoint,
+  defaultParamsEndpoint,
+  model,
+  promptPrefix,
+  system,
+  fallback,
+}: {
+  endpoint: string;
+  defaultParamsEndpoint?: string | null;
+  model?: string | null;
+  promptPrefix?: unknown;
+  system?: unknown;
+  fallback?: string;
+}): string | undefined {
+  const acceptsSystem = usesBedrockSystemField(endpoint, defaultParamsEndpoint);
+  const parsedPrefix = typeof promptPrefix === 'string' ? promptPrefix : undefined;
+  const parsedSystem = acceptsSystem && typeof system === 'string' ? system : undefined;
+
+  if (acceptsSystem && prefersBedrockSystem(model)) {
+    if (parsedSystem !== undefined) {
+      return parsedSystem;
+    }
+    if (parsedPrefix !== undefined) {
+      return parsedPrefix;
+    }
+  } else {
+    if (parsedPrefix !== undefined) {
+      return parsedPrefix;
+    }
+    if (parsedSystem !== undefined) {
+      return parsedSystem;
+    }
+  }
+
+  return fallback;
+}
 
 export interface LoadAgentDeps {
   /** Resolves the agent without its `versions` history; `version` carries the count. */
@@ -62,6 +134,7 @@ export interface LoadAgentParams {
     config?: AppConfig;
     body?: {
       promptPrefix?: string;
+      system?: string;
       ephemeralAgent?: TEphemeralAgent;
     };
   };
@@ -108,8 +181,9 @@ export async function loadEphemeralAgent(
    *  instruction path reads `req.body.ephemeralAgent.mcp` directly and prefers
    *  it over the agent's tools, so it would otherwise both inject a deselected
    *  or hidden server's `serverInstructions` and omit a spec-pinned server's. */
+  const sortedMcpServers = orderNames(req.config, mcpServers);
   if (requestAgent != null && Array.isArray(requestAgent.mcp)) {
-    publishEphemeralMCPServers(requestAgent, [...mcpServers]);
+    publishEphemeralMCPServers(requestAgent, sortedMcpServers);
   }
   /** Spec flags are defaults an explicit request toggle overrides. Same
    *  downstream gating as persisted agents still applies: `createRun` only
@@ -117,9 +191,9 @@ export async function loadEphemeralAgent(
    *  not a subagent, and the admin hasn't excluded it. */
   const tools: string[] = resolveEphemeralTools(ephemeralAgent, modelSpec);
 
-  if (mcpServers.size > 0) {
+  if (sortedMcpServers.length > 0) {
     const serverToolKeys = await mapWithConcurrency(
-      [...mcpServers],
+      sortedMcpServers,
       getLookupConcurrency(req.config, 'mcpCatalogLookups'),
       async (mcpServer): Promise<string[]> => {
         /** Address durable catalogs by the effective request overlay; request-scoped
@@ -132,7 +206,9 @@ export async function loadEphemeralAgent(
           overlayConfig && requiresEphemeralUserConnection(overlayConfig)
             ? null
             : await deps.getMCPServerTools(userId, mcpServer, overlayConfig, capabilityProfile);
-        return serverTools ? Object.keys(serverTools) : [`${mcp_all}${mcp_delimiter}${mcpServer}`];
+        return serverTools
+          ? orderNames(req.config, Object.keys(serverTools))
+          : [`${mcp_all}${mcp_delimiter}${mcpServer}`];
       },
     );
     for (const keys of serverToolKeys) {
@@ -140,13 +216,7 @@ export async function loadEphemeralAgent(
     }
   }
 
-  const requestPromptPrefix = req.body?.promptPrefix;
-  const { promptPrefix: modelPromptPrefix, ...safeModelParameters } =
-    model_parameters as ModelParametersWithPromptPrefix;
-  const instructions =
-    typeof modelPromptPrefix === 'string' ? modelPromptPrefix : requestPromptPrefix;
-
-  // Get endpoint config for modelDisplayLabel fallback
+  // Get endpoint config for custom parameter schema and modelDisplayLabel fallback
   const appConfig = req.config;
   const endpoints = appConfig?.endpoints;
   let endpointConfig = endpoints?.[endpoint as keyof typeof endpoints];
@@ -157,6 +227,41 @@ export async function loadEphemeralAgent(
       logger.error('[loadEphemeralAgent] Error getting custom endpoint config', err);
     }
   }
+
+  const defaultParamsEndpoint = (
+    endpointConfig as { customParams?: { defaultParamsEndpoint?: string } } | undefined
+  )?.customParams?.defaultParamsEndpoint;
+  const acceptsSystem = usesBedrockSystemField(endpoint, defaultParamsEndpoint);
+  const enforceModelSpec = Boolean(
+    (modelSpecs as { list?: TModelSpec[]; enforce?: boolean } | undefined)?.list?.length &&
+      (modelSpecs as { enforce?: boolean } | undefined)?.enforce === true,
+  );
+  const {
+    promptPrefix: modelPromptPrefix,
+    system: modelSystem,
+    ...restModelParameters
+  } = model_parameters as ModelParametersWithInstructions;
+  let safeModelParameters: Record<string, unknown> = restModelParameters;
+  if (!acceptsSystem && modelSystem !== undefined) {
+    safeModelParameters = { ...restModelParameters, system: modelSystem };
+  }
+  const fallbackInstructions = enforceModelSpec
+    ? undefined
+    : resolveEphemeralInstructions({
+        endpoint,
+        defaultParamsEndpoint,
+        model,
+        promptPrefix: req.body?.promptPrefix,
+        system: req.body?.system,
+      });
+  const instructions = resolveEphemeralInstructions({
+    endpoint,
+    defaultParamsEndpoint,
+    model,
+    promptPrefix: modelPromptPrefix,
+    system: modelSystem,
+    fallback: fallbackInstructions,
+  });
 
   const sender = getEphemeralSender({
     modelLabel: (model_parameters as AgentModelParameters & { modelLabel?: string })?.modelLabel,
@@ -206,6 +311,24 @@ export async function loadEphemeralAgent(
 }
 
 /**
+ * Treats a Marketplace copy a takedown disabled as not found. The flag rides on the document
+ * every agent load path already reads, so each of them calls this on what it loaded.
+ */
+export function withoutDisabledCopy<T extends { marketplace?: { disabled?: boolean } | null }>(
+  agent: T | null | undefined,
+): T | null {
+  return !agent || agent.marketplace?.disabled === true ? null : agent;
+}
+
+/** Wraps a `getAgent` lookup so a takedown-disabled Marketplace copy resolves to `null`. */
+export function createMarketplaceAwareAgentLoader<
+  Q,
+  T extends { marketplace?: { disabled?: boolean } | null },
+>(getAgent: (query: Q) => Promise<T | null | undefined>): (query: Q) => Promise<T | null> {
+  return async (query: Q): Promise<T | null> => withoutDisabledCopy(await getAgent(query));
+}
+
+/**
  * Load an agent based on the provided ID.
  * For ephemeral agents, builds a synthetic agent from request parameters.
  * For persistent agents, fetches from the database.
@@ -221,7 +344,7 @@ export async function loadAgent(
   if (isEphemeralAgentId(agent_id)) {
     return loadEphemeralAgent({ req, spec, endpoint, model_parameters }, deps);
   }
-  const agent = await deps.getAgent({ id: agent_id });
+  const agent = withoutDisabledCopy(await deps.getAgent({ id: agent_id }));
 
   if (!agent) {
     return null;
@@ -239,7 +362,7 @@ export async function loadPrimaryAgent(
   const { req, agent_id, endpoint } = params;
   const agent = takeAuthorizedPrimaryAgent(req, agent_id);
   if (agent && isAgentsEndpoint(endpoint) && !isEphemeralAgentId(agent_id)) {
-    return agent;
+    return withoutDisabledCopy(agent);
   }
   return loadAgent(params, deps);
 }

@@ -98,7 +98,7 @@ describe('a chat project that lists an upload', () => {
     await methods.addChatProjectFile(owner, id, file);
     await methods.addChatProjectFile(owner, id, undated);
 
-    expect((await methods.getChatProject(owner, id))?.file_ids).toEqual([file, undated]);
+    expect((await methods.getOwnedChatProject(owner, id))?.file_ids).toEqual([file, undated]);
     expect(await state(file)).toEqual({ expiredAt: null, retentionHold: early });
     expect(await state(undated)).toEqual({ expiredAt: null, retentionHold: null });
   });
@@ -124,7 +124,7 @@ describe('a chat project attach that fails', () => {
 
     await expect(methods.addChatProjectFile(owner, id, file)).rejects.toThrow('did not settle');
 
-    expect((await methods.getChatProject(owner, id))?.file_ids ?? []).toEqual([]);
+    expect((await methods.getOwnedChatProject(owner, id))?.file_ids ?? []).toEqual([]);
   });
 });
 

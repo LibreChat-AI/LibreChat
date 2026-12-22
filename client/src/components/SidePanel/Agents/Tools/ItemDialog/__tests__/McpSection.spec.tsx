@@ -30,6 +30,10 @@ const mockLocalize = jest.fn((key: string, values?: Record<number, string>) =>
 
 const mockMCPRefresh = jest.fn();
 
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: { interface: { mcpServers: { contacts: true } } } }),
+}));
+
 jest.mock('~/hooks/MCP/useMCPRefresh', () => ({
   useMCPRefresh: (options: { enabled: boolean; tools?: boolean }) => mockMCPRefresh(options),
 }));
@@ -134,8 +138,20 @@ jest.mock('~/components/MCP/MCPServerStatusIcon', () => ({
 }));
 jest.mock('~/components/MCP/McpOAuthDialog', () => ({
   __esModule: true,
-  default: ({ open, oauthUrl }: { open: boolean; oauthUrl: string }) =>
-    open ? <div data-testid="oauth-dialog">{oauthUrl}</div> : null,
+  default: ({
+    open,
+    oauthUrl,
+    displayName,
+  }: {
+    open: boolean;
+    oauthUrl: string;
+    displayName?: string;
+  }) =>
+    open ? (
+      <div data-testid="oauth-dialog" data-display-name={displayName}>
+        {oauthUrl}
+      </div>
+    ) : null,
 }));
 
 jest.mock('@librechat/client', () => {
@@ -298,6 +314,35 @@ describe('McpSection', () => {
     );
   });
 
+  test('does not render contact information for a YAML server without a configured contact', () => {
+    render(<McpSection item={item} />);
+
+    expect(screen.queryByText('com_ui_mcp_contact:')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_mcp_no_contact_available')).not.toBeInTheDocument();
+  });
+
+  test('renders the server contact once above connection status', () => {
+    mockMcpServersMap.mockReturnValue(
+      new Map([
+        [
+          'srv',
+          {
+            ...item.server,
+            support_contact: { name: 'Platform Support', email: 'support@example.com' },
+          },
+        ],
+      ]),
+    );
+
+    render(<McpSection item={item} />);
+
+    expect(screen.getByRole('link', { name: 'Platform Support' })).toHaveAttribute(
+      'href',
+      'mailto:support@example.com',
+    );
+    expect(screen.getAllByText('com_ui_mcp_contact:')).toHaveLength(1);
+  });
+
   test('interpolates the server name when another manager reports a connecting state', () => {
     mockGetServerStatusIconProps.mockReturnValue({
       serverStatus: {
@@ -369,6 +414,26 @@ describe('McpSection', () => {
     expect(screen.getByText('com_nav_mcp_connect_server')).toBeInTheDocument();
   });
 
+  test.each(['disconnected', 'error'] as const)(
+    'opens the saved variables from Connect while the server is %s',
+    (connectionState) => {
+      const onConfigClick = jest.fn();
+      mockGetServerStatusIconProps.mockReturnValue({
+        serverName: 'srv',
+        serverStatus: { connectionState, requiresOAuth: false, configurationState: 'configured' },
+        isInitializing: false,
+        canCancel: false,
+        hasCustomUserVars: true,
+        onConfigClick,
+      });
+      render(<McpSection item={item} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+      expect(onConfigClick).toHaveBeenCalledTimes(1);
+      expect(mockInitializeServer).not.toHaveBeenCalled();
+    },
+  );
+
   test('clicking Connect initializes the server without auto-opening OAuth', () => {
     mockInitializeServer.mockResolvedValue({ success: true });
     render(<McpSection item={item} />);
@@ -410,11 +475,16 @@ describe('McpSection', () => {
       oauthRequired: true,
       oauthUrl: 'https://oauth.example/authorize?x=1',
     });
-    render(<McpSection item={item} />);
+    const titledItem: McpItem = {
+      ...item,
+      name: 'GitHub',
+      server: { ...item.server, metadata: { name: 'GitHub', description: 'desc' } } as never,
+    };
+    render(<McpSection item={titledItem} />);
     fireEvent.click(screen.getByText('com_nav_mcp_connect_server'));
-    expect(await screen.findByTestId('oauth-dialog')).toHaveTextContent(
-      'https://oauth.example/authorize?x=1',
-    );
+    const dialog = await screen.findByTestId('oauth-dialog');
+    expect(dialog).toHaveTextContent('https://oauth.example/authorize?x=1');
+    expect(dialog).toHaveAttribute('data-display-name', 'GitHub');
   });
 
   test.each([true, false])(

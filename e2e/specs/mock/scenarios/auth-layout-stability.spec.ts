@@ -37,6 +37,15 @@ async function serveDelayedConfig(
 }
 
 test.describe('auth layout, validation, and floating-label stability', () => {
+  test('the logo exposes the app theme to embedded SVGs when the browser prefers the opposite @scenario:auth-logo-color-scheme', async ({
+    page,
+  }) => {
+    const mode = test.info().project.use.colorScheme === 'dark' ? 'light' : 'dark';
+    await page.addInitScript((theme) => localStorage.setItem('color-theme', theme), mode);
+    await page.goto('/login');
+    await expect(page.locator('img[src="assets/logo.svg"]')).toHaveCSS('color-scheme', mode);
+  });
+
   test('auth routes hold logo, heading, 2FA setup action, and registration inputs steady across cold config and background refetch @scenario:auth-cold-load-and-refetch-stability', async ({
     page,
   }) => {
@@ -98,17 +107,17 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     );
     await page.goto('/login/2fa/setup', { waitUntil: 'domcontentloaded' });
     const generateBtn = page.getByRole('button', { name: /generate qr code/i });
-    const logoImg = page.locator('img[src="assets/logo.svg"]');
+    /** Setup opens with its step marker in place of the logo. */
+    const stepsMark = page.getByRole('img', { name: /step 1 of 3/i });
     const setupHeading = page.getByRole('heading', { level: 1 });
     const setupPhase = page.getByTestId('two-factor-setup-phase');
     await expect(generateBtn).toBeVisible({ timeout: 15000 });
     await expect(setupHeading).toBeVisible();
     await configIntercepted;
-    await expect(page.locator('.animate-logo-blink')).toHaveCount(1);
 
     // Let SetupPhase's own 200ms entrance transform settle while /api/config is still held in flight
     await page.waitForTimeout(300);
-    const logoBefore = await logoImg.boundingBox();
+    const logoBefore = await stepsMark.boundingBox();
     const headingBefore = await setupHeading.boundingBox();
     const phaseBefore = await setupPhase.boundingBox();
     const btnBefore = await generateBtn.boundingBox();
@@ -120,8 +129,7 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     // Release delayed /api/config and verify zero displacement once loading settles
     releaseConfig();
     await setupConfigResponse;
-    await expect(page.locator('.animate-logo-blink')).toHaveCount(0);
-    const logoAfter = await logoImg.boundingBox();
+    const logoAfter = await stepsMark.boundingBox();
     const headingAfter = await setupHeading.boundingBox();
     const phaseAfter = await setupPhase.boundingBox();
     const btnAfter = await generateBtn.boundingBox();
@@ -140,14 +148,14 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await expect(regHeading).toBeVisible({ timeout: 15000 });
     await configIntercepted;
     const regHeadingBefore = await regHeading.boundingBox();
-    const regLogoBefore = await logoImg.boundingBox();
+    const regLogoBefore = await page.locator('img[src="assets/logo.svg"]').boundingBox();
 
     releaseConfig();
     await regConfigResponse;
     const nameInput = page.getByRole('textbox', { name: /full name/i });
     await expect(nameInput).toBeVisible({ timeout: 15000 });
     const regHeadingAfter = await regHeading.boundingBox();
-    const regLogoAfter = await logoImg.boundingBox();
+    const regLogoAfter = await page.locator('img[src="assets/logo.svg"]').boundingBox();
     expect(Math.abs((regHeadingAfter?.y ?? 0) - (regHeadingBefore?.y ?? 0))).toBeLessThanOrEqual(1);
     expect(Math.abs((regLogoAfter?.y ?? 0) - (regLogoBefore?.y ?? 0))).toBeLessThanOrEqual(1);
 
@@ -156,7 +164,7 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await expect(regHeading).toBeVisible();
   });
 
-  test('login and registration inline validation and async server errors do not displace inputs or submit buttons @scenario:auth-validation-and-401-stability', async ({
+  test('inline validation does not displace inputs or submit buttons, and a login server error keeps the heading still @scenario:auth-validation-and-401-stability', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -210,10 +218,9 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     const logoBox0 = await page.locator('img[src="assets/logo.svg"]').boundingBox();
     await loginButton.click();
 
-    await expect(page.getByRole('alert').filter({ hasText: /unable to login/i })).toBeVisible({
-      timeout: 15000,
-    });
-    await expect(page.locator('.animate-logo-blink')).toHaveCount(0);
+    const credentials = page.getByRole('alert').filter({ hasText: /wrong email or password/i });
+    await expect(credentials).toBeVisible({ timeout: 15000 });
+    await expect(passwordInput).toHaveAttribute('aria-invalid', 'true');
     const h1After401 = await page.getByRole('heading', { level: 1 }).boundingBox();
     const logoAfter401 = await page.locator('img[src="assets/logo.svg"]').boundingBox();
     const emailBoxAfter401 = await emailInput.boundingBox();
@@ -221,15 +228,25 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     const loginBtnAfter401 = await loginButton.boundingBox();
     expect(Math.abs((h1After401?.y ?? 0) - (h1Box0?.y ?? 0))).toBeLessThanOrEqual(1);
     expect(Math.abs((logoAfter401?.y ?? 0) - (logoBox0?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((emailBoxAfter401?.y ?? 0) - (emailBox0?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((passwordBoxAfter401?.y ?? 0) - (passwordBox0?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((loginBtnAfter401?.y ?? 0) - (loginBtnBox0?.y ?? 0))).toBeLessThanOrEqual(1);
+    /** The alert opens above the sign-in options, so the form moves down as one block. */
+    const shift = (emailBoxAfter401?.y ?? 0) - (emailBox0?.y ?? 0);
+    expect(shift).toBeGreaterThan(0);
+    expect(
+      Math.abs((passwordBoxAfter401?.y ?? 0) - (passwordBox0?.y ?? 0) - shift),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs((loginBtnAfter401?.y ?? 0) - (loginBtnBox0?.y ?? 0) - shift),
+    ).toBeLessThanOrEqual(1);
 
     // Registration: 5-field validation + async server error
     await page.goto('/register');
     const regSubmit = page.getByRole('button', { name: /submit registration/i });
     await expect(regSubmit).toBeVisible({ timeout: 15000 });
     const regSubmitBox0 = await regSubmit.boundingBox();
+    const regHeading = page.getByRole('heading', { level: 1 });
+    const regName = page.getByRole('textbox', { name: /full name/i });
+    const regHeadingBox0 = await regHeading.boundingBox();
+    const regNameBox0 = await regName.boundingBox();
 
     await page.getByRole('textbox', { name: /full name/i }).fill('J');
     await page.getByRole('textbox', { name: /username/i }).fill('j');
@@ -252,9 +269,17 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await regSubmit.click();
 
     await expect(page.getByTestId('registration-error')).toBeVisible({ timeout: 15000 });
+    const regHeadingAfterServerErr = await regHeading.boundingBox();
+    const regNameAfterServerErr = await regName.boundingBox();
     const regSubmitAfterServerErr = await regSubmit.boundingBox();
     expect(
-      Math.abs((regSubmitAfterServerErr?.y ?? 0) - (regSubmitBox0?.y ?? 0)),
+      Math.abs((regHeadingAfterServerErr?.y ?? 0) - (regHeadingBox0?.y ?? 0)),
+    ).toBeLessThanOrEqual(1);
+    /** The error opens above the sign-up options, so the form moves down as one block. */
+    const regShift = (regNameAfterServerErr?.y ?? 0) - (regNameBox0?.y ?? 0);
+    expect(regShift).toBeGreaterThan(0);
+    expect(
+      Math.abs((regSubmitAfterServerErr?.y ?? 0) - (regSubmitBox0?.y ?? 0) - regShift),
     ).toBeLessThanOrEqual(1);
   });
 
@@ -265,7 +290,7 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await serveDelayedConfig(page, 0);
 
     await page.goto(`/verify?email=${encodeURIComponent(LONG_EMAIL)}&token=synthetic-token`);
-    const confirmButton = page.getByRole('button', { name: /verify email/i });
+    const confirmButton = page.getByRole('button', { name: /confirm email/i });
     await expect(confirmButton).toBeVisible({ timeout: 15000 });
 
     const verifyOverflow = await page.evaluate(() => {
@@ -404,6 +429,8 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await page.goto('/login');
     const heading = page.getByRole('heading', { level: 1 });
     await expect(heading).toBeVisible({ timeout: 15000 });
+    /* The card moves once when the config loads, and the fallback below already shows it loaded. */
+    await expect(page.getByTestId('login-button')).toBeVisible({ timeout: 15000 });
     const healthyH1Box = await heading.boundingBox();
     const healthyLogoSlotHeight = await page
       .locator('img[src="assets/logo.svg"]')

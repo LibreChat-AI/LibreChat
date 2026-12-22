@@ -222,11 +222,16 @@ export async function initializeBedrock(
 
   const configOptions: Record<string, unknown> = {};
 
+  const { system: _system, ...bedrockModelParameters } = (model_parameters ?? {}) as Record<
+    string,
+    unknown
+  >;
+
   const llmConfig = bedrockOutputParser(
     bedrockInputParser.parse(
       removeNullishValues({
         ...requestOptions,
-        ...(model_parameters ?? {}),
+        ...bedrockModelParameters,
       }),
     ),
   ) as InitializeResultBase['llmConfig'] & {
@@ -239,6 +244,7 @@ export async function initializeBedrock(
     guardrailConfig?: GuardrailConfiguration;
     applicationInferenceProfile?: string;
   };
+  delete (llmConfig as Record<string, unknown>).system;
 
   if (bedrockConfig?.guardrailConfig) {
     llmConfig.guardrailConfig = {

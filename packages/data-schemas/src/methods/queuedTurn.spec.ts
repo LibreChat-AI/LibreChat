@@ -193,6 +193,34 @@ describe('agent queued turn methods', () => {
     expect(await Turn.countDocuments()).toBe(1);
   });
 
+  it('keeps the original encrypted session private to the active admission across retries', async () => {
+    const input = enqueueInput({ openidSession: 'original' });
+    const { turn } = await methods.enqueueAgentQueuedTurn(input);
+    expect(turn).not.toHaveProperty('openidSession');
+    await expect(
+      methods.enqueueAgentQueuedTurn({ ...input, openidSession: 'retry' }),
+    ).resolves.toMatchObject({ replayed: true });
+    const claim = claimInput(turn.queuedTurnId);
+    const delivery = { ...claim, deliveryKey: 'admission' };
+    const scope = { ...claim, userId: user.toString(), admissionId: delivery.deliveryKey };
+    await methods.reserveAgentQueuedTurnDelivery(delivery);
+    await methods.markQueuedTurnScheduled({ ...delivery, scheduledAt: START });
+    await methods.claimNextAgentQueuedTurn(claim);
+    await expect(methods.getQueuedOpenIDSession(scope)).resolves.toBeNull();
+    await methods.beginAgentQueuedTurnAdmission({ ...scope, startedAt: START });
+    await expect(methods.getQueuedOpenIDSession(scope)).resolves.toEqual({
+      openidSession: 'original',
+      clientRequestId: input.clientRequestId,
+    });
+    for (const change of [
+      { claimId: 'stale' },
+      { tenantId: 'other' },
+      { userId: new mongoose.Types.ObjectId().toString() },
+    ]) {
+      await expect(methods.getQueuedOpenIDSession({ ...scope, ...change })).resolves.toBeNull();
+    }
+  });
+
   it('preserves previews through durable admission, list, refetch, and mixed-version replay', async () => {
     const textPreview = ` \n${'x'.repeat(MAX_FILE_TEXT_PREVIEW_LENGTH - 5)}\t \n`;
     const files = [
