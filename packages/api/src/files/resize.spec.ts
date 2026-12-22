@@ -1,5 +1,12 @@
 import sharp from 'sharp';
-import { resizeImageToFit, createImageToolArtifact, getImageAttachmentContent } from './resize';
+import {
+  resizeImageToFit,
+  describeImageBuffer,
+  prepareGeneratedImage,
+  createImageToolArtifact,
+  getImageAttachmentContent,
+  resolveImageGenerationOutput,
+} from './resize';
 import { MODEL_ONLY_ARTIFACT_KEY, isModelOnlyArtifact } from '~/agents/tools';
 
 /** Fills a raw RGB buffer with incompressible noise so the encoded PNG stays large. */
@@ -158,5 +165,115 @@ describe('generated image artifacts', () => {
 
   it('rejects invalid generated image bytes before model delivery', async () => {
     await expect(createImageToolArtifact(Buffer.alloc(6 * 1024 * 1024))).rejects.toThrow();
+  });
+});
+
+describe('resolveImageGenerationOutput', () => {
+  it('defaults omitted or empty object settings to high resolution without keepOriginal', () => {
+    expect(resolveImageGenerationOutput(undefined)).toEqual({
+      keepOriginal: false,
+      resolution: 'high',
+    });
+    expect(resolveImageGenerationOutput({})).toEqual({
+      keepOriginal: false,
+      resolution: 'high',
+    });
+    expect(resolveImageGenerationOutput({ keepOriginal: false })).toEqual({
+      keepOriginal: false,
+      resolution: 'high',
+    });
+  });
+
+  it('preserves explicit preset or size settings and strips non-size keys from resolution', () => {
+    expect(resolveImageGenerationOutput('low')).toEqual({
+      keepOriginal: false,
+      resolution: 'low',
+    });
+    expect(resolveImageGenerationOutput({ keepOriginal: true, px: 256 })).toEqual({
+      keepOriginal: true,
+      resolution: { px: 256 },
+    });
+    expect(resolveImageGenerationOutput({ percentage: 80 })).toEqual({
+      keepOriginal: false,
+      resolution: { percentage: 80 },
+    });
+  });
+});
+
+describe('describeImageBuffer and prepareGeneratedImage', () => {
+  it.each(['png', 'jpeg', 'webp', 'gif'] as const)(
+    'describes %s bytes without re-encoding',
+    async (format) => {
+      const input = await sharp(await createSmallPng())
+        .toFormat(format)
+        .toBuffer();
+
+      const described = await describeImageBuffer(input);
+
+      expect(described).toEqual({
+        buffer: input,
+        bytes: input.length,
+        width: 8,
+        height: 8,
+        type: `image/${format}`,
+      });
+      expect(described?.buffer).toBe(input);
+    },
+  );
+
+  it('uses displayed dimensions for EXIF-rotated JPEGs without modifying bytes', async () => {
+    const jpeg = await sharp({
+      create: { width: 40, height: 16, channels: 3, background: { r: 1, g: 2, b: 3 } },
+    })
+      .jpeg()
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+
+    const described = await describeImageBuffer(jpeg);
+
+    expect(described).toEqual({
+      buffer: jpeg,
+      bytes: jpeg.length,
+      width: 16,
+      height: 40,
+      type: 'image/jpeg',
+    });
+  });
+
+  it('returns null for SVG and TIFF so callers convert them', async () => {
+    const svg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="green"/></svg>',
+    );
+    const tiff = await sharp(await createSmallPng())
+      .tiff()
+      .toBuffer();
+
+    expect(await describeImageBuffer(svg)).toBeNull();
+    expect(await describeImageBuffer(tiff)).toBeNull();
+  });
+
+  it('keeps supported rasters when keepOriginal is enabled and falls back to resize for SVG', async () => {
+    const png = await createSmallPng();
+    const svg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="blue"/></svg>',
+    );
+    const resized = { buffer: png, bytes: png.length, width: 8, height: 8, type: 'image/png' };
+    const resize = jest.fn(async () => resized);
+
+    const kept = await prepareGeneratedImage(png, {
+      setting: { keepOriginal: true, px: 256 },
+      endpoint: 'openAI',
+      resize,
+    });
+    expect(kept.buffer).toBe(png);
+    expect(resize).not.toHaveBeenCalled();
+
+    const converted = await prepareGeneratedImage(svg, {
+      setting: { keepOriginal: true, px: 256 },
+      endpoint: 'openAI',
+      resize,
+    });
+    expect(converted).toBe(resized);
+    expect(resize).toHaveBeenCalledWith(svg, { px: 256 }, 'openAI');
   });
 });

@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
 import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import { isModelOnlyArtifact } from '~/agents/tools';
+import { resolveImageMimeType } from './mime';
 
 /**
  * Downscales an image buffer until its encoded size fits within `maxBytes`,
@@ -96,4 +97,103 @@ export function getImageAttachmentContent(
     return [];
   }
   return artifact.imageAttachments ?? artifact.content ?? [];
+}
+
+/** Raster formats every browser shows as they are, so they can be stored without re-encoding. */
+const KEEPABLE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+export type ImageGenerationResolution = 'low' | 'high' | { percentage?: number; px?: number };
+
+export type ImageGenerationSetting =
+  | 'low'
+  | 'high'
+  | { percentage?: number; px?: number; keepOriginal?: boolean };
+
+export type DescribedImageBuffer = {
+  buffer: Buffer;
+  bytes: number;
+  width: number;
+  height: number;
+  type: string;
+};
+
+export type PreparedImageBuffer = {
+  buffer: Buffer;
+  bytes: number;
+  width: number;
+  height: number;
+  type: string | undefined;
+};
+
+/**
+ * Splits `fileConfig.imageGeneration` (or an explicit `resolution`) into whether generated images
+ * are stored as the image service returned them, and the resolution to resize to otherwise.
+ * An object without `percentage` or `px` resizes like the default instead of being rejected.
+ */
+export function resolveImageGenerationOutput(setting?: ImageGenerationSetting): {
+  keepOriginal: boolean;
+  resolution: ImageGenerationResolution;
+} {
+  if (!setting || typeof setting !== 'object') {
+    return { keepOriginal: false, resolution: setting ?? 'high' };
+  }
+  const { keepOriginal = false, percentage, px } = setting;
+  const size: { percentage?: number; px?: number } = {};
+  if (typeof percentage === 'number') {
+    size.percentage = percentage;
+  }
+  if (typeof px === 'number') {
+    size.px = px;
+  }
+  const hasSize = size.percentage !== undefined || size.px !== undefined;
+  return { keepOriginal: keepOriginal === true, resolution: hasSize ? size : 'high' };
+}
+
+/**
+ * Describes an image buffer without re-encoding it, so the bytes keep everything their producer
+ * embedded, such as signed C2PA Content Credentials, which any re-encode drops.
+ *
+ * Returns `null` when the bytes are not a PNG, JPEG, WebP or GIF (an SVG, for example) or lack
+ * valid positive dimensions, so callers fall through to conversion.
+ */
+export async function describeImageBuffer(
+  inputBuffer: Buffer,
+): Promise<DescribedImageBuffer | null> {
+  const metadata = await sharp(inputBuffer).metadata();
+  const type = resolveImageMimeType(metadata);
+  if (!type || !KEEPABLE_IMAGE_TYPES.has(type)) {
+    return null;
+  }
+  const width = metadata.autoOrient?.width ?? metadata.width;
+  const height = metadata.autoOrient?.height ?? metadata.height;
+  if (!width || !height) {
+    return null;
+  }
+  return { buffer: inputBuffer, bytes: inputBuffer.length, width, height, type };
+}
+
+/**
+ * Prepares a generated image buffer for storage: keeps supported raster formats byte-for-byte
+ * when `keepOriginal` is enabled, otherwise delegates to `resize`.
+ */
+export async function prepareGeneratedImage(
+  inputBuffer: Buffer,
+  options: {
+    setting?: ImageGenerationSetting;
+    endpoint?: string;
+    resize: (
+      buffer: Buffer,
+      resolution: ImageGenerationResolution,
+      endpoint?: string,
+    ) => Promise<PreparedImageBuffer>;
+  },
+): Promise<PreparedImageBuffer> {
+  const output = resolveImageGenerationOutput(options.setting);
+  if (output.keepOriginal) {
+    const described = await describeImageBuffer(inputBuffer);
+    if (described) {
+      return described;
+    }
+  }
+  return options.resize(inputBuffer, output.resolution, options.endpoint);
 }

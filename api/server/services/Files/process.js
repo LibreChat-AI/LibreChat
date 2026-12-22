@@ -64,8 +64,9 @@ const {
   failUnresolvedFile,
   isLeader,
   isShutdownInProgress,
+  prepareGeneratedImage,
 } = require('@librechat/api');
-const { resizeAndConvert, resizeImageBuffer, describeImageBuffer } = require('~/server/services/Files/images');
+const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
 const { getUserPluginAuthValue } = require('~/server/services/PluginService');
 const loadOCRAuthValues = createOCRAuthLoader({ env: process.env, getUserPluginAuthValue });
@@ -1288,39 +1289,20 @@ function base64ToBuffer(base64String) {
   }
 }
 
-/**
- * Splits `fileConfig.imageGeneration` (or an explicit `resolution`) into whether generated images
- * are stored as the image service returned them, and the resolution to resize to otherwise.
- * An object without `percentage` or `px` resizes like the default instead of being rejected.
- *
- * @param {'low' | 'high' | {percentage?: number, px?: number, keepOriginal?: boolean} | undefined} setting
- * @returns {{ keepOriginal: boolean, resolution: 'low' | 'high' | {percentage?: number, px?: number} }}
- */
-function resolveImageGenerationOutput(setting) {
-  if (!setting || typeof setting !== 'object') {
-    return { keepOriginal: false, resolution: setting ?? 'high' };
-  }
-  const { keepOriginal = false, ...size } = setting;
-  const hasSize = typeof size.percentage === 'number' || typeof size.px === 'number';
-  return { keepOriginal: keepOriginal === true, resolution: hasSize ? size : 'high' };
-}
-
 async function saveBase64Image(
   url,
   { req, file_id: _file_id, filename: _filename, endpoint, context, resolution },
 ) {
   const retentionExpiryPromise = getRetentionExpiry(req);
   const appConfig = req.config;
-  const output = resolveImageGenerationOutput(resolution ?? appConfig.fileConfig?.imageGeneration);
   const file_id = _file_id ?? v4();
   const { buffer: inputBuffer, type: declaredType } = base64ToBuffer(url);
 
-  /** With `keepOriginal`, a PNG, JPEG, WebP or GIF is stored byte for byte, which keeps provenance
-   * metadata the image service signed into it (C2PA Content Credentials). Other formats are
-   * still converted below. */
-  const image =
-    (output.keepOriginal && (await describeImageBuffer(inputBuffer))) ||
-    (await resizeImageBuffer(inputBuffer, output.resolution, endpoint));
+  const image = await prepareGeneratedImage(inputBuffer, {
+    setting: resolution ?? appConfig?.fileConfig?.imageGeneration,
+    endpoint,
+    resize: resizeImageBuffer,
+  });
   /** Sharp re-encodes what it resizes, so the bytes being saved are not necessarily in the
    * format the data URL declared: an SVG arrives here and is rasterized to PNG. Kept bytes may
    * be mislabeled by their producer too. The record has to describe the bytes, because
