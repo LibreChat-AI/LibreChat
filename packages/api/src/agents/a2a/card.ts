@@ -24,6 +24,9 @@ export interface A2AHost {
 /** A remote agent whose card was read and accepted, and the client that talks to it. */
 export interface A2AAgent {
   client: Client;
+  /** Its own words about itself: untrusted, plain and cut to size. */
+  name: string;
+  description: string;
   /** Shown to the user next to what the remote agent asks for. */
   host: string;
   /** What the card says the agent accepts, such as `image/png` or `text/*`. */
@@ -41,6 +44,8 @@ type TrustedKeys = Exclude<A2ARuntimeOptions['trustedKeys'], string | undefined>
 
 const BINDINGS = ['JSONRPC', 'HTTP+JSON'];
 const MAX_AGENTS = 200;
+const MAX_NAME_CHARS = 200;
+const MAX_DESCRIPTION_CHARS = 1000;
 const agents = new Map<string, { expiresAt: number; agent: Promise<A2AAgent> }>();
 
 function getCredentials({ auth }: A2ARuntimeOptions): Record<string, string> | undefined {
@@ -100,6 +105,15 @@ async function verifyCard(
     return key;
   })({ ...card, signatures });
 }
+
+const readWords = (value: unknown, limit: number): string =>
+  typeof value === 'string'
+    ? value
+        .slice(0, 4 * limit)
+        .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+        .trim()
+        .slice(0, limit)
+    : '';
 
 const withDeadline = (fetch: A2AFetch, signal: AbortSignal): A2AFetch =>
   Object.assign(
@@ -164,6 +178,8 @@ async function connect(
   });
   return {
     client: await factory.createFromAgentCard({ ...card, supportedInterfaces: [selected] }),
+    name: readWords(card.name, MAX_NAME_CHARS),
+    description: readWords(card.description, MAX_DESCRIPTION_CHARS),
     host: new URL(selected.url).host,
     inputModes: card.defaultInputModes ?? [],
     streaming: card.capabilities?.streaming === true,

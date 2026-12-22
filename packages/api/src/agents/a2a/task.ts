@@ -3,12 +3,12 @@ import { Role, TaskState } from '@a2a-js/sdk';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { Artifact, Message, Part, StreamResponse, Task, TaskStatus } from '@a2a-js/sdk';
 import type { A2ARuntimeOptions } from 'librechat-data-provider';
-import type { A2APause, A2AQuestion } from './question';
+import type { A2APause, A2AQuestion, A2AUsed } from './question';
 import type { A2AReturnedFile } from './artifacts';
 import type { A2AAgent } from './card';
 import type { A2AStep } from './parts';
+import { ArtifactText, ArtifactThoughts, renderPart } from './artifacts';
 import { isADKEvent, readMessage, readParts } from './parts';
-import { ArtifactText, renderPart } from './artifacts';
 import { A2ARunError } from './errors';
 import { StepFilter } from './steps';
 
@@ -86,9 +86,8 @@ class TaskLeg {
   private status?: TaskStatus;
   private message?: Message;
   private thought = '';
-  /** How much progress was shown, and the thoughts of each artifact so far. */
-  private thinking = 0;
-  private readonly thoughts = new Map<string, string>();
+  private readonly used: Omit<A2AUsed, 'steps'>;
+  private readonly thoughts: ArtifactThoughts;
   /**
    * Google ADK sends each message as a status, and the last one once more as the artifact. A
    * message is held back until the next event tells whether it was the answer.
@@ -108,7 +107,10 @@ class TaskLeg {
     this.taskId = start.pause?.taskId ?? '';
     this.contextId = start.pause?.contextId ?? (start.type === 'send' ? start.contextId : '') ?? '';
     this.text = new ArtifactText(options, options.fetchArtifactUrls, start.pause?.seen);
-    this.steps = new StepFilter(input.maxSteps, start.pause?.steps);
+    this.thoughts = new ArtifactThoughts(start.pause?.thoughts);
+    const { steps: seen, open, used } = start.pause ?? {};
+    this.used = { text: used?.text ?? 0, thinking: used?.thinking ?? 0 };
+    this.steps = new StepFilter(input.maxSteps, { seen, open, count: used?.steps });
     const deadline = AbortSignal.timeout(options.maxRunMs);
     this.signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   }
@@ -310,13 +312,8 @@ class TaskLeg {
     if (text && text === this.held) this.held = '';
     yield* this.release();
     if (thoughts) {
-      const before = this.thoughts.get(id) ?? '';
-      const now = append ? before + thoughts : thoughts;
-      this.thoughts.set(id, now);
-      if (append) yield* this.reason(thoughts);
-      else if (now !== before && now !== this.thought) {
-        yield* this.reason(now.startsWith(before) ? now.slice(before.length) : `\n${now}`);
-      }
+      const added = this.thoughts.take(id, thoughts, append);
+      if (append || thoughts !== this.thought) yield* this.reason(added);
     }
     for (const file of this.text.apply(artifact, append, closed)) yield { type: 'file', file };
     if (steps.length === 0) return;
@@ -336,9 +333,9 @@ class TaskLeg {
   }
 
   private *reason(text: string): Generator<A2AOutput, void, undefined> {
-    const left = this.input.options.maxArtifactBytes - this.thinking;
+    const left = this.input.options.maxArtifactBytes - this.used.thinking;
     if (!text || left <= 0) return;
-    this.thinking += text.length;
+    this.used.thinking += text.length;
     yield { type: 'thinking', text: text.slice(0, left) };
   }
 
@@ -357,7 +354,7 @@ class TaskLeg {
 
   private *flush(stop = false): Generator<A2AOutput, void, undefined> {
     const text = this.text.take(stop);
-    if (text) yield { type: 'text', text };
+    if (text) yield { type: 'text', text: this.count(text) };
   }
 
   private *finish(): Generator<A2AOutput, void, undefined> {
@@ -376,7 +373,7 @@ class TaskLeg {
     if (this.text.revised) yield { type: 'revised' };
     if (state === TaskState.TASK_STATE_COMPLETED) {
       const text = said || this.held;
-      if (!this.text.shown && text) yield { type: 'text', text: this.bound(text) };
+      if (!this.text.shown && text) yield { type: 'text', text: this.count(text) };
       return;
     }
     yield* this.release();
@@ -387,9 +384,10 @@ class TaskLeg {
     );
   }
 
-  /** Text outside of an artifact has the limit of an artifact. */
-  private bound(text: string): string {
-    if (Buffer.byteLength(text) <= this.input.options.maxArtifactBytes) return text;
+  /** The text of an answer is stored as one, so all of it has the limit of an artifact. */
+  private count(text: string): string {
+    this.used.text += Buffer.byteLength(text);
+    if (this.used.text <= this.input.options.maxArtifactBytes) return text;
     throw new A2ARunError(ErrorTypes.A2A_TOO_LARGE);
   }
 
@@ -400,10 +398,15 @@ class TaskLeg {
     const seen = this.text.snapshot();
     const auth = this.status?.state === TaskState.TASK_STATE_AUTH_REQUIRED;
     const call = steps.find(({ waits }) => waits);
-    const pause: A2APause = { runtimeId, taskId, contextId, auth, seen };
-    pause.steps = this.steps.snapshot();
+    const question = this.count(text);
+    const { seen: shown, open, count } = this.steps.snapshot();
+    const used = { ...this.used, steps: count };
+    const pause: A2APause = { runtimeId, taskId, contextId, auth, seen, used };
+    pause.steps = shown;
+    pause.open = open;
+    pause.thoughts = this.thoughts.snapshot();
     if (call) pause.call = { id: call.id, name: call.name };
-    yield { type: 'question', question: { text: this.bound(text), call, pause } };
+    yield { type: 'question', question: { text: question, call, pause } };
   }
 }
 

@@ -102,6 +102,7 @@ export enum QueryKeys {
   randomPrompts = 'randomPrompts',
   agentCategories = 'agentCategories',
   modelSpecHandoffs = 'modelSpecHandoffs',
+  a2aAgent = 'a2aAgent',
   marketplaceAgents = 'marketplaceAgents',
   listings = 'listings',
   listing = 'listing',

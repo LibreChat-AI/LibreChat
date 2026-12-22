@@ -130,6 +130,7 @@ const processAddedConvo = async ({
 
     const addedValidation = await validateAgentModel({
       config: req.config,
+      role: req.user?.role,
       getEndpointModels,
       reportViolation,
       agent: addedAgent,

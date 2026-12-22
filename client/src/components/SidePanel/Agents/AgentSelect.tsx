@@ -134,7 +134,9 @@ function AgentSelect({
       const formValues: Partial<AgentForm & TAgentCapabilities> = {
         ...capabilities,
         agent: update,
-        model: update.model,
+        /** The name of the remote agent stands in for a model that was never chosen. */
+        model: update.model === fullAgent.sdk_runtime?.id ? '' : update.model,
+        sdk_runtime: fullAgent.sdk_runtime ?? null,
         provider: createProviderOption(fullAgent.provider),
         model_parameters: fullAgent.model_parameters,
         agent_ids: fullAgent.agent_ids,
@@ -171,7 +173,7 @@ function AgentSelect({
           return;
         }
 
-        if (name === 'provider' || !keys.has(name)) {
+        if (name === 'provider' || name === 'model' || !keys.has(name)) {
           return;
         }
 

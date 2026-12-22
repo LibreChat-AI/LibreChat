@@ -24,13 +24,13 @@ import type {
 } from './code/workspace';
 import type { BalanceRefillMode, RefillIntervalUnit } from './balance';
 import type { StatefulCodeEnvironment } from './stateful-code';
+import type { A2AAgentOption, Agent } from './types/agents';
 import type { CodeApprovalMode } from './code/approval';
 import type { EToolResources } from './types/tools';
 import type { SettingDefinition } from './generate';
 import type { TMinimalFeedback } from './feedback';
 import type { ContentTypes } from './types/runs';
 import type { ProviderId } from './providers';
-import type { Agent } from './types/agents';
 
 export * from './schemas';
 export * from './types/subagents';
@@ -800,6 +800,8 @@ export type TConfig = {
   availableTools?: [];
   availableRegions?: string[];
   allowedProviders?: (string | EModelEndpoint)[];
+  /** The remote A2A agents that the user's role may pick. */
+  a2aAgents?: A2AAgentOption[];
   plugins?: Record<string, string>;
   name?: string;
   iconURL?: string;

@@ -1182,6 +1182,16 @@ endpoints:
   #         url: wss://runtime.example/sdk
   #         secret: ${SDK_RUNTIME_SECRET}
   #         hostModel: true
+  #     # A remote agent that speaks the A2A protocol. Users whose role is listed can pick it under
+  #     # "Runs on" in the agent builder, by its label. They never see the address or the secret.
+  #     travel:
+  #       label: Travel desk
+  #       roles: [ADMIN, USER]
+  #       a2a:
+  #         card: https://travel.example/.well-known/agent-card.json
+  #         auth: { type: bearer, secret: '${TRAVEL_AGENT_TOKEN}' }
+  #         # Tool calls it reports that are shown for one answer, also over the questions in it.
+  #         maxSteps: 200
   #   # Maximum provider response-body inactivity for Agent model calls. Defaults to 15 minutes;
   #   # each received chunk resets the timer. Set to 0 to disable the idle timeout.
   #   modelResponseBodyTimeoutMs: 900000

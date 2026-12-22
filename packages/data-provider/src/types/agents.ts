@@ -1165,6 +1165,20 @@ export const sdkRuntimeBindingSchema = z
   })
   .strict();
 
+/** A remote A2A agent as the agent builder lists it. */
+export interface A2AAgentOption {
+  /** Its key in `endpoints.agents.sdkRuntimes`. */
+  id: string;
+  label: string;
+}
+
+/** What the remote agent's card says of it, as plain text. */
+export interface A2AAgentSummary {
+  name: string;
+  description: string;
+  host: string;
+}
+
 export type SdkRuntimeBinding = z.infer<typeof sdkRuntimeBindingSchema>;
 
 export type Agent = {

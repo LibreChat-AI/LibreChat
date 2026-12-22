@@ -61,6 +61,12 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.TOOL_CALL_TRUNCATED]: 'com_error_tool_call_truncated',
     [ErrorTypes.MODEL_TOOL_CALL_FAILED]: 'com_error_model_tool_call_failed',
     [ErrorTypes.MODEL_NO_ANSWER]: 'com_error_model_no_answer',
+    [ErrorTypes.SDK_RUNTIME_INVALID]: 'com_error_sdk_runtime_invalid',
+    [ErrorTypes.SDK_RUNTIME_FORBIDDEN]: 'com_error_sdk_runtime_forbidden',
+    [ErrorTypes.SDK_RUNTIME_UNAVAILABLE]: 'com_error_sdk_runtime_unavailable',
+    [ErrorTypes.SDK_RUNTIME_TOOLS_UNSUPPORTED]: 'com_error_sdk_runtime_tools_unsupported',
+    [ErrorTypes.SDK_RUNTIME_COMPOSITION_UNSUPPORTED]:
+      'com_error_sdk_runtime_composition_unsupported',
     [ErrorTypes.A2A_ANSWER_REVISED]: 'com_error_a2a_answer_revised',
     [ErrorTypes.A2A_FILES_UNSUPPORTED]: 'com_error_a2a_files_unsupported',
     [ErrorTypes.A2A_HISTORY_UNSUPPORTED]: 'com_error_a2a_history_unsupported',
