@@ -326,7 +326,7 @@ export function selectReusableOpenIDBearer(
  * guard cannot capture it ahead of the explicit mapping.
  */
 export class OpenIDReauthRequiredError extends Error {
-  readonly statusCode = 401;
+  readonly statusCode: 401 | 403 = 401;
 
   constructor(message: string) {
     super(message);

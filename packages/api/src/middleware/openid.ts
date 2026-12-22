@@ -22,9 +22,9 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { OpenIDRequest, TokenPreference } from '~/auth/openid/types';
 import type { OpenIDSessionRefreshService } from '~/auth/openid/session';
+import type { RequestUser, ServerRequest } from '~/types/http';
 import type { LoadAddedAgentDeps } from '~/agents/added';
 import type { ParsedServerConfig } from '~/mcp/types';
-import type { RequestUser, ServerRequest } from '~/types/http';
 import {
   extractOpenIDTokenInfo,
   isIdTokenCurrent,
@@ -34,6 +34,7 @@ import {
 import { getUploadExtractedTextPlan, UPLOAD_EXTRACTED_TEXT_PLANS } from '~/protection/files';
 import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
 import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
+import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
 import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
 import { isRetryableOboExchangeError } from '~/mcp/oauth/obo';
 import { MCPAuthenticationRefreshError } from '~/mcp/errors';
@@ -43,7 +44,6 @@ import { needsOpenIDAccessToken } from '~/utils/env';
 import { readTurnKind } from '~/agents/chat/origin';
 import { getOpenIDCredential } from '~/mcp/utils';
 import { isUserProvided } from '~/utils/common';
-import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
 
 type Endpoints = NonNullable<AppConfig['endpoints']>;
 
@@ -67,6 +67,13 @@ export interface OpenIDTokenRefreshDeps
     Required<Pick<LoadAddedAgentDeps, 'getAccessibleMCPServers'>> {
   /** Reads a saved agent the access check did not cache, as `loadAddedAgent` does. */
   getAgent: (filter: { id: string }) => Promise<Agent | null>;
+}
+
+// A 401 makes the trigger host renew its own JWT, which cannot restore a queued browser session.
+// Keep this status on the error so deferred child and skill initialization also stop retrying.
+class QueuedReauthRequiredError extends OpenIDReauthRequiredError {
+  readonly statusCode = 403;
+  readonly code = 'OPENID_REAUTH_REQUIRED';
 }
 
 const REAUTH_MESSAGE =
@@ -343,54 +350,52 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
       return isOpenIDTokenValid(current) && (required !== 'id_token' || isIdTokenCurrent(current));
     };
     const hydrate = async (required: TokenPreference) => {
+      if (!queued) {
+        const error = await refreshSessionAccessToken({
+          req,
+          res,
+          user,
+          createOpenIDSessionTokenProvider: deps.createOpenIDSessionTokenProvider,
+          logMessage: '[refreshOpenIDToken] OpenID session refresh failed before the model request',
+          reauthMessage: REAUTH_MESSAGE,
+        });
+        if (error) throw error;
+        return;
+      }
+
       let tokens;
       try {
-        const provide =
-          queued ??
-          deps.createOpenIDSessionTokenProvider({
-            req,
-            res,
-            user,
-            tokenPreference: 'access_token',
-          });
-        tokens = await provide();
+        tokens = await queued();
         // Access and ID tokens can expire independently. Only renew an ID token a template needs.
         if (
           required === 'id_token' &&
           tokens &&
           !isIdTokenCurrent(extractOpenIDTokenInfo({ provider: 'openid', federatedTokens: tokens }))
         ) {
-          tokens = await provide({ forceRefresh: true });
+          tokens = await queued({ forceRefresh: true });
         }
       } catch (error) {
         logger.warn(
           '[refreshOpenIDToken] OpenID session refresh failed before the model request',
           getSafeErrorMetadata(error),
         );
-        if (queued && isRetryableOboExchangeError(error)) {
+        if (isRetryableOboExchangeError(error)) {
           throw new MCPAuthenticationRefreshError(error);
         }
-        const failure = new OpenIDReauthRequiredError(REAUTH_MESSAGE);
+        const failure = new QueuedReauthRequiredError(REAUTH_MESSAGE);
         failure.cause = error;
         throw failure;
       }
 
-      if (queued && tokens?.access_token) {
+      if (tokens?.access_token) {
         user.federatedTokens = {
           access_token: tokens.access_token,
           id_token: tokens.id_token,
           expires_at: tokens.expires_at,
         };
-      } else if (tokens?.access_token) {
-        user.federatedTokens = {
-          access_token: tokens.access_token,
-          id_token: tokens.id_token ?? user.federatedTokens?.id_token,
-          refresh_token: tokens.refresh_token ?? user.federatedTokens?.refresh_token,
-          expires_at: tokens.expires_at,
-        };
       }
       if (!ready(required)) {
-        throw new OpenIDReauthRequiredError(REAUTH_MESSAGE);
+        throw new QueuedReauthRequiredError(REAUTH_MESSAGE);
       }
     };
 
@@ -413,9 +418,8 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
       const required = await requirement();
       if (required) await hydrate(required);
     } catch (error) {
-      // The trigger host retries a 401 with a fresh worker JWT, which cannot restore a session.
-      if (queued && error instanceof OpenIDReauthRequiredError) {
-        res.status(403).json({ code: 'OPENID_REAUTH_REQUIRED', message: REAUTH_MESSAGE });
+      if (error instanceof QueuedReauthRequiredError) {
+        res.status(error.statusCode).json({ code: error.code, message: error.message });
         return;
       }
       return next(error);

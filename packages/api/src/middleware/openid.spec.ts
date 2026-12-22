@@ -6,16 +6,17 @@ import type { AppConfig, IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Agent, TConversation } from 'librechat-data-provider';
 import type { ErrorRequestHandler, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
-import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
-import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
-import { resolveGraphTokenPlaceholder } from '~/utils/graph';
-import { processMCPEnv, resolveHeaders } from '~/utils/env';
-import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import {
   createOpenIDTokenRefresh,
   createSpeechOpenIDTokenRefresh,
   refreshUploadSpeechOpenIDToken,
 } from './openid';
+import { bindUpstreamTokens, readUpstreamSource, readUpstreamTokens } from '~/auth/openid/upstream';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
+import { resolveGraphTokenPlaceholder } from '~/utils/graph';
+import { processMCPEnv, resolveHeaders } from '~/utils/env';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { getAgentErrorMetadata } from '~/agents/errors';
 import { loadAddedAgent } from '~/agents/added';
 import { ErrorController } from './error';
 
@@ -200,6 +201,18 @@ describe('createOpenIDTokenRefresh', () => {
       expect(response.text).not.toContain('private details');
     },
   );
+
+  it('stops queued retries if only a child needs a lost session', async () => {
+    const { run } = setup(async () => null);
+    const { req, user } = queued({ provider: 'plain' });
+    bindUpstreamTokens(req, user.id, async () => null);
+    await expect(run(req)).resolves.toBeUndefined();
+    const prepare = readUpstreamSource(req, user)?.prepare;
+    const failure = await prepare?.({ provider: 'gateway', model: 'm' } as Agent).catch(
+      getAgentErrorMetadata,
+    );
+    expect(failure).toEqual({ status: 403, code: 'OPENID_REAUTH_REQUIRED' });
+  });
 
   it.each(['trusted', 'personal', 'plugin', 'oauth', 'admin'])(
     'loads queued credentials only for effective, trusted MCP templates (%s)',
