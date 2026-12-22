@@ -263,17 +263,108 @@ describe('ModelPanel', () => {
     expect(formRef.current?.getValues('model_parameters')).toEqual(parameters);
   });
 
-  it('explains why native search is unavailable even before the agent requests it', () => {
+  it.each([
+    ['unset', {}],
+    ['explicitly false', { web_search: false }],
+  ])('does not show a search warning when web search is %s on the agent', (_label, params) => {
     mockWebSearchAllowed.mockReturnValue(false);
-    const { getByRole } = render(
+    const { queryByRole } = render(
       <TestForm
         defaultProvider={EModelEndpoint.openAI}
         defaultModel="gpt-4o"
+        defaultModelParameters={params}
         models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
         modelsReady={true}
       />,
     );
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('explains a denied search when endpoint addParams enable native search despite saved false', () => {
+    mockWebSearchAllowed.mockReturnValue(false);
+    mockEndpoints.mockReturnValue({
+      [EModelEndpoint.azureOpenAI]: {
+        order: 0,
+        nativeWebSearch: { 'gpt-4o': true, 'gpt-4o-mini': false },
+      },
+    });
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole, queryByRole, rerender } = render(
+      <TestForm
+        key="azure-on"
+        defaultProvider={EModelEndpoint.azureOpenAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={{ web_search: false }}
+        formRef={formRef}
+        models={{ [EModelEndpoint.azureOpenAI]: ['gpt-4o', 'gpt-4o-mini'] }}
+        modelsReady={true}
+      />,
+    );
     expect(getByRole('status')).toHaveTextContent('com_ui_native_web_search_denied');
+    expect(formRef.current?.getValues('model_parameters')).toEqual({ web_search: false });
+
+    rerender(
+      <TestForm
+        key="azure-off"
+        defaultProvider={EModelEndpoint.azureOpenAI}
+        defaultModel="gpt-4o-mini"
+        defaultModelParameters={{ web_search: true }}
+        models={{ [EModelEndpoint.azureOpenAI]: ['gpt-4o', 'gpt-4o-mini'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('explains a denied search when customParams default enables web_search unless explicitly false or dropped', () => {
+    mockWebSearchAllowed.mockReturnValue(false);
+    mockEndpoints.mockReturnValue({
+      custom: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        customParams: {
+          defaultParamsEndpoint: EModelEndpoint.openAI,
+          paramDefinitions: [{ key: 'web_search', default: true }],
+        },
+      },
+    });
+
+    const { getByRole, queryByRole, rerender } = render(
+      <TestForm
+        key="default-on"
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(getByRole('status')).toHaveTextContent('com_ui_native_web_search_denied');
+
+    rerender(
+      <TestForm
+        key="explicit-false"
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        defaultModelParameters={{ web_search: false }}
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(queryByRole('status')).toBeNull();
+
+    mockStartupConfig.mockReturnValue({
+      endpointsDropParamsMap: { custom: ['web_search'] },
+    });
+    rerender(
+      <TestForm
+        key="dropped"
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(queryByRole('status')).toBeNull();
   });
 
   it('does not show a search warning for a provider without native search', () => {

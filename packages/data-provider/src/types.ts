@@ -790,6 +790,8 @@ export type TConfig = {
   responsesApiRouting?: ResponsesApiRouting;
   /** Azure model name -> the `reasoning_effort` values its deployment declares. */
   modelReasoningEfforts?: Record<string, string[]>;
+  /** Deployment `addParams.web_search` override (boolean for custom endpoints, or Azure model map). */
+  nativeWebSearch?: boolean | Record<string, boolean>;
   order: number;
   type?: EModelEndpoint;
   azure?: boolean;

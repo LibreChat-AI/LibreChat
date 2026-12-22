@@ -184,6 +184,7 @@ export function loadCustomEndpointsConfig(
         modelLabels,
         customParams,
         provider,
+        addParams,
         dropParams,
       } = endpoint;
 
@@ -202,6 +203,13 @@ export function loadCustomEndpointsConfig(
         resolvedBaseURL,
       );
 
+      let nativeWebSearch: boolean | undefined;
+      if (dropParams?.includes('web_search')) {
+        nativeWebSearch = false;
+      } else if (typeof addParams?.web_search === 'boolean') {
+        nativeWebSearch = addParams.web_search;
+      }
+
       customEndpointsConfig[name] = {
         type: EModelEndpoint.custom,
         userProvide: isUserProvided(resolvedApiKey) || userProvideURL,
@@ -210,6 +218,7 @@ export function loadCustomEndpointsConfig(
         modelDisplayLabel,
         modelLabels,
         iconURL,
+        ...(nativeWebSearch !== undefined && { nativeWebSearch }),
         providerId: resolveEndpointProviderId({
           name,
           baseURL: resolvedBaseURL,
