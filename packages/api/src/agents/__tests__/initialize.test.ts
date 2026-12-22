@@ -6456,6 +6456,28 @@ describe('initializeAgent — authorized run file snapshots', () => {
     expect(disabled.requestAttachments[0].llmDeliveryPath).toBe('text');
     expect(disabled.provisionState?.codeEnvFiles ?? []).toEqual([]);
     expect(disabled.dynamicToolContextMap?.queued_code_files).toBeUndefined();
+
+    /* Uploading with Run Code enabled skips text extraction. Disabling Run Code before
+     * sending that spreadsheet must fail with an actionable error instead of silently
+     * delivering an empty text attachment. */
+    const disabledAfterCodeUpload = setup();
+    await expect(
+      initializeAgent(
+        {
+          req: disabledAfterCodeUpload.req,
+          agent: disabledAfterCodeUpload.agent,
+          loadTools: disabledAfterCodeUpload.loadTools,
+          authorizedRunFiles: [promotedSheet],
+          allowedProviders: new Set([Providers.OPENAI]),
+          codeEnvAvailable: false,
+        },
+        disabledAfterCodeUpload.db,
+      ),
+    ).rejects.toMatchObject({
+      code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
+      status: 400,
+      message: expect.stringContaining('Enable Run Code'),
+    });
   });
 
   it.each([undefined, 'Extracted document contents'])(

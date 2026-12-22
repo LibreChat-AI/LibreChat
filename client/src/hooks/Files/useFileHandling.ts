@@ -69,6 +69,8 @@ export type FileHandlingState = {
   setFiles: FileSetter;
   setFilesLoading?: React.Dispatch<React.SetStateAction<boolean>>;
   conversation?: TConversation | null;
+  /** Whether Run Code is toggled on for an ephemeral conversation. */
+  executeCode?: boolean;
 };
 
 type ProcessedUpload = {
@@ -288,9 +290,6 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   }, [files, conversation?.conversationId, composerRoute, tracksReservations]);
 
   const setFilesLoading = fileState.setFilesLoading ?? noop;
-  const ephemeralAgent = useRecoilValue(
-    ephemeralAgentByConvoId(conversation?.conversationId ?? Constants.NEW_CONVO),
-  );
   const setEphemeralAgent = useSetRecoilState(
     ephemeralAgentByConvoId(conversation?.conversationId ?? Constants.NEW_CONVO),
   );
@@ -657,7 +656,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       isConversationUpload &&
       !isSavedAgent &&
       extendedFile.tool_resource == null &&
-      ephemeralAgent?.[EToolResources.execute_code] === true
+      fileState.executeCode === true
     ) {
       formData.append('execute_code', 'true');
     }
@@ -1295,6 +1294,9 @@ export const useFileHandlingNoChatContext = (
 
 const useFileHandling = (params?: UseFileHandling) => {
   const { files, setFiles, setFilesLoading, conversation, index } = useChatContext();
+  const ephemeralAgent = useRecoilValue(
+    ephemeralAgentByConvoId(conversation?.conversationId ?? Constants.NEW_CONVO),
+  );
 
   return useFileHandlingCore(params, {
     index,
@@ -1302,6 +1304,7 @@ const useFileHandling = (params?: UseFileHandling) => {
     setFiles,
     conversation,
     setFilesLoading,
+    executeCode: ephemeralAgent?.[EToolResources.execute_code] === true,
   });
 };
 

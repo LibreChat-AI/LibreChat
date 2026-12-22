@@ -11,6 +11,8 @@ import {
   paramEndpoints,
   isAgentsEndpoint,
   AgentCapabilities,
+  isSpreadsheetMimeType,
+  hasInferredLLMDeliveryPath,
   resolveAllowedStatefulCodeEnvironments,
   hasActivePiiFields,
   hasActivePiiPatterns,
@@ -133,6 +135,11 @@ import {
   retainAgentInferenceInput,
 } from './inference';
 import {
+  AgentAttachmentPolicyError,
+  assertAgentAttachmentLimits,
+  isModelBoundAttachmentFile,
+} from './attachments';
+import {
   recordConfiguredInstructions,
   captureConfiguredAdditionalInstructions,
 } from './instructionTail';
@@ -144,7 +151,6 @@ import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from 
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
-import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { narrowGrantedTools, omittedSignInServers } from '~/agents/authority/execution';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
 import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
@@ -2088,6 +2094,17 @@ export async function initializeAgent(
   } else if (sentRequestFiles.length > 0 || toolFileIds.length > 0) {
     currentFiles = requestUsageFiles.concat(toolUsageFiles);
   }
+  const unextractedCodeSpreadsheets = new Set<string>(
+    (currentFiles ?? [])
+      .filter(
+        (file) =>
+          file.llmDeliveryPath === 'none' &&
+          !(typeof file.text === 'string' && file.text.length > 0) &&
+          hasInferredLLMDeliveryPath(file) &&
+          isSpreadsheetMimeType(file.metadata?.routingMimeType ?? file.type ?? ''),
+      )
+      .map((file) => file.file_id),
+  );
   if (currentFiles?.length) {
     currentFiles = applyTurnDelivery(currentFiles, {
       routing: deliveryRouting,
@@ -3261,6 +3278,24 @@ export async function initializeAgent(
       filters: appConfig?.filters,
       files: [...finalAttachments, ...requestAttachments, ...agentContextAttachments],
     });
+  }
+  const currentTurnFileIds = new Set(
+    (authorizedRunFiles ?? sentRequestFiles).map((file) => file.file_id),
+  );
+  if (
+    unextractedCodeSpreadsheets.size > 0 &&
+    requestAttachments.some(
+      (file) =>
+        currentTurnFileIds.has(file.file_id) &&
+        unextractedCodeSpreadsheets.has(file.file_id) &&
+        file.llmDeliveryPath === 'text' &&
+        !(typeof file.text === 'string' && file.text.length > 0),
+    )
+  ) {
+    throw new AgentAttachmentPolicyError(
+      'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or re-attach the file with Run Code disabled.',
+      400,
+    );
   }
   const currentRequestFileIds = new Set(requestFileIds);
   const currentRequestAttachments: TFile[] = (finalRequestAttachments ?? [])

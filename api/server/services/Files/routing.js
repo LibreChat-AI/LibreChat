@@ -3,11 +3,11 @@ const {
   resolveUploadEndpoint: resolveEndpoint,
   resolveEffectiveToolResource: resolveToolResource,
 } = require('@librechat/api');
-const { checkCapability } = require('~/server/services/Config');
 const db = require('~/models');
 
 /* Wiring only: binds this workspace's agent model and gates to the upload routing implemented in
- * packages/api. */
+ * packages/api. `Config` is loaded lazily so routes that only mount non-upload handlers do not
+ * pull the cache graph at module load time. */
 const resolveUploadAgent = (req, agent_id) => resolveAgent(req, agent_id, db.getAgent);
 
 const resolveUploadEndpoint = ({ endpoint, agent_id, req }) =>
@@ -18,7 +18,8 @@ const resolveEffectiveToolResource = ({ req, metadata }) =>
     req,
     metadata,
     getAgent: db.getAgent,
-    checkCapability,
+    checkCapability: (request, capability) =>
+      require('~/server/services/Config').checkCapability(request, capability),
     getRoleByName: db.getRoleByName,
   });
 
