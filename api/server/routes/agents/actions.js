@@ -6,8 +6,6 @@ const {
   getAgentActionWriteStatus,
   planActionSaveForRequest,
   deleteActionForRequest,
-  isActionDomainAllowed,
-  resolveActionDestination,
   legacyActionDomainEncode,
   validateActionOAuthMetadata,
   ACTION_CREDENTIAL_REFRESH_MESSAGE,
@@ -152,7 +150,7 @@ router.post(
       }
 
       const { actions: agentActions = [], tools: agentTools = [], author: agent_author } = agent;
-      const plannedUpdate = planActionSaveForRequest(
+      const plannedUpdate = await planActionSaveForRequest(
         {
           agentId: agent_id,
           requestedActionId,
@@ -166,25 +164,10 @@ router.post(
           previousLegacyDomain: legacyActionDomainEncode(storedAction?.metadata?.domain),
           createId: nanoid,
         },
+        appConfig?.actions,
         res,
       );
       if (!plannedUpdate) return;
-      const target = resolveActionDestination(
-        plannedUpdate.metadata.domain,
-        plannedUpdate.metadata.raw_spec,
-      );
-      if (plannedUpdate.metadata.raw_spec && !target) {
-        return res.status(400).json({ message: 'Invalid OpenAPI spec or mismatched domain' });
-      }
-      if (
-        !(await isActionDomainAllowed(
-          target?.origin ?? plannedUpdate.metadata.domain,
-          appConfig?.actions?.allowedDomains,
-          appConfig?.actions?.allowedAddresses,
-        ))
-      ) {
-        return res.status(400).json({ message: 'Domain not allowed' });
-      }
       const action_id = plannedUpdate.actionId;
 
       if (

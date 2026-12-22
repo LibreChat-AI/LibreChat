@@ -10,7 +10,6 @@ const mockGetResourcePermissionsMap = jest.fn().mockResolvedValue(new Map());
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
-  isActionDomainAllowed: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('~/server/services/ActionService', () => ({
   decryptMetadata: mockDecryptMetadata,
@@ -54,15 +53,14 @@ jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn(),
 }));
 
-const { isActionDomainAllowed } = require('@librechat/api');
 const router = require('./actions');
 const db = require('~/models');
 
-function createApp() {
+function createApp(actions) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    req.config = { filters: {} };
+    req.config = { filters: {}, actions };
     req.user = { id: 'user-id', role: 'USER' };
     next();
   });
@@ -108,8 +106,7 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
       });
 
   it('checks the port in the effective OpenAPI destination before persisting an action', async () => {
-    isActionDomainAllowed.mockResolvedValueOnce(false);
-    const response = await postAction(createApp(), {
+    const response = await postAction(createApp({ allowedAddresses: ['127.0.0.1:80'] }), {
       domain: 'http://127.0.0.1',
       raw_spec: JSON.stringify({
         servers: [{ url: 'http://127.0.0.1:8080/api' }],
@@ -118,11 +115,7 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
     });
 
     expect(response.status).toBe(400);
-    expect(isActionDomainAllowed).toHaveBeenCalledWith(
-      'http://127.0.0.1:8080',
-      undefined,
-      undefined,
-    );
+    expect(response.body).toEqual({ message: 'Domain not allowed' });
     expect(db.updateAgent).not.toHaveBeenCalled();
   });
 
