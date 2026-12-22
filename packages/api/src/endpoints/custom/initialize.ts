@@ -36,6 +36,9 @@ function getTenantTokenScope(tenantId?: string | null): string {
   return normalizedTenantId;
 }
 
+/** How long a failed token config fetch is remembered. */
+const TOKEN_CONFIG_FAILURE_TTL_MS = 30_000;
+
 /**
  * Cache key for an endpoint's fetched token config. User-scoped when the
  * model fetch can resolve per-user: user-provided key/URL, or header
@@ -349,13 +352,17 @@ export async function initializeCustom(
     endpointTokenConfig = (cachedConfig as EndpointTokenConfig) || undefined;
   }
 
+  /** A recent failed fetch is not retried on every turn; a success fills `tokenKey` itself. */
+  const failureKey = `${tokenKey}:failed`;
   if (
     FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
     endpointConfig &&
     endpointConfig.models?.fetch &&
-    !endpointTokenConfig
+    !endpointTokenConfig &&
+    !(await cache.get(failureKey))
   ) {
     await fetchModels({
+      signal: params.signal,
       apiKey,
       provider: endpointConfig.provider,
       bearerAuth: endpointConfig.bearerAuth === true,
@@ -380,6 +387,9 @@ export async function initializeCustom(
       // above when these headers will be forwarded.
     });
     endpointTokenConfig = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
+    if (!endpointTokenConfig) {
+      await cache.set(failureKey, true, TOKEN_CONFIG_FAILURE_TTL_MS);
+    }
   }
 
   if (endpointConfig.freeOfCharge === true) {
