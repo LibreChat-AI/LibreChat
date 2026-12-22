@@ -64,5 +64,9 @@ describe('VariableForm keyboard', () => {
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(ask.mock.calls.map(([message]) => message)).toEqual([{ text: 'Greet Ada' }]);
+
+    /* Still held once the dialog is gone, the key must not reach whatever takes focus. */
+    expect(fireEvent.keyDown(document.body, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(document.body, { key: 'Enter' })).toBe(true);
   });
 });

@@ -4,6 +4,20 @@ import type { KeyboardEvent } from 'react';
 import useComposerBindings from './useComposerBindings';
 import { insertTextAtCursor } from '~/utils';
 
+/** The form closes on submit and focus returns to the composer while the key may still be down,
+ *  so its auto-repeat is swallowed until the next fresh key press. */
+function swallowRepeats(key: string) {
+  const swallow = (event: globalThis.KeyboardEvent) => {
+    if (event.key === key && event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    window.removeEventListener('keydown', swallow, true);
+  };
+  window.addEventListener('keydown', swallow, true);
+}
+
 /** Submits the surrounding form from a textarea by the composer's Enter table, so Enter-to-send,
  *  a rebound submit chord and IME composition behave there as they do in the chat input. */
 export default function useEnterSubmit(enterToSend: boolean) {
@@ -35,6 +49,7 @@ export default function useEnterSubmit(enterToSend: boolean) {
       }
       /* A held key that opened the form must not submit it too. */
       if (action === 'submit' && !e.repeat) {
+        swallowRepeats(e.key);
         e.currentTarget.form?.requestSubmit();
       }
     },
