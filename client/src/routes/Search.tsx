@@ -3,9 +3,9 @@ import { useAtomValue } from 'jotai';
 import throttle from 'lodash/throttle';
 import { useRecoilValue } from 'recoil';
 import { mergeMessageFile } from 'librechat-data-provider';
-import { Search as SearchIcon, SearchX, TriangleAlert } from 'lucide-react';
 import { getMessageRowWidthClass } from '@librechat/chat/components';
 import { List, CellMeasurer, CellMeasurerCache } from 'react-virtualized';
+import { Search as SearchIcon, SearchX, TriangleAlert } from 'lucide-react';
 import {
   Spinner,
   EmptyState,
