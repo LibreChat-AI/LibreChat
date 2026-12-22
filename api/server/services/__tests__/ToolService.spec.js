@@ -4641,6 +4641,37 @@ describe('ToolService - Action Capability Gating', () => {
       expectBothActionsResolved(mockCreateActionTool.mock.calls);
     });
 
+    it.each([
+      ['loadAgentTools', (params) => loadAgentTools({ ...params, definitionsOnly: false })],
+      [
+        'loadToolsForExecution',
+        (params) =>
+          loadToolsForExecution({
+            ...params,
+            toolNames: params.agent.tools,
+            actionsEnabled: true,
+          }),
+      ],
+    ])(
+      '%s hands librechat.yaml its own allowed domains, not a stored list',
+      async (_name, load) => {
+        mockLoadActionSets.mockResolvedValue([actionA]);
+        const capabilities = [AgentCapabilities.tools, AgentCapabilities.actions];
+        const req = createMockReq(capabilities);
+        req.config.actions = { allowedDomains: [SHARED_DOMAIN] };
+        req.config.config = { actions: { allowedDomains: ['yaml.example.com'] } };
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+        await load({ req, res: {}, agent: { id: 'agent_collision', tools: [toolNameA] } });
+
+        expect(mockCreateActionTool).toHaveBeenCalledTimes(1);
+        expect(mockCreateActionTool.mock.calls[0][0]).toMatchObject({
+          allowedDomains: [SHARED_DOMAIN],
+          operatorDomains: ['yaml.example.com'],
+        });
+      },
+    );
+
     it('loadAgentTools starts every action domain check before any resolves and keeps tool order', async () => {
       mockLoadActionSets.mockResolvedValue([actionA, actionB]);
       const releases = [];
