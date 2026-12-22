@@ -5,6 +5,12 @@ import { AnthropicVertex } from '@anthropic-ai/vertex-sdk';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 import type { AnthropicVertexCredentials, VertexAIClientOptions } from '~/types/anthropic';
 import { loadServiceKey } from '~/utils/key';
+import { isEnabled } from '~/utils/common';
+
+/** Whether Anthropic is reached through Vertex AI: librechat.yaml decides before the environment. */
+export function usesVertexAI(config?: { enabled?: boolean }): boolean {
+  return (config && config.enabled !== false) || isEnabled(process.env.ANTHROPIC_USE_VERTEX);
+}
 
 /**
  * Options for loading Vertex AI credentials

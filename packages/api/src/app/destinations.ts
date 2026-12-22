@@ -1,11 +1,19 @@
-import { AuthType, EModelEndpoint, extractEnvVariable } from 'librechat-data-provider';
+import { Providers } from '@librechat/agents';
 import { getAtPath, setAtPath, unsetAtPath, webSearchUrlApiKeys } from '@librechat/data-schemas';
+import {
+  AuthType,
+  EModelEndpoint,
+  extractEnvVariable,
+  extractVariableName,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { TEndpoint } from 'librechat-data-provider';
 import {
   warnOnce,
   REFUSED_ADDRESS,
   getEndpointAddresses,
   getAzureGroupAddresses,
+  getAzureInstanceAddress,
 } from '~/endpoints/address';
 import {
   decryptConfigSecret,
@@ -14,7 +22,8 @@ import {
 } from '~/admin/secrets';
 import { referencedNames, visitExpandedStrings } from './allowlist';
 import { asRecord, getDestinationValues } from './rebinding';
-import { extractBaseURL } from '~/utils/url';
+import { usesVertexAI } from '~/endpoints/anthropic/vertex';
+import { isUserProvided } from '~/utils/common';
 
 /**
  * A `${NAME}` in a stored config document (a tenant, role, group or user override) is used only at
@@ -55,6 +64,8 @@ const SKIPPED_SECTIONS: ReadonlySet<string> = new Set([
   'interfaceConfig',
 ]);
 
+const OPENAI_ADDRESS = 'https://api.openai.com';
+const ANTHROPIC_ADDRESS = 'https://api.anthropic.com';
 const OCR_ADDRESS = 'https://api.mistral.ai/v1';
 
 const SPEECH_ADDRESSES: Readonly<Record<string, string>> = {
@@ -62,13 +73,13 @@ const SPEECH_ADDRESSES: Readonly<Record<string, string>> = {
   elevenlabs: 'https://api.elevenlabs.io/v1/text-to-speech',
 };
 
-/** Where each web search service is reached while its URL is unset. */
-const WEB_SEARCH_ADDRESSES: Readonly<Record<string, string>> = {
-  jinaApiUrl: 'https://api.jina.ai/v1/rerank',
-  tavilySearchUrl: 'https://api.tavily.com/search',
-  tavilyExtractUrl: 'https://api.tavily.com/extract',
-  firecrawlApiUrl: 'https://api.firecrawl.dev',
-  keenableApiUrl: 'https://api.keenable.ai',
+/** Where each web search service is reached while its URL is unset: the first of these that is set. */
+const WEB_SEARCH_ADDRESSES: Readonly<Record<string, readonly string[]>> = {
+  jinaApiUrl: ['https://api.jina.ai/v1/rerank'],
+  tavilySearchUrl: ['${TAVILY_SEARCH_URL}', 'https://api.tavily.com/search'],
+  tavilyExtractUrl: ['${TAVILY_EXTRACT_URL}', 'https://api.tavily.com/extract'],
+  firecrawlApiUrl: ['${FIRECRAWL_BASE_URL}', 'https://api.firecrawl.dev'],
+  keenableApiUrl: ['${KEENABLE_API_URL}', 'https://api.keenable.ai'],
 };
 
 function getText(root: unknown, ...segments: string[]): string {
@@ -76,38 +87,53 @@ function getText(root: unknown, ...segments: string[]): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-/** A setting, or `fallback` while it is blank or names a variable that is not set. */
-function getAddress(value: string, fallback: string): string {
-  const isUnset = value === '' || /^\$\{[^}]+\}$/.test(extractEnvVariable(value));
-  return (isUnset && fallback) || value;
+/** The first of a setting and its fallbacks that is neither blank nor a variable that is not set. */
+function getAddress(...options: readonly string[]): string {
+  const isSet = (option: string) => !/^(?:\$\{[^}]+\})?$/.test(extractEnvVariable(option));
+  return options.find(isSet) ?? options[0];
 }
 
-/** Where a built-in endpoint sends its key: its proxy alone when one is set. */
+/**
+ * Where a built-in endpoint's client sends its key: its proxy, or the variable its SDK reads, alone
+ * if set. `undefined` when these settings do not decide it (Vertex AI, or a LangSmith gateway).
+ */
 function getProviderAddress(config: AppConfig, provider: string): string | undefined {
   const { env } = process;
   switch (provider) {
     case EModelEndpoint.openAI:
-      return extractBaseURL(env.OPENAI_REVERSE_PROXY ?? '') || 'https://api.openai.com';
+      return (
+        env.OPENAI_REVERSE_PROXY ||
+        env.OPENAI_API_BASE ||
+        env.OPENAI_BASE_URL ||
+        (/^(?:false|0|no)?$/i.test(env.LANGSMITH_GATEWAY ?? '') ? OPENAI_ADDRESS : undefined)
+      );
     case EModelEndpoint.anthropic:
-      return env.ANTHROPIC_REVERSE_PROXY || 'https://api.anthropic.com';
+      return usesVertexAI(config.endpoints?.anthropic?.vertexConfig)
+        ? undefined
+        : env.ANTHROPIC_REVERSE_PROXY || env.ANTHROPIC_BASE_URL || ANTHROPIC_ADDRESS;
     case EModelEndpoint.google:
       return (
-        config.endpoints?.google?.baseURL ||
-        env.GOOGLE_REVERSE_PROXY ||
-        'https://generativelanguage.googleapis.com'
+        getText(config, 'endpoints', provider, 'baseURL') ||
+        env.GOOGLE_REVERSE_PROXY?.trim() ||
+        (env.GOOGLE_KEY?.trim() ? 'https://generativelanguage.googleapis.com' : undefined)
       );
-    case EModelEndpoint.azureOpenAI:
-      return getAzureGroupAddresses({
-        instanceName: env.AZURE_OPENAI_API_INSTANCE_NAME,
-      })[0];
-    case EModelEndpoint.bedrock:
-      return `https://${
-        env.BEDROCK_REVERSE_PROXY ||
-        `bedrock-runtime.${env.BEDROCK_AWS_DEFAULT_REGION}.amazonaws.com`
-      }`;
+    case EModelEndpoint.bedrock: {
+      const { BEDROCK_REVERSE_PROXY: proxy, BEDROCK_AWS_DEFAULT_REGION: region } = env;
+      const own = env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME || env.AWS_ENDPOINT_URL;
+      const host = proxy || (region && `bedrock-runtime.${region}.amazonaws.com`);
+      return (!proxy && own) || (host ? `https://${host}` : undefined);
+    }
     default:
       return undefined;
   }
+}
+
+function getProviderAddresses(config: AppConfig, provider: string): string[] {
+  if (provider === EModelEndpoint.azureOpenAI) {
+    return getAzureGroupAddresses({ instanceName: process.env.AZURE_OPENAI_API_INSTANCE_NAME });
+  }
+  const address = getProviderAddress(config, provider);
+  return address ? [address] : [];
 }
 
 /** The names each built-in endpoint reads its credentials from. */
@@ -124,53 +150,95 @@ const PROVIDER_NAMES: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
-/** Where an MCP server sends a value: its OAuth endpoints for OAuth settings, else its URL. */
+/** Whether a provider name is an endpoint LibreChat sets up itself, before any custom endpoint. */
+function isBuiltIn(provider: string): boolean {
+  return provider === Providers.VERTEXAI || Object.keys(PROVIDER_NAMES).includes(provider);
+}
+
+/** Every address a built-in endpoint's settings are sent to: for Azure its groups' if it has any. */
+function getBuiltInAddresses(config: AppConfig, provider: string): string[] {
+  const groups = config.endpoints?.[EModelEndpoint.azureOpenAI]?.groupMap ?? {};
+  if (provider === EModelEndpoint.azureOpenAI && Object.keys(groups).length > 0) {
+    return Object.values(groups).flatMap((group) => getAzureGroupAddresses(group ?? {}));
+  }
+  const addresses = getProviderAddresses(config, provider);
+  if (addresses.length === 0) {
+    return [];
+  }
+  /** A model list is asked for at the provider's own address unless a proxy is set. */
+  const { OPENAI_REVERSE_PROXY, ANTHROPIC_REVERSE_PROXY } = process.env;
+  if (provider === EModelEndpoint.openAI && !OPENAI_REVERSE_PROXY) {
+    return [...addresses, OPENAI_ADDRESS];
+  }
+  return provider === EModelEndpoint.anthropic && !ANTHROPIC_REVERSE_PROXY
+    ? [...addresses, ANTHROPIC_ADDRESS]
+    : addresses;
+}
+
+/**
+ * Where an MCP server sends a value: its URL, or its OAuth endpoints for OAuth settings. The URL
+ * is asked for each endpoint that is not configured, with the OAuth headers.
+ */
 function getServerAddresses(server: unknown, field: string): string[] {
-  const oauth = ['authorization_url', 'token_url', 'revocation_endpoint'].map((key) =>
-    getText(server, 'oauth', key),
-  );
-  const url = getText(server, 'url');
   const usesOAuth = field === 'oauth' || field === 'oauth_headers';
-  /** Without a token endpoint of its own the server's URL is asked for one. */
-  const addresses = usesOAuth ? [...oauth, getText(server, 'oauth', 'token_url') || url] : [url];
-  return [...addresses, getText(server, 'proxy')];
+  const oauth = (usesOAuth ? ['authorization_url', 'token_url', 'revocation_endpoint'] : []).map(
+    (key) => getText(server, 'oauth', key),
+  );
+  const usesURL = field !== 'oauth' || oauth.includes('');
+  return [...oauth, usesURL ? getText(server, 'url') : '', getText(server, 'proxy')];
 }
 
 function getSpeechAddresses(service: unknown, provider: string): string[] {
   const instance = getText(service, 'instanceName');
   if (instance !== '') {
-    return getAzureGroupAddresses({ instanceName: instance }, '');
+    return [getAzureInstanceAddress(instance)];
   }
-  const url = getAddress(getText(service, 'url'), SPEECH_ADDRESSES[provider] ?? '');
+  /** Unlike elsewhere a variable that is not set does not fall back to the provider's address. */
+  const url = getText(service, 'url') || (SPEECH_ADDRESSES[provider] ?? '');
   return [url, getText(service, 'websocketUrl')];
 }
 
+/** The summarizers that take over the client of an agent on a custom endpoint, in lower case. */
+const INHERITING_PROVIDERS: ReadonlySet<string> = new Set(['', 'openai', 'anthropic']);
+
+/** Whether no client is set up from a custom endpoint's settings alone, so a summary has none. */
+function isPersonal({ apiKey = '', baseURL = '' }: Partial<TEndpoint>): boolean {
+  const values = [apiKey, baseURL].map((value) => extractEnvVariable(value).trim());
+  return values.some((value) => value === '' || value.includes('${') || isUserProvided(value));
+}
+
 /**
- * Every address a summary may go to: the summarizer's own, else those of whatever its provider
- * name can resolve to. A built-in name matches in lower case too, a custom endpoint in any case,
- * and Azure is reached through its groups when there are any.
+ * Every address a summary may go to: those in its own parameters, and those of whatever its
+ * provider name can resolve to. A built-in name matches in lower case too, a custom endpoint in any
+ * case. A summary may also take over the client of the agent it summarizes for, wherever that
+ * points: then a name stands in for the address, and equals only itself.
  */
 function getSummarizationAddresses(config: AppConfig): string[] {
   const { provider = '', parameters } = config.summarization ?? {};
   const own = getDestinationValues(parameters);
-  if (own.length > 0) {
-    return own;
-  }
-  const listed = config.endpoints?.[EModelEndpoint.custom];
   const lower = provider.toLowerCase();
+  const listed = config.endpoints?.[EModelEndpoint.custom];
   const named = (Array.isArray(listed) ? listed : []).filter(
     (endpoint) => endpoint?.name?.toLowerCase() === lower,
   );
-  const groups =
-    provider === EModelEndpoint.azureOpenAI
-      ? Object.values(config.endpoints?.[EModelEndpoint.azureOpenAI]?.groupMap ?? {})
-      : [];
-  const builtIn = getProviderAddress(config, provider) ?? getProviderAddress(config, lower) ?? '';
+  /** The one parameter that replaces an agent's address: OpenAI's client reads no `baseURL`. */
+  const isFixed = lower === EModelEndpoint.anthropic && getText(parameters, 'anthropicApiUrl');
+  if (isFixed && named.length === 0) {
+    return own;
+  }
+  const inherits = INHERITING_PROVIDERS.has(lower);
+  const builtIn = inherits ? [] : [provider, lower].filter(isBuiltIn);
+  const addresses = builtIn.flatMap((name) => getBuiltInAddresses(config, name));
+  const isInherited =
+    inherits ||
+    named.length > 1 ||
+    named.some(isPersonal) ||
+    (addresses.length === 0 && (named.length === 0 || builtIn.length > 0));
   return [
-    ...(groups.length > 0
-      ? groups.flatMap((group) => getAzureGroupAddresses(group ?? {}))
-      : [builtIn]),
+    ...own,
+    ...addresses,
     ...named.flatMap((endpoint) => getEndpointAddresses(endpoint)),
+    isInherited ? `summarizer:${provider}` : '',
   ];
 }
 
@@ -188,7 +256,7 @@ function getEntry(config: AppConfig, at: readonly string[]): Omit<Reference, 'na
     return { entry: at.slice(0, 4), addresses: getAzureGroupAddresses(group ?? {}) };
   }
   if (section === 'endpoints') {
-    return { entry: at, addresses: [getProviderAddress(config, kind) ?? ''] };
+    return { entry: at, addresses: getBuiltInAddresses(config, kind) };
   }
   if (section === 'mcpConfig') {
     return { entry, addresses: getServerAddresses(value, key) };
@@ -199,7 +267,7 @@ function getEntry(config: AppConfig, at: readonly string[]): Omit<Reference, 'na
   if (section === 'ocr') {
     return {
       entry: [section],
-      addresses: [getAddress(getText(config.ocr, 'baseURL'), OCR_ADDRESS)],
+      addresses: [getAddress(getText(config.ocr, 'baseURL') || '${OCR_BASEURL}', OCR_ADDRESS)],
     };
   }
   if (section === 'summarization' && kind === 'parameters') {
@@ -209,12 +277,22 @@ function getEntry(config: AppConfig, at: readonly string[]): Omit<Reference, 'na
     const urls = [...webSearchUrlApiKeys].filter(
       ([url, apiKey]) => url === kind || apiKey === kind,
     );
-    return {
-      entry: at,
-      addresses: urls.map(([url]) =>
-        getAddress(getText(config.webSearch, url), WEB_SEARCH_ADDRESSES[url] ?? ''),
-      ),
-    };
+    const addresses = urls.flatMap(([url]) => {
+      const written = getText(config.webSearch, url);
+      const others = WEB_SEARCH_ADDRESSES[url] ?? [];
+      const used = getAddress(written, ...others);
+      /** A key that is a variable goes to one of the others while the URL is not a variable too. */
+      const isTyped = written !== '' && extractVariableName(written) == null;
+      return isTyped && kind !== url && others.length > 0 ? [used, getAddress(...others)] : [used];
+    });
+    /** Keenable's page fetch gets the key too, at an address only the environment sets. */
+    if (
+      kind === 'keenableApiKey' &&
+      /^(?:keenable)?$/.test(config.webSearch?.scraperProvider ?? '')
+    ) {
+      addresses.push(getAddress('${KEENABLE_FETCH_URL}', 'https://api.keenable.ai'));
+    }
+    return { entry: at, addresses };
   }
   return { entry: at, addresses: [] };
 }
@@ -272,8 +350,11 @@ function addPairs(
 function getOperatorPairs(base: AppConfig): Pairs {
   const pairs = addPairs(new Map(), collectReferences(base));
   for (const [provider, names] of Object.entries(PROVIDER_NAMES)) {
-    const address = getProviderAddress(base, provider);
-    addPairs(pairs, address ? names.map((name) => ({ name, addresses: [address] })) : []);
+    const addresses = getProviderAddresses(base, provider).filter((item) => !isUserProvided(item));
+    addPairs(
+      pairs,
+      names.map((name) => ({ name, addresses })),
+    );
   }
   const listed = Object.entries(base.config?.envDestinations ?? {});
   return addPairs(

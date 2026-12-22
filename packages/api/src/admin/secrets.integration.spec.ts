@@ -2315,7 +2315,13 @@ describe('env reference allowlist on admin writes', () => {
         { fieldPath: 'ocr.apiKey', value: '${EXTRA_GATEWAY_KEY}' },
         {
           fieldPath: 'summarization',
-          value: { provider: 'openAI', parameters: { apiKey: '${OPENAI_API_KEY}' } },
+          value: {
+            provider: 'anthropic',
+            parameters: {
+              apiKey: '${ANTHROPIC_API_KEY}',
+              anthropicApiUrl: 'https://api.anthropic.com',
+            },
+          },
         },
       ],
       {},

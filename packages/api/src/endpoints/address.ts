@@ -29,9 +29,9 @@ import {
   createSSRFSafeProxyFetch,
   createSSRFSafeNodeProxyAgent,
 } from '~/auth/agent';
+import { genAzureEndpoint, getAzureTargetURL, constructAzureInstanceBasePath } from '~/utils/azure';
 import { getEffectivePort, isAddressAllowed, isSSRFTarget } from '~/auth/domain';
 import { getProxyUrlForUrl } from '~/utils/proxy';
-import { getAzureTargetURL } from '~/utils/azure';
 
 /**
  * An endpoint address in a stored config document (a tenant, role, group or user override) must be
@@ -485,6 +485,16 @@ export function isStoredAzureGroup(
   );
 }
 
+/** The host an Azure instance name stands for, as written: the name may be a variable. */
+export function getAzureInstanceAddress(instanceName: string): string {
+  const instance = extractEnvVariable(instanceName);
+  const url = genAzureEndpoint({
+    azureOpenAIApiInstanceName: instance,
+    azureOpenAIApiDeploymentName: '',
+  });
+  return url.split(instance).join(instanceName);
+}
+
 /**
  * Where an Azure group's requests go whatever their deployment, as written. `shared` is the base
  * URL of a group without its own. A deployment that is part of the host is added to the address,
@@ -500,12 +510,21 @@ export function getAzureGroupAddresses(
     return [];
   }
   const [fixed] = baseURL.split('${DEPLOYMENT_NAME}');
-  const url = getAzureTargetURL(fixed, { azureOpenAIApiInstanceName: instanceName });
-  const isFixed = !isHostFromDeployment(baseURL);
-  return [
-    isFixed ? url : `${baseURL} ${getDeploymentNames({ ...group })}`,
-    ...getDestinationValues(group.addParams),
-  ];
+  /** Read with its variables expanded, since it may be a full hostname, and then shown as written. */
+  const instance = extractEnvVariable(instanceName ?? '');
+  const target = getAzureTargetURL(fixed, { azureOpenAIApiInstanceName: instance });
+  const url = instance ? target.split(instance).join(instanceName) : target;
+  const options = getDestinationValues(group.addParams);
+  if (isHostFromDeployment(baseURL)) {
+    return [`${baseURL} ${getDeploymentNames({ ...group })}`, ...options];
+  }
+  /** For a resource's name alone the chat client reads this first, and the Responses API does not. */
+  const isNamed =
+    !baseURL && !constructAzureInstanceBasePath({ azureOpenAIApiInstanceName: instance });
+  const chat = (isNamed && process.env.AZURE_OPENAI_BASE_PATH) || url;
+  /** The Responses API is asked for beside the deployments, not below them. */
+  const responses = url.replace(/\/deployments(?:\/[^?#]*)?(?=[?#]|$)/, '/v1');
+  return [...new Set([chat, responses]), ...options];
 }
 
 /**

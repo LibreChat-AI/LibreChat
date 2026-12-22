@@ -81,8 +81,15 @@ beforeEach(() => {
     'http_proxy',
     'https_proxy',
     'OPENAI_REVERSE_PROXY',
+    'OPENAI_API_BASE',
+    'OPENAI_BASE_URL',
+    'ANTHROPIC_REVERSE_PROXY',
+    'ANTHROPIC_BASE_URL',
     'AZURE_OPENAI_BASEURL',
     'OCR_BASEURL',
+    'TAVILY_SEARCH_URL',
+    'FIRECRAWL_API_URL',
+    'FIRECRAWL_BASE_URL',
   ]) {
     delete process.env[name];
   }
@@ -310,7 +317,7 @@ describe('an Azure group', () => {
     );
 
   it('is reached with a pair, and sends nothing without one', async () => {
-    const paired = await serve([layer(stored())], listed(`${origin}/openai/deployments`));
+    const paired = await serve([layer(stored())], listed(`${origin}/openai`));
     expect(paired.refused).toEqual([]);
     await chat(paired.config);
     expect(requests).toHaveLength(1);
@@ -591,6 +598,129 @@ describe('pairs', () => {
     await expect(isRefused(address, elsewhere, [summarizer, at(address)])).resolves.toBe(true);
   });
 
+  it.each<[string, string, string, Yaml, (address: string) => Overrides]>([
+    [
+      'OCR',
+      'OCR_BASEURL',
+      'https://api.mistral.ai/v1',
+      { ocr: { apiKey: REFERENCE } } as unknown as Yaml,
+      (baseURL) => ({ ocr: { apiKey: REFERENCE, baseURL } }),
+    ],
+    [
+      'Firecrawl',
+      'FIRECRAWL_BASE_URL',
+      'https://api.firecrawl.dev',
+      { webSearch: { firecrawlApiKey: REFERENCE } } as Yaml,
+      (url) => ({ webSearch: { firecrawlApiKey: REFERENCE, firecrawlApiUrl: url } }),
+    ],
+    [
+      'Tavily',
+      'TAVILY_SEARCH_URL',
+      'https://api.tavily.com/search',
+      { webSearch: { tavilyApiKey: REFERENCE, tavilySearchUrl: '' } } as Yaml,
+      (url) => ({ webSearch: { tavilyApiKey: REFERENCE, tavilySearchUrl: url } }),
+    ],
+    [
+      'OpenAI',
+      'OPENAI_BASE_URL',
+      'https://api.openai.com',
+      {},
+      (address) => custom(address, '${OPENAI_API_KEY}'),
+    ],
+    [
+      'Anthropic',
+      'ANTHROPIC_BASE_URL',
+      'https://api.anthropic.com',
+      {},
+      (address) => custom(address, '${ANTHROPIC_API_KEY}'),
+    ],
+  ])(
+    'follow the variable %s reads its address from',
+    async (_service, variable, address, yaml, stored) => {
+      process.env.OPENAI_API_KEY = 'openai-key-value';
+      process.env.ANTHROPIC_API_KEY = 'anthropic-key-value';
+      const gateway = 'https://gateway.example.com/v1';
+      const count = async (at: string) => (await serve([layer(stored(at))], yaml)).refused.length;
+      await expect(count(address)).resolves.toBe(0);
+      await expect(count(gateway)).resolves.toBe(1);
+      process.env[variable] = gateway;
+      await expect(count(address)).resolves.toBe(1);
+      await expect(count(gateway)).resolves.toBe(0);
+    },
+  );
+
+  it('read an Azure instance name that is a variable as the client does, and show it as written', async () => {
+    process.env.GATEWAY_HOST = 'eu-resource.cognitiveservices.azure.com';
+    const group = {
+      group: 'eu',
+      apiKey: REFERENCE,
+      version: '2024-10-21',
+      instanceName: '${GATEWAY_HOST}',
+      deploymentName: 'gpt-4.1',
+      models: { 'gpt-4.1': true },
+    };
+    const stored = [layer({ endpoints: { azureOpenAI: { groups: [group] } } })];
+    const { refused } = await serve(stored);
+    expect(refused.map(({ name }) => name).sort()).toEqual(['GATEWAY_HOST', 'GATEWAY_KEY']);
+    for (const { addresses } of refused) {
+      expect(addresses).toEqual([
+        'https://${GATEWAY_HOST}/openai/deployments',
+        'https://${GATEWAY_HOST}/openai/v1',
+      ]);
+    }
+    const address = ['https://eu-resource.cognitiveservices.azure.com'];
+    const envDestinations = { GATEWAY_KEY: address, GATEWAY_HOST: address };
+    expect((await serve(stored, { envDestinations })).refused).toEqual([]);
+  });
+
+  it('cover every group the settings of the Azure endpoint are sent to', async () => {
+    const group = (instanceName: string) => ({
+      endpoints: {
+        azureOpenAI: {
+          headers: { 'X-Key': REFERENCE },
+          groups: [
+            {
+              group: 'eu',
+              apiKey: 'typed-key',
+              version: '2024-10-21',
+              instanceName,
+              deploymentName: 'gpt-4.1',
+              models: { 'gpt-4.1': true },
+            },
+          ],
+        },
+      },
+    });
+    const yaml = listed('https://eu-resource.openai.azure.com');
+    expect((await serve([layer(group('eu-resource'))], yaml)).refused).toEqual([]);
+    expect((await serve([layer(group('us-resource'))], yaml)).refused).toHaveLength(1);
+  });
+
+  it('cover the URL of an MCP server that is asked for an OAuth endpoint', async () => {
+    const auth = 'https://auth.example.com';
+    const stored = (extra: Overrides = {}) =>
+      layer({
+        mcpServers: {
+          tools: {
+            type: 'streamable-http',
+            url: 'https://tools.example.com/mcp',
+            oauth: {
+              client_id: 'client',
+              client_secret: REFERENCE,
+              authorization_url: `${auth}/authorize`,
+              token_url: `${auth}/token`,
+              ...extra,
+            },
+          },
+        },
+      });
+    const complete = stored({ revocation_endpoint: `${auth}/revoke` });
+    expect((await serve([complete], listed(auth))).refused).toEqual([]);
+    expect((await serve([stored()], listed(auth))).refused).toHaveLength(1);
+    const envDestinations = { GATEWAY_KEY: [auth, 'https://tools.example.com'] };
+    expect((await serve([stored()], { envDestinations })).refused).toEqual([]);
+  });
+
   it('are compared with everything the provider name of a summarizer can resolve to', async () => {
     const summarizer = (provider: string, name: string): Overrides => ({
       summarization: { provider, model: 'm', parameters: { apiKey: `\${${name}}` } },
@@ -601,10 +731,9 @@ describe('pairs', () => {
 
     process.env.ANTHROPIC_API_KEY = 'anthropic-key-value';
     for (const provider of ['anthropic', 'Anthropic', 'ANTHROPIC']) {
-      await expect(refusedNames(summarizer(provider, 'ANTHROPIC_API_KEY'))).resolves.toEqual([]);
-      await expect(refusedNames(summarizer(provider, 'GATEWAY_KEY'))).resolves.toEqual([
-        'GATEWAY_KEY',
-      ]);
+      const stored = summarizer(provider, 'ANTHROPIC_API_KEY');
+      await expect(refusedNames(stored)).resolves.toEqual(['ANTHROPIC_API_KEY']);
+      await expect(refusedNames(stored, stored as Yaml)).resolves.toEqual([]);
     }
     const url = 'https://gateway.example.com/v1';
     await expect(
