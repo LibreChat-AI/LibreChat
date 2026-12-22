@@ -328,6 +328,39 @@ describe('loadCustomEndpointsConfig: model labels', () => {
   });
 });
 
+describe('loadCustomEndpointsConfig: nativeWebSearch', () => {
+  it('exposes boolean addParams.web_search without leaking other addParams', () => {
+    const config = loadCustomEndpointsConfig([
+      {
+        ...baseEndpoint,
+        name: 'SearchOn',
+        addParams: { web_search: true, customSecret: 'hidden' },
+      },
+      {
+        ...baseEndpoint,
+        name: 'SearchOff',
+        addParams: { web_search: false },
+      },
+      {
+        ...baseEndpoint,
+        name: 'Dropped',
+        addParams: { web_search: true },
+        dropParams: ['web_search'],
+      },
+      {
+        ...baseEndpoint,
+        name: 'Plain',
+      },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.['SearchOn']?.nativeWebSearch).toBe(true);
+    expect(config?.['SearchOff']?.nativeWebSearch).toBe(false);
+    expect(config?.['Dropped']?.nativeWebSearch).toBe(false);
+    expect(config?.['Plain']?.nativeWebSearch).toBeUndefined();
+    expect(JSON.stringify(config)).not.toContain('hidden');
+  });
+});
+
 describe('resolveServedCustomEndpoints', () => {
   const endpoints = [
     { ...baseEndpoint, name: 'Ollama', iconURL: 'first.png' },
