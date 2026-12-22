@@ -3,6 +3,7 @@ import useDrawerSwipe, {
   findHorizontalScrollBlocker,
   getPendingDrawerFlip,
   kickDrawerAnimation,
+  setDrawerCatchListener,
   setDrawerSlideListener,
 } from '../useDrawerSwipe';
 import {
@@ -1374,6 +1375,54 @@ describe('useDrawerSwipe mid-slide catch and interruption', () => {
     });
   };
 
+  /** The app shell: the drawer, the close guard's scrim and the pane are siblings, so a finger
+   *  on the scrim is outside both surfaces the hook rests on. */
+  const mountShell = () => {
+    const shell = document.createElement('div');
+    const pane = document.createElement('div');
+    const drawer = document.createElement('div');
+    drawer.id = MOBILE_DRAWER_ID;
+    Object.defineProperty(drawer, 'clientWidth', { value: DRAWER_WIDTH, configurable: true });
+    drawer.getBoundingClientRect = () =>
+      ({
+        width: DRAWER_WIDTH,
+        height: 800,
+        top: 0,
+        left: 0,
+        right: DRAWER_WIDTH,
+        bottom: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const scrim = document.createElement('button');
+    scrim.id = MOBILE_SCRIM_ID;
+    shell.append(drawer, scrim, pane);
+    document.body.append(shell);
+    return { shell, pane, drawer, scrim };
+  };
+
+  /** Closes the drawer inside the app shell, then freezes its computed transform at `x`. */
+  const closeInShell = (x: number) => {
+    const { shell, pane, drawer, scrim } = mountShell();
+    const onOpenChange = jest.fn();
+    const paneRef = { current: pane };
+    const { rerender, unmount } = renderHook(
+      (props: { open: boolean; enabled: boolean }) =>
+        useDrawerSwipe({ paneRef, enabled: props.enabled, open: props.open, onOpenChange }),
+      { initialProps: { open: true, enabled: true } },
+    );
+    kickDrawerAnimation(false, () => rerender({ open: false, enabled: true }));
+    jest.advanceTimersByTime(64);
+    const styleSpy = mockDrawerComputedStyle(drawer, `matrix(1, 0, 0, 1, ${x}, 0)`);
+    const dispose = () => {
+      styleSpy.mockRestore();
+      unmount();
+      shell.remove();
+    };
+    return { drawer, scrim, onOpenChange, dispose };
+  };
+
   afterEach(() => {
     jest.useRealTimers();
   });
@@ -1418,39 +1467,7 @@ describe('useDrawerSwipe mid-slide catch and interruption', () => {
 
   it('catches a closing slide via the scrim inside the app shell after open already flipped false', () => {
     jest.useFakeTimers();
-    const shell = document.createElement('div');
-    const pane = document.createElement('div');
-    const drawer = document.createElement('div');
-    drawer.id = MOBILE_DRAWER_ID;
-    Object.defineProperty(drawer, 'clientWidth', { value: DRAWER_WIDTH, configurable: true });
-    drawer.getBoundingClientRect = () =>
-      ({
-        width: DRAWER_WIDTH,
-        height: 800,
-        top: 0,
-        left: 0,
-        right: DRAWER_WIDTH,
-        bottom: 800,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    const scrim = document.createElement('button');
-    scrim.id = MOBILE_SCRIM_ID;
-    shell.append(drawer, scrim, pane);
-    document.body.append(shell);
-
-    const onOpenChange = jest.fn();
-    const paneRef = { current: pane };
-    const { rerender, unmount } = renderHook(
-      (props: { open: boolean; enabled: boolean }) =>
-        useDrawerSwipe({ paneRef, enabled: props.enabled, open: props.open, onOpenChange }),
-      { initialProps: { open: true, enabled: true } },
-    );
-
-    kickDrawerAnimation(false, () => rerender({ open: false, enabled: true }));
-    jest.advanceTimersByTime(64);
-    const styleSpy = mockDrawerComputedStyle(drawer, 'matrix(1, 0, 0, 1, -160, 0)');
+    const { drawer, scrim, onOpenChange, dispose } = closeInShell(-160);
 
     // Real Chromium sends finger touches to #mobile-drawer-scrim once #mobile-drawer is inert
     scrim.dispatchEvent(
@@ -1472,9 +1489,60 @@ describe('useDrawerSwipe mid-slide catch and interruption', () => {
     expect(onOpenChange).toHaveBeenCalledWith(true);
     expect(drawer.style.transform).toBe('translate3d(0, 0, 0)');
 
-    styleSpy.mockRestore();
-    unmount();
-    shell.remove();
+    dispose();
+  });
+
+  it('catches a touch on the scrim after the closing slide arrived, while the guard still holds it', () => {
+    jest.useFakeTimers();
+    const hold = jest.fn();
+    setDrawerCatchListener(hold);
+    // The compositor lands first: the release timer and the guard are still running
+    const { drawer, scrim, onOpenChange, dispose } = closeInShell(-DRAWER_WIDTH);
+
+    scrim.dispatchEvent(
+      touchEvent('touchstart', [createTouch(80, 300)], 0, [createTouch(80, 300)]),
+    );
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(drawer.style.transition).toBe('none');
+    expect(drawer.style.transform).toBe('translate3d(-375px, 0, 0)');
+
+    scrim.dispatchEvent(
+      touchEvent('touchmove', [createTouch(160, 300)], 20, [createTouch(160, 300)]),
+    );
+    scrim.dispatchEvent(
+      touchEvent('touchmove', [createTouch(240, 300)], 40, [createTouch(240, 300)]),
+    );
+    jest.advanceTimersByTime(16);
+    expect(drawer.style.transition).toBe('none');
+    expect(drawer.style.transform).toBe('translate3d(-215px, 0, 0)');
+
+    scrim.dispatchEvent(touchEvent('touchend', [], 56, [createTouch(240, 300)]));
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    expect(drawer.style.transform).toBe('translate3d(0, 0, 0)');
+
+    setDrawerCatchListener(null);
+    dispose();
+  });
+
+  it('resumes the close and re-arms the guard when a touch on the scrim at rest never drags', () => {
+    jest.useFakeTimers();
+    const slide = jest.fn();
+    setDrawerSlideListener(slide);
+    const { drawer, scrim, onOpenChange, dispose } = closeInShell(-DRAWER_WIDTH);
+    slide.mockClear();
+
+    scrim.dispatchEvent(
+      touchEvent('touchstart', [createTouch(80, 300)], 0, [createTouch(80, 300)]),
+    );
+    scrim.dispatchEvent(touchEvent('touchend', [], 40, [createTouch(80, 300)]));
+
+    expect(slide).toHaveBeenCalledWith(false);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(drawer.style.transition).toContain('transform');
+    expect(drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
+
+    setDrawerSlideListener(null);
+    dispose();
   });
 
   it('catches an opening slide mid-flight and lets the user pull it closed again', () => {

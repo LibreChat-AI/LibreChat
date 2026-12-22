@@ -193,6 +193,34 @@ describe('agent queued turn methods', () => {
     expect(await Turn.countDocuments()).toBe(1);
   });
 
+  it('keeps the original encrypted session private to the active admission across retries', async () => {
+    const input = enqueueInput({ openidSession: 'original' });
+    const { turn } = await methods.enqueueAgentQueuedTurn(input);
+    expect(turn).not.toHaveProperty('openidSession');
+    await expect(
+      methods.enqueueAgentQueuedTurn({ ...input, openidSession: 'retry' }),
+    ).resolves.toMatchObject({ replayed: true });
+    const claim = claimInput(turn.queuedTurnId);
+    const delivery = { ...claim, deliveryKey: 'admission' };
+    const scope = { ...claim, userId: user.toString(), admissionId: delivery.deliveryKey };
+    await methods.reserveAgentQueuedTurnDelivery(delivery);
+    await methods.markQueuedTurnScheduled({ ...delivery, scheduledAt: START });
+    await methods.claimNextAgentQueuedTurn(claim);
+    await expect(methods.getQueuedOpenIDSession(scope)).resolves.toBeNull();
+    await methods.beginAgentQueuedTurnAdmission({ ...scope, startedAt: START });
+    await expect(methods.getQueuedOpenIDSession(scope)).resolves.toEqual({
+      openidSession: 'original',
+      clientRequestId: input.clientRequestId,
+    });
+    for (const change of [
+      { claimId: 'stale' },
+      { tenantId: 'other' },
+      { userId: new mongoose.Types.ObjectId().toString() },
+    ]) {
+      await expect(methods.getQueuedOpenIDSession({ ...scope, ...change })).resolves.toBeNull();
+    }
+  });
+
   it('preserves previews through durable admission, list, refetch, and mixed-version replay', async () => {
     const textPreview = ` \n${'x'.repeat(MAX_FILE_TEXT_PREVIEW_LENGTH - 5)}\t \n`;
     const files = [
@@ -2863,7 +2891,7 @@ describe('agent queued turn methods', () => {
         .sort('_id')
         .lean();
       const untouchedLanes = await Sequence.find({
-        laneId: { $in: untouched.map((turn) => turn.laneId) },
+        laneId: { $in: untouched.map((turn) => turn.laneId!) },
       })
         .sort('_id')
         .lean();
@@ -2885,7 +2913,7 @@ describe('agent queued turn methods', () => {
       await expect(methods.deletePreparedAgentQueuedTurnConversations(input)).resolves.toBe(2);
       await expect(Turn.find().sort('_id').lean()).resolves.toEqual(untouched);
       await expect(
-        Sequence.find({ laneId: { $in: untouched.map((turn) => turn.laneId) } })
+        Sequence.find({ laneId: { $in: untouched.map((turn) => turn.laneId!) } })
           .sort('_id')
           .lean(),
       ).resolves.toEqual(untouchedLanes);
@@ -3573,6 +3601,72 @@ describe('queued turn precedence', () => {
     expect(find).toHaveBeenCalledTimes(2);
     expect(exists).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('turns of a model-only chat', () => {
+  const ephemeralRun = {
+    endpoint: 'openAI',
+    spec: 'fast',
+    settings: { model: 'gpt-5', temperature: 0.2, promptPrefix: 'Be terse.' },
+    ephemeralAgent: { web_search: true, mcp: ['docs'] },
+    tools: ['web_search', 'execute_code'],
+  };
+  const reserved = () => ({
+    queuedTurnId: new mongoose.Types.ObjectId().toString(),
+    deliveryKey: `reserved-${counter}`,
+  });
+
+  it('stores the frozen run with the row and returns it on replay and claim', async () => {
+    const input = enqueueInput({
+      agentId: 'ephemeral',
+      ephemeralRun,
+      deliveryReservation: reserved(),
+    });
+    const { turn } = await methods.enqueueAgentQueuedTurn(input);
+    expect(turn.ephemeralRun).toEqual(ephemeralRun);
+
+    /** The snapshot is the server's, not the user's intent: a replay that
+     * derived different settings still finds the same row. */
+    const replay = await methods.enqueueAgentQueuedTurn({
+      ...input,
+      ephemeralRun: { ...ephemeralRun, settings: { model: 'gpt-5-mini' } },
+    });
+    expect(replay).toMatchObject({ replayed: true, turn: { ephemeralRun } });
+
+    const claimed = await methods.claimNextAgentQueuedTurn(claimInput(turn.queuedTurnId));
+    expect(claimed).toMatchObject({ outcome: 'acquired', claim: { ephemeralRun } });
+  });
+
+  it('refuses a run that does not name the tools it equipped', async () => {
+    const { tools: _tools, ...untooled } = ephemeralRun;
+    await expect(
+      methods.enqueueAgentQueuedTurn(
+        enqueueInput({
+          agentId: 'ephemeral',
+          ephemeralRun: untooled as typeof ephemeralRun,
+          deliveryReservation: reserved(),
+        }),
+      ),
+    ).rejects.toThrow('Agent queued turn ephemeral run is invalid');
+  });
+
+  it('refuses a model-only row that no versioned delivery was reserved for', async () => {
+    await expect(
+      methods.enqueueAgentQueuedTurn(enqueueInput({ agentId: 'ephemeral', ephemeralRun })),
+    ).rejects.toThrow('Ephemeral runs require a versioned delivery reservation');
+    await expect(Turn.countDocuments({})).resolves.toBe(0);
+  });
+});
+
+it('refuses a session turn without a versioned delivery reservation', async () => {
+  await expect(
+    methods.enqueueAgentQueuedTurn(
+      enqueueInput({
+        sessionTarget: { document: new mongoose.Types.ObjectId().toString(), revision: null },
+      }),
+    ),
+  ).rejects.toThrow('Session turns require a versioned delivery reservation');
+  await expect(Turn.countDocuments({})).resolves.toBe(0);
 });
 
 describe('turns promoted from an unapplied steer', () => {

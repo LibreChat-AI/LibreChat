@@ -215,7 +215,7 @@ function installedDirectories(): string[] {
 }
 
 const SHARED_KEY =
-  "node-modules-e2e-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}";
+  "node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}";
 
 const lines = (value: unknown): string[] =>
   String(value ?? '')
@@ -254,11 +254,14 @@ test.describe('the shared installed dependency tree', () => {
         // The key names the OS and Node version; the runner and Node must match it.
         expect(job['runs-on'], where).toBe('ubuntu-latest');
         const node = steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
-        expect(String(node?.with?.['node-version']), where).toBe('24.22.3');
+        expect(String(node?.with?.['node-version']), where).toBe('24.24.0');
 
         const install = steps.find((step) => step.run?.trim() === 'npm ci');
         expect(install, `${where} installs with npm ci`).toBeDefined();
-        expect(install?.if, where).toBe(`steps.${restore.id}.outputs.cache-hit != 'true'`);
+        // It installs exactly when the restore ran and missed. A job that skips its work under
+        // a condition (a tooling lane with nothing to check) puts that same condition on both.
+        const guard = restore.if ? `${restore.if} && ` : '';
+        expect(install?.if, where).toBe(`${guard}steps.${restore.id}.outputs.cache-hit != 'true'`);
 
         if (restore.uses?.startsWith('actions/cache/restore@')) {
           const save = steps.find((step) => step.uses?.startsWith('actions/cache/save@'));

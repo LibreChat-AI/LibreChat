@@ -1,20 +1,28 @@
 const fs = require('fs');
-const { promisify } = require('util');
+const os = require('os');
+const path = require('path');
 const express = require('express');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
+const { runGracefulShutdown } = require('@librechat/api');
+
+const mockTestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'librechat-metrics-test-'));
+const mockDistDir = path.join(mockTestRoot, 'dist');
+const mockFontsDir = path.join(mockTestRoot, 'fonts');
+const mockAssetsDir = path.join(mockTestRoot, 'assets');
 
 jest.mock('~/server/services/Config', () => ({
   attachAuditPolicy: (_req, _res, next) => next(),
   syncStaticTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
+    config: {},
     paths: {
-      uploads: '/tmp',
-      dist: '/tmp/dist',
-      fonts: '/tmp/fonts',
-      assets: '/tmp/assets',
+      uploads: mockTestRoot,
+      dist: mockDistDir,
+      fonts: mockFontsDir,
+      assets: mockAssetsDir,
     },
     fileStrategy: 'local',
     imageOutputType: 'PNG',
@@ -34,11 +42,13 @@ jest.mock('~/config', () => ({
   createMCPServersRegistry: jest.fn(),
   createMCPManager: jest.fn().mockResolvedValue({
     getAppToolFunctions: jest.fn().mockResolvedValue({}),
+    disconnectAppServers: jest.fn().mockResolvedValue(undefined),
   }),
 }));
 
 jest.mock('~/server/services/Agents/triggers', () => ({
   initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
+  stopAgentTriggerService: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('~/server/services/Events/reconcile', () => ({
@@ -81,14 +91,12 @@ describe('Server metrics route', () => {
 
   afterAll(() => {
     fs.readFileSync = originalReadFileSync;
+    fs.rmSync(mockTestRoot, { recursive: true, force: true });
   });
 
   beforeAll(async () => {
     const bootDeadline = Date.now() + BOOT_TIMEOUT_MS;
-    const fs = require('fs');
-    const path = require('path');
-
-    const dirs = ['/tmp/dist', '/tmp/fonts', '/tmp/assets'];
+    const dirs = [mockDistDir, mockFontsDir, mockAssetsDir];
     dirs.forEach((dir) => {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
@@ -96,7 +104,7 @@ describe('Server metrics route', () => {
     });
 
     fs.writeFileSync(
-      path.join('/tmp/dist', 'index.html'),
+      path.join(mockDistDir, 'index.html'),
       '<!DOCTYPE html><html><head><title>LibreChat</title></head><body><div id="root"></div></body></html>',
     );
 
@@ -108,7 +116,7 @@ describe('Server metrics route', () => {
     const listenSpy = jest.spyOn(express.application, 'listen');
     app = require('~/server');
 
-    await healthCheckPoll(app, bootDeadline);
+    await readyCheckPoll(app, bootDeadline);
     server = listenSpy.mock.results[0].value;
     listenSpy.mockRestore();
   }, BOOT_TIMEOUT_MS);
@@ -119,9 +127,7 @@ describe('Server metrics route', () => {
 
   afterAll(async () => {
     delete process.env.METRICS_SECRET;
-    if (server) {
-      await promisify(server.close).call(server);
-    }
+    await runGracefulShutdown(server);
     await mongoServer?.stop();
     await mongoose.disconnect();
   });
@@ -183,9 +189,9 @@ describe('Server metrics route', () => {
   });
 });
 
-async function healthCheckPoll(app, deadline) {
+async function readyCheckPoll(app, deadline) {
   try {
-    const response = await request(app).get('/health');
+    const response = await request(app).get('/readyz');
     if (response.status === 200) {
       return;
     }
@@ -195,9 +201,9 @@ async function healthCheckPoll(app, deadline) {
 
   if (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 30));
-    await healthCheckPoll(app, deadline);
+    await readyCheckPoll(app, deadline);
     return;
   }
 
-  throw new Error(`App did not become healthy within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
+  throw new Error(`App did not become ready within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
 }

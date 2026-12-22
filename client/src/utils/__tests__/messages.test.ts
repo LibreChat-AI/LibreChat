@@ -296,4 +296,20 @@ describe('createDualMessageContent', () => {
     );
     expect(agentIds(parts)).toEqual(['agent_abc123', 'agent_abc123____1']);
   });
+
+  it('resolves localized modelSpec labels to strings in dual agent ids', () => {
+    const parts = createDualMessageContent(
+      asConvo({ endpoint: 'openAI', model: 'gpt-4o', spec: 'smart-spec' }),
+      asConvo({ endpoint: 'openAI', model: 'gpt-4o-mini', spec: 'german-only' }),
+      undefined,
+      [
+        { name: 'smart-spec', label: { en: 'Smart Spec', de: 'Schlaues Modell' } },
+        { name: 'german-only', label: { de: 'Nur Deutsch' } },
+      ],
+    );
+    expect(agentIds(parts)).toEqual([
+      'openAI__gpt-4o___Smart Spec',
+      'openAI__gpt-4o-mini___Nur Deutsch____1',
+    ]);
+  });
 });

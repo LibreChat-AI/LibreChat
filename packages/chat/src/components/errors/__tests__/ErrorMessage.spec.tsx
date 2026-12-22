@@ -164,6 +164,28 @@ describe('an error with the host members', () => {
 });
 
 describe('error text', () => {
+  it('shows a content-filter block with its rule label, not as a provider failure', () => {
+    /* The body `contentFilterBlockResponse` answers a filtered chat start with. */
+    const block = getStreamStartFailureText({
+      error: 'content_filter_block',
+      message: 'Submitted content contains a credential (GitHub token). Remove it and try again.',
+      source: 'messages',
+      field: 'text',
+    });
+    draw(<ErrorText text={block} message={row} />);
+
+    expect(
+      screen.getByText('This message was blocked by a content filter, so it was not sent.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Submitted content contains a credential (GitHub token). Remove it and try again.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/could not complete this request/)).not.toBeInTheDocument();
+    expect(screen.queryByText('content_filter_block')).not.toBeInTheDocument();
+  });
+
   it('says a chat start refused for its agent is an access problem, not a provider failure', () => {
     /* The body the agents chat route answers a refused agent with, as a failed start keeps it. */
     const refusal = getStreamStartFailureText({
@@ -232,6 +254,40 @@ describe('error text', () => {
     expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
     expect(screen.queryByText(/did not report a reason/)).not.toBeInTheDocument();
   });
+
+  it.each([
+    [
+      'refused before stream start',
+      getStreamStartFailureText({
+        status: 400,
+        code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+        error:
+          'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+      }),
+    ],
+    [
+      'persisted with only its code',
+      text({ code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE }),
+    ],
+  ])(
+    'localizes an unextracted spreadsheet refusal %s without an upstream headline',
+    (_case, failure) => {
+      draw(
+        <ErrorText
+          text={failure}
+          message={{ endpoint: EModelEndpoint.agents, model: 'agent_1' }}
+        />,
+      );
+
+      expect(
+        screen.getByText(
+          'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/did not report a reason/)).not.toBeInTheDocument();
+    },
+  );
 
   it('treats a payload typed with an inherited name as unexplained, not as a card', () => {
     draw(<ErrorText text={text({ type: 'constructor' })} />);

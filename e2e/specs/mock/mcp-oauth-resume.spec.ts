@@ -11,12 +11,13 @@ import {
   requestJson,
   sendMessage,
   sendMessageAndWaitForCompletion,
+  stopIfRunning,
 } from './helpers';
 
 const MCP_SERVER_NAME = 'e2e-oauth';
 const MCP_SERVER_TOOL_ID = `sys__server__sys_mcp_${MCP_SERVER_NAME}`;
 const MCP_TOOL_ID = `echo_mcp_${MCP_SERVER_NAME}`;
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SIGN_IN_BUTTON = /Sign-in to E2E OAuth/i;
 
 type GenerationStatus = {
   active?: boolean;
@@ -144,10 +145,7 @@ test.describe('MCP OAuth stream resume', () => {
       });
       await expect(page.getByRole('button', { name: SIGN_IN_BUTTON })).toHaveCount(1);
     } finally {
-      const stop = page.getByRole('button', { name: 'Stop generating' });
-      if (await stop.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await stop.click();
-        await expect(stop).toBeHidden({ timeout: 10000 });
+      if (await stopIfRunning(page)) {
         await expect(page.getByRole('button', { name: SIGN_IN_BUTTON })).toHaveCount(0);
       }
       if (agentId) {

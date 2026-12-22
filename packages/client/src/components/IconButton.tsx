@@ -16,7 +16,7 @@ type IconButtonVariantProps = {
     | 'submit'
     | null;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'theme' | null;
-  shape?: 'round' | 'square' | 'control' | 'theme' | 'composer' | 'inset' | null;
+  shape?: 'round' | 'square' | 'control' | 'control-inset' | 'theme' | 'composer' | 'inset' | null;
 };
 
 const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string = cva(
@@ -27,15 +27,17 @@ const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string
   {
     variants: {
       variant: {
-        default: 'bg-surface-secondary hover:bg-surface-hover hover:active:bg-surface-pressed',
+        default:
+          'bg-surface-secondary hover:bg-surface-hover hover:active:bg-surface-pressed popup-open:bg-surface-hover',
         primary:
-          'bg-surface-inverted text-text-inverted hover:bg-surface-inverted-hover hover:active:bg-surface-inverted-pressed',
+          'bg-surface-inverted text-text-inverted hover:bg-surface-inverted-hover hover:active:bg-surface-inverted-pressed popup-open:bg-surface-inverted-hover',
         secondary:
-          'border border-border-chrome bg-surface-secondary hover:bg-surface-hover hover:active:bg-surface-pressed',
-        ghost: 'bg-transparent hover:bg-surface-hover hover:active:bg-surface-pressed',
+          'border border-border-chrome bg-surface-secondary hover:bg-surface-hover hover:active:bg-surface-pressed popup-open:bg-surface-hover',
+        ghost:
+          'bg-transparent hover:bg-surface-hover hover:active:bg-surface-pressed popup-open:bg-surface-hover',
         /** An action inside a list row whose highlight is already `surface-hover`,
          *  so its own hover takes the active fill to stay visible on top of it. */
-        'row-action': 'bg-transparent hover:bg-surface-active',
+        'row-action': 'bg-transparent hover:bg-surface-active popup-open:bg-surface-active',
         destructive:
           'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover',
         /** The composer's submit slot: send, stop and the during-run send share it. */
@@ -58,6 +60,8 @@ const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string
         inset: 'rounded-md',
         /** The theme's control corner: softer than `square`, short of the full circle of `round`. */
         control: 'rounded-theme-control',
+        /** Concentric inner corner for a control nested inside a `rounded-theme-control` container. */
+        'control-inset': 'rounded-theme-control-inset',
         theme: 'rounded-theme-control-round',
         /** The composer's send and stop slot, whose corner a theme sets apart from the other round controls. */
         composer: 'rounded-theme-composer-action',

@@ -2,8 +2,8 @@ import React from 'react';
 import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, configSchema, EModelEndpoint } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryKeys, dataService, configSchema, EModelEndpoint } from 'librechat-data-provider';
 import type {
   TConversation,
   TEndpointsConfig,
@@ -35,6 +35,7 @@ jest.mock('librechat-data-provider', () => {
       getAIEndpoints: jest.fn(),
       getModels: jest.fn(),
       listAgents: jest.fn(),
+      getFavorites: jest.fn(),
       getUserKeyValues: jest.fn(),
       getUserKeyExpiry: jest.fn(),
     },
@@ -45,6 +46,7 @@ const getStartupConfig = jest.mocked(dataService.getStartupConfig);
 const getAIEndpoints = jest.mocked(dataService.getAIEndpoints);
 const getModels = jest.mocked(dataService.getModels);
 const listAgents = jest.mocked(dataService.listAgents);
+const getFavorites = jest.mocked(dataService.getFavorites);
 
 const startupConfig: TStartupConfig = {
   appTitle: 'Test',
@@ -176,6 +178,7 @@ describe('model selector trigger bounds and resolution', () => {
       [EModelEndpoint.openAI]: ['gpt-4o'],
     });
     listAgents.mockResolvedValue({ data: [], has_more: false } as never);
+    getFavorites.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -189,7 +192,8 @@ describe('model selector trigger bounds and resolution', () => {
   it('clamps and persists measured trigger widths safely', () => {
     expect(clampTriggerWidth(NaN)).toBeNull();
     expect(clampTriggerWidth(0)).toBeNull();
-    expect(clampTriggerWidth(90)).toBe(MIN_TRIGGER_WIDTH);
+    expect(clampTriggerWidth(30)).toBe(MIN_TRIGGER_WIDTH);
+    expect(clampTriggerWidth(74)).toBe(74);
     expect(clampTriggerWidth(182.4)).toBe(182);
     expect(clampTriggerWidth(500)).toBe(MAX_TRIGGER_WIDTH);
 
@@ -383,6 +387,8 @@ describe('model selector trigger bounds and resolution', () => {
 
     expect(trigger).not.toHaveAttribute('aria-busy');
     expect(wrapper.style.width).toBe('');
+    expect(wrapper).toHaveClass('max-w-[60vw]', 'sm:max-w-xs');
+    expect(wrapper).not.toHaveClass('sm:min-w-[8.5rem]');
     expect(screen.queryByTestId('model-selector-skeleton')).not.toBeInTheDocument();
     expect(trigger.querySelector('div.size-5.shrink-0')).not.toBeNull();
 
@@ -402,6 +408,42 @@ describe('model selector trigger bounds and resolution', () => {
     expect(screen.getByRole('combobox')).toHaveAttribute('id', 'model-search');
     expect(getModels).toHaveBeenCalled();
 
+    queryClient.clear();
+  });
+
+  it('keeps the trigger settled while a loaded catalog refetches for an endpoint without a model', async () => {
+    const { queryClient, setConversation } = renderRealModelSelector();
+    const trigger = screen.getByTestId('model-selector-button');
+    act(() => {
+      setConversation({
+        conversationId: 'new',
+        title: 'New Chat',
+        endpoint: EModelEndpoint.openAI,
+        model: '',
+        createdAt: '',
+        updatedAt: '',
+      });
+    });
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    const key = [QueryKeys.models, EModelEndpoint.openAI];
+    await waitFor(() => expect(queryClient.getQueryData(key)).toBeDefined());
+    await waitFor(() => expect(trigger).not.toHaveAttribute('aria-busy'));
+
+    const refetch = deferred<Awaited<ReturnType<typeof dataService.getModels>>>();
+    getModels.mockReturnValue(refetch.promise);
+    act(() => {
+      void queryClient.invalidateQueries([QueryKeys.models]);
+    });
+    await waitFor(() => expect(queryClient.isFetching(key)).toBe(1));
+    expect(trigger).not.toHaveAttribute('aria-busy');
+    expect(screen.queryByTestId('model-selector-skeleton')).not.toBeInTheDocument();
+
+    await act(async () => {
+      refetch.resolve({ [EModelEndpoint.openAI]: ['gpt-4o'] });
+      await refetch.promise;
+    });
     queryClient.clear();
   });
 

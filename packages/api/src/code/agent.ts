@@ -2,7 +2,8 @@ import { Tools } from 'librechat-data-provider';
 import type { Agent, StatefulCodeEnvironment } from 'librechat-data-provider';
 import type { IConversation } from '@librechat/data-schemas';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
-import type { RequestBody, ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
+import type { RequestBody } from '~/types';
 import {
   resolveCodeExecutionContext,
   normalizeStatefulCodeEnvironment,
@@ -183,7 +184,7 @@ export type RequestAgentCodeExecutionParams = Omit<
 > & {
   /** The authenticated request whose admitted conversation, config and principal apply. */
   req: Pick<
-    ServerRequest,
+    TurnSource,
     'body' | 'user' | 'config' | 'resolvedConversation' | 'codeWorkspaceInheritance'
   >;
 };

@@ -182,6 +182,17 @@ describe('Agent list access', () => {
     expect(access).toEqual({ accessibleIds: [objectId.toString()], editableIds: null });
     expect(deps.findAccessibleResources).toHaveBeenCalledTimes(1);
   });
+
+  it('skips the EDIT lookup when the caller does not need editable IDs', async () => {
+    const deps = makeDeps();
+
+    const access = await getAgentListAccess(user, PermissionBits.VIEW, deps, {
+      includeEditable: false,
+    });
+
+    expect(access).toEqual({ accessibleIds: [objectId.toString()], editableIds: null });
+    expect(deps.findAccessibleResources).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Agent Management read handlers', () => {

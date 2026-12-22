@@ -4,9 +4,9 @@ import { QueryKeys, EModelEndpoint, dataService } from 'librechat-data-provider'
 import type { Agent, TEndpointsConfig, TModelSpec } from 'librechat-data-provider';
 import type { Favorite } from '~/store/favorites';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
-import { useAssistantsMapContext, useAgentsMapContext } from '~/Providers';
 import { useFavorites, useGetConversation, useNewConvo } from '~/hooks';
 import useSelectMention from '~/hooks/Input/useSelectMention';
+import { useAgentsMapContext } from '~/Providers';
 
 /** A 404/403 from getAgentById means the agent is gone or inaccessible; other errors are transient. */
 export const isMissingAgentError = (error: unknown): boolean => {
@@ -20,7 +20,6 @@ export const isMissingAgentError = (error: unknown): boolean => {
 export type FavoriteSelectKwargs = {
   model?: string;
   agent_id?: string;
-  assistant_id?: string;
   spec?: string | null;
 };
 export type SelectEndpointHandler = (
@@ -56,7 +55,6 @@ export default function useFavoritesData(): FavoritesData {
   const { favorites, reorderFavorites, isLoading, isLoaded, dataUpdatedAt } = useFavorites();
 
   const { newConversation } = useNewConvo();
-  const assistantsMap = useAssistantsMapContext();
   const agentsMapContext = useAgentsMapContext();
   const { data: endpointsConfig = {} as TEndpointsConfig, isLoading: isEndpointsLoading } =
     useGetEndpointsQuery();
@@ -77,7 +75,6 @@ export default function useFavoritesData(): FavoritesData {
 
   const { onSelectEndpoint, onSelectSpec } = useSelectMention({
     modelSpecs,
-    assistantsMap,
     endpointsConfig,
     getConversation,
     newConversation,

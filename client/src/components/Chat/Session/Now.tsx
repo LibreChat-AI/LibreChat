@@ -20,7 +20,7 @@ export function describeTailPart(
   if (part.type === ContentTypes.TOOL_CALL) {
     const call = part[ContentTypes.TOOL_CALL];
     if (call == null) return null;
-    /** Only an agent's call carries arguments and a name; the assistants' call kinds do not. */
+    /** Only an agent's call carries arguments and a name; historical call variants do not. */
     const intent = 'args' in call ? getToolCallIntent(call.args) : undefined;
     if (intent != null && intent !== '') return intent;
     const name = 'name' in call ? call.name : undefined;

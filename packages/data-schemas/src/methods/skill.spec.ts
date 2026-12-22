@@ -23,6 +23,7 @@ import {
   deriveStructuredFrontmatterFields,
 } from './skill';
 import { createSkillLifecycleMethods } from './skillLifecycle';
+import { runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
 import { createMethods } from './index';
 
@@ -1495,6 +1496,7 @@ describe('Skill CRUD methods', () => {
     const names = result.skills.map((s) => s.name).sort();
     expect(names).toEqual(['always-a', 'always-b']);
     expect(result.skills.map((skill) => skill.version)).toEqual([1, 1]);
+    expect(result.skills.map((skill) => skill.fileCount)).toEqual([0, 0]);
   });
 
   it('listAlwaysApplySkills excludes rows outside accessibleIds', async () => {
@@ -1597,6 +1599,73 @@ describe('Skill CRUD methods', () => {
         update: { alwaysApply: null as unknown as boolean },
       }),
     ).rejects.toMatchObject({ code: 'SKILL_VALIDATION_FAILED' });
+  });
+
+  it('sets learning only from an explicit update, never from content', async () => {
+    const { skill } = await methods.createSkill(
+      makeSkillInput({
+        name: 'learning-column',
+        frontmatter: { name: 'learning-column', learning: 'automatic' },
+        body: '---\nlearning: automatic\n---\n# Body',
+      }),
+    );
+    const id = skill._id.toString();
+    expect(skill.learning).toBeUndefined();
+
+    const chosen = await methods.updateSkill({
+      id,
+      expectedVersion: 1,
+      update: { learning: 'review' },
+    });
+    expect(chosen).toMatchObject({ status: 'updated', skill: { learning: 'review', version: 2 } });
+
+    /* The edit an agent makes: new content, even content that names a mode, leaves the
+       author's choice alone. */
+    const edited = await methods.updateSkill({
+      id,
+      expectedVersion: 2,
+      update: {
+        body: '---\nlearning: automatic\n---\n# Edited',
+        frontmatter: { name: 'learning-column', learning: 'automatic' },
+      },
+    });
+    expect(edited).toMatchObject({ status: 'updated', skill: { learning: 'review' } });
+  });
+
+  it('rejects a learning mode that is not off, review or automatic', async () => {
+    const { skill } = await methods.createSkill(makeSkillInput({ name: 'learning-invalid' }));
+    for (const learning of ['always', '', null]) {
+      await expect(
+        methods.updateSkill({
+          id: skill._id.toString(),
+          expectedVersion: 1,
+          update: { learning: learning as unknown as 'off' },
+        }),
+      ).rejects.toMatchObject({ code: 'SKILL_VALIDATION_FAILED' });
+    }
+  });
+
+  it('carries learning on list rows, and source as well on always-apply rows', async () => {
+    const { skill: learner } = await methods.createSkill(
+      makeSkillInput({ name: 'learner', alwaysApply: true }),
+    );
+    const { skill: plain } = await methods.createSkill(
+      makeSkillInput({ name: 'plain', alwaysApply: true }),
+    );
+    await methods.updateSkill({
+      id: learner._id.toString(),
+      expectedVersion: 1,
+      update: { learning: 'automatic' },
+    });
+    const accessibleIds = [learner._id, plain._id] as unknown as mongoose.Types.ObjectId[];
+
+    const listed = await methods.listSkillsByAccess({ accessibleIds, limit: 10 });
+    const always = await methods.listAlwaysApplySkills({ accessibleIds, limit: 10 });
+    for (const { skills } of [listed, always]) {
+      expect(skills.find((row) => row.name === 'learner')).toMatchObject({ learning: 'automatic' });
+      expect(skills.find((row) => row.name === 'plain')).not.toHaveProperty('learning');
+    }
+    expect(always.skills.map((row) => row.source)).toEqual(['inline', 'inline']);
   });
 
   it('createSkill derives alwaysApply from frontmatter when the top-level flag is absent', async () => {
@@ -2733,5 +2802,26 @@ describe('deleteUserSkills', () => {
     expect(await Skill.findById(mine._id).lean()).toBeNull();
     const agentAfter = (await Agent.findById(agent._id).lean()) as { skills?: string[] } | null;
     expect(agentAfter?.skills).toEqual(['keep-me']);
+  });
+});
+
+it('purges tenant skill activity in system cleanup and after a crash following deletion', async () => {
+  const skill = await Skill.create({ ...makeSkillInput({ name: 'swept' }), tenantId: 'one' });
+  const itemId = String(skill._id);
+  const usage = { kind: 'skill' as const, itemId, userId: 'test', secret: 'test', tenantId: 'one' };
+  const rows = mongoose.models.ItemUsage;
+  await runAsSystem(async () => {
+    const journal = await createSkillLifecycleMethods(mongoose).beginSkillDeletion(itemId);
+    expect(journal?.tenantId).toBe('one');
+    await methods.recordItemUsage({ ...usage, tenantId: 'other' });
+    for (const deleted of [true, false]) {
+      await methods.recordItemUsage(usage);
+      expect(await methods.finalizeSkillDeletion(itemId)).toMatchObject({
+        deleted,
+        cleanupComplete: true,
+      });
+      expect(await rows.countDocuments({ itemId, tenantId: 'one' })).toBe(0);
+      expect(await rows.countDocuments({ itemId, tenantId: 'other' })).toBe(1);
+    }
   });
 });

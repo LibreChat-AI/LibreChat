@@ -1,12 +1,1 @@
-export interface UIResourceNode {
-  type: string;
-  value?: string;
-  data?: {
-    hName: string;
-    hProperties: {
-      resourceId?: string;
-      resourceIds?: string[];
-    };
-  };
-  children?: UIResourceNode[];
-}
+export type { UIResourceNode } from '@librechat/chat';

@@ -552,7 +552,12 @@ export default function useDrawerSwipe({
         const currentX = readTranslateX(drawer);
         const startProgress = Math.min(Math.max(width + currentX * sign, 0), width);
         const targetProgress = pending.target ? width : 0;
-        const alreadyAtRest = pending.id != null && Math.abs(startProgress - targetProgress) <= 1;
+        /** The close guard keeps the scrim over the pane a beat after the drawer lands,
+         *  and a touch there is outside the pane the resting gesture below needs. Only a
+         *  catch holds that guard for the length of a drag, so it is one at rest too. */
+        const onGuard = !pending.target && (scrim?.contains(target) ?? false);
+        const alreadyAtRest =
+          !onGuard && pending.id != null && Math.abs(startProgress - targetProgress) <= 1;
 
         if (!alreadyAtRest) {
           if (pending.id != null) {

@@ -50,10 +50,21 @@ it('restores from Trash without adding the file to the current composer', async 
         </QueryClientProvider>
       </Provider>,
     );
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'com_assistants_actions: ' + file.filename }),
+    const actionsButton = await screen.findByRole('button', {
+      name: 'com_files_actions: ' + file.filename,
+    });
+    expect(document.getElementById('my-files-trash-list')?.previousElementSibling).toHaveAttribute(
+      'aria-hidden',
+      'true',
     );
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_files_restore' }));
+    await userEvent.click(actionsButton);
+    const restoreItem = await screen.findByRole('menuitem', { name: 'com_files_restore' });
+    const purgeItem = screen.getByRole('menuitem', { name: 'com_files_purge' });
+    expect(restoreItem.closest('[title]')).toBeNull();
+    expect(purgeItem.closest('[title]')).toBeNull();
+    expect(purgeItem.tagName).toBe('BUTTON');
+    expect(purgeItem).toHaveAttribute('type', 'button');
+    await userEvent.click(restoreItem);
     await waitFor(() => expect(restore).toHaveBeenCalledWith([file.file_id]));
     await screen.findByText('com_files_trash_empty');
     expect(store.get(filesFamily(0)).size).toBe(0);

@@ -40,6 +40,7 @@ async function enableSharePoint(page: Page) {
       json: {
         ...config,
         sharePointFilePickerEnabled: true,
+        openidReuseTokens: true,
         sharePointBaseUrl: SHAREPOINT_ORIGIN,
         sharePointPickerGraphScope: 'Files.Read.All',
         sharePointPickerSharePointScope: `${SHAREPOINT_ORIGIN}/.default`,

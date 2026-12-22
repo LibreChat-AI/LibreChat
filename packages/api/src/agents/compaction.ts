@@ -528,7 +528,9 @@ export function createDisconnectSnapshotQueue({
     message: Parameters<MessageMethods['saveMessage']>[1],
   ) => Promise<boolean>;
   settle: () => Promise<void>;
+  close: () => Promise<void>;
 } {
+  let closed = false;
   let pending: Promise<void> = Promise.resolve();
   // Only this queue's successful write supplies the revision that a refresh may replace.
   let revision: { messageId?: string; id: string; version: number } | undefined;
@@ -582,8 +584,13 @@ export function createDisconnectSnapshotQueue({
       return true;
     },
     onDisconnect: (content) => {
+      if (closed) return pending;
       disconnected = true;
       return enqueue(() => persist(content));
+    },
+    close: () => {
+      closed = true;
+      return pending;
     },
     settle: async () => {
       if (!isCompaction || !disconnected) {

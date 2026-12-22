@@ -646,6 +646,52 @@ describe('usePaletteEntries', () => {
       expect(context.mcpServerManager.toggleServerSelection).toHaveBeenCalledWith('github');
     });
 
+    it.each([
+      ['disconnected', 'disconnected'],
+      ['error', 'error'],
+      ['error', 'failed'],
+    ] as const)(
+      'keeps a selected server configurable while its status is %s and its view %s',
+      (connectionState, state) => {
+        const context = fullContext();
+        const onConfigClick = jest.fn();
+        const serverStatus = { connectionState, configurationState: 'configured' };
+        const view = { state, canUse: false };
+        context.mcpServerManager.mcpValues = ['github'];
+        context.mcpServerManager.connectionStatus = { github: serverStatus };
+        context.mcpServerManager.connectionViews = { github: view };
+        context.mcpServerManager.getServerStatusIconProps = jest.fn(() => ({
+          view,
+          serverStatus,
+          onConfigClick,
+          hasCustomUserVars: true,
+        }));
+        mockContext = context;
+        const row = entries().result.current.find((item) => item.key === 'mcp:github');
+
+        act(() => row?.modes?.find((mode) => mode.id === 'configure')?.onSelect());
+        expect(onConfigClick).toHaveBeenCalledTimes(1);
+        expect(context.mcpServerManager.toggleServerSelection).not.toHaveBeenCalled();
+      },
+    );
+
+    it('offers no configure action while a connection is in progress', () => {
+      const context = fullContext();
+      const view = { state: 'connecting', canUse: false } as const;
+      context.mcpServerManager.connectionViews = { github: view };
+      context.mcpServerManager.getServerStatusIconProps = jest.fn(() => ({
+        view,
+        serverStatus: { connectionState: 'error' },
+        isInitializing: true,
+        canCancel: false,
+        hasCustomUserVars: true,
+        onConfigClick: jest.fn(),
+      }));
+      mockContext = context;
+      const row = entries().result.current.find((item) => item.key === 'mcp:github');
+      expect(row?.modes).toBeUndefined();
+    });
+
     it('offers no configure action for a connected server without custom variables', () => {
       const context = fullContext();
       context.mcpServerManager.connectionStatus = { github: { connectionState: 'connected' } };

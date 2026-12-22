@@ -445,24 +445,6 @@ describe('parseCompactConvo', () => {
       expect(result?.model).toBe('gemini-pro');
     });
 
-    test('should strip iconURL from assistants endpoint conversation input', () => {
-      const maliciousIconURL = 'https://evil.com/track.png';
-      const conversation: Partial<TConversation> = {
-        assistant_id: 'asst_123',
-        iconURL: maliciousIconURL,
-        endpoint: EModelEndpoint.assistants,
-      };
-
-      const result = parseCompactConvo({
-        endpoint: EModelEndpoint.assistants,
-        conversation,
-      });
-
-      expect(result).not.toBeNull();
-      expect(result?.['iconURL']).toBeUndefined();
-      expect(result?.assistant_id).toBe('asst_123');
-    });
-
     test('should preserve other conversation properties while stripping iconURL', () => {
       const conversation: Partial<TConversation> = {
         model: 'gpt-4',
@@ -1043,18 +1025,119 @@ describe('encodeEphemeralAgentId / parseEphemeralAgentId', () => {
     expect(parseEphemeralAgentId('agent_abc123')).toBeUndefined();
   });
 
-  /** Characterization of known format quirks (SiblingHeader and the persisted
-   *  sender both decode this format, so lock the behavior rather than change it):
-   *  the parser splits on the first `___` and keeps only the next segment, and
-   *  restores every `__` in the sender to `:`. */
-  test('truncates a sender containing a triple underscore (known quirk)', () => {
-    const id = encodeEphemeralAgentId({ endpoint: 'openAI', model: 'gpt-4o', sender: 'A___B' });
-    expect(parseEphemeralAgentId(id)?.sender).toBe('A');
+  test('round-trips senders containing underscores, colons, and escape-like sequences', () => {
+    const cases = [
+      'Research_Agent',
+      'my__bot',
+      'A___B',
+      'v2____3',
+      '_1',
+      '_leading',
+      'trailing_',
+      '_',
+      'a:_b',
+      'a_:b',
+      ':colon:',
+      'a::1',
+      '100%__50%5F%3A%25',
+      'Literal %3A',
+    ];
+
+    for (const sender of cases) {
+      const id = encodeEphemeralAgentId({ endpoint: 'openAI', model: 'gpt-4o', sender });
+      expect(id).not.toContain(':');
+      expect(id).not.toContain('____');
+      expect(parseEphemeralAgentId(id)).toEqual({
+        endpoint: 'openAI',
+        model: 'gpt-4o',
+        sender,
+        index: undefined,
+      });
+
+      const indexedId = encodeEphemeralAgentId({
+        endpoint: 'openAI',
+        model: 'gpt-4o',
+        sender,
+        index: 1,
+      });
+      expect(indexedId).not.toContain(':');
+      expect(parseEphemeralAgentId(indexedId)).toEqual({
+        endpoint: 'openAI',
+        model: 'gpt-4o',
+        sender,
+        index: 1,
+      });
+    }
   });
 
-  test('decodes a literal double underscore in a sender to a colon (known quirk)', () => {
-    const id = encodeEphemeralAgentId({ endpoint: 'openAI', model: 'gpt-4o', sender: 'My__Bot' });
-    expect(parseEphemeralAgentId(id)?.sender).toBe('My:Bot');
+  test('round-trips endpoints and models containing underscores, colons, and version prefix', () => {
+    const id = encodeEphemeralAgentId({
+      endpoint: '__v2__custom:eu_1_',
+      model: '_model__v2:latest_',
+      sender: 'My__Bot %3A %5F %25',
+      index: 2,
+    });
+    expect(id).not.toContain(':');
+    expect(parseEphemeralAgentId(id)).toEqual({
+      endpoint: '__v2__custom:eu_1_',
+      model: '_model__v2:latest_',
+      sender: 'My__Bot %3A %5F %25',
+      index: 2,
+    });
+
+    const colonModelWithPercentSender = encodeEphemeralAgentId({
+      endpoint: 'ollama',
+      model: 'llama3:latest',
+      sender: 'Literal %3A',
+    });
+    expect(parseEphemeralAgentId(colonModelWithPercentSender)).toEqual({
+      endpoint: 'ollama',
+      model: 'llama3:latest',
+      sender: 'Literal %3A',
+      index: undefined,
+    });
+  });
+
+  test('remains compatible with already-stored legacy ephemeral IDs including literal percent escapes', () => {
+    expect(parseEphemeralAgentId('custom__claude-3__opus___Label__With__Colons')).toEqual({
+      endpoint: 'custom',
+      model: 'claude-3:opus',
+      sender: 'Label:With:Colons',
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('Claude__claude-sonnet-5___Research_Agent____1')).toEqual({
+      endpoint: 'Claude',
+      model: 'claude-sonnet-5',
+      sender: 'Research_Agent',
+      index: 1,
+    });
+    expect(parseEphemeralAgentId('openAI__gpt-4o___Literal %3A')).toEqual({
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      sender: 'Literal %3A',
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('custom%5Fep__model%3Av1___100%25 %5F %3A')).toEqual({
+      endpoint: 'custom%5Fep',
+      model: 'model%3Av1',
+      sender: '100%25 %5F %3A',
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('~v2~custom__gpt-4o')).toEqual({
+      endpoint: '~v2~custom',
+      model: 'gpt-4o',
+      sender: undefined,
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('openAI__gpt-4o___v2____1b')).toEqual({
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      sender: 'v2::1b',
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('__v2__openAI__extra__segment')).toBeUndefined();
+    expect(parseEphemeralAgentId('__v2__')).toBeUndefined();
+    expect(parseEphemeralAgentId('__v2__openAI')).toBeUndefined();
   });
 });
 
@@ -1087,6 +1170,40 @@ describe('getEphemeralSender', () => {
    *  pre-consolidation behavior of every call site. */
   test('an empty-string modelLabel short-circuits the chain', () => {
     expect(getEphemeralSender({ modelLabel: '', specLabel: 'Spec Label' })).toBe('');
+  });
+
+  test('resolves a localized specLabel object deterministically and falls back when empty', () => {
+    expect(
+      getEphemeralSender({
+        specLabel: { de: 'Schnell', en: 'Fast Model' },
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Fast Model');
+    expect(
+      getEphemeralSender({
+        specLabel: { de: 'Schnell', en: 'Fast Model' },
+        modelDisplayLabel: 'Endpoint Label',
+        lang: 'de-DE',
+      }),
+    ).toBe('Schnell');
+    expect(
+      getEphemeralSender({
+        specLabel: { de: 'Schnell' },
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Schnell');
+    expect(
+      getEphemeralSender({
+        specLabel: {},
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Endpoint Label');
+    expect(
+      getEphemeralSender({
+        modelLabel: 'Custom Label',
+        specLabel: { en: 'Fast Model', de: 'Schnell' },
+      }),
+    ).toBe('Custom Label');
   });
 });
 
@@ -1145,13 +1262,9 @@ describe('isConfiguredSender', () => {
     ).toBe(true);
   });
 
-  /* An agent or assistant is named by its author and `getResponseSender` has no branch
-     for it, so the header shows that name whether or not the response stored a sender. */
-  test('is true for an agent or assistant, stored sender or not', () => {
+  test('uses the authored name for an Agent or a retired conversation', () => {
     expect(isConfiguredSender({ sender: 'My Agent', endpoint: EModelEndpoint.agents })).toBe(true);
-    expect(
-      isConfiguredSender({ sender: 'My Assistant', endpoint: EModelEndpoint.assistants }),
-    ).toBe(true);
+    expect(isConfiguredSender({ sender: 'My Assistant', endpoint: 'assistants' })).toBe(true);
     expect(isConfiguredSender({ endpoint: EModelEndpoint.agents, model: 'gpt-4o' })).toBe(true);
   });
 

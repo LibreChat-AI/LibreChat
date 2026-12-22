@@ -526,6 +526,56 @@ describe('createAdminConfigHandlers', () => {
       expect(deps.writeConfigDocument).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['nested tts headers', { speech: { tts: { openai: { headers: { 'X-Key': 'secret' } } } } }],
+      ['nested stt headers', { speech: { stt: { openai: { headers: { 'X-Key': 'secret' } } } } }],
+      ['nested dotted header key', { speech: { tts: { openai: { 'headers.X-Key': 'secret' } } } }],
+      ['root dotted tts path', { 'speech.tts.openai.headers': { 'X-Key': 'secret' } }],
+      ['root dotted stt header path', { 'speech.stt.openai.headers.X-Key': 'secret' }],
+    ])('rejects OpenAI speech headers supplied as a %s', async (_label, overrides) => {
+      const { handlers, deps } = createHandlers();
+      const res = mockRes();
+
+      await handlers.upsertConfigOverrides(
+        mockReq({ params: { principalType: 'user', principalId: 'u1' }, body: { overrides } }),
+        res,
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toEqual({
+        error: 'Speech request headers can only be configured in librechat.yaml',
+        code: 'SPEECH_HEADERS_CONFIG',
+      });
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+
+    it('rejects speech OpenAI headers via ancestor field patch while allowing non-header fields', async () => {
+      const { handlers, deps } = createHandlers();
+      const res = mockRes();
+
+      await handlers.patchConfigField(
+        mockReq({
+          params: { principalType: 'user', principalId: 'u1' },
+          body: {
+            entries: [
+              {
+                fieldPath: 'speech.tts.openai',
+                value: { model: 'tts-1', headers: { 'X-Key': 'secret' } },
+              },
+            ],
+          },
+        }),
+        res,
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toEqual({
+        error: 'Speech request headers can only be configured in librechat.yaml',
+        code: 'SPEECH_HEADERS_CONFIG',
+      });
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+
     it('rejects process-backed MCP servers supplied through the runtime config alias', async () => {
       const { handlers, deps } = createHandlers();
       const req = mockReq({
@@ -1079,6 +1129,9 @@ describe('createAdminConfigHandlers', () => {
         overrides: {},
         tombstones: ['mcpServers.github'],
         isActive: true,
+        platformSections: {
+          mcpServers: expect.stringMatching(/^1:[a-f0-9]{64}$/),
+        },
       });
     });
 
@@ -1100,6 +1153,9 @@ describe('createAdminConfigHandlers', () => {
         overrides: {},
         tombstones: ['memory', 'mcpServers.github'],
         isActive: false,
+        platformSections: {
+          mcpServers: expect.stringMatching(/^4:[a-f0-9]{64}$/),
+        },
       });
 
       const requested = createHandlers({
@@ -1708,6 +1764,31 @@ describe('createAdminConfigHandlers', () => {
     });
   });
 
+  describe('section-scoped environment references', () => {
+    it('refuses names from another section', async () => {
+      const { handlers, deps } = createHandlers({
+        hasConfigCapability: jest.fn(async (_user, section) => section === 'mcpServers'),
+        getAppConfig: jest.fn().mockResolvedValue({
+          config: { endpoints: { custom: [{ name: 'Gateway', apiKey: '${GATEWAY_KEY}' }] } },
+        }),
+      });
+      const req = mockReq({
+        params: { principalType: 'role', principalId: 'admin' },
+        body: {
+          entries: [
+            { fieldPath: 'mcpServers.remote.headers.Authorization', value: '${GATEWAY_KEY}' },
+          ],
+        },
+      });
+      const res = mockRes();
+
+      await handlers.patchConfigField(req, res);
+
+      expect(res.statusCode).toBe(400);
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+  });
+
   describe('patchConfigField: section-scoped priority preservation', () => {
     it('ignores request-supplied priority when caller lacks broad manage:configs', async () => {
       const { handlers, deps } = createHandlers({
@@ -2070,7 +2151,10 @@ describe('createAdminConfigHandlers', () => {
       });
       const { handlers, deps } = createHandlers({
         hasConfigCapability: jest.fn().mockResolvedValue(false),
-        hasCapability: jest.fn().mockResolvedValue(true),
+        hasCapability: jest.fn(
+          async (_user, capability, options) =>
+            capability === 'assign:configs:role' && options?.platformOnly !== true,
+        ),
         findConfigByPrincipal,
       });
       const req = mockReq({

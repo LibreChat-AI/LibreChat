@@ -50,8 +50,9 @@ function Menu({
       trigger={
         <MenuButton
           aria-label={title}
+          aria-pressed={active}
           disabled={disabled}
-          render={<Button variant={active ? 'secondary' : 'outline'} size="sm" />}
+          render={<Button variant="outline-toggle" size="sm" />}
         >
           {icon}
           <span className="hidden sm:inline">{title}</span>

@@ -89,6 +89,19 @@ describe('classifyErrorText', () => {
     });
   });
 
+  it('reads a bare content-filter block by its `error` marker', () => {
+    const body = {
+      error: ErrorTypes.CONTENT_FILTER_BLOCK,
+      message: 'Submitted content contains a credential (GitHub token). Remove it and try again.',
+    };
+    expect(classifyErrorText(getStreamStartFailureText(body))).toEqual({
+      kind: 'payload',
+      json: body,
+      payload: body,
+      code: ErrorTypes.CONTENT_FILTER_BLOCK,
+    });
+  });
+
   it('preserves the localized admission code through a refused chat start', () => {
     const body = {
       code: ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
@@ -123,6 +136,32 @@ describe('classifyErrorText', () => {
     );
   });
 
+  it('reads a message whose PDFs pass the request page limit as its own sentence', () => {
+    const body = { type: ErrorTypes.DOCUMENT_PAGE_LIMIT, pages: 130, limit: 100 };
+    const failure = classifyErrorText(JSON.stringify(body));
+    expect(failure).toMatchObject({ kind: 'payload', code: ErrorTypes.DOCUMENT_PAGE_LIMIT });
+    expect(failure.kind === 'payload' && errorCopyKey(failure.code ?? '')).toBe(
+      'com_error_document_page_limit',
+    );
+  });
+
+  it('reads an unextracted Code Interpreter spreadsheet refusal as its own sentence', () => {
+    const body = {
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+      error:
+        'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+    };
+    const failure = classifyErrorText(getStreamStartFailureText(body));
+    expect(failure).toMatchObject({
+      kind: 'payload',
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
+    expect(failure.kind === 'payload' && errorCopyKey(failure.code ?? '')).toBe(
+      'com_error_code_interpreter_spreadsheet_unavailable',
+    );
+  });
+
   it('has no sentence for the MCP status a refused run used to be stored under', () => {
     for (const code of [
       'mcp_reauth_required',
@@ -151,6 +190,7 @@ describe('errorCopyKey', () => {
     expect(errorCopyKey(ErrorTypes.MODEL_TOOL_CALL_FAILED)).toBe(
       'com_error_model_tool_call_failed',
     );
+    expect(errorCopyKey(ErrorTypes.TOOL_CALL_TRUNCATED)).toBe('com_error_tool_call_truncated');
     expect(errorCopyKey(ErrorTypes.MODEL_NO_ANSWER)).toBe('com_error_model_no_answer');
   });
 

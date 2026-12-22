@@ -4,6 +4,7 @@ import {
   AgentCapabilities,
   EModelEndpoint,
   PrincipalType,
+  exhibitsConfigSchema,
   defaultAgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig, IConfig } from '@librechat/data-schemas';
@@ -222,20 +223,52 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.azureOpenAI]).not.toHaveProperty('modelReasoningEfforts');
     });
 
-    it('adds azureAssistants when azure has assistants config', async () => {
+    it('exposes only per-model Azure nativeWebSearch booleans without raw addParams', async () => {
       const deps = createMockDeps({
         getAppConfig: jest.fn().mockResolvedValue(
           appConfig({
-            endpoints: { [EModelEndpoint.azureOpenAI]: { assistants: true } },
+            endpoints: {
+              [EModelEndpoint.azureOpenAI]: {
+                groupMap: {
+                  searchOn: {
+                    apiKey: 'secret-azure-key',
+                    addParams: { web_search: true, extraSecret: 'do-not-leak' },
+                    models: { 'gpt-4o': true },
+                  },
+                  searchOff: {
+                    addParams: { web_search: false },
+                    models: { 'gpt-4o-mini': true },
+                  },
+                  dropped: {
+                    addParams: { web_search: true },
+                    dropParams: ['web_search'],
+                    models: { 'gpt-4.1': true },
+                  },
+                  plain: {
+                    models: { 'gpt-4': true },
+                  },
+                },
+                modelGroupMap: {
+                  'gpt-4o': { group: 'searchOn' },
+                  'gpt-4o-mini': { group: 'searchOff' },
+                  'gpt-4.1': { group: 'dropped' },
+                  'gpt-4': { group: 'plain' },
+                },
+              },
+            },
           }),
         ),
       });
       const { getEndpointsConfig } = createEndpointsConfigService(deps);
       const result = await getEndpointsConfig(fakeReq());
 
-      expect(result?.[EModelEndpoint.azureAssistants]).toEqual(
-        expect.objectContaining({ userProvide: false }),
-      );
+      expect(result?.[EModelEndpoint.azureOpenAI]?.nativeWebSearch).toEqual({
+        'gpt-4o': true,
+        'gpt-4o-mini': false,
+        'gpt-4.1': false,
+      });
+      expect(JSON.stringify(result)).not.toContain('do-not-leak');
+      expect(JSON.stringify(result)).not.toContain('secret-azure-key');
     });
 
     it('enables anthropic when vertex AI is configured', async () => {
@@ -252,32 +285,6 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.anthropic]).toEqual(
         expect.objectContaining({ userProvide: false }),
       );
-    });
-
-    it('merges assistants config with version coercion', async () => {
-      const deps = createMockDeps({
-        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
-          [EModelEndpoint.assistants]: { userProvide: false, order: 0 },
-        }),
-        getAppConfig: jest.fn().mockResolvedValue(
-          appConfig({
-            endpoints: {
-              [EModelEndpoint.assistants]: {
-                disableBuilder: true,
-                capabilities: [AgentCapabilities.execute_code],
-                version: 2,
-              },
-            },
-          }),
-        ),
-      });
-      const { getEndpointsConfig } = createEndpointsConfigService(deps);
-      const result = await getEndpointsConfig(fakeReq());
-      const assistants = result?.[EModelEndpoint.assistants];
-
-      expect(assistants?.version).toBe('2');
-      expect(assistants?.disableBuilder).toBe(true);
-      expect(assistants?.capabilities).toEqual([AgentCapabilities.execute_code]);
     });
 
     it('merges agents config with allowedProviders', async () => {
@@ -370,6 +377,31 @@ describe('createEndpointsConfigService', () => {
       expect(await getConfig({ stableContext: false })).not.toHaveProperty('stableContext');
     });
 
+    it('projects only the enabled Discord switch for Settings', async () => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest
+          .fn()
+          .mockResolvedValue({ [EModelEndpoint.agents]: { userProvide: false } }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                channels: {
+                  enabled: true,
+                  discord: { enabled: true, personalLookupConcurrency: 8 },
+                },
+              },
+            },
+          }),
+        ),
+      });
+      const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+      expect(result?.[EModelEndpoint.agents]).toMatchObject({
+        channels: { enabled: true, discord: { enabled: true } },
+      });
+      expect(JSON.stringify(result)).not.toContain('personalLookupConcurrency');
+    });
+
     it.each([true, false])(
       'exposes file sharing policy to the agent builder when enabled=%s',
       async (enabled) => {
@@ -445,6 +477,42 @@ describe('createEndpointsConfigService', () => {
       );
     });
 
+    describe('skills.learning', () => {
+      async function learningFor(agents: Record<string, unknown>) {
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest
+            .fn()
+            .mockResolvedValue(appConfig({ endpoints: { [EModelEndpoint.agents]: agents } })),
+        });
+        const { getEndpointsConfig } = createEndpointsConfigService(deps);
+        const result = await getEndpointsConfig(fakeReq());
+        return result?.[EModelEndpoint.agents]?.skills?.learning;
+      }
+
+      it('reports learning as off when the agents config does not mention it', async () => {
+        expect(await learningFor({})).toEqual({ enabled: false, maxMode: 'review' });
+      });
+
+      it('sends the switch and the ceiling, and keeps the limits server-side', async () => {
+        expect(
+          await learningFor({
+            skills: {
+              learning: {
+                enabled: true,
+                maxMode: 'review',
+                maxAutomaticEditsPerTurn: 1,
+                trustedTools: ['internal_search'],
+                revisions: { retentionDays: 30 },
+              },
+            },
+          }),
+        ).toEqual({ enabled: true, maxMode: 'review' });
+      });
+    });
+
     it('exposes the deployment stateful environment allowlist', async () => {
       const deps = createMockDeps({
         loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
@@ -506,6 +574,32 @@ describe('createEndpointsConfigService', () => {
           },
         ],
       });
+    });
+
+    it.each([
+      ['an artifact library', { enabled: true, origin: { url: 'https://artifacts.test' } }, true],
+      ['no artifact library', {}, false],
+    ])('with %s, artifact_tools is advertised: %s', async (_case, exhibits, isAdvertised) => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            exhibits: exhibitsConfigSchema.parse(exhibits),
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                capabilities: [AgentCapabilities.artifacts, AgentCapabilities.artifact_tools],
+              },
+            },
+          }),
+        ),
+      });
+      const service = createEndpointsConfigService(deps);
+      const capabilities = (await service.getEndpointsConfig(fakeReq()))?.[EModelEndpoint.agents]
+        ?.capabilities;
+      expect(capabilities?.includes(AgentCapabilities.artifact_tools)).toBe(isAdvertised);
+      expect(capabilities).toContain(AgentCapabilities.artifacts);
     });
 
     it.each([undefined, false, true])(

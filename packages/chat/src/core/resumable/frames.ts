@@ -268,18 +268,6 @@ export async function handleFrame(ctx: StreamContext, event: ChatEvent): Promise
       return;
     }
 
-    if (event.type === 'content') {
-      const { data } = event;
-      const { index } = data;
-      const text = 'text' in data ? data.text : undefined;
-      if (text != null && index !== sub.textIndex) {
-        sub.textIndex = index;
-      }
-      host.usage.tapContent(text, sub.liveSubmission());
-      host.events.contentHandler({ data, submission: sub.submission as EventSubmission });
-      return;
-    }
-
     if (event.type === 'text') {
       const { data } = event;
       const text = data.text ?? data.response;
@@ -289,7 +277,7 @@ export async function handleFrame(ctx: StreamContext, event: ChatEvent): Promise
         messageId: data.messageId,
       } as TMessage;
       /** Legacy non-agent streams send cumulative text here; feed the
-       *  live estimate like the content path above */
+       *  live estimate as well */
       const textSubmission = {
         ...sub.submission,
         userMessage: sub.userMessage,

@@ -111,6 +111,7 @@ describe('ConnectedAccounts', () => {
     /** A sign-in watch outlives the row, so each test ends the one it started. */
     stopPullRequestSignIns();
     openSpy.mockRestore();
+    jest.useRealTimers();
   });
 
   it('renders nothing and asks nothing when the deployment offers no account to connect', () => {
@@ -210,15 +211,15 @@ describe('ConnectedAccounts', () => {
   });
 
   it('keeps asking while the sign-in is open, so a finish without refocus still shows', async () => {
+    jest.useFakeTimers();
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
     const popup = fakeWindow();
     openSpy.mockReturnValue(popup as unknown as Window);
     mockGetConnection.mockResolvedValue(connection(false));
     mockConnect.mockResolvedValue({ url: 'https://github.com/login/oauth/authorize?x=1' });
     const { invalidate } = renderRow();
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ }),
-    );
+    await user.click(await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ }));
     await waitFor(() => expect(popup.location.href).not.toBe(''));
     const before = mockGetConnection.mock.calls.length;
     mockGetConnection.mockResolvedValue(connection(true));
@@ -234,11 +235,15 @@ describe('ConnectedAccounts', () => {
     expect(invalidate).toHaveBeenCalledWith([QueryKeys.conversationPullRequest]);
 
     const settled = mockGetConnection.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(2500);
+    });
     expect(mockGetConnection).toHaveBeenCalledTimes(settled);
   }, 15000);
 
   it('stops watching when the flow the server started expires', async () => {
+    jest.useFakeTimers();
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
     const popup = fakeWindow();
     openSpy.mockReturnValue(popup as unknown as Window);
     mockGetConnection.mockResolvedValue(connection(false));
@@ -248,13 +253,13 @@ describe('ConnectedAccounts', () => {
     });
     renderRow();
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ }),
-    );
+    await user.click(await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ }));
     await waitFor(() => expect(popup.location.href).not.toBe(''));
     const started = mockGetConnection.mock.calls.length;
     /** Past one poll interval: a watch still running would have asked again by now. */
-    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(2500);
+    });
     expect(mockGetConnection).toHaveBeenCalledTimes(started);
   }, 10000);
 
@@ -280,6 +285,8 @@ describe('ConnectedAccounts', () => {
   });
 
   it('starts nothing when the window is closed before the server answers', async () => {
+    jest.useFakeTimers();
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
     const popup = { ...fakeWindow(), closed: false };
     openSpy.mockReturnValue(popup as unknown as Window);
     mockGetConnection.mockResolvedValue(connection(false));
@@ -287,16 +294,16 @@ describe('ConnectedAccounts', () => {
     mockConnect.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     renderRow();
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ }),
-    );
+    await user.click(await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ }));
     await waitFor(() => expect(mockConnect).toHaveBeenCalledTimes(1));
     popup.closed = true;
     const asked = mockGetConnection.mock.calls.length;
     answer({ url: 'https://github.com/login/oauth/authorize?x=1' });
 
     /** Past the first poll: a watch started anyway would have asked by now. */
-    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(2500);
+    });
     expect(popup.location.href).toBe('');
     expect(mockGetConnection).toHaveBeenCalledTimes(asked);
   }, 10000);

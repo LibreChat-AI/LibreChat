@@ -46,6 +46,8 @@ describe('resolveProviderId', () => {
     expect(resolveProviderId('kimi')).toBe(ProviderId.moonshot);
     expect(resolveProviderId('AMD Lemonade')).toBe(ProviderId.lemonade);
     expect(resolveProviderId('Lemonade Server')).toBe(ProviderId.lemonade);
+    expect(resolveProviderId('Scaleway')).toBe(ProviderId.scaleway);
+    expect(resolveProviderId('Scaleway AI')).toBe(ProviderId.scaleway);
   });
 
   it('returns null for empty and unknown input', () => {
@@ -67,8 +69,6 @@ describe('mapping tables', () => {
 
   it('leaves entity endpoints unmapped, since they render entity avatars', () => {
     expect(endpointToProvider[EModelEndpoint.agents]).toBeUndefined();
-    expect(endpointToProvider[EModelEndpoint.assistants]).toBeUndefined();
-    expect(endpointToProvider[EModelEndpoint.azureAssistants]).toBeUndefined();
     expect(endpointToProvider[EModelEndpoint.custom]).toBeUndefined();
   });
 });

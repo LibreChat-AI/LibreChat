@@ -10,7 +10,6 @@ const mockGetResourcePermissionsMap = jest.fn().mockResolvedValue(new Map());
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
-  isActionDomainAllowed: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('~/server/services/ActionService', () => ({
   decryptMetadata: mockDecryptMetadata,
@@ -57,11 +56,11 @@ jest.mock('~/server/services/Config', () => ({
 const router = require('./actions');
 const db = require('~/models');
 
-function createApp() {
+function createApp(actions) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    req.config = { filters: {} };
+    req.config = { filters: {}, actions };
     req.user = { id: 'user-id', role: 'USER' };
     next();
   });
@@ -93,7 +92,7 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
     db.updateAction.mockResolvedValue({ metadata: { domain: 'example.test' } });
   });
 
-  const postAction = (app) =>
+  const postAction = (app, metadata = { domain: 'example.test' }) =>
     request(app)
       .post('/agent-id')
       .send({
@@ -103,8 +102,22 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
             function: { name: 'lookup', description: 'Lookup', parameters: { type: 'object' } },
           },
         ],
-        metadata: { domain: 'example.test' },
+        metadata,
       });
+
+  it('checks the port in the effective OpenAPI destination before persisting an action', async () => {
+    const response = await postAction(createApp({ allowedAddresses: ['127.0.0.1:80'] }), {
+      domain: 'http://127.0.0.1',
+      raw_spec: JSON.stringify({
+        servers: [{ url: 'http://127.0.0.1:8080/api' }],
+        paths: { '/test': { get: {} } },
+      }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ message: 'Domain not allowed' });
+    expect(db.updateAgent).not.toHaveBeenCalled();
+  });
 
   it('redacts an updatedAgent.instructionsPrompt link the caller cannot VIEW', async () => {
     db.updateAgent.mockResolvedValue({

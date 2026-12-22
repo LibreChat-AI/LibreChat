@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
+import type { Locator } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { accountButton, openSettings } from './ui-scale.helpers';
 
@@ -11,7 +11,6 @@ import { accountButton, openSettings } from './ui-scale.helpers';
 test.describe.configure({ timeout: 120_000 });
 
 const SOURCES_CONVO_ID = '22222222-2222-4222-8222-222222222222';
-const TOLERANCE = 2;
 
 const SOURCES_MESSAGES = [
   {
@@ -128,16 +127,6 @@ async function expectRadioIndicatorAligned(group: Locator) {
     .toBe(true);
 }
 
-async function tapElement(page: Page, locator: Locator) {
-  const box = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  const point = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
-  const session = await page.context().newCDPSession(page);
-  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
-  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await session.detach();
-}
-
 test('AnimatedTabs slides via transform without parent CSS vars and aligns on RTL, zoom, dynamic labels, and reduced motion @scenario:animated-tabs-composited-indicator', async ({
   page,
 }) => {
@@ -173,13 +162,13 @@ test('AnimatedTabs slides via transform without parent CSS vars and aligns on RT
     return {
       tabLeftVar: list.style.getPropertyValue('--tab-left'),
       tabWidthVar: list.style.getPropertyValue('--tab-width'),
-      transitionProperty: style?.transitionProperty,
+      transitionDuration: style?.transitionDuration,
       transformOrigin: style?.transformOrigin,
     };
   });
   expect(initialProps.tabLeftVar).toBe('');
   expect(initialProps.tabWidthVar).toBe('');
-  expect(initialProps.transitionProperty).toBe('transform');
+  expect(initialProps.transitionDuration).toBe('0s');
   expect(initialProps.transformOrigin).toBe('0px 0px');
 
   const tabs = tabList.getByRole('tab');
@@ -369,143 +358,6 @@ test('Radio animates without transition-all or width/height CSS transitions acro
   await neverRadio.click();
   await expect(neverRadio).toHaveAttribute('aria-checked', 'true');
   await expectRadioIndicatorAligned(expiryGroup);
-});
-
-test('ExpandingToggle scopes transition to grid-template-columns, reveals on fine hover and focus, and avoids sticky touch hover @scenario:expanding-toggle-scoped-hover-motion', async ({
-  browser,
-  context,
-  page,
-}, testInfo) => {
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  const setupMemoriesPage = async (target: Page) => {
-    await target.addInitScript(() => {
-      localStorage.setItem('sidebarPresentation', JSON.stringify('workspace'));
-    });
-    await target.route(/\/api\/roles\/[^/?]+$/, async (route) => {
-      const response = await route.fetch();
-      const role = await response.json();
-      role.permissions = {
-        ...role.permissions,
-        MEMORIES: {
-          ...(role.permissions?.MEMORIES ?? {}),
-          USE: true,
-          READ: true,
-          CREATE: true,
-          UPDATE: true,
-          OPT_OUT: true,
-        },
-      };
-      await route.fulfill({ response, json: role });
-    });
-    await target.route('**/api/memories*', (route) => {
-      if (route.request().method() !== 'GET') {
-        return route.fulfill({ json: { updated: true } });
-      }
-      return route.fulfill({
-        json: {
-          memories: [
-            {
-              key: 'pref',
-              value: 'Concise motion',
-              tokenCount: 10,
-              updated_at: '2026-12-01T10:00:00.000Z',
-            },
-          ],
-          totalTokens: 10,
-          tokenLimit: 10000,
-          usagePercentage: 0.1,
-        },
-      });
-    });
-  };
-  await setupMemoriesPage(page);
-
-  await page.goto('/workspace/memories', { timeout: 15000 });
-  const toggle = page.getByRole('button', { name: 'Use memory', exact: true });
-  await expect(toggle).toBeVisible({ timeout: 15000 });
-
-  const readState = (target: Locator = toggle) =>
-    target.evaluate((el) => {
-      const grid = el.querySelector('span.grid[aria-hidden="true"]');
-      const label = grid?.querySelector(':scope > span > span');
-      const gs = grid ? getComputedStyle(grid) : null;
-      const ls = label ? getComputedStyle(label) : null;
-      return {
-        pressed: el.getAttribute('aria-pressed'),
-        width: el.getBoundingClientRect().width,
-        transitionProperty: gs?.transitionProperty,
-        transitionDuration: gs?.transitionDuration,
-        gridCols: gs?.gridTemplateColumns,
-        labelOpacity: ls?.opacity,
-        fineHover: matchMedia('(pointer: fine) and (hover: hover)').matches,
-      };
-    });
-
-  const rest = await readState();
-  expect(rest.transitionProperty).toBe('grid-template-columns');
-  expect(rest.transitionDuration).toBe('0.2s');
-  expect(rest.gridCols).toBe('0px');
-  expect(rest.labelOpacity).toBe('0');
-  expect(rest.width).toBeLessThanOrEqual(36 + TOLERANCE);
-
-  if (rest.fineHover) {
-    await toggle.hover();
-    await expect.poll(async () => (await readState()).width).toBeGreaterThan(60);
-    await expect.poll(async () => (await readState()).labelOpacity).toBe('1');
-    await page.mouse.move(4, 4);
-    await expect.poll(async () => (await readState()).width).toBeLessThanOrEqual(36 + TOLERANCE);
-
-    // Keyboard focus-visible reveals label
-    await toggle.focus();
-    await page.keyboard.press('Tab');
-    await page.keyboard.press('Shift+Tab');
-    await expect(toggle).toBeFocused();
-    await expect.poll(async () => (await readState()).width).toBeGreaterThan(60);
-
-    // Coarse-pointer touch device: tap toggles pressed state without sticky hover expansion
-    const touchContext = await browser.newContext({
-      baseURL: testInfo.project.use.baseURL,
-      hasTouch: true,
-      isMobile: true,
-      viewport: { width: 390, height: 844 },
-      storageState: await context.storageState(),
-    });
-    try {
-      const touchPage = await touchContext.newPage();
-      await setupMemoriesPage(touchPage);
-      await touchPage.goto('/workspace/memories', { timeout: 15000 });
-      const touchToggle = touchPage.getByRole('button', { name: 'Use memory', exact: true });
-      await expect(touchToggle).toBeVisible({ timeout: 15000 });
-      const touchRest = await readState(touchToggle);
-      expect(touchRest.fineHover).toBe(false);
-      await tapElement(touchPage, touchToggle);
-      await expect(touchToggle).toHaveAttribute(
-        'aria-pressed',
-        touchRest.pressed === 'true' ? 'false' : 'true',
-      );
-      const afterTouchTap = await readState(touchToggle);
-      expect(afterTouchTap.width).toBeLessThanOrEqual(36 + TOLERANCE);
-      expect(afterTouchTap.gridCols).toBe('0px');
-    } finally {
-      await touchContext.close();
-    }
-  } else {
-    // Coarse touch device: tap toggles pressed state without sticky hover expansion
-    const beforePressed = rest.pressed;
-    await tapElement(page, toggle);
-    await expect(toggle).toHaveAttribute(
-      'aria-pressed',
-      beforePressed === 'true' ? 'false' : 'true',
-    );
-    const afterTap = await readState();
-    expect(afterTap.width).toBeLessThanOrEqual(36 + TOLERANCE);
-    expect(afterTap.gridCols).toBe('0px');
-  }
-
-  // Reduced motion disables the grid transition
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  const reduced = await readState();
-  expect(reduced.transitionProperty).toBe('none');
 });
 
 test('Badge utilities scope transitions off box-shadow, resolve drag elevation, and honor reduced motion @scenario:badge-uncompounded-press-and-reduced-motion', async ({

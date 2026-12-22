@@ -1,7 +1,7 @@
 import { formatMessage } from '@librechat/agents';
 import type { MessageContentComplex } from '@librechat/agents';
 import type { TMessage } from 'librechat-data-provider';
-import type { HistoryContextInput } from './contextUpdates';
+import type { HistoryContextInput, HistoryLedger } from './contextUpdates';
 import type { countFormattedMessageTokens } from './client';
 import {
   appendEvent,
@@ -10,8 +10,10 @@ import {
   prependContextText,
   applyAttachmentOnlyText,
 } from './client';
+import { dropUnresolvedToolCallParts, stripUnresolvedToolCallParts } from './truncation';
 import { createHistoryContextNote } from './contextUpdates';
 import { dropUnusableSummaryParts } from './compaction';
+import { isStableContextEnabled } from './promptCache';
 
 type HistoryRow = Parameters<typeof formatMessage>[0]['message'] &
   Pick<TMessage, 'tokenCount' | 'files' | 'quotes' | 'trigger'> & {
@@ -38,6 +40,7 @@ export function createHistoryPrompt({
   req,
   messages,
   agents,
+  ledger,
   encoding,
   countTokens,
   userName,
@@ -62,8 +65,18 @@ export function createHistoryPrompt({
     recounted: boolean;
   };
   memory: (prompt: PromptRow[]) => PromptRow[] | null;
+  /** Renders deferred context updates (and any late ledger) after retrieval; returns added tokens. */
+  complete: (
+    prompt: PromptRow[],
+    counts: Record<number, number>,
+    rag?: string,
+    lateLedger?: HistoryLedger,
+  ) => number;
 } {
-  const note = createHistoryContextNote({ req, messages, agents });
+  const deferAll = ledger == null && isStableContextEnabled(req?.config);
+  const note = deferAll ? undefined : createHistoryContextNote({ req, messages, agents, ledger });
+  const deferred = ledger?.deferredIndex;
+  const deferredIndices = new Set<number>(deferred != null ? [deferred] : []);
   const original: Array<PromptRow['content']> = [];
   const copies: PromptRow[] = [];
   const rebuild: Array<{ row: HistoryRow; files: TMessage['files'] }> = [];
@@ -93,12 +106,17 @@ export function createHistoryPrompt({
       const event = appendEvent(message, row.trigger);
       applyAttachmentOnlyText(message, files);
 
-      const context = note?.(row, i);
+      const isDeferred = deferAll ? row.isCreatedByUser === true : i === deferred;
+      if (isDeferred) {
+        deferredIndices.add(i);
+      }
+      const context = isDeferred ? undefined : note?.(row, i);
       const before = message.content;
       prependContextText(message, context, '\n\n');
-      const dropped = dropUnusableSummaryParts(message);
-      const differs = hasFile || dropped || context != null;
-      needsMemory ||= hasFile || event.memoryCopy || context != null;
+      const droppedSummary = dropUnusableSummaryParts(message);
+      const droppedToolCalls = dropUnresolvedToolCallParts(message);
+      const differs = hasFile || droppedSummary || droppedToolCalls || context != null;
+      needsMemory ||= hasFile || event.memoryCopy || context != null || isDeferred;
 
       const db = positiveCount(Number(row.tokenCount));
       const recounted =
@@ -118,7 +136,7 @@ export function createHistoryPrompt({
       if (copies[i] == null) {
         if (hasFile || event.memoryCopy) {
           rebuild[i] = { row, files };
-        } else if (differs || Array.isArray(before) || i === messages.length - 1) {
+        } else if (differs || isDeferred || Array.isArray(before) || i === messages.length - 1) {
           // Later provider-only media and document transforms replace content, never mutate it.
           original[i] = before;
         }
@@ -132,14 +150,78 @@ export function createHistoryPrompt({
     },
     memory(prompt) {
       if (!needsMemory) return null;
-      return prompt.map((message, i) => {
-        if (copies[i] != null) return copies[i];
-        const entry = rebuild[i];
-        if (entry != null) return canonical(entry.row, entry.files);
-        return i in original && original[i] !== message.content
-          ? { ...message, content: original[i] }
-          : message;
-      });
+      return stripUnresolvedToolCallParts(
+        prompt.map((message, i) => {
+          if (copies[i] != null) return copies[i];
+          const entry = rebuild[i];
+          if (entry != null) return canonical(entry.row, entry.files);
+          return i in original && original[i] !== message.content
+            ? { ...message, content: original[i] }
+            : message;
+        }),
+      );
+    },
+    complete(prompt, counts, rag, lateLedger) {
+      if (deferredIndices.size === 0) {
+        return 0;
+      }
+      const activeLedger = lateLedger ?? ledger;
+      const activeNote =
+        lateLedger !== undefined || deferAll
+          ? createHistoryContextNote({ req, messages, agents, ledger: activeLedger })
+          : note;
+      if (activeNote == null) {
+        return 0;
+      }
+      activeLedger?.setRetrievedContext?.(rag);
+      if (activeLedger?.setTokenCounts != null) {
+        const estimatedCounts: Record<number, number> = { ...counts };
+        if (activeLedger.previewLines != null) {
+          const previewNote = createHistoryContextNote({
+            req,
+            messages,
+            agents,
+            ledger: { segment: activeLedger.segment, lines: activeLedger.previewLines },
+          });
+          if (previewNote != null) {
+            for (const i of deferredIndices) {
+              const message = prompt[i];
+              if (message == null) {
+                continue;
+              }
+              const context = previewNote(messages[i], i);
+              if (context == null) {
+                continue;
+              }
+              const before = countTokens(message, encoding);
+              const updated = { ...message };
+              prependContextText(updated, context, '\n\n');
+              const added = positiveCount(countTokens(updated, encoding) - before);
+              estimatedCounts[i] = (estimatedCounts[i] ?? 0) + added;
+            }
+          }
+        }
+        activeLedger.setTokenCounts(estimatedCounts);
+      }
+      let total = 0;
+      for (const i of deferredIndices) {
+        const message = prompt[i];
+        if (message == null) {
+          continue;
+        }
+        const context = activeNote(messages[i], i);
+        if (context == null) {
+          continue;
+        }
+        const before = countTokens(message, encoding);
+        const updated = { ...message };
+        prependContextText(updated, context, '\n\n');
+        prompt[i] = updated;
+        const added = positiveCount(countTokens(updated, encoding) - before);
+        counts[i] = (counts[i] ?? 0) + added;
+        total += added;
+      }
+      return total;
     },
   };
 }

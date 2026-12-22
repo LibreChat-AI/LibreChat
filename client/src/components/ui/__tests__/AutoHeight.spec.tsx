@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import AutoHeight from '../AutoHeight';
 
 function stubReducedMotion(reduce: boolean) {
@@ -55,6 +55,34 @@ describe('AutoHeight', () => {
       'motion-reduce:transition-none',
     );
     expect(clip).not.toHaveClass('transition-all');
+  });
+
+  it('uses the layout size, not a rect scaled by an opening dialog zoom (#20131 clipped row)', () => {
+    jest
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ height: 95 } as DOMRect);
+    let report: ResizeObserverCallback = () => undefined;
+    const original = window.ResizeObserver;
+    window.ResizeObserver = jest.fn().mockImplementation((callback: ResizeObserverCallback) => {
+      report = callback;
+      return { observe: jest.fn(), unobserve: jest.fn(), disconnect: jest.fn() };
+    }) as unknown as typeof ResizeObserver;
+
+    render(
+      <AutoHeight>
+        <p>{'Add another Discord app'}</p>
+      </AutoHeight>,
+    );
+    act(() =>
+      report(
+        [{ borderBoxSize: [{ blockSize: 100 }] } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      ),
+    );
+    window.ResizeObserver = original;
+
+    const clip = screen.getByText('Add another Discord app').parentElement?.parentElement;
+    expect(clip?.style.height).toBe('100px');
   });
 
   it('skips height measurement and inline pinning under prefers-reduced-motion', () => {

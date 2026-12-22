@@ -8,6 +8,7 @@ const {
   startUploadSseStream,
   sendUploadPolicyError,
   resolveUploadErrorMessage,
+  rejectRetiredUpload,
   verifyAgentUploadPermission,
   assertUploadContentAllowed,
   hasActiveFilePolicy,
@@ -15,7 +16,6 @@ const {
   checkToolResourceUploadPermission,
 } = require('@librechat/api');
 const {
-  isAssistantsEndpoint,
   hasActivePiiPatterns,
   mergeFileConfig,
   isMessageFileUpload,
@@ -55,26 +55,26 @@ router.post('/', async (req, res) => {
   };
 
   try {
+    if (rejectRetiredUpload(res, metadata)) {
+      return;
+    }
     req.file.originalname = sanitizeFilename(req.file.originalname);
-    const isAssistants = isAssistantsEndpoint(metadata.endpoint);
 
     /* Authorization runs before anything reads the target agent, matching the file
      * route. Validating against a record the caller cannot access answers with that
      * agent's provider limits and content policy, so the rejection reports its
      * configuration. Message attachments and requests naming no agent pass straight
      * through without a read. */
-    if (!isAssistants) {
-      const denied = await verifyAgentUploadPermission({
-        req,
-        res,
-        metadata,
-        getAgent: ({ id }) => resolveUploadAgent(req, id),
-        checkPermission,
-        hasUploadBypass: () => hasCapability(req.user, SystemCapabilities.MANAGE_AGENTS),
-      });
-      if (denied) {
-        return;
-      }
+    const denied = await verifyAgentUploadPermission({
+      req,
+      res,
+      metadata,
+      getAgent: ({ id }) => resolveUploadAgent(req, id),
+      checkPermission,
+      hasUploadBypass: () => hasCapability(req.user, SystemCapabilities.MANAGE_AGENTS),
+    });
+    if (denied) {
+      return;
     }
 
     /* Agent uploads arrive as `agents` but route by the agent's own provider, so the
@@ -161,7 +161,7 @@ router.post('/', async (req, res) => {
       metadata.agent_id != null && !isMessageFileUpload(metadata.message_file);
     const takesAgentUploadPath = effectiveToolResource != null || isPermanentAgentUpload;
 
-    if (!isAssistants && takesAgentUploadPath) {
+    if (takesAgentUploadPath) {
       openSseStreamIfRequested();
       return await processAgentFileUpload({ req, res, metadata, sseStream });
     }

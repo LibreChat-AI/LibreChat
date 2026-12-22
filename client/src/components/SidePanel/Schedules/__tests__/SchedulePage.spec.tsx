@@ -25,6 +25,7 @@ const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
 let mockCanUseProjects = true;
 let mockConsent = false;
+let mockWorkspaces = false;
 let mockCreating = false;
 let mockUpdating = false;
 /** Outcomes for the next field saves, in order: a stored schedule or an error. */
@@ -43,7 +44,10 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
 }));
 
-jest.mock('~/Providers', () => ({ useAgentsMapContext: () => ({}) }));
+jest.mock('~/Providers', () => ({
+  useAgentsMapContext: () => ({}),
+  useLiveAnnouncer: () => ({ announcePolite: jest.fn(), announceAssertive: jest.fn() }),
+}));
 
 jest.mock('../errors', () => ({
   ...jest.requireActual('../errors'),
@@ -60,11 +64,13 @@ jest.mock('../ScheduleMCPRecovery', () => ({
 
 jest.mock('../Authorize', () => ({
   __esModule: true,
-  default: ({ onChange }: { onChange: (next: unknown) => void }) => (
+  default: ({ onChange, scope }: { onChange: (next: unknown) => void; scope?: string }) => (
     <button
       type="button"
       aria-label="authorize"
-      onClick={() => onChange({ value: { mcpServers: ['docs'] }, owed: false, unsaved: true })}
+      onClick={() =>
+        onChange({ scope, value: { mcpServers: ['docs'] }, owed: false, unsaved: true })
+      }
     />
   ),
 }));
@@ -81,6 +87,7 @@ jest.mock('~/data-provider', () => ({
         minIntervalMinutes: mockMinInterval,
         requireProject: mockRequireProject,
         mcpConsent: mockConsent,
+        codeWorkspaces: mockWorkspaces,
       },
     },
   }),
@@ -192,6 +199,7 @@ describe('SchedulePage', () => {
     mockCanWrite = true;
     mockCanUseProjects = true;
     mockConsent = false;
+    mockWorkspaces = false;
     mockCreating = false;
     mockUpdating = false;
     mockProjectsFailed = false;
@@ -276,10 +284,16 @@ describe('SchedulePage', () => {
     expect(screen.getByPlaceholderText('com_ui_schedule_name_placeholder')).toBeDisabled();
   });
 
-  it('locks the fields while a stored schedule is being saved', () => {
+  it('locks the fields and revision-mutating actions while a stored schedule is being saved', () => {
     mockUpdating = true;
     renderPage(stored);
     expect(screen.getByPlaceholderText('com_ui_schedule_name_placeholder')).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_delete' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_schedule_run_now' })).toBeDisabled();
+    for (const button of screen.getAllByRole('button', { name: 'com_ui_save' })) {
+      expect(button).toBeDisabled();
+    }
   });
 
   it('does not leave on a later plain save after a save-and-leave failed', async () => {
@@ -344,6 +358,29 @@ describe('SchedulePage', () => {
       await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
     ).toBeInTheDocument();
     expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it('confirms changed workspace defaults and the matching tool choice in one save', async () => {
+    const user = userEvent.setup();
+    mockConsent = true;
+    mockWorkspaces = true;
+    renderPage({ ...stored, codeWorkspaces: [{ environmentId: 'worker', workspaceId: 'notes' }] });
+    expect(screen.getByRole('region', { name: 'com_ui_events_grant_title' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'com_ui_clear' }));
+    await user.click(screen.getByRole('button', { name: 'authorize' }));
+    const save = screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+    expect(save).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'com_ui_schedule_workspaces_confirm' }));
+    await user.click(save);
+    expect(mockMutate).toHaveBeenCalledWith({
+      id: stored.id,
+      payload: {
+        codeWorkspaces: null,
+        authorization: { mcpServers: ['docs'] },
+        expectedConfigRevision: 3,
+      },
+    });
+    expect(mockConfirm).not.toHaveBeenCalled();
   });
 
   it('is a wide page with one form for the fields and the cadence', () => {

@@ -5,9 +5,12 @@ import {
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
 } from 'librechat-data-provider';
 import {
+  TitleMethod,
+  IMAGE_TOKEN_SAFETY_MARGIN,
   labelContentByAgent,
   extractImageDimensions,
   getTokenCountForMessage,
+  estimateDocumentBlockTokens as estimateSdkDocumentTokens,
   estimateOpenAIImageTokens,
   estimateAnthropicImageTokens,
   estimateTimedMediaBlockTokens,
@@ -21,6 +24,7 @@ import { getSafeErrorMetadata, mergeQuotedText, formatQuotesAsMarkdown } from '~
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
 import { cacheTokenCounts } from '~/utils/tokenCountCache';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
+import { pdfPages } from '~/files/validation';
 import { describeEvent } from './events/turn';
 
 export const omitTitleOptions: Set<string> = new Set([
@@ -34,6 +38,72 @@ export const omitTitleOptions: Set<string> = new Set([
   'maxOutputTokens',
   'additionalModelRequestFields',
 ]);
+
+/**
+ * Sanitizes resolved LLM options for conversation title generation: strips
+ * streaming/thinking/output-cap fields, preserves Anthropic header carriers,
+ * and removes Responses `modelKwargs.text` on structured title calls so
+ * `@langchain/openai`'s last-spread `modelKwargs` does not overwrite the
+ * `json_schema` `response_format` attached by `withStructuredOutput`.
+ */
+export function prepareTitleClientOptions({
+  llmConfig,
+  configOptions,
+  titleMethod,
+}: {
+  llmConfig?: Record<string, unknown> | null;
+  configOptions?: Record<string, unknown> | null;
+  titleMethod?: string;
+}): Record<string, unknown> {
+  const source: Record<string, unknown> = { ...(llmConfig ?? {}) };
+  if (configOptions) {
+    source.configuration = configOptions;
+  }
+
+  if (source.maxTokens != null) {
+    delete source.maxTokens;
+  }
+
+  const rawKwargs = source.modelKwargs;
+  if (rawKwargs != null && typeof rawKwargs === 'object' && !Array.isArray(rawKwargs)) {
+    const kwargs = { ...(rawKwargs as Record<string, unknown>) };
+    delete kwargs.max_completion_tokens;
+    delete kwargs.max_output_tokens;
+    if (source.useResponsesApi === true && titleMethod !== TitleMethod.COMPLETION) {
+      delete kwargs.text;
+    }
+    if (Object.keys(kwargs).length > 0) {
+      source.modelKwargs = kwargs;
+    } else {
+      delete source.modelKwargs;
+    }
+  }
+
+  /** `omitTitleOptions` drops the Anthropic `clientOptions` carrier (thinking,
+   *  streaming, etc.), which would also drop its `defaultHeaders`; preserve the
+   *  original `clientOptions` object so gateway/reverse-proxy metadata still
+   *  reaches title requests (the proxy may require it for auth/routing). Restore
+   *  the SAME object reference, not a copy: the Vertex `createClient` closure from
+   *  `getLLMConfig` closes over this object, so `resolveConfigHeaders` must mutate
+   *  the very object the client is built from. */
+  const anthropicClientOptions = source.clientOptions as
+    | { defaultHeaders?: unknown; fetchOptions?: unknown }
+    | undefined;
+
+  const prepared: Record<string, unknown> = Object.fromEntries(
+    Object.entries(source).filter(([key]) => !omitTitleOptions.has(key)),
+  );
+
+  if (
+    (anthropicClientOptions?.defaultHeaders != null ||
+      anthropicClientOptions?.fetchOptions != null) &&
+    prepared.clientOptions == null
+  ) {
+    prepared.clientOptions = anthropicClientOptions;
+  }
+
+  return prepared;
+}
 
 export function payloadParser({
   req,
@@ -71,7 +141,6 @@ export function payloadParser({
  * Verified empirically across content types via the count_tokens endpoint.
  */
 export const CLAUDE_TOKEN_CORRECTION = 1.1;
-const IMAGE_TOKEN_SAFETY_MARGIN = 1.05;
 const BASE64_BYTES_PER_PDF_PAGE = 75_000;
 const PDF_TOKENS_PER_PAGE_CLAUDE = 2000;
 const PDF_TOKENS_PER_PAGE_OPENAI = 1500;
@@ -79,6 +148,7 @@ const URL_DOCUMENT_FALLBACK_TOKENS = 2000;
 const BINARY_DOCUMENT_BYTES_PER_TOKEN = 4;
 
 type ContentBlock = {
+  [pdfPages]?: number;
   type?: string;
   image_url?: string | { url?: string };
   source?: { type?: string; data?: string; media_type?: string; content?: unknown[] };
@@ -330,6 +400,10 @@ function estimateDocumentBlockTokens(
   countTokens?: (text: string) => number,
 ): number {
   const pdfPerPage = isClaude ? PDF_TOKENS_PER_PAGE_CLAUDE : PDF_TOKENS_PER_PAGE_OPENAI;
+
+  if (block[pdfPages] != null) {
+    return block[pdfPages] * pdfPerPage;
+  }
 
   if (typeof block.source_type === 'string') {
     if (block.source_type === 'text' && typeof block.text === 'string') {
@@ -644,12 +718,21 @@ function createMessageTokenCounter(
   countTokens: (text: string) => number,
 ): TokenCounter {
   const isClaude = encoding === 'claude';
+  const sdkEncoding = encoding as 'claude' | 'o200k_base';
   return function (message: BaseMessage): number {
-    const count = getTokenCountForMessage(
-      message,
-      countTokens,
-      encoding as 'claude' | 'o200k_base',
-    );
+    let count = getTokenCountForMessage(message, countTokens, sdkEncoding);
+    // The SDK recounts the encoded size with its media margin. Replace only that
+    // contribution for PDFs whose page count validation already measured.
+    if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (typeof block !== 'object' || block == null || !(pdfPages in block)) continue;
+        const estimated = estimateSdkDocumentTokens(block, sdkEncoding, countTokens);
+        const measured = estimateDocumentBlockTokens(block as ContentBlock, isClaude);
+        count +=
+          Math.ceil(measured * IMAGE_TOKEN_SAFETY_MARGIN) -
+          Math.ceil(estimated * IMAGE_TOKEN_SAFETY_MARGIN);
+      }
+    }
     return isClaude ? Math.ceil(count * CLAUDE_TOKEN_CORRECTION) : count;
   };
 }

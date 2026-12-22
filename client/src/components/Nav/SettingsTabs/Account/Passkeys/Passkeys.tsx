@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react';
 import { MAX_PASSKEYS_PER_USER } from 'librechat-data-provider';
 import {
+  EmptyState,
   Button,
   Label,
   OGDialog,
@@ -29,6 +30,7 @@ import { isPasswordRejection, usePasskeyRegistration } from '~/hooks/Auth/usePas
 import { useAuthContext, useLocalize } from '~/hooks';
 import PasskeyItem from './PasskeyItem';
 import '../security.css';
+import Row from '~/components/Nav/Settings/Row';
 
 const PASSWORD_FIELD_ID = 'passkey-confirm-password';
 const PASSWORD_ERROR_ID = 'passkey-confirm-password-error';
@@ -190,16 +192,13 @@ function Passkeys() {
 
   return (
     <OGDialog open={isDialogOpen} onOpenChange={handleOpenChange}>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <Label className="font-light">{localize('com_ui_passkeys')}</Label>
-        </div>
+      <Row label={localize('com_ui_passkeys')}>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-label={localize('com_ui_passkeys')}>
             {localize('com_ui_manage')}
           </Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
 
       <OGDialogContent className="w-11/12 max-w-lg" showCloseButton={true}>
         <OGDialogHeader>
@@ -233,12 +232,7 @@ function Passkeys() {
             </div>
           )}
           {!isLoading && !isError && passkeys.length === 0 && (
-            <div className="border-border-light flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center">
-              <span className="text-text-tertiary">
-                <PasskeyIcon className="h-6 w-6" />
-              </span>
-              <p className="text-text-secondary text-sm">{localize('com_ui_passkey_empty')}</p>
-            </div>
+            <EmptyState icon={PasskeyIcon} title={localize('com_ui_passkey_empty')} />
           )}
           {!isLoading && passkeys.length > 0 && (
             <ul className="space-y-1.5">
@@ -329,9 +323,18 @@ function Passkeys() {
                   {localize('com_ui_cancel')}
                 </Button>
               </OGDialogClose>
-              <Button type="submit" variant="submit" disabled={isRegistering || password === ''}>
-                {isRegistering && <Spinner className="h-4 w-4" />}
-                {localize('com_ui_confirm')}
+              <Button
+                aria-busy={isRegistering}
+                type="submit"
+                variant="submit"
+                disabled={isRegistering || password === ''}
+              >
+                <span className="inline-grid place-items-center">
+                  <span className={isRegistering ? 'opacity-0' : undefined}>
+                    {localize('com_ui_confirm')}
+                  </span>
+                  {isRegistering && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </OGDialogFooter>
           </form>

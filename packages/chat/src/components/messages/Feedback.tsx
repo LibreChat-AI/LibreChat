@@ -1,6 +1,6 @@
-import React, { memo, useRef, useState, useCallback, useMemo, useEffect } from 'react';
+import React, { memo, useRef, useState, useCallback, useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { getTagsForRating } from 'librechat-data-provider';
+import { getTagByKey, getTagsForRating } from 'librechat-data-provider';
 import {
   AlertCircle,
   PenTool,
@@ -10,6 +10,9 @@ import {
   CheckCircle,
   Lightbulb,
   Search,
+  Check,
+  PenLine,
+  X,
 } from 'lucide-react';
 import {
   cn,
@@ -19,19 +22,25 @@ import {
   useLocalize,
   ThumbUpIcon,
   OGDialogTitle,
+  OGDialogHeader,
   ThumbDownIcon,
   OGDialogContent,
   dropdownItemSpacing,
 } from '@librechat/client';
-import type { TFeedback, TFeedbackTag } from 'librechat-data-provider';
+import type { TFeedback, TFeedbackTag, TFeedbackTagKey } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
 
-import ActionButton from './ActionButton';
 import Flyout from './Flyout';
 
+export type FeedbackHandler = (input: {
+  feedback: TFeedback | undefined;
+  onSettled?: (saved: boolean) => void;
+}) => void;
+
 interface FeedbackProps {
-  handleFeedback: ({ feedback }: { feedback: TFeedback | undefined }) => void;
+  handleFeedback: FeedbackHandler;
   feedback?: TFeedback;
+  /** Accepted for the toolbar's sake; the rows draw the same on every message. */
   isLast?: boolean;
 }
 
@@ -50,9 +59,12 @@ const ICONS = {
 
 function FeedbackOptionButton({
   tag,
+  checked = false,
   onClick,
 }: {
   tag: TFeedbackTag;
+  /** The tag the saved rating carries, marked in the rated row's panel. */
+  checked?: boolean;
   onClick: (e: React.MouseEvent<HTMLElement>) => void;
 }) {
   const localize = useLocalize();
@@ -67,10 +79,40 @@ function FeedbackOptionButton({
         'text-text-primary focus:bg-surface-hover h-auto w-full justify-start text-start',
         dropdownItemSpacing,
       )}
-      render={<Button variant="ghost" aria-label={label} />}
+      render={<Button variant="ghost" />}
       onClick={(e) => {
         onClick(e);
         menu?.hide();
+      }}
+    >
+      <Icon size="1.1875rem" aria-hidden="true" />
+      <span className="flex-1">{label}</span>
+      {checked && <Check className="size-4 shrink-0" aria-hidden="true" />}
+      {checked && (
+        <Ariakit.VisuallyHidden>{` ${localize('com_a11y_selected')}`}</Ariakit.VisuallyHidden>
+      )}
+    </Ariakit.MenuItem>
+  );
+}
+
+function RatingAction({ remove = false, onClick }: { remove?: boolean; onClick: () => void }) {
+  const localize = useLocalize();
+  const menu = Ariakit.useMenuContext();
+  const label = localize(remove ? 'com_ui_feedback_remove_rating' : 'com_ui_feedback_add_details');
+  const Icon = remove ? X : PenLine;
+  return (
+    <Ariakit.MenuItem
+      hideOnClick={false}
+      className={cn(
+        'text-text-primary focus:bg-surface-hover h-auto w-full justify-start text-start',
+        !remove && 'mt-1.5',
+        dropdownItemSpacing,
+      )}
+      render={<Button variant="ghost" aria-label={label} />}
+      onClick={(event) => {
+        event.preventDefault();
+        menu?.hide();
+        onClick();
       }}
     >
       <Icon size="1.1875rem" aria-hidden="true" />
@@ -78,6 +120,11 @@ function FeedbackOptionButton({
     </Ariakit.MenuItem>
   );
 }
+
+const RATINGS = {
+  thumbsUp: { label: 'com_ui_feedback_positive', Icon: ThumbUpIcon },
+  thumbsDown: { label: 'com_ui_feedback_negative', Icon: ThumbDownIcon },
+} as const;
 
 function FeedbackButtons({
   onFeedback,
@@ -91,8 +138,6 @@ function FeedbackButtons({
   returnRating?: TFeedback['rating'];
 }) {
   const localize = useLocalize();
-  const positiveTags = useMemo(() => getTagsForRating('thumbsUp'), []);
-  const negativeTags = useMemo(() => getTagsForRating('thumbsDown'), []);
 
   const handleOption = useCallback(
     (rating: TFeedback['rating'], tag: TFeedbackTag) => (e: React.MouseEvent<HTMLElement>) => {
@@ -107,116 +152,150 @@ function FeedbackButtons({
 
   return (
     <>
-      <Flyout
-        label={localize('com_ui_feedback_positive')}
-        icon={<ThumbUpIcon size="1.1875rem" />}
-        triggerRef={returnRating === 'thumbsUp' ? triggerRef : undefined}
-        className="w-auto"
-      >
-        {positiveTags.map((tag) => (
-          <FeedbackOptionButton key={tag.key} tag={tag} onClick={handleOption('thumbsUp', tag)} />
-        ))}
-      </Flyout>
-      <Flyout
-        label={localize('com_ui_feedback_negative')}
-        icon={<ThumbDownIcon size="1.1875rem" />}
-        triggerRef={returnRating === 'thumbsDown' ? triggerRef : undefined}
-        className="w-auto"
-      >
-        {negativeTags.map((tag) => (
-          <FeedbackOptionButton key={tag.key} tag={tag} onClick={handleOption('thumbsDown', tag)} />
-        ))}
-      </Flyout>
+      {(['thumbsUp', 'thumbsDown'] as const).map((rating) => {
+        const { label, Icon } = RATINGS[rating];
+        return (
+          <Flyout
+            key={rating}
+            label={localize(label)}
+            icon={<Icon size="1.1875rem" />}
+            triggerRef={returnRating === rating ? triggerRef : undefined}
+            className="w-auto"
+          >
+            {getTagsForRating(rating).map((tag) => (
+              <FeedbackOptionButton key={tag.key} tag={tag} onClick={handleOption(rating, tag)} />
+            ))}
+          </Flyout>
+        );
+      })}
     </>
   );
 }
 
-function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }: FeedbackProps) {
+/** A loaded message carries its stored tag as a bare key; the panel and dialog need the tag itself. */
+function resolveTag(feedback: TFeedback | undefined): TFeedback | undefined {
+  const tag: TFeedbackTag | string | undefined = feedback?.tag;
+  if (!feedback || typeof tag !== 'string') {
+    return feedback;
+  }
+  return { ...feedback, tag: getTagByKey(tag as TFeedbackTagKey) };
+}
+
+function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) {
   const localize = useLocalize();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
-  const [feedback, setFeedback] = useState<TFeedback | undefined>(initialFeedback);
+  const [draft, setDraft] = useState<string>();
+  const [pending, setPending] = useState<{ feedback: TFeedback | undefined; saved: boolean }>();
+  const stored = resolveTag(initialFeedback);
+  const feedback = pending ? pending.feedback : stored;
 
+  /** The mutation can finish before the cache reaches this row. Keep its focused
+   *  button mounted until the saved choice is visible through props. */
   useEffect(() => {
-    setFeedback(initialFeedback);
-  }, [initialFeedback]);
+    if (
+      pending?.saved &&
+      pending.feedback?.rating === stored?.rating &&
+      pending.feedback?.tag?.key === stored?.tag?.key &&
+      pending.feedback?.text === stored?.text
+    ) {
+      setPending(undefined);
+    }
+  }, [pending, stored]);
 
+  const latest = useRef(0);
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
-      setFeedback(fb);
-      handleFeedback({ feedback: fb });
+      const write = ++latest.current;
+      setPending({ feedback: fb, saved: false });
+      handleFeedback({
+        feedback: fb,
+        onSettled: (saved) => {
+          if (write !== latest.current) {
+            return;
+          }
+          if (saved) {
+            setPending({ feedback: fb, saved });
+            return;
+          }
+          setOpenDialog(false);
+          setPending(undefined);
+        },
+      });
     },
     [handleFeedback],
   );
 
   const handleButtonFeedback = useCallback(
     (fb: TFeedback | undefined) => {
+      setDraft(undefined);
       if (fb?.tag?.key === 'other') setOpenDialog(true);
       else {
         setOpenDialog(false);
+        if (fb == null) previousRating.current = feedback?.rating;
         /** The pick closes its panel and the row becomes the rated one: focus follows it. */
         requestAnimationFrame(() => triggerRef.current?.focus());
       }
       propagateMinimal(fb);
     },
-    [propagateMinimal],
+    [feedback?.rating, propagateMinimal],
   );
 
-  const handleOtherOpen = useCallback(() => setOpenDialog(true), []);
+  const handleOtherOpen = useCallback(() => {
+    setDraft(undefined);
+    setOpenDialog(true);
+  }, []);
 
-  const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setFeedback((prev) => (prev ? { ...prev, text: e.target.value } : undefined));
-  };
-
+  /** The tag save can return while the user is already typing a note. */
+  const text = draft ?? feedback?.text ?? '';
   const handleDialogSave = useCallback(() => {
-    if (feedback?.tag?.key === 'other' && !feedback?.text?.trim()) {
+    if (!feedback || !text.trim()) {
       return;
     }
-    propagateMinimal(feedback);
+    propagateMinimal({ ...feedback, text });
     setOpenDialog(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback, propagateMinimal]);
+  }, [feedback, text, propagateMinimal]);
 
-  const handleDialogClear = useCallback(() => {
-    previousRating.current = feedback?.rating;
-    setFeedback(undefined);
-    handleFeedback({ feedback: undefined });
-    setOpenDialog(false);
-    requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback?.rating, handleFeedback]);
+  const clearRating = useCallback(() => handleButtonFeedback(undefined), [handleButtonFeedback]);
 
-  const renderSingleFeedbackButton = () => {
+  /** A rated reply keeps one row, its rating's, whose panel changes the tag or adds a note. */
+  const renderRatedRow = () => {
     if (!feedback) return null;
-    const isThumbsUp = feedback.rating === 'thumbsUp';
-    const Icon = isThumbsUp ? ThumbUpIcon : ThumbDownIcon;
-    const label = isThumbsUp
-      ? localize('com_ui_feedback_positive')
-      : localize('com_ui_feedback_negative');
+    const { label, Icon } = RATINGS[feedback.rating];
     return (
-      <ActionButton
-        ref={triggerRef}
-        variant={isLast ? 'message-hover' : 'message-hover-reveal'}
-        data-hover-active
-        onClick={() => {
-          if (isThumbsUp) {
-            handleButtonFeedback(undefined);
-          } else {
-            setOpenDialog(true);
-          }
-        }}
-        aria-label={label}
-        aria-pressed="true"
+      <Flyout
+        label={localize(label)}
+        icon={<Icon size="1.1875rem" bold />}
+        triggerRef={triggerRef}
+        selected
+        className="w-auto"
       >
-        <Icon size="1.1875rem" bold />
-      </ActionButton>
+        {getTagsForRating(feedback.rating).map((tag) => (
+          <FeedbackOptionButton
+            key={tag.key}
+            tag={tag}
+            checked={feedback.tag?.key === tag.key}
+            onClick={(e) => {
+              e.preventDefault();
+              handleButtonFeedback({ ...feedback, tag });
+            }}
+          />
+        ))}
+        <RatingAction onClick={handleOtherOpen} />
+        <RatingAction remove onClick={clearRating} />
+      </Flyout>
     );
   };
+
+  const tag = feedback?.tag;
+  const TagIcon = feedback ? RATINGS[feedback.rating].Icon : null;
 
   return (
     <>
       {feedback ? (
-        renderSingleFeedbackButton()
+        renderRatedRow()
       ) : (
         <FeedbackButtons
           onFeedback={handleButtonFeedback}
@@ -226,23 +305,34 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
         />
       )}
       <OGDialog open={openDialog} onOpenChange={setOpenDialog} triggerRef={triggerRef}>
-        <OGDialogContent className="w-11/12 max-w-lg">
-          <OGDialogTitle className="text-lg leading-6 font-semibold">
-            {localize('com_ui_feedback_more_information')}
-          </OGDialogTitle>
+        <OGDialogContent className="w-11/12 max-w-md">
+          <OGDialogHeader>
+            <OGDialogTitle>{localize('com_ui_feedback')}</OGDialogTitle>
+          </OGDialogHeader>
+          {tag && TagIcon && (
+            <span className="bg-surface-secondary text-text-primary flex w-fit items-center gap-1.5 rounded-md px-2 py-1 text-xs">
+              <TagIcon size="0.875rem" aria-hidden="true" />
+              {localize(tag.label as Parameters<typeof localize>[0])}
+            </span>
+          )}
           <Textarea
             variant="note"
-            value={feedback?.text || ''}
-            onChange={handleTextChange}
+            value={text}
+            onChange={(event) => setDraft(event.target.value)}
             rows={4}
-            placeholder={localize('com_ui_feedback_placeholder')}
+            aria-label={localize('com_ui_feedback_add_details')}
+            placeholder={localize('com_ui_feedback_add_details')}
             maxLength={500}
           />
-          <div className="mt-4 flex items-end justify-end gap-2">
-            <Button variant="destructive" onClick={handleDialogClear}>
-              {localize('com_ui_delete')}
+          <div className="flex items-center justify-between gap-2">
+            <Button variant="outline" onClick={clearRating}>
+              {localize('com_ui_feedback_remove_rating')}
             </Button>
-            <Button variant="submit" onClick={handleDialogSave} disabled={!feedback?.text?.trim()}>
+            <Button
+              variant="submit"
+              onClick={handleDialogSave}
+              disabled={!feedback || !text.trim()}
+            >
               {localize('com_ui_save')}
             </Button>
           </div>

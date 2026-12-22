@@ -3,7 +3,7 @@ import request from 'supertest';
 import { FileSources } from 'librechat-data-provider';
 import { encodeFileCursor, getTenantId, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
-import { createTrashHandlers, startTrashPurge } from './trash';
+import { createTrashHandlers, startFileSweeps, startTrashPurge } from './trash';
 
 function setup(
   user?: { id: string; tenantId: string },
@@ -107,7 +107,7 @@ it.each([undefined, 3])(
       }),
       runAsSystem,
     };
-    const timer = startTrashPurge(
+    const handle = startTrashPurge(
       hours ? { appConfig: { fileTrashPurgeIntervalHours: hours } as AppConfig } : {},
       deps,
     );
@@ -121,7 +121,7 @@ it.each([undefined, 3])(
       expect(deps.processDeleteRequest).toHaveBeenCalledTimes(Object.values(FileSources).length);
       expect(deps.retryTrashedFile).not.toHaveBeenCalled();
     } finally {
-      clearInterval(timer);
+      await handle.stop();
       jest.useRealTimers();
     }
   },
@@ -246,4 +246,190 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     .get('/trash')
     .query({ search: 'x'.repeat(601) })
     .expect(400);
+});
+
+describe('trash purge and composite file sweep shutdown lifecycle', () => {
+  afterEach(() => {
+    delete process.env.FILE_RETENTION_SWEEP_INTERVAL_MS;
+    jest.useRealTimers();
+  });
+
+  it('awaits the in-flight claimed file on stop, stops claiming further files, and prevents later ticks', async () => {
+    jest.useFakeTimers();
+    const records = [
+      { file_id: 'first', source: FileSources.local, user: 'owner', purgeStartedAt: new Date() },
+      { file_id: 'second', source: FileSources.local, user: 'owner', purgeStartedAt: new Date() },
+    ];
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const onFirstStarted = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const deps = {
+      claimTrashedFile: jest.fn(async () => records.shift() ?? null),
+      retryTrashedFile: jest.fn(),
+      processDeleteRequest: jest.fn(
+        ({ files: [file] }) =>
+          new Promise<{ deletedFileIds: string[]; failedFileIds: string[] }>((resolve) => {
+            releaseFirst = () => resolve({ deletedFileIds: [file.file_id], failedFileIds: [] });
+            firstStarted();
+          }),
+      ),
+      runAsSystem,
+    };
+
+    const handle = startTrashPurge(
+      { appConfig: { fileTrashPurgeIntervalHours: 1 } as AppConfig },
+      deps,
+    );
+    await onFirstStarted;
+
+    let stopSettled = false;
+    const stop1 = handle.stop().then(() => {
+      stopSettled = true;
+    });
+    const stop2 = handle.stop();
+    await Promise.resolve();
+    expect(stopSettled).toBe(false);
+
+    releaseFirst();
+    await Promise.all([stop1, stop2]);
+    expect(stopSettled).toBe(true);
+    // The second trashed file was never claimed after stop began.
+    expect(deps.claimTrashedFile).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(2 * 3_600_000);
+    expect(deps.claimTrashedFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('startFileSweeps stops and drains both trash purge and expired file sweep, even when expired sweep is disabled', async () => {
+    jest.useFakeTimers();
+    process.env.FILE_RETENTION_SWEEP_INTERVAL_MS = '1000';
+    let releaseTrash!: () => void;
+    let trashStarted!: () => void;
+    const onTrashStarted = new Promise<void>((resolve) => {
+      trashStarted = resolve;
+    });
+    let releaseExpired!: () => void;
+    let expiredStarted!: () => void;
+    const onExpiredStarted = new Promise<void>((resolve) => {
+      expiredStarted = resolve;
+    });
+
+    const handle = startFileSweeps(
+      { appConfig: { fileTrashPurgeIntervalHours: 1 } as AppConfig },
+      {
+        claimTrashedFile: jest
+          .fn()
+          .mockResolvedValueOnce({
+            file_id: 'trashed-1',
+            source: FileSources.local,
+            user: 'owner',
+            purgeStartedAt: new Date(),
+          })
+          .mockResolvedValue(null),
+        retryTrashedFile: jest.fn(),
+        processDeleteRequest: jest.fn(
+          () =>
+            new Promise((resolve) => {
+              releaseTrash = () => resolve({ deletedFileIds: ['trashed-1'], failedFileIds: [] });
+              trashStarted();
+            }),
+        ),
+        sweepExpiredFiles: jest.fn(
+          () =>
+            new Promise((resolve) => {
+              releaseExpired = () => resolve({ scanned: 1, deleted: 1, failed: 0 });
+              expiredStarted();
+            }),
+        ),
+        runAsSystem,
+        isLeader: jest.fn().mockResolvedValue(true),
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      },
+    );
+
+    await Promise.all([onTrashStarted, onExpiredStarted]);
+
+    let stopSettled = false;
+    const stopPromise = handle.stop().then(() => {
+      stopSettled = true;
+    });
+    await Promise.resolve();
+    expect(stopSettled).toBe(false);
+
+    releaseExpired();
+    for (let i = 0; i < 4; i += 1) {
+      await Promise.resolve();
+    }
+    // Must still wait for trash purge to finish even after expired sweep drained.
+    expect(stopSettled).toBe(false);
+
+    releaseTrash();
+    await stopPromise;
+    expect(stopSettled).toBe(true);
+
+    // Even when expired sweep is disabled, startFileSweeps still drains trash purge.
+    process.env.FILE_RETENTION_SWEEP_INTERVAL_MS = '0';
+    let releaseTrashOnly!: () => void;
+    let trashOnlyStarted!: () => void;
+    const onTrashOnlyStarted = new Promise<void>((resolve) => {
+      trashOnlyStarted = resolve;
+    });
+    const disabledExpiredHandle = startFileSweeps(
+      { appConfig: { fileTrashPurgeIntervalHours: 1 } as AppConfig },
+      {
+        claimTrashedFile: jest
+          .fn()
+          .mockResolvedValueOnce({
+            file_id: 'trashed-2',
+            source: FileSources.local,
+            user: 'owner',
+            purgeStartedAt: new Date(),
+          })
+          .mockResolvedValue(null),
+        retryTrashedFile: jest.fn(),
+        processDeleteRequest: jest.fn(
+          () =>
+            new Promise((resolve) => {
+              releaseTrashOnly = () =>
+                resolve({ deletedFileIds: ['trashed-2'], failedFileIds: [] });
+              trashOnlyStarted();
+            }),
+        ),
+        sweepExpiredFiles: jest.fn(),
+        runAsSystem,
+        isLeader: jest.fn().mockResolvedValue(true),
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      },
+    );
+    await onTrashOnlyStarted;
+    let disabledStopSettled = false;
+    const disabledStop = disabledExpiredHandle.stop().then(() => {
+      disabledStopSettled = true;
+    });
+    await Promise.resolve();
+    expect(disabledStopSettled).toBe(false);
+    releaseTrashOnly();
+    await disabledStop;
+    expect(disabledStopSettled).toBe(true);
+  });
+
+  it('refuses to start trash purge once graceful shutdown has begun', async () => {
+    jest.useFakeTimers();
+    const claimTrashedFile = jest.fn();
+    const handle = startTrashPurge(
+      { appConfig: { fileTrashPurgeIntervalHours: 1 } as AppConfig },
+      {
+        claimTrashedFile,
+        retryTrashedFile: jest.fn(),
+        processDeleteRequest: jest.fn(),
+        runAsSystem,
+        isShuttingDown: () => true,
+      },
+    );
+    await jest.advanceTimersByTimeAsync(2 * 3_600_000);
+    await handle.stop();
+    expect(claimTrashedFile).not.toHaveBeenCalled();
+  });
 });

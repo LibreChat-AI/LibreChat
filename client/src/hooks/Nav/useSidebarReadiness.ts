@@ -5,6 +5,7 @@ import { notifyManager, useQueryClient } from '@tanstack/react-query';
 import {
   Constants,
   QueryKeys,
+  SystemRoles,
   Permissions,
   EModelEndpoint,
   PermissionTypes,
@@ -85,11 +86,14 @@ function useQueryCacheValue<T>(read: () => T): T {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-function isRoleInitialPending(queryClient: QueryClient, auth: TAuthContext | undefined): boolean {
+function isRoleInitialPending(
+  queryClient: QueryClient,
+  auth: TAuthContext | undefined,
+  roleName: string = auth?.user?.role ?? '',
+): boolean {
   if (auth?.roles == null || !auth.isAuthenticated) {
     return false;
   }
-  const roleName = auth.user?.role ?? '';
   if (!roleName || auth.roles[roleName] != null) {
     return false;
   }
@@ -97,6 +101,24 @@ function isRoleInitialPending(queryClient: QueryClient, auth: TAuthContext | und
   return (
     isQueryInitialPending(queryClient, [QueryKeys.roles, roleName], true) ||
     (roleQuery?.state.status === 'success' && roleQuery.state.data != null)
+  );
+}
+
+/**
+ * Whether the chat route can still give this chat an endpoint. It waits for the startup config,
+ * the default role and the user's own role, so once one of them failed to load no endpoint comes.
+ */
+function canStartChat(
+  queryClient: QueryClient,
+  auth: TAuthContext,
+  startupConfig: TStartupConfig | undefined,
+): boolean {
+  const names = [SystemRoles.USER, auth.user?.role].filter((name): name is string => !!name);
+  return (
+    startupConfig != null &&
+    names.every(
+      (name) => auth.roles?.[name] != null || isRoleInitialPending(queryClient, auth, name),
+    )
   );
 }
 
@@ -121,11 +143,13 @@ export function useRailReadiness({
   isInsightsRoute,
   hasAgentsLink = true,
   hasParametersLink = true,
+  hasMcpLink = true,
 }: {
   workspace: boolean;
   isInsightsRoute: boolean;
   hasAgentsLink?: boolean;
   hasParametersLink?: boolean;
+  hasMcpLink?: boolean;
 }): RailReadiness {
   const queryClient = useQueryClient();
   const auth = useContext(AuthContext);
@@ -210,7 +234,7 @@ export function useRailReadiness({
             parametersReady = false;
           }
         }
-      } else {
+      } else if (canStartChat(queryClient, auth, startupConfig)) {
         const chatMatch = CHAT_ROUTE.exec(location.pathname);
         if (chatMatch != null) {
           const convoId = chatMatch[1];
@@ -237,7 +261,9 @@ export function useRailReadiness({
     const needsMcpDiscovery =
       mcpPermissions?.[Permissions.USE] === true && mcpPermissions?.[Permissions.CREATE] !== true;
     if (needsMcpDiscovery && !isInsightsRoute && !mcpReleasedRef.current.released) {
-      const mcpQuery = queryClient.getQueryCache().find([QueryKeys.mcpServers], { exact: true });
+      const mcpQuery = queryClient
+        .getQueryCache()
+        .find<Record<string, unknown>>([QueryKeys.mcpServers], { exact: true });
       /** Keep Insights held across both catalog warmup (query created while disabled)
        *  and the initial fetch so deferred discovery never renders Insights and retracts it. */
       const mcpDiscoveryPending =
@@ -246,7 +272,16 @@ export function useRailReadiness({
         mcpQuery.state.dataUpdatedAt === 0 &&
         mcpQuery.state.errorUpdatedAt === 0 &&
         mcpQuery.state.fetchFailureCount === 0;
-      if (mcpDiscoveryPending) {
+      const mcpServers = mcpQuery?.state.data;
+      const mcpReadyInCache = Boolean(
+        mcpQuery != null &&
+          mcpQuery.getObserversCount() > 0 &&
+          mcpQuery.state.status === 'success' &&
+          mcpServers != null &&
+          typeof mcpServers === 'object' &&
+          Object.keys(mcpServers).length > 0,
+      );
+      if (mcpDiscoveryPending || (mcpReadyInCache && !hasMcpLink)) {
         mcpReady = false;
       }
     }

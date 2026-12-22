@@ -22,6 +22,8 @@ export default function Settings() {
   const [open, setOpen] = useAtom(settingsOpenAtom);
   const [target, setTarget] = useAtom(settingsTargetAtom);
   const [mounted, setMounted] = useState(open);
+  /** The user reached for another control while Settings faded out. */
+  const [movedOn, setMovedOn] = useState(false);
   const openRef = useRef(open);
   const prevOpenRef = useRef(open);
   const closingTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -31,6 +33,10 @@ export default function Settings() {
 
   if (open && !mounted) {
     setMounted(true);
+  }
+
+  if (open && movedOn) {
+    setMovedOn(false);
   }
 
   const cancelPendingFocus = useCallback(() => {
@@ -70,6 +76,7 @@ export default function Settings() {
         !node.closest('[data-headlessui-portal]')
       ) {
         closingTriggerRef.current = null;
+        setMovedOn(true);
       }
     };
     document.addEventListener('pointerdown', cancelIfOutsidePortal, true);
@@ -128,6 +135,7 @@ export default function Settings() {
     <Suspense fallback={null}>
       <SettingsDialog
         open={open}
+        restoreFocus={!movedOn}
         initialTab={target?.tab}
         initialSection={target?.section}
         onOpenChange={handleOpenChange}

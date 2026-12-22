@@ -5,13 +5,23 @@ import { cn } from '~/utils';
 
 interface TableProps extends React.HTMLAttributes<HTMLTableElement> {
   unwrapped?: boolean;
+  /** Uses separated borders with zero spacing so sticky header cells stay flush at every scale. */
+  separated?: boolean;
 }
 
 const Table: React.ForwardRefExoticComponent<TableProps & React.RefAttributes<HTMLTableElement>> =
   React.forwardRef<HTMLTableElement, TableProps>(
-    ({ className, unwrapped = false, ...props }, ref) => {
+    ({ className, unwrapped = false, separated = false, ...props }, ref) => {
       const tableElement = (
-        <table ref={ref} className={cn('w-full caption-bottom text-sm', className)} {...props} />
+        <table
+          ref={ref}
+          className={cn(
+            'w-full caption-bottom text-sm',
+            separated && 'border-separate border-spacing-0',
+            className,
+          )}
+          {...props}
+        />
       );
 
       if (unwrapped) {
@@ -36,7 +46,9 @@ interface TableHeaderProps extends React.HTMLAttributes<HTMLTableSectionElement>
 const tableHeaderVariants = cva('', {
   variants: {
     sticky: {
-      true: 'sticky top-0 z-50',
+      /** Pin both <thead> and each <th> so sticky geometry stays flush on separated-border tables
+       *  and each cell's ::before seals any subpixel seam above it at fractional device-pixel ratios. */
+      true: 'sticky top-0 z-10 [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:before:pointer-events-none [&_th]:before:absolute [&_th]:before:inset-x-0 [&_th]:before:-top-0.5 [&_th]:before:bottom-full [&_th]:before:content-[""]',
       false: '',
     },
     filled: {
@@ -44,6 +56,13 @@ const tableHeaderVariants = cva('', {
       false: '',
     },
   },
+  compoundVariants: [
+    {
+      sticky: true,
+      filled: true,
+      className: '[&_th]:bg-surface-secondary [&_th]:before:bg-surface-secondary',
+    },
+  ],
 });
 
 const TableHeader: React.ForwardRefExoticComponent<
@@ -79,20 +98,22 @@ TableFooter.displayName = 'TableFooter';
 
 interface TableRowProps extends React.HTMLAttributes<HTMLTableRowElement> {
   selectable?: boolean;
+  /** Suppresses row hover tint and focus ring for non-interactive rows such as empty states. */
+  interactive?: boolean;
 }
 
 const TableRow: React.ForwardRefExoticComponent<
   TableRowProps & React.RefAttributes<HTMLTableRowElement>
 > = React.forwardRef<HTMLTableRowElement, TableRowProps>(
-  ({ className, selectable = false, ...props }, ref) => (
+  ({ className, selectable = false, interactive = true, ...props }, ref) => (
     <tr
       ref={ref}
       className={cn(
-        'hover:bg-surface-hover transition-colors',
+        interactive && 'hover:bg-surface-hover transition-colors',
         selectable
           ? 'duration-theme-fast data-[state=selected]:bg-surface-active motion-reduce:transition-none'
           : 'data-[state=selected]:bg-surface-hover',
-        focusOutlineRole,
+        interactive && focusOutlineRole,
         className,
       )}
       {...props}

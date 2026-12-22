@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useAtom, useSetAtom } from 'jotai';
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
 import type { ChatContract } from './contract';
 import { isSubmittingFamily, submissionByIndex, useIsSubmitting } from '../submission';
 import { useBranchTailGetter, useBranchTailId, useBranchTailSelect } from '../latest';
-import { presetFamily, filesFamily, optionSettingsFamily } from '../pane';
+import { presetFamily, filesFamily, optionSettingsFamily, useFiles } from '../pane';
 import { siblingIdxFamily, siblingKey } from '../thread';
 import { useLiveAttachments } from '../stream/atoms';
 import { abortScrollFamily } from '../generation';
@@ -27,13 +28,16 @@ const pickTailPlace = (tail: TMessage | null): Pick<TMessage, 'depth' | 'parentM
  */
 export default function useChatHelpers(index = 0, paramId?: string): ChatContract {
   const host = useChatHost();
-  const [files, setFiles] = useAtom(filesFamily(index));
+  const files = useFiles(index);
+  const setFiles = useSetAtom(filesFamily(index));
   const [filesLoading, setFilesLoading] = useState(false);
 
   const cache = host.useMessageCache();
   const newConversation = host.useNewConversation(index);
   const { conversation, setConversation } = host.usePaneConversation(index);
   const conversationId = conversation?.conversationId;
+  const readOnly =
+    isRetiredEndpoint(conversation?.endpoint) || isRetiredEndpoint(conversation?.endpointType);
 
   /** Use paramId (from URL) as primary source for query key - this must match what ChatView uses
   Falling back to conversationId (Recoil) only if paramId is not available */
@@ -124,6 +128,7 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
     (): ChatContract => ({
       newConversation,
       conversation,
+      readOnly,
       setConversation,
       isSubmitting,
       setIsSubmitting,
@@ -159,6 +164,7 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
     [
       newConversation,
       conversation,
+      readOnly,
       setConversation,
       isSubmitting,
       setIsSubmitting,

@@ -1,5 +1,5 @@
 {
-  "description": "Specs that read repository files through fs instead of importing them. Codegraph test selection follows imports, so it cannot tell when a change makes one of these relevant; backend-review.yml and frontend-review.yml add them to every narrowed run (.github/scripts/guard-specs.mjs). Keys are spec paths. A guard lists the repository paths it reads: a directory ends with a slash and covers everything under it. An exempt spec matches the detector without reading tracked files and says why.",
+  "description": "Specs that read repository files through fs instead of importing them. Their imports do not show which files can break them, so guard-specs.test.mjs checks that backend-review.yml and frontend-review.yml start when one of those files changes. Keys are spec paths. A guard lists the repository paths it reads: a directory ends with a slash and covers everything under it. An exempt spec matches the detector without reading tracked files and says why.",
   "guards": {
     "api/server/controllers/__tests__/deleteUserResourceCoverage.spec.js": [
       "api/server/controllers/UserController.js",
@@ -20,6 +20,7 @@
       "packages/api/src/",
       "packages/data-provider/src/"
     ],
+    "api/server/shutdown.wiring.spec.js": ["api/server/index.js", "api/server/experimental.js"],
     "api/server/utils/import/importers.spec.js": ["api/server/utils/import/__data__/"],
     "client/src/Providers/__tests__/bootDirection.spec.ts": ["client/index.html"],
     "client/src/Providers/__tests__/bootScript.spec.tsx": ["client/index.html"],
@@ -79,11 +80,22 @@
     "packages/api/src/channels/deployment.spec.ts": [".env.example"],
     "packages/api/src/code/agent.spec.ts": ["api/", "packages/api/src/"],
     "packages/api/src/code/setup/bridge.spec.ts": ["vendor/code/"],
+    "packages/api/src/exhibit/boundary.spec.ts": ["packages/api/src/exhibit/"],
+    "packages/api/src/exhibit/origin/mount.spec.ts": ["client/public/exhibit/"],
     "packages/api/src/files/documents/crud.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/html.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/libreoffice.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/spreadsheet.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/mcp/__tests__/sandbox.test.ts": ["client/public/mcp-sandbox.html"],
+    "packages/api/src/projects/gate.spec.ts": [
+      "api/",
+      "packages/api/src/",
+      "packages/data-schemas/src/"
+    ],
+    "packages/api/src/search/live.spec.ts": [
+      "packages/data-schemas/src/postgres/search.sql",
+      "packages/data-schemas/src/postgres/searchOwners.sql"
+    ],
     "packages/api/src/shared-links/access.model.test.ts": ["formal/authz/vectors/"],
     "packages/client/src/components/AnimatedTabs.spec.tsx": [
       "packages/client/src/components/AnimatedTabs.css"

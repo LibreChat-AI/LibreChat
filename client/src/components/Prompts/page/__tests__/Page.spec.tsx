@@ -60,6 +60,7 @@ jest.mock('~/hooks/Prompts/usePromptGroupPermissions', () => ({
 jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: undefined }),
   useGetPromptGroup: () => ({
     data: mockGroup,
     isLoading: false,
@@ -97,7 +98,7 @@ function mount(onLeave = jest.fn()) {
   render(
     <MemoryRouter>
       <PromptsHostContext.Provider value={{ alwaysMakeProd: mockAlwaysMakeProd }}>
-        <PromptPage promptId="g1" onLeave={onLeave} />
+        <PromptPage promptId="g1" onLeave={onLeave} onOpen={jest.fn()} />
       </PromptsHostContext.Provider>
     </MemoryRouter>,
   );

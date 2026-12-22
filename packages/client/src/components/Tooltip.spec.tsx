@@ -203,6 +203,35 @@ describe('TooltipAnchor', () => {
       expect(screen.getByRole('tooltip')).toHaveTextContent('Rested');
     });
 
+    test('stays hidden for hover and keyboard focus while the anchor is not enabled', async () => {
+      render(<TooltipAnchor description="Labeled" aria-label="Labeled" enabled={false} />);
+      const anchor = screen.getByLabelText('Labeled');
+      act(() => {
+        fireEvent.mouseEnter(anchor);
+        fireEvent.mouseMove(anchor);
+      });
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => anchor.focus());
+
+      await settle(800);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    });
+
+    test('drops an open tooltip when the anchor stops being enabled', async () => {
+      const { rerender } = render(<TooltipAnchor description="Labeled" aria-label="Labeled" />);
+      const anchor = screen.getByLabelText('Labeled');
+      act(() => {
+        fireEvent.mouseEnter(anchor);
+        fireEvent.mouseMove(anchor);
+      });
+      await settle(600);
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Labeled');
+
+      rerender(<TooltipAnchor description="Labeled" aria-label="Labeled" enabled={false} />);
+      await settle(300);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    });
+
     test('does not show for a pointer that entered, moved once and left at once', async () => {
       render(<TooltipAnchor description="Passing" aria-label="Passing" />);
       const anchor = screen.getByLabelText('Passing');
@@ -273,7 +302,6 @@ describe('TooltipAnchor', () => {
       await settle(600);
       const firstTooltip = screen.getByRole('tooltip');
       expect(firstTooltip).toHaveTextContent('One');
-      expect(firstTooltip).not.toHaveAttribute('data-instant');
 
       const two = screen.getByLabelText('Two');
       fireEvent.mouseLeave(one);
@@ -285,10 +313,9 @@ describe('TooltipAnchor', () => {
       const tips = screen.getAllByRole('tooltip');
       expect(tips).toHaveLength(1);
       expect(tips[0]).toHaveTextContent('Two');
-      expect(tips[0]).toHaveAttribute('data-instant');
     });
 
-    test('opens keyboard-focused tooltips instantaneously and restores animated cold hover after', async () => {
+    test('opens keyboard-focused tooltips and cold hover tooltips', async () => {
       render(
         <TooltipAnchor description="Toggle" aria-label="Toggle" side="right" render={<button />} />,
       );
@@ -299,7 +326,6 @@ describe('TooltipAnchor', () => {
 
       const focusedTip = screen.getByRole('tooltip');
       expect(focusedTip).toHaveTextContent('Toggle');
-      expect(focusedTip).toHaveAttribute('data-instant');
       expect(focusedTip.getAttribute('data-side')).toMatch(/^(top|bottom|left|right)$/);
 
       fireEvent.keyDown(anchor, { key: 'Escape' });
@@ -314,7 +340,6 @@ describe('TooltipAnchor', () => {
       await settle(600);
       const coldTip = screen.getByRole('tooltip');
       expect(coldTip).toHaveTextContent('Toggle');
-      expect(coldTip).not.toHaveAttribute('data-instant');
     });
 
     test('unmounts a keyboard-focused tooltip immediately on blur without overlapping the next focused tooltip', async () => {

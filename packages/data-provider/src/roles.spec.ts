@@ -96,6 +96,7 @@ describe('roleDefaults', () => {
           permType === PermissionTypes.PROMPTS ||
           permType === PermissionTypes.AGENTS ||
           permType === PermissionTypes.SKILLS ||
+          permType === PermissionTypes.ARTIFACTS ||
           permType === PermissionTypes.SHARED_LINKS ||
           permType === PermissionTypes.SCHEDULES ||
           permType === PermissionTypes.PROJECTS;
@@ -149,6 +150,7 @@ describe('roleDefaults', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
+        [Permissions.SHARE_GROUPS]: true,
         [Permissions.SHARE_PUBLIC]: true,
       });
     });
@@ -161,6 +163,36 @@ describe('roleDefaults', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      });
+    });
+  });
+
+  describe('ARTIFACTS permission defaults', () => {
+    it('grants ADMIN all artifact library permissions by default', () => {
+      const admin = roleDefaults[SystemRoles.ADMIN].permissions[
+        PermissionTypes.ARTIFACTS
+      ] as Record<string, boolean>;
+      expect(admin).toEqual({
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_GROUPS]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      });
+    });
+
+    it('grants USER USE+CREATE but no sharing by default', () => {
+      const user = roleDefaults[SystemRoles.USER].permissions[PermissionTypes.ARTIFACTS] as Record<
+        string,
+        boolean
+      >;
+      expect(user).toEqual({
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       });
     });
@@ -203,18 +235,35 @@ describe('hasProjectsPermission', () => {
     );
   });
 
+  it('gives sharing chats only to a role that has it', () => {
+    const may = (PROJECTS?: Record<string, boolean>) =>
+      hasProjectsPermission(stored(PROJECTS), Permissions.SHARE_CHATS);
+    expect([may(), may({ USE: true }), may({ USE: true, SHARE_CHATS: false })]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(may({ USE: true, SHARE_CHATS: true })).toBe(true);
+    expect(may({ USE: false, SHARE_CHATS: true })).toBe(false);
+  });
+
   it('refuses CREATE without USE', () => {
     expect(hasProjectsPermission(stored({ USE: false, CREATE: true }), Permissions.CREATE)).toBe(
       false,
     );
   });
 
-  it('seeds both system roles with projects on', () => {
-    for (const role of [SystemRoles.USER, SystemRoles.ADMIN]) {
-      expect(roleDefaults[role].permissions[PermissionTypes.PROJECTS]).toEqual({
-        [Permissions.USE]: true,
-        [Permissions.CREATE]: true,
-      });
-    }
+  it.each([
+    [SystemRoles.USER, false],
+    [SystemRoles.ADMIN, true],
+  ] as const)('seeds %s with projects on and sharing %s', (role, sharing) => {
+    expect(roleDefaults[role].permissions[PermissionTypes.PROJECTS]).toEqual({
+      [Permissions.USE]: true,
+      [Permissions.CREATE]: true,
+      [Permissions.SHARE]: sharing,
+      [Permissions.SHARE_GROUPS]: sharing,
+      [Permissions.SHARE_PUBLIC]: sharing,
+      [Permissions.SHARE_CHATS]: sharing,
+    });
   });
 });

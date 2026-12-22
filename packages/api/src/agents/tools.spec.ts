@@ -1494,6 +1494,9 @@ describe('registerFileAuthoringTools', () => {
     expect(toolRegistry.get('create_file')?.description).toContain('references/template.html');
     expect(toolRegistry.get('create_file')?.description).toContain('templates/{file}');
     expect(toolRegistry.get('edit_file')?.description).toContain('edit_file cannot rename skills');
+    for (const tool of result.toolDefinitions) {
+      expect(tool.parameters?.required).toContain('title');
+    }
     expect(toolRegistry.get('edit_file')?.description).toContain('Keep SKILL.md concise');
     expect(toolRegistry.get('edit_file')?.description).toContain('templates/');
     expect(filePathDescription(toolRegistry.get('create_file'))).toContain(
@@ -1502,6 +1505,32 @@ describe('registerFileAuthoringTools', () => {
     expect(filePathDescription(toolRegistry.get('edit_file'))).toContain(
       'edit_file cannot rename skills',
     );
+  });
+
+  it('registers skill-only descriptions when code execution is disabled', () => {
+    const toolRegistry = makeRegistry();
+    const result = registerFileAuthoringTools({
+      toolRegistry,
+      toolDefinitions: [],
+      includeSkillFileInstructions: true,
+      includeCodeEnvInstructions: false,
+    });
+
+    const createFile = result.toolDefinitions.find((d) => d.name === 'create_file');
+    const editFile = result.toolDefinitions.find((d) => d.name === 'edit_file');
+    expect(createFile?.description).toContain('skills/{skillName}/...');
+    expect(createFile?.description).toContain('Do NOT use it for general documents');
+    expect(createFile?.description).not.toContain('/mnt/data/');
+    expect(createFile?.description).not.toContain('code-execution sandbox');
+    expect(filePathDescription(createFile)).not.toContain('/mnt/data/');
+    expect(filePathDescription(createFile)).not.toContain('code-execution sandbox');
+    expect(editFile?.description).toContain('Do NOT use it for general documents');
+    expect(editFile?.description).not.toContain('/mnt/data/');
+    expect(editFile?.description).not.toContain('code-execution sandbox');
+    expect(filePathDescription(editFile)).not.toContain('/mnt/data/');
+    expect(filePathDescription(editFile)).not.toContain('code-execution sandbox');
+    expect(isFileAuthoringToolDefinition(createFile)).toBe(true);
+    expect(isFileAuthoringToolDefinition(editFile)).toBe(true);
   });
 
   it('registers code-only descriptions for code-exec-only agents', () => {
@@ -1611,6 +1640,12 @@ describe('registerFileAuthoringTools', () => {
       toolDefinitions: [],
       includeSkillFileInstructions: true,
     });
+    const skillOnly = registerFileAuthoringTools({
+      toolRegistry: makeRegistry(),
+      toolDefinitions: [],
+      includeSkillFileInstructions: true,
+      includeCodeEnvInstructions: false,
+    });
     const codeOnlyRegistry = makeRegistry();
     const codeOnly = registerFileAuthoringTools({
       toolRegistry: codeOnlyRegistry,
@@ -1633,6 +1668,7 @@ describe('registerFileAuthoringTools', () => {
     expect(
       maxToolDescriptionLength([
         ...skillAware.toolDefinitions,
+        ...skillOnly.toolDefinitions,
         ...codeOnly.toolDefinitions,
         ...upgraded.toolDefinitions,
         ...attached.toolDefinitions,

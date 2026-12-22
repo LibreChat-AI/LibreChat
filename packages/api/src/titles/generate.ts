@@ -1,7 +1,9 @@
 import type { ConversationMethods } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
+import type { DiscordTriggerRequest } from '~/channels/discord/ask';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { AssistantConfig } from '~/protection/assistant';
+import { isDiscordAsk, discordAskTitle } from '~/channels/discord/ask';
 import { allowsAssistantSideEffects } from '~/protection/assistant';
 import { getConversationWriteContext } from '~/conversations/save';
 import { publishConversationTitle } from '~/conversations/title';
@@ -21,10 +23,11 @@ export type TitleClient = {
 };
 
 /** The request fields title generation reads: its config, retention and owner. */
-export type TitleRequest = TurnConversationRequest & {
-  config?: TurnConversationRequest['config'] &
-    AssistantConfig & { filters?: FiltersConfig; timeouts?: { titleMs?: number } };
-};
+export type TitleRequest = TurnConversationRequest &
+  DiscordTriggerRequest & {
+    config?: TurnConversationRequest['config'] &
+      AssistantConfig & { filters?: FiltersConfig; timeouts?: { titleMs?: number } };
+  };
 
 export type TitleEnvironment = { TITLE_CONVO?: string };
 
@@ -34,11 +37,13 @@ export function allowsAgentTitle(
   env?: TitleEnvironment,
   enabled?: boolean,
 ): boolean {
-  return (
-    isEnabled(env?.TITLE_CONVO ?? true) &&
-    allowsAssistantSideEffects(req.config, enabled) &&
-    !req.body?.isTemporary
-  );
+  if (req.body?.isTemporary) {
+    return false;
+  }
+  if (isDiscordAsk(req)) {
+    return true;
+  }
+  return isEnabled(env?.TITLE_CONVO ?? true) && allowsAssistantSideEffects(req.config, enabled);
 }
 
 export type TitleGeneration = {
@@ -65,6 +70,15 @@ export async function generateAgentTitle(
   req: TitleRequest,
   { text, client, immediate = false, signal }: TitleGeneration,
 ): Promise<string | undefined> {
+  if (isDiscordAsk(req) && !req.body?.isTemporary) {
+    return (
+      resolveConversationTitle({
+        filters: req.config?.filters,
+        candidate: discordAskTitle(text),
+        fallback: 'Discord question',
+      }) ?? undefined
+    );
+  }
   if (
     typeof client?.titleConvo !== 'function' ||
     !allowsAgentTitle(req, deps.env, client.options?.titleConvo)

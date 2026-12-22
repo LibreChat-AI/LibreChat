@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures';
 import { NEW_CHAT_PATH } from '../helpers';
 import { openSidebar } from './sidebar';
+import { openMemoriesSettings } from './ui-scale.helpers';
 import { openPanel } from './panels';
 
 const LONG_NAME = 'Aleksandra Wiśniewska-Kowalczyk';
@@ -160,33 +161,17 @@ async function openShareDialog(page: Page) {
 }
 
 test.describe('narrow sharing, account, and memories controls', () => {
-  test('account menu truncates long identifiers, falls back from blank names, and stabilizes Event Connections arrival @scenario:account-menu-identifiers-and-events-stability', async ({
+  test('account menu truncates long identifiers, falls back from blank names, @scenario:account-menu-identifiers-and-events-stability', async ({
     page,
   }) => {
-    let accessCalls = 0;
-    let releaseEventsAccess: (() => void) | null = null;
-    const eventsGate = new Promise<void>((resolve) => {
-      releaseEventsAccess = resolve;
-    });
-
     let userOverrides: Record<string, unknown> = { name: LONG_NAME, email: LONG_EMAIL };
-    await patchConfig(page, { agentEventsEnabled: true, interface: { sidebarLabels: true } });
+    await patchConfig(page, { interface: { sidebarLabels: true } });
     await patchUser(page, () => userOverrides);
-    await page.route(/\/api\/agents\/events\/setup\/access(?:\?.*)?$/, async (route) => {
-      accessCalls += 1;
-      await eventsGate;
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ read: true, manage: true }),
-      });
-    });
 
     await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
     await openSidebar(page);
     const navUser = page.getByTestId('nav-user').filter({ visible: true }).first();
     await expect(navUser).toBeVisible();
-    expect(accessCalls).toBe(0);
 
     if ((page.viewportSize()?.width ?? 0) > 768) {
       const normalTransition = await navUser.evaluate(
@@ -218,8 +203,6 @@ test.describe('narrow sharing, account, and memories controls', () => {
     await navUser.click();
     const menu = page.getByRole('menu');
     await expect(menu).toBeVisible();
-    await expect(page.getByTestId('nav-event-connections-loading')).toBeVisible();
-    expect(accessCalls).toBe(1);
 
     await page.evaluate(() =>
       Promise.all(
@@ -229,22 +212,6 @@ test.describe('narrow sharing, account, and memories controls', () => {
           .map((animation) => animation.finished.catch(() => null)),
       ),
     );
-
-    const settingsItem = page.getByTestId('nav-settings');
-    const logoutItem = menu.getByRole('menuitem', { name: 'Log out' });
-    const settingsBefore = await settingsItem.boundingBox();
-    const logoutBefore = await logoutItem.boundingBox();
-    expect(settingsBefore).not.toBeNull();
-    expect(logoutBefore).not.toBeNull();
-
-    releaseEventsAccess?.();
-    await expect(page.getByTestId('nav-event-connections')).toBeVisible();
-    await expect(page.getByTestId('nav-event-connections-loading')).toBeHidden();
-
-    const settingsAfter = await settingsItem.boundingBox();
-    const logoutAfter = await logoutItem.boundingBox();
-    expect(Math.abs((settingsAfter?.y ?? 0) - (settingsBefore?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((logoutAfter?.y ?? 0) - (logoutBefore?.y ?? 0))).toBeLessThanOrEqual(1);
 
     const emailNote = menu.getByRole('note');
     const menuBox = await menu.boundingBox();
@@ -284,7 +251,7 @@ test.describe('narrow sharing, account, and memories controls', () => {
     await expect(fallbackMenu.getByRole('note')).toHaveText('USER');
   });
 
-  test('memories cards cap long agent badges and UsageRing keeps over-100% text inside the ring @scenario:memories-card-and-usage-ring', async ({
+  test('memories cards cap long agent badges and the usage row stays inside the tab over 100% @scenario:memories-card-and-usage-ring', async ({
     page,
   }) => {
     await patchConfig(page, { interface: { memories: true } });
@@ -328,44 +295,19 @@ test.describe('narrow sharing, account, and memories controls', () => {
     });
 
     await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
-    await openPanel(page, 'memories', 'Memories');
+    await openMemoriesSettings(page);
 
-    const ring = page.locator('[role="img"][aria-label*="142%"]').first();
-    await expect(ring).toBeVisible({ timeout: 10_000 });
-    await expect(ring).toContainText('99%+');
-    expect(await ring.getAttribute('aria-label')).toContain('1,420');
-    expect(await ring.getAttribute('aria-label')).toContain('1,000');
-
-    const ringMetrics = await ring.evaluate((node) => {
-      const circles = node.querySelectorAll('circle');
-      const circle = circles[0];
-      const progressCircle = circles[1];
-      const span = node.querySelector('span');
-      const ringBox = node.getBoundingClientRect();
-      const spanBox = span?.getBoundingClientRect();
-      const r = Number(circle?.getAttribute('r') || 12);
-      const sw = Number(circle?.getAttribute('stroke-width') || 2.5);
-      const scale = ringBox.width / 32;
-      return {
-        innerDiameterPx: 2 * (r - sw / 2) * scale,
-        textWidthPx: spanBox?.width ?? 0,
-        truncated: span ? span.scrollWidth > span.clientWidth : true,
-        transitionProperty: progressCircle
-          ? getComputedStyle(progressCircle).transitionProperty
-          : '',
-      };
+    const usage = page.getByTestId('memory-usage-value');
+    await expect(usage).toBeVisible({ timeout: 10_000 });
+    await expect(usage).toHaveText('1,420 / 1,000 tokens used');
+    await expect(usage).toHaveClass(/text-status-error/);
+    const bar = page.getByRole('progressbar', { name: 'Usage' });
+    await expect(bar).toBeVisible();
+    const fits = await bar.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return box.right <= document.documentElement.clientWidth && box.width > 0;
     });
-    expect(ringMetrics.truncated).toBe(false);
-    expect(ringMetrics.textWidthPx).toBeLessThanOrEqual(ringMetrics.innerDiameterPx);
-    expect(ringMetrics.transitionProperty).toBe('stroke-dashoffset');
-
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    const reducedRingTransition = await ring.evaluate((node) => {
-      const progressCircle = node.querySelectorAll('circle')[1];
-      return progressCircle ? getComputedStyle(progressCircle).transitionProperty : '';
-    });
-    expect(reducedRingTransition).toBe('none');
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    expect(fits).toBe(true);
 
     const longCard = page
       .locator('.group')
@@ -404,7 +346,7 @@ test.describe('narrow sharing, account, and memories controls', () => {
     }
   });
 
-  test('sharing dialog keeps distinct principal emails, single-line Entra ID, clear narrow controls, and opaque footer @scenario:sharing-narrow-principals-and-footer', async ({
+  test('sharing dialog keeps distinct principal emails, single-line Entra ID and clear narrow controls @scenario:sharing-narrow-principals-and-footer', async ({
     page,
   }) => {
     await patchConfig(page, { insightsEnabled: true, interface: { agents: true } });
@@ -502,15 +444,11 @@ test.describe('narrow sharing, account, and memories controls', () => {
               )
             : 0;
 
-        const saveButton = node.querySelector('button[aria-label="Save"]');
-        const footer = saveButton?.parentElement?.parentElement;
-        const footerStyle = footer ? getComputedStyle(footer) : null;
-
         const entraHeights = Array.from(node.querySelectorAll('span'))
           .filter((span) => span.textContent?.trim() === 'Entra ID')
           .map((span) => span.getBoundingClientRect().height);
 
-        const cards = Array.from(node.querySelectorAll('[class*="rounded-xl"][class*="border"]'))
+        const cards = Array.from(node.querySelectorAll('li'))
           .filter(
             (card) =>
               card.textContent?.includes('Sam Lee') ||
@@ -546,8 +484,6 @@ test.describe('narrow sharing, account, and memories controls', () => {
         return {
           titleCloseOverlap,
           titleAttrs: node.querySelectorAll('[title]').length,
-          footerBg: footerStyle?.backgroundColor ?? '',
-          footerBorderTopWidth: footerStyle?.borderTopWidth ?? '',
           entraHeights,
           cards,
         };
@@ -555,8 +491,6 @@ test.describe('narrow sharing, account, and memories controls', () => {
 
       expect(metrics.titleCloseOverlap).toBe(0);
       expect(metrics.titleAttrs).toBe(0);
-      expect(metrics.footerBg).not.toBe('rgba(0, 0, 0, 0)');
-      expect(metrics.footerBorderTopWidth).not.toBe('0px');
       expect(metrics.entraHeights.length).toBeGreaterThan(0);
       for (const height of metrics.entraHeights) {
         expect(height).toBeLessThanOrEqual(24);

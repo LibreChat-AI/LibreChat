@@ -14,6 +14,7 @@ import {
 import { playgroundSession, runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { clearAllConversationStorage } from '~/utils';
 import { useLocalize, useNewConvo } from '~/hooks';
+import Row from '~/components/Nav/Settings/Row';
 
 export const ClearChats = () => {
   const localize = useLocalize();
@@ -91,15 +92,10 @@ export const ClearChats = () => {
   const deleteLabel = localize('com_ui_delete');
 
   return (
-    <div className="flex items-center justify-between">
-      <Label id="clear-all-chats-label">{localize('com_nav_clear_all_chats')}</Label>
+    <Row id="clear-all-chats-label" label={localize('com_nav_clear_all_chats')}>
       <OGDialog open={open} onOpenChange={handleOpenChange}>
         <OGDialogTrigger asChild>
-          <Button
-            aria-labelledby="clear-all-chats-label"
-            disabled={isPending}
-            variant="destructive-soft"
-          >
+          <Button aria-labelledby="clear-all-chats-label" disabled={isPending} variant="outline">
             {deleteLabel}
           </Button>
         </OGDialogTrigger>
@@ -147,6 +143,6 @@ export const ClearChats = () => {
           }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 };

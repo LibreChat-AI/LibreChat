@@ -3,7 +3,12 @@ import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { Ellipsis, Info, Eye, Download, Trash2 } from 'lucide-react';
 import { getPreviewKind, shouldUseExtractedTextPreview } from '@librechat/chat';
-import { apiBaseUrl, FileSources, checkOpenAIStorage } from 'librechat-data-provider';
+import {
+  apiBaseUrl,
+  FileSources,
+  resolveAppUrl,
+  checkOpenAIStorage,
+} from 'librechat-data-provider';
 import {
   Button,
   DropdownPopup,
@@ -98,12 +103,14 @@ const Actions = memo(function Actions({
     [setActivated, setMenu],
   );
 
-  const prefix = apiBaseUrl() + '/api/files/code/download/';
+  const base = apiBaseUrl();
+  const prefix = `${base}/api/files/code/download/`;
+  const resolvedPath =
+    file.source === FileSources.execute_code ? resolveAppUrl(file.filepath, base) : undefined;
   const codePath =
-    file.source === FileSources.execute_code &&
-    file.filepath?.startsWith(prefix) &&
-    /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\?[^#]*)?$/.test(file.filepath.slice(prefix.length))
-      ? file.filepath
+    resolvedPath?.startsWith(prefix) &&
+    /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\?[^#]*)?$/.test(resolvedPath.slice(prefix.length))
+      ? resolvedPath
       : undefined;
   const original =
     isLocallyStoredSource(file.source) ||
@@ -120,7 +127,6 @@ const Actions = memo(function Actions({
           label: localize('com_ui_details'),
           hideOnClick: false,
           ref: details,
-          render: <Button variant="ghost" />,
           onClick: () => setDialog('details'),
         },
         {
@@ -129,7 +135,6 @@ const Actions = memo(function Actions({
           show: canPreview,
           hideOnClick: false,
           ref: preview,
-          render: <Button variant="ghost" />,
           onClick: () => setDialog('preview'),
         },
         {
@@ -159,7 +164,6 @@ const Actions = memo(function Actions({
           label: localize('com_ui_delete'),
           hideOnClick: false,
           ref: remove,
-          render: <Button variant="ghost" />,
           disabled: deleting,
           onClick: () => setSnapshot(file),
         },
@@ -194,7 +198,7 @@ const Actions = memo(function Actions({
           <MenuButton
             render={<Button variant="row-action" size="icon-xs" />}
             aria-label={localize('com_files_action_for', {
-              action: localize('com_assistants_actions'),
+              action: localize('com_files_actions'),
               name: file.filename,
             })}
           >
@@ -204,7 +208,7 @@ const Actions = memo(function Actions({
       />
       {dialog === 'details' && (
         <OGDialog open onOpenChange={(open) => !open && setDialog(undefined)} triggerRef={details}>
-          <OGDialogContent title={localize('com_ui_details')} className="w-11/12 max-w-md">
+          <OGDialogContent className="w-11/12 max-w-md">
             <OGDialogHeader>
               <OGDialogTitle>{localize('com_ui_details')}</OGDialogTitle>
             </OGDialogHeader>

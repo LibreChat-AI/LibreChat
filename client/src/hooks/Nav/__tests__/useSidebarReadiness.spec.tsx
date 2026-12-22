@@ -60,6 +60,7 @@ const baseAuth = (overrides: Partial<TAuthContext> = {}): TAuthContext =>
     token: 'tok',
     isAuthenticated: true,
     roles: {
+      [SystemRoles.USER]: roleDefaults[SystemRoles.USER],
       [SystemRoles.ADMIN]: roleDefaults[SystemRoles.ADMIN],
     },
     error: undefined,
@@ -332,6 +333,60 @@ describe('useRailReadiness', () => {
     });
   });
 
+  describe('while the chat has no endpoint', () => {
+    const config = startupConfigKey(true);
+    const userRole = [QueryKeys.roles, SystemRoles.USER];
+    const adminRole = { [SystemRoles.ADMIN]: roleDefaults[SystemRoles.ADMIN] };
+    const convo = [QueryKeys.conversation, 'saved'];
+    const parametersReady = (client: QueryClient, path: string, auth = baseAuth()) =>
+      renderHook(
+        () =>
+          useRailReadiness({ workspace: false, isInsightsRoute: false, hasParametersLink: false }),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>
+              <RecoilRoot>
+                <AuthContext.Provider value={auth}>
+                  <MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
+                </AuthContext.Provider>
+              </RecoilRoot>
+            </QueryClientProvider>
+          ),
+        },
+      ).result.current.parametersReady;
+    const fail = (client: QueryClient, key: readonly unknown[]) =>
+      client.fetchQuery(key, () => Promise.reject(new Error('500'))).catch(() => undefined);
+
+    it.each(['/c/new', '/c/saved', '/prompts'])('holds on %s while it can start', (path) => {
+      const client = createClient();
+      client.setQueryData(config, startupWithParams);
+      client.setQueryData([QueryKeys.endpoints], endpointsWithParams);
+      client.setQueryData(convo, { conversationId: 'saved' });
+      expect(parametersReady(client, path)).toBe(false);
+
+      void client.fetchQuery(userRole, () => new Promise(() => undefined));
+      expect(parametersReady(client, path, baseAuth({ roles: adminRole }))).toBe(false);
+    });
+
+    it.each(['/c/new', '/c/saved', '/prompts'])(
+      'releases on %s once a role or the config failed to load',
+      async (path) => {
+        const roleless = createClient();
+        roleless.setQueryData(config, startupWithParams);
+        roleless.setQueryData([QueryKeys.endpoints], endpointsWithParams);
+        roleless.setQueryData(convo, { conversationId: 'saved' });
+        await fail(roleless, userRole);
+        expect(parametersReady(roleless, path, baseAuth({ roles: adminRole }))).toBe(true);
+
+        const configless = createClient();
+        configless.setQueryData([QueryKeys.endpoints], endpointsWithParams);
+        configless.setQueryData(convo, { conversationId: 'saved' });
+        await fail(configless, config);
+        expect(parametersReady(configless, path)).toBe(true);
+      },
+    );
+  });
+
   it('fails open for parametersReady when /c/:id lookup fails', async () => {
     const client = createClient();
     client.setQueryData(startupConfigKey(true), startupWithParams);
@@ -488,6 +543,69 @@ describe('useRailReadiness', () => {
     expect(result.current.mcpReady).toBe(true);
     laterDeferred.resolve({});
     await refetchPromise;
+  });
+
+  it('holds mcpReady until parent links include mcp-builder when discovery returns servers', async () => {
+    const client = createClient();
+    client.setQueryData(startupConfigKey(true), { interface: { parameters: false } });
+    client.setQueryData([QueryKeys.endpoints], {});
+    const mcpDeferred = createDeferred<Record<string, unknown>>();
+
+    const nonCreatorAuth = baseAuth({
+      user: { id: 'u4', role: SystemRoles.USER } as TUser,
+      roles: {
+        [SystemRoles.USER]: {
+          ...roleDefaults[SystemRoles.USER],
+          permissions: {
+            ...roleDefaults[SystemRoles.USER].permissions,
+            [PermissionTypes.MCP_SERVERS]: {
+              ...roleDefaults[SystemRoles.USER].permissions[PermissionTypes.MCP_SERVERS],
+              [Permissions.USE]: true,
+              [Permissions.CREATE]: false,
+            },
+          },
+        },
+      },
+    });
+
+    const Observer = ({ children }: { children: React.ReactNode }) => {
+      useQuery([QueryKeys.mcpServers], () => mcpDeferred.promise, {
+        staleTime: Infinity,
+      });
+      return (
+        <RecoilRoot>
+          <AuthContext.Provider value={nonCreatorAuth}>
+            <MemoryRouter initialEntries={['/c/new']}>{children}</MemoryRouter>
+          </AuthContext.Provider>
+        </RecoilRoot>
+      );
+    };
+
+    const { result, rerender } = renderHook(
+      ({ hasMcpLink }: { hasMcpLink: boolean }) =>
+        useRailReadiness({ workspace: false, isInsightsRoute: false, hasMcpLink }),
+      {
+        initialProps: { hasMcpLink: false },
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <Observer>{children}</Observer>
+          </QueryClientProvider>
+        ),
+      },
+    );
+
+    expect(result.current.mcpReady).toBe(false);
+
+    await act(async () => {
+      mcpDeferred.resolve({ 'demo-mcp': { type: 'stdio' } });
+      await mcpDeferred.promise;
+    });
+
+    /** Cache settled with servers, but parent links have not yet synced `mcp-builder`. */
+    expect(result.current.mcpReady).toBe(false);
+
+    rerender({ hasMcpLink: true });
+    expect(result.current.mcpReady).toBe(true);
   });
 
   it('tracks initial role pending state and fails open when the role query errors', async () => {

@@ -12,6 +12,7 @@ export interface ApiKeyHandlerDependencies {
     userId: string | Types.ObjectId;
     name: string;
     expiresAt?: Date | null;
+    mcpStrict?: boolean;
   }) => Promise<{
     id: string;
     name: string;
@@ -19,6 +20,7 @@ export interface ApiKeyHandlerDependencies {
     keyPrefix: string;
     createdAt: Date;
     expiresAt?: Date;
+    mcpStrict?: boolean;
   }>;
   listAgentApiKeys: (userId: string | Types.ObjectId) => Promise<
     Array<{
@@ -29,6 +31,7 @@ export interface ApiKeyHandlerDependencies {
       expiresAt?: Date;
       createdAt: Date;
       bound?: boolean;
+      mcpStrict?: boolean;
     }>
   >;
   deleteAgentApiKey: (
@@ -82,18 +85,22 @@ export function createApiKeyHandlers(deps: ApiKeyHandlerDependencies): {
     res: Response,
   ): Promise<Response | undefined> {
     try {
-      const { name, expiresAt } = req.body;
+      const { name, expiresAt, mcpStrict } = req.body;
 
       if (!name || typeof name !== 'string' || name.trim() === '') {
         return res.status(400).json({
           error: 'API key name is required',
         });
       }
+      if (mcpStrict != null && typeof mcpStrict !== 'boolean') {
+        return res.status(400).json({ error: 'mcpStrict must be a boolean' });
+      }
 
       const result = await deps.createAgentApiKey({
         userId: req.user?.id || '',
         name: name.trim(),
         expiresAt: expiresAt ? new Date(expiresAt) : null,
+        ...(mcpStrict != null && { mcpStrict }),
       });
 
       res.status(201).json({
@@ -103,6 +110,7 @@ export function createApiKeyHandlers(deps: ApiKeyHandlerDependencies): {
         keyPrefix: result.keyPrefix,
         createdAt: result.createdAt,
         expiresAt: result.expiresAt,
+        ...(result.mcpStrict != null && { mcpStrict: result.mcpStrict }),
       });
     } catch (error) {
       logger.error('[createApiKey] Error creating API key:', error);

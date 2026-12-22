@@ -34,11 +34,11 @@ type Options = {
   startupConfigError?: unknown;
   socialLoginEnabled?: boolean;
   appTitle?: string;
-  logoSrc?: string;
   /** What `socialLogins` lists, and whether the listed provider's own flag is
    *  set: a button needs both, not just the global switch. */
   providers?: string[];
   googleLoginEnabled?: boolean;
+  header?: string | null;
   /** Partial on purpose: a fixture sets the policies under test, and the field
    *  names are still checked against the real interface config. */
   interfaceConfig?: Partial<NonNullable<TStartupConfig['interface']>>;
@@ -51,10 +51,10 @@ function setup({
   startupConfigError = null,
   socialLoginEnabled = false,
   appTitle = 'LibreChat',
-  logoSrc,
   providers,
   googleLoginEnabled,
   interfaceConfig,
+  header = 'Create your account',
 }: Options) {
   const startupConfig =
     startupConfigOverride === undefined
@@ -86,9 +86,8 @@ function setup({
           isFetching={isFetching}
           error={null}
           startupConfigError={startupConfigError}
-          header={'Create your account'}
+          header={header}
           pathname={pathname}
-          logoSrc={logoSrc}
         >
           <form aria-label="Registration form" />
         </AuthLayout>
@@ -219,26 +218,76 @@ describe('AuthLayout legal placement', () => {
 });
 
 describe('AuthLayout stability', () => {
-  test('blinks the logo during initial cold load while still rendering the heading immediately', () => {
+  test('holds a title that names the deployment with a placeholder until the config loads', () => {
     const { container } = setup({
-      pathname: '/login/2fa/setup',
+      pathname: '/login',
       startupConfig: null,
       isFetching: true,
+      header: null,
     });
 
-    expect(container.querySelector('.animate-logo-blink')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+    expect(container.querySelector('.animate-pulse')).toBeInTheDocument();
   });
 
-  test('does not re-blink the logo or unmount the heading during a background config refetch', () => {
+  test('keeps a screen that needs no config mounted, heading included, while the config loads', () => {
+    setup({ pathname: '/login/2fa/setup', startupConfig: null, isFetching: true });
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
+    expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
+  });
+
+  test('keeps the heading and the form mounted during a background config refetch', () => {
     const { container } = setup({
       pathname: '/login',
       isFetching: true,
       interfaceConfig: policies,
     });
 
-    expect(container.querySelector('.animate-logo-blink')).not.toBeInTheDocument();
+    expect(container.querySelector('.animate-pulse')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
+    expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
+  });
+
+  test('keeps a screen that needs no config mounted when the config fails to load', () => {
+    setup({
+      pathname: '/login/2fa/setup',
+      startupConfig: null,
+      startupConfigError: new Error('x'),
+    });
+
+    expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  });
+
+  test('keeps the form mounted when a background config refetch fails', () => {
+    setup({ pathname: '/login', startupConfigError: new Error('offline') });
+
+    expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  });
+
+  test('replaces the screen with a retry when the config cannot be loaded', () => {
+    const onRetry = jest.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <AuthLayout
+          startupConfig={null}
+          isFetching={false}
+          error={null}
+          startupConfigError={new Error('offline')}
+          header="Create your account"
+          pathname="/login"
+          onRetry={onRetry}
+        >
+          <form aria-label="Registration form" />
+        </AuthLayout>
+      </I18nextProvider>,
+    );
+
+    expect(screen.queryByRole('form', { name: 'Registration form' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   test('top-anchors main and caps auth card width to the viewport', () => {
@@ -247,66 +296,111 @@ describe('AuthLayout stability', () => {
     const card = main?.firstElementChild;
 
     expect(main).toHaveClass('justify-start');
-    expect(card).toHaveClass('w-authPageWidth', 'max-w-full');
+    expect(card).toHaveClass('w-full', 'max-w-90');
   });
 
-  test('falls back to a branded accessible wordmark on logo error while keeping h-10 geometry and recovers on source change', () => {
-    const { container, rerender, startupConfig } = setup({
+  /** The card is centered for its screen's settled height and never moves afterwards, so a
+   *  short screen sits lower than a tall one. */
+  test('places each screen from its own settled height', () => {
+    const settled = (pathname: string) => {
+      const { container, unmount } = setup({ pathname });
+      const top = container.querySelector('main')?.style.getPropertyValue('--auth-top') ?? '';
+      unmount();
+      return Number(/- ([\d.]+)rem/.exec(top)?.[1]);
+    };
+
+    const screens = [
+      '/forgot-password',
+      '/reset-password',
+      '/login',
+      '/login/2fa/setup',
+      '/register',
+    ];
+    const heights = screens.map(settled);
+
+    expect(heights.every(Number.isFinite)).toBe(true);
+    expect(new Set(heights).size).toBe(screens.length);
+  });
+
+  test('shows the configured logo, then the bundled one, then a branded wordmark as each fails to load', () => {
+    const { container } = setup({
       pathname: '/login',
       appTitle: 'Northwind Auth',
-      logoSrc: 'assets/broken-logo.svg',
+      interfaceConfig: { logo: { url: 'https://cdn.example.com/northwind.svg' } },
     });
 
-    const logoImg = screen.getByRole('img', { name: /Northwind Auth Logo/i });
-    expect(logoImg.tagName).toBe('IMG');
-    expect(logoImg.parentElement).toHaveClass('h-10');
+    const custom = screen.getByRole('img', { name: /Northwind Auth Logo/i });
+    expect(custom).toHaveAttribute('src', 'https://cdn.example.com/northwind.svg');
+    expect(custom.parentElement).toHaveClass('h-10');
 
-    fireEvent.error(logoImg);
+    fireEvent.error(custom);
+
+    const bundled = screen.getByRole('img', { name: /Northwind Auth Logo/i });
+    expect(bundled).toHaveAttribute('src', 'assets/logo.svg');
+
+    fireEvent.error(bundled);
 
     expect(container.querySelector('img')).toBeNull();
     const fallback = screen.getByRole('img', { name: /Northwind Auth Logo/i });
     expect(fallback.tagName).toBe('SPAN');
     expect(fallback).toHaveTextContent('Northwind Auth');
     expect(fallback.parentElement).toHaveClass('h-10');
-
-    rerender(
-      <I18nextProvider i18n={i18n}>
-        <AuthLayout
-          startupConfig={startupConfig}
-          isFetching={false}
-          error={null}
-          startupConfigError={null}
-          header={'Create your account'}
-          pathname="/login"
-          logoSrc="assets/recovered-logo.svg"
-        >
-          <form aria-label="Registration form" />
-        </AuthLayout>
-      </I18nextProvider>,
-    );
-
-    const recoveredImg = screen.getByRole('img', { name: /Northwind Auth Logo/i });
-    expect(recoveredImg.tagName).toBe('IMG');
-    expect(recoveredImg).toHaveAttribute('src', 'assets/recovered-logo.svg');
   });
 
-  test('defaults blank appTitle to LibreChat and rejects unsafe logo sources without mounting an img', () => {
+  test('defaults blank appTitle to LibreChat and never mounts an unsafe configured logo', () => {
     const { container } = setup({
       pathname: '/login',
       appTitle: '   ',
-      logoSrc: 'javascript:alert(1)',
+      interfaceConfig: { logo: { url: 'javascript:alert(1)' } },
     });
 
+    const logo = screen.getByRole('img', { name: /LibreChat Logo/i });
+    expect(container.querySelectorAll('img')).toHaveLength(1);
+    expect(logo).toHaveAttribute('src', 'assets/logo.svg');
+  });
+
+  test('retries the bundled logo as a new image when the configured one is the same file and fails', () => {
+    const { container } = setup({
+      pathname: '/login',
+      interfaceConfig: { logo: { url: 'assets/logo.svg' } },
+    });
+    const configured = container.querySelector('img') as HTMLImageElement;
+
+    fireEvent.error(configured);
+
+    /* A browser reports an error once per element, so the retry has to be a new element. */
+    const bundled = container.querySelector('img') as HTMLImageElement;
+    expect(bundled).not.toBe(configured);
+    fireEvent.error(bundled);
     expect(container.querySelector('img')).toBeNull();
-    const fallback = screen.getByRole('img', { name: /LibreChat Logo/i });
-    expect(fallback).toHaveTextContent('LibreChat');
+  });
+
+  test('swaps in the dark logo for dark mode only when one is configured', () => {
+    const { container } = setup({
+      pathname: '/login',
+      interfaceConfig: { logo: { url: '/brand/light.svg', darkUrl: '/brand/dark.svg' } },
+    });
+
+    const [light, dark] = Array.from(container.querySelectorAll('img'));
+    expect(light).toHaveAttribute('src', '/brand/light.svg');
+    expect(light).toHaveClass('dark:hidden');
+    expect(dark).toHaveAttribute('src', '/brand/dark.svg');
+    expect(dark).toHaveClass('hidden', 'dark:block');
+  });
+
+  test('paints the logo the server announced with the page before the config answers', () => {
+    window.__LIBRECHAT_CONFIG__ = { logoUrl: '/brand/boot.svg' };
+    try {
+      const { container } = setup({ pathname: '/login', startupConfig: null, isFetching: true });
+
+      expect(container.querySelector('img')).toHaveAttribute('src', '/brand/boot.svg');
+    } finally {
+      delete window.__LIBRECHAT_CONFIG__;
+    }
   });
 
   test('keeps the logo img mounted across parent re-renders with the same source', () => {
-    const { container, rerender, startupConfig } = setup({
-      pathname: '/login',
-      logoSrc: 'assets/logo.svg',
-    });
+    const { container, rerender, startupConfig } = setup({ pathname: '/login' });
     const imgBefore = container.querySelector('img');
     expect(imgBefore).not.toBeNull();
 
@@ -317,9 +411,8 @@ describe('AuthLayout stability', () => {
           isFetching={false}
           error={null}
           startupConfigError={null}
-          header={'Create your account'}
+          header="Create your account"
           pathname="/login"
-          logoSrc="assets/logo.svg"
         >
           <form aria-label="Registration form" />
         </AuthLayout>

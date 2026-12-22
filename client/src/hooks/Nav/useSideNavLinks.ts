@@ -1,23 +1,12 @@
 import { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { MCPIcon, OpenAIMinimalIcon } from '@librechat/client';
-import {
-  Bot,
-  Brain,
-  Bookmark,
-  Workflow,
-  NotebookPen,
-  ScrollText,
-  ArrowRightToLine,
-  SlidersHorizontal,
-} from 'lucide-react';
+import { SectionIcons } from '@librechat/client';
+import { Bookmark, Workflow, ArrowRightToLine, SlidersHorizontal } from 'lucide-react';
 import {
   Permissions,
   EModelEndpoint,
   PermissionTypes,
   isParamEndpoint,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import type { TInterfaceConfig, TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
@@ -43,9 +32,8 @@ const AgentPanelSwitch = lazyWithRecovery(
 const BookmarkPanel = lazyWithRecovery(
   () => import('~/components/SidePanel/Bookmarks/BookmarkPanel'),
 );
-const PanelSwitch = lazyWithRecovery(() => import('~/components/SidePanel/Builder/PanelSwitch'));
 const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
-const MemoryPanel = lazyWithRecovery(() => import('~/components/SidePanel/Memories/MemoryPanel'));
+const AutomationsPanel = lazyWithRecovery(() => import('~/components/Automations/Panel'));
 
 export default function useSideNavLinks({
   hidePanel,
@@ -78,14 +66,6 @@ export default function useSideNavLinks({
     permissionType: PermissionTypes.BOOKMARKS,
     permission: Permissions.USE,
   });
-  const hasAccessToMemories = useHasAccess({
-    permissionType: PermissionTypes.MEMORIES,
-    permission: Permissions.USE,
-  });
-  const hasAccessToReadMemories = useHasAccess({
-    permissionType: PermissionTypes.MEMORIES,
-    permission: Permissions.READ,
-  });
   const hasAccessToAgents = useHasAccess({
     permissionType: PermissionTypes.AGENTS,
     permission: Permissions.USE,
@@ -110,7 +90,6 @@ export default function useSideNavLinks({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.USE,
   });
-  const navigate = useNavigate();
   const { data: startupConfig } = useGetStartupConfig();
   const eventsEnabled = startupConfig?.agentEventsEnabled === true;
   const { availableMCPServers } = useMCPServerManager();
@@ -130,28 +109,9 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_sidepanel_agent_builder',
         label: '',
-        icon: Bot,
+        icon: SectionIcons.agents,
         id: EModelEndpoint.agents,
         Component: AgentPanelSwitch,
-      });
-    }
-
-    if (
-      isAssistantsEndpoint(endpoint) &&
-      ((endpoint === EModelEndpoint.assistants &&
-        endpointsConfig?.[EModelEndpoint.assistants] &&
-        endpointsConfig[EModelEndpoint.assistants].disableBuilder !== true) ||
-        (endpoint === EModelEndpoint.azureAssistants &&
-          endpointsConfig?.[EModelEndpoint.azureAssistants] &&
-          endpointsConfig[EModelEndpoint.azureAssistants].disableBuilder !== true)) &&
-      keyProvided
-    ) {
-      links.push({
-        title: 'com_sidepanel_assistant_builder',
-        label: '',
-        icon: OpenAIMinimalIcon,
-        id: EModelEndpoint.assistants,
-        Component: PanelSwitch,
       });
     }
 
@@ -159,15 +119,15 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_ui_skills',
         label: '',
-        icon: ScrollText,
+        icon: SectionIcons.skills,
         id: 'skills',
         Component: SkillsAccordion,
       });
     }
 
-    // Schedules and event subscriptions are managed together on the Automations page. Scheduled
-    // chats are default-OFF: `schedulesEnabled` mirrors the server's getLimits, so the entry never
-    // offers what the backend rejects. Events count only where the deployment turned them on.
+    // Schedules and event subscriptions live in the Automations side panel (and /workspace/automations).
+    // Scheduled chats are default-OFF: `schedulesEnabled` mirrors the server's getLimits, so the entry
+    // never offers what the backend rejects. Events count only where the deployment turned them on.
     if (
       (hasAccessToSchedules && schedulesEnabled(interfaceConfig.schedules)) ||
       (hasAccessToEvents && eventsEnabled)
@@ -177,8 +137,7 @@ export default function useSideNavLinks({
         label: '',
         icon: Workflow,
         id: 'automations',
-        navigates: true,
-        onClick: () => navigate('/automations'),
+        Component: AutomationsPanel,
       });
     }
 
@@ -186,19 +145,9 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_ui_prompts',
         label: '',
-        icon: NotebookPen,
+        icon: SectionIcons.prompts,
         id: 'prompts',
         Component: PromptsPanel,
-      });
-    }
-
-    if (hasAccessToMemories && hasAccessToReadMemories) {
-      links.push({
-        title: 'com_ui_memories',
-        label: '',
-        icon: Brain,
-        id: 'memories',
-        Component: MemoryPanel,
       });
     }
 
@@ -224,6 +173,7 @@ export default function useSideNavLinks({
         icon: SlidersHorizontal,
         id: 'parameters',
         Component: Parameters,
+        bar: false,
       });
     }
 
@@ -232,9 +182,9 @@ export default function useSideNavLinks({
       hasAccessToCreateMCP
     ) {
       links.push({
-        title: 'com_nav_setting_mcp',
+        title: 'com_ui_mcp_servers',
         label: '',
-        icon: MCPIcon,
+        icon: SectionIcons.mcp,
         id: 'mcp-builder',
         Component: MCPBuilderPanel,
       });
@@ -261,12 +211,9 @@ export default function useSideNavLinks({
     hasAccessToPrompts,
     hasAccessToSkills,
     skillsEnabled,
-    hasAccessToMemories,
-    hasAccessToReadMemories,
     hasAccessToSchedules,
     hasAccessToEvents,
     eventsEnabled,
-    navigate,
     interfaceConfig.schedules,
     interfaceConfig.parameters,
     endpointType,

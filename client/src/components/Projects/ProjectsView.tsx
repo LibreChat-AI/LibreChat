@@ -8,204 +8,165 @@ import {
   useRef,
   useState,
 } from 'react';
-import * as Ariakit from '@ariakit/react';
+import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Ellipsis, Folder, FolderPlus, Pencil, Trash2 } from 'lucide-react';
-import { Button, Skeleton, DropdownPopup, buttonVariants } from '@librechat/client';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Button,
+  Skeleton,
+  EmptyState,
+  FilterInput,
+  TooltipAnchor,
+  labelVariants,
+} from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
-import type { RefObject } from 'react';
+import type { ReactNode } from 'react';
 import type { ProjectSort } from './ProjectsSortMenu';
-import type { MenuItemProps } from '~/common';
-import { formatProjectActivity, formatProjectCount, getProjectErrorStatus } from './format';
-import { useGetStartupConfig, useProjectsInfiniteQuery } from '~/data-provider';
+import type { TranslationKeys } from '~/hooks';
+import {
+  formatProjectRelativeDate,
+  formatSharedBy,
+  getProjectErrorStatus,
+  groupProjectsByDate,
+  resolveProjectSortTimestamp,
+} from './format';
+import {
+  ErrorCard,
+  GridHeading,
+  PanelContent,
+  PanelHeader,
+  Refresh,
+  VirtualGrid,
+  useRefresh,
+} from '~/components/ui';
+import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { useProjectsInfiniteQuery } from '~/data-provider';
+import ProjectRow, { ProjectListRow } from './ProjectRow';
 import { useLocalize, useProjectsAccess } from '~/hooks';
-import { ErrorCard, VirtualGrid } from '~/components/ui';
+import { projectIdFromPath, projectPath } from './links';
+import WorkspaceTabs from '~/components/Workspace/Tabs';
 import ProjectCreateDialog from './ProjectCreateDialog';
-import ProjectDeleteDialog from './ProjectDeleteDialog';
-import ProjectEditDialog from './ProjectEditDialog';
+import useRevealChat from '~/hooks/Nav/useRevealChat';
+import ProjectWorkspace from './ProjectWorkspace';
 import ProjectsSortMenu from './ProjectsSortMenu';
-import ProjectsNavBar from './ProjectsNavBar';
+import { useRelativeClock } from './clock';
+import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
 
-/** Estimated height of a project card row (`min-h-[8.5rem]` + gap) before measurement. */
-const PROJECT_CARD_ESTIMATE_HEIGHT = 152;
+type ProjectsTab = 'all' | 'mine' | 'shared';
 
-type ProjectDialogRequest = {
-  kind: 'edit' | 'delete';
-  project: TChatProject;
-  open: boolean;
-  triggerRef: RefObject<HTMLButtonElement>;
-  closeMenu: () => void;
-};
-
-type ProjectCardProps = {
+type ProjectItemProps = {
   project: TChatProject;
   locale?: string;
-  showDescription: boolean;
-  onOpen: (projectId: string) => void;
-  onEdit: (
-    project: TChatProject,
-    triggerRef: RefObject<HTMLButtonElement>,
-    closeMenu: () => void,
-  ) => void;
-  onDelete: (
-    project: TChatProject,
-    triggerRef: RefObject<HTMLButtonElement>,
-    closeMenu: () => void,
-  ) => void;
+  sortBy: ProjectSort;
+  active: boolean;
+  now: Date;
+  onSelect: (id: string) => void;
 };
 
-const ProjectCard = memo(function ProjectCard({
+/** A flat row on `/workspace/projects`, or a compact row in the side panel. */
+const ProjectItem = memo(function ProjectItem({
   project,
   locale,
-  showDescription,
-  onOpen,
-  onEdit,
-  onDelete,
-}: ProjectCardProps) {
+  sortBy,
+  active,
+  now,
+  onSelect,
+}: ProjectItemProps) {
   const localize = useLocalize();
-  const menuId = useId();
-  const editMenuRef = useRef<HTMLButtonElement>(null);
-  const deleteMenuRef = useRef<HTMLButtonElement>(null);
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const closeMenu = useCallback(() => setIsMenuOpen(false), []);
-  const activity = formatProjectActivity(project, locale);
-  const formattedCount = formatProjectCount(project.conversationCount, locale);
-  const menuItems = useMemo<MenuItemProps[]>(
-    () => [
-      {
-        id: `${menuId}-edit`,
-        label: localize('com_ui_edit_project'),
-        icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-        onClick: () => onEdit(project, editMenuRef, closeMenu),
-        hideOnClick: false,
-        ref: editMenuRef,
-        render: (props) => <button {...props} />,
-      },
-      {
-        id: `${menuId}-delete`,
-        label: localize('com_ui_delete'),
-        icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-        onClick: () => onDelete(project, deleteMenuRef, closeMenu),
-        hideOnClick: false,
-        ref: deleteMenuRef,
-        render: (props) => <button {...props} />,
-      },
-    ],
-    [closeMenu, localize, menuId, onDelete, onEdit, project],
-  );
-
+  const workspace = useWorkspace();
+  const shared = isSharedProject(project);
+  const activity = shared
+    ? null
+    : formatProjectRelativeDate(resolveProjectSortTimestamp(project, sortBy), {
+        locale,
+        now,
+        justNowLabel: localize('com_ui_just_now'),
+        yesterdayLabel: localize('com_ui_date_yesterday'),
+      });
+  if (workspace) return <ProjectListRow project={project} activity={activity} />;
   return (
-    <article
-      className={cn(
-        'group/project border-border-light bg-surface-secondary relative flex h-full min-h-[8.5rem] max-w-full min-w-0 flex-col rounded-2xl border',
-        'hover:border-border-medium hover:bg-surface-hover transition-colors duration-150 ease-out motion-reduce:transition-none',
-        isMenuOpen && 'bg-surface-hover',
-      )}
-    >
-      <Button
-        type="button"
-        variant="card"
-        size="tile"
-        className="min-h-[8.5rem] w-full max-w-full min-w-0 flex-1 flex-col items-stretch"
-        onClick={() => onOpen(project._id)}
-      >
-        <span className="bg-surface-tertiary text-text-secondary group-hover/project:text-text-primary flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors">
-          <Folder className="size-4" aria-hidden="true" />
-        </span>
-        <span className="text-text-primary mt-2.5 line-clamp-2 max-w-full min-w-0 text-sm font-semibold tracking-tight wrap-anywhere md:line-clamp-1">
-          {project.name}
-        </span>
-        {showDescription && project.description ? (
-          <span className="text-text-secondary mt-1 line-clamp-2 max-w-full min-w-0 text-sm leading-relaxed text-pretty wrap-anywhere">
-            {project.description}
-          </span>
-        ) : null}
-        <span className="text-text-secondary mt-auto flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pt-3 text-xs tabular-nums">
-          <span className="whitespace-nowrap">
-            {project.conversationCount === 1
-              ? localize('com_ui_project_chat_count_single')
-              : localize('com_ui_project_chat_count', {
-                  replace: { count: formattedCount },
-                })}
-          </span>
-          {activity ? (
-            <span className="inline-flex items-center gap-2 whitespace-nowrap">
-              <span aria-hidden="true">·</span>
-              <time dateTime={activity.raw}>{activity.label}</time>
-            </span>
-          ) : null}
-        </span>
-      </Button>
-      <div className="absolute inset-e-2 top-2">
-        <DropdownPopup
-          portal={true}
-          focusLoop={true}
-          unmountOnHide={true}
-          menuId={menuId}
-          isOpen={isMenuOpen}
-          setIsOpen={setIsMenuOpen}
-          className="z-[125]"
-          minWidth="11rem"
-          iconClassName="me-2 text-text-secondary"
-          trigger={
-            <Ariakit.MenuButton
-              aria-label={localize('com_ui_more_options')}
-              className={cn(
-                buttonVariants({ variant: 'row-action', size: 'icon-sm' }),
-                'text-text-secondary rounded-lg',
-                isMenuOpen && 'bg-surface-hover-alt text-text-primary',
-              )}
-            >
-              <Ellipsis className="h-4 w-4" aria-hidden="true" />
-            </Ariakit.MenuButton>
-          }
-          items={menuItems}
-        />
-      </div>
-    </article>
+    <ProjectRow
+      project={project}
+      activity={activity}
+      sharedBy={shared ? formatSharedBy(localize, project.owner) : undefined}
+      active={active}
+      onSelect={onSelect}
+    />
   );
 });
 
-ProjectCard.displayName = 'ProjectCard';
+const SKELETON_ROWS_PAGE = 9;
+const SKELETON_GROUPS_PANEL = [4, 3];
 
-function ProjectGridSkeleton() {
+/** Mirrors the list: one-line rows with a trailing date on the page, or date-grouped compact rows
+ *  with trailing dates in the side panel. */
+function ProjectsSkeleton() {
+  const workspace = useWorkspace();
+  if (!workspace) {
+    return (
+      <div className="flex flex-col gap-4" aria-hidden="true">
+        {SKELETON_GROUPS_PANEL.map((count, groupIndex) => (
+          <div key={groupIndex} className="flex flex-col gap-1">
+            <div className="px-2.5 pt-1 pb-1">
+              <Skeleton className="h-3 w-16 rounded" />
+            </div>
+            {Array.from({ length: count }, (_, index) => (
+              <div key={index} className="flex items-center gap-2.5 px-2.5 py-1.5">
+                <Skeleton className="size-4 shrink-0 rounded" />
+                <Skeleton className="h-3.5 flex-1 rounded" />
+                <Skeleton className="h-3 w-14 shrink-0 rounded" />
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
-      {Array.from({ length: 6 }, (_, index) => (
-        <div
-          key={index}
-          className="bg-surface-secondary flex min-h-[8.5rem] min-w-0 flex-col rounded-2xl p-4"
-        >
-          <Skeleton className="size-9 rounded-xl" />
-          <Skeleton className="mt-3 h-5 w-2/3" />
-          <Skeleton className="mt-2 h-4 w-full" />
-          <Skeleton className="mt-auto h-3 w-24" />
+    <div className="flex flex-col gap-px" aria-hidden="true">
+      {Array.from({ length: SKELETON_ROWS_PAGE }, (_, index) => (
+        <div key={index} className="flex h-11 items-center gap-3 px-3">
+          <Skeleton className="h-3.5 w-48 max-w-[60%] rounded" />
+          <Skeleton className="ms-auto h-3 w-14 shrink-0 rounded" />
         </div>
       ))}
     </div>
   );
 }
 
+/** The projects section. On `/workspace/projects`, search, sort and create sit in the page bar
+ *  above date-grouped flat rows; in the side panel the same header heads compact date-grouped rows. */
 export default function ProjectsView() {
   const localize = useLocalize();
+  const workspace = useWorkspace();
+  const { pathname } = useLocation();
+  const activeId = projectIdFromPath(pathname);
   const { i18n } = useTranslation();
   const locale = i18n?.language || undefined;
+  const titleId = useId();
+  const searchId = useId();
   const navigate = useNavigate();
+  const askBeforeLeaving = useAskBeforeLeaving();
+  const reveal = useRevealChat();
+  const openChat = useCallback(
+    (start: () => void) => askBeforeLeaving(() => reveal(start)),
+    [askBeforeLeaving, reveal],
+  );
   const [searchParams, setSearchParams] = useSearchParams();
+  const [selected, setSelected] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('lastConversationAt');
-  const [isCreating, setIsCreating] = useState(searchParams.get('new') === '1');
-  const [dialog, setDialog] = useState<ProjectDialogRequest | null>(null);
-  const dialogRef = useRef<ProjectDialogRequest | null>(null);
-  dialogRef.current = dialog;
+  const [tab, setTab] = useState<ProjectsTab>('all');
+  /** `?new=1` belongs to the page: the panel beside it must not open a second dialog. */
+  const askedToCreate = workspace && searchParams.get('new') === '1';
+  const [isCreating, setIsCreating] = useState(askedToCreate);
   const { canCreate } = useProjectsAccess();
-  const { data: startupConfig } = useGetStartupConfig();
-  const showDescription = startupConfig?.projects?.maxDescriptionLength !== 0;
   const deferredSearch = useDeferredValue(search);
   const isSearchPending = search !== deferredSearch;
-  const scrollRef = useRef<HTMLElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const listHostRef = useRef<HTMLDivElement | null>(null);
 
   const {
@@ -225,23 +186,22 @@ export default function ProjectsView() {
     sortDirection: sortBy === 'name' ? 'asc' : 'desc',
   });
 
+  /** Shared projects follow the person's own, whose next page comes in between. */
+  const shown: ProjectsTab = workspace ? tab : 'all';
   const projects = useMemo(() => {
-    const pages = data?.pages;
-    if (!pages?.length) {
-      return [];
+    const own: TChatProject[] = [];
+    const shared: TChatProject[] = [];
+    for (const project of listedProjects(data)) {
+      (isSharedProject(project) ? shared : own).push(project);
     }
-    const seen = new Set<string>();
-    const list: TChatProject[] = [];
-    for (const page of pages) {
-      for (const project of page.projects) {
-        if (!seen.has(project._id)) {
-          seen.add(project._id);
-          list.push(project);
-        }
-      }
+    if (shown === 'shared') {
+      return shared;
     }
-    return list;
-  }, [data?.pages]);
+    return shown === 'mine' ? own : [...own, ...shared];
+  }, [data, shown]);
+  /** Every shared project came with the first page, or as many as the server lists. */
+  const sharedCount = useMemo(() => projects.filter(isSharedProject).length, [projects]);
+  const isSharedCut = sharedCount > 0 && data?.pages[0]?.moreShared === true;
 
   /** Tracks which query scope's last failure came from fetching a cursor page so Retry
    *  repeats that page instead of refetching the already-loaded prefix. */
@@ -265,75 +225,6 @@ export default function ProjectsView() {
       });
     }
   }, [isError, isFetching, isFetchingNextPage, scopeKey]);
-
-  /** When recovery removes the ErrorCard holding focus, restore focus to the list host
-   *  so keyboard users continue at the results instead of jumping back to document.body. */
-  const previousErrorRef = useRef(isError);
-  useEffect(() => {
-    const recovered = previousErrorRef.current && !isError;
-    previousErrorRef.current = isError;
-    if (recovered && document.activeElement === document.body) {
-      listHostRef.current?.focus();
-    }
-  }, [isError]);
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
-    }
-  }, [deferredSearch, sortBy]);
-
-  useEffect(() => {
-    if (searchParams.get('new') === '1') {
-      setIsCreating(true);
-    }
-  }, [searchParams]);
-
-  const handleCreateDialogChange = (open: boolean) => {
-    setIsCreating(open);
-    if (!open && searchParams.get('new') === '1') {
-      const nextParams = new URLSearchParams(searchParams);
-      nextParams.delete('new');
-      setSearchParams(nextParams, { replace: true });
-    }
-  };
-
-  const openProject = useCallback(
-    (projectId: string) => {
-      navigate(`/projects/${projectId}`);
-    },
-    [navigate],
-  );
-
-  const openEditDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'edit', project, open: true, triggerRef, closeMenu });
-    },
-    [],
-  );
-
-  const openDeleteDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'delete', project, open: true, triggerRef, closeMenu });
-    },
-    [],
-  );
-
-  const handleDialogOpenChange = useCallback((open: boolean) => {
-    if (open) {
-      return;
-    }
-    const current = dialogRef.current;
-    setDialog((prev) => (prev ? { ...prev, open: false } : null));
-    current?.closeMenu();
-    if (current?.kind === 'delete') {
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body) {
-          listHostRef.current?.focus();
-        }
-      });
-    }
-  }, []);
 
   const loadNextPage = useCallback(() => {
     if (hasNextPage !== true || isFetching || requestInFlightRef.current === scopeKey) {
@@ -373,154 +264,279 @@ export default function ProjectsView() {
     void refetch();
   }, [loadNextPage, nextPageFailed, projects.length, refetch]);
 
-  const errorStatus = isError ? getProjectErrorStatus(error) : undefined;
-  const errorMessage =
-    errorStatus === 403
-      ? localize('com_ui_projects_permission_error')
-      : localize('com_ui_projects_load_error');
+  const retry = useRefresh(
+    {
+      isError,
+      isFetching,
+      refetch: handleRetry,
+    },
+    scopeKey,
+  );
+  const showError = retry.failed;
 
-  const showSkeleton = !isError && (isLoading || (isPreviousData && projects.length === 0));
-  const showEmpty = !showSkeleton && !isError && !isSearchPending && projects.length === 0;
-  const activeDialogProject = useMemo(
-    () =>
-      dialog ? (projects.find((item) => item._id === dialog.project._id) ?? dialog.project) : null,
-    [dialog, projects],
+  /** When recovery removes the ErrorCard holding focus, restore focus to the list host
+   *  so keyboard users continue at the results instead of jumping back to document.body. */
+  const previousErrorRef = useRef(showError);
+  useEffect(() => {
+    const recovered = previousErrorRef.current && !showError;
+    previousErrorRef.current = showError;
+    if (recovered && document.activeElement === document.body) {
+      listHostRef.current?.focus();
+    }
+  }, [showError]);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [deferredSearch, sortBy]);
+
+  useEffect(() => {
+    if (askedToCreate) {
+      setIsCreating(true);
+    }
+  }, [askedToCreate]);
+
+  const handleCreateDialogChange = (open: boolean) => {
+    setIsCreating(open);
+    if (!open && askedToCreate) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('new');
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
+
+  const errorStatus = showError ? getProjectErrorStatus(error) : undefined;
+  const errorCard = (
+    <ErrorCard
+      message={
+        errorStatus === 403
+          ? localize('com_ui_projects_permission_error')
+          : localize('com_ui_projects_load_error')
+      }
+      action={{
+        label: (
+          <>
+            <Refresh spinning={retry.busy} />
+            {localize('com_ui_retry')}
+          </>
+        ),
+        onClick: retry.run,
+        disabled: retry.busy,
+        'aria-busy': retry.busy,
+      }}
+    />
+  );
+
+  const showSkeleton = !showError && (isLoading || (isPreviousData && projects.length === 0));
+  const showEmpty = !showSkeleton && !showError && !isSearchPending && projects.length === 0;
+  const showSearch = !(showEmpty && search === '' && deferredSearch === '');
+
+  const empty = deferredSearch ? (
+    <EmptyState
+      icon={ProjectIcon}
+      title={localize('com_ui_no_results_found')}
+      description={localize('com_ui_no_matching_projects')}
+    />
+  ) : (
+    <EmptyState
+      icon={ProjectIcon}
+      title={localize(shown === 'shared' ? 'com_ui_project_none_shared' : 'com_ui_no_projects')}
+    />
+  );
+
+  const filter = (
+    <FilterInput
+      inputId={searchId}
+      label={localize('com_ui_search_projects')}
+      value={search}
+      onChange={(event) => setSearch(event.target.value)}
+      containerClassName="min-w-0 flex-1"
+      className="min-w-0"
+      size={workspace ? 'default' : 'sm'}
+    />
+  );
+  const paging = {
+    label: localize('com_ui_your_projects'),
+    hasMore: hasNextPage === true && shown !== 'shared' && !isPreviousData && !isSearchPending,
+    tailRows: sharedCount,
+    loading: isFetchingNextPage,
+    disabled: showError || isFetching || nextPageFailed,
+    onLoadMore: loadNextPage,
+  };
+
+  const projectTimestamps = useMemo(
+    () => projects.map((project) => resolveProjectSortTimestamp(project, sortBy)),
+    [projects, sortBy],
+  );
+  const now = useRelativeClock(projectTimestamps);
+
+  const listChildren = useMemo(() => {
+    const renderItem = (project: TChatProject) => (
+      <ProjectItem
+        key={project._id}
+        project={project}
+        locale={locale}
+        sortBy={sortBy}
+        active={project._id === activeId}
+        now={now}
+        onSelect={setSelected}
+      />
+    );
+    /* The page lists flat rows that carry their own date; the panel groups them by date. */
+    if (workspace || sortBy === 'name') {
+      return projects.map(renderItem);
+    }
+    const shared = projects.filter(isSharedProject);
+    const groups: { key: TranslationKeys; projects: TChatProject[] }[] = groupProjectsByDate(
+      projects.filter((project) => !isSharedProject(project)),
+      sortBy,
+      now,
+    );
+    if (shared.length > 0) {
+      groups.push({ key: 'com_ui_project_shared_with_you', projects: shared });
+    }
+    return groups.flatMap((group, groupIndex) => [
+      <GridHeading key={`heading-${group.key}`}>
+        <h2
+          className={cn(
+            labelVariants({ variant: 'section' }),
+            'px-2.5 pb-1',
+            groupIndex === 0 ? 'pt-1' : 'pt-4',
+          )}
+        >
+          {localize(group.key)}
+        </h2>
+      </GridHeading>,
+      ...group.projects.map(renderItem),
+    ]);
+  }, [activeId, locale, localize, now, projects, sortBy, workspace]);
+
+  if (!workspace && selected != null) {
+    return (
+      <div className="flex h-full min-h-0 flex-col px-3 pt-2">
+        <ProjectWorkspace
+          key={selected}
+          panel={{ projectId: selected, openChat, onBack: () => setSelected(null) }}
+        />
+      </div>
+    );
+  }
+
+  let action: ReactNode;
+  if (canCreate && workspace) {
+    action = (
+      <Button onClick={() => setIsCreating(true)}>
+        <Plus className="size-4" aria-hidden="true" />
+        {localize('com_ui_new_project')}
+      </Button>
+    );
+  } else if (canCreate) {
+    action = (
+      <TooltipAnchor
+        description={localize('com_ui_new_project')}
+        side="bottom"
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8 shrink-0"
+            aria-label={localize('com_ui_new_project')}
+            onClick={() => setIsCreating(true)}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+          </Button>
+        }
+      />
+    );
+  }
+
+  const list = (
+    <PanelContent
+      ref={scrollRef}
+      isLoading={showSkeleton}
+      skeleton={<ProjectsSkeleton />}
+      /* On the page rows reach past the column by their own inset, so their names line up
+       with the page's name and their hover reaches beyond it. */
+      className={workspace ? '-mx-3' : 'px-3 pb-3'}
+    >
+      <div
+        ref={listHostRef}
+        tabIndex={-1}
+        className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
+      >
+        {showError && projects.length === 0 && (
+          <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
+            {errorCard}
+          </div>
+        )}
+        {projects.length > 0 && (
+          <>
+            <VirtualGrid {...paging} gap={1} estimateSize={workspace ? 45 : 36}>
+              {listChildren}
+            </VirtualGrid>
+            {isSharedCut && (
+              <p className={cn('text-text-secondary py-3 text-xs', workspace ? 'px-3' : 'px-2.5')}>
+                {localize('com_ui_project_shared_cut', { 0: String(sharedCount) })}
+              </p>
+            )}
+            {showError && <div className="mt-4">{errorCard}</div>}
+          </>
+        )}
+        {showEmpty && empty}
+      </div>
+    </PanelContent>
   );
 
   return (
-    <main
-      ref={scrollRef}
-      className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 flex-col overflow-auto"
+    <section
+      aria-labelledby={titleId}
+      className={cn('flex h-full min-h-0 flex-col', !workspace && 'pt-2')}
     >
-      <ProjectsNavBar
-        onCreate={canCreate ? () => setIsCreating(true) : undefined}
-        search={search}
-        onSearchChange={setSearch}
+      <PanelHeader
+        title={localize('com_ui_projects')}
+        titleId={titleId}
+        action={action}
+        search={
+          showSearch ? (
+            <div
+              role="search"
+              className="flex min-w-0 items-center gap-2 overflow-clip [overflow-clip-margin:0.25rem]"
+            >
+              <ProjectsSortMenu sortBy={sortBy} onSortChange={setSortBy} />
+              {filter}
+            </div>
+          ) : undefined
+        }
       />
 
-      <div className="flex w-full min-w-0 flex-1 flex-col px-4 pt-3 pb-10 md:px-6 md:pt-4">
-        <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
-          <h2 className="text-text-primary text-sm font-medium">
-            {localize('com_ui_your_projects')}
-          </h2>
-          {!showSkeleton && projects.length > 0 ? (
-            <ProjectsSortMenu sortBy={sortBy} onSortChange={setSortBy} />
-          ) : null}
-        </div>
+      <ProjectCreateDialog
+        open={isCreating && canCreate}
+        onOpenChange={handleCreateDialogChange}
+        onCreated={(project) => {
+          const open = () => navigate(projectPath(project._id));
+          /* Beside the chat an editor may hold unsaved edits, and a phone's drawer covers the
+             page the new project opens on, as a row's click knows. */
+          askBeforeLeaving(() => (workspace ? open() : reveal(open)));
+        }}
+      />
 
-        <ProjectCreateDialog
-          open={isCreating && canCreate}
-          onOpenChange={handleCreateDialogChange}
-          onCreated={(project) => navigate(`/projects/${project._id}`)}
-        />
-
-        {dialog?.kind === 'edit' && activeDialogProject != null ? (
-          <ProjectEditDialog
-            open={dialog.open}
-            onOpenChange={handleDialogOpenChange}
-            project={activeDialogProject}
-            triggerRef={dialog.triggerRef}
-          />
-        ) : null}
-
-        {dialog?.kind === 'delete' && activeDialogProject != null ? (
-          <ProjectDeleteDialog
-            open={dialog.open}
-            onOpenChange={handleDialogOpenChange}
-            project={activeDialogProject}
-            triggerRef={dialog.triggerRef}
-          />
-        ) : null}
-
-        <div
-          ref={listHostRef}
-          tabIndex={-1}
-          className="mt-4 flex min-w-0 flex-1 flex-col focus-visible:outline-hidden"
+      {workspace ? (
+        <WorkspaceTabs
+          label={localize('com_ui_projects')}
+          tabs={[
+            { id: 'all', label: localize('com_ui_all_proper') },
+            { id: 'mine', label: localize('com_ui_mine') },
+            { id: 'shared', label: localize('com_ui_project_shared_with_you') },
+          ]}
+          selected={tab}
+          onSelect={setTab}
         >
-          {showSkeleton && <ProjectGridSkeleton />}
-
-          {!showSkeleton && isError && projects.length === 0 && (
-            <ErrorCard
-              message={errorMessage}
-              action={{
-                label: localize('com_ui_retry'),
-                onClick: handleRetry,
-                disabled: isFetching,
-                'aria-busy': isFetching,
-              }}
-            />
-          )}
-
-          {!showSkeleton && projects.length > 0 && (
-            <>
-              <VirtualGrid
-                label={localize('com_ui_your_projects')}
-                tiles={true}
-                gap={3}
-                estimateSize={PROJECT_CARD_ESTIMATE_HEIGHT}
-                hasMore={hasNextPage === true && !isPreviousData && !isSearchPending}
-                loading={isFetchingNextPage}
-                disabled={isError || isFetching || nextPageFailed}
-                onLoadMore={loadNextPage}
-              >
-                {projects.map((project) => (
-                  <ProjectCard
-                    key={project._id}
-                    project={project}
-                    locale={locale}
-                    showDescription={showDescription}
-                    onOpen={openProject}
-                    onEdit={openEditDialog}
-                    onDelete={openDeleteDialog}
-                  />
-                ))}
-              </VirtualGrid>
-              {isError && (
-                <ErrorCard
-                  className="mt-4"
-                  message={errorMessage}
-                  action={{
-                    label: localize('com_ui_retry'),
-                    onClick: handleRetry,
-                    disabled: isFetching,
-                    'aria-busy': isFetching,
-                  }}
-                />
-              )}
-            </>
-          )}
-
-          {showEmpty && (
-            <div className="bg-surface-secondary flex flex-1 flex-col items-center justify-center rounded-2xl px-6 py-16 text-center">
-              <span className="bg-surface-tertiary text-text-secondary flex h-14 w-14 items-center justify-center rounded-2xl">
-                <FolderPlus className="h-7 w-7" aria-hidden="true" />
-              </span>
-              <h3 className="text-text-primary mt-4 text-base font-semibold text-balance">
-                {deferredSearch
-                  ? localize('com_ui_no_matching_projects')
-                  : localize('com_ui_no_projects')}
-              </h3>
-              {!deferredSearch && canCreate ? (
-                <>
-                  <p className="text-text-secondary mt-1 max-w-sm text-sm text-pretty">
-                    {localize('com_ui_add_first_project')}
-                  </p>
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="sm"
-                    className="mt-5"
-                    onClick={() => setIsCreating(true)}
-                  >
-                    <FolderPlus className="size-theme-icon" aria-hidden="true" />
-                    {localize('com_ui_new_project')}
-                  </Button>
-                </>
-              ) : null}
-            </div>
-          )}
-        </div>
-      </div>
-    </main>
+          {list}
+        </WorkspaceTabs>
+      ) : (
+        list
+      )}
+    </section>
   );
 }

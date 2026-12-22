@@ -48,6 +48,20 @@ export interface ToolApprovalPolicyLayers {
    * endpoint into prompts; a hook supplies the decisions.
    */
   ownerApproval?: boolean;
+  /**
+   * Skill learning is enabled and some agent in the run can author skills. Its hook asks
+   * before a model write to a skill in `review`, so like `ownerApproval` it turns the policy on
+   * in `bypass` mode when the endpoint did not; an endpoint `enabled: false` stays the
+   * emergency override, and the write handler then refuses those writes.
+   */
+  skillLearning?: boolean;
+  /**
+   * Tools that ask before each call whatever the endpoint's mode, such as the Agent
+   * Builder's write tools (`getAgentBuilderApprovalAsks`). They turn the policy on, in
+   * `bypass` mode for every other tool, when the endpoint did not; an endpoint
+   * `enabled: false` stays the emergency override.
+   */
+  asks?: readonly string[];
 }
 
 /**
@@ -64,23 +78,29 @@ export interface ToolApprovalPolicyLayers {
  * an agent-scoped hook supplies its coding decisions. An already-enabled endpoint
  * policy remains the run-wide administrative baseline, including its unmatched-tool
  * mode. An explicit endpoint `enabled: false` remains the administrator emergency
- * override. `agent`/`skills` are accepted but not yet merged.
+ * override. `asks` are added to an enabled policy's `ask` list; otherwise they alone make
+ * a `bypass` policy, so the endpoint's inactive lists and hooks stay off.
+ * `agent`/`skills` are accepted but not yet merged.
  */
 export function resolveToolApprovalPolicy(
   layers: ToolApprovalPolicyLayers,
 ): TToolApprovalPolicy | undefined {
-  if (
-    (layers.attachedCodeEnvironment === true || layers.ownerApproval === true) &&
+  const policy =
+    (layers.attachedCodeEnvironment === true ||
+      layers.ownerApproval === true ||
+      layers.skillLearning === true) &&
     layers.endpoint?.enabled !== true &&
     layers.endpoint?.enabled !== false
-  ) {
-    return {
-      ...layers.endpoint,
-      enabled: true,
-      mode: 'bypass',
-    };
+      ? { ...layers.endpoint, enabled: true, mode: 'bypass' as const }
+      : layers.endpoint;
+  const asks = layers.asks ?? [];
+  if (asks.length === 0 || policy?.enabled === false) {
+    return policy;
   }
-  return layers.endpoint;
+  if (isHITLEnabled(policy)) {
+    return { ...policy, ask: [...(policy.ask ?? []), ...asks] };
+  }
+  return { enabled: true, mode: 'bypass', ask: [...asks] };
 }
 
 /**
@@ -390,6 +410,13 @@ export function mapToolApprovalPolicy(
   return Object.keys(config).length > 0 ? config : undefined;
 }
 
+/** The policy for a call that has nothing to approve: what is denied stays denied. */
+export function keepOnlyDenials(
+  policy: TToolApprovalPolicy | undefined,
+): TToolApprovalPolicy | undefined {
+  return policy && { ...policy, mode: 'bypass', allow: undefined, ask: undefined };
+}
+
 /** Require one uniquely identified review policy for every paused tool call. */
 export function isToolApprovalPayloadValid(payload: Agents.ToolApprovalInterruptPayload): boolean {
   if (payload.action_requests.length !== payload.review_configs.length) {
@@ -452,6 +479,8 @@ export interface PendingActionContext {
   /** Graph-determining fields to replay on resume; see {@link RESUME_CONTEXT_KEYS}. */
   resumeContext?: Record<string, unknown>;
   resumeAgentIds?: string[];
+  /** See `Agents.PendingAction.heldCredits`. */
+  heldCredits?: number;
   /** Opaque server-only binding to the stateful code targets selected at pause time. */
   codeExecutionBinding?: Agents.CodeExecutionApprovalBinding;
   /** Server-only alias pairs of the offered "Always allow" tools; see `collectAllowAlwaysAliases`. */
@@ -869,6 +898,7 @@ const RESUME_REQUEST_CONTROL_KEYS = new Set<string>([
   'generationProtocolVersion',
   'actionId',
   'decisions',
+  'resumeCodeApprovalMode',
   'answer',
   'answers',
   'isTemporary',
@@ -991,6 +1021,7 @@ export function buildPendingAction(
     requestFingerprintV2: ctx.requestFingerprintV2,
     resumeContext: ctx.resumeContext,
     resumeAgentIds: ctx.resumeAgentIds,
+    ...(ctx.heldCredits == null ? {} : { heldCredits: ctx.heldCredits }),
     codeExecutionBinding: ctx.codeExecutionBinding,
     toolApprovalAliases: ctx.toolApprovalAliases,
   };
@@ -998,7 +1029,8 @@ export function buildPendingAction(
 
 /**
  * Client-facing projection of a pending action. `projectContextKey`, `requestFingerprint`,
- * `resumeContext`, `codeExecutionBinding`, and `toolApprovalAliases` are server-only replay state. `resumeContext`
+ * `resumeContext`, `heldCredits`, `codeExecutionBinding`, and `toolApprovalAliases` are server-only
+ * replay state. `resumeContext`
  * carries resolved model parameters, so every copy that leaves the server (SSE, status,
  * resume state) must go through this. The full record stays in the job store for resume.
  */
@@ -1012,14 +1044,18 @@ export function toClientPendingAction(
     projectContextKey: _projectContextKey,
     requestFingerprint: _requestFingerprint,
     requestFingerprintV2: _requestFingerprintV2,
-    resumeContext: _resumeContext,
+    resumeContext,
     resumeAgentIds: _resumeAgentIds,
+    heldCredits: _heldCredits,
     codeExecutionBinding: _codeExecutionBinding,
     toolApprovalBindings: _toolApprovalBindings,
     toolApprovalAliases: _toolApprovalAliases,
     ...clientSafe
   } = pendingAction;
-  return clientSafe;
+  const agent = resumeContext?.agent_id;
+  return typeof agent === 'string' && agent !== ''
+    ? { ...clientSafe, resumeAgentId: agent }
+    : clientSafe;
 }
 
 /**

@@ -17,22 +17,15 @@ const ancestorAttributes = [
 const hostAttributes = [...ancestorAttributes, 'class'];
 
 interface Gesture {
-  svg: SVGSVGElement;
-  element: SVGElement;
+  icon: Element;
+  element: SVGElement | HTMLElement;
   animation: Animation;
   identity: string;
-  returnsToRest: boolean;
   origin?: string;
   originApplied: boolean;
   prevOrigin: string;
   prevBox: string;
 }
-const poseOf = (frame: Keyframe): string =>
-  JSON.stringify(
-    Object.entries(frame)
-      .filter(([key]) => !['offset', 'easing', 'composite'].includes(key))
-      .sort(([a], [b]) => a.localeCompare(b)),
-  );
 
 interface Control {
   host: Element;
@@ -105,12 +98,12 @@ export function installIconMotion(doc: Document): () => void {
     control.host.closest(scopeSelector) != null &&
     control.host.closest(blockedSelector) == null &&
     !control.gestures.some(
-      ({ svg, element, identity }) =>
-        !svg.isConnected ||
+      ({ icon, element, identity }) =>
+        !icon.isConnected ||
         !element.isConnected ||
-        svg.closest(blockedSelector) != null ||
-        svg.classList.contains('animate-spin') ||
-        identity !== (svg.dataset.iconMotion ?? svg.getAttribute('class') ?? ''),
+        icon.closest(blockedSelector) != null ||
+        icon.classList.contains('animate-spin') ||
+        identity !== (icon.getAttribute('data-icon-motion') ?? icon.getAttribute('class') ?? ''),
     );
   const observeControl = (control: Control): MutationObserver | null => {
     const Observer = view.MutationObserver;
@@ -192,16 +185,18 @@ export function installIconMotion(doc: Document): () => void {
     )
       return;
     const gestures: Gesture[] = [];
-    for (const svg of host.querySelectorAll<SVGSVGElement>('svg')) {
+    // The avatar and usage ring have an explicit recipe on the button instead of a Lucide name.
+    const icons = host.hasAttribute('data-icon-motion') ? [host] : host.querySelectorAll('svg');
+    for (const icon of icons) {
       if (
-        svg.closest(hostSelector) !== host ||
-        svg.closest(blockedSelector) ||
-        svg.classList.contains('animate-spin')
+        icon.closest(hostSelector) !== host ||
+        icon.closest(blockedSelector) ||
+        icon.classList.contains('animate-spin')
       )
         continue;
       const name =
-        svg.dataset.iconMotion ??
-        [...svg.classList]
+        icon.getAttribute('data-icon-motion') ??
+        [...icon.classList]
           .filter((c) => c.startsWith('lucide-'))
           .map((c) => c.slice(7))
           .find((candidate) => recipes[candidate]);
@@ -209,7 +204,7 @@ export function installIconMotion(doc: Document): () => void {
       const parts = recipes[name];
       if (!parts) continue;
       for (const part of parts) {
-        for (const element of svg.querySelectorAll<SVGElement>(part.selector)) {
+        for (const element of icon.querySelectorAll<SVGElement | HTMLElement>(part.selector)) {
           if (typeof element.animate !== 'function') continue;
           const frames = part.frames.map((frame) => ({
             easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
@@ -218,7 +213,7 @@ export function installIconMotion(doc: Document): () => void {
           let animation: Animation;
           try {
             animation = element.animate(frames, {
-              duration: part.duration ?? Math.min(720, Math.max(420, (frames.length - 1) * 240)),
+              duration: 360,
               // Ease each movement independently so later steps are not compressed into a fast start.
               easing: 'linear',
               fill: 'both',
@@ -229,13 +224,10 @@ export function installIconMotion(doc: Document): () => void {
           animation.pause();
           animation.currentTime = 0;
           const gesture: Gesture = {
-            svg,
+            icon,
             element,
-            identity: svg.dataset.iconMotion ?? svg.getAttribute('class') ?? '',
+            identity: icon.getAttribute('data-icon-motion') ?? icon.getAttribute('class') ?? '',
             animation,
-            returnsToRest:
-              part.endsAtRest === true ||
-              poseOf(part.frames[0]) === poseOf(part.frames[part.frames.length - 1]),
             origin: part.origin,
             originApplied: false,
             prevOrigin: '',
@@ -258,32 +250,29 @@ export function installIconMotion(doc: Document): () => void {
       return;
     }
     const active = control.hovered || control.pressed;
-    const allReturnToRest = control.gestures.every((g) => g.returnsToRest);
     for (const gesture of control.gestures) {
-      const { animation, returnsToRest } = gesture;
+      const { animation } = gesture;
       animation.onfinish = null;
       if (active) {
         applyOrigin(gesture);
         // Reuse the current playhead when reversing, including rapid re-entry.
         setPlaybackRate(animation, 1);
-        if (allReturnToRest) {
-          animation.onfinish = () => {
-            if (animation.playbackRate <= 0) return;
-            if (
-              control.gestures.every(
-                (g) => g.animation.playState === 'finished' && g.animation.playbackRate > 0,
-              )
-            ) {
-              settled.add(control.host);
-              dispose(control);
-            }
-          };
-        }
+        animation.onfinish = () => {
+          if (animation.playbackRate <= 0) return;
+          if (
+            control.gestures.every(
+              (g) => g.animation.playState === 'finished' && g.animation.playbackRate > 0,
+            )
+          ) {
+            settled.add(control.host);
+            dispose(control);
+          }
+        };
         if (animation.playState !== 'finished') animation.play();
       } else {
         if (
           Number(animation.currentTime) <= 0 ||
-          (returnsToRest && animation.playState === 'finished' && animation.playbackRate > 0)
+          (animation.playState === 'finished' && animation.playbackRate > 0)
         ) {
           cancelGesture(gesture);
         } else if (animation.playState !== 'idle') {

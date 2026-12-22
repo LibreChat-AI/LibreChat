@@ -1,4 +1,4 @@
-import type { AgentEventType } from 'librechat-data-provider';
+import type { AgentEventType, ProviderDescriptor } from 'librechat-data-provider';
 import type { EventConfig, Provider, Watching, Source, SourceDeps, Env } from './provider';
 import type { WebhookSettings } from './webhook/settings';
 import type { LinearSettings } from './linear/settings';
@@ -24,12 +24,23 @@ export type Resolved<M = ProviderSettings> = { readonly [K in keyof M]: M[K] | n
 /** What the code knows of a provider that does not depend on how a deployment configured it. */
 export type Described = Omit<Provider, 'reference' | 'settings' | 'key' | 'open'>;
 
-/**
- * Every provider there is. This file is the one place a provider is listed, and the only one
- * outside a provider's folder that imports from it: everything else reaches a provider through
- * `Provider` and `Source`.
- */
-export const providers: Listed<ProviderSettings> = { github, linear, webhook };
+/** The API registers Events capabilities, without importing gateway implementations. */
+const descriptors = {
+  github: { name: 'github', events: github },
+  linear: { name: 'linear', events: linear },
+  webhook: { name: 'webhook', events: webhook },
+} satisfies {
+  [K in keyof ProviderSettings]: ProviderDescriptor<K, Provider<ProviderSettings[K]>> & {
+    events: Provider<ProviderSettings[K]>;
+  };
+};
+
+const events = {
+  github: descriptors.github.events,
+  linear: descriptors.linear.events,
+  webhook: descriptors.webhook.events,
+};
+export const providers: Listed<ProviderSettings> = events;
 
 /**
  * The fixed list of events an agent can be subscribed to, by stored id: every provider's own
@@ -37,9 +48,9 @@ export const providers: Listed<ProviderSettings> = { github, linear, webhook };
  * not build.
  */
 export const entries: Readonly<Record<AgentEventType, Entry>> = {
-  ...github.entries,
-  ...webhook.entries,
-  ...linear.entries,
+  ...events.github.entries,
+  ...events.webhook.entries,
+  ...events.linear.entries,
 };
 
 function has<M>(listed: Listed<M>, name: PropertyKey): name is keyof M {

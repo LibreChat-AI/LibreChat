@@ -1,9 +1,17 @@
+import { useLocalize } from '@librechat/client';
 import {
   Tools,
   Constants,
   ContentTypes,
   ToolCallTypes,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
+  isActionTool,
+  isArtifactLocked,
+  isArtifactIncluded,
   imageGenTools,
+  hasToolCallErrorPrefix,
+  stripToolCallErrorPrefix,
   isOpaqueReasoning,
   isImageVisionTool,
   hasToolCallPreview,
@@ -28,6 +36,8 @@ import BackgroundTaskCall from './parts/BackgroundTaskCall';
 import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
+import { AttachmentGroup } from './parts/Attachment';
+import LockedArtifact from './parts/LockedArtifact';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
 import { WebSearchCall } from './parts/WebSearch';
@@ -35,6 +45,8 @@ import ErrorMessage from './errors/ErrorMessage';
 import ReadFileCall from './parts/ReadFileCall';
 import SubagentCall from './parts/SubagentCall';
 import AgentHandoff from './parts/AgentHandoff';
+import ArtifactCall from './parts/ArtifactCall';
+import { ReadLink } from './parts/ArtifactLink';
 import { isError } from '../core/parts/output';
 import RetrievalCall from './parts/Retrieval';
 import ExecuteCode from './parts/ExecuteCode';
@@ -152,9 +164,45 @@ const renderFileAuthoring =
       runStepStatus={toolCall.runStepStatus}
       attachments={attachments}
       hideAttachments={hideAttachments}
+      skillLearning={toolCall.skillLearning}
       onExpand={onToolExpand}
     />
   );
+
+const renderArtifact =
+  (toolName: 'create_artifact' | 'update_artifact'): ToolRenderer =>
+  ({ toolCall, isSubmitting, hideAttachments, onToolExpand }) => (
+    <ArtifactCall
+      callId={toolCall.id}
+      toolName={toolName}
+      args={toolCall.args}
+      output={toolCall.output ?? ''}
+      initialProgress={toolCall.progress ?? 0.1}
+      isSubmitting={isSubmitting}
+      runStepStatus={toolCall.runStepStatus}
+      hideLink={hideAttachments}
+      onExpand={onToolExpand}
+    />
+  );
+
+/** A shared chat holds calls of which only the row is left to draw. */
+const orLocked =
+  (render: ToolRenderer): ToolRenderer =>
+  (props) => {
+    const { name = '', output, progress, runStepStatus } = props.toolCall;
+    return isArtifactLocked(output) || isArtifactIncluded(output) ? (
+      <LockedArtifact
+        name={name}
+        output={output ?? ''}
+        initialProgress={progress}
+        isSubmitting={props.isSubmitting}
+        runStepStatus={runStepStatus}
+        hideLink={props.hideAttachments}
+      />
+    ) : (
+      render(props)
+    );
+  };
 
 const renderRetrieval: ToolRenderer = ({ toolCall, attachments, isSubmitting, onToolExpand }) => (
   <RetrievalCall
@@ -333,6 +381,16 @@ const buildTools = (): Record<string, ToolRenderer> => ({
       onExpand={onToolExpand}
     />
   ),
+  create_artifact: orLocked(renderArtifact('create_artifact')),
+  update_artifact: orLocked(renderArtifact('update_artifact')),
+  list_artifacts: orLocked((props) => renderDefaultTool(props)),
+  inspect_artifact: orLocked((props) => renderDefaultTool(props)),
+  read_artifact: orLocked((props) => (
+    <>
+      {renderDefaultTool(props)}
+      {!props.hideAttachments && <ReadLink output={props.toolCall.output ?? ''} />}
+    </>
+  )),
   create_file: renderFileAuthoring('create_file'),
   edit_file: renderFileAuthoring('edit_file'),
   [Tools.bash_tool]: ({
@@ -374,11 +432,15 @@ const renderDefaultTool: ToolRenderer = ({
   isLast,
   hideAttachments,
   onToolExpand,
+  info,
+  matchInfo,
 }) => (
   <ToolCall
     stepId={toolCall.stepId}
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
+    info={info}
+    matchInfo={matchInfo}
     toolCallId={toolCallId}
     output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
     clientToolCall={toolCall.clientToolCall}
@@ -423,12 +485,53 @@ const claim: PartRenderer = ({ part }) => {
   );
 };
 
+type NoticeLabel = 'com_ui_code_workspace_quarantined' | 'com_ui_code_workspace_interrupted';
+
+const WORKSPACE_NOTICES: ReadonlyMap<string, NoticeLabel> = new Map([
+  [WORKSPACE_QUARANTINED_NOTICE, 'com_ui_code_workspace_quarantined'],
+  [WORKSPACE_INTERRUPTED_NOTICE, 'com_ui_code_workspace_interrupted'],
+]);
+const FEEDBACK_SUFFIX = '\n Please fix your mistakes.';
+
+/**
+ * A host notice is the whole message of a failed host tool call, in either envelope the call can
+ * persist: the SDK's `Error: …` feedback, or `Error: [tool] tool call failed: …` from a background
+ * run. MCP, action and client tools never carry one, so their output cannot impersonate it.
+ */
+function workspaceNotice({ name, output, clientToolCall }: AgentToolCall): NoticeLabel | undefined {
+  if (clientToolCall || output == null || name == null) return undefined;
+  if (name.includes(Constants.mcp_delimiter) || isActionTool(name)) return undefined;
+  if (hasToolCallErrorPrefix(output))
+    return WORKSPACE_NOTICES.get(stripToolCallErrorPrefix(output));
+  if (!output.startsWith('Error: ') || !output.endsWith(FEEDBACK_SUFFIX)) return undefined;
+  return WORKSPACE_NOTICES.get(output.slice('Error: '.length, -FEEDBACK_SUFFIX.length));
+}
+
+function WorkspaceNotice({ label }: { label: NoticeLabel }) {
+  const localize = useLocalize();
+  return <p className="text-text-secondary text-sm">{localize(label)}</p>;
+}
+
 /**
  * Every agent tool call's card sits in its preparation frame, which shows what the tool is doing
  * before it has anything to report. A call paused for approval also gets the controls, whatever
  * card draws it, while it has nothing to show yet.
  */
-const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps): ReactNode => {
+const wrapTool = (
+  card: ReactNode,
+  { toolCall, isSubmitting, attachments, hideAttachments }: ToolRenderProps,
+): ReactNode => {
+  const notice = toolCall.runStepStatus !== 'cancelled' ? workspaceNotice(toolCall) : undefined;
+  if (notice != null) {
+    card = (
+      <>
+        <WorkspaceNotice label={notice} />
+        {!hideAttachments && attachments && attachments.length > 0 && (
+          <AttachmentGroup attachments={attachments} />
+        )}
+      </>
+    );
+  }
   const framed = (
     <ToolPreparation call={toolCall} isSubmitting={isSubmitting}>
       {card}
@@ -446,8 +549,8 @@ const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps):
   );
 };
 
-/** The Assistants tool call shapes: code interpreter, retrieval, and function calls. */
-const renderAssistantsToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({
+/** Historical tool call shapes: code interpreter, retrieval, and function calls. */
+const renderHistoricalToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({
   part,
   attachments,
   isSubmitting,
@@ -673,7 +776,7 @@ const build = (): PartRenderers => ({
         </div>
       );
     },
-    [ContentTypes.TOOL_CALL]: renderAssistantsToolCall,
+    [ContentTypes.TOOL_CALL]: renderHistoricalToolCall,
     [ContentTypes.IMAGE_FILE]: ({ part, isCreatedByUser }) => {
       const imageFile = part[ContentTypes.IMAGE_FILE];
       const cached = imageFile.file_id ? getCachedPreview(imageFile.file_id) : undefined;
@@ -711,7 +814,7 @@ export function partRenderers(): PartRenderers {
 }
 
 /**
- * `base` with a host's own renderers laid over it: `parts` and `tools` are merged entry by
+ * `base` with a host's own renderers laid over it: `parts`, `tools` and `toolInfo` are merged entry by
  * entry, and every other member replaces the base's. A `wrapTool` that only adds to the base's
  * calls it: `(card, props) => <>{partRenderers().wrapTool?.(card, props)}<Approval /></>`.
  */
@@ -724,5 +827,7 @@ export function extendPartRenderers(
     ...overrides,
     parts: { ...base.parts, ...overrides.parts },
     tools: { ...base.tools, ...overrides.tools },
+    toolInfo:
+      base.toolInfo || overrides.toolInfo ? { ...base.toolInfo, ...overrides.toolInfo } : undefined,
   };
 }

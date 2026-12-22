@@ -9,6 +9,7 @@ const {
   isAgentTriggerRequest,
   resolveModelSpecForEndpoint,
 } = require('@librechat/api');
+const { setTurn } = require('../../test/helpers/turn');
 
 const mockGetAgent = jest.fn(async ({ id }) => ({
   id,
@@ -32,8 +33,6 @@ jest.mock('~/server/services/Config', () => ({
   getMCPServerTools: jest.fn(),
 }));
 jest.mock('~/server/services/MCP', () => ({ getAccessibleMCPServers: jest.fn() }));
-jest.mock('~/server/services/Endpoints/assistants', () => ({ buildOptions: jest.fn() }));
-jest.mock('~/server/services/Endpoints/azureAssistants', () => ({ buildOptions: jest.fn() }));
 jest.mock('~/server/services/Endpoints/agents', () =>
   jest.requireActual('~/server/services/Endpoints/agents/build'),
 );
@@ -89,7 +88,7 @@ function createApp(
   app.use((req, _res, next) => {
     req.user = { id: 'user-1', role: 'USER', tenantId: 'tenant-1' };
     req.config = { modelSpecs };
-    req._isAgentTrigger = isAgentTriggerRequest(req);
+    setTurn(req, { triggered: isAgentTriggerRequest(req) });
     req.baseUrl = '/api/agents/chat';
     state.req = req;
     tenantStorage.run({ tenantId: 'tenant-1' }, next);
@@ -127,6 +126,7 @@ function createApp(
         // Copying guard metadata into JSON must never establish trusted context.
         _isAgentTrigger: true,
         _agentEventBindingId: 'binding-1',
+        'librechat.chat.origin': { kind: 'event', eventBinding: { bindingId: 'binding-1' } },
       });
   };
   return { modelSpecs, getConvo, state, post };

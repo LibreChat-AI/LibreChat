@@ -160,6 +160,39 @@ describe('ThinkingControl', () => {
     await waitFor(() => expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument());
   });
 
+  it('follows its label when the text grows without the level changing', () => {
+    const Original = window.ResizeObserver;
+    const observers = new Map<ResizeObserver, () => void>();
+    window.ResizeObserver = class implements ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        observers.set(this, () => callback([], this));
+      }
+      observe = jest.fn();
+      unobserve = jest.fn();
+      disconnect() {
+        observers.delete(this);
+      }
+    };
+    let width = 30;
+    const measure = jest
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(() => width);
+    try {
+      renderControl();
+      const slot = screen
+        .getByTestId('composer-thinking-button')
+        .querySelector('.composer-slot-resize');
+      expect(slot).toHaveStyle({ width: '30px' });
+
+      width = 45;
+      act(() => observers.forEach((notify) => notify()));
+      expect(slot).toHaveStyle({ width: '45px' });
+    } finally {
+      measure.mockRestore();
+      window.ResizeObserver = Original;
+    }
+  });
+
   it('labels a mapped value with its provider mapping', () => {
     renderControl({
       setting: {
@@ -174,33 +207,5 @@ describe('ThinkingControl', () => {
     });
 
     expect(screen.getByTestId('composer-thinking-button')).toHaveAccessibleName('Thinking: Off');
-  });
-
-  it('sizes the label slot without inline pixel widths and mounts hidden sizers only while open', () => {
-    renderControl();
-    const trigger = screen.getByTestId('composer-thinking-button');
-    const slot = trigger.querySelector('span');
-
-    expect(slot).not.toBeNull();
-    expect(slot?.style.width).toBe('');
-    expect(trigger.querySelector('.composer-slot-resize')).toBeNull();
-    expect(trigger.querySelectorAll('[aria-hidden="true"].h-0')).toHaveLength(0);
-
-    fireEvent.click(trigger);
-    expect(slot?.style.width).toBe('');
-    expect(trigger.querySelectorAll('[aria-hidden="true"].h-0')).toHaveLength(3);
-  });
-
-  it('clears the outgoing label on transitionend as well as on fallback timeout', () => {
-    const { rerenderWith } = renderControl();
-    const trigger = screen.getByTestId('composer-thinking-button');
-
-    rerenderWith({ value: { key: 'reasoning_effort', value: ReasoningEffort.high } });
-    const outgoing = trigger.querySelector('.composer-label-out-up');
-    expect(outgoing).not.toBeNull();
-
-    fireEvent.transitionEnd(outgoing as Element);
-    expect(trigger.querySelector('.composer-label-out-up')).toBeNull();
-    expect(trigger.querySelector('.composer-label-in-up')).toHaveTextContent('High');
   });
 });

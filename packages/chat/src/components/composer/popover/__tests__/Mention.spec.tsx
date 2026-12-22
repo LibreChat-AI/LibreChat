@@ -4,8 +4,8 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { CommandListProps, ComposerHost } from '../../../../react/input';
+import type { ChatMentionSource } from '../../../../react/mentions';
 import type { MentionPopoverProps } from '../Mention';
-import type { CommandOption } from '../Command';
 import { emptyPaletteSources } from '../../../../react/palette';
 import { ComposerHostProvider } from '../../../../react/input';
 import { NO_HOST_BINDINGS } from '../../../../core/shortcuts';
@@ -14,8 +14,8 @@ import MentionPopover from '../Mention';
 /**
  * The `@` popover's keyboard contract, exercised through the plain list a host without a windowed
  * list gets: the input is a combobox pointing at the active option, arrows wrap and are no-ops on
- * an empty list (issue #13929), Enter and Tab on no matches close and refocus the textarea, and
- * endpoints drill into their models instead of selecting.
+ * an empty list (issue #13929), Enter and Tab on no matches close and refocus the textarea, and an
+ * option can list another source in place.
  */
 
 const PLACEHOLDER = 'Mention a model';
@@ -27,18 +27,19 @@ const makeTextarea = (initial = '@') => {
   return { current: textarea } as React.MutableRefObject<HTMLTextAreaElement | null>;
 };
 
-const option = (overrides: Partial<CommandOption>): CommandOption => ({
-  type: 'preset',
-  label: 'Alpha',
-  value: 'alpha',
-  description: '',
-  ...overrides,
+const pick = jest.fn<ReturnType<ChatMentionSource['pick']>, [{ id: string }]>();
+
+const source = (names: string[], over: Partial<ChatMentionSource> = {}): ChatMentionSource => ({
+  id: names.join(),
+  search: (query) =>
+    names
+      .filter((name) => name.toLowerCase().includes(query.toLowerCase()))
+      .map((name) => ({ id: name.toLowerCase(), label: name })),
+  pick,
+  ...over,
 });
 
-const options: CommandOption[] = [
-  option({ label: 'Alpha', value: 'alpha' }),
-  option({ label: 'Beta', value: 'beta' }),
-];
+const sources = [source(['Alpha', 'Beta'])];
 
 const scrollIntoView = jest.fn();
 const lastScrolled = () => scrollIntoView.mock.contexts[scrollIntoView.mock.contexts.length - 1];
@@ -50,26 +51,23 @@ beforeAll(() => {
 beforeEach(() => {
   document.body.innerHTML = '';
   scrollIntoView.mockClear();
+  pick.mockReset();
 });
 
 const renderMention = (props: Partial<MentionPopoverProps> = {}, host?: ComposerHost) => {
   const textAreaRef = makeTextarea('@');
   const onClose = jest.fn();
-  const onSelectMention = jest.fn();
   const ui = (
     <MentionPopover
       textAreaRef={textAreaRef}
       placeholder={PLACEHOLDER}
-      options={options}
-      isLoading={false}
-      assistantListMap={{}}
+      sources={sources}
       onClose={onClose}
-      onSelectMention={onSelectMention}
       {...props}
     />
   );
   const utils = render(host ? <ComposerHostProvider host={host}>{ui}</ComposerHostProvider> : ui);
-  return { textAreaRef, onClose, onSelectMention, ...utils };
+  return { textAreaRef, onClose, ...utils };
 };
 
 const input = () => screen.getByRole('combobox');
@@ -146,35 +144,79 @@ describe('MentionPopover through the plain list', () => {
   });
 
   it('selects the active option on Enter', () => {
-    const { onClose, onSelectMention } = renderMention();
+    const { onClose } = renderMention();
 
     fireEvent.keyDown(input(), { key: 'ArrowDown' });
     const notPrevented = fireEvent.keyDown(input(), { key: 'Enter' });
 
     expect(notPrevented).toBe(false);
-    expect(onSelectMention).toHaveBeenCalledWith(options[1]);
+    expect(pick).toHaveBeenCalledWith({ id: 'beta', label: 'Beta' });
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('drills an endpoint into its models instead of selecting it', () => {
-    const { onSelectMention, onClose } = renderMention({
-      options: [option({ type: 'endpoint', label: 'OpenAI', value: 'openAI' })],
-      modelsConfig: { openAI: ['gpt-a', 'gpt-b'] },
+  it('lists another source in place of the first when a pick opens it', () => {
+    const open = source(['gpt-a', 'gpt-b']);
+    const { onClose } = renderMention({
+      sources: [source(['OpenAI'], { pick: () => ({ open }) })],
     });
 
-    fireEvent.keyDown(input(), { key: 'Tab' });
+    fireEvent.change(input(), { target: { value: 'open' } });
+    const notPrevented = fireEvent.keyDown(input(), { key: 'Tab' });
 
-    expect(onSelectMention).not.toHaveBeenCalled();
+    expect(notPrevented).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
+    expect(input()).toHaveValue('');
+    expect(input()).toHaveFocus();
     expect(screen.getAllByRole('option').map((el) => el.textContent)).toEqual(['gpt-a', 'gpt-b']);
     expect(activeId()).toBe('mention-item-0');
 
     fireEvent.keyDown(input(), { key: 'Enter' });
-    expect(onSelectMention).toHaveBeenCalledWith({
-      type: 'model',
-      value: 'openAI',
-      label: 'gpt-a',
+    expect(pick).toHaveBeenCalledWith({ id: 'gpt-a', label: 'gpt-a' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes the text a pick inserts in place of the command', () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    Object.assign(document, { queryCommandSupported: () => false });
+    pick.mockReturnValue({ insert: '@file(a)' });
+    const { textAreaRef } = renderMention();
+
+    fireEvent.click(screen.getByText('Alpha'));
+
+    expect(textAreaRef.current).toHaveValue('@file(a) ');
+    expect(textAreaRef.current).toHaveFocus();
+  });
+
+  it('shows options that arrive while it is open', () => {
+    const { rerender, textAreaRef, onClose } = renderMention({
+      sources: [source([])],
+      isLoading: true,
     });
+    expect(screen.queryByRole('option')).toBeNull();
+
+    rerender(
+      <MentionPopover
+        textAreaRef={textAreaRef}
+        placeholder={PLACEHOLDER}
+        sources={sources}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+  });
+
+  it('asks for the icons of drawn rows only', () => {
+    const icon = jest.fn(({ id }: { id: string }) => <i data-testid={id} />);
+    const host: ComposerHost = {
+      useComposerBindings: () => NO_HOST_BINDINGS,
+      useShortcutDisplay: () => '',
+      useShortcutAriaKey: () => undefined,
+      renderCommandList: ({ renderRow }) => renderRow({ index: 0, key: '0', style: {} }),
+    };
+    renderMention({ sources: [source(['Alpha', 'Beta'], { icon })] }, host);
+
+    expect(screen.getByTestId('alpha')).toBeInTheDocument();
+    expect(icon.mock.calls.every(([{ id }]) => id === 'alpha')).toBe(true);
   });
 
   it('closes once focus leaves the input, without pulling focus back', () => {
@@ -199,8 +241,7 @@ describe('MentionPopover through the plain list', () => {
     jest.useFakeTimers();
     try {
       const { onClose } = renderMention({
-        options: [option({ type: 'endpoint', label: 'OpenAI', value: 'openAI' })],
-        modelsConfig: { openAI: ['gpt-a'] },
+        sources: [source(['OpenAI'], { pick: () => ({ open: source(['gpt-a']) }) })],
       });
 
       fireEvent.blur(input());

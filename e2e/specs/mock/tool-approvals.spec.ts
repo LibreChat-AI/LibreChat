@@ -451,7 +451,7 @@ test.describe('tool approvals', () => {
     }
   });
 
-  test('opens composer approval when the first stream reconnects without CREATED', async ({
+  test('opens composer approval when the first stream reconnects without CREATED @scenario:approval-reconnect-without-created', async ({
     page,
   }) => {
     test.setTimeout(120000);
@@ -497,14 +497,51 @@ test.describe('tool approvals', () => {
 
       // Keep the real reconnect behind the persisted pause, so its SYNC carries the action.
       // This status read is only a barrier; the app does not consume its response.
-      const status = () =>
-        requestJson<{ createdAt: number; pendingAction?: { actionId: string } }>(page, {
-          path: `/api/agents/chat/status/${conversationId}`,
-          token,
-        });
-      await expect.poll(async () => (await status()).pendingAction?.actionId).toBeTruthy();
-      const paused = await status();
-      expect(paused.createdAt).toBe(generationCreatedAt);
+      // While pause persistence is in flight (`terminalPersistencePending`), the route answers
+      // 503 `SERVER_NOT_READY` with `Retry-After` until the paused state is durable.
+      type PauseStatus = { createdAt: number; pendingAction?: { actionId: string } };
+      const statusPath = `/api/agents/chat/status/${encodeURIComponent(conversationId)}`;
+      const readStatus = () =>
+        page.evaluate(
+          async ({ path, accessToken }) => {
+            const response = await fetch(path, {
+              credentials: 'include',
+              headers: { Authorization: `Bearer ${accessToken}` },
+            });
+            const text = await response.text();
+            let json: unknown = null;
+            try {
+              json = text ? JSON.parse(text) : null;
+            } catch {
+              json = null;
+            }
+            return { ok: response.ok, status: response.status, text, json };
+          },
+          { path: statusPath, accessToken: token },
+        );
+      let paused: PauseStatus | undefined;
+      await expect
+        .poll(async () => {
+          const result = await readStatus();
+          if (
+            result.status === 503 &&
+            (result.json as { code?: unknown } | null)?.code === 'SERVER_NOT_READY'
+          ) {
+            return undefined;
+          }
+          if (!result.ok) {
+            throw new Error(
+              `Expected GET ${statusPath} to return 2xx, got ${result.status}: ${result.text}`,
+            );
+          }
+          const body = result.json as PauseStatus;
+          if (body.pendingAction?.actionId) {
+            paused = body;
+          }
+          return body.pendingAction?.actionId;
+        })
+        .toBeTruthy();
+      expect(paused?.createdAt).toBe(generationCreatedAt);
       const attached = page.waitForResponse((response) => resumeStream(new URL(response.url())));
       gate.resolve();
       const reattach = await attached;
@@ -530,7 +567,7 @@ test.describe('tool approvals', () => {
         panel.getByRole('button', { name: 'Continue' }),
       );
       expect(body).toMatchObject({
-        actionId: paused.pendingAction?.actionId,
+        actionId: paused?.pendingAction?.actionId,
         conversationId,
         generationCreatedAt,
         decisions: [{ decision: 'approve', tool_call_id: callId }],

@@ -1,6 +1,11 @@
 import { logger } from '@librechat/data-schemas';
 import type { IScheduleRun, ScheduleMethods } from '@librechat/data-schemas';
 import type { JobState } from './types';
+import {
+  runGracefulShutdown,
+  registerShutdownTask,
+  __resetShutdownStateForTests,
+} from '~/app/shutdown';
 import { startScheduleErasureSweep } from './erasure';
 
 const oldRun = (overrides: Partial<IScheduleRun> = {}): IScheduleRun =>
@@ -17,10 +22,16 @@ const oldRun = (overrides: Partial<IScheduleRun> = {}): IScheduleRun =>
 async function sweepOnce(options: {
   canInferOwnerDeathFromMissingJob: boolean;
   job?: JobState | null;
+  fixed?: boolean;
 }) {
   const methods = {
-    getDeletingSchedules: jest.fn(async () => [{ id: 'schedule-1' }]),
-    getActiveRunsForSchedule: jest.fn(async () => [oldRun()]),
+    getDeletingSchedules: jest.fn(async () => [{ id: 'schedule-1', user: 'user-1' }]),
+    getActiveRunsForSchedule: jest.fn(async () => [
+      oldRun(
+        options.fixed ? { fixedScheduleTarget: 'conversation-1', deliveryKey: 'delivery' } : {},
+      ),
+    ]),
+    cancelFixedScheduleRun: jest.fn(async () => false),
     recordRunOutcome: jest.fn(async () => undefined),
     eraseScheduleIfDrained: jest.fn(async () => false),
     markEraseAttempted: jest.fn(async () => undefined),
@@ -29,9 +40,12 @@ async function sweepOnce(options: {
     finalizeBookkeeping: jest.fn(async () => undefined),
     markRunsReconciled: jest.fn(async () => undefined),
   };
+  const drainFixedRun = jest.fn(async () => false);
+  const getJobStatus = jest.fn(async () => options.job ?? null);
   const sweep = startScheduleErasureSweep({
     methods: methods as unknown as ScheduleMethods,
-    getJobStatus: jest.fn(async () => options.job ?? null),
+    getJobStatus,
+    drainFixedRun,
     getTriggerDelivery: jest.fn(async () => null),
     abortScheduledJob: jest.fn(async () => true),
     clearReconciledJob: jest.fn(async () => undefined),
@@ -39,7 +53,7 @@ async function sweepOnce(options: {
   });
   await jest.advanceTimersByTimeAsync(5 * 60_000);
   sweep.stop();
-  return methods;
+  return { ...methods, drainFixedRun, getJobStatus };
 }
 
 describe('schedule erasure fallback owner-death evidence', () => {
@@ -93,6 +107,19 @@ describe('schedule erasure fallback owner-death evidence', () => {
         error: 'Schedule deleted',
       }),
     );
+  });
+
+  it('routes fixed erasure through the private drain without consulting the public job', async () => {
+    const methods = await sweepOnce({
+      canInferOwnerDeathFromMissingJob: true,
+      fixed: true,
+    });
+    expect(methods.drainFixedRun).toHaveBeenCalledWith(
+      expect.objectContaining({ fixedScheduleTarget: 'conversation-1', deliveryKey: 'delivery' }),
+      'user-1',
+    );
+    expect(methods.getJobStatus).not.toHaveBeenCalled();
+    expect(methods.recordRunOutcome).not.toHaveBeenCalled();
   });
 
   it('still trusts an identity-matched terminal job in an unsafe topology', async () => {
@@ -571,6 +598,7 @@ describe('schedule erasure fallback idle back-off', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.spyOn(Math, 'random').mockReturnValue(0);
+    jest.spyOn(logger, 'info').mockImplementation(() => logger);
     jest.spyOn(logger, 'warn').mockImplementation(() => logger);
     jest.spyOn(logger, 'error').mockImplementation(() => logger);
   });
@@ -776,6 +804,100 @@ describe('schedule erasure fallback idle back-off', () => {
     await sweep.sweep();
 
     expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
-    sweep.stop();
+    await sweep.stop();
+  });
+
+  it('awaits in-flight scheduled and direct sweeps across concurrent stop calls and blocks post-drain shutdown', async () => {
+    __resetShutdownStateForTests();
+    const events: string[] = [];
+    let releasePass!: () => void;
+    const methods = emptyMethods({
+      getDeletingSchedules: jest.fn(
+        () =>
+          new Promise<Array<{ id: string; user: string }>>((resolve) => {
+            releasePass = () => {
+              events.push('erasure:done');
+              resolve([]);
+            };
+          }),
+      ),
+    });
+
+    const sweep = start(methods);
+    registerShutdownTask('post-drain db close', () => {
+      events.push('post-drain:db-close');
+    });
+
+    await jest.advanceTimersByTimeAsync(5 * MIN);
+    expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
+
+    let directStopDone = false;
+    const shutdownPromise = runGracefulShutdown();
+    const concurrentStop = sweep.stop().then(() => {
+      directStopDone = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(0);
+    expect(events).toEqual([]);
+    expect(directStopDone).toBe(false);
+
+    // Direct sweep during draining is a no-op.
+    await sweep.sweep();
+    expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
+
+    releasePass();
+    const exitCode = await shutdownPromise;
+    await concurrentStop;
+
+    expect(exitCode).toBe(0);
+    expect(directStopDone).toBe(true);
+    expect(events).toEqual(['erasure:done', 'post-drain:db-close']);
+    await jest.advanceTimersByTimeAsync(60 * MIN);
+    expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+    __resetShutdownStateForTests();
+  });
+
+  it('awaits a blocked direct sweep on stop and refuses to start when isShuttingDown is true', async () => {
+    let releaseDirect!: () => void;
+    const methods = emptyMethods({
+      getDeletingSchedules: jest.fn(
+        () =>
+          new Promise<Array<{ id: string; user: string }>>((resolve) => {
+            releaseDirect = () => resolve([]);
+          }),
+      ),
+    });
+
+    const sweep = start(methods);
+    const direct = sweep.sweep();
+    let stopped = false;
+    const stopPromise = sweep.stop().then(() => {
+      stopped = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(false);
+
+    releaseDirect();
+    await Promise.all([direct, stopPromise]);
+    expect(stopped).toBe(true);
+
+    // Post-stop direct sweep is a no-op.
+    await sweep.sweep();
+    expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
+
+    const skippedMethods = emptyMethods();
+    const registerShutdown = jest.fn();
+    const skipped = start(skippedMethods, {
+      isShuttingDown: () => true,
+      registerShutdown,
+    });
+    await jest.advanceTimersByTimeAsync(60 * MIN);
+    await skipped.sweep();
+    await skipped.stop();
+    expect(skippedMethods.getDeletingSchedules).not.toHaveBeenCalled();
+    expect(registerShutdown).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

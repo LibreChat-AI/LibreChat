@@ -1,13 +1,16 @@
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useRef } from 'react';
+import { matchSorter } from 'match-sorter';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
 import { MentionPopover } from '@librechat/chat/components';
+import { EModelEndpoint, getEndpointField } from 'librechat-data-provider';
+import type { ChatMentionSource } from '@librechat/chat/host';
 import type { RecoilState } from 'recoil';
+import type { SwitchOption } from '~/hooks/Input/useMentions';
 import type { ConvoGenerator } from '~/common';
 import useSelectMention, { mentionEndpoint } from '~/hooks/Input/useSelectMention';
 import { useComposerPreferences } from '~/Providers/ComposerPreferencesContext';
+import { getConvoSwitchLogic, getModelLabel, switchesInPlace } from '~/utils';
 import { useGetConversation, useLocalize, TranslationKeys } from '~/hooks';
-import { getConvoSwitchLogic, switchesInPlace } from '~/utils';
-import { useAssistantsMapContext } from '~/Providers';
 import useMentions from '~/hooks/Input/useMentions';
 
 type MentionProps = {
@@ -17,13 +20,14 @@ type MentionProps = {
   textAreaRef: React.MutableRefObject<HTMLTextAreaElement | null>;
   commandChar?: string;
   placeholder?: TranslationKeys;
-  includeAssistants?: boolean;
   /**
    * Offers only the choices that change the pane's conversation in place, for a pane that
    * cannot start another one: a conversation open beside the chat.
    */
   inPlace?: boolean;
 };
+
+const searched = { keys: ['label', 'value'] };
 
 function MentionContent({
   index,
@@ -32,16 +36,15 @@ function MentionContent({
   textAreaRef,
   commandChar = '@',
   placeholder = 'com_ui_mention',
-  includeAssistants = true,
   inPlace = false,
 }: MentionProps) {
   const localize = useLocalize();
   const getConversation = useGetConversation(index);
   /** The reader's preference as the chat view handed it down, for the list and the pick alike. */
   const { modularChat } = useComposerPreferences();
-  const assistantsMap = useAssistantsMapContext();
   const setShowPopover = useSetRecoilState(popoverAtom);
   const {
+    icon,
     options,
     presets,
     isLoading,
@@ -49,12 +52,10 @@ function MentionContent({
     agentsList,
     modelsConfig,
     endpointsConfig,
-    assistantListMap,
-  } = useMentions({ assistantMap: assistantsMap || {}, includeAssistants });
+  } = useMentions();
   const { onSelectMention } = useSelectMention({
     presets,
     modelSpecs,
-    assistantsMap,
     modularChat,
     endpointsConfig,
     getConversation,
@@ -79,17 +80,46 @@ function MentionContent({
     });
   }, [inPlace, options, presets, modelSpecs, modularChat, endpointsConfig, getConversation]);
 
+  const select = useRef(onSelectMention);
+  select.current = onSelectMention;
+
+  /** Everything that switches the chat is one source, so one ranking covers it all. */
+  const sources = useMemo(() => {
+    const over = (id: string, listed: SwitchOption[]): ChatMentionSource<SwitchOption> => ({
+      id,
+      icon,
+      limit: Infinity,
+      search: (query) => (query ? matchSorter(listed, query, searched) : listed),
+      pick: (option) => {
+        if (option.type !== 'endpoint') {
+          select.current?.(option);
+          return;
+        }
+        const endpoint = option.value;
+        if (endpoint === EModelEndpoint.agents) {
+          return { open: over(endpoint, agentsList ?? []) };
+        }
+        const modelLabels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');
+        const models = (modelsConfig?.[endpoint] ?? []).map((model) => ({
+          id: model,
+          value: model,
+          label: getModelLabel(modelLabels, model) ?? model,
+          endpoint,
+          type: 'model',
+        }));
+        return { open: over(endpoint, models) };
+      },
+    });
+    return [over('switch', offered)];
+  }, [icon, offered, agentsList, modelsConfig, endpointsConfig]);
+
   return (
     <MentionPopover
       textAreaRef={textAreaRef}
       commandChar={commandChar}
       placeholder={localize(placeholder)}
-      options={offered}
+      sources={sources}
       isLoading={isLoading}
-      agentsList={agentsList}
-      assistantListMap={assistantListMap}
-      modelsConfig={modelsConfig}
-      onSelectMention={(option) => onSelectMention?.(option)}
       onClose={() => setShowPopover(false)}
     />
   );

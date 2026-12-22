@@ -3,14 +3,17 @@ import { resolve } from 'node:path';
 import { Run } from '@librechat/agents';
 import { createRequire } from 'node:module';
 import { extractEnvVariable } from 'librechat-data-provider';
+import { createRemoteSdkRun } from '@librechat/agents/runtime';
+import type {
+  RemoteSdkOptions,
+  SdkAgentIdentity,
+  RemoteSdkResumeState,
+} from '@librechat/agents/runtime';
 import type { Agent, SdkRuntimeBinding, TAgentsEndpoint } from 'librechat-data-provider';
 import type { RunConfig } from '@librechat/agents';
-import type { RemoteSdkOptions, RemoteSdkResumeState } from './remoteSdk/types';
 import type { SdkFileSession } from './remoteSdk/attachments';
-import type { SdkAgentIdentity } from './remoteSdk/identity';
 import type { SdkModelHost } from './remoteSdk/builder';
-import { createRemoteSdkRun } from './remoteSdk/client';
-export type { SdkAgentIdentity } from './remoteSdk/identity';
+export type { SdkAgentIdentity } from '@librechat/agents/runtime';
 
 export interface SdkAgentRuntime {
   protocolVersion: 1;
@@ -124,6 +127,7 @@ export async function createSdkAgentRun({
   modelHost,
   files,
   loadModule = requireRuntime,
+  onStart,
 }: {
   registration: SdkRegistration;
   config: RunConfig;
@@ -133,6 +137,7 @@ export async function createSdkAgentRun({
   modelHost?: SdkModelHost;
   files?: SdkFileSession;
   loadModule?: SdkAgentRuntimeLoader;
+  onStart?: (agentId: string) => void;
 }): ReturnType<typeof Run.create> {
   signal?.throwIfAborted();
   if (!identity.agentId || !identity.userId) {
@@ -143,6 +148,25 @@ export async function createSdkAgentRun({
     runId: config.runId,
     runtimeId: registration.binding.id,
   });
+  // SDK runtimes can execute without a host model. Observe the actual
+  // stream entry point, leaving creation and resume outside collection.
+  function observe(run: Awaited<ReturnType<typeof Run.create>>) {
+    if (!onStart) return run;
+    const process = run.processStream.bind(run);
+    run.processStream = (...args) => {
+      const [input, options] = args;
+      if (
+        !signal?.aborted &&
+        !options?.signal?.aborted &&
+        'messages' in input &&
+        input.messages?.length
+      ) {
+        onStart?.(boundIdentity.agentId);
+      }
+      return process(...args);
+    };
+    return run;
+  }
   if (registration.remote != null) {
     if (
       (registration.remote.hostModel && !modelHost) ||
@@ -150,20 +174,22 @@ export async function createSdkAgentRun({
     ) {
       throw new SdkAgentRuntimeError('sdk_runtime_unavailable');
     }
-    return createRemoteSdkRun({
-      config,
-      identity: boundIdentity,
-      resumeState,
-      hostServices: {
-        ...(registration.remote.hostModel
-          ? modelHost?.bind(config, boundIdentity, signal)
-          : undefined),
-        ...(registration.remote.hostFiles
-          ? { files: files?.bind(boundIdentity, signal) }
-          : undefined),
-      },
-      remote: { ...registration.remote, secret: extractEnvVariable(registration.remote.secret) },
-    });
+    return observe(
+      await createRemoteSdkRun({
+        config,
+        identity: boundIdentity,
+        resumeState,
+        hostServices: {
+          ...(registration.remote.hostModel
+            ? modelHost?.bind(config, boundIdentity, signal)
+            : undefined),
+          ...(registration.remote.hostFiles
+            ? { files: files?.bind(boundIdentity, signal) }
+            : undefined),
+        },
+        remote: { ...registration.remote, secret: extractEnvVariable(registration.remote.secret) },
+      }),
+    );
   }
   let runtime: SdkAgentRuntime;
   try {
@@ -182,5 +208,5 @@ export async function createSdkAgentRun({
   if (!(run instanceof Run) || run.id !== config.runId) {
     throw new SdkAgentRuntimeError('sdk_runtime_identity_mismatch');
   }
-  return run;
+  return observe(run);
 }

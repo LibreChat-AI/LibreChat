@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { FixedScheduleConflict } from '@librechat/data-schemas';
 import type { ISchedule, IScheduleRun } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { SchedulesHandlersDeps } from './handlers';
@@ -161,9 +162,9 @@ const CREATE_BODY = {
   clientRequestId: 'intent-1',
 };
 
-function makeCreateReq(): ServerRequest {
+function makeCreateReq(body: Record<string, unknown> = CREATE_BODY): ServerRequest {
   return {
-    body: { ...CREATE_BODY },
+    body: { ...body },
     user: { id: 'user-1', tenantId: 't1', role: 'USER' },
   } as unknown as ServerRequest;
 }
@@ -184,6 +185,8 @@ function makeCreateDeps(over: Partial<SchedulesHandlersDeps> = {}): SchedulesHan
     updateScheduleById: jest.fn(async () => ({ id: 'sched-1' }) as ISchedule),
     armSchedule: jest.fn(async () => undefined),
     getActiveRunsForUser: jest.fn(async () => []),
+    getSchedulesByUser: jest.fn(async () => []),
+    getDeletingScheduleIds: jest.fn(async () => []),
     getActiveRunsForSchedule: jest.fn(async () => []),
   };
   return {
@@ -210,6 +213,108 @@ function makeCreateDeps(over: Partial<SchedulesHandlersDeps> = {}): SchedulesHan
     ...over,
   } as SchedulesHandlersDeps;
 }
+
+describe('fixed chat creation', () => {
+  const target = '32c4f299-95af-45be-83ed-564370b6c036';
+
+  it.each(['off', 'owner-only', 'enabled'] as const)(
+    'gates both the picker and the create with %s limits',
+    async (mode) => {
+      const deps = makeCreateDeps({ isUserDeleting: async () => false });
+      const getLimits = deps.getLimits;
+      deps.getLimits = async (user) => ({
+        ...(await getLimits(user)),
+        fixed: mode !== 'off',
+        fixedDispatch: mode === 'enabled' || (mode === 'owner-only' && user != null),
+      });
+      jest.spyOn(deps.methods, 'getSchedulesByUser').mockResolvedValue([]);
+      const handlers = createSchedulesHandlers(deps);
+      const req = makeCreateReq();
+      const list = makeRes();
+      await handlers.listSchedules(req, list.res);
+      if (mode === 'enabled') expect(list.captured.body).toHaveProperty('limits.fixed', true);
+      else expect(list.captured.body).not.toHaveProperty('limits.fixed');
+      const { res, captured } = makeRes();
+      await handlers.createSchedule(
+        makeCreateReq({
+          ...CREATE_BODY,
+          target: 'fixed',
+          targetConversationId: target,
+          enabled: false,
+        }),
+        res,
+      );
+      expect(captured.status).toBe(mode === 'enabled' ? 201 : 403);
+      if (mode === 'enabled') {
+        expect(captured.body).toMatchObject({ target: 'fixed', targetConversationId: target });
+        expect(deps.methods.createScheduleWithSlot).toHaveBeenCalledWith(
+          expect.objectContaining({ user: 'user-1', tenantId: 't1', targetConversationId: target }),
+          10,
+        );
+      } else expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
+    },
+  );
+
+  it('binds retries to the original destination', () => {
+    const payload = {
+      ...CREATE_BODY,
+      target: 'fixed' as const,
+      targetConversationId: target,
+      enabled: true,
+    };
+    expect(computeCreateDigest({ ...payload, targetConversationId: 'different' })).not.toBe(
+      computeCreateDigest(payload),
+    );
+  });
+
+  it('refuses ineligible destinations without echoing the ID or arming a schedule', async () => {
+    const deps = makeCreateDeps({ isUserDeleting: async () => false });
+    const getLimits = deps.getLimits;
+    deps.getLimits = async (user) => ({
+      ...(await getLimits(user)),
+      fixed: true,
+      fixedDispatch: true,
+    });
+    jest
+      .spyOn(deps.methods, 'createScheduleWithSlot')
+      .mockRejectedValue(new FixedScheduleConflict());
+    const req = makeCreateReq({ ...CREATE_BODY, target: 'fixed', targetConversationId: target });
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).createSchedule(req, res);
+    expect(captured).toMatchObject({
+      status: 400,
+      body: { code: 'fixed_schedule_target_unavailable' },
+    });
+    expect(JSON.stringify(captured.body)).not.toContain(target);
+    expect(deps.methods.armSchedule).not.toHaveBeenCalled();
+  });
+
+  it('does not allow an edit to move a fixed schedule to a new chat or another project', async () => {
+    const deps = makeCreateDeps({ isUserDeleting: async () => false });
+    jest.spyOn(deps.methods, 'getScheduleById').mockResolvedValue(
+      fullScheduleDoc({
+        target: 'fixed',
+        targetConversationId: target,
+      }),
+    );
+    const handlers = createSchedulesHandlers(deps);
+    for (const body of [
+      { target: 'new' },
+      { chatProjectId: 'another-project' },
+      { agent_id: 'other' },
+    ]) {
+      const req = makeCreateReq(body);
+      req.params = { id: 'sched-1' };
+      const { res, captured } = makeRes();
+      await handlers.updateSchedule(req, res);
+      expect(captured).toMatchObject({
+        status: 409,
+        body: { code: 'fixed_schedule_target_immutable' },
+      });
+    }
+    expect(deps.methods.updateScheduleById).not.toHaveBeenCalled();
+  });
+});
 
 describe('createSchedule late-create compensation', () => {
   it('answers 410 when the guarded delete removes the unarmed revision', async () => {
@@ -1396,6 +1501,33 @@ describe('unattended MCP admission', () => {
     expect(captured.body).toBeUndefined();
     expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
   });
+});
+
+describe('Run Now admission', () => {
+  it.each([false, true])(
+    'returns enable-first from the loaded schedule or fresh lease (%s)',
+    async (lease) => {
+      const fireNow = jest.fn(async () => ({
+        fired: false,
+        skipped: 'workspace_enable_required' as const,
+      }));
+      const deps = makeCreateDeps({ fireNow });
+      jest.mocked(deps.methods.getScheduleById).mockResolvedValue(
+        fullScheduleDoc({
+          enabled: lease,
+          codeWorkspaces: [{ environmentId: 'worker', workspaceId: 'notes' }],
+        }),
+      );
+      const req = makeCreateReq();
+      req.params = { id: 'sched-1' };
+      const { res, captured } = makeRes();
+      await createSchedulesHandlers(deps).runScheduleNow(req, res);
+      expect(captured.status).toBe(409);
+      expect(captured.body).toEqual({ code: 'workspace_enable_required' });
+      expect(deps.methods.getScheduleById).toHaveBeenCalledTimes(1);
+      expect(fireNow).toHaveBeenCalledTimes(lease ? 1 : 0);
+    },
+  );
 });
 
 describe('Run Now MCP failures', () => {

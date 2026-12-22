@@ -4,6 +4,7 @@ import type { ConnectOptions } from 'mongoose';
 import { createAgentTriggerDeliveryMethods } from '~/methods/triggerDelivery';
 import { createConversationMethods } from '~/methods/conversation';
 import { createMessageMethods } from '~/methods/message';
+import { createMethods } from '~/methods';
 import { createModels } from '~/models';
 
 jest.mock('~/config/winston', () => ({
@@ -124,6 +125,7 @@ describeLive('Amazon DocumentDB - 2026-08-30 audit surface', () => {
       .collection(probeCollection)
       .drop()
       .catch(() => undefined);
+    await mongoose.models.Conversation.deleteMany({ conversationId }).catch(() => undefined);
     await mongoose.models.Message.deleteMany({ conversationId }).catch(() => undefined);
     await mongoose.models.AgentTriggerDelivery.deleteMany({ deliveryKey }).catch(() => undefined);
     await mongoose.models.AgentTriggerLaneSequence.deleteMany({
@@ -422,6 +424,15 @@ describeLive('Amazon DocumentDB - 2026-08-30 audit surface', () => {
         createConversationMethods(mongoose).expireLegacyAgentEventActorReceipts(new Date(), 5),
       );
       expectShape('expireLegacyAgentEventActorReceipts');
+      expect(verdict).toBeTruthy();
+    });
+
+    it('site 9 - saveConvo with playground-witnessed _id message read', async () => {
+      const wired = createMethods(mongoose);
+      const verdict = await probe('saveConvo (_id message read)', () =>
+        wired.saveConvo({ userId: String(userId) }, { conversationId, title: 'audit convo' }),
+      );
+      expectShape('saveConvo (_id message read)');
       expect(verdict).toBeTruthy();
     });
 

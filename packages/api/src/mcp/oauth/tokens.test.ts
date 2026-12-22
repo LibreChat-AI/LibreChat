@@ -89,3 +89,30 @@ describe('MCPTokenStorage.storeTokens expiry handling', () => {
     expect(stored.expiresIn).toBe(DEFAULT_TTL_SECONDS);
   });
 });
+
+describe('MCPTokenStorage.storeTokens refresh token expiry', () => {
+  /** Keycloak reports the refresh lifetime as `refresh_expires_in`, and `0` for an offline token. */
+  it.each([
+    { reported: { refresh_token_expires_in: 7200 }, expected: 7200 },
+    { reported: { refresh_expires_in: 1800 }, expected: 1800 },
+    { reported: { refresh_expires_in: 0 }, expected: DEFAULT_TTL_SECONDS },
+  ])('stores the refresh token for $reported', async ({ reported, expected }) => {
+    const createToken = jest.fn().mockResolvedValue({});
+    await MCPTokenStorage.storeTokens({
+      userId: 'user-1',
+      serverName: 'keycloak',
+      tokens: {
+        access_token: 'access-token',
+        token_type: 'Bearer',
+        refresh_token: 'refresh-token',
+        ...reported,
+      },
+      createToken: createToken as unknown as TokenMethods['createToken'],
+    });
+
+    const refresh = createToken.mock.calls.find((call) => call[0]?.type === 'mcp_oauth_refresh');
+    expect(refresh).toBeDefined();
+    expect(refresh![0].expiresIn).toBeGreaterThanOrEqual(expected - 1);
+    expect(refresh![0].expiresIn).toBeLessThanOrEqual(expected);
+  });
+});

@@ -133,22 +133,28 @@ test.describe('conversation export', () => {
     test.setTimeout(120_000);
     await startMockConversation(page);
     const dialog = await openExportModal(page);
+    const timestamp = '2026-12-16T15:43:18.000Z';
+    await page.clock.setFixedTime(new Date(timestamp));
 
     const markdownDownload = await exportCurrentType(page, dialog);
     expect(markdownDownload.suggestedFilename()).toMatch(/\.md$/);
     const markdown = await downloadText(markdownDownload);
     expect(markdown).toContain('# Conversation');
+    expect(markdown).toContain(`- exportAt: ${timestamp}`);
     expect(markdown).toContain(MOCK_REPLY_TEXT);
 
     await selectExportType(page, dialog, 'text (.txt)');
     const textDownload = await exportCurrentType(page, dialog);
     expect(textDownload.suggestedFilename()).toMatch(/\.txt$/);
-    expect(await downloadText(textDownload)).toContain(MOCK_REPLY_TEXT);
+    const text = await downloadText(textDownload);
+    expect(text).toContain(`exportAt: ${timestamp}`);
+    expect(text).toContain(MOCK_REPLY_TEXT);
 
     await selectExportType(page, dialog, 'json (.json)');
     const jsonDownload = await exportCurrentType(page, dialog);
     expect(jsonDownload.suggestedFilename()).toMatch(/\.json$/);
     const parsed = JSON.parse(await downloadText(jsonDownload)) as Record<string, unknown>;
+    expect(parsed.exportAt).toBe(timestamp);
     expect(JSON.stringify(parsed)).toContain(MOCK_REPLY_TEXT);
 
     await selectExportType(page, dialog, 'csv (.csv)');

@@ -3,6 +3,7 @@ import {
   Constants,
   Tools,
   grantLifetime,
+  codeWorkspaceDefaultsSchema,
   splitMCPToolKey,
   normalizeServerName,
   stripServerNamePrefix,
@@ -13,7 +14,7 @@ import type {
   ScheduledMCPIdentity,
   CodeWorkspaceSelection,
 } from 'librechat-data-provider';
-import type { RunGrantStorage } from '@librechat/data-schemas';
+import type { RunGrantSnapshot, RunGrantStorage } from '@librechat/data-schemas';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ParsedServerConfig, RequestScopedMCPConnectionStore } from '~/mcp/types';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
@@ -27,11 +28,11 @@ import {
   listedMCPKeys,
 } from './policy';
 import { getRunGrantConfigurationRevision } from './configuration';
+import { grantWorkspaceDigest, RunGrantError } from './service';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { findMCPRequestContext } from '~/mcp/request';
 import { isOwnedAbortError } from '~/utils/errors';
 import { waitUntilDeadline } from '~/mcp/utils';
-import { RunGrantError } from './service';
 import { owns } from './principal';
 
 export interface RunGrantInvocation<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
@@ -62,6 +63,10 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   /** Trusted admission provenance retained through credential/session preparation. */
   readonly manual?: boolean;
   readonly enrolled: boolean;
+  /** Why the grant, as read when this run was admitted, no longer covers a server. */
+  readonly lapsed?: (serverName: string) => 'consent_revoked' | 'consent_expired' | undefined;
+  /** The grant snapshot fenced at admission, when the caller requires a live revision. */
+  readonly admission?: { grant: string; expiresAtMs: number };
   /**
    * Whether work this run sends to the background can be finished under the same grant: the
    * turn that picks it up resolves the subject's grant again. True for a schedule. False for
@@ -113,6 +118,11 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   readonly instructions?: string;
   /** Trusted workspace defaults for the subscription's new chats. */
   readonly codeWorkspaces?: CodeWorkspaceSelection[];
+  /** Schedule input and its admission-time fence, evaluated only for effective roots. */
+  readonly scheduleWorkspace?: {
+    defaults?: CodeWorkspaceSelection[] | null;
+    check: () => void;
+  };
   /** Whether the grant asks the owner about any tool, so this run may pause. */
   readonly mayAsk: boolean;
   /** Whether the owner approves each use of this tool, by the name the run calls it. */
@@ -136,10 +146,12 @@ export interface PolicyWording {
 /**
  * What one delivery runs without: MCP servers that were not ready when it started (`skip`),
  * and every server that check covered (`servers`), which a tool key is resolved against.
+ * `signIn` names the skipped ones that need their owner to sign in.
  */
 export interface Without {
   readonly skip: readonly string[];
   readonly servers: readonly string[];
+  readonly signIn?: readonly string[];
 }
 
 const executions = new WeakMap<
@@ -172,17 +184,23 @@ export function bindRunGrantInvocation(
  */
 export function withoutServers(toolKeys: string[], without: Without | undefined): string[] {
   if (!without?.skip.length) return toolKeys;
+  const serverOf = skippedServerOf(without);
+  const kept = toolKeys.filter((key) => serverOf(key) == null);
+  return kept.length === toolKeys.length ? toolKeys : kept;
+}
+
+/** Finds the server a tool key is on, when it is one the delivery runs without. */
+function skippedServerOf(without: Without): (key: string) => string | undefined {
   const known = [...new Set([...without.servers, ...without.skip])];
   const aliases = buildServerNameAliases(known);
   const candidates = [...known, ...aliases.keys()];
   const out = new Set(without.skip);
-  const kept = toolKeys.filter((key) => {
-    if (!key.includes(Constants.mcp_delimiter)) return true;
+  return (key) => {
+    if (!key.includes(Constants.mcp_delimiter)) return undefined;
     const [, alias] = splitMCPToolKey(key, candidates);
     const server = alias && (known.includes(alias) ? alias : aliases.get(alias));
-    return !(server && out.has(server));
-  });
-  return kept.length === toolKeys.length ? toolKeys : kept;
+    return server && out.has(server) ? server : undefined;
+  };
 }
 
 /**
@@ -204,6 +222,24 @@ export function narrowGrantedTools(
 }
 
 /**
+ * The servers this delivery runs an agent without because their owner has to sign in, among
+ * those the agent selected tools from and the grant allows. Its model is told about them.
+ */
+export function omittedSignInServers(
+  req: object | undefined,
+  agentId: string,
+  toolKeys: string[],
+): string[] {
+  const context = findMCPRequestContext(req);
+  const without = context && omissions.get(context);
+  if (!context || !without?.signIn?.length) return [];
+  const serverOf = skippedServerOf(without);
+  const granted = executions.get(context)?.narrow(agentId, toolKeys) ?? toolKeys;
+  const selected = new Set(granted.map(serverOf));
+  return without.signIn.filter((server) => selected.has(server));
+}
+
+/**
  * For "Always allow" on an approval card. A tool the grant's owner approves on each use is
  * asked about again at its next use whatever the conversation remembers, so it is neither
  * offered nor stored. Reads the grant when asked: on a resume it is attached after this is
@@ -221,6 +257,14 @@ export function grantExecution(
   context?: RequestScopedMCPConnectionStore,
 ): RunGrantExecution<RunGrantIdentity> | undefined {
   return context && executions.get(context);
+}
+
+/**
+ * Whether the request's run is under a grant its owner saved. A subject that has no grant,
+ * such as a schedule its owner never enrolled, is attached all the same: this is false for it.
+ */
+export function isGranted(req: object | undefined): boolean {
+  return grantExecution(findMCPRequestContext(req))?.enrolled === true;
 }
 
 export interface RunGrantExecutionDeps<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
@@ -265,6 +309,8 @@ export interface RunGrantExecutionOptions {
    */
   principal?: ExecutionPrincipal;
   manual?: boolean;
+  /** Require a live grant for this exact enabled configuration. */
+  requiredConfigRevision?: number;
   legacy?: boolean;
   /** Tool calls the owner approved in the request that resumed this run. */
   approvedToolCalls?: readonly string[];
@@ -274,6 +320,7 @@ export interface RunGrantExecutionOptions {
   instructions?: string;
   /** The subscription revision that authorized these initial workspace choices. */
   workspaceDefaults?: { revision: number; selections: CodeWorkspaceSelection[] };
+  scheduleWorkspace?: { revision?: number; useDefaults: boolean };
   /**
    * What this delivery runs without. Read by `attach` alone, which keeps it for the request
    * whether or not the subject holds a grant.
@@ -298,6 +345,30 @@ export interface RunGrantExecutionFactory<
   ): Promise<boolean>;
 }
 
+export function requireCurrentGrant<Identity extends RunGrantIdentity>(
+  identity: Identity,
+  revision: number,
+  snapshot: RunGrantSnapshot<Identity> | null,
+): void {
+  const agent = identity.agentId;
+  if (
+    !snapshot?.enabled ||
+    snapshot.agentId !== agent ||
+    snapshot.configRevision !== revision ||
+    snapshot.compatible === false
+  ) {
+    throw new RunGrantPolicyError('binding_mismatch', '', agent);
+  }
+  const grant = snapshot.enrollment;
+  if (!grant) throw new RunGrantPolicyError('consent_missing', '', agent);
+  if (grant.scheduleRevision !== revision)
+    throw new RunGrantPolicyError('binding_mismatch', '', agent);
+  const lifetime = grantLifetime(grant);
+  if (lifetime.revoked) throw new RunGrantPolicyError('consent_revoked', '', agent);
+  if (lifetime.expiresAtMs <= Date.now())
+    throw new RunGrantPolicyError('consent_expired', '', agent);
+}
+
 export function createRunGrantExecution<Identity extends RunGrantIdentity = ScheduledMCPIdentity>(
   deps: RunGrantExecutionDeps<Identity>,
 ): RunGrantExecutionFactory<Identity> {
@@ -307,6 +378,8 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     options: RunGrantExecutionOptions = {},
   ): Promise<RunGrantExecution<Identity> | undefined> {
     const snapshot = await deps.storage.readRunGrant(identity);
+    const revision = options.requiredConfigRevision;
+    if (revision != null) requireCurrentGrant(identity, revision, snapshot);
     if (snapshot?.compatible === false) throw new RunGrantPolicyError('binding_mismatch', '');
     if (!snapshot) return;
     const workspaces = options.workspaceDefaults;
@@ -453,13 +526,67 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
         throw new RunGrantPolicyError('binding_mismatch', '');
       }
     };
+    const schedule = options.scheduleWorkspace;
+    const configured = snapshot.codeWorkspaces;
+    const scheduleWorkspace = schedule && {
+      defaults: schedule.useDefaults ? configured : undefined,
+      check: () => {
+        const grant = snapshot.enrollment;
+        if (
+          !owns(principal, capturedIdentity) ||
+          snapshot.agentId !== capturedIdentity.agentId ||
+          snapshot.enabled !== true ||
+          schedule.revision == null ||
+          schedule.revision !== snapshot.configRevision ||
+          grant?.scheduleRevision !== snapshot.configRevision ||
+          ('scheduleId' in capturedIdentity &&
+            grant.consents.some(
+              ({ identity }) =>
+                !('scheduleId' in identity) ||
+                identity.scheduleId !== capturedIdentity.scheduleId ||
+                identity.agentId !== capturedIdentity.agentId ||
+                identity.ownerId !== capturedIdentity.ownerId ||
+                identity.tenantId !== capturedIdentity.tenantId ||
+                identity.invocationMode !== 'delegated',
+            ))
+        )
+          throw new RunGrantPolicyError('binding_mismatch', '');
+        if (
+          now() >= liveUntil ||
+          !(whole || grant.tools?.some(({ tools }) => tools.includes(Tools.execute_code)))
+        )
+          throw new RunGrantPolicyError('tool_policy_denied', '');
+        if (configured != null) {
+          const parsed = codeWorkspaceDefaultsSchema.safeParse(configured);
+          if (
+            !parsed.success ||
+            grant.version !== 2 ||
+            grant.workspaceDigest !== grantWorkspaceDigest(parsed.data)
+          )
+            throw new RunGrantPolicyError('binding_mismatch', '');
+        }
+      },
+    };
     return Object.freeze({
       identity: capturedIdentity,
       stage,
       ...(manual && { manual: true }),
       enrolled,
+      lapsed: (serverName: string) => {
+        const grant = snapshot.enrollment;
+        if (!grant) return undefined;
+        const consent = grant.consents.find(({ resource }) => resource.serverName === serverName);
+        if (grant.revokedAtMs != null || consent?.revokedAtMs != null) return 'consent_revoked';
+        const endsAt = consent?.absoluteExpiresAtMs ?? grant.absoluteExpiresAtMs;
+        return endsAt != null && endsAt <= now() ? 'consent_expired' : undefined;
+      },
+      ...(revision != null &&
+        snapshot.enrollment && {
+          admission: { grant: snapshot.enrollment.revision, expiresAtMs: liveUntil },
+        }),
       detaches: deps.detaches === true,
       completion: options.completion === true,
+      ...(scheduleWorkspace && { scheduleWorkspace }),
       checkEnrollment,
       needsGrant: async (deadline = settleBy()) => {
         if (enrolled || deps.coversTools !== true) return false;

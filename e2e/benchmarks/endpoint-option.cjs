@@ -93,8 +93,11 @@ function create(before, keys, missing) {
       },
     },
     '~/server/services/Endpoints/agents': { buildOptions },
-    '~/server/services/Endpoints/assistants': {},
-    '~/server/services/Endpoints/azureAssistants': {},
+    // Pre-retirement baselines still require these modules at load time.
+    ...(before && {
+      '~/server/services/Endpoints/assistants': {},
+      '~/server/services/Endpoints/azureAssistants': {},
+    }),
     '~/models': {},
   });
   return { run, counts: () => [probes, projected] };

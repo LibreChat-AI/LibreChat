@@ -1,3 +1,5 @@
+import { HumanMessage } from '@langchain/core/messages';
+import { Providers, getChatModelClass } from '@librechat/agents';
 import { AuthType, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { BaseInitializeParams } from '~/types';
 
@@ -722,6 +724,28 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     expect(cached['openai/gpt-4o']).toEqual({ prompt: 2.5, completion: 10, context: 128000 });
   });
 
+  it('uses a structured-looking custom Anthropic key literally', async () => {
+    const key = JSON.stringify({ GOOGLE_SERVICE_KEY: { project_id: 'project' } });
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: key,
+      baseURL: 'https://anthropic-proxy.example.com',
+      provider: EModelEndpoint.anthropic,
+    });
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1' },
+        body: {},
+        config: {},
+      } as BaseInitializeParams['req'],
+      endpoint: 'Claude-Proxy',
+      model_parameters: { model: 'claude-sonnet-4-5' },
+      db: { getUserKeyValues: jest.fn() } as unknown as BaseInitializeParams['db'],
+    };
+    const result = await initializeCustom(params);
+    expect(result.llmConfig).toMatchObject({ apiKey: key });
+    expect(result.llmConfig).not.toHaveProperty('createClient');
+  });
+
   it('applies freeOfCharge to native Anthropic custom endpoints', async () => {
     mockGetCustomEndpointConfig.mockReturnValue({
       apiKey: 'sk-test-key',
@@ -1010,6 +1034,91 @@ describe('initializeCustom – native Anthropic provider', () => {
     expect(options.useLegacyContent).toBe(true);
     expect(options.provider).toBeUndefined();
   });
+
+  it('sends the user-selected key as x-api-key when bearerAuth is off and as Bearer when bearerAuth is true', async () => {
+    const captureHeaders = async (bearerAuth?: boolean) => {
+      const params = createAnthropicParams({
+        provider: 'anthropic',
+        apiKey: AuthType.USER_PROVIDED,
+        baseURL: 'https://gateway.example.com',
+        bearerAuth,
+        models: { default: ['claude-sonnet-4-5'] },
+      });
+
+      const options = await initializeCustom(params);
+      let capturedHeaders: Headers | undefined;
+      const mockFetch = jest.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        capturedHeaders = new Headers(init?.headers);
+        return new Response(
+          JSON.stringify({
+            id: 'msg_custom_auth',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-sonnet-4-5',
+            content: [{ type: 'text', text: 'ok' }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      const AnthropicModel = getChatModelClass(Providers.ANTHROPIC);
+      const llmConfig = options.llmConfig as Record<string, unknown> & {
+        clientOptions?: Record<string, unknown>;
+      };
+      const llm = new AnthropicModel({
+        ...llmConfig,
+        streaming: false,
+        maxTokens: 256,
+        clientOptions: { ...llmConfig.clientOptions, fetch: mockFetch },
+      });
+      await llm.invoke([new HumanMessage('Hello')]);
+      return capturedHeaders!;
+    };
+
+    const defaultHeaders = await captureHeaders(undefined);
+    expect(defaultHeaders.get('x-api-key')).toBe('sk-user-key');
+    expect(defaultHeaders.get('authorization')).toBeNull();
+
+    const bearerHeaders = await captureHeaders(true);
+    expect(bearerHeaders.get('authorization')).toBe('Bearer sk-user-key');
+    expect(bearerHeaders.get('x-api-key')).toBeNull();
+  });
+
+  it('preserves user-provided baseURL SSRF protection and withholds operator headers under bearerAuth', async () => {
+    const params = createAnthropicParams({
+      provider: 'anthropic',
+      apiKey: AuthType.USER_PROVIDED,
+      baseURL: AuthType.USER_PROVIDED,
+      bearerAuth: true,
+      headers: { 'X-Secret': 'operator-only' },
+      models: { default: ['claude-sonnet-4-5'] },
+    });
+
+    const options = await initializeCustom(params);
+
+    expect(options.llmConfig).not.toHaveProperty('apiKey');
+    expect(options.llmConfig).toHaveProperty(
+      'anthropicApiUrl',
+      'https://user-controlled.example.com',
+    );
+    const clientOptions = (
+      options.llmConfig as {
+        clientOptions?: {
+          defaultHeaders?: Record<string, string>;
+          fetchOptions?: { dispatcher?: unknown; redirect?: string };
+        };
+      }
+    ).clientOptions;
+    expect(clientOptions?.defaultHeaders?.['X-Secret']).toBeUndefined();
+    expect(clientOptions?.fetchOptions).toEqual(
+      expect.objectContaining({
+        dispatcher: expect.any(Object),
+        redirect: 'error',
+      }),
+    );
+  });
 });
 
 describe('initializeCustom: stored reasoning effort', () => {
@@ -1132,5 +1241,37 @@ describe('initializeCustom: stored reasoning effort', () => {
     expect(mockGetOpenAIConfig.mock.calls[0][1].modelOptions).not.toHaveProperty(
       'reasoning_effort',
     );
+  });
+});
+
+describe('initializeCustom – prompt cache key opt-in', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('forwards the endpoint promptCacheKey and promptCacheScope settings', async () => {
+    const params = createParams({ baseURL: 'https://api.x.ai/v1' });
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: 'sk-test-key',
+      baseURL: 'https://api.x.ai/v1',
+      models: {},
+      promptCacheKey: true,
+      promptCacheScope: 'shared',
+    });
+
+    await initializeCustom(params);
+
+    expect(mockGetOpenAIConfig.mock.calls[0][1]).toMatchObject({
+      promptCacheKeyEnabled: true,
+      promptCacheScope: 'shared',
+    });
+  });
+
+  it('sends no opt-in by default', async () => {
+    await initializeCustom(createParams({ baseURL: 'https://api.x.ai/v1' }));
+
+    expect(mockGetOpenAIConfig.mock.calls[0][1]).toMatchObject({
+      promptCacheKeyEnabled: undefined,
+    });
   });
 });

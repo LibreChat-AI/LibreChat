@@ -404,7 +404,7 @@ describe('draft approval recovery', () => {
     mockStartupConfig.mockReturnValue({});
   });
 
-  it.each(['error', 'abort'] as const)('keeps the no-id pick through %s recovery', async (path) => {
+  it('keeps the no-id pick through error recovery', () => {
     const { result, submission, queryClient, newConversation } = setup();
     submission.conversation = { ...submission.conversation, conversationId: undefined };
     const id = 'saved-chat';
@@ -419,13 +419,7 @@ describe('draft approval recovery', () => {
     act(() => result.current.setSubmission(submission));
     pickDraftApproval(queryClient, submission, 'fullAccess');
     pickDraftApproval(queryClient, submission, 'acceptEdits');
-    await act(async () => {
-      if (path === 'error') {
-        result.current.errorHandler({ submission });
-      } else {
-        await result.current.abortConversation(id, submission, []);
-      }
-    });
+    act(() => result.current.errorHandler({ submission }));
 
     expect(newConversation).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -502,24 +496,6 @@ describe('draft approval recovery', () => {
       queryClient.clear();
     },
   );
-
-  it('does not recover a departed run into another chat', async () => {
-    const { result, submission, queryClient, newConversation } = setup();
-    const other = {
-      ...initialConversation,
-      conversationId: 'other-chat',
-      codeApprovalMode: 'ask',
-    } as TConversation;
-    queryClient.setQueryData([QueryKeys.conversation, 'other-chat'], other);
-    act(() => result.current.setSubmission(submission));
-    pickDraftApproval(queryClient, submission, 'acceptEdits');
-    act(() => result.current.setSubmission({ ...submission, conversation: other }));
-    await act(() => result.current.abortConversation('saved-chat', submission, []));
-
-    expect(newConversation).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData([QueryKeys.conversation, 'saved-chat'])).toBeUndefined();
-    expect(queryClient.getQueryData([QueryKeys.conversation, 'other-chat'])).toBe(other);
-  });
 });
 
 describe('workspace decision at stream acknowledgement', () => {
@@ -561,7 +537,6 @@ describe('workspace decision at stream acknowledgement', () => {
           result.current.syncHandler(
             {
               sync: true,
-              thread_id: 'thread',
               conversationId: 'saved-chat',
               requestMessage: submission.userMessage,
               responseMessage: submission.initialResponse,
@@ -637,7 +612,6 @@ describe('workspace decision at stream acknowledgement', () => {
           result.current.syncHandler(
             {
               sync: true,
-              thread_id: 'thread',
               conversationId: 'saved-chat',
               requestMessage: submission.userMessage,
               responseMessage: submission.initialResponse,

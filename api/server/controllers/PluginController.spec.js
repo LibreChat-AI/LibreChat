@@ -71,51 +71,6 @@ describe('PluginController', () => {
         );
       },
     );
-    it('keeps enabled comparison out of the assistants catalog', async () => {
-      require('~/app/clients/tools').availableTools.push({
-        name: 'GitHub Compare',
-        pluginKey: 'github_compare',
-        description: 'compare',
-        agentsOnly: true,
-      });
-      mockReq.baseUrl = '/assistants';
-      mockReq.config.githubCompare = { enabled: true };
-      getCachedTools.mockResolvedValue({
-        github_compare: { type: 'function', function: { name: 'github_compare' } },
-      });
-      await getAvailableTools(mockReq, mockRes);
-      expect(mockRes.json.mock.calls[0][0]).toEqual([]);
-    });
-
-    it('scopes agentsOnly plugins out of the ASSISTANTS listing but keeps them for agents', async () => {
-      const cached = {
-        ask_user_question: {
-          type: 'function',
-          function: { name: 'ask_user_question', description: 'q', parameters: {} },
-        },
-      };
-      require('~/app/clients/tools').availableTools.push({
-        name: 'Ask User',
-        pluginKey: 'ask_user_question',
-        description: 'q',
-        agentsOnly: true,
-      });
-
-      // Agents route: listed.
-      getCachedTools.mockResolvedValueOnce(cached);
-      mockReq.baseUrl = '/api/agents/tools';
-      await getAvailableTools(mockReq, mockRes);
-      expect(mockRes.json.mock.calls[0][0].map((t) => t.pluginKey)).toContain('ask_user_question');
-
-      // Assistants route: the runtime executes tools with no run to pause — excluded.
-      mockRes.json.mockClear();
-      getCachedTools.mockResolvedValueOnce(cached);
-      mockReq.baseUrl = '/api/assistants/v2/tools';
-      await getAvailableTools(mockReq, mockRes);
-      expect(mockRes.json.mock.calls[0][0].map((t) => t.pluginKey)).not.toContain(
-        'ask_user_question',
-      );
-    });
 
     it('should use filterUniquePlugins to deduplicate combined tools', async () => {
       const mockUserTools = {

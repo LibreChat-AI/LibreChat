@@ -2,13 +2,19 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
+import { Pool, ProxyAgent } from 'undici';
+import { checkServerIdentity } from 'node:tls';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
+import type { Dispatcher } from 'undici';
+import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import {
   normalizePort,
   normalizeAllowedAddressesSet,
   isAddressInAllowedSet,
 } from './allowedAddresses';
+import { getTunnelHeadersTimeout } from '~/utils/proxy';
 import { isPrivateIP } from './ip';
 
 type LookupResult = string | dns.LookupAddress[];
@@ -203,6 +209,157 @@ export function createSSRFSafeUndiciConnect(
     ? buildSSRFSafeLookup(allowedAddresses, port)
     : ssrfSafeLookup;
   return { lookup };
+}
+
+/** Resolve the actual CONNECT destination locally. The proxy receives only the
+ * approved address; Undici still verifies TLS against the original hostname. */
+export function createSSRFSafeProxyAgent(
+  proxy: string,
+  allowedAddresses: string[] | null | undefined,
+  timeouts: DispatcherTimeoutOptions = {},
+  requestSignal?: AbortSignal | null,
+): ProxyAgent {
+  const { protocol } = new URL(proxy);
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    throw new Error('DNS-guarded Azure endpoints require an HTTP or HTTPS proxy');
+  }
+  return new ProxyAgent({
+    uri: proxy,
+    ...timeouts,
+    clientFactory: (origin, options) =>
+      new (class extends Pool {
+        override async connect(request: Omit<Dispatcher.ConnectOptions, 'origin'>) {
+          const controller = new AbortController();
+          const abortRequest = () => controller.abort(requestSignal?.reason);
+          if (requestSignal?.aborted) abortRequest();
+          else requestSignal?.addEventListener('abort', abortRequest, { once: true });
+          const timer = setTimeout(
+            () => controller.abort(new DOMException('Proxy tunnel timed out', 'TimeoutError')),
+            getTunnelHeadersTimeout(timeouts.headersTimeout),
+          );
+          timer.unref();
+          const signal = controller.signal;
+          try {
+            signal.throwIfAborted();
+            const target = new URL(`http://${request.path}`);
+            const hostname = target.hostname.replace(/^\[|\]$/g, '');
+            // URL normalizes an explicit :80 away.
+            const port = target.port || '80';
+            const lookup = buildSSRFSafeLookup(allowedAddresses, port);
+            const addresses = await new Promise<LookupResult>((resolve, reject) => {
+              lookup(hostname, { all: true }, (error, result) => {
+                if (error) reject(error);
+                else resolve(result);
+              });
+            });
+            const approved = Array.isArray(addresses)
+              ? addresses.map(({ address }) => address)
+              : [addresses];
+            for (const [index, address] of approved.entries()) {
+              signal.throwIfAborted();
+              const authority = `${isIP(address) === 6 ? `[${address}]` : address}:${port}`;
+              const headers = { ...(request.headers as Record<string, string>), host: authority };
+              const result = await super.connect({ ...request, path: authority, headers, signal });
+              if (index === approved.length - 1 || ![502, 504].includes(result.statusCode)) {
+                return result;
+              }
+              result.socket.destroy();
+            }
+            throw new Error('The proxy target did not resolve to an address');
+          } finally {
+            clearTimeout(timer);
+            requestSignal?.removeEventListener('abort', abortRequest);
+          }
+        }
+      })(origin, { ...options, headersTimeout: getTunnelHeadersTimeout(timeouts.headersTimeout) }),
+  });
+}
+
+const dnsFailures = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_FAIL',
+  'ENODATA',
+  'ETIMEOUT',
+  'ETIMEDOUT',
+]);
+
+interface NodeProxyAgentOptions {
+  /** After a failed lookup, leave DNS and destination filtering to the proxy. */
+  allowProxyDns?: boolean;
+  /** Told the origin of a destination refused because its name could not be looked up here. */
+  onUnresolved?: (origin: string) => void;
+}
+
+/** Hostname fallback delegates DNS and destination filtering to the configured proxy. */
+export function createSSRFSafeNodeProxyAgent(
+  proxy: string,
+  allowedAddresses?: string[] | null,
+  { allowProxyDns = false, onUnresolved }: NodeProxyAgentOptions = {},
+): HttpsProxyAgent<string> {
+  return new (class extends HttpsProxyAgent<string> {
+    override async connect(...[request, options]: Parameters<HttpsProxyAgent<string>['connect']>) {
+      const hostname = options.host?.replace(/^\[|\]$/g, '');
+      if (!hostname) throw new Error('Missing proxy tunnel destination');
+      const lookup = buildSSRFSafeLookup(allowedAddresses, options.port);
+      const addresses = await new Promise<LookupResult>((resolve, reject) => {
+        lookup(hostname, { all: true }, (error, result) => {
+          if (!error) {
+            resolve(result);
+            return;
+          }
+          // Only a resolver failure can delegate DNS. A blocked answer (ESSRF) is final.
+          if (!isIP(hostname) && dnsFailures.has(error.code ?? '')) {
+            if (allowProxyDns) {
+              resolve(hostname);
+              return;
+            }
+            onUnresolved?.(
+              `${options.secureEndpoint ? 'https' : 'http'}://${hostname}:${options.port}`,
+            );
+          }
+          reject(error);
+        });
+      });
+      const targets = Array.isArray(addresses)
+        ? addresses.map(({ address }) => address)
+        : [addresses];
+      for (const [index, target] of targets.entries()) {
+        if (request.destroyed) break;
+        const tlsOptions = options.secureEndpoint
+          ? {
+              servername: isIP(hostname) ? undefined : hostname,
+              checkServerIdentity: (
+                _target: string,
+                certificate: Parameters<typeof checkServerIdentity>[1],
+              ) => checkServerIdentity(hostname, certificate),
+            }
+          : {};
+        let statusCode: number | undefined;
+        const recordStatus = (response: { statusCode: number }) => {
+          statusCode = response.statusCode;
+        };
+        const existingListeners = new Set(request.rawListeners('socket'));
+        request.once('proxyConnect', recordStatus);
+        try {
+          const socket = await super.connect(request, { ...options, ...tlsOptions, host: target });
+          if (index === targets.length - 1 || (statusCode !== 502 && statusCode !== 504)) {
+            return socket;
+          }
+          // The proxy agent attaches a replay listener for its synthetic error socket.
+          // Discard it when retrying instead of replaying a failed CONNECT on a good socket.
+          for (const listener of request.rawListeners('socket')) {
+            if (!existingListeners.has(listener))
+              request.removeListener('socket', listener as (...args: unknown[]) => void);
+          }
+          socket.destroy();
+        } finally {
+          request.removeListener('proxyConnect', recordStatus);
+        }
+      }
+      throw new Error('The proxy tunnel was not started');
+    }
+  })(proxy);
 }
 
 /**

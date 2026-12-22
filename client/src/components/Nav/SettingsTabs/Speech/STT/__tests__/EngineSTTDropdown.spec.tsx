@@ -3,18 +3,25 @@ import { RecoilRoot } from 'recoil';
 import { render, screen, fireEvent } from '@testing-library/react';
 import EngineSTTDropdown from '../EngineSTTDropdown';
 
+const mockBlock = jest.fn((): string | null => null);
+jest.mock('~/hooks/Input/useBrowserSTTBlock', () => ({
+  __esModule: true,
+  default: () => mockBlock(),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   Dropdown: ({
     value,
     options,
     onChange,
   }: {
     value: string;
-    options: { value: string; label: string }[];
+    options: { value: string; label: string; disabled?: boolean }[];
     onChange: (value: string) => void;
   }) => (
     <select
@@ -23,7 +30,7 @@ jest.mock('@librechat/client', () => ({
       onChange={(e) => onChange(e.target.value)}
     >
       {options.map((option) => (
-        <option key={option.value} value={option.value}>
+        <option key={option.value} value={option.value} disabled={option.disabled}>
           {option.label}
         </option>
       ))}
@@ -40,6 +47,7 @@ const optionsOf = () =>
 describe('EngineSTTDropdown', () => {
   beforeEach(() => {
     localStorage.clear();
+    mockBlock.mockReturnValue(null);
   });
 
   it('offers the live engine only when the server reports it', () => {
@@ -70,6 +78,19 @@ describe('EngineSTTDropdown', () => {
       ['browser', 'com_nav_browser'],
       ['external', 'com_nav_external'],
     ]);
+  });
+
+  it('keeps the live engine selectable when browser speech is unavailable', () => {
+    mockBlock.mockReturnValue('failed');
+    render(
+      <RecoilRoot>
+        <EngineSTTDropdown external realtime />
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByRole('option', { name: 'com_nav_browser' })).toBeDisabled();
+    expect(screen.getByRole('option', { name: 'com_nav_external' })).toBeEnabled();
+    expect(screen.getByRole('option', { name: 'com_nav_live' })).toBeEnabled();
   });
 
   it('offers only the browser without an external provider', () => {

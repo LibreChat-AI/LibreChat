@@ -79,3 +79,12 @@ export function parseItemKey(key: string): Numbered | null {
   }
   return { provider: 'github', kind: match[1] === 'issue' ? 'issue' : 'pr', repo, number };
 }
+
+/** Concrete item from the queued event, independent of its grouping or reply policy. */
+export function eventItem(detail: unknown): string | undefined {
+  if (detail == null || typeof detail !== 'object' || !('item' in detail)) return;
+  const { item } = detail;
+  if (item == null || typeof item !== 'object' || !('key' in item)) return;
+  const { key } = item;
+  if (typeof key === 'string' && key.length > 0 && key.length <= 256) return key;
+}

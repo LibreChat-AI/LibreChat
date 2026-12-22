@@ -9,6 +9,9 @@ import {
 } from './guard';
 import { createSubagentThreadId } from './subagentThreadIds';
 import { SubagentThreadTaskStore } from './subagentThreads';
+import { readChatTurnState } from '~/agents/chat/state';
+import { readEventBinding } from '~/agents/chat/origin';
+import { setTurn } from '~/agents/chat/turn.helper';
 
 function childConversation(): IConversation {
   return {
@@ -56,13 +59,13 @@ function createApp(
   getEventBinding?: AllMethods['getAgentEventBinding'],
   isHumanResumeAllowed?: () => Promise<boolean>,
   preResolved?: { conversation: IConversation | null },
+  getOwnedEventBinding?: AllMethods['getOwnedAgentEventBinding'],
 ) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
     req.user = { id: 'user-1', tenantId: 'tenant-1' };
-    (req as typeof req & { _isAgentTrigger?: boolean })._isAgentTrigger =
-      req.get('x-test-trigger') === '1';
+    setTurn(req, { triggered: req.get('x-test-trigger') === '1' });
     if (preResolved) {
       (req as typeof req & { resolvedConversation?: IConversation | null }).resolvedConversation =
         preResolved.conversation;
@@ -73,6 +76,7 @@ function createApp(
     getConvo,
     store,
     getEventBinding,
+    getOwnedEventBinding,
     isHumanResumeAllowed,
   });
   const handler = (req: express.Request, res: express.Response) => {
@@ -80,15 +84,9 @@ function createApp(
       ok: true,
       resolvedConversationId: (req as typeof req & { resolvedConversation?: IConversation | null })
         .resolvedConversation?.conversationId,
-      parentConversationId: (
-        req as typeof req & { _agentEventBindingParentConversationId?: string }
-      )._agentEventBindingParentConversationId,
-      bindingId: (req as typeof req & { _agentEventBindingId?: string })._agentEventBindingId,
-      retention: (
-        req as typeof req & {
-          _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
-        }
-      )._agentEventBindingRetention,
+      parentConversationId: readEventBinding(req)?.parentConversationId,
+      bindingId: readEventBinding(req)?.bindingId,
+      retention: readChatTurnState(req).retention,
     });
   };
   app.post('/chat', guard, handler);
@@ -150,6 +148,34 @@ describe('subagent child-thread write policy', () => {
     expect(child.body).toEqual({ error: CHILD_THREAD_READ_ONLY_ERROR });
     expect(absent.status).toBe(200);
     expect(getConvo).not.toHaveBeenCalled();
+  });
+
+  it.each(['/chat', '/resume'])(
+    'rejects a retired target on %s without another read',
+    async (route) => {
+      const getConvo = jest.fn();
+      const app = createApp(getConvo, makeStore(), undefined, undefined, {
+        conversation: { conversationId: 'retired', endpoint: 'azureAssistants' } as IConversation,
+      });
+      const response = await request(app)
+        .post(route)
+        .send({ conversationId: 'retired', endpoint: 'openAI' });
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('CONVERSATION_ENDPOINT_RETIRED');
+      expect(getConvo).not.toHaveBeenCalled();
+    },
+  );
+
+  it('checks an overridden destination before starting a new chat', async () => {
+    const getConvo = jest
+      .fn()
+      .mockResolvedValue({ conversationId: 'retired', endpoint: 'assistants' });
+    const response = await request(createApp(getConvo, makeStore()))
+      .post('/chat')
+      .send({ conversationId: 'new', endpoint: 'openAI', overrideConvoId: 'retired' });
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('CONVERSATION_ENDPOINT_RETIRED');
+    expect(getConvo).toHaveBeenCalledTimes(1);
   });
 
   it('rejects every model-bound human turn against a durable child conversation', async () => {
@@ -214,46 +240,79 @@ describe('subagent child-thread write policy', () => {
     });
   });
 
-  it('allows only an exact pending human resume for a bound child', async () => {
-    const store = makeStore();
-    const reservedThreadId = createSubagentThreadId('scope', 'bound-child');
-    const boundChild = {
+  describe('when the owner decides on the paused run of a bound child', () => {
+    const conversationId = createSubagentThreadId('scope', 'bound-child');
+    const binding = {
+      bindingId: `evtbind_${'b'.repeat(48)}`,
+      sourceKeyId: 'source-key',
+      actorId: 'player',
+    };
+    /** As `getConvo` returns it: without the binding. */
+    const child = {
       ...childConversation(),
-      conversationId: reservedThreadId,
+      conversationId,
       tenantId: 'tenant-1',
       isTemporary: true,
-      agentEventBinding: {
-        bindingId: `evtbind_${'b'.repeat(48)}`,
-        sourceKeyId: 'source-key',
-        actorId: 'player',
-      },
-    } as unknown as IConversation;
-    const isHumanResumeAllowed = jest.fn(async () => true);
-    const app = createApp(
-      jest.fn(async (_user, conversationId) =>
-        conversationId === 'parent-conversation'
-          ? ({ conversationId, agent_id: 'parent-agent', tenantId: 'tenant-1' } as IConversation)
-          : boundChild,
-      ),
-      store,
-      undefined,
-      isHumanResumeAllowed,
-    );
-
-    const response = await request(app)
-      .post('/resume')
-      .send({ conversationId: reservedThreadId, actionId: 'action-1' });
-
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({
-      resolvedConversationId: reservedThreadId,
-      parentConversationId: 'parent-conversation',
-      retention: { isTemporary: true },
-    });
-    expect(isHumanResumeAllowed).toHaveBeenCalledWith({
-      userId: 'user-1',
+    };
+    const parent = {
+      conversationId: 'parent-conversation',
+      agent_id: 'parent-agent',
       tenantId: 'tenant-1',
-      conversationId: reservedThreadId,
+    };
+
+    function decide({
+      path = '/resume',
+      owned = child as IConversation | null,
+      bound = true,
+      paused = true,
+    } = {}) {
+      const getConvo = jest.fn(async (_user, id) =>
+        id === parent.conversationId ? (parent as IConversation) : owned && { ...owned },
+      );
+      const getOwnedEventBinding = jest.fn(async () =>
+        bound
+          ? { conversationId, agentId: 'child-agent', binding, lineage: child.subagentThread! }
+          : null,
+      );
+      const isHumanResumeAllowed = jest.fn(async () => paused);
+      const app = createApp(
+        getConvo as AllMethods['getConvo'],
+        makeStore(),
+        undefined,
+        isHumanResumeAllowed,
+        undefined,
+        getOwnedEventBinding as AllMethods['getOwnedAgentEventBinding'],
+      );
+      const response = request(app).post(path).send({ conversationId, actionId: 'action-1' });
+      return { response, getOwnedEventBinding, isHumanResumeAllowed };
+    }
+
+    it('lets the decision through, with the binding it looked up', async () => {
+      const { response, getOwnedEventBinding, isHumanResumeAllowed } = decide();
+      const { status, body } = await response;
+
+      expect(status).toBe(200);
+      expect(body).toMatchObject({
+        resolvedConversationId: conversationId,
+        parentConversationId: 'parent-conversation',
+        bindingId: binding.bindingId,
+        retention: { isTemporary: true },
+      });
+      const target = { tenantId: 'tenant-1', conversationId };
+      expect(isHumanResumeAllowed).toHaveBeenCalledWith({ ...target, userId: 'user-1' });
+      expect(getOwnedEventBinding).toHaveBeenCalledWith({ ...target, user: 'user-1' });
+    });
+
+    it.each([
+      ['a person who does not own the child', { owned: null }],
+      ['a child of another tenant', { owned: { ...child, tenantId: 'tenant-2' } as IConversation }],
+      ['a child that no event is bound to', { bound: false }],
+      ['a run that does not wait for this person', { paused: false }],
+      ['a new message instead of a decision', { path: '/chat' }],
+    ])('refuses %s', async (_label, input) => {
+      const { status, body } = await decide(input).response;
+      expect(status).toBe(409);
+      expect(body).toEqual({ error: CHILD_THREAD_READ_ONLY_ERROR });
     });
   });
 
@@ -288,6 +347,8 @@ describe('subagent child-thread write policy', () => {
       store,
       getEventBinding as AllMethods['getAgentEventBinding'],
       isHumanResumeAllowed,
+      undefined,
+      getEventBinding as AllMethods['getOwnedAgentEventBinding'],
     );
 
     const trigger = await request(testApp)
@@ -300,6 +361,53 @@ describe('subagent child-thread write policy', () => {
       .post('/resume')
       .send({ conversationId: 'child-conversation', actionId: 'action-1' });
 
+    expect(trigger.status).toBe(409);
+    expect(human.status).toBe(409);
+  });
+
+  it.each([
+    ['is of another tenant', 'tenant-2'],
+    ['has no tenant', undefined],
+  ])('rejects a binding that %s while the signed-in user has one', async (_label, tenantId) => {
+    const bindingId = `evtbind_${'d'.repeat(48)}`;
+    const child = {
+      ...childConversation(),
+      ...(tenantId && { tenantId }),
+      agentEventBinding: { bindingId, sourceKeyId: 'source-key', actorId: 'player' },
+    } as unknown as IConversation;
+    const getEventBinding = jest.fn(async () => ({
+      conversationId: child.conversationId,
+      agentId: child.agent_id,
+      ...(tenantId && { tenantId }),
+      binding: child.agentEventBinding,
+      lineage: child.subagentThread!,
+    }));
+    /** The parent is the user's own, so only the binding's tenant can refuse the turn. */
+    const getConvo = jest.fn(async (_user, conversationId) =>
+      conversationId === 'parent-conversation'
+        ? ({ conversationId, agent_id: 'parent-agent', tenantId: 'tenant-1' } as IConversation)
+        : child,
+    );
+    const testApp = createApp(
+      getConvo,
+      makeStore(),
+      getEventBinding as AllMethods['getAgentEventBinding'],
+      async () => true,
+      undefined,
+      getEventBinding as AllMethods['getOwnedAgentEventBinding'],
+    );
+
+    const trigger = await request(testApp)
+      .post('/chat')
+      .set('x-test-trigger', '1')
+      .set('x-lc-agent-event-binding', bindingId)
+      .set('x-lc-agent-event-source-key', 'source-key')
+      .send({ conversationId: 'child-conversation' });
+    const human = await request(testApp)
+      .post('/resume')
+      .send({ conversationId: 'child-conversation', actionId: 'action-1' });
+
+    expect(getEventBinding).toHaveBeenCalled();
     expect(trigger.status).toBe(409);
     expect(human.status).toBe(409);
   });

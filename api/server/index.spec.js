@@ -1,10 +1,16 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { promisify } = require('util');
 const express = require('express');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
+const { runGracefulShutdown } = require('@librechat/api');
+
+const mockTestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'librechat-index-test-'));
+const mockDistDir = path.join(mockTestRoot, 'dist');
+const mockFontsDir = path.join(mockTestRoot, 'fonts');
+const mockAssetsDir = path.join(mockTestRoot, 'assets');
 
 jest.mock('~/server/services/Config', () => ({
   attachAuditPolicy: (_req, _res, next) => next(),
@@ -12,11 +18,12 @@ jest.mock('~/server/services/Config', () => ({
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
+    config: {},
     paths: {
-      uploads: '/tmp',
-      dist: '/tmp/dist',
-      fonts: '/tmp/fonts',
-      assets: '/tmp/assets',
+      uploads: mockTestRoot,
+      dist: mockDistDir,
+      fonts: mockFontsDir,
+      assets: mockAssetsDir,
     },
     fileStrategy: 'local',
     imageOutputType: 'PNG',
@@ -39,11 +46,13 @@ jest.mock('~/config', () => ({
   createMCPServersRegistry: jest.fn(),
   createMCPManager: jest.fn().mockResolvedValue({
     getAppToolFunctions: jest.fn().mockResolvedValue({}),
+    disconnectAppServers: jest.fn().mockResolvedValue(undefined),
   }),
 }));
 
 jest.mock('~/server/services/Agents/triggers', () => ({
   initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
+  stopAgentTriggerService: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('~/server/services/Events/reconcile', () => ({
@@ -70,6 +79,9 @@ jest.mock(
       status: 'disabled',
       shutdown: jest.fn(),
     })),
+    protectChatReplayTelemetry: (_req, _res, next) => next(),
+    protectDetachedDispatchTelemetry: (_req, _res, next) => next(),
+    protectChatTelemetry: (loadConfig) => loadConfig,
     telemetryMiddleware: jest.fn((_req, _res, next) => next()),
     telemetryErrorMiddleware: jest.fn((err, _req, _res, next) => next(err)),
   }),
@@ -115,7 +127,7 @@ describe('Telemetry wiring', () => {
     expect(telemetryErrorMiddlewareIndex).toBeLessThan(errorControllerIndex);
   });
 
-  it('captures agent ingress before parsing and creates its recorder before auth routes', () => {
+  it('captures agent ingress before parsing but does not create a span before routing', () => {
     const ingressIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupIngressMiddleware);",
     );
@@ -125,15 +137,11 @@ describe('Telemetry wiring', () => {
     const recorderIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupTelemetryMiddleware);",
     );
-    const tracingIndex = source.indexOf('app.use(telemetry.telemetryMiddleware);');
-    const agentsRouteIndex = source.indexOf("app.use('/api/agents', routes.agents);");
 
     expect(ingressIndex).toBeGreaterThan(-1);
-    expect(recorderIndex).toBeGreaterThan(-1);
+    expect(recorderIndex).toBe(-1);
     expect(jsonParserIndex).toBeGreaterThan(-1);
     expect(ingressIndex).toBeLessThan(jsonParserIndex);
-    expect(tracingIndex).toBeLessThan(recorderIndex);
-    expect(recorderIndex).toBeLessThan(agentsRouteIndex);
   });
 });
 
@@ -202,10 +210,20 @@ describe('Startup readiness wiring', () => {
       ['experimental.js', experimental],
     ]) {
       const appConfigIndex = contents.indexOf('const appConfig = await getAppConfig(');
-      const socialLoginsIndex = contents.indexOf('await configureSocialLogins(app, appConfig);');
+      const socialLoginsIndex = contents.indexOf(
+        'await configureSocialLogins(app, appConfig, openIdReadiness);',
+      );
 
       expect([name, appConfigIndex > -1]).toEqual([name, true]);
       expect([name, socialLoginsIndex > appConfigIndex]).toEqual([name, true]);
+    }
+  });
+
+  it('delegates readiness settings to the TypeScript helper in both server entries', () => {
+    const experimental = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+
+    for (const contents of [source, experimental]) {
+      expect(contents).toMatch(/createServerReadinessSettings\(\s*appConfig\?\.config,/);
     }
   });
 
@@ -220,7 +238,7 @@ describe('Startup readiness wiring', () => {
   });
 
   it('configures generation streams before the server accepts requests', () => {
-    const streamConfigIndex = source.indexOf('configureGenerationStreams();');
+    const streamConfigIndex = source.indexOf('configureGenerationStreams(appConfig);');
     const listenIndex = source.indexOf('const server = app.listen');
     const postListenMcpIndex = source.indexOf('await initializeMCPs();');
 
@@ -345,15 +363,13 @@ describe('Server Configuration', () => {
   afterAll(() => {
     // Restore original fs.readFileSync
     fs.readFileSync = originalReadFileSync;
+    fs.rmSync(mockTestRoot, { recursive: true, force: true });
   });
 
   beforeAll(async () => {
     const bootDeadline = Date.now() + BOOT_TIMEOUT_MS;
     // Create the required directories and files for the test
-    const fs = require('fs');
-    const path = require('path');
-
-    const dirs = ['/tmp/dist', '/tmp/fonts', '/tmp/assets'];
+    const dirs = [mockDistDir, mockFontsDir, mockAssetsDir];
     dirs.forEach((dir) => {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
@@ -361,7 +377,7 @@ describe('Server Configuration', () => {
     });
 
     fs.writeFileSync(
-      path.join('/tmp/dist', 'index.html'),
+      path.join(mockDistDir, 'index.html'),
       '<!DOCTYPE html><html><head><title>LibreChat</title></head><body><div id="root"></div></body></html>',
     );
 
@@ -382,9 +398,7 @@ describe('Server Configuration', () => {
   }, BOOT_TIMEOUT_MS);
 
   afterAll(async () => {
-    if (server) {
-      await promisify(server.close).call(server);
-    }
+    await runGracefulShutdown(server);
     await mongoServer?.stop();
     await mongoose.disconnect();
     delete process.env.CUSTOM_FOOTER;

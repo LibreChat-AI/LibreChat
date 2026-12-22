@@ -1,7 +1,7 @@
 import { confirmRunGrantSchema, revokeRunGrantSchema } from 'librechat-data-provider';
 import type { RunGrantIdentity, ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { Response } from 'express';
-import type { RunGrantService } from './service';
+import type { GrantOfferOptions, RunGrantService } from './service';
 import type { ServerRequest } from '~/types';
 import { RunGrantError } from './service';
 
@@ -20,6 +20,8 @@ export function createRunGrantHandlers<
   resolveIdentity: (req: ServerRequest) => Promise<Identity | null>;
   /** Who a subject being created would act for, from the request that asks about it. */
   resolveDraft?: (req: ServerRequest) => Promise<Identity | null>;
+  /** A prospective edit uses its subject's standing offer with proposed scope. */
+  draftOptions?: (req: ServerRequest) => GrantOfferOptions & { stored?: boolean };
 }): RunGrantHandlers {
   const handler =
     (
@@ -50,8 +52,13 @@ export function createRunGrantHandlers<
   const { resolveDraft } = deps;
   return {
     ...(resolveDraft && {
-      draft: handler(async (_req, res, identity) => {
-        res.json(await deps.service.draft(identity));
+      draft: handler(async (req, res, identity) => {
+        const options = deps.draftOptions?.(req);
+        res.json(
+          await (options?.stored
+            ? deps.service.view(identity, options)
+            : deps.service.draft(identity, options)),
+        );
       }, resolveDraft),
     }),
     get: handler(async (_req, res, identity) => {

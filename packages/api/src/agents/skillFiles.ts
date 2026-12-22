@@ -8,8 +8,10 @@ import {
   type CodeEnvRefMap,
 } from 'librechat-data-provider';
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
+import type { SkillLearningMode } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type { SkillInstructionLocation } from './skills';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import {
   extractFileContent,
@@ -36,6 +38,7 @@ import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './cod
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
+import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
@@ -71,6 +74,8 @@ export interface PrimeSkillFilesParams {
   };
   skillFiles: SkillFileRecord[];
   req: ServerRequest;
+  /** Limits concurrent uploads. Every uploader of the process has to share one. */
+  uploadRegistry: CodeApiUploadRegistry;
   /** Optional operation-wide wait allowance shared by sibling skill primes. */
   rateLimitBudget?: CodeApiRateLimitBudget;
   /** Effective foreground cancellation signal for acquisition, waits, and transport. */
@@ -426,6 +431,7 @@ async function executePrimeSkillFiles(
     skill,
     skillFiles,
     req,
+    uploadRegistry,
     getStrategyFunctions,
     batchUploadCodeEnvFiles,
     getSessionInfo,
@@ -567,7 +573,7 @@ async function executePrimeSkillFiles(
   try {
     const uploadOptions = getCodeApiUploadOptions(req, executionRouteKey);
     const uploaded = await withCodeApiUploadRecovery({
-      registry: req.app.locals.codeApiUploadRegistry,
+      registry: uploadRegistry,
       scope: uploadOptions.scope,
       concurrency: uploadOptions.concurrency,
       label: `priming skill "${skill.name}"`,
@@ -702,14 +708,32 @@ async function executePrimeSkillFiles(
   }
 }
 
+/** A skill the current turn already loaded, as plain data. */
+export interface TurnSkill {
+  id: string;
+  name: string;
+  body: string;
+  /** Absent, like `fileCount`, when the listing the skill came from does not say. */
+  version?: number;
+  fileCount?: number;
+  frontmatter?: Record<string, unknown>;
+  source?: string;
+  author?: string;
+  learning?: SkillLearningMode;
+}
+
 export interface PrimeInvokedSkillsDeps {
   req: ServerRequest;
+  uploadRegistry: PrimeSkillFilesParams['uploadRegistry'];
   /** Effective cancellation signal for the historical priming operation. */
   signal?: AbortSignal;
   /** Raw message payload (before formatAgentMessages). Used to extract invoked skill names. */
   payload?: Array<Partial<{ role: string; content: unknown }>>;
   /** Explicit durable names used by a validated event-actor preflight. */
   skillNames?: readonly string[];
+  /** Skills this turn already loaded. A name among them uses that record without a second read,
+   *  so its files match the instructions even when a newer skill has the same name. */
+  resolvedSkills?: readonly TurnSkill[];
   accessibleSkillIds: Types.ObjectId[];
   /** `execute_code` capability flag for the run. When false, the batch-upload
    *  path is skipped entirely — skill bodies still reconstruct for history
@@ -725,7 +749,13 @@ export interface PrimeInvokedSkillsDeps {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
+    source?: string;
+    /** Any id type: the learning checks compare it as a string. */
+    author?: string | { toString(): string };
+    learning?: SkillLearningMode;
   } | null>;
+  /** The primary agent can author skill files; its history primes then carry the learning footer. */
+  skillAuthoringAvailable?: boolean;
   listSkillFiles: (skillId: Types.ObjectId | string) => Promise<SkillFileRecord[]>;
   getStrategyFunctions: PrimeSkillFilesParams['getStrategyFunctions'];
   batchUploadCodeEnvFiles: PrimeSkillFilesParams['batchUploadCodeEnvFiles'];
@@ -782,11 +812,23 @@ export async function primeInvokedSkills(
   }
 
   const skills = new Map<string, string>();
+  const accessible = new Map(deps.accessibleSkillIds.map((id) => [id.toString(), id]));
+  const loaded = new Map<string, TurnSkill>();
+  for (const skill of deps.resolvedSkills ?? []) {
+    if (!loaded.has(skill.name) && accessible.has(skill.id)) {
+      loaded.set(skill.name, skill);
+    }
+  }
 
-  // Phase 1: Resolve all skills in parallel (DB lookups)
+  // Phase 1: Resolve all skills in parallel (DB lookups, except for those already loaded)
   const resolveResults = await Promise.allSettled(
     Array.from(invokedSkills).map(async (skillName) => {
-      const skill = await deps.getSkillByName(skillName, deps.accessibleSkillIds);
+      const known = loaded.get(skillName);
+      if (known?.version != null && known.fileCount != null) {
+        return { ...known, _id: known.id, version: known.version, fileCount: known.fileCount };
+      }
+      const id = known && accessible.get(known.id);
+      const skill = await deps.getSkillByName(skillName, id ? [id] : deps.accessibleSkillIds);
       return skill ?? undefined;
     }),
   );
@@ -795,7 +837,7 @@ export async function primeInvokedSkills(
     body: string;
     name: string;
     frontmatter?: Record<string, unknown>;
-    _id: Types.ObjectId;
+    _id: Types.ObjectId | string;
     version: number;
     fileCount: number;
   }> = [];
@@ -804,8 +846,15 @@ export async function primeInvokedSkills(
   for (const r of resolveResults) {
     if (r.status === 'fulfilled' && r.value) {
       assertStoredSkillBodyAllowed(r.value, deps.req);
-      skills.set(r.value.name, formatSkillInstructions(r.value, instructionLocation));
+      const guidance = shouldGuideSkill({
+        req: deps.req,
+        skill: r.value,
+        authoring: deps.skillAuthoringAvailable === true,
+      });
+      skills.set(r.value.name, formatSkillInstructions(r.value, instructionLocation, { guidance }));
       resolvedSkills.push(r.value);
+      /** History primes resolve by name, so the gate checks the record that actually ran. */
+      noteSkillUsed(deps.req, r.value);
     } else if (r.status === 'rejected') {
       logger.warn('[primeInvokedSkills] Skill resolution failed:', getSafeErrorMetadata(r.reason));
     }
@@ -956,6 +1005,7 @@ export async function primeInvokedSkills(
           skill,
           skillFiles: files,
           req: deps.req,
+          uploadRegistry: deps.uploadRegistry,
           getStrategyFunctions: deps.getStrategyFunctions,
           batchUploadCodeEnvFiles: deps.batchUploadCodeEnvFiles,
           getSessionInfo: deps.getSessionInfo,

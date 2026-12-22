@@ -1,8 +1,14 @@
-import { Providers, initializeModel } from '@librechat/agents';
-import { EModelEndpoint, ReasoningEffort, validateAzureGroups } from 'librechat-data-provider';
+import { Providers, TitleMethod, initializeModel } from '@librechat/agents';
+import {
+  EModelEndpoint,
+  ReasoningEffort,
+  Verbosity,
+  validateAzureGroups,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { OpenAI } from 'openai';
 import type { OpenAIConfiguration, OAIClientOptions } from '~/types';
+import { prepareTitleClientOptions } from '~/agents/client';
 import { initializeOpenAI } from './initialize';
 import { getOpenAIConfig } from './config';
 
@@ -714,5 +720,174 @@ describe('Chat Completions reasoning effort', () => {
 
       expect(body).not.toHaveProperty('reasoning_effort');
     });
+  });
+});
+
+describe('Responses API text.format wire payload', () => {
+  const captureFetch = () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const paths: string[] = [];
+    const fetch: NonNullable<NonNullable<OpenAIConfiguration>['fetch']> = async (url, init) => {
+      const parsed = new URL(String(url));
+      paths.push(parsed.pathname);
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({
+        id: 'resp_local',
+        object: 'response',
+        status: 'completed',
+        model: 'local-model',
+        choices: [
+          { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
+        ],
+        output: [
+          {
+            type: 'message',
+            id: 'msg_local',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: '{"title":"Test"}', annotations: [] }],
+          },
+        ],
+        usage: { prompt_tokens: 4, completion_tokens: 2, input_tokens: 4, output_tokens: 2 },
+      });
+    };
+    return { bodies, paths, fetch };
+  };
+
+  it('sends text.format = { type: "text" } instead of an empty text object on /v1/responses', async () => {
+    const { bodies, paths, fetch } = captureFetch();
+    const { llmConfig, configOptions } = getOpenAIConfig(
+      'lm-studio',
+      {
+        streaming: false,
+        reverseProxyUrl: 'http://127.0.0.1:1234/v1',
+        modelOptions: { model: 'qwen2.5-7b', useResponsesApi: true },
+      },
+      'LM Studio',
+    );
+    const model = initializeModel({
+      provider: Providers.OPENAI,
+      clientOptions: {
+        ...llmConfig,
+        verbosity: undefined,
+        configuration: { ...configOptions, fetch },
+      },
+    });
+
+    await model.invoke('Hello');
+
+    expect(paths).toEqual(['/v1/responses']);
+    expect(bodies[0].text).toEqual({ format: { type: 'text' } });
+  });
+
+  it('preserves configured verbosity and structured text.format on the wire', async () => {
+    const { bodies, fetch } = captureFetch();
+    const { llmConfig, configOptions } = getOpenAIConfig(
+      'lm-studio',
+      {
+        streaming: false,
+        reverseProxyUrl: 'http://127.0.0.1:1234/v1',
+        modelOptions: { model: 'qwen2.5-7b', useResponsesApi: true, verbosity: Verbosity.low },
+        addParams: { text: { format: { type: 'json_object' } } },
+      },
+      'LM Studio',
+    );
+    const model = initializeModel({
+      provider: Providers.OPENAI,
+      clientOptions: {
+        ...llmConfig,
+        verbosity: undefined,
+        configuration: { ...configOptions, fetch },
+      },
+    });
+
+    await model.invoke('Return JSON');
+
+    expect(bodies[0].text).toEqual({
+      format: { type: 'json_object' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('leaves Chat Completions wire payloads without a text field', async () => {
+    const { bodies, paths, fetch } = captureFetch();
+    const { llmConfig, configOptions } = getOpenAIConfig(
+      'lm-studio',
+      {
+        streaming: false,
+        reverseProxyUrl: 'http://127.0.0.1:1234/v1',
+        modelOptions: { model: 'qwen2.5-7b', useResponsesApi: false },
+      },
+      'LM Studio',
+    );
+    const model = initializeModel({
+      provider: Providers.OPENAI,
+      clientOptions: {
+        ...llmConfig,
+        verbosity: undefined,
+        configuration: { ...configOptions, fetch },
+      },
+    });
+
+    await model.invoke('Hello');
+
+    expect(paths).toEqual(['/v1/chat/completions']);
+    expect(bodies[0]).not.toHaveProperty('text');
+  });
+
+  it('preserves json_schema on structured Responses title requests after prepareTitleClientOptions', async () => {
+    const { bodies, fetch } = captureFetch();
+    const { llmConfig, configOptions } = getOpenAIConfig(
+      'test-key',
+      {
+        streaming: true,
+        modelOptions: { model: 'gpt-5.6' },
+      },
+      EModelEndpoint.openAI,
+    );
+    const titleClientOptions = prepareTitleClientOptions({
+      llmConfig: llmConfig as Record<string, unknown>,
+      configOptions: { ...configOptions, fetch } as Record<string, unknown>,
+      titleMethod: TitleMethod.STRUCTURED,
+    });
+    const model = initializeModel({
+      provider: Providers.OPENAI,
+      clientOptions: {
+        ...(titleClientOptions as OAIClientOptions),
+        verbosity: undefined,
+      },
+    });
+    const structured = (
+      model as unknown as {
+        withStructuredOutput: (schema: Record<string, unknown>) => {
+          invoke: (input: string) => Promise<unknown>;
+        };
+      }
+    ).withStructuredOutput({
+      type: 'object',
+      properties: { title: { type: 'string' } },
+      required: ['title'],
+    });
+
+    await structured.invoke('Name this chat');
+
+    expect(bodies[0].text).toMatchObject({
+      format: { type: 'json_schema' },
+    });
+  });
+
+  it('stamps text.format on transformed Anthropic/Google custom endpoints when useResponsesApi is enabled', () => {
+    const { llmConfig } = getOpenAIConfig(
+      'test-key',
+      {
+        reverseProxyUrl: 'https://gateway.example/v1',
+        customParams: { defaultParamsEndpoint: EModelEndpoint.anthropic },
+        modelOptions: { model: 'claude-sonnet-4-5' },
+        addParams: { useResponsesApi: true },
+      },
+      'Gateway',
+    );
+
+    expect(llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
   });
 });

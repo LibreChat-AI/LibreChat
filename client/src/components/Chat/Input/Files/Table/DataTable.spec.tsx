@@ -11,6 +11,7 @@ jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
     ...actual,
+    apiBaseUrl: () => '/prefix',
     dataService: {
       ...actual.dataService,
       getFileDownload: jest.fn(),
@@ -62,7 +63,6 @@ function renderTable(overrides: Partial<Parameters<typeof DataTable>[0]> = {}) {
     context: undefined,
     onSourceChange: jest.fn(),
     onContextChange: jest.fn(),
-    onClearAllFilters: jest.fn(),
     sortBy: 'updatedAt' as FileListSortBy,
     sortOrder: 'desc' as FileListSortOrder,
     onSortChange: jest.fn(),
@@ -221,7 +221,7 @@ describe('File library DataTable', () => {
     const user = userEvent.setup();
     renderTable({ data: makeFiles(4), total: 4, hasNextPage: false });
     const actions0 = screen.getByRole('button', {
-      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
     });
     const checkbox1 = screen.getByRole('checkbox', {
       name: 'com_files_select_named:{"0":"Document 001.txt"}',
@@ -308,7 +308,7 @@ describe('File library DataTable', () => {
     expect(screen.queryAllByRole('menuitem', { hidden: true })).toHaveLength(0);
 
     const actionsTrigger = screen.getByRole('button', {
-      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"تقرير_المشروع_النهائي.pdf"}',
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"تقرير_المشروع_النهائي.pdf"}',
     });
     await user.click(actionsTrigger);
     expect(await screen.findByRole('menuitem', { name: 'com_ui_details' })).toBeVisible();
@@ -330,6 +330,17 @@ describe('File library DataTable', () => {
 
     expect(screen.getByRole('textbox', { name: 'com_files_filter' })).toHaveValue('doc');
     expect(screen.queryAllByRole('menu', { hidden: true })).toHaveLength(0);
+  });
+
+  it.each(['', '/prefix'])('offers downloads for code outputs stored under "%s"', async (base) => {
+    const user = userEvent.setup();
+    const [file] = makeFiles(1);
+    file.source = FileSources.execute_code;
+    file.filepath = `${base}/api/files/code/download/session-2/file-2?execution_profile=stateful`;
+    renderTable({ data: [file], total: 1 });
+
+    await user.click(screen.getByRole('button', { name: /com_files_action_for.*Document 000/ }));
+    expect(await screen.findByRole('menuitem', { name: 'com_ui_download' })).toBeVisible();
   });
 
   it('defers download queries until a row menu opens and runs download when clicked', async () => {
@@ -355,7 +366,7 @@ describe('File library DataTable', () => {
       expect(getDownload).not.toHaveBeenCalled();
 
       const actionsTrigger = screen.getByRole('button', {
-        name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+        name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
       });
       await user.click(actionsTrigger);
       const downloadItem = await screen.findByRole('menuitem', { name: 'com_ui_download' });
@@ -367,6 +378,126 @@ describe('File library DataTable', () => {
       getDownload.mockReset();
       window.URL.createObjectURL = originalCreateObjectURL;
       window.URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it('keeps the row menu trigger active while open and left-aligns all row menu items', async () => {
+    const user = userEvent.setup();
+    renderTable({ data: makeFiles(2), total: 2, hasNextPage: false });
+    const actionsTrigger = screen.getByRole('button', {
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
+    });
+    expect(actionsTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(actionsTrigger).toHaveClass('aria-expanded:bg-surface-hover-alt');
+
+    await user.click(actionsTrigger);
+    expect(actionsTrigger).toHaveAttribute('aria-expanded', 'true');
+
+    const details = await screen.findByRole('menuitem', { name: 'com_ui_details' });
+    const download = screen.getByRole('menuitem', { name: 'com_ui_download' });
+    const remove = screen.getByRole('menuitem', { name: 'com_ui_delete' });
+
+    for (const item of [details, download, remove]) {
+      expect(item).toHaveClass('justify-start', 'text-start', 'font-normal');
+      expect(item).not.toHaveClass('justify-center');
+    }
+    expect(details.tagName).toBe('BUTTON');
+    expect(remove.tagName).toBe('BUTTON');
+  });
+
+  it('distinguishes an empty file library from a search with no results', () => {
+    const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
+    expect(screen.getByText('com_files_empty_library')).toBeInTheDocument();
+    rerenderWith({ data: [], total: 0, hasNextPage: false, search: 'missing' });
+    expect(screen.getByText('com_files_no_results')).toBeInTheDocument();
+  });
+
+  it('aligns toolbar input, Filters, and Sort controls on the same border token, radius, and height', () => {
+    const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
+    const filterInput = screen.getByRole('textbox', { name: 'com_files_filter' });
+    const filtersButton = screen.getByRole('button', { name: 'com_files_filters' });
+    const sortButton = screen.getByRole('button', { name: 'com_ui_sort' });
+
+    for (const control of [filterInput, filtersButton, sortButton]) {
+      expect(control).toHaveClass(
+        'border',
+        'border-border-control',
+        'rounded-lg',
+        'h-theme-button-sm',
+      );
+      expect(control).not.toHaveClass('border-border-light');
+    }
+
+    expect(filtersButton).toBeDisabled();
+    expect(filtersButton).toHaveClass('disabled:opacity-100', 'disabled:text-text-primary/50');
+    expect(filtersButton).toHaveAttribute('aria-pressed', 'false');
+    expect(sortButton).not.toHaveAttribute('aria-pressed');
+
+    rerenderWith({ data: makeFiles(2), total: 2, source: FileSources.local });
+    const activeFilters = screen.getByRole('button', {
+      name: 'com_ui_filters_active:{"count":1}',
+    });
+    expect(activeFilters).toHaveAttribute('aria-pressed', 'true');
+    expect(activeFilters).toHaveClass(
+      'border',
+      'border-border-control',
+      'rounded-lg',
+      'h-theme-button-sm',
+    );
+  });
+
+  it('tracks the measured table header height in the full-width backdrop and hides it while loading', () => {
+    let observedHeight = 36;
+    let resizeCallback: ResizeObserverCallback | undefined;
+    const originalResizeObserver = window.ResizeObserver;
+    const originalHeaderRect = HTMLTableSectionElement.prototype.getBoundingClientRect;
+
+    HTMLTableSectionElement.prototype.getBoundingClientRect = function getHeaderRect() {
+      return {
+        width: 640,
+        height: observedHeight,
+        top: 0,
+        left: 0,
+        bottom: observedHeight,
+        right: 640,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+
+    window.ResizeObserver = class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback;
+      }
+
+      observe() {}
+
+      unobserve() {}
+
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const { rerenderWith } = renderTable({ data: [], total: 0, isLoading: true });
+      expect(screen.queryByTestId('files-table-header-backdrop')).toBeNull();
+
+      rerenderWith({ data: makeFiles(3), total: 3, isLoading: false });
+      const backdrop = screen.getByTestId('files-table-header-backdrop');
+      expect(backdrop).toHaveAttribute('aria-hidden', 'true');
+      expect(backdrop.style.height).toBe('36px');
+
+      observedHeight = 44;
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      });
+      expect(backdrop.style.height).toBe('44px');
+
+      rerenderWith({ data: [], total: 0, isLoading: true });
+      expect(screen.queryByTestId('files-table-header-backdrop')).toBeNull();
+    } finally {
+      window.ResizeObserver = originalResizeObserver;
+      HTMLTableSectionElement.prototype.getBoundingClientRect = originalHeaderRect;
     }
   });
 });

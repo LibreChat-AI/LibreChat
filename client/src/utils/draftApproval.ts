@@ -7,6 +7,8 @@ import { updateConvoInAllQueries } from './convos';
 type Approval = {
   mode?: CodeApprovalMode;
   id?: string;
+  savedSelection?: boolean;
+  selectionGenerationCreatedAt?: number;
   baseline?: { mode?: CodeApprovalMode; response?: string | null };
 };
 
@@ -91,16 +93,34 @@ export function settleDraftApproval(
   pick.baseline = { mode, response };
 }
 
-/** A saved-chat selection supersedes a draft pick without changing normal saved-chat writes. */
-export function updateAssignedApproval(
+/** Keep a saved chat's explicit choice until the server returns that choice. */
+export function recordSavedApproval(
   client: QueryClient,
   id: string,
   mode: CodeApprovalMode,
+  generationCreatedAt?: number,
 ): void {
-  const pick = assigned.get(client)?.get(id);
-  if (pick == null) return;
+  const pick = assigned.get(client)?.get(id) ?? { id };
   pick.mode = mode;
-  refreshDraftApproval(client, id);
+  pick.savedSelection = true;
+  pick.selectionGenerationCreatedAt = generationCreatedAt;
+  publish(client, pick);
+}
+
+export function readPendingApproval(
+  client: QueryClient,
+  id: string,
+  generationCreatedAt?: number | null,
+): CodeApprovalMode | undefined {
+  const pick = assigned.get(client)?.get(id);
+  if (
+    pick?.selectionGenerationCreatedAt != null &&
+    generationCreatedAt != null &&
+    generationCreatedAt > pick.selectionGenerationCreatedAt
+  ) {
+    return undefined;
+  }
+  return pick?.mode;
 }
 
 export function refreshDraftApproval(client: QueryClient, id: string): void {
@@ -137,7 +157,8 @@ export function mergeDraftApproval<T extends TConversation>(
   const baseline = pick.baseline;
   if (
     record.codeApprovalMode === pick.mode ||
-    (baseline != null &&
+    (!pick.savedSelection &&
+      baseline != null &&
       (record.codeApprovalMode !== baseline.mode ||
         (baseline.response !== undefined && response != null && response !== baseline.response)))
   ) {

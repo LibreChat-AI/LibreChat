@@ -117,4 +117,21 @@ describe('shared control keyboard focus', () => {
       expect(node).not.toHaveClass('outline-none');
     });
   });
+
+  it('omits row hover and focus-outline classes when TableRow is non-interactive', () => {
+    render(
+      <Table>
+        <TableBody>
+          <TableRow interactive={false} data-testid="empty-row">
+            <TableCell>empty</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>,
+    );
+
+    const row = screen.getByTestId('empty-row');
+    expect(row).not.toHaveClass('hover:bg-surface-hover');
+    expect(row).not.toHaveClass('focus-visible:outline-focus-outline');
+    expect(row.className).not.toMatch(/\bhover:/);
+  });
 });

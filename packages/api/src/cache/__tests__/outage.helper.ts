@@ -50,7 +50,7 @@ async function reservePorts(count: number): Promise<number[]> {
 }
 
 /** Real Redis behind a TCP fault boundary, including the port advertised to Cluster clients. */
-export async function startRedis(cluster: boolean) {
+export async function startRedis(cluster: boolean, { readyTimeoutMs = 5000 } = {}) {
   let upstreamPort = 0;
   const sockets = new Set<Socket>();
   let blocked = false;
@@ -200,7 +200,7 @@ export async function startRedis(cluster: boolean) {
             throw startupError;
           }
           return admin?.status === 'ready';
-        });
+        }, readyTimeoutMs);
         if (startupError) {
           throw startupError;
         }

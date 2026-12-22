@@ -1,10 +1,5 @@
 import { z } from 'zod';
-import {
-  getTenantId,
-  runAsSystem,
-  tenantStorage,
-  TransactionUnavailableError,
-} from '@librechat/data-schemas';
+import { getTenantId, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import {
   tenantIdSchema,
   sharedSlackRouteLookupSchema,
@@ -15,12 +10,15 @@ import type {
   SlackWorkspaceStorage,
   SlackDispatchStorage,
   SlackRouteStorage,
+  SlackUserPreferenceStorage,
   AgentChannelMethods,
 } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SharedSlackRoute } from 'librechat-data-provider';
 import type { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
+import type { SlackGatewayPulse } from './workspaceAdmin';
 import type { SlackWorkspaceFetch } from './workspaces';
+import type { ChannelAuthority } from './authority';
 import { decryptCredential } from '~/crypto/credentials';
 import { acceptsChannelServiceToken } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -52,9 +50,14 @@ export function createSlackDispatchHandlers(deps: {
   workspaces: SlackWorkspaceStorage;
   dispatch: SlackDispatchStorage;
   routes: SlackRouteStorage;
+  preferences?: SlackUserPreferenceStorage;
+  authority?: Pick<ChannelAuthority, 'resolveWorkspaceActor' | 'canViewAgent'>;
   channels: AgentChannelMethods;
   serviceToken: () => string | undefined;
   fetch: SlackWorkspaceFetch;
+  /** Records the gateway's check-in and a team's events for the workspace status. */
+  pulse?: Pick<SlackGatewayPulse, 'beat'>;
+  markEvent?: (workspaceId: string) => void;
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
 }): {
   bootstrap: RequestHandler;
@@ -85,12 +88,7 @@ export function createSlackDispatchHandlers(deps: {
         await action(req, res);
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        res.status(503).json({
-          error:
-            error instanceof TransactionUnavailableError
-              ? error.code
-              : 'slack_dispatch_unavailable',
-        });
+        res.status(503).json({ error: 'slack_dispatch_unavailable' });
       }
     };
   const enabled = (settings: Settings) =>
@@ -129,13 +127,16 @@ export function createSlackDispatchHandlers(deps: {
     });
   return {
     bootstrap: global(async (_req, res, { channels }) => {
-      const workers = channels.slackApp?.gateway;
-      if (!workers) {
+      const slack = channels.slackApp;
+      if (!slack) {
         res.sendStatus(404);
         return;
       }
       await prepare();
+      deps.pulse?.beat();
+      const workers = slack.gateway;
       res.json({
+        messageAdapter: slack.messageAdapter,
         gateway: channelGatewayWirePolicySchema.parse({
           ...channels,
           version: CHANNEL_GATEWAY_POLICY_VERSION,
@@ -170,39 +171,77 @@ export function createSlackDispatchHandlers(deps: {
         return;
       }
       await tenantStorage.run({ tenantId: workspace.tenantId }, async () => {
-        let channelId: string | null;
+        const isActiveWorkspaceChannel = (
+          channel: Awaited<ReturnType<typeof deps.channels.getAgentChannelMetadata>>,
+        ) => {
+          return (
+            channel?.type === 'slack' &&
+            channel.status === 'active' &&
+            channel.workspaceId === workspace.workspaceId &&
+            channel.credentialMode === 'per_user'
+          );
+        };
+        // Threads come from the Events API; the other targets come from interactions.
+        if (target.kind === 'thread') deps.markEvent?.(workspace.workspaceId);
+        let channelId: string | null = null;
         let retiredThread = false;
         if (target.kind === 'thread') {
-          channelId = await deps.dispatch.thread(
+          const threadChannelId = await deps.dispatch.thread(
             workspace.workspaceId,
             target.actorId,
             target.externalThreadKey,
           );
-          retiredThread = Boolean(channelId);
-          if (!channelId)
+          if (threadChannelId) {
+            retiredThread = true;
+            channelId = threadChannelId;
+          } else {
+            if (target.externalChannelId.startsWith('D') && deps.preferences && deps.authority) {
+              const key = {
+                tenantId: workspace.tenantId || '_',
+                workspaceId: workspace.workspaceId,
+                externalUserId: target.actorId,
+              };
+              const pref = await deps.preferences.read(key);
+              const actor = pref
+                ? await deps.authority.resolveWorkspaceActor({ ...key, teamId })
+                : null;
+              const channel = actor?.channels.find((item) => item.channelId === pref?.channelId);
+              if (
+                actor &&
+                actor.userId === pref?.userId &&
+                channel &&
+                isActiveWorkspaceChannel(channel) &&
+                (await deps.authority.canViewAgent(actor, channel.agentId))
+              ) {
+                res.json({
+                  kind: 'bound',
+                  workspaceId: workspace.workspaceId,
+                  tenantId: workspace.tenantId || '_',
+                  channelId: channel.channelId,
+                } satisfies SharedSlackRoute);
+                return;
+              }
+            }
             channelId =
               (await deps.routes.resolve(workspace.workspaceId, target.externalChannelId))
                 ?.channelId ?? null;
+          }
         } else if (target.kind === 'run')
           channelId = await deps.dispatch.run(workspace.workspaceId, target.runId);
         else if (target.kind === 'link') channelId = await deps.dispatch.link(target.linkId);
         else
           channelId = await deps.dispatch.message(workspace.workspaceId, target.externalMessageKey);
-        if (channelId) {
-          const channel = await deps.channels.getAgentChannelMetadata(channelId);
-          if (
-            channel?.status === 'active' &&
-            channel.workspaceId === workspace.workspaceId &&
-            channel.credentialMode === 'per_user'
-          ) {
-            res.json({
-              kind: 'bound',
-              workspaceId: workspace.workspaceId,
-              tenantId: workspace.tenantId || '_',
-              channelId,
-            } satisfies SharedSlackRoute);
-            return;
-          }
+        if (
+          channelId &&
+          isActiveWorkspaceChannel(await deps.channels.getAgentChannelMetadata(channelId))
+        ) {
+          res.json({
+            kind: 'bound',
+            workspaceId: workspace.workspaceId,
+            tenantId: workspace.tenantId || '_',
+            channelId,
+          } satisfies SharedSlackRoute);
+          return;
         }
         if (target.kind !== 'thread') {
           res.sendStatus(404);

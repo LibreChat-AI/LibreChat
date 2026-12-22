@@ -94,7 +94,9 @@ function DynamicTextarea({
               ? (localize(placeholder as TranslationKeys) ?? placeholder)
               : placeholder
           }
-          variant="field"
+          /** Filled like the other fields (`DynamicInput`, `DynamicTags`), so a textarea beside
+           *  them reads as one of the set instead of an empty outline. */
+          variant="field-filled"
           className={cn('max-h-[13.75rem] min-h-[4.75rem] resize-none py-2')}
         />
       </div>

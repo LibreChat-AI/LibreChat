@@ -34,6 +34,7 @@ jest.mock('~/hooks/MCP', () => {
     __esModule: true,
     useMCPIconMap: () => new Map(),
     useMCPServerNames: () => mcpServerNames,
+    useMCPTitleMap: () => new Map(),
   };
 });
 
@@ -1674,7 +1675,7 @@ describe('preparation labels across rendered tool cards', () => {
       (key) => key,
       [],
     );
-    expect(dispatched.text).toBe('com_assistants_running_var');
+    expect(dispatched.text).toBe('com_ui_running_var');
   });
 });
 

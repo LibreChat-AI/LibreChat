@@ -1,6 +1,10 @@
-import { logger } from '@librechat/data-schemas';
+import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  logger,
+} from '@librechat/data-schemas';
 import {
   whenFits,
+  MANUAL_SUBSCRIPTION_EVENT,
   Permissions,
   isAgentEventType,
   refusedPlaceholders,
@@ -8,12 +12,14 @@ import {
   subscriptionShape,
   supportsGroupWindow,
   placeholders,
+  canRunSubscriptionManually,
   subscriptionCreateSchema,
   subscriptionUpdateSchema,
   SUBSCRIPTION_RUNS_DEFAULT,
   SUBSCRIPTION_RULES_DEFAULT,
 } from 'librechat-data-provider';
 import type {
+  SubscriptionGrantStates,
   SubscriptionFilterKey,
   SubscriptionIdentity,
   SubscriptionFilters,
@@ -25,12 +31,14 @@ import type {
   ConnectionHookRefusal,
   ConnectionChoice,
   SubscriptionRun,
+  ManualSubscriptionRun,
   EventActivity,
   Subscription,
   Connection,
 } from 'librechat-data-provider';
 import type {
   EventLogCursor,
+  AgentTriggerDeliveryMethods,
   EventLogEntry,
   Subscriptions,
   Connections,
@@ -40,17 +48,19 @@ import type {
   AppConfig,
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import type { ResolveChatProjectContextDeps } from '~/projects/context';
+import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
+import type { AgentTriggerService } from '~/agents/triggers/service';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
-import type { ProjectsAccessDeps } from '~/projects/access';
 import type { AgentAccess } from '~/schedules/access';
+import type { SubscriptionHost } from './subject';
 import type { RunSettings } from './settings';
 import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
-import { isSameChatProjectTenant } from '~/projects/context';
+import { canOpenProject, canUseProjects } from '~/projects/access';
+import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { canUseProjects } from '~/projects/access';
+import { manualEnvelope } from './manual';
 import { RUN_DEFAULTS } from './settings';
 import { ACTOR_RULES } from './controls';
 import { preview } from './preview';
@@ -79,6 +89,9 @@ export type SubscriptionCode =
   | 'subscription_not_found'
   | 'subscription_conflict'
   | 'subscription_limit'
+  | 'subscription_manual_disabled'
+  | 'subscription_manual_ineligible'
+  | 'subscription_grant_required'
   | 'project_unavailable'
   | 'project_selection_unavailable'
   | 'agent_unavailable'
@@ -94,6 +107,9 @@ const statuses: Record<SubscriptionCode, number> = {
   subscription_not_found: 404,
   subscription_conflict: 409,
   subscription_limit: 409,
+  subscription_manual_disabled: 404,
+  subscription_manual_ineligible: 409,
+  subscription_grant_required: 403,
   project_unavailable: 404,
   project_selection_unavailable: 409,
   agent_unavailable: 403,
@@ -107,12 +123,16 @@ export interface SubscriptionHandlersDeps {
   connections: Pick<Connections, 'get' | 'list'>;
   /** The caller's access to an agent now. */
   access: (agentId: string, user: IUser) => Promise<AgentAccess>;
-  projects?: ProjectsAccessDeps & Pick<ResolveChatProjectContextDeps, 'getChatProject'>;
+  projects?: ProjectsAccessDeps & ProjectGrantDeps;
   getAppConfig?: (options: { baseOnly: true }) => Promise<AppConfig | undefined>;
   /** Who may start a run, for a subscription created without saying. Absent: `write`. */
   actors?: (user: IUser) => SubscriptionActors;
   /** The service that holds subscriptions' grants, built on first use. */
+  manual?: Pick<AgentTriggerService, 'enqueue'> & Pick<SubscriptionHost, 'checkManualGrant'>;
+  receipts?: AgentTriggerDeliveryMethods['getManualSubscriptionReceipts'];
   grants: () => RunGrantService<SubscriptionIdentity>;
+  /** The state of every grant one owner's subscriptions hold, read together. */
+  grantStates: SubscriptionHost['grantStates'];
   /**
    * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
    * record here at all. Absent, no run is listed and the list says nothing of the record.
@@ -129,7 +149,8 @@ export interface SubscriptionHandlersDeps {
    * Absent, or without `rules`, the defaults every deployment starts with.
    */
   bounds?: () => Promise<
-    Pick<RunSettings, 'listed'> & Partial<Pick<RunSettings, 'rules' | 'activity'>>
+    Pick<RunSettings, 'listed'> &
+      Partial<Pick<RunSettings, 'rules' | 'activity'>> & { manualRuns?: boolean }
   >;
   /**
    * Whether the user may use a connection: it is shared with them. A connection they may not
@@ -179,7 +200,9 @@ export interface SubscriptionHandlers {
   update: (req: ServerRequest, res: Response) => Promise<void>;
   remove: (req: ServerRequest, res: Response) => Promise<void>;
   /** The latest runs of the caller's subscription in the request's path, the latest first. */
+  run: (req: ServerRequest, res: Response) => Promise<void>;
   runs: (req: ServerRequest, res: Response) => Promise<void>;
+  receipt: (req: ServerRequest, res: Response) => Promise<void>;
   connections: (req: ServerRequest, res: Response) => Promise<void>;
   /** What the caller's subscription's latest events did, the latest first. */
   activity: (req: ServerRequest, res: Response) => Promise<void>;
@@ -194,6 +217,8 @@ export interface SubscriptionHandlers {
   test: (req: ServerRequest, res: Response) => Promise<void>;
   /** The grant of the caller's subscription in the request's path: read, confirm, revoke. */
   grant: Pick<RunGrantHandlers, 'get' | 'confirm' | 'revoke'>;
+  /** The state of the grant each of the caller's subscriptions holds, in one request. */
+  grants: (req: ServerRequest, res: Response) => Promise<void>;
 }
 
 class Refusal extends Error {
@@ -223,16 +248,24 @@ function count(limit: unknown, most: number): number {
 }
 
 /** One run as its owner is shown it, or nothing for a row that names no delivery or time. */
-function shown(run: Awaited<ReturnType<TriggerRuns['recent']>>[number]): SubscriptionRun[] {
+function shown(
+  run: Awaited<ReturnType<TriggerRuns['recent']>>[number],
+  receipt?: ManualSubscriptionRun,
+): SubscriptionRun[] {
   const key = run.delivery?.key;
   if (!key || run.firedAt == null) return [];
+  const manual = run.manualAdmitted != null;
+  if (run.manualAdmitted === false && run.status === 'started') return [];
+  const conversationId = manual
+    ? receipt?.status === 'admitted' && receipt.conversationId
+    : run.conversationId;
   return [
     {
       key,
       status: run.status,
       firedAt: new Date(run.firedAt).toISOString(),
       ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
-      ...(run.conversationId && { conversationId: run.conversationId }),
+      ...(conversationId && { conversationId }),
       ...(run.reply != null && {
         reply: {
           status: run.reply.state,
@@ -249,7 +282,18 @@ type DeliveredRun = Awaited<ReturnType<TriggerRuns['delivered']>>[number]['run']
  * One log entry as its reader is shown it, with the run it started where one is on record. A
  * list across subscriptions also names the subscription and its agent.
  */
-function activityOf(entry: EventLogEntry, run?: DeliveredRun, across = false): EventActivity {
+function activityOf(
+  entry: EventLogEntry,
+  run?: DeliveredRun,
+  across = false,
+  receipt?: ManualSubscriptionRun,
+  ownChat = true,
+): EventActivity {
+  // A reserved row is not evidence of admission. A failed receipt can still have a run
+  // that settled after an ambiguous handoff; preserve that outcome but not a provisional link.
+  const manual = entry.type === MANUAL_SUBSCRIPTION_EVENT;
+  if (manual && receipt?.status !== 'admitted' && run?.status === 'started') run = undefined;
+  const unconfirmed = manual && receipt?.status === 'unconfirmed' && run == null;
   return {
     ...(across && { subscription: entry.subscription, agentId: entry.agentId }),
     id: entry.key,
@@ -259,7 +303,8 @@ function activityOf(entry: EventLogEntry, run?: DeliveredRun, across = false): E
     ...(entry.label != null && { label: entry.label }),
     ...(entry.url != null && { url: entry.url }),
     ...(entry.actor != null && { actor: entry.actor }),
-    outcome: entry.outcome,
+    outcome: unconfirmed ? 'failed' : entry.outcome,
+    ...(unconfirmed && { reason: 'manual_unconfirmed' }),
     ...(entry.mode != null && { mode: entry.mode }),
     ...(entry.reason != null && CODE.test(entry.reason) && { reason: entry.reason }),
     ...(entry.rule != null && { rule: entry.rule }),
@@ -267,7 +312,9 @@ function activityOf(entry: EventLogEntry, run?: DeliveredRun, across = false): E
       run: {
         status: run.status,
         ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
-        ...(run.conversationId && { conversationId: run.conversationId }),
+        ...(manual
+          ? ownChat && receipt?.status === 'admitted' && { conversationId: receipt.conversationId }
+          : run.conversationId && { conversationId: run.conversationId }),
         // How posting its answer back went: the run's after-the-run step, shown with it.
         ...(run.reply != null && {
           reply: {
@@ -420,12 +467,11 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       throw new Refusal('project_selection_unavailable');
     const projects = deps.projects;
     if (projects == null) throw new Refusal('project_unavailable');
-    const [allowed, project] = await Promise.all([
+    const [allowed, open] = await Promise.all([
       canUseProjects(user, Permissions.USE, projects),
-      projects.getChatProject(user.id, id),
+      canOpenProject(user, id, projects),
     ]);
-    if (!allowed || project == null || !isSameChatProjectTenant(project.tenantId, user.tenantId))
-      throw new Refusal('project_unavailable');
+    if (!allowed || !open) throw new Refusal('project_unavailable');
   }
 
   /** The caller's subscription by id in their tenant, or `null`. */
@@ -514,6 +560,17 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       .map(({ id }) => id);
   };
 
+  const readReceipts = async (page: EventLogEntry[], user: IUser, owner?: string) => {
+    const keys = page.flatMap(({ type, delivery }) =>
+      type === MANUAL_SUBSCRIPTION_EVENT && delivery != null ? [delivery] : [],
+    );
+    const rows =
+      keys.length > 0
+        ? await deps.receipts?.(keys, { tenantId: user.tenantId ?? null, owner })
+        : [];
+    return new Map(rows?.map(({ key, receipt }) => [key, receipt] as const));
+  };
+
   /**
    * A page of log entries across subscriptions, each with the run it started. A run is kept
    * under its subscription and owner, so runs are read once per pair on the page, in parallel.
@@ -551,7 +608,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       pairs.set(pair, found);
     }
     const tenantId = req.user.tenantId ?? null;
-    const read = await Promise.all(
+    const read = Promise.all(
       [...pairs.entries()].map(async ([pair, { subscription, owner, keys }]) => {
         const runs =
           (await deps.runs?.delivered?.(
@@ -561,7 +618,11 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         return runs.map(({ key, run }) => [`${pair}\u0000${key}`, run] as const);
       }),
     );
-    const byKey = new Map(read.flat());
+    const [runs, receipts] = await Promise.all([
+      read,
+      readReceipts(page, req.user, 'owner' in scope ? scope.owner : undefined),
+    ]);
+    const byKey = new Map(runs.flat());
     const next = entries.length > size ? page[page.length - 1] : undefined;
     res.json({
       activity: page.map((entry) =>
@@ -571,6 +632,8 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
             ? byKey.get(`${entry.subscription}\u0000${entry.user}\u0000${entry.delivery}`)
             : undefined,
           true,
+          entry.delivery != null ? receipts.get(entry.delivery) : undefined,
+          entry.user === req.user.id,
         ),
       ),
       ...(next != null && { next: cursorOf(next) }),
@@ -586,10 +649,10 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       // Whether a run can be put on record is the deployment's, not a subscription's: it is
       // read beside the list, and once it holds it is remembered and costs nothing. So are
       // the actor rules an event can be held to, which the list says for the same reason.
-      const [listed, recorded, limit] = await Promise.all([
+      const [listed, recorded, bounds] = await Promise.all([
         deps.subscriptions.list(req.user.id, agentId),
         deps.runs?.recorded(),
-        rules(),
+        deps.bounds?.(),
       ]);
       const subscriptions = listed.filter(
         (subscription) => (subscription.tenantId ?? null) === tenantId,
@@ -599,9 +662,65 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         ...(recorded != null && { recorded }),
         actors: [...ACTOR_RULES],
         placeholders: true,
-        rules: limit,
+        rules: bounds?.rules ?? SUBSCRIPTION_RULES_DEFAULT,
         reply: true,
+        ...(deps.manual && bounds?.manualRuns === true && { manualRuns: true }),
       });
+    }),
+
+    run: handler(async (req, res) => {
+      const manual = deps.manual;
+      if (!manual) throw new Refusal('subscription_manual_disabled');
+      const body: unknown = req.body;
+      if (
+        body == null ||
+        typeof body !== 'object' ||
+        Array.isArray(body) ||
+        Object.keys(body).length !== 1 ||
+        !('expectedRevision' in body) ||
+        typeof body.expectedRevision !== 'number' ||
+        !Number.isSafeInteger(body.expectedRevision) ||
+        body.expectedRevision < 0
+      )
+        throw new Refusal('subscription_invalid');
+      const [current, config] = await Promise.all([mine(req), eventConfig()]);
+      if (config?.enabled !== true || config.manualRuns !== true)
+        throw new Refusal('subscription_manual_disabled');
+      if (!current || current.user !== req.user.id) throw new Refusal('subscription_not_found');
+      if (current.revision !== body.expectedRevision) throw new Refusal('subscription_conflict');
+      if (!canRunSubscriptionManually(current)) throw new Refusal('subscription_manual_ineligible');
+      const [access, hasGrant] = await Promise.all([
+        deps.access(current.agentId, req.user),
+        manual.checkManualGrant(current).then(
+          () => true,
+          (error: unknown) => {
+            if (error instanceof RunGrantPolicyError) return false;
+            throw error;
+          },
+        ),
+      ]);
+      if (access !== 'ok') throw new Refusal('agent_unavailable');
+      if (!hasGrant) throw new Refusal('subscription_grant_required');
+      const { deliveryKey } = await manual.enqueue(manualEnvelope(current), {
+        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+      });
+      res.status(202).json({ key: deliveryKey });
+    }),
+
+    receipt: handler(async (req, res) => {
+      const { key } = req.params as { key?: string };
+      if (key == null || !/^trigger_[a-f0-9]{64}$/.test(key))
+        throw new Refusal('subscription_not_found');
+      const current = await mine(req);
+      if (!current) throw new Refusal('subscription_not_found');
+      const [row] =
+        (await deps.receipts?.([key], {
+          tenantId: req.user.tenantId ?? null,
+          owner: req.user.id,
+          subscription: current.id,
+        })) ?? [];
+      if (!row) throw new Refusal('subscription_not_found');
+      res.set('Cache-Control', 'no-store').json(row.receipt);
     }),
 
     runs: handler(async (req, res) => {
@@ -617,7 +736,20 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         },
         limit,
       );
-      res.json({ runs: (runs ?? []).flatMap(shown) });
+      const keys = runs?.flatMap((run) =>
+        run.manualAdmitted === true && run.delivery.key != null ? [run.delivery.key] : [],
+      );
+      const receipts = keys?.length
+        ? await deps.receipts?.(keys, {
+            tenantId: req.user.tenantId ?? null,
+            owner: req.user.id,
+            subscription: current.id,
+          })
+        : undefined;
+      const byKey = new Map(receipts?.map(({ key, receipt }) => [key, receipt]));
+      res.json({
+        runs: (runs ?? []).flatMap((run) => shown(run, byKey.get(run.delivery.key ?? ''))),
+      });
     }),
 
     create: handler(async (req, res) => {
@@ -741,22 +873,28 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         )) ?? [];
       const page = entries.slice(0, size);
       const keys = page.flatMap((entry) => (entry.delivery != null ? [entry.delivery] : []));
-      const runs =
+      const read =
         keys.length === 0
           ? []
-          : ((await deps.runs?.delivered?.(
+          : deps.runs?.delivered?.(
               {
                 subject: { kind: 'subscription', id: current.id },
                 owner: req.user.id,
                 tenantId: req.user.tenantId ?? null,
               },
               keys,
-            )) ?? []);
-      const byKey = new Map(runs.map(({ key, run }) => [key, run] as const));
+            );
+      const [runs, receipts] = await Promise.all([read, readReceipts(page, req.user, req.user.id)]);
+      const byKey = new Map((runs ?? []).map(({ key, run }) => [key, run] as const));
       const next = entries.length > size ? page[page.length - 1] : undefined;
       res.json({
         activity: page.map((entry) =>
-          activityOf(entry, entry.delivery != null ? byKey.get(entry.delivery) : undefined),
+          activityOf(
+            entry,
+            entry.delivery != null ? byKey.get(entry.delivery) : undefined,
+            false,
+            entry.delivery != null ? receipts.get(entry.delivery) : undefined,
+          ),
         ),
         ...(next != null && { next: cursorOf(next) }),
       });
@@ -806,6 +944,13 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       res.json({ connections });
     }),
 
+    grants: handler(async (req, res) => {
+      const states = await deps.grantStates({
+        ownerId: req.user.id,
+        tenantId: req.user.tenantId ?? null,
+      });
+      res.json({ states } satisfies SubscriptionGrantStates);
+    }),
     grant: {
       get: (req, res) => grants().get(req, res),
       confirm: (req, res) => grants().confirm(req, res),

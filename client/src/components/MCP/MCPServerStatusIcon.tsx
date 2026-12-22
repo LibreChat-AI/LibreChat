@@ -96,20 +96,20 @@ interface CompactStatusDotProps {
   isInitializing: boolean;
 }
 
-function CompactStatusDot({ serverStatus, isInitializing }: CompactStatusDotProps) {
+export function CompactStatusDot({ serverStatus, isInitializing }: CompactStatusDotProps) {
   if (isInitializing) {
     return (
       /** `status-info` rather than `-strong`: the strong slot is a neutral grey
        *  in both standard palettes, so using it turned this blue dot grey. The
        *  pulse takes the on-status ink so it inverts with the fill. */
-      <div className="border-surface-secondary bg-status-info flex size-3.5 items-center justify-center rounded-full border-2">
-        <div className="bg-text-on-status size-1.5 animate-pulse rounded-full" />
-      </div>
+      <span className="border-surface-secondary bg-status-info flex size-3.5 items-center justify-center rounded-full border-2">
+        <span className="bg-text-on-status size-1.5 animate-pulse rounded-full" />
+      </span>
     );
   }
 
   return (
-    <div
+    <span
       className={cn(
         'border-surface-secondary size-3 rounded-full border-2',
         getMCPStatusColor(serverStatus),
@@ -164,7 +164,7 @@ function ConnectingSpinner({ serverName }: { serverName: string }) {
   );
 }
 
-/** Connect button - shown for disconnected/error states. Uses PlugZap icon. */
+/** Connect button - shown for disconnected/error states without custom vars. Uses PlugZap icon. */
 function ConnectButton({ serverName, onConfigClick }: StatusIconProps) {
   return (
     <Button
@@ -179,7 +179,7 @@ function ConnectButton({ serverName, onConfigClick }: StatusIconProps) {
   );
 }
 
-/** Configure button - shown for connected servers with custom vars. Uses KeyRound icon. */
+/** Configure button - shown for settled servers with custom vars. Uses KeyRound icon. */
 function ConfigureButton({ serverName, onConfigClick }: StatusIconProps) {
   return (
     <Button

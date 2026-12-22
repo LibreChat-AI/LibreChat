@@ -13,7 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { applySkip, estimate, fileSeconds, listedFiles, partition } from './playwright-shards.mjs';
+import { estimate, fileSeconds, listedFiles, partition } from './playwright-shards.mjs';
 
 const script = fileURLToPath(new URL('./playwright-shards.mjs', import.meta.url));
 const scriptsDir = fileURLToPath(new URL('.', import.meta.url));
@@ -42,7 +42,7 @@ function scratch(t) {
   return dir;
 }
 
-function plan(t, { files, timings, shard, reserve = '', skip = '' }) {
+function plan(t, { files, timings, shard, reserve = '' }) {
   const dir = scratch(t);
   writeFileSync(join(dir, 'list.json'), JSON.stringify(listing(files)));
   writeFileSync(join(dir, 'timings.json'), JSON.stringify({ files: timings }));
@@ -60,8 +60,6 @@ function plan(t, { files, timings, shard, reserve = '', skip = '' }) {
       shard,
       '--reserve',
       reserve,
-      '--skip',
-      skip,
       '--out',
       out,
     ],
@@ -154,36 +152,6 @@ test('a reservation hands the reserved shard less of the suite', () => {
   assert.deepEqual(reserved.shards.flat().sort(), Object.keys(suite).sort());
 });
 
-test('graduated skips leave the pool before planning, and never empty it', (t) => {
-  const counts = listedFiles(listing(suite));
-  const skipped = applySkip(counts, 'specs/mock/b.spec.ts specs/mock/unknown.spec.ts');
-  assert.equal(skipped.dropped, 1);
-  assert.equal(skipped.counts.has('b.spec.ts'), false);
-  assert.equal(applySkip(counts, 'specs/mock/unknown.spec.ts').dropped, 0);
-  const everything = Object.keys(suite)
-    .map((file) => `specs/mock/${file}`)
-    .join(' ');
-  assert.equal(applySkip(counts, everything).counts, counts);
-
-  const seen = [];
-  for (const shard of ['1/2', '2/2']) {
-    const result = plan(t, {
-      files: suite,
-      timings: recorded,
-      shard,
-      skip: 'specs/mock/f.spec.ts',
-    });
-    assert.match(result.stdout, /codegraph-e2e-skip: dropped 1 graduated specs/);
-    seen.push(...result.files);
-  }
-  assert.deepEqual(
-    seen.sort(),
-    Object.keys(suite)
-      .filter((file) => file !== 'f.spec.ts')
-      .sort(),
-  );
-});
-
 test('a listing with load errors, or a malformed shard, fails the plan', (t) => {
   assert.throws(
     () => listedFiles({ errors: [{ message: 'SyntaxError' }], suites: [] }),
@@ -248,12 +216,15 @@ function shardStep(shard) {
  */
 function runStep(
   t,
-  { files, shard, reserve = '', skip = '', status = 0, config = 'e2e/playwright.config.mock.ts' },
+  { files, shard, reserve = '', status = 0, config = 'e2e/playwright.config.mock.ts' },
 ) {
   const dir = scratch(t);
   mkdirSync(join(dir, '.github', 'scripts'), { recursive: true });
   copyFileSync(script, join(dir, '.github', 'scripts', 'playwright-shards.mjs'));
   writeFileSync(join(dir, 'listing.json'), JSON.stringify(listing(files)));
+  /** The file the shard's timings step resolved; the step hands the run step its path. */
+  const timings = join(dir, 'timings.json');
+  writeFileSync(timings, JSON.stringify({ files: recorded }));
   mkdirSync(join(dir, 'bin'));
   const npx = join(dir, 'bin', 'npx');
   writeFileSync(
@@ -281,10 +252,9 @@ function runStep(
       env: {
         ...process.env,
         PATH: [join(dir, 'bin'), dirname(process.execPath), process.env.PATH].join(delimiter),
-        E2E_SKIP: skip,
         E2E_SHARD_RESERVE: reserve,
         E2E_CONFIG: config,
-        E2E_SHARD_TIMINGS: JSON.stringify({ files: recorded }),
+        E2E_SHARD_TIMINGS: timings,
       },
     },
   );

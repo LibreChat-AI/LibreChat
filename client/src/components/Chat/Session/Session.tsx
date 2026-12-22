@@ -49,7 +49,7 @@ function Session({
   autoOpen?: boolean;
   /**
    * Whether the conversation's files are listed. Off where leaving one out would change nothing:
-   * an assistants thread keeps its own copy of every attachment upstream.
+   * historical conversations may carry attachments only in saved messages.
    */
   files?: boolean;
 }) {

@@ -334,7 +334,7 @@ export default function Search() {
           {resultsAnnouncement}
         </div>
         <div className="bg-surface-canvas absolute inset-0 flex items-center justify-center">
-          <EmptyState icon={SearchX} description={localize('com_ui_nothing_found')} />
+          <EmptyState icon={SearchX} title={localize('com_ui_nothing_found')} />
         </div>
       </>
     );

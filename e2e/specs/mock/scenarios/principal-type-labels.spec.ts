@@ -1,5 +1,6 @@
 import { ObjectId } from 'mongodb';
 import { expect, test } from '@playwright/test';
+import type { TPrincipalSearchResponse } from 'librechat-data-provider';
 import type { Locator, Page } from '@playwright/test';
 import { clickHouseTheme } from '../../../../packages/client/src/theme/themes/clickhouse';
 import { getSecondaryE2EUser } from '../../../setup/users.mock';
@@ -43,7 +44,7 @@ const WCAG_MARK_MIN = 3;
 /** ClickHouse light holds Click UI's text.muted and chart hues, which sit under the WCAG floors by owner decision (4.05:1 text, 1.19:1 mark at the lowest). */
 const CLICK_UI_TEXT_MIN = 4;
 const CLICK_UI_MARK_MIN = 1.1;
-const SEARCH_LABEL = 'Search for people or groups by name or email';
+const SEARCH_LABEL = 'Search people or groups';
 
 /**
  * Mirrors `clickhouse-theme.spec.ts`'s URL-param bridge, extended with a second
@@ -228,6 +229,22 @@ async function ensureSecondaryUser(): Promise<{ name: string; email: string }> {
   return secondary;
 }
 
+/** The picker's search response for exactly `query`. Waiting on it separates the three ways
+ *  an option can fail to show: the picker never sent the search, the server did not return the
+ *  principal, or the list did not render what came back. */
+function waitForPrincipalSearch(page: Page, query: string) {
+  return page.waitForResponse(
+    (response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname.endsWith('/api/permissions/search-principals') &&
+        url.searchParams.get('q') === query
+      );
+    },
+    { timeout: 10000 },
+  );
+}
+
 /** Makes the sole rendered option the active descendant (`data-active-item`),
  *  the same roving-focus mechanism `model-selector-search.spec.ts` drives with
  *  repeated `ArrowDown` presses from the search box. */
@@ -278,10 +295,23 @@ test.describe('people picker principal type badges', () => {
           await expect(search).toBeVisible();
 
           for (const { type, label, query } of queries) {
+            const searched = waitForPrincipalSearch(page, query);
             await search.fill(query);
-            /** The picker debounces the query and keeps the previous result on
-             *  screen until the new one lands, so wait for this query's own
-             *  option (its name and its type label) before reading any paint. */
+            const response = await searched;
+            expect(response.ok(), `search for "${query}" should succeed`).toBe(true);
+            const { results } = (await response.json()) as TPrincipalSearchResponse;
+            expect(
+              results.some(
+                (result) =>
+                  result.type === type &&
+                  result.name?.toLowerCase().includes(query.toLowerCase()) === true,
+              ),
+              `search for "${query}" should return the ${type}`,
+            ).toBe(true);
+
+            /** The picker keeps the previous result on screen until the new one
+             *  renders, so wait for this query's own option (its name and its
+             *  type label) before reading any paint. */
             const listbox = page.getByRole('listbox');
             await expect(listbox).toBeVisible();
             await expect(search).toHaveAttribute(

@@ -4,14 +4,15 @@ import * as Ariakit from '@ariakit/react';
 import { useFormContext } from 'react-hook-form';
 import { SharePointIcon, DropdownPopup } from '@librechat/client';
 import { EModelEndpoint, EToolResources, AgentCapabilities } from 'librechat-data-provider';
+import type { SharePointFile } from '~/data-provider/Files/sharepoint';
 import type { ExtendedFile, AgentForm } from '~/common';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
 import FileRow, { FileRowWrapper } from '~/components/Chat/Input/Files/FileRow';
 import { useFileHandlingNoChatContext } from '~/hooks/Files/useFileHandling';
 import { useAgentFileConfig, useLocalize, useLazyEffect } from '~/hooks';
+import useSharePointEnabled from '~/hooks/Files/useSharePointEnabled';
 import DropzoneContent, { dropzoneClassName } from './UploadDropzone';
 import { SharePointPickerDialog } from '~/components/SharePoint';
-import { useGetStartupConfig } from '~/data-provider';
 import SectionHeader from './SectionHeader';
 import { isEphemeralAgent } from '~/common';
 
@@ -32,8 +33,6 @@ function FileSearch({
   const [isPopoverActive, setIsPopoverActive] = useState(false);
   const [isSharePointDialogOpen, setIsSharePointDialogOpen] = useState(false);
 
-  // Get startup configuration for SharePoint feature flag
-  const { data: startupConfig } = useGetStartupConfig();
   const { endpointFileConfig, providerValue, endpointType } = useAgentFileConfig();
   const endpointOverride = providerValue || EModelEndpoint.agents;
 
@@ -47,16 +46,15 @@ function FileSearch({
     fileHandlingState,
   );
 
-  const { handleSharePointFiles, isProcessing, downloadProgress } =
-    useSharePointFileHandlingNoChatContext(
-      {
-        additionalMetadata: { agent_id, tool_resource: EToolResources.file_search },
-        endpointOverride,
-        endpointTypeOverride: endpointType,
-        fileSetter: setFiles,
-      },
-      fileHandlingState,
-    );
+  const { handleSharePointFiles } = useSharePointFileHandlingNoChatContext(
+    {
+      additionalMetadata: { agent_id, tool_resource: EToolResources.file_search },
+      endpointOverride,
+      endpointTypeOverride: endpointType,
+      fileSetter: setFiles,
+    },
+    fileHandlingState,
+  );
 
   useLazyEffect(
     () => {
@@ -69,7 +67,7 @@ function FileSearch({
   );
 
   const isUploadDisabled = endpointFileConfig?.disabled ?? false;
-  const sharePointEnabled = startupConfig?.sharePointFilePickerEnabled;
+  const sharePointEnabled = useSharePointEnabled();
   const disabledUploadButton = isEphemeralAgent(agent_id);
 
   const enableFileSearch = () =>
@@ -82,16 +80,11 @@ function FileSearch({
     handleFileChange(event);
   };
 
-  const handleSharePointFilesSelected = async (sharePointFiles: any[]) => {
-    try {
-      await handleSharePointFiles(sharePointFiles);
-      if (sharePointFiles.length > 0) {
-        enableFileSearch();
-      }
-      setIsSharePointDialogOpen(false);
-    } catch (error) {
-      console.error('SharePoint file processing error:', error);
+  const handleSharePointFilesSelected = (sharePointFiles: SharePointFile[]) => {
+    if (sharePointFiles.length > 0) {
+      enableFileSearch();
     }
+    void handleSharePointFiles(sharePointFiles);
   };
   if (isUploadDisabled) {
     return null;
@@ -131,7 +124,7 @@ function FileSearch({
     <div className="w-full">
       {showHeader && (
         <SectionHeader
-          title={localize('com_assistants_file_search')}
+          title={localize('com_ui_tool_name_file_search')}
           info={localize('com_agents_file_search_info')}
         />
       )}
@@ -189,8 +182,6 @@ function FileSearch({
         onOpenChange={setIsSharePointDialogOpen}
         onFilesSelected={handleSharePointFilesSelected}
         disabled={disabledUploadButton}
-        isDownloading={isProcessing}
-        downloadProgress={downloadProgress}
         maxSelectionCount={endpointFileConfig?.fileLimit}
       />
     </div>

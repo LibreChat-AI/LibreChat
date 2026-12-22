@@ -1,0 +1,18 @@
+{
+  "policyVersion": 1,
+  "sinks": [
+    { "id": "otel-traces", "route": "host.otlp.traces", "protectedWrite": "withheld" },
+    { "id": "otel-logs", "route": "host.otlp.logs", "protectedWrite": "withheld" },
+    { "id": "winston", "route": "host.winston", "protectedWrite": "withheld" },
+    {
+      "id": "central-traces",
+      "route": "sdk.langfuse.traces.central",
+      "protectedWrite": "withheld"
+    },
+    { "id": "tenant-traces", "route": "sdk.langfuse.traces.tenant", "protectedWrite": "withheld" },
+    { "id": "central-media", "route": "sdk.langfuse.media.central", "protectedWrite": "withheld" },
+    { "id": "tenant-media", "route": "sdk.langfuse.media.tenant", "protectedWrite": "withheld" },
+    { "id": "central-scores", "route": "langfuse.scores.central", "protectedWrite": "withheld" },
+    { "id": "tenant-scores", "route": "langfuse.scores.tenant", "protectedWrite": "withheld" }
+  ]
+}

@@ -3,6 +3,7 @@ import type { ConnectionProvider, ConnectionKind } from './connections';
 import type { CodeWorkspaceSelection } from '../code/workspace';
 import type { SubscriptionWhen } from '../events/fields';
 import type { ScheduleRunStatus } from './schedules';
+import type { RunGrantView } from './runGrant';
 import { isCodeWorkspaceSelections, MAX_AGENT_CODE_ENVIRONMENT_CHOICES } from '../code/workspace';
 import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
@@ -411,8 +412,18 @@ export interface Subscription {
   suspended?: SubscriptionSuspension;
 }
 
+/**
+ * The state of the grant each of the caller's subscriptions holds, by subscription id: what
+ * reading each grant alone would say. A subscription whose grant could not be read is absent.
+ */
+export interface SubscriptionGrantStates {
+  states: Record<string, RunGrantView['state']>;
+}
+
 export interface SubscriptionsResponse {
   subscriptions: Subscription[];
+  /** Whether manual runs are enabled on this deployment. */
+  manualRuns?: boolean;
   /**
    * Whether this deployment can put a subscription's runs on record. While it cannot, no
    * delivery starts a run and none leaves a trace. Absent from a server that does not say.
@@ -522,6 +533,28 @@ export interface EventActivityPage {
 }
 
 /** A sample of one event type, run through a subscription's rules. */
+export interface SubscriptionRunRequest {
+  expectedRevision: number;
+}
+
+export const MANUAL_SUBSCRIPTION_EVENT = 'subscription.manual';
+
+export type ManualSubscriptionRun =
+  | {
+      status:
+        | 'pending'
+        | 'unconfirmed'
+        | 'skipped_balance'
+        | 'skipped_cap'
+        | 'skipped_overlap'
+        | 'refused';
+    }
+  | { status: 'admitted'; conversationId: string };
+
+export interface SubscriptionRunQueued {
+  key: string;
+}
+
 export interface SubscriptionTestRequest {
   type: string;
 }

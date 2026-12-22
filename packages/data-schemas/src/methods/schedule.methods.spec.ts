@@ -3448,7 +3448,7 @@ describe('scheduled MCP mixed receipt settlement', () => {
     expect(transition).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.objectContaining({ $addToSet: { mcp: { $each: [permanent] } } }),
-      { new: true },
+      { returnDocument: 'after' },
     );
     for (const [, mutation] of transition.mock.calls) expect(Array.isArray(mutation)).toBe(false);
     transition.mockRestore();

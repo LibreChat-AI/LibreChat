@@ -271,6 +271,10 @@ test.describe('chat media loading, scroll lock, and lightbox pan/zoom', () => {
 
       // Plain external small badge is not falsely stretched
       const badgeImg = messagesView(page).getByRole('img', { name: 'Small external badge' });
+      await expect(badgeImg).toHaveCount(0);
+      await messagesView(page)
+        .getByRole('button', { name: /Small external badge/ })
+        .click();
       await expect
         .poll(() =>
           badgeImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 160),
@@ -515,9 +519,11 @@ test.describe('chat media loading, scroll lock, and lightbox pan/zoom', () => {
         timeout: 20000,
       });
       const navUser = page.getByTestId('nav-user');
+      const openSidebar = page.locator('button[aria-label="Open sidebar"]:visible').first();
+      await expect(navUser.or(openSidebar).filter({ visible: true }).first()).toBeVisible({
+        timeout: 15000,
+      });
       if (!(await navUser.isVisible())) {
-        const openSidebar = page.locator('button[aria-label="Open sidebar"]:visible').first();
-        await expect(openSidebar).toBeVisible({ timeout: 10000 });
         await openSidebar.click();
       }
       await expect(navUser).toBeVisible({ timeout: 15000 });

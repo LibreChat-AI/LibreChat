@@ -1,9 +1,17 @@
 import { useState } from 'react';
+import { LockKeyhole } from 'lucide-react';
 import { useAtom, useAtomValue } from 'jotai';
 import { FormProvider } from 'react-hook-form';
+import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
-import { LockKeyhole, PanelRightClose, PanelRightOpen } from 'lucide-react';
-import { Alert, Button, Skeleton, TooltipAnchor, useMediaQuery } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  Skeleton,
+  MorphIcon,
+  TooltipAnchor,
+  useMediaQuery,
+} from '@librechat/client';
 import type { TPromptGroup } from 'librechat-data-provider';
 import {
   WorkspaceActions,
@@ -18,7 +26,9 @@ import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
 import { Section } from '~/components/Workspace/Page/Section';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { NEW_PROMPT } from '~/components/Prompts/utils/links';
 import { usePromptsHost } from '~/components/Prompts/host';
+import ItemUsage from '~/components/Insights/Items/Item';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
@@ -32,6 +42,7 @@ import Settings from './Settings';
 import Loading from './Loading';
 import History from './History';
 import Replace from './Replace';
+import Create from './Create';
 import Fields from './Fields';
 import Menu from './Menu';
 import Body from './Body';
@@ -43,11 +54,15 @@ interface PromptPageProps {
   promptId: string;
   /** Returns to the prompts list. */
   onLeave: () => void;
+  /** Called with the id of a prompt that has just been created, to show it in place of the
+   *  empty page. */
+  onOpen: (id: string) => void;
 }
 
-/** One page for a prompt: a form for whoever may edit it, and the same page, read-only and
- *  without Save, for whoever may not or when another service owns its content. */
-export default function PromptPage({ promptId, onLeave }: PromptPageProps) {
+/** One page for a prompt: to create it, and to edit it. It is a form for whoever may edit and
+ *  the same page, read-only and without Save, for whoever may not or when another service owns
+ *  its content. */
+export default function PromptPage({ promptId, onLeave, onOpen }: PromptPageProps) {
   const workspace = useWorkspace();
   const mobile = useDrawerViewport();
   const localize = useLocalize();
@@ -59,12 +74,15 @@ export default function PromptPage({ promptId, onLeave }: PromptPageProps) {
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.USE,
   });
-  const query = useGetPromptGroup(promptId, { enabled: hasAccess && promptId !== '' });
+  const isNew = promptId === NEW_PROMPT;
+  const query = useGetPromptGroup(promptId, {
+    enabled: hasAccess && promptId !== '' && !isNew,
+  });
   const permissions = usePromptGroupPermissions(query.data);
 
   const group = query.data;
   const readOnly = !permissions.canEdit || permissions.isExternal;
-  const showHistory = group != null && !readOnly;
+  const showHistory = !isNew && group != null && !readOnly;
   let history = 'none';
   if (showHistory) {
     history = wide ? 'beside' : 'inline';
@@ -83,7 +101,9 @@ export default function PromptPage({ promptId, onLeave }: PromptPageProps) {
       onLeave={onLeave}
     />
   );
-  if (query.isLoading || permissions.isLoading) {
+  if (isNew) {
+    content = <Create key={NEW_PROMPT} onLeave={onLeave} onOpen={onOpen} />;
+  } else if (query.isLoading || permissions.isLoading) {
     content = (
       <div data-page-panes="">
         <div data-page-form="">
@@ -144,7 +164,9 @@ export default function PromptPage({ promptId, onLeave }: PromptPageProps) {
           data-history-state={historyState}
           className="bg-surface-primary-alt text-text-primary h-full"
         >
-          <h1 className="sr-only">{localize('com_ui_edit_prompt_page')}</h1>
+          <h1 className="sr-only">
+            {localize(isNew ? 'com_ui_prompt_new' : 'com_ui_edit_prompt_page')}
+          </h1>
           <header data-page-bar="" className="border-border-light border-b">
             {mobile && <OpenSidebar />}
             <div ref={setSearch} className="flex max-w-sm min-w-0 flex-1 items-center gap-2" />
@@ -201,11 +223,7 @@ function PromptForm({
             aria-controls={historyId}
             onClick={() => setHistoryOpen(!historyOpen)}
           >
-            {historyOpen ? (
-              <PanelRightClose className="size-4" aria-hidden="true" />
-            ) : (
-              <PanelRightOpen className="size-4" aria-hidden="true" />
-            )}
+            <MorphIcon icon={historyOpen ? PanelRightClose : PanelRightOpen} className="size-4" />
           </Button>
         }
       />
@@ -296,6 +314,7 @@ function PromptForm({
               <Section title={localize('com_ui_prompt')} data-page-fill="">
                 <div className="mb-4">
                   <Fields readOnly={readOnly} />
+                  {group._id && <ItemUsage kind="prompt" itemId={group._id} />}
                   {readOnly && (
                     <div className="mt-2">
                       <Settings readOnly={true} bare={true} />

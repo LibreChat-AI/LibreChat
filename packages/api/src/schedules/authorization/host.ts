@@ -135,13 +135,26 @@ export function createScheduleMCPConsentHost(deps: {
     resolveDraft: async (req): Promise<ScheduledMCPIdentity | null> => {
       const parsed = scheduleOfferRequestSchema.safeParse(req.body);
       if (!req.user || !parsed.success) return null;
+      if (parsed.data.scheduleId != null) {
+        const row = await deps.methods.getScheduleById(parsed.data.scheduleId, req.user.id);
+        if (
+          !row ||
+          row.agent_id !== parsed.data.agent_id ||
+          (row.tenantId ?? null) !== (req.user.tenantId ?? null)
+        )
+          return null;
+      }
       return {
-        scheduleId: 'draft',
+        scheduleId: parsed.data.scheduleId ?? 'draft',
         ownerId: req.user.id,
         tenantId: req.user.tenantId ?? null,
         agentId: parsed.data.agent_id,
         invocationMode: 'delegated',
       };
+    },
+    draftOptions: (req) => {
+      const { scheduleId, codeWorkspaces } = scheduleOfferRequestSchema.parse(req.body);
+      return { stored: scheduleId != null, codeWorkspaces };
     },
     resolveIdentity: async (req): Promise<ScheduledMCPIdentity | null> => {
       const user = req.user;

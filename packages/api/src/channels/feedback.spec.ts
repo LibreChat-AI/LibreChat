@@ -120,8 +120,9 @@ beforeEach(async () => {
     resolveReply: async (_actor, key) => ({ ...mapping, externalMessageKey: key }),
     sendScore: jest.fn().mockResolvedValue(undefined),
     maxConflictRetries: 10,
-    exportTimeoutMs: 500,
-    exportLeaseMs: 1000,
+    // The export timer is a real timer even under a test clock; leave a loaded runner room.
+    exportTimeoutMs: 10_000,
+    exportLeaseMs: 15_000,
     exportRetryMs: 2000,
     now: () => clock,
   };
@@ -404,7 +405,7 @@ it(
     expect(
       await deps.storage.pendingChannelFeedbackExports(actor.tenantId, clock, 10),
     ).toHaveLength(0);
-    clock += 2001;
+    clock += deps.exportRetryMs + 1;
     jest.mocked(deps.sendScore).mockImplementationOnce(async () => {
       await service.record(actor, event('e2', 200, { reaction: '-1' }));
     });
@@ -497,7 +498,7 @@ it(
       (error) => error,
     );
     await entered;
-    clock += 2001;
+    clock += deps.exportLeaseMs + 1;
     await service.record(actor, event('negative', 200, { reaction: '-1' }));
     await createChannelFeedbackService(deps).flush(actor.tenantId, 10);
     release(true);
@@ -514,17 +515,18 @@ it(
   'bounds an uncooperative policy lookup and retries its durable receipt later',
   scoped(async () => {
     await service.record(actor, event('positive', 100));
-    deps.exportTimeoutMs = 15;
-    deps.canRecord = () => new Promise<boolean>(() => {});
-    const bounded = createChannelFeedbackService(deps);
+    const bounded = createChannelFeedbackService({
+      ...deps,
+      exportTimeoutMs: 15,
+      canRecord: () => new Promise<boolean>(() => {}),
+    });
     await expect(bounded.flush(actor.tenantId, 10)).rejects.toThrow('timed out');
     expect(deps.sendScore).not.toHaveBeenCalled();
     expect(
       await deps.storage.pendingChannelFeedbackExports(actor.tenantId, clock, 10),
     ).toHaveLength(0);
-    clock += 2001;
-    deps.canRecord = async () => true;
-    await bounded.flush(actor.tenantId, 10);
+    clock += deps.exportRetryMs + 1;
+    await service.flush(actor.tenantId, 10);
     expect(deps.sendScore).toHaveBeenCalledTimes(1);
   }),
 );

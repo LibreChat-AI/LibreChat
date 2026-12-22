@@ -56,6 +56,9 @@ html {
 
 /* transitions-dev tokens: semantic names shared by every t-* class below. */
 :root {
+  /* Height of the top bar the sidebar rail's first row and every page header share, so the
+     divider under New chat and the one under the page header read as one line. */
+  --chrome-bar-h: 3.5rem;
   --resize-dur: 300ms;
   --resize-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --icon-swap-dur: 200ms;
@@ -77,8 +80,10 @@ html {
 }
 .t-icon-swap .t-icon {
   grid-area: 1 / 1;
-  /* Instant by default: icons only move inside an icon-motion scope (below). */
-  transition: none;
+  transition:
+    opacity var(--icon-swap-dur) var(--icon-swap-ease),
+    filter var(--icon-swap-dur) var(--icon-swap-ease),
+    transform var(--icon-swap-dur) var(--icon-swap-ease);
 }
 .t-icon-swap[data-state='a'] .t-icon[data-icon='a'],
 .t-icon-swap[data-state='b'] .t-icon[data-icon='b'] {
@@ -93,17 +98,9 @@ html {
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
 }
-/* Icons only move inside an icon-motion scope (the sidebar and the account menu); anywhere
-   else a swap such as Copy to Check is instant, like the rest of the static icons. */
-[data-icon-motion-scope] .t-icon-swap .t-icon {
-  transition:
-    opacity var(--icon-swap-dur) var(--icon-swap-ease),
-    filter var(--icon-swap-dur) var(--icon-swap-ease),
-    transform var(--icon-swap-dur) var(--icon-swap-ease);
-}
-/* A part of a scope that opts out, such as the sidebar's panel content, stays instant too. */
-[data-icon-motion='off'] .t-icon-swap .t-icon {
-  transition: none;
+/* Leave room for moving parts such as the magnifier pivoting around its handle. */
+[data-icon-motion-scope] svg[class*='lucide'] {
+  overflow: visible;
 }
 @media (prefers-reduced-motion: reduce) {
   .t-icon-swap .t-icon {
@@ -223,8 +220,7 @@ html[data-input-modality='keyboard'].high-contrast
   outline: 3px solid rgb(var(--focus-control)) !important;
   outline-offset: 2px !important;
 }
-/* `.btn-neutral` (the Builder's Knowledge, Code Files and Assistant selectors
- * and the delete trigger) predates the token layer and hard-codes its edge,
+/* `.btn-neutral` predates the token layer and hard-codes its edge,
  * label and hover fill. On white, `rgba(0, 0, 0, 0.1)` and #ececf1 sit at 1.1:1
  * and 1.05:1; on black, #424242 sits at 2.09:1 for both the edge and the hover
  * fill. All four are under the 3:1 non-text floor, which leaves the control
@@ -476,6 +472,26 @@ html.high-contrast.dark .btn-neutral:hover {
   transition-delay: 0s;
 }
 
+/* Alpha mask on scrolling sidebar and page lists so both rows and native/overlay
+   scrollbars fade smoothly at the top (1.25rem) and bottom (1.75rem) edges without
+   intercepting wheel, touch, or thumb-drag input. */
+.scroll-edge-fade {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+}
+
 body,
 html {
   height: 100%;
@@ -596,51 +612,6 @@ html {
   transition-property: grid-template-rows;
   transition-duration: var(--resize-dur);
   transition-timing-function: var(--resize-ease);
-}
-
-.assistant-item {
-  position: relative;
-}
-
-.assistant-item:after {
-  --tw-shadow: inset 0 0 0 1px rgb(var(--black) / 0.25);
-  --tw-shadow-colored: inset 0 0 0 1px var(--tw-shadow-color);
-  border-radius: 9999px;
-  bottom: 0;
-  content: '';
-  left: 0;
-  position: absolute;
-  right: 0;
-  top: 0;
-  box-shadow:
-    0 0 transparent,
-    0 0 transparent,
-    var(--tw-shadow);
-  box-shadow:
-    var(--tw-ring-offset-shadow, 0 0 transparent), var(--tw-ring-shadow, 0 0 transparent),
-    var(--tw-shadow);
-}
-
-.dark .assistant-item:after {
-  --tw-shadow: inset 0 0 0 1px rgb(var(--black) / 0.25);
-  --tw-shadow-colored: inset 0 0 0 0 1px var(--tw-shadow-color);
-}
-
-/* The message editor reads as the message it edits does. `.message-content` carries the same three
- * declarations in @librechat/client (theme/prose.css), after the `.prose` and `.markdown` rules
- * it has to follow. Its code block sizes ship with `@librechat/chat/style.css`. */
-.message-editor-text {
-  font-size: var(--markdown-font-size, var(--font-size-base));
-  line-height: 1.6;
-  /* `.prose` sets max-width: 65ch; fill the chat-form column instead. */
-  max-width: none;
-}
-
-/* iOS zooms into a focused field under 16px and the installed PWA never zooms back out. */
-@media (any-pointer: coarse) {
-  .message-editor-text {
-    font-size: max(16px, var(--markdown-font-size, var(--font-size-base)));
-  }
 }
 
 .tooltip {
@@ -944,10 +915,6 @@ html[data-input-modality='keyboard'] .animate-popover-top-left {
   .animate-fadeIn {
     animation: none;
   }
-}
-
-.sharepoint-picker-bg {
-  background-color: rgb(var(--surface-dialog));
 }
 
 /* ask_user_question popover <-> chat-card morph (view transition) */

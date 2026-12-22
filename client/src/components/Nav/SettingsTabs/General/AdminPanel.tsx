@@ -1,6 +1,7 @@
+import { Button } from '@librechat/client';
 import { ExternalLink } from 'lucide-react';
-import { Label, Button } from '@librechat/client';
 import { useGetStartupConfig } from '~/data-provider';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 export default function AdminPanel() {
@@ -13,14 +14,13 @@ export default function AdminPanel() {
   }
 
   return (
-    <div className="flex items-center justify-between">
-      <Label id="admin-panel-label">{localize('com_ui_admin_panel')}</Label>
+    <Row id="admin-panel-label" label={localize('com_ui_admin_panel')}>
       <Button asChild variant="outline" aria-labelledby="admin-panel-label">
         <a href={adminPanelURL} target="_blank" rel="noopener noreferrer">
-          {localize('com_ui_open_var', { 0: localize('com_ui_admin_panel') })}
           <ExternalLink className="size-4" aria-hidden="true" />
+          {localize('com_ui_open')}
         </a>
       </Button>
-    </div>
+    </Row>
   );
 }

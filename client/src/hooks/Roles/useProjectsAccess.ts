@@ -9,6 +9,8 @@ export type ProjectsAccess = {
   canUse: boolean;
   /** The role may also create projects. */
   canCreate: boolean;
+  /** The role may share a chat with the project it is in. */
+  canShareChats: boolean;
 };
 
 /**
@@ -21,12 +23,13 @@ export default function useProjectsAccess(): ProjectsAccess {
   const role = roleName != null && auth?.isAuthenticated ? auth.roles?.[roleName] : undefined;
   return useMemo(() => {
     if (role == null) {
-      return { loaded: false, canUse: false, canCreate: false };
+      return { loaded: false, canUse: false, canCreate: false, canShareChats: false };
     }
     return {
       loaded: true,
       canUse: hasProjectsPermission(role.permissions, Permissions.USE),
       canCreate: hasProjectsPermission(role.permissions, Permissions.CREATE),
+      canShareChats: hasProjectsPermission(role.permissions, Permissions.SHARE_CHATS),
     };
   }, [role]);
 }

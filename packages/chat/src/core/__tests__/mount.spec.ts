@@ -93,6 +93,30 @@ describe('mountSubmission', () => {
     expect(host.cache.queueTitleGeneration).not.toHaveBeenCalled();
   });
 
+  it('hydrates the missing acknowledged wake-up branch before attaching', async () => {
+    const { host, run } = setup();
+    const reply = { messageId: 'wakeup-reply', parentMessageId: 'wakeup-user' };
+    const history = [{ messageId: 'wakeup-user' }, reply];
+    (host.cache.fetchMessages as jest.Mock).mockResolvedValue([...history, submission.userMessage]);
+    (host.start as jest.Mock).mockResolvedValue({
+      streamId: 'c-1',
+      generationCreatedAt: 5,
+      parentMessageId: reply.messageId,
+    });
+    mountSubmission(run, host, {
+      ...submission,
+      messages: [],
+      userMessage: { ...submission.userMessage, parentMessageId: 'older' },
+    });
+    await flush();
+    expect(host.cache.fetchMessages).toHaveBeenCalledWith('c-1', true);
+    expect(run.submission).toMatchObject({
+      messages: history,
+      userMessage: { parentMessageId: reply.messageId },
+    });
+    expect(host.stream.reconnectToStream).toHaveBeenCalledTimes(1);
+  });
+
   it('starts a new chat, creates its optimistic records and attaches', async () => {
     const { host, run } = setup();
     (host.start as jest.Mock).mockResolvedValue({ streamId: 'c-9', generationCreatedAt: 5 });

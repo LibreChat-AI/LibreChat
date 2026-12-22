@@ -28,6 +28,7 @@ const surfaces = {
   initialization: <ServerInitializationSection serverName="server" requiresOAuth />,
   card: (
     <MCPCardActions
+      pinned
       serverName="server"
       serverStatus={{ connectionState: 'disconnected', requiresOAuth: true }}
       isInitializing={false}

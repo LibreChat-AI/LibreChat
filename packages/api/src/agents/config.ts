@@ -3,7 +3,8 @@ import {
   DEFAULT_AGENT_MODEL_RESPONSE_BODY_TIMEOUT_MS,
   DEFAULT_AGENT_MODEL_RESPONSE_HEADERS_TIMEOUT_MS,
 } from 'librechat-data-provider';
-import type { TAgentsEndpoint } from 'librechat-data-provider';
+import type { TAgentsEndpoint, TExhibitsConfig } from 'librechat-data-provider';
+import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
 import { CREATE_FILE_TOOL_NAME } from '~/agents/tools';
 
 const DEFAULT_RECURSION_LIMIT = 50;
@@ -128,18 +129,23 @@ export interface StreamLimitsConfig {
  */
 const CREATE_FILE_MAX_TOOL_CALL_ARG_BYTES = 131_072;
 
+/** JSON escaping can double a text. Above its own limit a tool answers with advice, not a cut-off. */
+const ARTIFACT_ARG_BYTES_PER_INLINE_KB = 2 * 1024;
+
 /**
  * Maps the librechat.yaml stream circuit-breaker fields
  * (`endpoints.agents.maxToolCallArgBytes` / `maxToolCallArgBytesByTool` /
  * `maxDeltaEventsPerTurn`) to the SDK's `RunConfig.streamLimits`. Unset
  * global fields keep the SDK defaults (64 KiB per streamed tool call's
  * arguments, per-turn delta event cap off), while the per-tool map always
- * ships the create_file override; a yaml entry for the same tool wins. Value
+ * ships the create_file override and, when there is an artifact library, one for
+ * the two tools that write to it; a yaml entry for the same tool wins. Value
  * normalization (0 disables, NaN falls back) lives in the SDK's
  * `resolveStreamLimits`.
  */
 export function resolveStreamLimits(
   agentsEConfig: Partial<TAgentsEndpoint> | undefined,
+  exhibits?: Pick<TExhibitsConfig, 'enabled' | 'tools'>,
 ): StreamLimitsConfig {
   const maxToolCallArgBytes = agentsEConfig?.maxToolCallArgBytes;
   const maxDeltaEventsPerTurn = agentsEConfig?.maxDeltaEventsPerTurn;
@@ -147,6 +153,13 @@ export function resolveStreamLimits(
     ...(maxToolCallArgBytes != null && { maxToolCallArgBytes }),
     maxToolCallArgBytesByTool: {
       [CREATE_FILE_TOOL_NAME]: CREATE_FILE_MAX_TOOL_CALL_ARG_BYTES,
+      ...(exhibits?.enabled &&
+        Object.fromEntries(
+          ARTIFACT_WRITE_TOOL_NAMES.map((name) => [
+            name,
+            exhibits.tools.inlineLimit * ARTIFACT_ARG_BYTES_PER_INLINE_KB,
+          ]),
+        )),
       ...agentsEConfig?.maxToolCallArgBytesByTool,
     },
     ...(maxDeltaEventsPerTurn != null && { maxDeltaEventsPerTurn }),

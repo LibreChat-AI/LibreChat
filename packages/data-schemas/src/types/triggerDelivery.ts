@@ -1,3 +1,4 @@
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 import type { IAgentEventActorReconciliation } from './convo';
 
@@ -25,7 +26,15 @@ export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 = 'agent_queued_turn
 export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 = 'agent_queued_turn_v2';
 /** v3 workers prove a promoted steer's ownership before running its turn. */
 export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 = 'agent_queued_turn_v3';
+/** v4 workers run a model-only chat's turn from its frozen ephemeral run. */
+export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4 = 'agent_queued_turn_v4';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1 = 'session_run_budget_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1 = 'session_message_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1 = 'session_start_v1';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 = 'responses_background_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 = 'subscription_manual_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 = 'fixed_schedule_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2 = 'subscription_manual_v2';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 = 'responses_resume_v1';
 export const AGENT_BACKGROUND_TOOL_RESULT_STORAGE_MAX_CHARS: number = 64 * 1024;
 export type AgentTriggerDeliveryOutcome = 'succeeded' | 'retry' | 'dead';
@@ -42,6 +51,32 @@ export interface AgentTriggerHandlingState {
     toolName: string;
     toolCallId?: string;
   };
+}
+
+/** Where the run a delivery started stands. */
+export type AgentTriggerRunStatus = 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled';
+
+/**
+ * The run a delivery started, from its admission to how it ended. Kept apart from `handling`,
+ * which orders an event actor's lane: this one orders nothing and only reports.
+ */
+export interface AgentTriggerRunState {
+  status: AgentTriggerRunStatus;
+  /** A stable code for a run that failed or was cancelled, never free text. */
+  reason?: string;
+  conversationId: string;
+  /** When the run's generation job was created: which of the conversation's jobs it is. A
+   *  paused run resumes in the same job. */
+  generationCreatedAt?: number;
+  startedAt: Date;
+  endedAt?: Date;
+  /** When the sweep last found the run still open. */
+  checkedAt?: Date;
+  /** Times the run was resumed. A turn's pause applies only while the run is on that turn. */
+  turn?: number;
+  /** The MCP servers the run's last reported turn went without, or was refused for. Absent
+   *  when every server it selected loaded. */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /** Private terminal proof for one delivery-owned event-actor invocation. */
@@ -131,6 +166,7 @@ export interface IAgentTriggerDelivery {
   capabilityStatus?: 'publishing' | 'pending' | 'leased' | 'dead';
   /** Canonical claim ordering timestamp. Old rows omit it and sort first. */
   claimAvailableAt?: Date;
+  completionSettleUntil?: Date;
   capabilityLeaseBy?: string;
   capabilityLeaseUntil?: Date;
   capabilityClaimToken?: string;
@@ -176,6 +212,9 @@ export interface IAgentTriggerDelivery {
    *  an authoritative terminal handling outcome. */
   awaitTerminalHandling?: boolean;
   handling?: AgentTriggerHandlingState;
+  /** The run this delivery started. Absent for one that started no run, or that a replica
+   *  before this field admitted. */
+  run?: AgentTriggerRunState;
   actorReceipt?: AgentEventActorReceipt;
   /** Durable launch identity; excluded from ordinary delivery reads. */
   actorDetachedAction?: AgentEventActorDetachedAction;
@@ -230,6 +269,7 @@ export type AgentTriggerDeliveryStatusRecord = Pick<
   | 'result'
   | 'lastError'
   | 'handling'
+  | 'run'
 >;
 
 /**

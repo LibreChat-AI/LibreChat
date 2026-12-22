@@ -26,10 +26,12 @@ export enum FileContext {
   avatar = 'avatar',
   unknown = 'unknown',
   agents = 'agents',
+  /** Stored file context; no new uploads use it. */
   assistants = 'assistants',
   execute_code = 'execute_code',
   execute_code_snapshot = 'execute_code_snapshot',
   image_generation = 'image_generation',
+  /** Stored file context; no new output uses it. */
   assistants_output = 'assistants_output',
   message_attachment = 'message_attachment',
   run_artifact = 'run_artifact',
@@ -110,6 +112,7 @@ export type FileConfig = {
   };
   text?: {
     supportedMimeTypes?: RegexLike[];
+    allowWindows1252Fallback?: boolean;
   };
   stt?: {
     supportedMimeTypes?: RegexLike[];
@@ -154,6 +157,7 @@ export type FileConfigInput = {
   };
   text?: {
     supportedMimeTypes?: string[];
+    allowWindows1252Fallback?: boolean;
   };
   stt?: {
     supportedMimeTypes?: string[];
@@ -177,6 +181,15 @@ export type RunFileProvenance = {
   sourceFileId: string;
   publishedAt: string;
   inputFileIds: string[];
+};
+
+/** Provenance of an embedded MCP binary resource persisted for code execution. */
+export type MCPFileTransferMetadata = {
+  serverName: string;
+  toolName: string;
+  uri?: string;
+  sha256: string;
+  sandboxFilename?: string;
 };
 
 /** Shared wire bound, not a deployment setting. */
@@ -247,6 +260,7 @@ export type TFile = {
   metadata?: {
     runFile?: RunFileProvenance;
     codeOutput?: CodeOutputProvenance;
+    mcpFileTransfer?: MCPFileTransferMetadata;
     fileIdentifier?: string;
     /**
      * Structured form of `fileIdentifier`. Persisted alongside the
@@ -297,6 +311,8 @@ export interface TFileWorkspaceImports {
 
 export type TFileUpload = TFile & {
   temp_file_id: string;
+  /** Safe translation key or notice returned when fallback text extraction fails or yields no readable text. */
+  warning?: string;
 };
 
 /**
@@ -477,7 +493,6 @@ export type BatchFile = {
 export type DeleteFilesBody = {
   files: BatchFile[];
   agent_id?: string;
-  assistant_id?: string;
   tool_resource?: EToolResources;
 };
 

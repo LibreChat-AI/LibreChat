@@ -21,7 +21,8 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, options?: { shared?: string; role?: string }) =>
+    options?.role ? `${options.shared} ${options.role}` : key,
   useNewConvo: () => ({ newConversation: jest.fn() }),
   useNavigateToConvo: () => ({ navigateToConvo: jest.fn() }),
   useClockFormat: () => false,
@@ -39,10 +40,25 @@ jest.mock('~/hooks/Nav/useDrawerViewport', () => ({
 }));
 
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
-jest.mock('../ProjectDeleteDialog', () => () => null);
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({
+    resourceDbId,
+    sharedWith,
+    onGrantAccess,
+  }: {
+    resourceDbId: string;
+    sharedWith?: number;
+    onGrantAccess: () => void;
+  }) => (
+    <button type="button" data-shared-with={sharedWith} onClick={onGrantAccess}>
+      {`share ${resourceDbId}`}
+    </button>
+  ),
+}));
+jest.mock('../ProjectSettingsDialog', () => () => null);
 jest.mock('../ProjectInstructionsDialog', () => () => null);
 jest.mock('../ProjectResources', () => () => null);
-jest.mock('../ProjectEditor', () => () => null);
+jest.mock('../SharedChats', () => () => null);
 jest.mock('../ProjectChatOptions', () => () => null);
 jest.mock('~/components/Conversations/ConversationEndpointIcon', () => () => null);
 
@@ -86,10 +102,10 @@ const renderWorkspace = () =>
   render(
     <QueryClientProvider client={createQueryClient()}>
       <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
-        <MemoryRouter initialEntries={['/projects/proj-1']}>
+        <MemoryRouter initialEntries={['/workspace/projects/proj-1']}>
           <Routes>
-            <Route path="/projects/:projectId" element={<ProjectWorkspace />} />
-            <Route path="/projects" element={<div data-testid="all-projects-route" />} />
+            <Route path="/workspace/projects/:projectId" element={<ProjectWorkspace />} />
+            <Route path="/workspace/projects" element={<div data-testid="all-projects-route" />} />
           </Routes>
         </MemoryRouter>
       </RecoilRoot>
@@ -136,6 +152,79 @@ describe('ProjectWorkspace', () => {
   it('formats large conversationCount in the chats heading', async () => {
     renderWorkspace();
     expect(await screen.findByRole('heading', { name: /com_ui_chats/ })).toHaveTextContent('1,284');
+  });
+
+  describe('by what the person may do', () => {
+    const shared = {
+      ...sampleProject,
+      description: '',
+      instructions: 'Be brief.',
+      conversationCount: undefined,
+      owner: 'Olga',
+      instructionsEditor: 'Edgar',
+      instructionsAt: '2026-11-20T10:00:00.000Z',
+    };
+    const settings = () => screen.queryByRole('button', { name: 'com_ui_project_settings' });
+    const instructions = () =>
+      screen.queryByRole('button', { name: 'com_ui_project_edit_instructions' });
+
+    it('lets the owner share and change it', async () => {
+      handleProjectRequest = async () => ({ ...sampleProject, permissions: 15 });
+      renderWorkspace();
+      expect(await screen.findByRole('button', { name: 'share proj-1' })).toBeInTheDocument();
+      expect(settings()).toBeInTheDocument();
+      expect(instructions()).toBeInTheDocument();
+      expect(screen.queryByText(/com_ui_project_shared_by/)).not.toBeInTheDocument();
+    });
+
+    it('hands on how many it is shared with, and reads that again after a change', async () => {
+      let sharedWith = 2;
+      handleProjectRequest = async () => ({ ...sampleProject, permissions: 15, sharedWith });
+      renderWorkspace();
+      const share = await screen.findByRole('button', { name: 'share proj-1' });
+      expect(share).toHaveAttribute('data-shared-with', '2');
+      sharedWith = 3;
+      fireEvent.click(share);
+      await waitFor(() => expect(share).toHaveAttribute('data-shared-with', '3'));
+      expect(getSpy.mock.calls.flat()).not.toContainEqual(expect.stringContaining('permissions'));
+    });
+
+    it('says that it is shared when the name of its owner is not known', async () => {
+      handleProjectRequest = async () => ({ ...shared, owner: '', permissions: 1 });
+      renderWorkspace();
+      expect(
+        await screen.findByText('com_ui_project_shared_with_you com_ui_role_viewer'),
+      ).toBeVisible();
+    });
+
+    it('keeps everything but sharing on a server from before it', async () => {
+      renderWorkspace();
+      await screen.findByRole('heading', { name: /com_ui_chats/ });
+      expect(settings()).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'share proj-1' })).not.toBeInTheDocument();
+    });
+
+    it('lets an editor change it, not share it', async () => {
+      handleProjectRequest = async () => ({ ...shared, permissions: 3 });
+      renderWorkspace();
+      expect(await screen.findByText(/com_ui_project_shared_by.*com_ui_role_editor/)).toBeVisible();
+      expect(settings()).toBeInTheDocument();
+      expect(instructions()).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'share proj-1' })).not.toBeInTheDocument();
+    });
+
+    it('lets a viewer read it and see who wrote the instructions', async () => {
+      handleProjectRequest = async () => ({ ...shared, permissions: 1 });
+      renderWorkspace();
+      expect(await screen.findByText(/com_ui_project_shared_by.*com_ui_role_viewer/)).toBeVisible();
+      expect(screen.getByText('Be brief.')).toBeVisible();
+      expect(screen.getByText('com_ui_project_instructions_changed')).toBeVisible();
+      expect(settings()).not.toBeInTheDocument();
+      expect(instructions()).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'com_ui_project_add_description' }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it('shows a retryable load error on HTTP 500 instead of Project not found and recovers on Retry', async () => {

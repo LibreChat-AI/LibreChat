@@ -18,17 +18,31 @@ export default function Revoke({
   kind,
   onConfirm,
   children,
+  open,
+  onOpenChange,
+  triggerRef,
 }: {
   serverName: string;
   kind: 'oauth' | 'credentials';
   onConfirm: () => void;
-  children: React.ReactElement;
+  children?: React.ReactElement;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  triggerRef?: React.RefObject<HTMLButtonElement>;
 }) {
   const localize = useLocalize();
   return (
-    <AlertDialog key={serverName}>
-      <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>
-      <AlertDialogContent className="w-11/12 max-w-md">
+    <AlertDialog key={serverName} open={open} onOpenChange={onOpenChange}>
+      {children && <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>}
+      <AlertDialogContent
+        className="w-11/12 max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault();
+            triggerRef.current.focus();
+          }
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>
             {localize('com_ui_mcp_revoke_title', { 0: serverName })}

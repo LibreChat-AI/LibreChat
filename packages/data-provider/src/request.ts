@@ -20,7 +20,7 @@ async function _getResponse<T = unknown>(
   return await axios.get<T>(url, { ...options });
 }
 
-async function _post(url: string, data?: any, options?: AxiosRequestConfig) {
+async function _post(url: string, data?: any, options?: RetryableAxiosRequestConfig) {
   const response = await axios.post(url, JSON.stringify(data), {
     ...options,
     headers: { 'Content-Type': 'application/json' },
@@ -173,7 +173,19 @@ const stripBasePath = (pathname: string) => {
     return normalizedPathname;
   }
 
-  const normalizedBaseUrl = normalizePathname(baseUrl);
+  let basePathname = baseUrl;
+  if (/^https?:\/\//i.test(baseUrl)) {
+    try {
+      basePathname = new URL(baseUrl).pathname.replace(/\/+$/, '');
+    } catch {
+      basePathname = baseUrl;
+    }
+  }
+  if (!basePathname || basePathname === '/') {
+    return normalizedPathname;
+  }
+
+  const normalizedBaseUrl = normalizePathname(basePathname);
   if (
     normalizedPathname === normalizedBaseUrl ||
     normalizedPathname.startsWith(`${normalizedBaseUrl}/`)
@@ -622,6 +634,7 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
     return fetch(url, options);
   }
 
+  url = endpoints.resolveAppUrl(url);
   const token = (await refreshBeforeRequest(url)) ?? getBearerToken();
   const requestGeneration = getAuthGeneration();
   let response = await fetch(url, withAuthorization(options, token));
@@ -680,6 +693,9 @@ if (typeof window !== 'undefined') {
   axios.defaults.withXSRFToken = false;
 
   axios.interceptors.request.use(async (config) => {
+    /** Stored file paths and attachment hrefs are root-relative (`/api/files/...`), which
+     *  `<base href>` does not cover; endpoint helpers already carry the base, so this is idempotent. */
+    config.url = endpoints.resolveAppUrl(config.url);
     const token = await refreshBeforeRequest(config.url);
     if (token) {
       setRequestAuthorizationHeader(config, token);

@@ -6,8 +6,8 @@ import { RecoilRoot } from 'recoil';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { render, screen } from '@testing-library/react';
 import { BrowserRouter as Router } from 'react-router-dom';
+import { render, screen, configure } from '@testing-library/react';
 import { QueryKeys, EModelEndpoint } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TFile, TConversation } from 'librechat-data-provider';
@@ -15,7 +15,11 @@ import type { ChatFormValues } from '~/common';
 import { ChatContext, ChatFormProvider } from '~/Providers';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
+import { stubRequests } from 'test/requests';
 import ChatForm from '../ChatForm';
+
+/** This harness has no message cache, which the usage indicator reads. */
+stubRequests({ interface: { contextUsage: false }, modelSpecs: { list: [] } });
 
 jest.mock('~/hooks/Agents/useCodeApprovalMode', () => ({
   __esModule: true,
@@ -27,6 +31,10 @@ jest.mock('~/hooks/Agents/useCodeApprovalMode', () => ({
     readInputs: () => ({ conversation: null, reachable: { agents: [], complete: true } }),
   }),
 }));
+
+/** `CodeApprovalMenu` loads on demand, so the first render waits on its module load, which on a busy
+ *  runner outlasts Testing Library's 1 s default. Stay inside the 20 s each test allows. */
+configure({ asyncUtilTimeout: 10000 });
 
 const conversation = {
   conversationId: 'conversation-1',

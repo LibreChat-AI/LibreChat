@@ -1,0 +1,51 @@
+type VectorOwnership = {
+  embeddingOwnersComplete?: boolean;
+  embeddingOwnersTrackedAt?: Date | string;
+  unrecordedUpload?: true;
+  metadata?: { embeddedEntities?: string[] };
+};
+
+export function assertRetainedFileCleanup(
+  embedded: boolean | undefined,
+  hasCodeEnvRef: boolean,
+  enabled: boolean | undefined,
+): void {
+  if ((embedded === true || hasCodeEnvRef) && enabled !== true) {
+    throw new Error('Retained file cleanup requires upgraded readers');
+  }
+}
+
+/** Validates the same ownership proof for preflight and vector deletion. */
+export function assertVectorOwnership(
+  file: VectorOwnership,
+  ownershipTrackingStart?: string,
+): void {
+  const entities = file.metadata?.embeddedEntities;
+  if (
+    entities != null &&
+    (!Array.isArray(entities) || entities.some((id) => typeof id !== 'string' || !id))
+  ) {
+    throw new Error('Invalid file embedding snapshot');
+  }
+  if (file.embeddingOwnersComplete !== true) {
+    throw new Error('Complete vector ownership must be recorded before deletion');
+  }
+  if (file.unrecordedUpload !== true) {
+    const start = ownershipTrackingStart == null ? NaN : Date.parse(ownershipTrackingStart);
+    const tracked = file.embeddingOwnersTrackedAt;
+    let trackedAt = NaN;
+    if (tracked instanceof Date) trackedAt = tracked.getTime();
+    else if (typeof tracked === 'string') trackedAt = Date.parse(tracked);
+    const now = Date.now();
+    // Old writers can preserve the boolean while dropping owners. Exclude the overlap era.
+    if (
+      !Number.isFinite(start) ||
+      start > now ||
+      !Number.isFinite(trackedAt) ||
+      trackedAt < start ||
+      trackedAt > now
+    ) {
+      throw new Error('Vector ownership predates the safe writer rollout');
+    }
+  }
+}

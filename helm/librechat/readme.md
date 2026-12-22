@@ -123,6 +123,22 @@ also register this LibreChat callback URL with your identity provider:
 https://<librechat-domain>/api/admin/oauth/openid/callback
 ```
 
+## Graceful shutdown
+
+On SIGTERM, LibreChat marks itself not ready (`/readyz` returns 503), stops
+accepting connections, waits for in-flight provider streams to drain, then
+claims and finalizes the remaining runs and promotes their queued steers. It
+force-exits after 60 seconds whatever is left.
+
+`terminationGracePeriodSeconds` (default `75`) must stay above that budget. If
+Kubernetes kills the pod first, its runs are not claimed at shutdown: with
+Redis another replica recovers them only after the stale reap (about 20
+minutes), and without Redis queued steers are lost. A preStop hook configured
+through `lifecycle` runs before SIGTERM and counts against the same grace
+period, so add its duration on top. Setting the value to `null` falls back to
+the Kubernetes default of 30 seconds, and the chart notes print a warning for
+anything at or below 60.
+
 ## Generation protocol compatibility
 
 Generation protocol v2 is selected automatically; no deployment setting is

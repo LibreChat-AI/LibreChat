@@ -6,6 +6,7 @@ import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -125,6 +126,34 @@ test('aborting an active Glob walk stops further filesystem traversal', async (t
     await new Promise(setImmediate);
     assert.equal(reads, 1, name);
   }
+});
+
+// Keycloak sends auth_time: 0 for an impersonated session; oauth4webapi before 3.6.1 rejects it.
+test('OpenID code exchange accepts an ID token whose auth_time is 0', async () => {
+  const api = createRequire(new URL('../api/package.json', import.meta.url));
+  const jwt = api('jsonwebtoken');
+  const openid = api('openid-client');
+  const issuer = 'https://issuer.invalid';
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const id_token = jwt.sign(
+    { iss: issuer, aud: 'test-client', sub: 'test-user', auth_time: 0 },
+    privateKey,
+    { algorithm: 'RS256', expiresIn: 60 },
+  );
+  const config = new openid.Configuration(
+    { issuer, token_endpoint: `${issuer}/token` },
+    'test-client',
+  );
+  config[openid.customFetch] = async () =>
+    Response.json({ access_token: 'test-access-token', token_type: 'Bearer', id_token });
+
+  const tokens = await openid.authorizationCodeGrant(
+    config,
+    new URL('https://client.invalid/callback?code=test-code&state=test-state'),
+    { expectedState: 'test-state', idTokenExpected: true },
+  );
+
+  assert.equal(tokens.claims().auth_time, 0);
 });
 
 test('follow-redirects strips cross-realm sensitive headers on cross-origin redirects', async (t) => {
@@ -443,11 +472,13 @@ test('Jest retains extension hints for missing modules', (t) => {
   );
 });
 
-test('the lockfile retains patched database, HTTP, XML, and matcher dependencies', () => {
+test('the lockfile retains patched database, sanitizer, HTTP, XML, and matcher dependencies', () => {
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   const { satisfies } = require('semver');
   const ranges = {
-    mongoose: '^8.24.7',
+    mongoose: '^9.13.3',
+    mongodb: '>=7.8.0',
+    dompurify: '^3.5.0',
     '@opentelemetry/instrumentation-http': '>=0.222.0',
     hono: '^4.13.16',
     '@hono/node-server': '^2.1.6',
@@ -523,6 +554,90 @@ test('Mongoose rejects virtual prototype paths and does not mutate inherited fun
   Model.hydrate({ toString: { [marker]: true } });
   Model.findOneAndReplace({}, { toString: { [marker]: true } });
   assert.equal(Object.hasOwn(Object.prototype.toString, marker), false);
+});
+
+test('Mongoose sanitizeFilter refuses top-level operators that carry nested filters', async () => {
+  const { Mongoose } = require('mongoose');
+  const db = new Mongoose();
+  const connection = db.createConnection();
+  const Model = connection.model(
+    'Login',
+    new db.Schema({ username: String, password: String }, { bufferCommands: false }),
+  );
+  const payloads = {
+    $_internalSchemaXor: [{ password: { $ne: null } }, { $alwaysFalse: 1 }],
+    $_internalSchemaCond: [{ password: { $regex: '^h' } }, { $alwaysTrue: 1 }, { $alwaysFalse: 1 }],
+  };
+  for (const [operator, payload] of Object.entries(payloads)) {
+    const filter = { username: 'admin', [operator]: payload };
+    for (const nested of [filter, { $or: [filter] }]) {
+      const query = Model.findOne(nested).setOptions({ sanitizeFilter: true });
+      await assert.rejects(query.exec(), {
+        message: `${operator} is not allowed with sanitizeFilter`,
+      });
+    }
+  }
+  await assert.rejects(
+    Model.findOne({ username: 'admin' }).setOptions({ sanitizeFilter: true }).exec(),
+    /before initial connection is complete/,
+  );
+  await connection.destroy();
+});
+
+test('Mongoose sanitizeProjection keeps select: false paths out of untrusted projections', async () => {
+  const { Mongoose } = require('mongoose');
+  const db = new Mongoose();
+  const connection = db.createConnection();
+  const Model = connection.model(
+    'Account',
+    new db.Schema(
+      {
+        name: String,
+        password: { type: String, select: false },
+        profile: { bio: String, ssn: { type: String, select: false } },
+      },
+      { bufferCommands: false },
+    ),
+  );
+  for (const projection of [
+    '-name +password',
+    '-+password',
+    { name: { $concat: ['$password'] } },
+    { name: ['$password'] },
+    { profile: { ssn: 1 } },
+    'profile',
+  ]) {
+    const label = JSON.stringify(projection);
+    const query = Model.findOne().sanitizeProjection(true).select(projection);
+    await assert.rejects(query.exec(), /before initial connection is complete/, label);
+    const fields = query.projection();
+    assert.doesNotMatch(JSON.stringify(fields), /\$password/, label);
+    if (Object.values(fields).some((value) => value !== 0)) {
+      for (const path of ['password', 'profile', 'profile.ssn']) {
+        assert.equal(Object.hasOwn(fields, path), false, `${label}: ${path}`);
+      }
+      continue;
+    }
+    assert.equal(fields.password, 0, label);
+    assert.equal(fields['profile.ssn'], 0, label);
+  }
+  await connection.destroy();
+});
+
+test('DOMPurify SAFE_FOR_TEMPLATES output stays expression-free when reparsed', () => {
+  const { JSDOM } = require('jsdom');
+  const createDOMPurify = require('dompurify');
+  const { window } = new JSDOM('');
+  const purify = createDOMPurify(window);
+  for (const input of [
+    "<form><div>{</form><form>{constructor.constructor('alert(1)')()}</form>}",
+    "<b><i>}<x></x>}{</i>{constructor.constructor('alert(1)')()}</b>}",
+  ]) {
+    const template = window.document.createElement('template');
+    template.innerHTML = purify.sanitize(input, { SAFE_FOR_TEMPLATES: true });
+    assert.doesNotMatch(template.content.textContent, /\{\{|\}\}/, input);
+  }
+  window.close();
 });
 
 test('Hono rejects cross-origin hyperlink auditing but permits same-origin pings', async () => {

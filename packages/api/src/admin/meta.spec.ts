@@ -601,13 +601,30 @@ describe('meta rules equal the rules the server applies', () => {
     expect(writeConfigDocument).not.toHaveBeenCalled();
   });
 
+  it('reports private-network exemptions as operator-owned on override writes', async () => {
+    const path = 'endpoints.allowedAddresses';
+    const writeConfigDocument = jest.fn();
+    const res = await patch([{ fieldPath: path, value: ['internal.example:443'] }], {
+      writeConfigDocument,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({
+      applied: [],
+      skipped: [{ path, segments: path.split('.'), reason: 'base_only_path' }],
+    });
+    expect(writeConfigDocument).not.toHaveBeenCalled();
+  });
+
   it('skips writes to every listed deployment-only path, and the merge keeps the YAML value', async () => {
     const writeConfigDocument = jest.fn();
+    // A section with its own admin API is refused whole, before its paths are looked at.
+    const dedicated = new Set<string>(meta.rules.basePrincipalSections);
     for (const path of Object.keys(meta.rules.deploymentOnlyPaths)) {
       const res = await patch([{ fieldPath: path, value: 1 }], { writeConfigDocument });
-      expect(res.body?.skipped).toEqual([
-        { path, segments: path.split('.'), reason: 'deployment_only_path' },
-      ]);
+      const reason = dedicated.has(path.split('.')[0])
+        ? 'dedicated_section'
+        : 'deployment_only_path';
+      expect(res.body?.skipped).toEqual([{ path, segments: path.split('.'), reason }]);
       const merged = mergeConfigOverrides({ config: {} } as AppConfig, [
         storedConfig(setIn({}, path.split('.'), 1)),
       ]);
@@ -1229,6 +1246,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
       reserveRoleRename: jest.fn().mockResolvedValue('migration'),
       settleRoleRename: jest.fn().mockResolvedValue(undefined),
       prepareRoleMembers: jest.fn().mockResolvedValue(undefined),
+      getMembershipGrants: jest.fn().mockResolvedValue([]),
       findConfigByPrincipal: (type, id) => store.read({ principalType: type, principalId: id }),
       renameConfigPrincipal: (_type, from, to) => operations.movePrincipal(role(from), role(to)),
       moveGrantsToPrincipal,
@@ -2319,7 +2337,10 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
   async issueParams() {
     const res = await patch([
       { fieldPath: 'endpoints.agents.recursionLimit', value: 0 },
-      { fieldPath: 'endpoints.allowedAddresses', value: ['localhost'] },
+      {
+        fieldPath: 'interface.termsOfService.externalUrl',
+        value: 'javascript:void(0)',
+      },
     ]);
     const issues = [...((res.body?.issues as Array<{ path: string }>) ?? [])].sort((a, b) =>
       a.path.localeCompare(b.path),
@@ -2335,10 +2356,9 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
             params: { minimum: 1, inclusive: true, exact: false, type: 'number' },
           },
           {
-            path: 'endpoints.allowedAddresses.0',
-            segments: ['endpoints', 'allowedAddresses', '0'],
+            path: 'interface.termsOfService.externalUrl',
+            segments: ['interface', 'termsOfService', 'externalUrl'],
             code: 'custom',
-            params: { reason: 'missing_port' },
           },
         ])
     );

@@ -3,6 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import {
   STTProviders,
   sttRealtimeDelays,
+  extractEnvVariable,
   listConfiguredSpeechProviders,
   RealtimeTranscriptionErrorCode,
 } from 'librechat-data-provider';
@@ -11,11 +12,13 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { AxiosRequestConfig } from 'axios';
 import type { OpenAISTTConfig, TranscriptionHints, STTConfig } from './transcription';
+import type { RequestUser } from '~/types';
+import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from '~/utils/oidc';
 import { getTranscriptionHints, usesTranscriptionHints } from './transcription';
+import { addConfiguredHeaders, getSafeErrorMetadata } from '~/utils';
 import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
 import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
-import { getSafeErrorMetadata } from '~/utils';
 import { resolveSTTLanguage } from './stt';
 
 const DEFAULT_REALTIME_URL = 'https://api.openai.com/v1';
@@ -74,7 +77,10 @@ export function getRealtimeTranscriptionTarget(
   return {
     openai,
     model,
-    url: (realtime?.url?.trim() || DEFAULT_REALTIME_URL).replace(/\/+$/, ''),
+    url: (extractEnvVariable(realtime?.url?.trim() || '') || DEFAULT_REALTIME_URL).replace(
+      /\/+$/,
+      '',
+    ),
     ...(delay && { delay }),
     ...(stt?.allowedAddresses && { allowedAddresses: stt.allowedAddresses }),
   };
@@ -133,13 +139,16 @@ function guarded(
  * provider's answer. The configured key only mints a short-lived client secret, and
  * that secret is spent here on the SDP exchange, so neither credential reaches the
  * browser. Azure OpenAI's `/realtime/calls` accepts only these ephemeral secrets.
+ * Configured `headers` go out on both requests, beneath the headers set here.
  */
 export async function createRealtimeTranscriptionCall(
   target: RealtimeTranscriptionTarget,
   offer: string,
   language?: string | null,
+  user?: Partial<RequestUser>,
 ): Promise<string> {
   const apiKey = resolveConfigSecret(target.openai.apiKey) || '';
+  const configuredHeaders = target.openai.headers as Record<string, string> | undefined;
   const secretUrl = `${target.url}/realtime/client_secrets`;
   const secretResponse = await axios.post(
     secretUrl,
@@ -150,7 +159,11 @@ export async function createRealtimeTranscriptionCall(
     guarded(
       secretUrl,
       {
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        headers: addConfiguredHeaders(
+          { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          configuredHeaders,
+          user,
+        ),
         timeout: REQUEST_TIMEOUT_MS,
       },
       target.allowedAddresses,
@@ -168,7 +181,11 @@ export async function createRealtimeTranscriptionCall(
     guarded(
       callsUrl,
       {
-        headers: { 'Content-Type': 'application/sdp', Authorization: `Bearer ${secret}` },
+        headers: addConfiguredHeaders(
+          { 'Content-Type': 'application/sdp', Authorization: `Bearer ${secret}` },
+          configuredHeaders,
+          user,
+        ),
         responseType: 'text',
         timeout: REQUEST_TIMEOUT_MS,
       },
@@ -185,10 +202,14 @@ function isOffer(sdp: unknown): sdp is string {
   return typeof sdp === 'string' && sdp.length <= MAX_OFFER_LENGTH && sdp.startsWith('v=0');
 }
 
-/** Validates the browser's offer and opens the call. Provider failures are logged without their content. */
+/**
+ * Validates the browser's offer and opens the call. Provider failures are logged without
+ * their content; an expired OpenID token named by a configured header is rethrown.
+ */
 export async function openRealtimeTranscription(
   stt: STTConfig | null | undefined,
   body: Partial<RealtimeTranscriptionRequest> | undefined,
+  user?: Partial<RequestUser>,
 ): Promise<RealtimeTranscriptionResult> {
   const target = getRealtimeTranscriptionTarget(stt);
   if (target == null) {
@@ -203,8 +224,11 @@ export async function openRealtimeTranscription(
       ? body.language
       : undefined;
   try {
-    return { ok: true, sdp: await createRealtimeTranscriptionCall(target, sdp, language) };
+    return { ok: true, sdp: await createRealtimeTranscriptionCall(target, sdp, language, user) };
   } catch (error) {
+    if (error instanceof OpenIDReauthRequiredError) {
+      throw error;
+    }
     logger.error('[STT] Failed to open a live transcription session:', getSafeErrorMetadata(error));
     return { ok: false, status: 502, code: RealtimeTranscriptionErrorCode.PROVIDER_ERROR };
   }
@@ -214,7 +238,7 @@ type RealtimeTranscriptionHttpRequest = Request<
   unknown,
   unknown,
   Partial<RealtimeTranscriptionRequest> | undefined
-> & { config?: AppConfig };
+> & { config?: AppConfig; user?: Partial<RequestUser> };
 
 /**
  * `POST /api/files/speech/stt/realtime`. Transcripts stream from the provider straight
@@ -225,8 +249,16 @@ export function createRealtimeTranscriptionHandler() {
   return async function createRealtimeTranscription(
     req: RealtimeTranscriptionHttpRequest,
     res: Response,
-  ): Promise<Response> {
-    const result = await openRealtimeTranscription(req.config?.speech?.stt, req.body);
+  ): Promise<Response | void> {
+    let result: RealtimeTranscriptionResult;
+    try {
+      result = await openRealtimeTranscription(req.config?.speech?.stt, req.body, req.user);
+    } catch (error) {
+      if (sendOpenIDReauthResponse(error, res)) {
+        return;
+      }
+      throw error;
+    }
     if (!result.ok) {
       return res.status(result.status).json({ error: result.code });
     }

@@ -6,11 +6,14 @@ import {
   cn,
   Button,
   Dialog,
+  DIALOG_OVERLAY_CLASSES,
+  DIALOG_FRAME_CLASSES,
   MorphIcon,
   TooltipAnchor,
   useLocalize,
   useMediaQuery,
   useRemScale,
+  useDialogEscape,
   usePortalContainer,
 } from '@librechat/client';
 
@@ -598,6 +601,25 @@ export default function DialogImage({
 
   useEffect(() => cancelPendingFrame, [cancelPendingFrame]);
 
+  const closeModal = useCallback(() => {
+    onOpenChange(false);
+  }, [onOpenChange]);
+
+  const handleDialogEscape = useCallback(
+    (e: KeyboardEvent) => {
+      if (zoomRef.current > MIN_ZOOM) {
+        e.preventDefault();
+        resetZoom();
+      }
+    },
+    [resetZoom],
+  );
+
+  const { composedRef: dialogContentRef, handleEscapeKeyDown } = useDialogEscape({
+    onEscapeKeyDown: handleDialogEscape,
+    onClose: closeModal,
+  });
+
   const imageDetailsLabel = isPromptOpen
     ? localize('com_ui_hide_image_details')
     : localize('com_ui_show_image_details');
@@ -611,12 +633,16 @@ export default function DialogImage({
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal container={portals}>
         <DialogPrimitive.Overlay
-          className="bg-surface-media-overlay/90 fixed inset-0 z-[250]"
+          className={cn(DIALOG_OVERLAY_CLASSES, 'z-[250]')}
           onClick={handleBackgroundClick}
         />
         <DialogPrimitive.Content
+          ref={dialogContentRef}
           aria-describedby={undefined}
-          className="fixed inset-0 z-[250] flex items-center justify-center outline-hidden"
+          className={cn(
+            DIALOG_FRAME_CLASSES,
+            'motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] flex items-center justify-center outline-hidden data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
+          )}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             closeButtonRef.current?.focus();
@@ -625,12 +651,7 @@ export default function DialogImage({
             e.preventDefault();
             triggerRef?.current?.focus({ preventScroll: true });
           }}
-          onEscapeKeyDown={(e) => {
-            if (zoomRef.current > MIN_ZOOM) {
-              e.preventDefault();
-              resetZoom();
-            }
-          }}
+          onEscapeKeyDown={handleEscapeKeyDown}
           onKeyDown={handleKeyDown}
           onPointerDownOutside={(e) => e.preventDefault()}
           onClick={handleBackgroundClick}
@@ -645,7 +666,7 @@ export default function DialogImage({
                 <Button
                   ref={closeButtonRef}
                   onClick={() => onOpenChange(false)}
-                  variant="media"
+                  variant="floating"
                   size="bare"
                   className="h-10 w-10"
                   aria-label={localize('com_ui_close')}
@@ -670,7 +691,7 @@ export default function DialogImage({
                 render={
                   <Button
                     onClick={resetZoom}
-                    variant="media"
+                    variant="floating"
                     size="bare"
                     className="h-10 w-10"
                     aria-label={localize('com_ui_reset_zoom')}
@@ -686,7 +707,7 @@ export default function DialogImage({
               render={
                 <Button
                   onClick={() => downloadImage()}
-                  variant="media"
+                  variant="floating"
                   size="bare"
                   className="h-10 w-10"
                   aria-label={localize('com_ui_download')}
@@ -702,7 +723,7 @@ export default function DialogImage({
                 render={
                   <Button
                     onClick={() => setIsPromptOpen(!isPromptOpen)}
-                    variant="media"
+                    variant="floating"
                     size="bare"
                     className="h-10 w-10"
                     aria-label={imageDetailsLabel}

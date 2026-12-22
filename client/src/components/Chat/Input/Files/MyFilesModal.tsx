@@ -132,13 +132,6 @@ export function MyFilesModal({
     [resetUndo],
   );
 
-  const handleClearAllFilters = useCallback(() => {
-    setSearchInput('');
-    setDebouncedSearch('');
-    setSource(undefined);
-    setContext(undefined);
-  }, []);
-
   const handleSortChange = useCallback(
     (nextSortBy: FileListSortBy, nextSortOrder: FileListSortOrder) => {
       setSortBy(nextSortBy);
@@ -244,9 +237,8 @@ export function MyFilesModal({
       triggerRef={returnFocusRef}
     >
       <OGDialogContent
-        title={localize('com_nav_my_files')}
         onOpenAutoFocus={captureReturnFocus}
-        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden max-sm:px-3"
+        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden"
       >
         <OGDialogTitle className="sr-only" tabIndex={-1} ref={title}>
           {localize('com_nav_my_files')}
@@ -261,8 +253,6 @@ export function MyFilesModal({
           />
           {trash && (
             <div className="flex min-h-0 flex-1 flex-col">
-              {/* Reserve the Files toolbar slot across every Trash state. */}
-              <div aria-hidden="true" className="h-theme-button-sm mb-3 min-h-9 shrink-0" />
               <Trash />
             </div>
           )}
@@ -279,7 +269,6 @@ export function MyFilesModal({
                 context={context}
                 onSourceChange={setSource}
                 onContextChange={setContext}
-                onClearAllFilters={handleClearAllFilters}
                 sortBy={sortBy}
                 sortOrder={sortOrder}
                 onSortChange={handleSortChange}

@@ -1,7 +1,6 @@
 import { Providers } from '@librechat/agents';
 import { AuthKeys, EModelEndpoint } from 'librechat-data-provider';
 import type { Agent } from 'librechat-data-provider';
-import type { Request, Response } from 'express';
 import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { getGoogleConfig } from '~/endpoints/google/llm';
 import { validateAgentModel } from './validation';
@@ -167,7 +166,7 @@ describe('pinned provider configuration', () => {
   });
 
   it('still rejects a disallowed declared model when aliases name an allowed model', async () => {
-    const logViolation = jest.fn().mockResolvedValue(undefined);
+    const reportViolation = jest.fn().mockResolvedValue(undefined);
     const modelParameters = {
       temperature: 0.2,
       maxContextTokens: null,
@@ -191,15 +190,13 @@ describe('pinned provider configuration', () => {
     };
 
     const validation = await validateAgentModel({
-      req: {} as Request<unknown, unknown, unknown>,
-      res: {} as Response,
       agent,
       getEndpointModels: async () => ({ [EModelEndpoint.openAI]: ['gpt-4o-mini'] }),
-      logViolation,
+      reportViolation,
     });
 
     expect(validation.isValid).toBe(false);
     expect(validation.error?.message).toContain('illegal_model_request');
-    expect(logViolation).toHaveBeenCalledTimes(1);
+    expect(reportViolation).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,11 +1,8 @@
 import React, { useMemo } from 'react';
-import { Constants } from 'librechat-data-provider';
-import { useQueryClient } from '@tanstack/react-query';
 import type { MarketplaceHost } from '~/components/Agents/MarketplaceContext';
 import { MarketplaceProvider } from '~/components/Agents/MarketplaceContext';
 import AgentMarketplace from '~/components/Agents/Marketplace';
-import { clearMessagesCache } from '~/utils/messages';
-import store from '~/store';
+import useResetNewConvo from '~/hooks/useResetNewConvo';
 
 /**
  * The shell side of the marketplace: it owns the conversation state that starting an
@@ -13,24 +10,17 @@ import store from '~/store';
  * reach into `~/store`. Keeping this here is what lets the marketplace move to its own
  * workspace without carrying the app's conversation store with it.
  */
-export default function MarketplaceRoute() {
-  const queryClient = useQueryClient();
-  const clearAllConversations = store.useClearConvoState();
-  const host = useMemo<MarketplaceHost>(
-    () => ({
-      resetNewConversation: () => {
-        /* `true` clears every parallel conversation a multi-conversation session left
-           open, not just the active one. */
-        clearAllConversations(true);
-        clearMessagesCache(queryClient, Constants.NEW_CONVO);
-      },
-    }),
-    [clearAllConversations, queryClient],
-  );
+export function MarketplaceHostProvider({ children }: { children: React.ReactNode }) {
+  const resetNewConversation = useResetNewConvo();
+  const host = useMemo<MarketplaceHost>(() => ({ resetNewConversation }), [resetNewConversation]);
 
+  return <MarketplaceProvider host={host}>{children}</MarketplaceProvider>;
+}
+
+export default function MarketplaceRoute() {
   return (
-    <MarketplaceProvider host={host}>
+    <MarketplaceHostProvider>
       <AgentMarketplace />
-    </MarketplaceProvider>
+    </MarketplaceHostProvider>
   );
 }

@@ -21,6 +21,7 @@ jest.mock('@librechat/client', () => ({
   useRemScale: () => 1,
   useToastContext: () => ({ showToast: jest.fn() }),
   Spinner: () => <svg data-testid="status-ring" />,
+  SlackIcon: () => <svg />,
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
@@ -232,5 +233,17 @@ describe('Conversation row pull request', () => {
     renderRow({ isGenerating: true });
     expect(screen.queryByTestId('convo-pull-request')).not.toBeInTheDocument();
     expect(screen.getByTestId('status-ring')).toBeInTheDocument();
+  });
+});
+
+describe('Conversation row from Slack', () => {
+  it('describes the row with the Slack channel it came from', () => {
+    renderRow({
+      convo: {
+        ...ordinary,
+        channel: { provider: 'slack', teamId: 'T1', channelId: 'C1', name: 'engineering' },
+      },
+    });
+    expect(rowButton()).toHaveAccessibleDescription('com_ui_slack_origin_named');
   });
 });

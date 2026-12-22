@@ -77,7 +77,12 @@ function createOAuthHandler(redirectUri = domains.client) {
         req.user.provider == 'openid' &&
         isEnabled(process.env.OPENID_REUSE_TOKENS) === true
       ) {
-        await syncUserEntraGroupMemberships(req.user, req.user.tokenset.access_token);
+        await syncUserEntraGroupMemberships(
+          req.user,
+          req.user.tokenset.access_token,
+          null,
+          req.app?.locals.entraGroupFilter,
+        );
         await sendOpenIDAuthResponse({
           tokenset: req.user.tokenset,
           user: req.user,

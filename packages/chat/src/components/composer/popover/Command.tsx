@@ -14,15 +14,19 @@ const BLUR_CLOSE_DELAY = 150;
 export type CommandOption = {
   type: string;
   value: string;
+  endpoint?: string;
   label?: string;
   description?: string;
   icon?: ReactNode;
 };
 
+/** What the popover draws of an entry. */
+export type CommandRow = Pick<CommandOption, 'label' | 'description' | 'icon'>;
+
 /** Why a popover asks to close: the key that closed it, or focus leaving its input. */
 export type CommandDismissReason = 'escape' | 'backspace' | 'commit' | 'blur';
 
-export interface CommandPopoverProps {
+export interface CommandPopoverProps<T extends CommandRow = CommandOption> {
   type: NonNullable<MentionItemProps['type']>;
   /** Localized placeholder, also the listbox's accessible name. */
   placeholder: string;
@@ -31,14 +35,16 @@ export interface CommandPopoverProps {
   onSearchChange: (value: string) => void;
   open: boolean;
   onOpen: () => void;
-  matches: CommandOption[];
+  matches: readonly T[];
+  /** Draws an entry's icon in place of its `icon`, and is called for the rows that are drawn. */
+  renderIcon?: (option: T) => ReactNode;
   activeIndex: number;
   onActiveIndexChange: Dispatch<SetStateAction<number>>;
   isLoading?: boolean;
   /** A message shown under the search field while open, such as an empty or failed list. */
   notice?: ReactNode;
   /** Enter or Tab on an option, or a click; the key event lets the caller decide its default. */
-  onSelect: (option: CommandOption, event?: KeyboardEvent<HTMLInputElement>) => void;
+  onSelect: (option: T, event?: KeyboardEvent<HTMLInputElement>) => void;
   /** The popover asks to close; a key event is present unless focus left the input. */
   onDismiss: (reason: CommandDismissReason, event?: KeyboardEvent<HTMLInputElement>) => void;
 }
@@ -57,7 +63,7 @@ function PlainList({ count, renderRow }: CommandListProps): React.JSX.Element {
 /** A search field that filters a list of composer commands, driven by the keyboard as a combobox:
  *  arrows move the active option, Enter or Tab picks it, Escape or Backspace on an empty search
  *  closes. Rows go through the host's windowed list when it supplies one. */
-export default function CommandPopover({
+export default function CommandPopover<T extends CommandRow>({
   type,
   placeholder,
   inputRef,
@@ -66,13 +72,14 @@ export default function CommandPopover({
   open,
   onOpen,
   matches,
+  renderIcon,
   activeIndex,
   onActiveIndexChange,
   isLoading = false,
   notice,
   onSelect,
   onDismiss,
-}: CommandPopoverProps): React.JSX.Element {
+}: CommandPopoverProps<T>): React.JSX.Element {
   const listboxId = useId();
   const remScale = useRemScale();
   const { renderCommandList } = useComposerHost();
@@ -138,7 +145,7 @@ export default function CommandPopover({
         index={index}
         style={style}
         name={option.label ?? ''}
-        icon={option.icon}
+        icon={renderIcon ? renderIcon(option) : option.icon}
         description={option.description}
         isActive={index === activeIndex}
         onClick={(e) => {

@@ -19,6 +19,8 @@ const useSpeechToText = (
   abortRecording: () => void;
   /** Set while a live session is still being established or recovering. */
   connection: SpeechConnection;
+  /** Why the selected engine cannot start a take in this browser, when it cannot. */
+  unavailable?: string | null;
 } => {
   const { speechToTextEndpoint } = useGetAudioSettings();
   const externalSpeechToText = speechToTextEndpoint === 'external';
@@ -27,6 +29,7 @@ const useSpeechToText = (
   const {
     isListening: speechIsListeningBrowser,
     isLoading: speechIsLoadingBrowser,
+    unavailable,
     startRecording: startSpeechRecordingBrowser,
     stopRecording: stopSpeechRecordingBrowser,
     abortRecording: abortSpeechRecordingBrowser,
@@ -89,6 +92,7 @@ const useSpeechToText = (
     startRecording,
     abortRecording,
     connection: null,
+    unavailable: externalSpeechToText ? null : unavailable,
   };
 };
 

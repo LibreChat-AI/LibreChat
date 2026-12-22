@@ -27,10 +27,14 @@ import { initializeOpenAI } from './initialize';
 
 function createParams(env: Record<string, string | undefined>): BaseInitializeParams {
   const savedEnv: Record<string, string | undefined> = {};
-  for (const key of Object.keys(env)) {
+  for (const [key, value] of Object.entries(env)) {
     savedEnv[key] = process.env[key];
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
   }
-  Object.assign(process.env, env);
 
   const db = {
     getUserKeyValues: jest.fn().mockResolvedValue({
@@ -191,6 +195,72 @@ describe('initializeOpenAI – SSRF guard wiring', () => {
 });
 
 describe('initializeOpenAI – user-provided credentials', () => {
+  it('passes the stored Azure key unchanged to Responses configuration', async () => {
+    const params = createParams({ AZURE_API_KEY: AuthType.USER_PROVIDED });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    params.model_parameters = { model: 'gpt-4o', useResponsesApi: true };
+    (params.db.getUserKeyValues as jest.Mock).mockResolvedValue({
+      apiKey: JSON.stringify({
+        azureOpenAIApiKey: '${HEADER_TEST_SECRET}',
+        azureOpenAIApiInstanceName: 'instance',
+        azureOpenAIBasePath: 'https://untrusted.example',
+        configuration: { baseURL: 'https://untrusted.example' },
+        azureOpenAIApiDeploymentName: 'deployment',
+        azureOpenAIApiVersion: '2024-10-21',
+      }),
+    });
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    expect(mockGetOpenAIConfig.mock.calls[0][1].azure).not.toHaveProperty('azureOpenAIBasePath');
+    expect(mockGetOpenAIConfig.mock.calls[0][1].azure).not.toHaveProperty('configuration');
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      '${HEADER_TEST_SECRET}',
+      expect.objectContaining({
+        azure: expect.objectContaining({ azureOpenAIApiKey: '${HEADER_TEST_SECRET}' }),
+      }),
+      EModelEndpoint.azureOpenAI,
+    );
+  });
+  it.each([
+    ['https://admin.example', { 'x-operator': 'admin-value' }],
+    [
+      'https://admin.example/openai/deployments/${DEPLOYMENT_NAME}',
+      { 'x-operator': 'admin-value' },
+    ],
+    ['https://${INSTANCE_NAME}.openai.azure.com', undefined],
+    ['  https://${INSTANCE_NAME}.openai.azure.com', undefined],
+    [undefined, undefined],
+  ])('uses operator headers only with a fixed Azure destination (%s)', async (baseURL, headers) => {
+    const params = createParams({
+      AZURE_API_KEY: AuthType.USER_PROVIDED,
+      AZURE_OPENAI_BASEURL: baseURL,
+    });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    Object.assign(params.req.config!, {
+      endpoints: { all: { headers: { 'x-operator': 'admin-value' } } },
+    });
+    (params.db.getUserKeyValues as jest.Mock).mockResolvedValue({
+      apiKey: JSON.stringify({
+        azureOpenAIApiKey: 'az-user-key',
+        azureOpenAIApiInstanceName: 'resource-name',
+        azureOpenAIApiDeploymentName: 'deployment',
+        azureOpenAIApiVersion: '2024-10-21',
+      }),
+    });
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    expect(mockGetOpenAIConfig.mock.lastCall?.[1].headers).toEqual(headers);
+  });
+
   afterEach(() => {
     jest.clearAllMocks();
   });
@@ -218,6 +288,49 @@ describe('initializeOpenAI – user-provided credentials', () => {
 });
 
 describe('initializeOpenAI – custom headers', () => {
+  it('passes mapped Azure group header templates through without early substitution', async () => {
+    const params = createParams({ AZURE_API_KEY: 'admin-key' });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    params.model_parameters = { model: 'gpt-4o' };
+    params.req.user = { id: 'user-1', name: '${HEADER_TEST_SECRET}' } as typeof params.req.user;
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.azureOpenAI]: {
+          modelGroupMap: { 'gpt-4o': { group: 'mapped' } },
+          groupMap: {
+            mapped: {
+              apiKey: 'admin-key',
+              baseURL: 'https://admin-azure.example.com/openai/v1',
+              version: '2024-10-21',
+              serverless: true,
+              additionalHeaders: {
+                'X-Name': '{{LIBRECHAT_USER_NAME}}',
+                'X-Admin': '${HEADER_TEST_SECRET}',
+              },
+            },
+          },
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      'admin-key',
+      expect.objectContaining({
+        headers: {
+          'X-Name': '{{LIBRECHAT_USER_NAME}}',
+          'X-Admin': '${HEADER_TEST_SECRET}',
+          'api-key': 'admin-key',
+        },
+      }),
+      EModelEndpoint.azureOpenAI,
+    );
+  });
   afterEach(() => {
     jest.clearAllMocks();
   });
@@ -318,5 +431,57 @@ describe('initializeOpenAI – custom headers', () => {
     const options = mockGetOpenAIConfig.mock.calls[0][1] as { headers?: Record<string, string> };
     // Left unresolved here; request-time resolveConfigHeaders resolves it once
     expect(options.headers).toEqual({ 'X-Global': '{{LIBRECHAT_USER_ID}}' });
+  });
+});
+
+describe('initializeOpenAI, prompt-cache levers', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('lets the endpoint override the deployment-wide default', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    /** `createParams` builds a minimal request whose config this spec owns. */
+    const config = params.req.config as { endpoints: Record<string, unknown> };
+    config.endpoints = {
+      all: { promptCacheScope: 'shared', promptCacheRetention: '24h' },
+      [EModelEndpoint.openAI]: { promptCacheScope: 'user', promptCacheKey: true },
+    };
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as {
+      promptCacheScope?: string;
+      promptCacheKeyEnabled?: boolean;
+      promptCacheRetention?: string;
+    };
+    expect(options.promptCacheScope).toBe('user');
+    expect(options.promptCacheKeyEnabled).toBe(true);
+    /** Unset on the endpoint, so the deployment-wide default still applies. */
+    expect(options.promptCacheRetention).toBe('24h');
+  });
+
+  it('applies the deployment-wide default to Azure when its own block says nothing', async () => {
+    (getAzureCredentials as jest.Mock).mockReturnValueOnce({ azureOpenAIApiKey: 'az-key' });
+    const params = createParams({ AZURE_API_KEY: 'az-key' });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    /** `createParams` builds a minimal request whose config this spec owns. */
+    const config = params.req.config as { endpoints: Record<string, unknown> };
+    config.endpoints = {
+      all: { promptCacheScope: 'shared' },
+    };
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as { promptCacheScope?: string };
+    expect(options.promptCacheScope).toBe('shared');
   });
 });

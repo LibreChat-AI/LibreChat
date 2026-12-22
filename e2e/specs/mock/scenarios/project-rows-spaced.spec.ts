@@ -51,7 +51,9 @@ test.describe('sidebar projects', () => {
       if ((page.viewportSize()?.width ?? 0) <= 768) {
         await page.getByRole('button', { name: 'Open sidebar' }).click();
       }
-      const toggle = page.getByRole('button', { name: 'Projects', exact: true });
+      const toggle = page
+        .getByRole('button', { name: 'Projects', exact: true })
+        .and(page.locator('[aria-expanded]'));
       await expect(toggle).toBeVisible();
       if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
         await toggle.click();

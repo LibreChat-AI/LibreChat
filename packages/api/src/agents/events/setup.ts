@@ -26,6 +26,14 @@ export function eventsCapabilities(config: { enabled?: boolean } | null | undefi
   return { agentEventsEnabled: config?.enabled === true };
 }
 
+/** Terminal response on the legacy cluster's authenticated event route. */
+export function rejectClusteredAgentEvents(_req: ServerRequest, res: Response): void {
+  res.status(501).json({
+    code: 'AGENT_EVENTS_NOT_SUPPORTED',
+    error: 'Agent events are not available in clustered mode.',
+  });
+}
+
 export interface SetupDeps {
   /** Whether a user holds a system grant, in their own tenant. */
   has: HasCapabilityFn;

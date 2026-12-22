@@ -1,0 +1,72 @@
+{
+  "caller": {
+    "answer": {
+      "status": 200
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "abandoned",
+      "stream": true,
+      "tools": []
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 4,
+        "keyId": "<object:1>",
+        "outputTokens": 7,
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "cancelled",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "abort",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": "<estimate>",
+        "tokenType": "prompt",
+        "tokenValue": "<estimate>",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "abort",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": "<estimate>",
+        "tokenType": "completion",
+        "tokenValue": "<estimate>",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

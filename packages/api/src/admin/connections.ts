@@ -119,6 +119,7 @@ function view(connection: ConnectionView): AdminConnection {
     createdBy: connection.createdBy,
     ...(connection.kind != null && { kind: connection.kind }),
     ...(connection.name != null && { name: connection.name }),
+    ...(connection.integration != null && { integration: connection.integration }),
   };
 }
 

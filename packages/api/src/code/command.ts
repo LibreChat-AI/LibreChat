@@ -29,6 +29,8 @@ import {
   WORKSPACE_QUEUE_MAX_WAIT_MS,
 } from './workspace';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from '~/agents/invocation';
+import { unknownArguments, unknownArgumentsMessage } from './arguments';
+import { formatDuration, formatMemory } from './resources';
 
 const DEFAULT_OUTPUT_BYTES = 256 * 1024;
 
@@ -483,10 +485,22 @@ function formatCommandResult(
   if (result.stdout.length > 0) output += `stdout:\n${result.stdout}\n`;
   if (result.stderr.length > 0) output += `stderr:\n${result.stderr}\n`;
   if (output.length === 0) output = 'Command completed with no output.\n';
+  const { durationMs, peakMemoryBytes, oomKilled } = result.resources ?? {};
   if (result.exitCode != null) output += `[exit code: ${result.exitCode}]`;
-  if (result.signal != null) output += `[terminated by ${result.signal}]`;
-  if (result.timedOut) output += '[timed out]';
+  if (oomKilled === true) {
+    output += `[killed: out of memory${peakMemoryBytes == null ? '' : `, peak memory about ${formatMemory(peakMemoryBytes)}`}]`;
+  } else if (result.signal != null) {
+    output += `[terminated by ${result.signal}]`;
+  }
+  if (result.timedOut) {
+    output +=
+      durationMs == null ? '[timed out]' : `[timed out after ${formatDuration(durationMs)}]`;
+  }
   if (result.truncated) output += '[output truncated]';
+  if (oomKilled === true) {
+    output +=
+      '\nThe machine ran out of memory and stopped this command. Before retrying, reduce its memory use, for example with fewer parallel jobs, and check for partial side effects.';
+  }
   if (result.timedOut) {
     output += `\nCommand reached timeoutMs: ${timeoutMs}. Before retrying, check for partial side effects. Set timeoutMs explicitly up to ${maxTimeoutMs} milliseconds, or use run_in_background: true if available. Background execution uses the same timeout ceiling.`;
   }
@@ -578,6 +592,12 @@ export function createAttachedWorkspaceBashTool({
     });
   }
   const actions = defaultCanExecute ? (environment?.actions ?? []) : [];
+  /** The selectors this tool checks itself stay accepted even where the schema omits them. */
+  const parameters = new Set([
+    ...Object.keys(schema.properties ?? {}),
+    'workspace',
+    'environmentAction',
+  ]);
   const bashTool = tool(
     async (
       rawInput: {
@@ -591,6 +611,10 @@ export function createAttachedWorkspaceBashTool({
       },
       config,
     ): Promise<[string, Record<string, never>]> => {
+      const unknown = unknownArguments(rawInput, parameters);
+      if (unknown.length > 0) {
+        throw new Error(unknownArgumentsMessage(BashExecutionToolDefinition.name, unknown));
+      }
       const target =
         rawInput.workspace == null || rawInput.workspace === workspaceId
           ? undefined

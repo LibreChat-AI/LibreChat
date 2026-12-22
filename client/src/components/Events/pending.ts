@@ -160,7 +160,7 @@ export function returnPath(): string | undefined {
 
 /** The address a provider's app must return to: this app's connect page for that provider. */
 export function callbackUrl(provider: SetupProvider): string {
-  return `${window.location.origin}${apiBaseUrl()}/events/connect/${provider}`;
+  return new URL(`${apiBaseUrl()}/events/connect/${provider}`, window.location.origin).href;
 }
 
 /**

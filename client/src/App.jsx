@@ -65,15 +65,15 @@ const App = () => {
     <QueryClientProvider client={queryClient}>
       <RecoilRoot>
         <IconMotion />
-        <LanguageSync />
-        <UiScaleSync />
-        <Direction>
-          <LiveAnnouncer>
-            <DeploymentTheme>
-              <ToastSwipeProvider>
-                <ToastProvider>
-                  <DndProvider backend={HTML5Backend}>
-                    {/* Location updates commit in the caller's own task instead
+        <LanguageSync>
+          <UiScaleSync />
+          <Direction>
+            <LiveAnnouncer>
+              <DeploymentTheme>
+                <ToastSwipeProvider>
+                  <ToastProvider>
+                    <DndProvider backend={HTML5Backend}>
+                      {/* Location updates commit in the caller's own task instead
                       of React's transition lane. A transition keeps the
                       OUTGOING route painted until the incoming one finishes
                       rendering, so switching conversations left the previous
@@ -92,21 +92,22 @@ const App = () => {
                       transition-safe reads are gated behind
                       `_TRANSITION_SUPPORT_UNSTABLE` hooks this app does not use.
                       Worth revisiting once that state has moved to Jotai. */}
-                    <LazyImportProvider value={importWithRecovery}>
-                      <FilesHostProvider host={appFilesHost}>
-                        <RouterProvider router={router} useTransitions={false} />
-                      </FilesHostProvider>
-                    </LazyImportProvider>
-                    <WakeLockManager />
-                    <QueryDevtoolsGate />
-                    <Toast />
-                    <ToastViewport />
-                  </DndProvider>
-                </ToastProvider>
-              </ToastSwipeProvider>
-            </DeploymentTheme>
-          </LiveAnnouncer>
-        </Direction>
+                      <LazyImportProvider value={importWithRecovery}>
+                        <FilesHostProvider host={appFilesHost}>
+                          <RouterProvider router={router} useTransitions={false} />
+                        </FilesHostProvider>
+                      </LazyImportProvider>
+                      <WakeLockManager />
+                      <QueryDevtoolsGate />
+                      <Toast />
+                      <ToastViewport />
+                    </DndProvider>
+                  </ToastProvider>
+                </ToastSwipeProvider>
+              </DeploymentTheme>
+            </LiveAnnouncer>
+          </Direction>
+        </LanguageSync>
       </RecoilRoot>
     </QueryClientProvider>
   );
@@ -115,12 +116,5 @@ const App = () => {
 export default () => (
   <ScreenshotProvider>
     <App />
-    <iframe
-      src="assets/silence.mp3"
-      allow="autoplay"
-      id="audio"
-      title="audio-silence"
-      className="hidden"
-    />
   </ScreenshotProvider>
 );

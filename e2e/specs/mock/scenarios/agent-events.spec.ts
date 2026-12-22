@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import {
   ACCOUNT,
@@ -80,29 +81,41 @@ test.describe('agent events', () => {
     const region = await openEvents(page, staged.agent.name);
     await expect(region.getByText('This agent is not subscribed to any events.')).toBeVisible();
 
-    /** Add: the bound install is offered by its provider and account, one event, instructions. */
-    // Added from the agent's Automations section, which starts either kind on this agent.
+    /** Add: starts from Agent Builder's Automations section, opening the unified side-panel editor. */
     await page.getByTestId('agent-automations').getByTestId('automations-new').click();
     await page.getByRole('menuitem', { name: 'GitHub' }).click();
-    const adding = page.getByRole('dialog', { name: 'Add event subscription' });
-    await adding.getByRole('combobox', { name: 'Connection' }).click();
-    await adding.getByRole('option', { name: `GitHub · ${ACCOUNT}` }).click();
-    await expect(
-      adding.getByRole('checkbox', { name: 'A comment is posted on an issue', exact: true }),
-    ).toBeVisible();
-    await expect(
-      adding.getByRole('checkbox', { name: 'A comment is posted on a pull request', exact: true }),
-    ).toBeVisible();
-    await adding.getByRole('checkbox', { name: reviews }).check();
-    await adding.getByLabel('Instructions').fill('Say what changed on this pull request.');
-    await adding.getByRole('button', { name: 'Save' }).click();
-    await expect(adding).toBeHidden();
+    const editor = page.getByTestId('automations-event-panel-editor');
+    await expect(editor).toBeVisible();
+    await expect(editor.getByRole('form', { name: 'Add event subscription' })).toBeVisible();
 
-    const card = region.getByTestId('event-card');
-    await expect(card).toHaveCount(1);
-    await expect(card).toContainText(reviews);
-    await expect(card).toContainText(`GitHub · ${ACCOUNT}`);
-    await expect(card.getByText('Runs without tools')).toBeVisible();
+    const createScan = await new AxeBuilder({ page })
+      .include('[data-testid="automations-event-panel-editor"]')
+      .analyze();
+    expect(createScan.violations).toEqual([]);
+
+    const connectionCombo = editor.getByRole('combobox', { name: 'Connection' });
+    await connectionCombo.click();
+    await page.getByRole('option', { name: `GitHub · ${ACCOUNT}` }).click();
+
+    await editor.getByRole('combobox', { name: 'Start a run when' }).click();
+    await expect(
+      page.getByRole('option', { name: 'A comment is posted on an issue', exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('option', { name: 'A comment is posted on a pull request', exact: true }),
+    ).toBeVisible();
+    await page.getByRole('option', { name: reviews, exact: true }).click();
+    await page.keyboard.press('Escape');
+
+    await editor.getByLabel('Instructions').fill('Say what changed on this pull request.');
+    await editor.getByRole('button', { name: 'Create' }).click();
+    await expect(editor).toBeHidden();
+
+    const panel = page.getByTestId('automations-panel');
+    await expect(panel).toBeVisible();
+    const row = panel.locator('[data-automation-id]', { hasText: reviews }).first();
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(staged.agent.name);
     await expect.poll(async () => (await stored()).length).toBe(1);
     // A new subscription shares one chat per pull request unless the owner picks otherwise.
     expect((await stored())[0]).toMatchObject({
@@ -110,64 +123,79 @@ test.describe('agent events', () => {
       watch: false,
       group: { by: 'item' },
     });
-    await expect(card.locator('[data-step="conversation"]')).toContainText(
-      'One chat per pull request or issue',
+
+    /** Agent Builder now shows the compact count summary and Manage link back to the panel. */
+    const builderSection = await openEvents(page, staged.agent.name);
+    await expect(builderSection.getByTestId('agent-automations-summary')).toHaveText(
+      '1 event trigger',
     );
+    await builderSection.getByTestId('agent-automations-manage').click();
+    await expect(panel).toBeVisible();
+    await expect(row).toBeVisible();
 
-    /**
-     * The card's menu stays open behind a dialog it opened and closes a moment after a click
-     * elsewhere, so the menu button is pressed only while the menu is closed, and a press that
-     * met the menu on its way out is made again.
-     */
-    const choose = async (item: string) => {
-      const entry = page.getByRole('menuitem', { name: item });
-      await expect(async () => {
-        if (!(await entry.isVisible())) {
-          await card
-            .getByRole('button', { name: /^Event subscription options/ })
-            .click({ timeout: 2_000 });
-        }
-        await entry.click({ timeout: 2_000 });
-      }).toPass({ timeout: 15_000 });
-    };
+    /** Open in the side-panel editor: check tool-access warning, default grouping, and a11y. */
+    await row
+      .getByRole('button', { name: new RegExp(reviews) })
+      .first()
+      .click();
+    await expect(editor).toBeVisible();
+    await expect(editor.getByText('Runs without tools')).toBeVisible();
 
-    /** Allow: the whole agent, in the tool access dialog. The card stops asking for it. */
-    await choose('Tool access');
+    const editScan = await new AxeBuilder({ page })
+      .include('[data-testid="automations-event-panel-editor"]')
+      .analyze();
+    expect(editScan.violations).toEqual([]);
+
+    /** Allow: the whole agent, in the tool access dialog. The warning clears. */
+    await editor.getByRole('button', { name: 'Tool access' }).first().click();
     const access = page.getByRole('dialog', { name: 'Tool access' });
     await access.getByRole('checkbox', { name: 'Run the whole agent' }).check();
     await access.getByRole('button', { name: 'Confirm authorization' }).click();
     await expect(access.getByText('Tool access recorded.')).toBeVisible();
     await access.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(access).toBeHidden();
-    await expect(card.getByText('Runs without tools')).toBeHidden();
+    await expect(editor.getByText('Runs without tools')).toBeHidden();
 
-    /** Edit: gather a burst for six seconds and let the agent follow pull requests. */
-    await choose('Edit');
-    const editing = page.getByRole('dialog', { name: 'Edit event subscription' });
-    await editing.getByLabel('Gather events for').fill('6');
-    await editing
+    /** Edit: expand delivery options, verify grouping, gather a burst for 6s and enable watch. */
+    const deliveryToggle = editor.getByRole('button', { name: /Conversation and reply/ });
+    await deliveryToggle.click();
+    await expect(editor.getByRole('radio', { name: 'Pull request or issue' })).toBeChecked();
+    await editor.getByLabel('Gather events for').fill('6');
+    await editor
       .getByRole('checkbox', {
         name: 'Let the agent follow pull requests it works on from its conversation',
       })
       .check();
-    await editing.getByRole('button', { name: 'Save' }).click();
-    await expect(editing).toBeHidden();
+    await editor.getByRole('button', { name: 'Save' }).click();
     await expect
       .poll(async () => (await stored())[0])
       .toMatchObject({ watch: true, window: { ms: 6000 } });
     /** A changed window is a changed subscription: the tools allowed before no longer apply. */
-    await expect(card.getByText('Changed: allow tools again')).toBeVisible();
+    await expect(editor.getByText('Changed: allow tools again')).toBeVisible();
 
-    /** Off, from the card's switch. */
-    await card.getByRole('switch', { name: /^Subscription on/ }).click();
+    /** Off, from the editor's Active switch. */
+    await editor.getByRole('switch', { name: 'Active' }).click();
     await expect.poll(async () => (await stored())[0]?.enabled).toBe(false);
 
-    /** Remove, after the confirmation. */
-    await choose('Delete');
-    const removing = page.getByRole('dialog', { name: 'Delete event subscription' });
+    /** Expand to full-page editor and verify accessibility there too. */
+    await editor.getByRole('button', { name: 'Open in full page' }).click();
+    await expect(page).toHaveURL(/\/workspace\/automations\/activity\?subscription=/);
+    await expect(page.getByTestId('app-pane')).not.toHaveAttribute('inert');
+    await expect(page.getByRole('form', { name: 'Edit event subscription' })).toBeVisible();
+    const pageScan = await new AxeBuilder({ page }).include('[data-page]').analyze();
+    expect(pageScan.violations).toEqual([]);
+
+    /** Remove, after the AlertDialog confirmation. */
+    await page.getByRole('button', { name: 'Delete' }).click();
+    const removing = page.getByRole('alertdialog');
     await removing.getByRole('button', { name: 'Delete' }).click();
-    await expect(card).toHaveCount(0);
-    await expect(region.getByText('This agent is not subscribed to any events.')).toBeVisible();
+    await expect.poll(async () => (await stored()).length).toBe(0);
+
+    await page.goto('/c/new');
+    const afterRemove = await openEvents(page, staged.agent.name);
+    await expect(
+      afterRemove.getByText('This agent is not subscribed to any events.'),
+    ).toBeVisible();
     expect(await stored()).toEqual([]);
   });
 });

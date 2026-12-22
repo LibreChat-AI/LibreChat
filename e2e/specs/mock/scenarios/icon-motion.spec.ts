@@ -16,7 +16,7 @@ interface IconMotionProbeTarget {
 interface IconMotionProbeEntry {
   connected: boolean;
   hasGlobalSubtree: boolean;
-  callbackCount: number;
+  watchedWakeups: number;
   targets: IconMotionProbeTarget[];
 }
 
@@ -32,20 +32,25 @@ const INSTALL_OBSERVER_PROBE = () => {
   const entries: Array<{
     isIconMotion: boolean;
     targets: Array<{ node: Node; options: MutationObserverInit }>;
-    callbackCount: number;
+    watchedWakeups: number;
   }> = [];
+  let watched: Node[] = [];
 
   (
     window as unknown as {
       __iconMotionProbe: {
-        reset: () => void;
+        watch: (roots: Node[]) => void;
         snapshot: () => IconMotionProbeEntry[];
       };
     }
   ).__iconMotionProbe = {
-    reset() {
+    /** Counts only callbacks carrying a record from inside `roots`; unrelated app mutations
+     *  elsewhere (a portal mounting on body, a sibling re-render) may legitimately wake an
+     *  ancestor-chain observer and must not be mistaken for the watched DOM reaching it. */
+    watch(roots) {
+      watched = roots;
       for (const entry of entries) {
-        entry.callbackCount = 0;
+        entry.watchedWakeups = 0;
       }
     },
     snapshot() {
@@ -58,7 +63,7 @@ const INSTALL_OBSERVER_PROBE = () => {
               (node === document.documentElement || node === document.body) &&
               Boolean(options.subtree),
           ),
-          callbackCount: entry.callbackCount,
+          watchedWakeups: entry.watchedWakeups,
           targets: entry.targets.map(({ node, options }) => ({
             tag: node.nodeName,
             subtree: Boolean(options.subtree),
@@ -74,11 +79,13 @@ const INSTALL_OBSERVER_PROBE = () => {
     private readonly inner: MutationObserver;
 
     constructor(callback: MutationCallback) {
-      const entry = { isIconMotion: false, targets: [], callbackCount: 0 };
+      const entry = { isIconMotion: false, targets: [], watchedWakeups: 0 };
       this.entry = entry;
       entries.push(entry);
       this.inner = new OriginalMO((records, observer) => {
-        entry.callbackCount += 1;
+        if (records.some(({ target }) => watched.some((root) => root.contains(target)))) {
+          entry.watchedWakeups += 1;
+        }
         callback(records, observer);
       });
     }
@@ -138,6 +145,15 @@ async function openVisibleSidebar(page: Page) {
   };
 }
 
+/** Opens the account menu, another surface using the same controller. */
+async function openAccountMenu(page: Page, account: Locator) {
+  // Opening with the keyboard keeps the avatar hover out of the menu observer probes.
+  await account.press('Enter');
+  const settings = page.getByTestId('nav-settings');
+  await expect(settings).toBeVisible();
+  return { settings, logout: page.getByRole('menuitem', { name: /log out/i }) };
+}
+
 async function svgAnimationsOf(locator: Locator): Promise<ActiveSvgAnimation[]> {
   return locator.evaluate((host) =>
     document
@@ -186,53 +202,38 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
     page,
   }) => {
     await page.addInitScript(INSTALL_OBSERVER_PROBE);
-    const { newChat, toggle, account } = await openVisibleSidebar(page);
+    const { account } = await openVisibleSidebar(page);
     const fine = await hasFineHover(page);
+    const { logout } = await openAccountMenu(page, account);
 
     if (!fine) {
-      await newChat.evaluate((el) => {
+      await logout.evaluate((el) => {
         el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }));
-        el.dispatchEvent(
-          new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', button: 0 }),
-        );
       });
-      expect(await svgAnimationsOf(newChat)).toEqual([]);
+      expect(await svgAnimationsOf(logout)).toEqual([]);
       expect((await observerSnapshot(page)).filter((entry) => entry.connected)).toEqual([]);
       return;
     }
 
-    await newChat.hover();
-    await expect.poll(async () => (await svgAnimationsOf(newChat)).length).toBeGreaterThan(0);
-    const writingAnims = await svgAnimationsOf(newChat);
-    for (const anim of writingAnims) {
-      expect(anim.props).not.toContain('transformOrigin');
-      expect(anim.props).not.toContain('transformBox');
-      expect(anim.props).not.toContain('strokeDashoffset');
+    // The log out arrow animates only transform (no SVG d morph).
+    await logout.hover();
+    await expect.poll(async () => (await svgAnimationsOf(logout)).length).toBeGreaterThan(0);
+    for (const anim of await svgAnimationsOf(logout)) {
+      expect(anim.props).toEqual(['transform']);
     }
 
-    // Never attach a global subtree observer to html or body.
-    const activeEntries = (await observerSnapshot(page)).filter((entry) => entry.connected);
-    expect(activeEntries.length).toBeGreaterThan(0);
-    expect(activeEntries.some((entry) => entry.hasGlobalSubtree)).toBe(false);
-
-    // Wait for the returnsToRest writing gesture to settle; animations and observer disconnect automatically.
-    await expect
-      .poll(async () => (await svgAnimationsOf(newChat)).length, { timeout: 3000 })
-      .toBe(0);
-    await expect
-      .poll(async () => (await observerSnapshot(page)).filter((e) => e.connected).length)
-      .toBe(0);
-
-    // Hold a non-resting toggle hover across synthetic streaming mutations inside <main>.
-    await toggle.hover();
-    await expect.poll(async () => (await svgAnimationsOf(toggle)).length).toBeGreaterThan(0);
-    const toggleAnims = await svgAnimationsOf(toggle);
-    expect(toggleAnims[0].props).toEqual(['transform']);
-    await page.evaluate(() => {
-      (window as unknown as { __iconMotionProbe: { reset: () => void } }).__iconMotionProbe.reset();
+    // Never attach a global subtree observer to html or body, and streaming mutations inside
+    // <main> never wake the hovered control's observer while its gesture runs.
+    await page.evaluate(async () => {
       const main = document.querySelector('main');
+      if (!main) {
+        throw new Error('Streaming target <main> is missing');
+      }
       const host = document.createElement('div');
-      main?.appendChild(host);
+      (
+        window as unknown as { __iconMotionProbe: { watch: (roots: Node[]) => void } }
+      ).__iconMotionProbe.watch([main, host]);
+      main.appendChild(host);
       for (let i = 0; i < 40; i++) {
         const span = document.createElement('span');
         span.setAttribute('data-lc-fade', '');
@@ -240,22 +241,31 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
         host.appendChild(span);
       }
       host.remove();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     const afterStream = (await observerSnapshot(page)).filter((entry) => entry.connected);
+    expect(afterStream.length).toBeGreaterThan(0);
     expect(afterStream.some((entry) => entry.hasGlobalSubtree)).toBe(false);
-    expect(afterStream.reduce((sum, entry) => sum + entry.callbackCount, 0)).toBe(0);
+    expect(afterStream.reduce((sum, entry) => sum + entry.watchedWakeups, 0)).toBe(0);
 
-    // Verify simplified Account menu Log out icon animates only transform (no SVG d morph).
-    await page.mouse.move(900, 450);
-    await account.click();
-    const logoutItem = page.getByRole('menuitem', { name: /log out/i });
-    await expect(logoutItem).toBeVisible();
-    await logoutItem.hover();
-    await expect.poll(async () => (await svgAnimationsOf(logoutItem)).length).toBeGreaterThan(0);
-    const logoutAnims = await svgAnimationsOf(logoutItem);
-    for (const anim of logoutAnims) {
-      expect(anim.props).toEqual(['transform']);
-    }
+    // Positive control: a mutation inside the hovered item does reach its observer.
+    await logout.evaluate(async (item) => {
+      (
+        window as unknown as { __iconMotionProbe: { watch: (roots: Node[]) => void } }
+      ).__iconMotionProbe.watch([item]);
+      item.appendChild(document.createElement('span')).remove();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const afterControl = (await observerSnapshot(page)).filter((entry) => entry.connected);
+    expect(afterControl.reduce((sum, entry) => sum + entry.watchedWakeups, 0)).toBeGreaterThan(0);
+
+    // The gesture returns to rest and its observer disconnects on its own.
+    await expect
+      .poll(async () => (await svgAnimationsOf(logout)).length, { timeout: 3000 })
+      .toBe(0);
+    await expect
+      .poll(async () => (await observerSnapshot(page)).filter((e) => e.connected).length)
+      .toBe(0);
     await page.keyboard.press('Escape');
   });
 
@@ -263,89 +273,97 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
     page,
   }) => {
     await page.addInitScript(INSTALL_OBSERVER_PROBE);
-    const { newChat, toggle } = await openVisibleSidebar(page);
+    const { account } = await openVisibleSidebar(page);
 
     await page.mouse.move(isPhone(page) ? 350 : 900, 450);
-    await expect
-      .poll(async () => (await observerSnapshot(page)).filter((e) => e.connected).length)
-      .toBe(0);
-
-    await toggle.focus();
-    await page.keyboard.press('Tab');
-    const activeTarget = isPhone(page) ? page.locator(':focus') : newChat;
-    await expect(activeTarget).toBeFocused();
-    const focusInfo = await activeTarget.evaluate((el) => ({
-      focusVisible: el.matches(':focus-visible'),
-      ariaLabel: el.getAttribute('aria-label'),
-      box: el.getBoundingClientRect().toJSON(),
-    }));
-    expect(focusInfo.focusVisible).toBe(true);
-    expect(focusInfo.box.width).toBeGreaterThanOrEqual(32);
-    expect(focusInfo.box.height).toBeGreaterThanOrEqual(32);
-    expect(await svgAnimationsOf(activeTarget)).toEqual([]);
-    expect((await observerSnapshot(page)).filter((entry) => entry.connected)).toEqual([]);
-
-    // Keyboard activation toggles the sidebar cleanly with zero IconMotion animations.
-    await toggle.focus();
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await account.focus();
     await page.keyboard.press('Enter');
-    if (isPhone(page)) {
-      await expect(page.locator('#mobile-drawer')).toHaveCSS('visibility', 'hidden');
-    } else {
-      const opener = page.getByTestId('open-sidebar-button');
-      await expect(opener).toBeVisible();
-      await expect(opener).toHaveAttribute('aria-expanded', 'false');
-      expect(await svgAnimationsOf(opener)).toEqual([]);
-      await opener.focus();
-      await page.keyboard.press('Space');
-      await expect(page.getByTestId('close-sidebar-button')).toBeVisible();
-    }
+    const settings = page.getByTestId('nav-settings');
+    await expect(settings).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.getAttribute('role')))
+      .toBe('menuitem');
+    const focused = page.locator(':focus');
+    expect(await focused.evaluate((el) => el.matches(':focus-visible'))).toBe(true);
+    expect(await svgAnimationsOf(focused)).toEqual([]);
+
+    await page.keyboard.press('ArrowDown');
+    expect(await svgAnimationsOf(page.locator(':focus'))).toEqual([]);
+    expect((await observerSnapshot(page)).filter((entry) => entry.connected)).toEqual([]);
+    await page.keyboard.press('Escape');
   });
 
   test('runs hover choreography with rapid reversal on fine pointers while staying static on touch @scenario:icon-motion-fine-pointer-vs-touch', async ({
     page,
   }) => {
     await page.addInitScript(INSTALL_OBSERVER_PROBE);
-    const { newChat } = await openVisibleSidebar(page);
+    const { account } = await openVisibleSidebar(page);
     const fine = await hasFineHover(page);
+    const { logout } = await openAccountMenu(page, account);
 
     // Touch pointerover and pointerdown must never start IconMotion on any device.
-    await newChat.evaluate((el) => {
+    await logout.evaluate((el) => {
       el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }));
       el.dispatchEvent(
         new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', button: 0 }),
       );
     });
-    expect(await svgAnimationsOf(newChat)).toEqual([]);
+    expect(await svgAnimationsOf(logout)).toEqual([]);
     expect((await observerSnapshot(page)).filter((entry) => entry.connected)).toEqual([]);
 
     if (!fine) {
       // Synthetic mouse pointerover on a coarse/no-hover viewport stays static too.
-      await newChat.evaluate((el) => {
+      await logout.evaluate((el) => {
         el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
       });
-      expect(await svgAnimationsOf(newChat)).toEqual([]);
+      expect(await svgAnimationsOf(logout)).toEqual([]);
       return;
     }
 
-    // Fine-pointer hover plays with preserved 720ms writing timing and reverses cleanly on rapid exit/re-entry.
-    await newChat.hover();
-    await page.waitForTimeout(140);
-    const entering = await svgAnimationsOf(newChat);
-    expect(entering.length).toBe(2);
-    expect(entering.every((anim) => anim.playbackRate === 1 && anim.duration === 720)).toBe(true);
+    // Keep the pointer events and WAAPI sampling in the same browser task sequence.
+    const motion = await logout.evaluate(async (host) => {
+      const animations = () =>
+        host.getAnimations({ subtree: true }).filter((animation) => {
+          const target = (animation.effect as KeyframeEffect | null)?.target;
+          return target?.closest('svg') != null;
+        });
+      const pointer = (type: 'pointerover' | 'pointerout') =>
+        host.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }));
+      const ready = (items: Animation[]) => Promise.all(items.map((item) => item.ready));
 
-    await page.mouse.move(900, 450);
-    await page.waitForTimeout(40);
-    const reversing = await svgAnimationsOf(newChat);
-    expect(reversing.length).toBe(2);
-    expect(reversing.every((anim) => anim.playbackRate < 0)).toBe(true);
+      pointer('pointerover');
+      const entering = animations();
+      await ready(entering);
+      const forward = entering.map((animation) => ({
+        rate: animation.playbackRate,
+        duration: Number(animation.effect?.getTiming().duration),
+      }));
 
-    await newChat.hover();
-    await page.waitForTimeout(40);
-    const reentered = await svgAnimationsOf(newChat);
-    expect(reentered.length).toBe(2);
-    expect(reentered.every((anim) => anim.playbackRate === 1)).toBe(true);
+      // Exit at a known in-flight position, not after a wall-clock delay on the runner.
+      for (const animation of entering) {
+        animation.currentTime = Number(animation.effect?.getTiming().duration) / 2;
+      }
+      pointer('pointerout');
+      const reversing = animations();
+      await ready(reversing);
+      const reverse = animations().map((animation) => ({
+        original: entering.includes(animation),
+        backwards: animation.playbackRate < 0,
+      }));
+
+      pointer('pointerover');
+      await ready(animations());
+      const reentry = animations().map((animation) => ({
+        original: reversing.includes(animation),
+        rate: animation.playbackRate,
+      }));
+      return { forward, reverse, reentry };
+    });
+
+    expect(motion.forward.length).toBeGreaterThan(0);
+    expect(motion.forward.every(({ rate, duration }) => rate === 1 && duration > 0)).toBe(true);
+    expect(motion.reverse).toEqual(motion.forward.map(() => ({ original: true, backwards: true })));
+    expect(motion.reentry).toEqual(motion.forward.map(() => ({ original: true, rate: 1 })));
   });
 
   test('honors reduced motion, portal unmount and revisit, disabled state, and WAAPI-unavailable fallback @scenario:icon-motion-lifecycle-reduced-motion-and-waapi-fallback', async ({
@@ -353,57 +371,46 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
     browser,
   }) => {
     await page.addInitScript(INSTALL_OBSERVER_PROBE);
-    const { newChat, account } = await openVisibleSidebar(page);
+    const { account } = await openVisibleSidebar(page);
     const fine = await hasFineHover(page);
 
-    // 1) Reduced motion suppresses hover motion.
-    await page.emulateMedia({ reducedMotion: 'reduce' });
     if (fine) {
-      await newChat.hover();
-    }
-    expect(await svgAnimationsOf(newChat)).toEqual([]);
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-
-    // 2) Portal unmount & revisit + disabled icon cancellation (desktop fine pointer).
-    if (fine) {
-      await page.mouse.move(900, 450);
-      await account.click();
-      const settingsItem = page.getByTestId('nav-settings');
-      await expect(settingsItem).toBeVisible();
-      await settingsItem.hover();
-      await expect
-        .poll(async () => (await svgAnimationsOf(settingsItem)).length)
-        .toBeGreaterThan(0);
-
-      // Closing the menu unmounts the portal and disconnects the observer immediately.
+      // 1) Reduced motion suppresses hover motion.
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const { settings } = await openAccountMenu(page, account);
+      await settings.hover();
+      expect(await svgAnimationsOf(settings)).toEqual([]);
       await page.keyboard.press('Escape');
-      await expect(settingsItem).toBeHidden();
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+      // 2) Closing the menu unmounts the portal and disconnects the observer immediately.
+      await page.mouse.move(900, 450);
+      await openAccountMenu(page, account);
+      await settings.hover();
+      await expect.poll(async () => (await svgAnimationsOf(settings)).length).toBeGreaterThan(0);
+      await page.keyboard.press('Escape');
+      await expect(settings).toBeHidden();
       await expect
         .poll(async () => (await observerSnapshot(page)).filter((e) => e.connected).length)
         .toBe(0);
 
       // Reopening the portaled menu animates Settings cleanly on revisit.
-      await account.click();
-      await expect(settingsItem).toBeVisible();
-      await settingsItem.hover();
-      await expect
-        .poll(async () => (await svgAnimationsOf(settingsItem)).length)
-        .toBeGreaterThan(0);
-      await page.keyboard.press('Escape');
+      await page.mouse.move(900, 450);
+      await openAccountMenu(page, account);
+      await settings.hover();
+      await expect.poll(async () => (await svgAnimationsOf(settings)).length).toBeGreaterThan(0);
 
       // Disabling a control mid-hover cancels its animations and disconnects its observer.
-      await page.mouse.move(900, 450);
-      await newChat.hover();
-      await expect.poll(async () => (await svgAnimationsOf(newChat)).length).toBeGreaterThan(0);
-      await newChat.evaluate((el) => el.setAttribute('aria-disabled', 'true'));
-      await expect.poll(async () => (await svgAnimationsOf(newChat)).length).toBe(0);
+      await settings.evaluate((el) => el.setAttribute('aria-disabled', 'true'));
+      await expect.poll(async () => (await svgAnimationsOf(settings)).length).toBe(0);
       await expect
         .poll(async () => (await observerSnapshot(page)).filter((e) => e.connected).length)
         .toBe(0);
-      await newChat.evaluate((el) => el.removeAttribute('aria-disabled'));
+      await settings.evaluate((el) => el.removeAttribute('aria-disabled'));
+      await page.keyboard.press('Escape');
     }
 
-    // 3) WAAPI-unavailable fallback: zero errors, static icons intact, ink path hidden, ARIA & hit box preserved.
+    // 3) WAAPI-unavailable fallback: zero errors, static icons intact, ARIA and hit box preserved.
     const origin = new URL(page.url()).origin;
     const fallbackContext = await browser.newContext({
       baseURL: origin,
@@ -419,30 +426,59 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
       });
       const fallbackPage = await fallbackContext.newPage();
       fallbackPage.on('pageerror', (err) => errors.push(err.message));
-      const { newChat: fallbackNewChat } = await openVisibleSidebar(fallbackPage);
+      const { account: fallbackAccount } = await openVisibleSidebar(fallbackPage);
+      const { settings } = await openAccountMenu(fallbackPage, fallbackAccount);
       if (await hasFineHover(fallbackPage)) {
-        await fallbackNewChat.hover();
+        await settings.hover();
       }
-      const fallbackInfo = await fallbackNewChat.evaluate((btn) => {
-        const svg = btn.querySelector('svg');
-        const ink = svg?.querySelector('[data-part="ink"]');
+      const fallbackInfo = await settings.evaluate((item) => {
+        const svg = item.querySelector('svg');
         return {
           hasAnimate: typeof Element.prototype.animate === 'function',
-          ariaLabel: btn.getAttribute('aria-label'),
-          btnBox: btn.getBoundingClientRect().toJSON(),
+          name: item.textContent?.trim(),
           svgBox: svg?.getBoundingClientRect().toJSON() ?? null,
-          inkOpacity: ink ? getComputedStyle(ink).opacity : null,
         };
       });
       expect(fallbackInfo.hasAnimate).toBe(false);
-      expect(fallbackInfo.ariaLabel).toBeTruthy();
-      expect(fallbackInfo.btnBox.width).toBeGreaterThanOrEqual(32);
-      expect(fallbackInfo.btnBox.height).toBeGreaterThanOrEqual(32);
+      expect(fallbackInfo.name).toBeTruthy();
       expect(fallbackInfo.svgBox?.width).toBeGreaterThan(0);
-      expect(fallbackInfo.inkOpacity).toBe('0');
       expect(errors).toEqual([]);
     } finally {
       await fallbackContext.close();
     }
+  });
+});
+
+test.describe('Sidebar icon motion', () => {
+  test('reverses on hover exit without layout shift and respects reduced motion @scenario:icon-motion-sidebar-css', async ({
+    page,
+  }) => {
+    await openVisibleSidebar(page);
+    test.skip(!(await hasFineHover(page)), 'Hover motion is fine-pointer only.');
+
+    const chats = page.getByTestId('nav-panel-conversations');
+    const part = chats.locator('svg > :nth-child(1)');
+    const box = await chats.boundingBox();
+    const transformOf = () => part.evaluate((el) => getComputedStyle(el).transform);
+    /** At rest, a glyph part has no transform or only the identity matrix the hover rule resolves to. */
+    const rest = /^(none|matrix\(1, 0, 0, 1, 0, 0\))$/;
+
+    // 1) Hover moves the front bubble on the compositor and leaves the control where it was.
+    await chats.hover();
+    await expect.poll(transformOf).not.toBe('none');
+    expect(await chats.boundingBox()).toEqual(box);
+    const gestures = await svgAnimationsOf(chats);
+    expect(gestures.length).toBeGreaterThan(0);
+    expect(gestures.every(({ props }) => props.every((prop) => prop === 'transform'))).toBe(true);
+    await page.mouse.move(900, 450);
+    await expect.poll(transformOf).toMatch(rest);
+
+    // 2) Reduced motion keeps the glyph at rest: hover starts no transition and moves nothing.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await chats.hover();
+    expect(await chats.evaluate((host) => host.getAnimations({ subtree: true }).length)).toBe(0);
+    expect(await transformOf()).toMatch(rest);
+    await page.mouse.move(900, 450);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
   });
 });

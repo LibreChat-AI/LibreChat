@@ -86,6 +86,19 @@ describe('getRealtimeTranscriptionTarget', () => {
     });
     expect(isRealtimeTranscriptionAvailable(liveConfig())).toBe(true);
   });
+
+  it('expands an environment reference in the configured base URL', () => {
+    process.env.TEST_REALTIME_URL = 'https://gateway.example.com/v1/';
+    try {
+      expect(
+        getRealtimeTranscriptionTarget(
+          liveConfig({ realtime: { url: '${TEST_REALTIME_URL}', model: 'live' } }),
+        ),
+      ).toMatchObject({ url: 'https://gateway.example.com/v1' });
+    } finally {
+      delete process.env.TEST_REALTIME_URL;
+    }
+  });
 });
 
 describe('buildRealtimeTranscriptionSession', () => {
@@ -246,6 +259,21 @@ describe('openRealtimeTranscription', () => {
     expect(callRequest.body).toBe(OFFER);
   });
 
+  it('sends the configured headers on both requests beneath the provider headers', async () => {
+    await openRealtimeTranscription(
+      localConfig({
+        headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}', authorization: 'Bearer spoofed' },
+      }),
+      { sdp: OFFER },
+      { id: 'u1', email: 'user@example.com' },
+    );
+
+    expect(requests.map(({ headers }) => [headers['x-end-user'], headers.authorization])).toEqual([
+      ['user@example.com', `Bearer ${API_KEY}`],
+      ['user@example.com', `Bearer ${CLIENT_SECRET}`],
+    ]);
+  });
+
   it('returns no credential to the browser', async () => {
     const result = await openRealtimeTranscription(localConfig(), { sdp: OFFER });
 
@@ -377,6 +405,33 @@ describe('createRealtimeTranscriptionHandler', () => {
 
     expect(res.status).toHaveBeenCalledWith(404);
     expect(res.json).toHaveBeenCalledWith({ error: RealtimeTranscriptionErrorCode.NOT_CONFIGURED });
+  });
+
+  it('responds 401 when a configured header needs an expired OpenID token', async () => {
+    jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const res = createResponse();
+
+    await createRealtimeTranscriptionHandler()(
+      {
+        config: {
+          speech: {
+            stt: liveConfig({ headers: { 'x-token': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' } }),
+          },
+        },
+        body: { sdp: OFFER },
+        user: {
+          id: 'u1',
+          provider: 'openid',
+          openidId: 'oid',
+          federatedTokens: { access_token: 'expired', expires_at: 1 },
+        },
+      } as never,
+      res as unknown as Response,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'invalid_token' }));
+    jest.restoreAllMocks();
   });
 
   it('responds with the coded error for an invalid offer', async () => {

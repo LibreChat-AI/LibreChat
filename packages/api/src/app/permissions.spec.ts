@@ -74,6 +74,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.BOOKMARKS]: { [Permissions.USE]: true },
@@ -89,12 +90,13 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: false },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: true,
         [Permissions.VIEW_GROUPS]: true,
@@ -106,6 +108,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.CONFIGURE_OBO]: false,
       },
@@ -121,6 +124,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -133,6 +142,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -145,6 +157,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.BOOKMARKS]: { [Permissions.USE]: true },
@@ -160,12 +173,13 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: true },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: true,
         [Permissions.VIEW_GROUPS]: true,
@@ -177,6 +191,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.CONFIGURE_OBO]: true,
       },
@@ -187,6 +202,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.SKILLS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      },
+      [PermissionTypes.ARTIFACTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -204,6 +225,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -312,6 +336,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.BOOKMARKS]: { [Permissions.USE]: false },
@@ -327,12 +352,13 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: false },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: false },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: false },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false, [Permissions.PUBLISH]: false },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: false,
         [Permissions.VIEW_GROUPS]: false,
@@ -344,6 +370,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.CONFIGURE_OBO]: false,
       },
@@ -359,6 +386,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -371,6 +404,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -383,6 +419,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.BOOKMARKS]: { [Permissions.USE]: false },
@@ -398,12 +435,13 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: false },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: false },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: false },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false, [Permissions.PUBLISH]: true },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: false,
         [Permissions.VIEW_GROUPS]: false,
@@ -415,6 +453,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.CONFIGURE_OBO]: true,
       },
@@ -425,6 +464,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.SKILLS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      },
+      [PermissionTypes.ARTIFACTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -442,6 +487,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -525,7 +573,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false, [Permissions.PUBLISH]: false },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: false,
         [Permissions.VIEW_GROUPS]: false,
@@ -552,6 +600,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -564,6 +618,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -596,7 +653,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: true },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: true,
         [Permissions.VIEW_GROUPS]: true,
@@ -623,6 +680,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -635,6 +698,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -731,7 +797,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: false },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false, [Permissions.PUBLISH]: false },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: false,
         [Permissions.VIEW_GROUPS]: false,
@@ -758,6 +824,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -770,6 +842,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -802,7 +877,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: false },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: true },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: true,
         [Permissions.VIEW_GROUPS]: true,
@@ -829,6 +904,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -841,6 +922,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -924,7 +1008,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false, [Permissions.PUBLISH]: false },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: false,
         [Permissions.VIEW_GROUPS]: false,
@@ -951,6 +1035,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -963,6 +1053,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -995,7 +1088,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: true },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: true,
         [Permissions.VIEW_GROUPS]: true,
@@ -1022,6 +1115,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -1034,6 +1133,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1122,7 +1224,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false, [Permissions.PUBLISH]: false },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: false,
         [Permissions.VIEW_GROUPS]: false,
@@ -1149,6 +1251,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -1161,6 +1269,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1181,7 +1292,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: true },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: true,
         [Permissions.VIEW_GROUPS]: true,
@@ -1208,6 +1319,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -1220,6 +1337,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1325,7 +1445,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false, [Permissions.PUBLISH]: false },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: false,
         [Permissions.VIEW_GROUPS]: false,
@@ -1352,6 +1472,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -1364,6 +1490,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1388,7 +1517,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: true },
       [PermissionTypes.PEOPLE_PICKER]: {
         [Permissions.VIEW_USERS]: true,
         [Permissions.VIEW_GROUPS]: true,
@@ -1415,6 +1544,12 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -1427,6 +1562,9 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1732,11 +1870,45 @@ describe('updateInterfacePermissions - permissions', () => {
     expect(userCall[1][PermissionTypes.MARKETPLACE]).toEqual({
       [Permissions.USE]:
         roleDefaults[SystemRoles.USER].permissions[PermissionTypes.MARKETPLACE][Permissions.USE],
+      [Permissions.PUBLISH]:
+        roleDefaults[SystemRoles.USER].permissions[PermissionTypes.MARKETPLACE][
+          Permissions.PUBLISH
+        ],
     });
 
     expect(adminCall[1][PermissionTypes.MARKETPLACE]).toEqual({
       [Permissions.USE]:
         roleDefaults[SystemRoles.ADMIN].permissions[PermissionTypes.MARKETPLACE][Permissions.USE],
+      [Permissions.PUBLISH]:
+        roleDefaults[SystemRoles.ADMIN].permissions[PermissionTypes.MARKETPLACE][
+          Permissions.PUBLISH
+        ],
+    });
+  });
+
+  it('backfills marketplace PUBLISH on a stored role that predates it, keeping USE', async () => {
+    mockGetRoleByName.mockResolvedValue({
+      permissions: { [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true } },
+    });
+    const interfaceConfig = await loadDefaultInterface({
+      config: undefined,
+      configDefaults: { interface: { marketplace: { use: false } } } as TConfigDefaults,
+    });
+
+    await updateInterfacePermissions({
+      appConfig: { interfaceConfig } as unknown as AppConfig,
+      getRoleByName: mockGetRoleByName,
+      updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
+    });
+
+    const callFor = (role: string) =>
+      mockUpdateAccessPermissions.mock.calls.find((call) => call[0] === role)?.[1];
+    expect(callFor(SystemRoles.USER)[PermissionTypes.MARKETPLACE]).toEqual({
+      [Permissions.PUBLISH]: false,
+    });
+    expect(callFor(SystemRoles.ADMIN)[PermissionTypes.MARKETPLACE]).toEqual({
+      [Permissions.PUBLISH]: true,
     });
   });
 
@@ -1756,7 +1928,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.VIEW_GROUPS]: false,
         [Permissions.VIEW_ROLES]: true,
       },
-      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+      [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: false },
     };
 
     mockGetRoleByName.mockResolvedValue({
@@ -1823,7 +1995,7 @@ describe('updateInterfacePermissions - permissions', () => {
           [Permissions.VIEW_GROUPS]: false,
           [Permissions.VIEW_ROLES]: false,
         },
-        [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false },
+        [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: false, [Permissions.PUBLISH]: false },
       },
     });
 
@@ -2493,6 +2665,34 @@ describe('updateInterfacePermissions - permissions', () => {
     expect(userCall[1][PermissionTypes.MCP_SERVERS]).not.toHaveProperty(Permissions.SHARE);
   });
 
+  it('sets SHARE_GROUPS from yaml shareGroups, or share without it, and leaves other roles alone', async () => {
+    mockGetRoleByName.mockResolvedValue({
+      permissions: {
+        [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_PUBLIC]: false },
+        [PermissionTypes.SKILLS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true },
+        [PermissionTypes.PROMPTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true },
+      },
+    });
+    const config = { interface: { prompts: { share: false }, skills: { shareGroups: false } } };
+    const configDefaults = { interface: {} } as TConfigDefaults;
+    const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
+    const appConfig = { config, interfaceConfig } as unknown as AppConfig;
+
+    await updateInterfacePermissions({
+      appConfig,
+      getRoleByName: mockGetRoleByName,
+      updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
+    });
+
+    const userCall = mockUpdateAccessPermissions.mock.calls.find(
+      (call) => call[0] === SystemRoles.USER,
+    );
+    expect(userCall[1][PermissionTypes.PROMPTS][Permissions.SHARE_GROUPS]).toBe(false);
+    expect(userCall[1][PermissionTypes.SKILLS][Permissions.SHARE_GROUPS]).toBe(false);
+    expect(userCall[1][PermissionTypes.AGENTS]?.[Permissions.SHARE_GROUPS]).toBeUndefined();
+  });
+
   it('should backfill MCP_SERVERS.CONFIGURE_OBO for existing roles (post-OBO permission addition)', async () => {
     // Existing deployment: MCP_SERVERS row already present from before CONFIGURE_OBO existed.
     // initializeRoles only fills missing permission *types*, not sub-keys, so backfill is needed.
@@ -2628,6 +2828,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [Permissions.USE]: true,
       [Permissions.CREATE]: true,
       [Permissions.SHARE]: false,
+      [Permissions.SHARE_GROUPS]: false,
       [Permissions.SHARE_PUBLIC]: false,
     });
 
@@ -2635,6 +2836,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [Permissions.USE]: true,
       [Permissions.CREATE]: true,
       [Permissions.SHARE]: false,
+      [Permissions.SHARE_GROUPS]: false,
       [Permissions.SHARE_PUBLIC]: false,
     });
   });
@@ -2664,6 +2866,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [Permissions.USE]: true,
       [Permissions.CREATE]: true,
       [Permissions.SHARE]: true,
+      [Permissions.SHARE_GROUPS]: true,
       [Permissions.SHARE_PUBLIC]: true,
     });
   });
@@ -3017,7 +3220,20 @@ describe('updateInterfacePermissions - permissions', () => {
         [PermissionTypes.PROJECTS]: { [Permissions.USE]: true, [Permissions.CREATE]: true },
       },
     };
-    const seed = async (projects?: boolean | { use?: boolean; create?: boolean }) => {
+    const off = { [Permissions.SHARE]: false, [Permissions.SHARE_PUBLIC]: false };
+    const on = { [Permissions.SHARE]: true, [Permissions.SHARE_PUBLIC]: true };
+    const seed = async (
+      projects?:
+        | boolean
+        | {
+            use?: boolean;
+            create?: boolean;
+            share?: boolean;
+            shareGroups?: boolean;
+            public?: boolean;
+            shareChats?: boolean;
+          },
+    ) => {
       const config = { interface: projects === undefined ? {} : { projects } };
       const configDefaults = { interface: {} } as TConfigDefaults;
       const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
@@ -3037,8 +3253,35 @@ describe('updateInterfacePermissions - permissions', () => {
     it('turns projects off for both seeded roles with projects: false', async () => {
       mockGetRoleByName.mockResolvedValue(stored);
       const projects = await seed(false);
-      expect(projects(SystemRoles.USER)).toEqual({ [Permissions.USE]: false });
-      expect(projects(SystemRoles.ADMIN)).toEqual({ [Permissions.USE]: false });
+      expect(projects(SystemRoles.USER)).toEqual({ [Permissions.USE]: false, ...off });
+      expect(projects(SystemRoles.ADMIN)).toEqual({ [Permissions.USE]: false, ...on });
+    });
+
+    it('fills in sharing for a role stored before it existed: off for USER, on for ADMIN', async () => {
+      mockGetRoleByName.mockResolvedValue(stored);
+      const projects = await seed();
+      expect(projects(SystemRoles.USER)).toEqual(off);
+      expect(projects(SystemRoles.ADMIN)).toEqual(on);
+    });
+
+    it('keeps the sharing an admin stored, and lets yaml set each scope', async () => {
+      const permissions = {
+        [PermissionTypes.PROJECTS]: {
+          ...stored.permissions[PermissionTypes.PROJECTS],
+          ...on,
+          [Permissions.SHARE_GROUPS]: true,
+        },
+      };
+      mockGetRoleByName.mockResolvedValue({ permissions });
+      expect((await seed())(SystemRoles.USER)).toBeUndefined();
+
+      mockUpdateAccessPermissions.mockClear();
+      const projects = await seed({ share: true, shareGroups: false, public: false });
+      expect(projects(SystemRoles.USER)).toMatchObject({
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_GROUPS]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      });
     });
 
     it('refuses creation only with create: false', async () => {
@@ -3047,7 +3290,17 @@ describe('updateInterfacePermissions - permissions', () => {
       expect(projects(SystemRoles.USER)).toEqual({
         [Permissions.USE]: true,
         [Permissions.CREATE]: false,
+        ...off,
       });
+    });
+
+    it('lets yaml say who may share chats, and leaves a stored choice alone without it', async () => {
+      mockGetRoleByName.mockResolvedValue(stored);
+      const set = (await seed({ shareChats: true }))(SystemRoles.USER);
+      expect(set).toMatchObject({ [Permissions.SHARE_CHATS]: true });
+      mockUpdateAccessPermissions.mockClear();
+      const unset = (await seed({ share: true }))(SystemRoles.USER);
+      expect(unset).not.toHaveProperty(Permissions.SHARE_CHATS);
     });
 
     it('seeds projects on for a role stored before the permission type existed', async () => {
@@ -3056,13 +3309,19 @@ describe('updateInterfacePermissions - permissions', () => {
       expect(projects(SystemRoles.USER)).toEqual({
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        ...off,
+        [Permissions.SHARE_CHATS]: false,
       });
     });
 
     it('keeps an admin-edited PROJECTS permission when yaml does not set projects', async () => {
       mockGetRoleByName.mockResolvedValue({
         permissions: {
-          [PermissionTypes.PROJECTS]: { [Permissions.USE]: false, [Permissions.CREATE]: false },
+          [PermissionTypes.PROJECTS]: {
+            [Permissions.USE]: false,
+            [Permissions.CREATE]: false,
+            ...off,
+          },
         },
       });
       const projects = await seed();

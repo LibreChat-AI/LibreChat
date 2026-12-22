@@ -150,6 +150,9 @@ function buildCustomOptions(
     titleMessageRole: endpointConfig.titleMessageRole,
     streamRate: endpointConfig.streamRate,
     endpointTokenConfig,
+    /** Honored only for api.x.ai: `getOpenAILLMConfig` ignores them on every other host. */
+    promptCacheKeyEnabled: endpointConfig.promptCacheKey,
+    promptCacheScope: endpointConfig.promptCacheScope,
   };
 
   if (forwardHeaders) {
@@ -160,6 +163,8 @@ function buildCustomOptions(
   if (allConfig?.streamRate != null) {
     customOptions.streamRate = allConfig.streamRate;
   }
+  customOptions.promptCacheKeyEnabled ??= allConfig?.promptCacheKey;
+  customOptions.promptCacheScope ??= allConfig?.promptCacheScope;
 
   return customOptions;
 }
@@ -198,6 +203,7 @@ function buildAnthropicCustomConfig({
     headers: userProvidesURL ? undefined : endpointConfig.headers,
     addParams: endpointConfig.addParams,
     dropParams: endpointConfig.dropParams,
+    bearerAuth: endpointConfig.bearerAuth === true,
     /** Apply admin `customParams.paramDefinitions` defaults (e.g. promptCache,
      *  web_search, thinking) the OpenAI-compatible path gets via `getOpenAIConfig`. */
     defaultParams: extractDefaultParams(endpointConfig.customParams?.paramDefinitions),
@@ -342,6 +348,7 @@ export async function initializeCustom(
     await fetchModels({
       apiKey,
       provider: endpointConfig.provider,
+      bearerAuth: endpointConfig.bearerAuth === true,
       baseURL,
       baseURLIsUserProvided: userProvidesURL,
       allowedAddresses: appConfig?.endpoints?.allowedAddresses,

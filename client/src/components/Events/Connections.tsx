@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { PermissionBits } from 'librechat-data-provider';
 import {
+  EmptyState,
   Chip,
   Alert,
   Button,
@@ -11,6 +12,7 @@ import {
   OGDialogTemplate,
 } from '@librechat/client';
 import {
+  Cable,
   Play,
   Trash,
   Pause,
@@ -86,6 +88,7 @@ function offers(data: AdminConnections): Offer[] {
 export default function Connections({
   access,
   webhooks,
+  initialProvider,
   go = (url: string) => window.location.assign(url),
 }: {
   access: EventSetupAccess;
@@ -94,6 +97,8 @@ export default function Connections({
    * by their own form, which opens as that provider's details. Absent, they are not listed here.
    */
   webhooks?: ReactNode;
+  /** Optional provider to open directly when navigating from a provider-specific connect action. */
+  initialProvider?: ConnectionProvider;
   /** Leaves for a provider's page. The same tab is used, so the callback returns to it. */
   go?: (url: string) => void;
 }) {
@@ -105,7 +110,7 @@ export default function Connections({
   const tokens = useEventTokenMutations();
   const [blocked, setBlocked] = useState(false);
   /** The provider whose details are open; none shows the list of providers. */
-  const [open, setOpen] = useState<ConnectionProvider | null>(null);
+  const [open, setOpen] = useState<ConnectionProvider | null>(initialProvider ?? null);
   // Webhook sources are connections too; they are listed and made in their own section.
   const found = (list.data?.connections ?? []).filter((connection) =>
     (providers as readonly string[]).includes(connection.provider),
@@ -125,9 +130,7 @@ export default function Connections({
   };
 
   if (!lists) {
-    return (
-      <p className="text-text-secondary text-sm">{localize('com_ui_events_connect_no_grant')}</p>
-    );
+    return <EmptyState icon={Cable} title={localize('com_ui_events_connect_no_grant')} />;
   }
 
   const setupOf = (provider: SetupProvider) => offered.find((setup) => setup.provider === provider);
@@ -135,13 +138,14 @@ export default function Connections({
     const mine = found.filter((connection) => connection.provider === provider);
     if (mine.length === 0) {
       return (
-        <p className="text-text-secondary text-sm">
-          {localize(
+        <EmptyState
+          icon={Cable}
+          title={localize(
             access.manage
               ? 'com_ui_events_connections_empty'
               : 'com_ui_events_connections_empty_read_only',
           )}
-        </p>
+        />
       );
     }
     return (
@@ -310,7 +314,9 @@ export default function Connections({
     };
   };
   /** The provider whose details show: the one opened, or the only one there is to list. */
-  const shown = open ?? (listed.length === 1 ? listed[0] : null);
+  const shown =
+    (open != null && listed.includes(open) ? open : null) ??
+    (listed.length === 1 ? listed[0] : null);
   const countOf = (provider: ConnectionProvider) =>
     all.filter((connection) => connection.provider === provider).length;
   const usedBy = (provider: ConnectionProvider): number | undefined => {

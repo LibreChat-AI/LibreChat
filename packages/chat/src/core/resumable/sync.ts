@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   Agents,
+  TAttachment,
   ChatSyncFrame,
   TPendingSteer,
   TTokenUsageEvent,
@@ -143,7 +144,6 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
       run.editPrefixCleared = true;
     }
     host.messages.set(placement.messages);
-    host.events.resetContentHandler();
     host.events.syncStepMessage(response);
     host.logger.log('ResumableSSE', 'SYNC complete, handlers synced');
   }
@@ -247,15 +247,6 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
     host.logger.log('ResumableSSE', `Replaying ${pendingEvents.length} pending events`);
     for (const pendingEvent of pendingEvents) {
       if (!('event' in pendingEvent)) {
-        if ('type' in pendingEvent) {
-          /** Gap output streamed past the resume snapshot must reach the
-           *  live estimate too, not just the message UI */
-          host.usage.tapContent(
-            'text' in pendingEvent ? pendingEvent.text : undefined,
-            resumeSubmission,
-          );
-          host.events.contentHandler({ data: pendingEvent, submission: resumeSubmission });
-        }
         continue;
       }
       if (pendingEvent.event === 'title') {
@@ -278,6 +269,12 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
         patcher.applyActivityLabel(pendingEvent.data as TActivityLabelEvent);
       } else if (pendingEvent.event === ReasoningLabelEvents.ON_REASONING_LABEL) {
         patcher.applyReasoningLabel(pendingEvent.data as TReasoningLabelEvent);
+      } else if (pendingEvent.event === 'attachment') {
+        host.events.attachmentHandler({
+          data: pendingEvent.data as TAttachment,
+          submission: resumeSubmission,
+          replayed: true,
+        });
       } else if (pendingEvent.event === ReasoningLabelEvents.ON_REASONING_LABEL_ATTEMPT) {
         // Durable provider-call budget reservations never render.
       } else if (pendingEvent.event != null) {

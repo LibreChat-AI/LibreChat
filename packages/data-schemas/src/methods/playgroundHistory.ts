@@ -5,6 +5,7 @@ import type { StagedTurn } from './playgroundStage';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { playgroundPublication } from './playgroundPublication';
 import { historyLeaseKey, LEASE_TTL_MS } from '~/utils/lease';
+import { FixedScheduleConflict } from './fixedSchedule';
 import { retainSharedParents } from './shareParents';
 import { playgroundStage } from './playgroundStage';
 import { playgroundRows } from './playgroundRows';
@@ -44,10 +45,12 @@ export type PublicationRead = {
   ownership?: Promise<PublicationView | null>;
 };
 export interface PlaygroundHistory {
+  /** `admit` applies what only an accepted turn may change, after the last refusal check. */
   write(
     scope: Scope,
     turn: StagedTurn,
     guard: (children: string[]) => Promise<void>,
+    admit?: () => Promise<void>,
   ): Promise<Result>;
   read<T>(
     scope: Scope,
@@ -74,19 +77,23 @@ export class PlaygroundHistoryBusy extends Error {}
 export function playgroundHistory(
   Conversation: Model<IConversation>,
   Message: Model<IMessage>,
+  guardFixedSchedule = false,
 ): PlaygroundHistory {
   const shares = Message.db.models.SharedLink as Model<ISharedLink>;
   const stage = playgroundStage(Message.db);
   const rows = playgroundRows(Message);
-  const publication = playgroundPublication(Conversation);
-  const state = (scope: Scope) =>
+  const publication = playgroundPublication(Conversation, undefined, guardFixedSchedule);
+  const state = (scope: Scope, includeHold = false) =>
     Conversation.findOne(scope)
       .select(
-        'messageHistoryRevision +playgroundPublication +playgroundReceipt +playgroundSequence',
+        'messageHistoryRevision +playgroundPublication +playgroundReceipt +playgroundSequence' +
+          (includeHold ? ' +fixedScheduleHold' : ''),
       )
       .lean();
 
   async function finish(scope: Scope, operation: string, turn: StagedTurn) {
+    // A published edit already won admission; reads and repair must finish it.
+    // Fixed-schedule acquisition excludes the publication until it is released.
     // Existing public branches must be pinned before private child edges move.
     const pending = { ...scope, 'playgroundSnapshot.operation': operation };
     const snapshots = await shares.find(pending).select('+playgroundSnapshot').lean();
@@ -132,8 +139,9 @@ export function playgroundHistory(
     scope: Scope,
     turn: StagedTurn,
     guard: (children: string[]) => Promise<void>,
+    admit?: () => Promise<void>,
   ): Promise<Result> {
-    let current = await state(scope);
+    let current = await state(scope, guardFixedSchedule);
     const active = current?.playgroundPublication;
     if (active && active.until <= new Date()) {
       const ticket = await publication.takeover(scope, active.operation, active.published);
@@ -141,7 +149,7 @@ export function playgroundHistory(
         await recover(scope, active.operation, active.published, ticket.sequence);
         await publication.release(scope, ticket, active.published);
       }
-      current = await state(scope);
+      current = await state(scope, guardFixedSchedule);
     }
     const receipt = current?.playgroundReceipt;
     if (receipt?.requestId === turn.requestId) {
@@ -172,6 +180,7 @@ export function playgroundHistory(
         ? { messageId: receipt.messageId }
         : { code: 'playground_stale' };
     }
+    if (guardFixedSchedule && current?.fixedScheduleHold != null) throw new FixedScheduleConflict();
     if (
       !current ||
       (current.messageHistoryRevision ?? null) !== turn.base ||
@@ -257,6 +266,19 @@ export function playgroundHistory(
         }
       }
       if (!(await rows.pin(operation, turn))) throw new PlaygroundHistoryBusy();
+      if (admit) {
+        if (!(await publication.renew(scope, ticket))) throw new PlaygroundHistoryBusy();
+        // Converting a long chat can outlast one claim. Publishing still checks the owner.
+        const heartbeat = setInterval(
+          () => void publication.renew(scope, ticket).catch(() => undefined),
+          LEASE_TTL_MS / 3,
+        );
+        try {
+          await admit();
+        } finally {
+          clearInterval(heartbeat);
+        }
+      }
       const committed = await publication.publish(scope, ticket, turn.base, {
         action: turn.action,
         target: turn.target,

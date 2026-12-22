@@ -23,7 +23,9 @@ import type { SortingState, Updater } from '@tanstack/react-table';
 import type { TableColumn } from '@librechat/client';
 import { formatDate, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import { useDeleteSharedLinkMutation, useSharedLinksQuery } from '~/data-provider';
+import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -235,7 +237,7 @@ export default function SharedLinks() {
       },
       {
         id: 'actions',
-        header: localize('com_assistants_actions'),
+        header: localize('com_ui_tools_kind_actions'),
         enableSorting: false,
         meta: {
           width: 20,
@@ -249,7 +251,7 @@ export default function SharedLinks() {
                 render={
                   <Button asChild variant="row-action" size="icon-sm">
                     <a
-                      href={`/c/${row.original.conversationId}`}
+                      href={withBasePath(`/c/${row.original.conversationId}`)}
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label={localize('com_ui_open_source_chat_new_tab_title', {
@@ -290,9 +292,7 @@ export default function SharedLinks() {
   );
 
   return (
-    <div className="flex items-center justify-between">
-      <Label id="shared-links-label">{localize('com_nav_shared_links')}</Label>
-
+    <Row id="shared-links-label" label={localize('com_nav_shared_links')}>
       <OGDialog open={isOpen} onOpenChange={setIsOpen}>
         <OGDialogTrigger asChild onClick={() => setIsOpen(true)}>
           <Button aria-labelledby="shared-links-label" variant="outline">
@@ -305,7 +305,7 @@ export default function SharedLinks() {
           ref={contentRef}
           tabIndex={-1}
           onOpenAutoFocus={handleOpenAutoFocus}
-          className="w-11/12 max-w-3xl shadow-2xl"
+          className="w-11/12 max-w-3xl"
         >
           <OGDialogHeader>
             <OGDialogTitle>{localize('com_nav_shared_links')}</OGDialogTitle>
@@ -361,7 +361,6 @@ export default function SharedLinks() {
               onClick={confirmDelete}
               disabled={deleteMutation.isLoading}
               aria-busy={deleteMutation.isLoading || undefined}
-              className="max-sm:order-first max-sm:w-full sm:order-none"
             >
               <span className="inline-grid place-items-center">
                 <span
@@ -381,6 +380,6 @@ export default function SharedLinks() {
           }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 }

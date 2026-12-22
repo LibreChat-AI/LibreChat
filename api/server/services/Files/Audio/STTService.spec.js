@@ -53,10 +53,17 @@ jest.mock('@librechat/api', () => ({
     source: 'file',
     field,
   })),
+  getBlockedUninspectableSTTErrorField: jest.fn((error, filters) => {
+    const { OpenIDReauthRequiredError } = jest.requireActual('@librechat/api');
+    if (error instanceof OpenIDReauthRequiredError) {
+      return null;
+    }
+    return require('@librechat/api').getBlockedUninspectableFileField(filters, ['transcript']);
+  }),
+  handleSTTServiceError: jest.requireActual('@librechat/api').handleSTTServiceError,
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
-  extractEnvVariable: jest.fn(),
 }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
@@ -572,6 +579,59 @@ describe('STT transcript content filtering', () => {
       { type: 'Error', status: 503 },
     );
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(rawProviderDetail);
+  });
+
+  it('resolves schema headers for the requesting user and preserves provider headers', async () => {
+    const service = new STTService();
+    const user = { id: 'u1', email: 'user@example.com' };
+    const req = {
+      user,
+      config: {
+        speech: {
+          stt: {
+            openai: {
+              url: 'https://provider.test/stt',
+              apiKey: 'real-key',
+              model: 'whisper-1',
+              headers: {
+                'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+                authorization: 'Bearer spoofed',
+                'content-type': 'text/plain',
+              },
+            },
+          },
+        },
+      },
+      file: {
+        path: '/tmp/audio.webm',
+        originalname: 'audio.webm',
+        mimetype: 'audio/webm',
+        size: 5,
+      },
+      body: {},
+    };
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      sendStatus: jest.fn(),
+    };
+    const readFileSpy = jest.spyOn(fs, 'readFile').mockResolvedValueOnce(Buffer.from('audio'));
+    const unlinkSpy = jest.spyOn(fs, 'unlink').mockResolvedValueOnce();
+    axios.post.mockResolvedValueOnce({ status: 200, data: { text: 'hi' } });
+
+    try {
+      await service.processSpeechToText(req, res);
+    } finally {
+      readFileSpy.mockRestore();
+      unlinkSpy.mockRestore();
+    }
+
+    expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({
+      'Content-Type': 'multipart/form-data',
+      Authorization: 'Bearer real-key',
+      'x-end-user': 'user@example.com',
+    });
+    expect(res.json).toHaveBeenCalledWith({ text: 'hi' });
   });
 });
 

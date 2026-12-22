@@ -1,13 +1,14 @@
 import {
   Constants,
+  getModelLabel,
   EModelEndpoint,
   defaultEndpoints,
   modularEndpoints,
   LocalStorageKeys,
   getEndpointField,
   isAgentsEndpoint,
+  isRetiredEndpoint,
   isEphemeralAgentId,
-  isAssistantsEndpoint,
   resolveSpecArtifacts,
   resolveModelSpecEndpoint,
   resolveSpecSkillsEnabled,
@@ -54,6 +55,8 @@ export const getEntityName = ({
     return isAgent === true ? localize('com_ui_agent') : localize('com_ui_assistant');
   }
 };
+
+export { getModelLabel };
 
 export const getEndpointsFilter = (endpointsConfig: t.TEndpointsConfig) => {
   const filter: Record<string, boolean> = {};
@@ -142,10 +145,9 @@ interface InitiatedTemplateResult {
   newEndpointType: EModelEndpoint | undefined;
 }
 
-type StoredModelSelection = Pick<
-  t.TConversation,
-  'model' | 'spec' | 'agent_id' | 'assistant_id'
-> & { endpoint?: EModelEndpoint | string | null };
+type StoredModelSelection = Pick<t.TConversation, 'model' | 'spec' | 'agent_id'> & {
+  endpoint?: EModelEndpoint | string | null;
+};
 
 function hasSelectionValue(value?: string | null): boolean {
   return typeof value === 'string' && value.trim() !== '';
@@ -183,7 +185,6 @@ export function hasModelSelection(selection?: Partial<StoredModelSelection> | nu
   return (
     hasSelectionValue(selection.spec) ||
     hasSelectionValue(selection.agent_id) ||
-    hasSelectionValue(selection.assistant_id) ||
     hasSelectionValue(selection.model) ||
     hasSelectionValue(selection.endpoint)
   );
@@ -192,7 +193,7 @@ export function hasModelSelection(selection?: Partial<StoredModelSelection> | nu
 /**
  * Whether the selector offers any ephemeral endpoint → model options.
  * False when the endpoints menu is hidden (`modelSelect` disabled) or only
- * agents/assistants picks remain; an empty endpoints config means not loaded.
+ * Agent picks remain; an empty endpoints config means not loaded.
  */
 function hasEphemeralModelOptions({
   endpointsConfig,
@@ -208,10 +209,7 @@ function hasEphemeralModelOptions({
   }
   const included = new Set(addedEndpoints ?? []);
   const includesEphemeral =
-    included.size === 0 ||
-    [...included].some(
-      (endpoint) => !isAgentsEndpoint(endpoint) && !isAssistantsEndpoint(endpoint),
-    );
+    included.size === 0 || [...included].some((endpoint) => !isAgentsEndpoint(endpoint));
   if (!includesEphemeral) {
     return false;
   }
@@ -222,13 +220,12 @@ function hasEphemeralModelOptions({
     ([endpoint, config]) =>
       config != null &&
       !isAgentsEndpoint(endpoint) &&
-      !isAssistantsEndpoint(endpoint) &&
       (included.size === 0 || included.has(endpoint)),
   );
 }
 
 /**
- * Whether the stored setup names a concrete agent/assistant pick the selector
+ * Whether the stored setup names a concrete Agent pick the selector
  * still offers. Picker-only deployments (e.g. `addedEndpoints: [agents]`) have
  * no ephemeral endpoint → model options, yet an agent selected there is a real
  * choice the soft default must carry forward; ephemeral agent ids and picks
@@ -250,9 +247,7 @@ function hasSelectableEntitySelection({
     return false;
   }
   const isAgentPick = isStoredAgentPick(selection);
-  const isAssistantPick =
-    isAssistantsEndpoint(endpoint) && hasSelectionValue(selection.assistant_id);
-  if (!isAgentPick && !isAssistantPick) {
+  if (!isAgentPick) {
     return false;
   }
   const included = new Set(addedEndpoints ?? []);
@@ -304,11 +299,6 @@ export function getConvoSwitchLogic(params: ConversationInitParams): InitiatedTe
   // Clear model for non-ephemeral agents - agents use their configured model internally
   clearModelForNonEphemeralAgent(template);
 
-  const isAssistantSwitch =
-    isAssistantsEndpoint(newEndpoint) &&
-    isAssistantsEndpoint(currentEndpoint) &&
-    currentEndpoint === newEndpoint;
-
   const conversationId = conversation?.conversationId ?? '';
   const isExistingConversation = !!(conversationId && conversationId !== 'new');
 
@@ -320,14 +310,17 @@ export function getConvoSwitchLogic(params: ConversationInitParams): InitiatedTe
 
   const hasEndpoint = modularEndpoints.has(currentEndpoint ?? '');
   const hasCurrentEndpointType = modularEndpoints.has(currentEndpointType ?? '');
-  const isCurrentModular = hasEndpoint || hasCurrentEndpointType || isAssistantSwitch;
+  const isCurrentModular =
+    !isRetiredEndpoint(currentEndpoint) &&
+    !isRetiredEndpoint(conversation?.endpointType) &&
+    (hasEndpoint || hasCurrentEndpointType);
 
   const hasNewEndpoint = modularEndpoints.has(newEndpoint ?? '');
   const hasNewEndpointType = modularEndpoints.has(newEndpointType ?? '');
-  const isNewModular = hasNewEndpoint || hasNewEndpointType || isAssistantSwitch;
+  const isNewModular = hasNewEndpoint || hasNewEndpointType;
 
   const endpointsMatch = currentEndpoint === newEndpoint;
-  const shouldSwitch = endpointsMatch || modularChat || isAssistantSwitch;
+  const shouldSwitch = endpointsMatch || modularChat;
 
   return {
     template,
@@ -444,7 +437,7 @@ export function applyModelSpecEphemeralAgent({
  * selection to carry forward, and an empty setup is a fresh start (clearing chats
  * wipes the selection, so a new chat then falls to the soft default). The soft default
  * also wins whenever the selector offers no ephemeral endpoint → model options — unless
- * the setup names a concrete agent/assistant the selector still offers, the one real
+ * the setup names a concrete agent the selector still offers, the one real
  * selection picker-only deployments provide — so lingering endpoint/model residue never
  * strands a new chat on an unselectable endpoint. The legacy first-spec fallback applies
  * only when specs are prioritized (or the model menu is hidden) and no soft default is
@@ -570,11 +563,11 @@ export function getModelSpecPreset(modelSpec?: t.TModelSpec) {
 /**
  * The model spec a saved preset keeps when it is applied: the spec it was saved from,
  * while that spec is still offered and still serves the preset's endpoint and model
- * (or agent/assistant). Otherwise `null`, so a stale or repointed name never reaches the
+ * (or agent). Otherwise `null`, so a stale or repointed name never reaches the
  * selector or the server. Hidden specs are absent from the client list and clear as well.
  */
 export function resolvePresetSpec(
-  preset: Pick<t.TPreset, 'spec' | 'endpoint' | 'model' | 'agent_id' | 'assistant_id'>,
+  preset: Pick<t.TPreset, 'spec' | 'endpoint' | 'model' | 'agent_id'>,
   modelSpecs?: t.TModelSpec[],
 ): string | null {
   if (!preset.spec) {
@@ -582,15 +575,10 @@ export function resolvePresetSpec(
   }
   const modelSpec = modelSpecs?.find((spec) => spec.name === preset.spec);
   const endpoint = resolveModelSpecEndpoint(modelSpec);
-  if (!modelSpec || !endpoint || endpoint !== preset.endpoint) {
+  if (!modelSpec || !endpoint || endpoint !== preset.endpoint || isRetiredEndpoint(endpoint)) {
     return null;
   }
-  let target: 'agent_id' | 'assistant_id' | 'model' = 'model';
-  if (isAgentsEndpoint(endpoint)) {
-    target = 'agent_id';
-  } else if (isAssistantsEndpoint(endpoint)) {
-    target = 'assistant_id';
-  }
+  const target = isAgentsEndpoint(endpoint) ? 'agent_id' : 'model';
   return (modelSpec.preset[target] || null) === (preset[target] || null) ? modelSpec.name : null;
 }
 
@@ -610,7 +598,11 @@ export function getPinnedNewChatPreset(
   startupConfig?: t.TStartupConfig,
   agentsMap?: t.TAgentsMap,
 ): t.TPreset | undefined {
-  if (!pinned?.presetId) {
+  if (
+    !pinned?.presetId ||
+    isRetiredEndpoint(pinned.endpoint) ||
+    isRetiredEndpoint(pinned.endpointType)
+  ) {
     return;
   }
   if (agentsMap != null && isStoredAgentPick(pinned) && agentsMap[pinned.agent_id] == null) {
@@ -640,7 +632,7 @@ export const specDisplayFieldReset = {
 /**
  * Merges a spec preset base with URL query settings, clearing spec display fields
  * when the query doesn't explicitly set a spec. Prevents spec contamination on
- * agent/assistant share links.
+ * agent share links.
  */
 export function mergeQuerySettingsWithSpec(
   specPreset: t.TPreset | undefined,
@@ -654,7 +646,6 @@ export function mergeQuerySettingsWithSpec(
       ? {
           model: undefined,
           agent_id: undefined,
-          assistant_id: undefined,
           endpointType: undefined,
           codeEnvironmentMode: undefined,
           codeWorkspaces: undefined,
@@ -767,30 +758,13 @@ export { getIconEndpoint } from '@librechat/chat';
 
 export const getEntity = ({
   endpoint,
-  assistant_id,
   agent_id,
   agentsMap,
-  assistantMap,
 }: {
-  endpoint: EModelEndpoint | string | null | undefined;
-  assistant_id: string | undefined;
-  agent_id: string | undefined;
+  endpoint: string | null | undefined;
+  agent_id: string | null | undefined;
   agentsMap: t.TAgentsMap | undefined;
-  assistantMap: t.TAssistantsMap | undefined;
-}): {
-  entity: t.Agent | t.Assistant | undefined | null;
-  isAgent: boolean;
-  isAssistant: boolean;
-} => {
+}) => {
   const isAgent = isAgentsEndpoint(endpoint);
-  const isAssistant = isAssistantsEndpoint(endpoint);
-
-  if (isAgent) {
-    const agent = agentsMap?.[agent_id ?? ''];
-    return { entity: agent, isAgent, isAssistant };
-  } else if (isAssistant) {
-    const assistant = assistantMap?.[endpoint ?? '']?.[assistant_id ?? ''];
-    return { entity: assistant, isAgent, isAssistant };
-  }
-  return { entity: null, isAgent, isAssistant };
+  return { entity: isAgent ? agentsMap?.[agent_id ?? ''] : undefined, isAgent };
 };

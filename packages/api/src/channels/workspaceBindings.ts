@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { nanoid } from 'nanoid';
-import { tenantIdSchema } from 'librechat-data-provider';
-import { getTenantId, TransactionUnavailableError } from '@librechat/data-schemas';
+import { getTenantId } from '@librechat/data-schemas';
+import { tenantIdSchema, CHANNEL_THREAD_CONTEXTS } from 'librechat-data-provider';
 import type {
   AgentChannelMethods,
   AgentChannelRecord,
@@ -23,7 +23,9 @@ const externalChannelId = z
   .string()
   .regex(/^[CDG][A-Z0-9]+$/)
   .max(128);
-const createInput = z.object({ workspaceId: id }).strict();
+const createInput = z
+  .object({ workspaceId: id, threadContext: z.enum(CHANNEL_THREAD_CONTEXTS).optional() })
+  .strict();
 const routeInput = z
   .object({
     externalChannelId: externalChannelId.optional(),
@@ -105,12 +107,7 @@ export function createSlackWorkspaceBindingHandlers(deps: {
         await action(req, res, principal, settings);
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        res.status(503).json({
-          error:
-            error instanceof TransactionUnavailableError
-              ? error.code
-              : 'workspace_binding_unavailable',
-        });
+        res.status(503).json({ error: 'workspace_binding_unavailable' });
       }
     };
   async function owned(
@@ -119,7 +116,8 @@ export function createSlackWorkspaceBindingHandlers(deps: {
   ): Promise<AgentChannelRecord | null> {
     if (!id.safeParse(req.params.channelId).success) return null;
     const channel = await deps.channels.getAgentChannelMetadata(req.params.channelId);
-    return channel?.workspaceId &&
+    return channel?.type === 'slack' &&
+      channel.workspaceId &&
       channel.agentId === req.params.agentId &&
       channel.createdBy === principal.id &&
       channel.status !== 'deleting'
@@ -150,6 +148,7 @@ export function createSlackWorkspaceBindingHandlers(deps: {
         type: 'slack',
         status: 'pending_install',
         credentialMode: 'per_user',
+        threadContext: input.data.threadContext,
         revision: nanoid(),
       });
       res.status(201).json(publicChannel(channel));

@@ -9,8 +9,11 @@ import type { LLMConfigResult } from './openai';
 export type AnthropicParameters = z.infer<typeof anthropicSchema>;
 
 export type AnthropicCredentials = {
-  [AuthKeys.GOOGLE_SERVICE_KEY]?: GoogleServiceKey;
   [AuthKeys.ANTHROPIC_API_KEY]?: string;
+};
+
+export type AnthropicVertexCredentials = {
+  [AuthKeys.GOOGLE_SERVICE_KEY]: GoogleServiceKey;
 };
 
 /**
@@ -81,6 +84,11 @@ export interface AnthropicConfigOptions {
   vertexOptions?: VertexAIClientOptions;
   /** Full Vertex AI configuration including model mappings from YAML config */
   vertexConfig?: TVertexAISchema;
+  /**
+   * Send the resolved API key as `Authorization: Bearer <key>` instead of `x-api-key`
+   * on native Anthropic custom endpoints. Default `false`.
+   */
+  bearerAuth?: boolean;
 }
 
 /**

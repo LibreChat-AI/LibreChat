@@ -3,6 +3,7 @@ import type { TFile } from 'librechat-data-provider';
 import type { TitleClient, TitleEnvironment, TitleGeneration, TitleRequest } from './generate';
 import type { TitleTasks } from './task';
 import { getConversationWriteContext } from '~/conversations/save';
+import { readSessionStartTitle } from '~/agents/sessions/origin';
 import { getAttachmentTitleText } from '~/files/context';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { allowsAgentTitle } from './generate';
@@ -64,6 +65,7 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
     deps?.generate == null ||
     !userId ||
     !turn.isNewConvo ||
+    readSessionStartTitle(req) != null ||
     turn.parentMessageId !== Constants.NO_PARENT ||
     !allowsAgentTitle(req, deps.env)
   ) {

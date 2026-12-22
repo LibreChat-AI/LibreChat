@@ -237,6 +237,23 @@ describe('mermaid config', () => {
       expect(result).toContain('xmlns="http://www.w3.org/2000/svg"');
     });
 
+    it('throws instead of returning empty markup when the SVG cannot be parsed', () => {
+      let sanitize: ((svg: string) => string) | undefined;
+      jest.isolateModules(() => {
+        jest.doMock('dompurify', () => ({
+          __esModule: true,
+          default: () => ({ sanitize: () => null }),
+        }));
+        const actual: typeof import('~/utils/mermaid') = jest.requireActual('~/utils/mermaid');
+        sanitize = actual.sanitizeMermaidSvg;
+      });
+      jest.dontMock('dompurify');
+
+      expect(() => sanitize?.(wrap('<rect width="10" height="10"/>'))).toThrow(
+        'Mermaid SVG could not be sanitized',
+      );
+    });
+
     it('strips script tags from SVG', () => {
       const svg = wrap('<script>alert("xss")</script><rect width="10" height="10"/>');
       const result = sanitizeMermaidSvg(svg);

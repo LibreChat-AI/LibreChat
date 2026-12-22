@@ -3,11 +3,55 @@
  */
 import React from 'react';
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
+import { apiBaseUrl } from 'librechat-data-provider';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
 import { initEnglish } from '../../../../__fixtures__/i18n';
 import ImagePreview from '../ImagePreview';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: jest.fn(() => ''),
+}));
+
 beforeAll(initEnglish);
+
+const saved = '/images/user/photo%20one.png?v=2';
+
+describe('ImagePreview sources', () => {
+  afterEach(() => {
+    jest.mocked(apiBaseUrl).mockReturnValue('');
+  });
+
+  test.each([
+    { name: 'a stored image at the deployment root', base: '', url: saved },
+    { name: 'a stored image under a deployment prefix', url: saved, src: `/apps/chat${saved}` },
+    { name: 'an already-prefixed image', url: `/apps/chat${saved}` },
+    {
+      name: 'an already-prefixed image under /api/chat',
+      base: '/api/chat',
+      url: `/api/chat${saved}`,
+    },
+    {
+      name: 'an already-prefixed image under /images/chat',
+      base: '/images/chat',
+      url: `/images/chat${saved}`,
+    },
+    { name: 'a fresh upload', url: 'blob:https://chat.example.test/preview' },
+    { name: 'a signed image', url: 'https://storage.example.test/photo.png?sig=1' },
+    { name: 'a protocol-relative image', url: '//storage.example.test/photo.png' },
+    { name: 'a data URL', url: 'data:image/png;base64,AAAA' },
+    { name: 'an unrelated root path', url: '/static/photo.png' },
+  ])('uses the right source for $name in both views', ({ base = '/apps/chat', url, src = url }) => {
+    jest.mocked(apiBaseUrl).mockReturnValue(base);
+    const { container } = render(<ImagePreview url={url} alt="Photo" />);
+
+    expect(container.querySelector('img')).toHaveAttribute('src', src);
+    fireEvent.click(screen.getByRole('button', { name: 'View Photo in full size' }));
+    expect(screen.getByRole('img', { name: 'Photo' })).toHaveAttribute('src', src);
+  });
+});
 
 /**
  * The expand affordance is decorative (aria-hidden), so it is asserted through the
@@ -143,5 +187,39 @@ describe('ImagePreview scroll lock, accessibility, and error fallback', () => {
       </div>,
     );
     expect(screen.queryByTestId('image-preview-error')).not.toBeInTheDocument();
+  });
+
+  test('closes on Escape when a lower OGDialog still holds the top DismissableLayer', async () => {
+    const outerClose = jest.fn();
+    const tree = (showOuter: boolean) => (
+      <>
+        <style>{'.z-\\[250\\] { z-index: 250; }'}</style>
+        <ImagePreview url="/nested.png" alt="Nested sample" />
+        {showOuter && (
+          <OGDialog open onOpenChange={outerClose}>
+            <OGDialogContent>
+              <OGDialogTitle>File library</OGDialogTitle>
+              <button type="button">Library control</button>
+            </OGDialogContent>
+          </OGDialog>
+        )}
+      </>
+    );
+
+    const { rerender } = render(tree(false));
+    fireEvent.click(screen.getByRole('button', { name: 'View Nested sample in full size' }));
+    expect(screen.getByRole('dialog', { name: 'Nested sample' })).toBeInTheDocument();
+
+    // Mounting OGDialog after ImagePreview leaves OGDialog as Radix's highest DismissableLayer
+    // (same state as the commit-to-effect window before a newly opened ImagePreview takes over)
+    // while ImagePreview remains visually frontmost at z-index 250.
+    rerender(tree(true));
+    expect(screen.getByRole('dialog', { name: 'File library' })).toBeInTheDocument();
+
+    await userEvent.keyboard('{Escape}');
+
+    expect(screen.queryByRole('dialog', { name: 'Nested sample' })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'File library' })).toBeInTheDocument();
+    expect(outerClose).not.toHaveBeenCalled();
   });
 });

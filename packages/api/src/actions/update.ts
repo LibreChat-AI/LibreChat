@@ -1,7 +1,16 @@
-import { Constants, actionDelimiter, actionDomainSeparator } from 'librechat-data-provider';
+import {
+  Constants,
+  actionDelimiter,
+  actionDomainSeparator,
+  validateAndParseOpenAPISpec,
+} from 'librechat-data-provider';
 import type { ActionMetadata } from 'librechat-data-provider';
+import type { Response } from 'express';
+import type { ActionDomainDeps } from './domains';
 import type { ActionToolLike } from './tools';
 import { mergeActionMetadataForUpdate } from './credentials';
+import { isActionDomainAllowed } from '~/auth/domain';
+import { resolveActionDestination } from './domains';
 import { mergeAgentActionTools } from './tools';
 
 export const ACTION_CREDENTIAL_REFRESH_MESSAGE =
@@ -170,4 +179,171 @@ export function planAgentActionUpdate({
     requiresCredentialRefresh: metadataUpdate.requiresCredentialRefresh,
     deleteOAuthTokens: Boolean(metadataUpdate.targetChanged && requestedActionId),
   };
+}
+
+export function planActionSave({
+  agentId,
+  requestedActionId,
+  storedAction,
+  agentActions,
+  agentTools,
+  incomingFunctions,
+  incomingMetadata,
+  encodedDomain,
+  legacyDomain,
+  previousLegacyDomain,
+  createId,
+}: Omit<PlanAgentActionUpdateParams, 'actionId' | 'storedAction'> & {
+  agentId: string;
+  storedAction?: (StoredActionForUpdate & { agent_id?: string }) | null;
+  createId: () => string;
+}):
+  | { ok: false; error: { code: 'protected_action_header'; message: string } }
+  | { ok: true; value: PlannedAgentActionUpdate & { isNew: boolean } } {
+  const existing = Boolean(
+    requestedActionId &&
+      storedAction?.agent_id === agentId &&
+      agentActions.some((ref) => ref.endsWith(`${actionDelimiter}${requestedActionId}`)),
+  );
+  const actionId = existing && requestedActionId ? requestedActionId : createId();
+  const planned = planAgentActionUpdate({
+    agentActions,
+    agentTools,
+    incomingFunctions,
+    incomingMetadata,
+    actionId,
+    requestedActionId: existing ? requestedActionId : undefined,
+    encodedDomain,
+    legacyDomain,
+    previousLegacyDomain: existing ? previousLegacyDomain : undefined,
+    storedAction: existing ? storedAction : undefined,
+  });
+  if (
+    planned.metadata.raw_spec &&
+    !validateAndParseOpenAPISpec(
+      planned.metadata.raw_spec,
+      planned.metadata.auth?.custom_auth_header,
+      true,
+    ).status
+  ) {
+    return {
+      ok: false,
+      error: { code: 'protected_action_header', message: 'Invalid OpenAPI specification' },
+    };
+  }
+  return { ok: true, value: { ...planned, isNew: !existing } };
+}
+
+/** Sends an approved save error at the request boundary before the route writes anything. */
+export async function planActionSaveForRequest(
+  params: Parameters<typeof planActionSave>[0],
+  policy: Pick<ActionDomainDeps, 'allowedDomains' | 'allowedAddresses'> | undefined,
+  res: Response,
+): Promise<(PlannedAgentActionUpdate & { isNew: boolean }) | null> {
+  const result = planActionSave(params);
+  if (!result.ok) {
+    res.status(400).json({ message: result.error.message });
+    return null;
+  }
+
+  const { domain, raw_spec: rawSpec } = result.value.metadata;
+  const target = domain ? resolveActionDestination(domain, rawSpec) : null;
+  if (rawSpec && !target) {
+    res.status(400).json({ message: 'Invalid OpenAPI spec or mismatched domain' });
+    return null;
+  }
+
+  if (
+    !(await isActionDomainAllowed(
+      target?.origin ?? domain,
+      policy?.allowedDomains,
+      policy?.allowedAddresses,
+    ))
+  ) {
+    res.status(400).json({ message: 'Domain not allowed' });
+    return null;
+  }
+
+  return result.value;
+}
+
+export async function deleteActionAndCredentials(
+  actionId: string,
+  agentId: string,
+  deps: {
+    deleteAction: (query: { actionId: string; agentId: string }) => Promise<unknown>;
+    deleteTokens: (query: ActionOAuthTokenDeleteQuery) => Promise<unknown>;
+    getActions: (
+      query: { actionId: string; agentId: string },
+      sensitive: boolean,
+    ) => Promise<
+      Array<{
+        action_id: string;
+      }>
+    >;
+  },
+): Promise<boolean> {
+  const actions = await deps.getActions({ actionId, agentId }, true);
+  if (!actions.some((action) => action.action_id === actionId)) return false;
+  await Promise.all(buildActionOAuthTokenDeleteQueries(actionId).map(deps.deleteTokens));
+  return Boolean(await deps.deleteAction({ actionId, agentId }));
+}
+
+export async function deleteActionForRequest(
+  params: {
+    agentId: string;
+    actionId: string;
+    actions: string[];
+    tools: string[];
+    userId: string;
+  },
+  deps: {
+    updateAgent: (
+      query: { id: string },
+      data: { tools: string[]; actions: string[] },
+      options: { updatingUserId: string; forceVersion: true; preserveMCPAccess: true },
+    ) => Promise<unknown>;
+    deleteAction: (query: { actionId: string; agentId: string }) => Promise<unknown>;
+    deleteTokens: (query: ActionOAuthTokenDeleteQuery) => Promise<unknown>;
+    getActions: (
+      query: { actionId: string; agentId: string },
+      sensitive: boolean,
+    ) => Promise<
+      Array<{
+        action_id: string;
+      }>
+    >;
+  },
+): Promise<'deleted' | 'missing'> {
+  const { agentId, actionId, actions, tools, userId } = params;
+  const { actions: updated, domain } = removeAgentActionRef(actions, actionId);
+  if (domain) {
+    const updatedTools = tools.filter(
+      (tool) => !(tool && (tool.includes(domain) || tool.includes(actionId))),
+    );
+    await deps.updateAgent(
+      { id: agentId },
+      { tools: updatedTools, actions: updated },
+      { updatingUserId: userId, forceVersion: true, preserveMCPAccess: true },
+    );
+  }
+  const deleted = await deleteActionAndCredentials(actionId, agentId, deps);
+  return deleted ? 'deleted' : 'missing';
+}
+
+export function removeAgentActionRef(
+  refs: string[],
+  id: string,
+): { actions: string[]; domain: string } {
+  const actions: string[] = [];
+  let domain = '';
+  for (const ref of refs) {
+    const [encoded, current] = ref.split(actionDelimiter);
+    if (current === id) {
+      domain = encoded;
+    } else {
+      actions.push(ref);
+    }
+  }
+  return { actions, domain };
 }

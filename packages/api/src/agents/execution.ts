@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { logger } from '@librechat/data-schemas';
 import { Constants, getCodeBaseURL } from '@librechat/agents';
+import { logger, conversationWorkspaceInstanceId } from '@librechat/data-schemas';
 import { stripAgentIdSuffix, resolveCodeEnvironmentSelection } from 'librechat-data-provider';
 import type {
   Agents,
@@ -453,12 +453,13 @@ export function resolveCodeExecutionContext(params: {
     conversationId: params.conversationId,
   });
   const executionRouteKey = createCodeExecutionRouteKey('stateful', configuredEnvironment);
-  const conversationWorkspaceInstanceId =
+  const instanceId =
     configuredEnvironment?.type === 'attached' && params.conversationId
-      ? createHash('sha256')
-          .update('librechat-conversation-workspace-v1\0')
-          .update(JSON.stringify([params.userId, params.conversationId, configuredEnvironment.id]))
-          .digest('hex')
+      ? conversationWorkspaceInstanceId(
+          params.userId,
+          params.conversationId,
+          configuredEnvironment.id,
+        )
       : undefined;
   return {
     baseUrl: getCodeExecutionBaseUrl('stateful', configuredEnvironment),
@@ -472,7 +473,7 @@ export function resolveCodeExecutionContext(params: {
     bridgeWorkerId: configuredEnvironment?.workerId ?? configuredEnvironment?.pairing?.workerId,
     codeEnvironmentConfigSchema: configuredEnvironment?.configSchema,
     codeEnvironmentSettings: configuredEnvironment?.settings,
-    ...(conversationWorkspaceInstanceId ? { conversationWorkspaceInstanceId } : {}),
+    ...(instanceId ? { conversationWorkspaceInstanceId: instanceId } : {}),
   };
 }
 

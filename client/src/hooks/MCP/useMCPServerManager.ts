@@ -24,6 +24,8 @@ import type {
   MCPServersResponse,
   MCPConnectionStatusResponse,
   MCPOAuthStatusResponse,
+  SupportContact,
+  MCPServerOwnerContact,
 } from 'librechat-data-provider';
 import type { MCPServerInitState, MCPConnectResult } from '~/store/mcp';
 import type { MCPConnectionView } from './connection';
@@ -49,6 +51,7 @@ import {
 import { getMCPConnectionView, getMCPConnectKey, reconcileMCPConnectResult } from './connection';
 import { mcpServerInitStatesAtom, mcpConnectResultsAtom, getServerInitState } from '~/store/mcp';
 import { useGetStartupConfig, useMCPServersQuery, useMCPToolsQuery } from '~/data-provider';
+import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { getMCPReinitializeErrorMessage } from './errors';
 import { openInNewTab } from '~/utils';
 
@@ -58,6 +61,8 @@ export interface MCPServerDefinition {
   dbId?: string; // MongoDB ObjectId for database servers (used for permissions)
   effectivePermissions: number; // Permission bits (VIEW=1, EDIT=2, DELETE=4, SHARE=8)
   consumeOnly?: boolean;
+  support_contact?: SupportContact;
+  owner_contact?: MCPServerOwnerContact;
   /** True when chat request fields are required before the server can connect. */
   requestScoped?: boolean;
 }
@@ -145,7 +150,8 @@ export function useMCPServerManager({
     const definitions: MCPServerDefinition[] = [];
     if (loadedServers) {
       for (const [serverName, metadata] of Object.entries(loadedServers)) {
-        const { dbId, consumeOnly, requestScoped, ...config } = metadata;
+        const { dbId, consumeOnly, requestScoped, support_contact, owner_contact, ...config } =
+          metadata;
 
         // Get effective permissions from the permissions map using _id
         // Fall back to 1 (VIEW) for YAML-based servers without _id
@@ -156,11 +162,21 @@ export function useMCPServerManager({
           dbId,
           effectivePermissions,
           consumeOnly,
+          support_contact,
+          owner_contact,
           requestScoped,
-          config,
+          config: { ...config, support_contact },
         });
       }
     }
+    definitions.sort((a, b) =>
+      compareMCPServerNames(
+        a.config.title || a.serverName,
+        a.serverName,
+        b.config.title || b.serverName,
+        b.serverName,
+      ),
+    );
     return definitions;
   }, [loadedServers, permissionsMap]);
 
@@ -877,7 +893,7 @@ export function useMCPServerManager({
   );
 
   const handleConfigSave = useCallback(
-    (targetName: string, authData: Record<string, string>) => {
+    (targetName: string, authData: Record<string, string | null>) => {
       if (selectedToolForConfig && selectedToolForConfig.name === targetName) {
         forgetConnectResult(targetName);
         const payload: TUpdateUserPlugins = {
@@ -922,7 +938,7 @@ export function useMCPServerManager({
   );
 
   const handleSave = useCallback(
-    (authData: Record<string, string>) => {
+    (authData: Record<string, string | null>) => {
       if (selectedToolForConfig) {
         handleConfigSave(selectedToolForConfig.name, authData);
       }

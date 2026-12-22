@@ -10,6 +10,11 @@ import MCPServerCard from './MCPServerCard';
 const mockInitializeServer = jest.fn();
 const mockGetOAuthUrl = jest.fn();
 
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useMCPServerManager: () => ({
@@ -23,7 +28,6 @@ jest.mock('@librechat/client', () => {
   const actual = jest.requireActual('@librechat/client');
   return {
     ...actual,
-    MCPIcon: () => <span />,
     CustomIcon: () => null,
   };
 });
@@ -40,8 +44,20 @@ jest.mock('./MCPCardActions', () => ({
 jest.mock('./MCPServerDialog', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/components/MCP/McpOAuthDialog', () => ({
   __esModule: true,
-  default: ({ open, oauthUrl }: { open: boolean; oauthUrl: string }) =>
-    open ? <div role="dialog">{oauthUrl}</div> : null,
+  default: ({
+    open,
+    oauthUrl,
+    displayName,
+  }: {
+    open: boolean;
+    oauthUrl: string;
+    displayName?: string;
+  }) =>
+    open ? (
+      <div role="dialog" data-display-name={displayName}>
+        {oauthUrl}
+      </div>
+    ) : null,
 }));
 
 const server = {
@@ -92,6 +108,7 @@ describe('MCPServerCard', () => {
     rerender(renderCard(true, firstUrl));
 
     expect(await screen.findByRole('dialog')).toHaveTextContent(firstUrl);
+    expect(screen.getByRole('dialog')).toHaveAttribute('data-display-name', 'clickhouse');
     expect(open).not.toHaveBeenCalled();
 
     rerender(renderCard(false));

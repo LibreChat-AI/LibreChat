@@ -9,6 +9,7 @@ import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import type { ParallelColumnHeaderProps, UseColumnBranch } from './ColumnHeader';
 import type { ToolCallGroupExpansionState } from './parts/ToolCallGroup';
 import type { WorkspaceChangeAttachment } from '../core/attachments';
+import type { ResourceSlotProps } from '../react/parts/resources';
 import type { ToolCallStepOwners } from '../core/parts/owners';
 import type { MCPAppResourceOccurrence } from '../core/apps';
 import type { PartRenderers } from './partTypes';
@@ -45,6 +46,12 @@ export type ContentPartsSlots = {
    * `ordinal` numbers the message's Apps from 1. Without it an App is left to `renderAppViews`.
    */
   renderApp?: (resource: MCPAppResourceOccurrence, ordinal: number) => ReactNode;
+  /**
+   * Draws one UI resource where a reply's text names it, `\ui{id}`; `null` draws nothing. Several
+   * ids in one marker become a carousel of those drawn. It is called while rendering and is not a
+   * component: return an element for anything that holds state. Without it markers stay text.
+   */
+  renderResource?: (props: ResourceSlotProps) => ReactNode;
   /** A hook: whether the reader may run MCP Apps at all. Absent, `renderApp` alone decides. */
   useAppsEnabled?: () => boolean;
   /**

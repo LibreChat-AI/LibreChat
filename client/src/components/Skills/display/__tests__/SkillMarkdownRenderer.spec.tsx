@@ -3,6 +3,11 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import SkillMarkdownRenderer from '../SkillMarkdownRenderer';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: () => '/sub',
+}));
+
 function LocationProbe() {
   const location = useLocation();
 
@@ -76,9 +81,40 @@ describe('SkillMarkdownRenderer', () => {
     expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', href);
   });
 
+  it('keeps single-tilde ranges unstruck while rendering double-tilde strikethrough', () => {
+    const { container } = renderMarkdown('Latency 20~60 ms or 30~50 ms, ~~legacy~~');
+
+    expect(container.querySelector('sub')).toBeNull();
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('legacy');
+  });
+
   it('continues to sanitize unsafe URL protocols', () => {
     renderMarkdown('[unsafe](javascript:alert(1))');
 
     expect(screen.getByRole('link', { name: 'unsafe' })).toHaveAttribute('href', '');
+  });
+
+  it('prefixes LibreChat files and leaves links to other apps at the origin root', () => {
+    renderMarkdown(
+      '![chart](/images/chart.png) [file](/api/files/download/a) [other](/other-app/)',
+    );
+
+    expect(screen.getByRole('img', { name: 'chart' })).toHaveAttribute(
+      'src',
+      '/sub/images/chart.png',
+    );
+    expect(screen.getByRole('link', { name: 'file' })).toHaveAttribute(
+      'href',
+      '/sub/api/files/download/a',
+    );
+    expect(screen.getByRole('link', { name: 'other' })).toHaveAttribute('href', '/other-app/');
+  });
+
+  it('prefixes links to app pages', () => {
+    renderMarkdown('[chat](/c/new) [other](/cookbook/)');
+
+    expect(screen.getByRole('link', { name: 'chat' })).toHaveAttribute('href', '/sub/c/new');
+    expect(screen.getByRole('link', { name: 'other' })).toHaveAttribute('href', '/cookbook/');
   });
 });

@@ -39,9 +39,22 @@ import {
   EModelEndpoint,
   ReasoningParameterFormat,
   ReasoningResponseKey,
+  resolveLocalizedString,
 } from '../src/schemas';
-import { specsConfigSchema, materializeModelSpecEndpoints } from '../src/models';
+import { specsConfigSchema, tModelSpecSchema, materializeModelSpecEndpoints } from '../src/models';
 import { FileSources } from '../src/types/files';
+
+it('lets operators tune the marketplace recount budgets independently', () => {
+  const { marketplace } = configSchema.parse({
+    version: '1.3.1',
+    marketplace: {
+      moderation: { reportRecountAttempts: 2 },
+      installRepair: { recountAttempts: 7 },
+    },
+  });
+  expect(marketplace?.moderation.reportRecountAttempts).toBe(2);
+  expect(marketplace?.installRepair.recountAttempts).toBe(7);
+});
 
 describe('paramDefinitionSchema', () => {
   it('accepts a minimal definition with only key', () => {
@@ -303,6 +316,62 @@ describe('endpointSchema deprecated fields', () => {
   });
 });
 
+describe('endpointSchema modelLabels', () => {
+  const validEndpoint = {
+    name: 'CustomEndpoint',
+    apiKey: 'test-key',
+    baseURL: 'https://api.example.com',
+    models: { default: ['claude-opus-4-8'] },
+  };
+
+  it('keeps a declared label map, which is otherwise stripped as an unknown key', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': 'Opus 4.8' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
+    }
+  });
+
+  it('rejects a non-string label', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': 4.8 },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('trims declared labels', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': ' Opus 4.8 ' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
+    }
+  });
+
+  it('stays optional and accepts labels for undeclared models', () => {
+    const omitted = endpointSchema.safeParse(validEndpoint);
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.modelLabels).toBeUndefined();
+    }
+
+    const extra = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'undeclared-model': 'Undeclared Model' },
+    });
+    expect(extra.success).toBe(true);
+    if (extra.success) {
+      expect(extra.data.modelLabels).toEqual({ 'undeclared-model': 'Undeclared Model' });
+    }
+  });
+});
+
 describe('endpointSchema addParams validation', () => {
   const validEndpoint = {
     name: 'CustomEndpoint',
@@ -558,6 +627,25 @@ describe('agentsEndpointSchema', () => {
     ).toBe(60_000);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: -1 }).success).toBe(false);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: 300_001 }).success).toBe(false);
+    expect(agentsEndpointSchema.parse({}).codeApiTooLargeCacheTtlMs).toBe(900_000);
+    expect(
+      agentsEndpointSchema.parse({ codeApiTooLargeCacheTtlMs: 0 }).codeApiTooLargeCacheTtlMs,
+    ).toBe(0);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheTtlMs: -1 }).success).toBe(false);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheTtlMs: 86_400_001 }).success).toBe(
+      false,
+    );
+    expect(agentsEndpointSchema.parse({}).codeApiTooLargeCacheMaxEntries).toBe(1_024);
+    expect(
+      agentsEndpointSchema.parse({ codeApiTooLargeCacheMaxEntries: 2_048 })
+        .codeApiTooLargeCacheMaxEntries,
+    ).toBe(2_048);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheMaxEntries: 0 }).success).toBe(
+      false,
+    );
+    expect(
+      agentsEndpointSchema.safeParse({ codeApiTooLargeCacheMaxEntries: 100_001 }).success,
+    ).toBe(false);
   });
 
   describe('avatarRefresh', () => {
@@ -1908,6 +1996,24 @@ describe('interfaceSchema', () => {
   });
 });
 
+describe('summarization compaction policy', () => {
+  it.each([
+    { threshold: 0.85 },
+    { threshold: 1 },
+    { threshold: false },
+    { overflowRecovery: false },
+  ])('accepts %j', (compaction) => {
+    expect(summarizationConfigSchema.safeParse({ compaction }).success).toBe(true);
+  });
+
+  it.each([{ threshold: 0 }, { threshold: 1.5 }, { threshold: true }, { overflowRecovery: 'no' }])(
+    'rejects %j',
+    (compaction) => {
+      expect(summarizationConfigSchema.safeParse({ compaction }).success).toBe(false);
+    },
+  );
+});
+
 describe('summarizationTriggerSchema', () => {
   it.each([
     ['token_ratio', 0.8],
@@ -2220,6 +2326,125 @@ describe('specsConfigSchema', () => {
   });
 });
 
+describe('tModelSpecSchema localized label and description', () => {
+  const baseSpec = {
+    name: 'my-spec',
+    preset: { endpoint: EModelEndpoint.openAI },
+  };
+
+  it('accepts a plain string label (backward compatible)', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: 'My Model' });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.label).toBe('My Model');
+    }
+  });
+
+  it('accepts a language-keyed object label', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: { en: 'My Model', de: 'Mein Modell', fr: 'Mon modèle' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.label).toEqual({ en: 'My Model', de: 'Mein Modell', fr: 'Mon modèle' });
+    }
+  });
+
+  it('accepts a plain string description (backward compatible)', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: 'My Model',
+      description: 'Best for complex tasks',
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.description).toBe('Best for complex tasks');
+    }
+  });
+
+  it('accepts a language-keyed object description', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: 'My Model',
+      description: { en: 'Best for complex tasks', de: 'Ideal für komplexe Aufgaben' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.description).toEqual({
+        en: 'Best for complex tasks',
+        de: 'Ideal für komplexe Aufgaben',
+      });
+    }
+  });
+
+  it('rejects a numeric label', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: 42 });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects non-string values inside a localized label object', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: { en: 42 } });
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('resolveLocalizedString', () => {
+  it('returns plain strings as-is including empty string', () => {
+    expect(resolveLocalizedString('Smart Assistant', 'de-DE', 'fallback')).toBe('Smart Assistant');
+    expect(resolveLocalizedString('', 'de-DE', 'fallback')).toBe('');
+  });
+
+  it('returns fallback for null or undefined', () => {
+    expect(resolveLocalizedString(undefined, 'en-US', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString(null, 'en-US', 'fallback')).toBe('fallback');
+  });
+
+  it('resolves exact locale, case-insensitive locale, base language, en, then first non-empty value', () => {
+    const localized = {
+      'de-DE': 'Assistent (DE)',
+      de: 'Assistent',
+      en: 'Assistant',
+      fr: 'Assistant FR',
+    };
+    expect(resolveLocalizedString(localized, 'de-DE', 'fb')).toBe('Assistent (DE)');
+    expect(resolveLocalizedString(localized, 'de-AT', 'fb')).toBe('Assistent');
+    expect(resolveLocalizedString(localized, 'de_AT', 'fb')).toBe('Assistent');
+    expect(resolveLocalizedString(localized, 'es-ES', 'fb')).toBe('Assistant');
+    expect(resolveLocalizedString({ 'de-de': 'Deutsch', de: 'Base' }, 'de-DE', 'fb')).toBe(
+      'Deutsch',
+    );
+    expect(resolveLocalizedString({ fr: '', de: 'Deutsch' }, 'es-ES', 'fb')).toBe('Deutsch');
+  });
+
+  it('prefers exact region over normalized candidate locales, and normalized locales over base/en', () => {
+    expect(
+      resolveLocalizedString(
+        { 'zh-TW': '台灣', 'zh-Hant': '繁體', zh: '中文', en: 'English' },
+        ['zh-TW', 'zh-Hant'],
+        'fb',
+      ),
+    ).toBe('台灣');
+    expect(
+      resolveLocalizedString(
+        { 'zh-Hant': '繁體', zh: '中文', en: 'English' },
+        ['zh-TW', 'zh-Hant'],
+        'fb',
+      ),
+    ).toBe('繁體');
+    expect(
+      resolveLocalizedString({ 'zh-Hans': '简体', en: 'English' }, ['zh-CN', 'zh-Hans'], 'fb'),
+    ).toBe('简体');
+  });
+
+  it('falls back when record is empty or all entries are empty, and ignores prototype keys', () => {
+    expect(resolveLocalizedString({}, 'de-DE', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString({ en: '', de: '' }, 'de-DE', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString({ en: 'English' }, 'toString', 'fallback')).toBe('English');
+    expect(resolveLocalizedString({ en: 'English' }, 'constructor', 'fallback')).toBe('English');
+  });
+});
+
 describe('configSchema langfuse', () => {
   it('accepts tenant Langfuse connection config', () => {
     const result = configSchema.safeParse({
@@ -2259,6 +2484,14 @@ describe('configSchema langfuse', () => {
     });
 
     expect(result.success).toBe(true);
+  });
+
+  it('preserves supported trace scopes and rejects unknown values', () => {
+    const config = (scope: string) => ({ version: '1.3.7', langfuse: { trace: { scope } } });
+    for (const scope of ['all', 'agents']) {
+      expect(configSchema.parse(config(scope)).langfuse?.trace?.scope).toBe(scope);
+    }
+    expect(configSchema.safeParse(config('approved')).success).toBe(false);
   });
 
   it('accepts trace identity and metadata allowlists', () => {
@@ -2361,6 +2594,60 @@ describe('configSchema langfuse', () => {
     if (result.success) {
       expect(result.data.langfuse?.privacy?.redactionText).toBe('[private]');
     }
+  });
+
+  it('accepts the protected trace modes and leaves the mode unset by default', () => {
+    const parse = (protectedTraces?: object) =>
+      configSchema.safeParse({ version: '1.3.7', langfuse: { protectedTraces } });
+
+    for (const mode of ['masked', 'tenant', 'off']) {
+      expect(parse({ mode }).success).toBe(true);
+    }
+    const limits = parse({ maxCharacters: 262_144, maxSpanCharacters: 16_777_216 });
+    expect(limits.success).toBe(true);
+    if (limits.success) {
+      expect(limits.data.langfuse?.protectedTraces).toEqual({
+        maxCharacters: 262_144,
+        maxSpanCharacters: 16_777_216,
+      });
+    }
+    expect(parse({}).success).toBe(true);
+  });
+
+  it.each([
+    ['an unknown mode', { mode: 'full' }],
+    ['an unknown field', { mode: 'masked', central: false }],
+    ['a value limit above the maximum', { maxCharacters: 262_145 }],
+    ['a value limit of zero', { maxCharacters: 0 }],
+    ['a fractional value limit', { maxCharacters: 1.5 }],
+    ['a span limit above the maximum', { maxSpanCharacters: 16_777_217 }],
+  ])('rejects protected traces with %s', (_name, protectedTraces) => {
+    expect(
+      configSchema.safeParse({ version: '1.3.7', langfuse: { protectedTraces } }).success,
+    ).toBe(false);
+  });
+});
+
+describe('endpointSchema models.filter', () => {
+  const base = {
+    name: 'MyGateway',
+    apiKey: 'gateway-key',
+    baseURL: 'https://gateway.example.com/v1',
+  };
+
+  it('parses filter when declared and leaves it undefined otherwise', () => {
+    const declared = endpointSchema.safeParse({
+      ...base,
+      models: { default: ['claude-sonnet-5'], fetch: true, filter: true },
+    });
+    const undeclared = endpointSchema.safeParse({
+      ...base,
+      models: { default: ['claude-sonnet-5'], fetch: true },
+    });
+
+    expect(declared.success && declared.data.models.filter).toBe(true);
+    expect(undeclared.success).toBe(true);
+    expect(undeclared.success && undeclared.data.models.filter).toBeUndefined();
   });
 });
 
@@ -2592,4 +2879,23 @@ describe('librechat.example.yaml Groq configuration', () => {
       expect(defaults).toContain(spec.preset.model);
     }
   });
+});
+
+describe('interface.logo', () => {
+  it('accepts http(s) URLs and app-relative paths', () => {
+    const logo = {
+      url: 'https://cdn.example.com/logo.svg',
+      darkUrl: '/assets/logo-dark.svg',
+      iconUrl: 'assets/icon.png',
+    };
+
+    expect(interfaceSchema.parse({ logo }).logo).toEqual(logo);
+  });
+
+  it.each(['javascript:alert(1)', 'data:image/svg+xml,<svg/>', '//evil.example/logo.svg', ' '])(
+    'refuses %p so it never reaches an image source',
+    (url) => {
+      expect(interfaceSchema.safeParse({ logo: { url } }).success).toBe(false);
+    },
+  );
 });

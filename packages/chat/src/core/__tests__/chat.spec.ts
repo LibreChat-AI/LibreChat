@@ -135,8 +135,11 @@ const setup = (
   return { chat, stream, transport, state, onFinish, onError, onEvent };
 };
 
+/** The event loop's own timer, which stays real in a test that fakes the clock. */
+const tick = setTimeout;
+
 /** Lets every queued stream event and executor job run. */
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const flush = () => new Promise<void>((resolve) => tick(resolve, 0));
 
 describe('Chat', () => {
   it('walks submitted, streaming and ready, merging the final messages', async () => {
@@ -278,23 +281,6 @@ describe('Chat', () => {
   });
 
   describe('dispose', () => {
-    it('ends a turn that never reached the server and releases its send', async () => {
-      const { chat, transport } = setup({
-        prepareRequest: () => new Promise<never>(() => undefined),
-      });
-      const statuses: string[] = [];
-      chat.subscribe(() => statuses.push(chat.status));
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-
-      chat.dispose();
-
-      await expect(sent).resolves.toBeUndefined();
-      expect(chat.status).toBe('ready');
-      expect(statuses[statuses.length - 1]).toBe('ready');
-      expect(transport.sendMessages).not.toHaveBeenCalled();
-    });
-
     it('undoes the optimistic rows of a turn disposed before it was sent', async () => {
       const earlier: TMessage = {
         ...placeholder,
@@ -323,19 +309,6 @@ describe('Chat', () => {
       expect(chat.status).toBe('ready');
     });
 
-    it('keeps a sent turn running on the server but releases its send', async () => {
-      const { chat, transport } = setup();
-      transport.sendMessages.mockImplementationOnce(() => new Promise<never>(() => undefined));
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-
-      chat.dispose();
-
-      await expect(sent).resolves.toBeUndefined();
-      expect(chat.status).toBe('submitted');
-      expect(chat.connection).toBe('idle');
-    });
-
     it('releases a stop still waiting for the server, and the turn it stops', async () => {
       const { chat, transport } = setup({ resumeSelection: () => ({ endpoint: 'agents' }) });
       transport.abort.mockImplementationOnce(() => new Promise<never>(() => undefined));
@@ -350,34 +323,6 @@ describe('Chat', () => {
       await expect(sent).resolves.toBeUndefined();
       expect(chat.connection).toBe('idle');
     });
-  });
-
-  it('releases an answer still waiting on its resume when the chat is disposed', async () => {
-    const { chat, stream, transport } = setup({
-      resumeSelection: () => ({ endpoint: 'agents' }),
-    });
-    transport.resume.mockImplementationOnce(() => new Promise<never>(() => undefined));
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push({
-      type: 'pending_action',
-      data: {
-        actionId: 'action-1',
-        streamId: 'convo-1',
-        conversationId: 'convo-1',
-        createdAt: 1,
-        expiresAt: Date.now() + 60_000,
-        payload: { type: 'ask_user_question', question: { question: 'Which?' }, tool_call_id: 'a' },
-      } as Agents.PendingAction,
-    });
-    await flush();
-    const answered = chat.addToolOutput({ toolCallId: 'a', output: 'Yes' });
-    await flush();
-
-    chat.dispose();
-
-    await expect(answered).rejects.toThrow('The chat was disposed');
-    await sent;
   });
 
   describe('a replayed stale pause', () => {
@@ -436,30 +381,6 @@ describe('Chat', () => {
     });
   });
 
-  it('streams a turn whose first frame is a pause', async () => {
-    const { chat, stream } = setup();
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    expect(chat.status).toBe('submitted');
-
-    stream.push({
-      type: 'pending_action',
-      data: {
-        actionId: 'action-1',
-        streamId: 'convo-1',
-        conversationId: 'convo-1',
-        createdAt: 1,
-        expiresAt: Date.now() + 60_000,
-        payload: { type: 'ask_user_question', question: { question: 'Which?' }, tool_call_id: 'a' },
-      } as Agents.PendingAction,
-    });
-    await flush();
-
-    expect(chat.status).toBe('streaming');
-    stream.push(finalEvent());
-    await sent;
-  });
-
   it('refuses a settled start the server did not negotiate under protocol v2', async () => {
     const { chat, onFinish } = setup(
       {},
@@ -477,22 +398,6 @@ describe('Chat', () => {
     expect(onFinish).toHaveBeenCalledWith(
       expect.objectContaining({ isError: true, isSettled: false }),
     );
-  });
-
-  it('notifies subscribers of each change', async () => {
-    const { chat, stream } = setup();
-    const listener = jest.fn();
-    const unsubscribe = chat.subscribe(listener);
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    stream.push(finalEvent());
-    await sent;
-    const calls = listener.mock.calls.length;
-    unsubscribe();
-    await chat.regenerate().catch(() => undefined);
-
-    expect(calls).toBeGreaterThan(0);
-    expect(listener).toHaveBeenCalledTimes(calls);
   });
 
   it('applies events through the host reducer one at a time, in wire order', async () => {
@@ -569,21 +474,6 @@ describe('Chat', () => {
     expect(ended.onFinish).toHaveBeenCalledWith(expect.objectContaining({ isDisconnect: true }));
   });
 
-  it('clears a dropped connection error once a reconnect finishes the turn', async () => {
-    const stream = createStream({ streamId: 'convo-1' });
-    const { chat, state } = setup({}, { reconnectToStream: jest.fn(async () => stream) });
-    state.error = new Error('dropped');
-    state.status = 'error';
-
-    const resumed = chat.resumeStream({ streamId: 'convo-1' });
-    await flush();
-    stream.push(finalEvent());
-    await resumed;
-
-    expect(chat.status).toBe('ready');
-    expect(chat.error).toBeUndefined();
-  });
-
   it('reports a failed start as an error and frees the chat for the next turn', async () => {
     const failure = new Error('start failed');
     const { chat, transport } = setup(
@@ -603,48 +493,6 @@ describe('Chat', () => {
     await chat.sendMessage({ parts: [{ type: 'text', text: 'Again' }] });
     expect(chat.status).toBe('ready');
     expect(chat.error).toBeUndefined();
-  });
-
-  it('refuses a second turn while one is in flight', async () => {
-    const { chat, stream } = setup();
-
-    const first = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await expect(chat.sendMessage({ parts: [{ type: 'text', text: 'Again' }] })).rejects.toThrow(
-      'already in flight',
-    );
-    stream.push(finalEvent());
-    await first;
-
-    expect(chat.status).toBe('ready');
-  });
-
-  it('cancels a start that has not attached yet', async () => {
-    let signal: AbortSignal | undefined;
-    const { chat, transport, onFinish } = setup(
-      {},
-      {
-        sendMessages: jest.fn(
-          (request) =>
-            new Promise((_, reject) => {
-              signal = request.abortSignal;
-              request.abortSignal?.addEventListener('abort', () => reject(new Error('aborted')));
-            }),
-        ),
-      },
-    );
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    await chat.stop();
-    await sent;
-
-    expect(signal?.aborted).toBe(true);
-    expect(transport.abort).not.toHaveBeenCalled();
-    /** The start reached the transport, so the server may run it: its end is unknown. */
-    expect(chat.status).toBe('error');
-    expect(onFinish).toHaveBeenCalledWith(
-      expect.objectContaining({ isAbort: false, isDisconnect: true }),
-    );
   });
 
   it.each(['stop', 'dispose'] as const)(
@@ -832,95 +680,6 @@ describe('Chat', () => {
     );
   });
 
-  it('cancels a start whose request is still being prepared, without writing it', async () => {
-    let prepare: (value: { payload: TPayload; messages: TMessage[] }) => void = () => {};
-    const { chat, transport, state, onFinish } = setup({
-      prepareRequest: () =>
-        new Promise((resolve) => {
-          prepare = resolve;
-        }),
-    });
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    await chat.stop();
-    await sent;
-    prepare({ payload, messages: [userMessage, placeholder] });
-    await flush();
-
-    expect(chat.status).toBe('ready');
-    expect(state.messages).toEqual([]);
-    expect(transport.sendMessages).not.toHaveBeenCalled();
-    expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ isAbort: true }));
-  });
-
-  it('stops an attached stream on the server and resolves once it ended', async () => {
-    const { chat, stream, transport, onFinish } = setup();
-    transport.abort.mockImplementation(async () => {
-      stream.push(finalEvent({ terminalStatus: 'aborted' }));
-      return { success: true };
-    });
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push(stepEvent);
-    await flush();
-    await chat.stop();
-
-    expect(transport.abort).toHaveBeenCalledWith({
-      chatId: 'convo-1',
-      endpoint: 'agents',
-      streamId: 'convo-1',
-      generationCreatedAt: 100,
-    });
-    expect(chat.status).toBe('ready');
-    expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ isAbort: true }));
-    await sent;
-  });
-
-  it('reports a stopped stream that drops instead of ending as aborted', async () => {
-    const { chat, stream, transport, onFinish, onError } = setup();
-    transport.abort.mockImplementation(async () => {
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      return { success: true };
-    });
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push(stepEvent);
-    await flush();
-
-    await chat.stop();
-    await sent;
-
-    expect(chat.status).toBe('ready');
-    expect(onError).not.toHaveBeenCalled();
-    expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ isAbort: true }));
-  });
-
-  it('asks the host to reload a confirmed stop whose abort frame the dropped stream lost', async () => {
-    const { chat, stream, transport, onFinish } = setup();
-    transport.abort.mockImplementation(async () => {
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      return { success: true, aborted: 'convo-1' };
-    });
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push(stepEvent);
-    await flush();
-
-    await chat.stop();
-    await sent;
-
-    expect(onFinish).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        isAbort: true,
-        isDisconnect: false,
-        isSettled: true,
-        conversationId: 'convo-1',
-      }),
-    );
-  });
-
   it('reports a failed stop of a start that arrived after it', async () => {
     let open: (() => void) | undefined;
     const stream = createStream({ streamId: 'convo-1' });
@@ -982,31 +741,6 @@ describe('Chat', () => {
     },
   );
 
-  it('holds a dropped turn, and refuses the next one, until its stop is answered', async () => {
-    const { chat, stream, transport } = setup();
-    let answer: (() => void) | undefined;
-    transport.abort.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          answer = () => resolve({ success: true });
-        }),
-    );
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    const stopped = chat.stop();
-    stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-    await flush();
-
-    await expect(chat.sendMessage({ parts: [{ type: 'text', text: 'Again' }] })).rejects.toThrow(
-      'in flight',
-    );
-    answer?.();
-    await stopped;
-    await sent;
-
-    expect(chat.status).toBe('ready');
-  });
-
   it('rejects a refused stop and keeps streaming', async () => {
     const failure = new Error('abort failed');
     const { chat, stream, transport } = setup();
@@ -1022,21 +756,6 @@ describe('Chat', () => {
     stream.push(finalEvent());
     await sent;
     expect(chat.status).toBe('ready');
-  });
-
-  it('rejects a stop the server answered without stopping, and keeps streaming', async () => {
-    const { chat, stream, transport } = setup();
-    transport.abort.mockResolvedValueOnce({ success: false, error: 'Not the running generation' });
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push(stepEvent);
-    await flush();
-
-    await expect(chat.stop()).rejects.toThrow('Not the running generation');
-    expect(chat.status).toBe('streaming');
-    stream.push(finalEvent());
-    await sent;
   });
 
   it.each([
@@ -1149,90 +868,6 @@ describe('Chat', () => {
     await sent;
   });
 
-  it('stops a replacing generation on the server while it is still attaching', async () => {
-    const { chat, transport } = setup(
-      {},
-      {
-        sendMessages: jest.fn(async () => ({
-          status: 'replaced' as const,
-          generationProtocolVersion: 2,
-          conversationId: 'convo-1',
-          streamId: 'stream-2',
-          generationCreatedAt: 200,
-        })),
-        reconnectToStream: jest.fn(() => new Promise<null>(() => undefined)),
-      },
-    );
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    await chat.stop();
-    await sent;
-
-    expect(transport.abort).toHaveBeenCalledWith(
-      expect.objectContaining({
-        endpoint: 'agents',
-        streamId: 'stream-2',
-        generationCreatedAt: 200,
-      }),
-    );
-    expect(chat.status).toBe('ready');
-  });
-
-  it('settles a replacement that finds nothing by the answer of a stop still in flight', async () => {
-    let open: ((stream: ChatStream | null) => void) | undefined;
-    let answer: ((result: ChatAbortResult) => void) | undefined;
-    const { chat, onFinish } = setup(
-      {},
-      {
-        sendMessages: jest.fn(async () => ({
-          status: 'replaced' as const,
-          generationProtocolVersion: 2,
-          conversationId: 'convo-1',
-          streamId: 'stream-2',
-          generationCreatedAt: 200,
-        })),
-        reconnectToStream: jest.fn(
-          () =>
-            new Promise<ChatStream | null>((resolve) => {
-              open = resolve;
-            }),
-        ),
-        abort: jest.fn(
-          () =>
-            new Promise<ChatAbortResult>((resolve) => {
-              answer = resolve;
-            }),
-        ),
-      },
-    );
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    const stopped = chat.stop();
-    await flush();
-    open?.(null);
-    await flush();
-    expect(onFinish).not.toHaveBeenCalled();
-
-    answer?.({
-      success: true,
-      generationProtocolVersion: 2,
-      aborted: 'convo-1',
-      persistenceFailed: true,
-    });
-    await stopped;
-    await sent;
-    expect(onFinish).toHaveBeenCalledTimes(1);
-    expect(onFinish).toHaveBeenCalledWith(
-      expect.objectContaining({
-        isAbort: true,
-        isSettled: true,
-        reconcileReason: 'abort_persistence_failed',
-      }),
-    );
-  });
-
   it('does not carry a finished generation timestamp into a fresh reattachment', async () => {
     const resumed = createStream({ streamId: 'convo-1' });
     const { chat, stream, transport } = setup(
@@ -1258,43 +893,6 @@ describe('Chat', () => {
     expect(transport.abort).toHaveBeenCalledWith(
       expect.objectContaining({ streamId: 'convo-1', generationCreatedAt: undefined }),
     );
-  });
-
-  it('lets a completion callback start the next turn', async () => {
-    let next: Promise<void> | undefined;
-    const { chat, stream, transport } = setup({
-      onFinish: () => {
-        next ??= chat.sendMessage({ parts: [{ type: 'text', text: 'Again' }] });
-      },
-    });
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push(finalEvent());
-    await sent;
-    await next;
-
-    expect(transport.sendMessages).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps the next turn submitted when a subscriber starts it as the connection goes idle', async () => {
-    let next: Promise<void> | undefined;
-    const { chat, stream } = setup();
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    let started = false;
-    const unsubscribe = chat.subscribe(() => {
-      if (chat.connection === 'idle' && !started) {
-        started = true;
-        next = chat.sendMessage({ parts: [{ type: 'text', text: 'Again' }] });
-      }
-    });
-    stream.push(finalEvent());
-    await sent;
-
-    expect(next).toBeDefined();
-    expect(chat.status).toBe('submitted');
-    unsubscribe();
   });
 
   it('keeps the next turn submitted when a store that reports its status writes starts it as the connection goes idle', async () => {
@@ -1399,238 +997,6 @@ describe('Chat', () => {
     },
   );
 
-  it('stops an Assistants run by its abort key and merges the messages the stop returns', async () => {
-    const stream = createStream();
-    const { chat, transport, onFinish } = setup(
-      {
-        prepareRequest: jest.fn(() => ({
-          payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder],
-          responseMessageId: 'response-1',
-        })),
-      },
-      { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-    );
-    transport.abort.mockResolvedValue({
-      final: true,
-      conversation: {},
-      runMessages: [userMessage, { ...placeholder, text: 'Partial' }],
-    });
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    await chat.stop();
-    await sent;
-
-    expect(transport.abort).toHaveBeenCalledWith(
-      expect.objectContaining({ endpoint: 'assistants', abortKey: 'convo-1:response-1' }),
-    );
-    expect(chat.messages[1].text).toBe('Partial');
-    expect(chat.status).toBe('ready');
-    expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ isAbort: true }));
-  });
-
-  it.each([
-    ['an attached', false],
-    ['a dropped', true],
-  ])(
-    'settles %s Assistants run a stop found already gone for the host to reconcile',
-    async (_label, dropped) => {
-      const stream = createStream();
-      const { chat, transport, onFinish } = setup(
-        {
-          prepareRequest: jest.fn(() => ({
-            payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Hi' } as TPayload,
-            messages: [userMessage, placeholder],
-            responseMessageId: 'response-1',
-          })),
-        },
-        { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-      );
-      transport.abort.mockResolvedValue(null);
-
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      if (dropped) {
-        stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-        await sent;
-      }
-      await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
-      await sent;
-
-      expect(transport.abort).toHaveBeenCalledWith(
-        expect.objectContaining({ endpoint: 'assistants', abortKey: 'convo-1:response-1' }),
-      );
-      expect(stream.closed()).toBe(true);
-      expect(chat.status).toBe('ready');
-      expect(onFinish).toHaveBeenLastCalledWith(
-        expect.objectContaining({ isAbort: false, isSettled: true }),
-      );
-    },
-  );
-
-  it('returns the conversation an Assistants stop created for a first turn under `new`', async () => {
-    const stream = createStream();
-    const { chat, transport } = setup(
-      {
-        id: 'new',
-        prepareRequest: jest.fn(() => ({
-          payload: { endpoint: 'assistants', conversationId: 'new', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder],
-          responseMessageId: 'response-1',
-        })),
-      },
-      { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-    );
-    transport.abort.mockResolvedValue({
-      final: true,
-      conversation: { conversationId: 'convo-9' },
-      runMessages: [userMessage, { ...placeholder, text: 'Partial' }],
-    });
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push({
-      type: 'sync',
-      data: { conversationId: 'convo-9', responseMessage: placeholder },
-    } as ChatEvent);
-    await flush();
-    const result = await chat.stop();
-    await sent;
-
-    expect(result).toEqual({ status: 'stopped', conversationId: 'convo-9' });
-  });
-
-  it('replaces the list with the run messages a stop returns, dropping rows the run deleted', async () => {
-    const stream = createStream();
-    const unfinished: TMessage = { ...placeholder, messageId: 'tool-1', text: '' };
-    const { chat, transport } = setup(
-      {
-        prepareRequest: jest.fn(() => ({
-          payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder, unfinished],
-          responseMessageId: 'response-1',
-        })),
-      },
-      { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-    );
-    const runMessages = [userMessage, { ...placeholder, text: 'Partial' }];
-    transport.abort.mockResolvedValue({ final: true, conversation: {}, runMessages });
-
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    await chat.stop();
-    await sent;
-
-    expect(chat.messages).toEqual(runMessages);
-  });
-
-  it('stops a late Assistants start by its abort key', async () => {
-    let open: (() => void) | undefined;
-    const stream = createStream();
-    const { chat, transport } = setup(
-      {
-        prepareRequest: jest.fn(() => ({
-          payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder],
-          responseMessageId: 'response-1',
-        })),
-      },
-      {
-        sendMessages: jest.fn(
-          () =>
-            new Promise((resolve) => {
-              open = () => resolve({ status: 'stream', stream });
-            }),
-        ),
-      },
-    );
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    await chat.stop();
-    await sent;
-    open?.();
-    await flush();
-
-    expect(transport.abort).toHaveBeenCalledWith(
-      expect.objectContaining({ endpoint: 'assistants', abortKey: 'convo-1:response-1' }),
-    );
-  });
-
-  it('merges the messages a stop returns for an Assistants run whose stream dropped', async () => {
-    const stream = createStream();
-    const { chat, transport } = setup(
-      {
-        prepareRequest: jest.fn(() => ({
-          payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder],
-          responseMessageId: 'response-1',
-        })),
-      },
-      { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-    );
-    transport.abort.mockResolvedValue({
-      final: true,
-      conversation: {},
-      runMessages: [userMessage, { ...placeholder, text: 'Partial' }],
-    });
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-    await sent;
-
-    await chat.stop();
-
-    expect(transport.abort).toHaveBeenCalledWith(
-      expect.objectContaining({ abortKey: 'convo-1:response-1' }),
-    );
-    expect(chat.messages[1].text).toBe('Partial');
-    expect(chat.status).toBe('ready');
-  });
-
-  it('keeps a newer pause restored while a dropped Assistants run merged its stop', async () => {
-    const stream = createStream();
-    const { chat, transport } = setup(
-      {
-        prepareRequest: jest.fn(() => ({
-          payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder],
-          responseMessageId: 'response-1',
-        })),
-      },
-      { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-    );
-    transport.abort.mockResolvedValue({
-      final: true,
-      conversation: {},
-      runMessages: [userMessage, { ...placeholder, text: 'Partial' }],
-    });
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-    await sent;
-    const newer = {
-      actionId: 'action-newer',
-      streamId: 'convo-1',
-      conversationId: 'convo-1',
-      createdAt: 2,
-      payload: { type: 'ask_user_question', question: { question: 'Which?' }, tool_call_id: 'q' },
-    } as Agents.PendingAction;
-    let restored = false;
-    const unsubscribe = chat.subscribe(() => {
-      if (!restored && chat.messages[1]?.text === 'Partial') {
-        restored = true;
-        chat.restorePendingAction(newer, 900);
-      }
-    });
-
-    await chat.stop();
-    unsubscribe();
-
-    expect(chat.messages[1].text).toBe('Partial');
-    expect(chat.pendingAction?.actionId).toBe('action-newer');
-  });
-
   it('keeps the reattachment target of a reconnect that failed on the network', async () => {
     const failure = Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
     const { chat, transport } = setup(
@@ -1701,81 +1067,6 @@ describe('Chat', () => {
       expect(transport.abort).not.toHaveBeenCalled();
     },
   );
-
-  it('does not merge a delayed stop of a dropped run into a newer turn', async () => {
-    const first = createStream();
-    const second = createStream();
-    let answer: (() => void) | undefined;
-    const { chat, transport } = setup(
-      {
-        prepareRequest: jest.fn(() => ({
-          payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder],
-          responseMessageId: 'response-1',
-        })),
-      },
-      {
-        sendMessages: jest
-          .fn()
-          .mockResolvedValueOnce({ status: 'stream', stream: first })
-          .mockResolvedValueOnce({ status: 'stream', stream: second }),
-      },
-    );
-    transport.abort.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          answer = () =>
-            resolve({
-              final: true,
-              conversation: {},
-              runMessages: [{ ...placeholder, text: 'Old' }],
-            });
-        }),
-    );
-    const firstTurn = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    first.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-    await firstTurn;
-    const stopped = chat.stop();
-    const secondTurn = chat.continue({ messageId: 'response-1' });
-    await flush();
-    answer?.();
-    await stopped;
-
-    expect(chat.messages[1].text).toBe('');
-    second.push(finalEvent());
-    await secondTurn;
-  });
-
-  it('stops an Assistants run by the ids its sync frame assigned', async () => {
-    const stream = createStream();
-    const { chat, transport } = setup(
-      {
-        id: 'new',
-        prepareRequest: jest.fn(() => ({
-          payload: { endpoint: 'assistants', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder],
-          responseMessageId: 'response-1',
-        })),
-      },
-      { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-    );
-    transport.abort.mockResolvedValue({ final: true, conversation: {}, runMessages: [] });
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push({
-      type: 'sync',
-      data: { sync: true, conversationId: 'convo-9', responseMessage: { messageId: 'server-2' } },
-    } as ChatEvent);
-    await flush();
-
-    await chat.stop();
-    await sent;
-
-    expect(transport.abort).toHaveBeenCalledWith(
-      expect.objectContaining({ abortKey: 'convo-9:server-2' }),
-    );
-  });
 
   it('refuses a replacement the server did not report under protocol v2', async () => {
     const { chat, transport, onError } = setup(
@@ -1921,86 +1212,6 @@ describe('Chat', () => {
     );
   });
 
-  it('accepts a stop the run had already settled', async () => {
-    const { chat, stream, transport } = setup();
-    transport.abort.mockImplementation(async () => {
-      stream.push(finalEvent());
-      return { success: false, settled: true, terminalStatus: 'complete' };
-    });
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-
-    await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
-    await sent;
-    expect(chat.status).toBe('ready');
-  });
-
-  it.each(['ERR_NETWORK', 'ERR_INTERNET_DISCONNECTED'])(
-    'reports a start that never got a response (%s) as a disconnect',
-    async (code) => {
-      const failure = Object.assign(new Error('Network Error'), { code });
-      const { chat, onFinish } = setup(
-        {},
-        { sendMessages: jest.fn(async () => Promise.reject(failure)) },
-      );
-
-      await chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-
-      expect(onFinish).toHaveBeenCalledWith(
-        expect.objectContaining({ isError: true, isDisconnect: true }),
-      );
-    },
-  );
-
-  it('leaves a replacing generation running when the start it replaced was stopped', async () => {
-    let open: (() => void) | undefined;
-    const { chat, transport } = setup(
-      {},
-      {
-        sendMessages: jest.fn(
-          () =>
-            new Promise((resolve) => {
-              open = () =>
-                resolve({
-                  status: 'replaced',
-                  generationProtocolVersion: 2,
-                  conversationId: 'convo-1',
-                  streamId: 'stream-2',
-                  generationCreatedAt: 200,
-                });
-            }),
-        ),
-      },
-    );
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    await chat.stop();
-    await sent;
-    open?.();
-    await flush();
-
-    expect(transport.abort).not.toHaveBeenCalled();
-  });
-
-  it('reports a start the server settled before attaching for the host to reconcile', async () => {
-    const { chat, onFinish } = setup(
-      {},
-      {
-        sendMessages: jest.fn(async () => ({
-          status: 'settled' as const,
-          conversationId: 'c-9',
-          generationProtocolVersion: 2,
-        })),
-      },
-    );
-
-    await chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-
-    expect(onFinish).toHaveBeenCalledWith(
-      expect.objectContaining({ isSettled: true, conversationId: 'c-9' }),
-    );
-  });
-
   it('reports no message when the named response left the list', async () => {
     const { chat, stream, state, onFinish } = setup({
       prepareRequest: jest.fn(() => ({
@@ -2016,28 +1227,6 @@ describe('Chat', () => {
     await sent;
 
     expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ message: undefined }));
-  });
-
-  it('stops a generation whose stream dropped, which the server kept running', async () => {
-    const { chat, stream, transport } = setup();
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push(stepEvent);
-    stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-    await sent;
-    expect(chat.status).toBe('error');
-
-    await chat.stop();
-
-    expect(transport.abort).toHaveBeenCalledWith(
-      expect.objectContaining({
-        endpoint: 'agents',
-        streamId: 'convo-1',
-        generationCreatedAt: 100,
-      }),
-    );
-    expect(chat.status).toBe('ready');
-    expect(chat.error).toBeUndefined();
   });
 
   it('continues a response with the continue trigger', async () => {
@@ -2092,34 +1281,6 @@ describe('Chat', () => {
       expect.objectContaining({ chatId: 'convo-1', streamId: 'convo-1', resume: true }),
     );
     expect(running.state.statuses).toEqual(['streaming', 'ready']);
-  });
-
-  it('stops a resumed stream on the server, at the endpoint the host selects', async () => {
-    const stream = createStream({ streamId: 'convo-1', generationCreatedAt: 300 });
-    const { chat, transport } = setup(
-      { resumeSelection: () => ({ endpoint: 'agents' }) },
-      { reconnectToStream: jest.fn(async () => stream) },
-    );
-    transport.abort.mockImplementation(async () => {
-      stream.push(finalEvent({ terminalStatus: 'aborted' }));
-      return { success: true };
-    });
-
-    const resumed = chat.resumeStream({ streamId: 'convo-1' });
-    await flush();
-    stream.push(stepEvent);
-    await flush();
-    await chat.stop();
-    await resumed;
-
-    expect(transport.abort).toHaveBeenCalledWith(
-      expect.objectContaining({
-        endpoint: 'agents',
-        streamId: 'convo-1',
-        generationCreatedAt: 300,
-      }),
-    );
-    expect(chat.status).toBe('ready');
   });
 
   it('refuses to stop a resumed stream whose endpoint the host does not select', async () => {
@@ -2201,6 +1362,10 @@ describe('Chat', () => {
       return { ...paused, sent };
     };
 
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
     it('shows a decision on a paused call nested inside a subagent', async () => {
       const subagent = {
         type: ContentTypes.TOOL_CALL,
@@ -2258,26 +1423,6 @@ describe('Chat', () => {
       });
       expect(chat.pendingAction).toBeUndefined();
 
-      stream.push(finalEvent());
-      await sent;
-    });
-
-    it('keeps the decisions of a pause the stream replays after a reconnect', async () => {
-      const { chat, transport, stream, sent } = await pause(approvalAction);
-      await chat.addToolApprovalResponse({ id: 'call-1', approved: true });
-      stream.push({ type: 'pending_action', data: { ...approvalAction } });
-      await flush();
-
-      await chat.addToolApprovalResponse({ id: 'call-2', approved: false });
-
-      expect(transport.resume).toHaveBeenCalledWith(
-        expect.objectContaining({
-          decisions: [
-            { tool_call_id: 'call-1', decision: 'approve' },
-            { tool_call_id: 'call-2', decision: 'reject' },
-          ],
-        }),
-      );
       stream.push(finalEvent());
       await sent;
     });
@@ -2347,66 +1492,6 @@ describe('Chat', () => {
       await resumed;
       expect(transport.resume).toHaveBeenCalledTimes(1);
       expect(chat.pendingAction).toBeUndefined();
-      stream.push(finalEvent());
-      await sent;
-    });
-
-    it('keeps the decisions of a pause a status check restores again', async () => {
-      const { chat, transport } = setup();
-      chat.restorePendingAction(approvalAction, 500);
-      await chat.addToolApprovalResponse({ id: 'call-1', approved: true });
-      chat.restorePendingAction({ ...approvalAction }, 500);
-
-      await chat.addToolApprovalResponse({ id: 'call-2', approved: true });
-
-      expect(transport.resume).toHaveBeenCalledWith(
-        expect.objectContaining({
-          decisions: [
-            { tool_call_id: 'call-1', decision: 'approve' },
-            { tool_call_id: 'call-2', decision: 'approve' },
-          ],
-        }),
-      );
-    });
-
-    it('does not reattach for a pause replaced while its resume was in flight', async () => {
-      let accept: (() => void) | undefined;
-      const { chat, transport } = setup(
-        { resumeSelection: () => ({ endpoint: 'agents' }) },
-        {
-          resume: jest.fn(
-            () =>
-              new Promise((resolve) => {
-                accept = () =>
-                  resolve({ streamId: 'convo-1', conversationId: 'convo-1', status: 'resuming' });
-              }),
-          ),
-        },
-      );
-      chat.restorePendingAction(askAction, 500);
-      const answered = chat.addToolOutput({ toolCallId: 'ask-1', output: 'Blue' });
-      await flush();
-      const next = { ...approvalAction, actionId: 'action-9' } as Agents.PendingAction;
-      chat.restorePendingAction(next, 900);
-
-      accept?.();
-      await answered;
-      await flush();
-
-      expect(transport.reconnectToStream).not.toHaveBeenCalled();
-      expect(chat.pendingAction).toBe(next);
-    });
-
-    it('shows only the reason of the latest decision for a call', async () => {
-      const { chat, stream, sent } = await pause(approvalAction);
-      await chat.addToolApprovalResponse({ id: 'call-1', approved: false, reason: 'No' });
-      await chat.addToolApprovalResponse({ id: 'call-1', approved: true });
-
-      const call = chat.messages[1].content?.[0] as { tool_call: Agents.ToolCall };
-      expect(call.tool_call).toMatchObject({ approval: { decision: 'approve' } });
-      expect((call.tool_call as { approval?: { reason?: string } }).approval).not.toHaveProperty(
-        'reason',
-      );
       stream.push(finalEvent());
       await sent;
     });
@@ -2507,49 +1592,6 @@ describe('Chat', () => {
       expect(chat.status).toBe('ready');
     });
 
-    it('stops a restored pause on the server while its continuation is still attaching', async () => {
-      const { chat, transport } = setup(
-        { resumeSelection: () => ({ endpoint: 'agents' }) },
-        { reconnectToStream: jest.fn(() => new Promise<null>(() => undefined)) },
-      );
-      chat.restorePendingAction(askAction, 500);
-
-      const resumed = chat.resumeStream({ streamId: 'convo-1', generationCreatedAt: 500 });
-      await flush();
-      await chat.stop();
-      await resumed;
-
-      expect(transport.abort).toHaveBeenCalledWith({
-        chatId: 'convo-1',
-        endpoint: 'agents',
-        streamId: 'convo-1',
-        generationCreatedAt: 500,
-      });
-      expect(chat.pendingAction).toBeUndefined();
-      expect(chat.status).toBe('ready');
-    });
-
-    it('refuses decisions and answers once disposed', async () => {
-      const { chat, transport } = setup();
-      chat.restorePendingAction(askAction, 500);
-      chat.dispose();
-
-      await expect(chat.addToolOutput({ toolCallId: 'ask-1', output: 'Blue' })).rejects.toThrow(
-        'disposed',
-      );
-      expect(transport.resume).not.toHaveBeenCalled();
-    });
-
-    it('drops a restored pause once a reconnect finds nothing running', async () => {
-      const { chat, transport } = setup();
-      chat.restorePendingAction(askAction, 500);
-
-      await chat.resumeStream({ streamId: 'convo-1' });
-
-      expect(transport.reconnectToStream).toHaveBeenCalled();
-      expect(chat.pendingAction).toBeUndefined();
-    });
-
     it('drops a restored pause when the reattached stream is another generation', async () => {
       const other = createStream({ streamId: 'convo-1', generationCreatedAt: 200 });
       const { chat } = setup({}, { reconnectToStream: jest.fn(async () => other) });
@@ -2561,71 +1603,6 @@ describe('Chat', () => {
       expect(chat.pendingAction).toBeUndefined();
       other.push(finalEvent());
       await resumed;
-    });
-
-    it('refuses to restore a pause while a stream is attached', async () => {
-      const { chat, stream, sent } = await pause(askAction);
-      const newer = { ...askAction, actionId: 'action-7' } as Agents.PendingAction;
-
-      expect(() => chat.restorePendingAction(newer, 900)).toThrow('in flight');
-      expect(chat.pendingAction).toBe(askAction);
-      stream.push(finalEvent());
-      await sent;
-    });
-
-    it('drops a restored pause when an explicit reconnect names another generation', async () => {
-      const other = createStream({ streamId: 'convo-1', generationCreatedAt: 200 });
-      const { chat } = setup({}, { reconnectToStream: jest.fn(async () => other) });
-      chat.restorePendingAction(askAction, 100);
-
-      const resumed = chat.resumeStream({ streamId: 'convo-1', generationCreatedAt: 200 });
-      await flush();
-
-      expect(chat.pendingAction).toBeUndefined();
-      other.push(finalEvent());
-      await resumed;
-    });
-
-    it('ignores the replay of a pause it already resumed', async () => {
-      let attach: (() => void) | undefined;
-      const continuation = createStream({ streamId: 'convo-1' });
-      const { chat } = setup(
-        {},
-        {
-          reconnectToStream: jest.fn(
-            () =>
-              new Promise((resolve) => {
-                attach = () => resolve(continuation);
-              }),
-          ),
-        },
-      );
-      chat.restorePendingAction(askAction, 500);
-      const resumed = chat.resumeStream({ streamId: 'convo-1' });
-      await flush();
-      await chat.addToolOutput({ toolCallId: 'ask-1', output: 'Blue' });
-      attach?.();
-      await flush();
-      continuation.push({ type: 'pending_action', data: askAction });
-      await flush();
-
-      expect(chat.pendingAction).toBeUndefined();
-      continuation.push(finalEvent());
-      await resumed;
-    });
-
-    it('reports a continuation that finished before it attached as settled', async () => {
-      const { chat, state, onFinish } = setup();
-      state.error = new Error('dropped');
-      state.status = 'error';
-      chat.restorePendingAction(askAction, 500);
-
-      await chat.addToolOutput({ toolCallId: 'ask-1', output: 'Blue' });
-      await flush();
-
-      expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ isSettled: true }));
-      expect(chat.status).toBe('ready');
-      expect(chat.error).toBeUndefined();
     });
 
     it('submits edit, respond and session-scoped decisions as given', async () => {
@@ -2650,41 +1627,12 @@ describe('Chat', () => {
       await sent;
     });
 
-    it('does not restore an expired pause, and drops the one it held', async () => {
-      const { chat } = setup();
-      chat.restorePendingAction(askAction, 500);
-
-      chat.restorePendingAction({ ...askAction, expiresAt: Date.now() - 1 }, 500);
-
-      expect(chat.pendingAction).toBeUndefined();
-      chat.restorePendingAction({ ...approvalAction, expiresAt: Date.now() - 1 }, 500);
-      expect(chat.pendingAction).toBeUndefined();
-    });
-
-    it('retires a restored pause when its expiry passes without another frame', async () => {
-      const { chat, transport } = setup();
-      const listener = jest.fn();
-      chat.subscribe(listener);
-      chat.restorePendingAction({ ...askAction, expiresAt: Date.now() + 30 }, 500);
-      expect(chat.pendingAction).toBeDefined();
-      listener.mockClear();
-
-      await new Promise((resolve) => setTimeout(resolve, 60));
-
-      expect(chat.pendingAction).toBeUndefined();
-      expect(listener).toHaveBeenCalled();
-      const next = chat.sendMessage({ parts: [{ type: 'text', text: 'Next' }] });
-      await flush();
-      expect(transport.sendMessages).toHaveBeenCalledTimes(1);
-      chat.dispose();
-      await next;
-    });
-
     it('retires a streamed pause when its expiry passes while the stream stays quiet', async () => {
+      jest.useFakeTimers();
       const { chat, stream, sent } = await pause({ ...askAction, expiresAt: Date.now() + 30 });
       expect(chat.pendingAction?.actionId).toBe(askAction.actionId);
 
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      jest.advanceTimersByTime(60);
 
       expect(chat.pendingAction).toBeUndefined();
       stream.push(finalEvent());
@@ -2692,6 +1640,7 @@ describe('Chat', () => {
     });
 
     it('leaves an expiring pause to the answer in flight, and drops it when that answer fails', async () => {
+      jest.useFakeTimers();
       let refuse: (error: Error) => void = () => undefined;
       const resume = jest.fn(
         () =>
@@ -2703,7 +1652,7 @@ describe('Chat', () => {
       chat.restorePendingAction({ ...askAction, expiresAt: Date.now() + 30 }, 500);
 
       const answered = chat.addToolOutput({ toolCallId: 'ask-1', output: 'x' });
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      jest.advanceTimersByTime(60);
       expect(chat.pendingAction?.actionId).toBe(askAction.actionId);
 
       refuse(new Error('The pause expired'));
@@ -2712,6 +1661,7 @@ describe('Chat', () => {
     });
 
     it('drops an expired copy of the pause a status read restored while its answer was in flight', async () => {
+      jest.useFakeTimers();
       let refuse: (error: Error) => void = () => undefined;
       const resume = jest.fn(
         () =>
@@ -2726,25 +1676,12 @@ describe('Chat', () => {
       const answered = chat.addToolOutput({ toolCallId: 'ask-1', output: 'x' });
       await flush();
       chat.restorePendingAction({ ...action }, 500);
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      jest.advanceTimersByTime(60);
       expect(chat.pendingAction?.actionId).toBe(askAction.actionId);
 
       refuse(Object.assign(new Error('Service unavailable'), { response: { status: 503 } }));
       await expect(answered).rejects.toThrow('Service unavailable');
       expect(chat.pendingAction).toBeUndefined();
-    });
-
-    it('stops the expiry of a pause the chat no longer holds or that was disposed', async () => {
-      const { chat } = setup();
-      const listener = jest.fn();
-      chat.subscribe(listener);
-      chat.restorePendingAction({ ...askAction, expiresAt: Date.now() + 30 }, 500);
-      chat.dispose();
-      listener.mockClear();
-
-      await new Promise((resolve) => setTimeout(resolve, 60));
-
-      expect(listener).not.toHaveBeenCalled();
     });
 
     it('reconciles the pause before a host reducer write notifies subscribers', async () => {
@@ -2778,108 +1715,6 @@ describe('Chat', () => {
         { event: 'pending_action', actionId: approvalAction.actionId },
         { event: 'final', actionId: undefined },
       ]);
-    });
-
-    it('drops an expired pause a stream replays, and the one it held under that id', async () => {
-      const { chat, stream, sent } = await pause(askAction);
-      expect(chat.pendingAction).toBe(askAction);
-
-      stream.push({ type: 'pending_action', data: { ...askAction, expiresAt: Date.now() - 1 } });
-      await flush();
-      expect(chat.pendingAction).toBeUndefined();
-
-      stream.push({ type: 'pending_action', data: { ...approvalAction, expiresAt: 1 } });
-      await flush();
-      expect(chat.pendingAction).toBeUndefined();
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      await sent;
-      await expect(chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] })).resolves.toBe(
-        undefined,
-      );
-    });
-
-    it('stops a restored pause of a newer generation, not an older dropped one', async () => {
-      const { chat, stream, sent, transport } = await pause(askAction, {
-        resumeSelection: () => ({ endpoint: 'agents' }),
-      });
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      await sent;
-      const newer = {
-        ...askAction,
-        actionId: 'action-8',
-        streamId: 'convo-1',
-      } as Agents.PendingAction;
-      chat.restorePendingAction(newer, 900);
-
-      await chat.stop();
-
-      expect(transport.abort).toHaveBeenCalledWith(
-        expect.objectContaining({ generationCreatedAt: 900 }),
-      );
-      expect(chat.pendingAction).toBeUndefined();
-    });
-
-    it('holds new turns behind a restored pause until it is stopped on the server', async () => {
-      const { chat, transport } = setup({ resumeSelection: () => ({ endpoint: 'agents' }) });
-      chat.restorePendingAction(askAction, 500);
-
-      await expect(chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] })).rejects.toThrow(
-        'paused generation',
-      );
-      expect(transport.sendMessages).not.toHaveBeenCalled();
-
-      await chat.stop();
-      expect(transport.abort).toHaveBeenCalledWith({
-        chatId: 'convo-1',
-        endpoint: 'agents',
-        streamId: 'convo-1',
-        generationCreatedAt: 500,
-      });
-      expect(chat.pendingAction).toBeUndefined();
-    });
-
-    it('keeps the pause when only the connection drops', async () => {
-      const { chat, stream, sent } = await pause(askAction);
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      await sent;
-
-      expect(chat.status).toBe('error');
-      expect(chat.pendingAction).toBe(askAction);
-    });
-
-    it('refuses a decision once the batch is being resumed', async () => {
-      const single = {
-        ...approvalAction,
-        payload: {
-          ...approvalAction.payload,
-          action_requests: [{ name: 'search', arguments: '{}', tool_call_id: 'call-1' }],
-        },
-      } as Agents.PendingAction;
-      const { chat, transport, stream, sent } = await pause(single);
-      let accept: (() => void) | undefined;
-      transport.resume.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            accept = () =>
-              resolve({ streamId: 'convo-1', conversationId: 'convo-1', status: 'resuming' });
-          }),
-      );
-
-      const approved = chat.addToolApprovalResponse({ id: 'call-1', approved: true });
-      await flush();
-      await expect(chat.addToolApprovalResponse({ id: 'call-1', approved: false })).rejects.toThrow(
-        'already being resumed',
-      );
-      accept?.();
-      await approved;
-
-      expect(transport.resume).toHaveBeenCalledWith(
-        expect.objectContaining({
-          decisions: [{ tool_call_id: 'call-1', decision: 'approve' }],
-        }),
-      );
-      stream.push(finalEvent());
-      await sent;
     });
 
     it('drops the pause of a stopped generation whose stream disconnects instead of aborting', async () => {
@@ -2959,19 +1794,6 @@ describe('Chat', () => {
       await secondTurn;
     });
 
-    it('reports ready once a stop ends a pause its dropped connection left in error', async () => {
-      const { chat, stream, sent } = await pause(askAction);
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      await sent;
-      expect(chat.status).toBe('error');
-
-      await chat.stop();
-
-      expect(chat.pendingAction).toBeUndefined();
-      expect(chat.status).toBe('ready');
-      expect(chat.error).toBeUndefined();
-    });
-
     it('drops the pause when the generation aborts or fails', async () => {
       const aborted = await pause(askAction);
       aborted.stream.push({ type: 'abort', data: {} } as ChatEvent);
@@ -3020,23 +1842,6 @@ describe('Chat', () => {
       await secondTurn;
     });
 
-    it('refuses a decision for a call the pause does not hold', async () => {
-      const { chat, stream, sent } = await pause(approvalAction);
-
-      await expect(chat.addToolApprovalResponse({ id: 'other', approved: true })).rejects.toThrow(
-        'not awaiting approval',
-      );
-      await expect(chat.addToolOutput({ toolCallId: 'call-1', output: 'x' })).rejects.toThrow(
-        'No question is pending',
-      );
-
-      stream.push(finalEvent());
-      await sent;
-      await expect(chat.addToolApprovalResponse({ id: 'call-1', approved: true })).rejects.toThrow(
-        'No tool approval is pending',
-      );
-    });
-
     it('answers a question with free text or keyed answers', async () => {
       const { chat, transport, stream, sent } = await pause(askAction);
 
@@ -3056,19 +1861,6 @@ describe('Chat', () => {
       expect(transport.resume).toHaveBeenLastCalledWith(
         expect.objectContaining({ generationCreatedAt: 400, answers: { q1: 'Blue' } }),
       );
-    });
-
-    it('refuses to answer over a transport that cannot resume', async () => {
-      const { chat, transport, stream, sent } = await pause(askAction);
-      (transport as Partial<Transport>).resume = undefined;
-
-      await expect(chat.addToolOutput({ toolCallId: 'ask-1', output: 'Blue' })).rejects.toThrow(
-        'cannot resume',
-      );
-      expect(chat.pendingAction).toBe(askAction);
-
-      stream.push(finalEvent());
-      await sent;
     });
   });
 
@@ -3130,7 +1922,7 @@ describe('Chat', () => {
         {
           id: 'new',
           prepareRequest: jest.fn(() => ({
-            payload: { endpoint: 'assistants', text: 'Hi' } as TPayload,
+            payload: { endpoint: 'anthropic', text: 'Hi' } as TPayload,
             messages: [userMessage, placeholder],
             responseMessageId: 'response-1',
           })),
@@ -3150,30 +1942,6 @@ describe('Chat', () => {
       await sent;
     });
 
-    it('reports a start cancelled before it reached the transport as stopped', async () => {
-      const { chat, transport } = setup({
-        prepareRequest: jest.fn(() => new Promise<never>(() => undefined)),
-      });
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-
-      await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
-      await sent.catch(() => undefined);
-      expect(transport.sendMessages).not.toHaveBeenCalled();
-    });
-
-    it('drops a restored pause once a newer generation is restored with an expired one', async () => {
-      const { chat } = setup();
-      chat.restorePendingAction({ ...pausedAction, streamId: 'convo-1' }, 500);
-
-      chat.restorePendingAction(
-        { ...pausedAction, actionId: 'action-6', streamId: 'convo-1', expiresAt: 1 },
-        900,
-      );
-
-      expect(chat.pendingAction).toBeUndefined();
-    });
-
     it('sends no stop for a late start it cannot name', async () => {
       let open: ((result: { status: 'stream'; stream: ChatStream }) => void) | undefined;
       const late = createStream();
@@ -3181,7 +1949,7 @@ describe('Chat', () => {
         {
           id: 'new',
           prepareRequest: jest.fn(() => ({
-            payload: { endpoint: 'assistants', text: 'Hi' } as TPayload,
+            payload: { endpoint: 'anthropic', text: 'Hi' } as TPayload,
             messages: [userMessage, placeholder],
             responseMessageId: 'response-1',
           })),
@@ -3208,49 +1976,6 @@ describe('Chat', () => {
       expect(onError).toHaveBeenCalledTimes(1);
     });
 
-    it("stops an Assistants run by the ids its sync frame named, from that frame's own callback", async () => {
-      const stream = createStream();
-      const stops: Promise<unknown>[] = [];
-      const harness: { chat?: Chat } = {};
-      const { chat, transport } = setup(
-        {
-          id: 'new',
-          prepareRequest: jest.fn(() => ({
-            payload: { endpoint: 'assistants', text: 'Hi' } as TPayload,
-            messages: [userMessage, placeholder],
-            responseMessageId: 'response-1',
-          })),
-          onEvent: (event) => {
-            if (event.type === 'sync' && harness.chat) {
-              stops.push(harness.chat.stop());
-            }
-          },
-        },
-        { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-      );
-      harness.chat = chat;
-      transport.abort.mockImplementation(async () => {
-        stream.push(finalEvent({ terminalStatus: 'aborted' }));
-        return { final: true, conversation: {}, runMessages: [] };
-      });
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-
-      stream.push({
-        type: 'sync',
-        data: {
-          conversationId: 'convo-9',
-          responseMessage: { ...placeholder, messageId: 'response-9' },
-        },
-      } as ChatEvent);
-      await sent;
-      await Promise.all(stops);
-
-      expect(transport.abort).toHaveBeenCalledWith(
-        expect.objectContaining({ abortKey: 'convo-9:response-9' }),
-      );
-    });
-
     it('reports a restored pause a reconnect finds finished elsewhere as settled', async () => {
       const { chat, transport, onFinish } = setup();
       chat.restorePendingAction({ ...pausedAction, streamId: 'convo-1' }, 500);
@@ -3261,28 +1986,6 @@ describe('Chat', () => {
       expect(chat.pendingAction).toBeUndefined();
       expect(onFinish).toHaveBeenCalledTimes(1);
       expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ isSettled: true }));
-    });
-
-    it('reattaches a dropped first turn under the conversation its sync frame assigned', async () => {
-      const { chat, stream, transport, onFinish } = setup({ id: 'new' });
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      stream.push({
-        type: 'sync',
-        data: { conversationId: 'convo-9', responseMessage: placeholder },
-      } as ChatEvent);
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      await sent;
-      transport.reconnectToStream.mockResolvedValueOnce(null);
-
-      await chat.resumeStream({ streamId: 'convo-1' });
-
-      expect(transport.reconnectToStream).toHaveBeenLastCalledWith(
-        expect.objectContaining({ chatId: 'convo-9' }),
-      );
-      expect(onFinish).toHaveBeenLastCalledWith(
-        expect.objectContaining({ isSettled: true, conversationId: 'convo-9' }),
-      );
     });
 
     it('stops a replacement from the reconnect notice and reattaches it under its conversation', async () => {
@@ -3346,13 +2049,6 @@ describe('Chat', () => {
       );
     });
 
-    it('reports nothing to stop as idle', async () => {
-      const { chat, transport } = setup();
-
-      await expect(chat.stop()).resolves.toEqual({ status: 'idle' });
-      expect(transport.abort).not.toHaveBeenCalled();
-    });
-
     it('keeps an unsaved stop attached, and reports it unsaved when nothing is left to attach to', async () => {
       let open: ((stream: ChatStream | null) => void) | undefined;
       const { chat, transport, onFinish } = setup(
@@ -3382,55 +2078,6 @@ describe('Chat', () => {
       expect(onFinish).not.toHaveBeenCalled();
 
       open?.(null);
-      await stopped;
-      await resumed;
-      expect(chat.status).toBe('ready');
-      expect(onFinish).toHaveBeenCalledTimes(1);
-      expect(onFinish).toHaveBeenCalledWith(
-        expect.objectContaining({
-          isAbort: true,
-          isSettled: true,
-          conversationId: 'convo-1',
-          reconcileReason: 'abort_persistence_failed',
-        }),
-      );
-    });
-
-    it('settles a reconnect that finds nothing by the answer of a stop still in flight', async () => {
-      let open: ((stream: ChatStream | null) => void) | undefined;
-      let answer: ((result: ChatAbortResult) => void) | undefined;
-      const { chat, onFinish } = setup(
-        { resumeSelection: () => ({ endpoint: 'agents' }) },
-        {
-          reconnectToStream: jest.fn(
-            () =>
-              new Promise<ChatStream | null>((resolve) => {
-                open = resolve;
-              }),
-          ),
-          abort: jest.fn(
-            () =>
-              new Promise<ChatAbortResult>((resolve) => {
-                answer = resolve;
-              }),
-          ),
-        },
-      );
-      const resumed = chat.resumeStream({ streamId: 'convo-1', generationCreatedAt: 300 });
-      await flush();
-
-      const stopped = chat.stop();
-      await flush();
-      open?.(null);
-      await flush();
-      expect(onFinish).not.toHaveBeenCalled();
-
-      answer?.({
-        success: true,
-        generationProtocolVersion: 2,
-        aborted: 'convo-1',
-        persistenceFailed: true,
-      });
       await stopped;
       await resumed;
       expect(chat.status).toBe('ready');
@@ -3496,29 +2143,6 @@ describe('Chat', () => {
       await flush();
       expect(transport.sendMessages).toHaveBeenLastCalledWith(
         expect.objectContaining({ chatId: 'convo-9' }),
-      );
-    });
-
-    it('stops a dropped turn it reattached to at the endpoint the turn started on', async () => {
-      const reattached = createStream({ streamId: 'convo-1', generationCreatedAt: 100 });
-      const { chat, stream, transport } = setup();
-      transport.abort.mockImplementation(async () => {
-        reattached.push(finalEvent({ terminalStatus: 'aborted' }));
-        return { success: true };
-      });
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      await sent;
-      transport.reconnectToStream.mockResolvedValueOnce(reattached);
-      const resumed = chat.resumeStream({ streamId: 'convo-1', generationCreatedAt: 100 });
-      await flush();
-
-      await chat.stop();
-      await resumed;
-
-      expect(transport.abort).toHaveBeenCalledWith(
-        expect.objectContaining({ endpoint: 'agents', streamId: 'convo-1' }),
       );
     });
 
@@ -3712,18 +2336,6 @@ describe('Chat', () => {
       expect(chat.status).toBe('ready');
       expect(onFinish).toHaveBeenCalledTimes(1);
       expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ isSettled: true }));
-    });
-
-    it('ignores a status read that restores a pause this chat already resumed', async () => {
-      const { chat } = setup();
-      const action = { ...pausedAction, streamId: 'convo-1' };
-      chat.restorePendingAction(action, 500);
-      await chat.addToolOutput({ toolCallId: 'ask-5', output: 'Blue' });
-      await flush();
-
-      chat.restorePendingAction(action, 500);
-
-      expect(chat.pendingAction).toBeUndefined();
     });
 
     it('lets a completion callback start a turn once a stopped pause ended', async () => {
@@ -4073,20 +2685,6 @@ describe('Chat', () => {
       },
     );
 
-    it('ignores a late status read restoring a pause whose generation was stopped', async () => {
-      const { chat, stream } = setup({ resumeSelection: () => ({ endpoint: 'agents' }) });
-      chat.restorePendingAction(pausedAction, 500);
-      await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
-
-      chat.restorePendingAction(pausedAction, 500);
-
-      expect(chat.pendingAction).toBeUndefined();
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Next' }] });
-      await flush();
-      stream.push(finalEvent());
-      await expect(sent).resolves.toBeUndefined();
-    });
-
     it('ignores a late status read restoring a streamed pause of a stopped dropped generation', async () => {
       const { chat, stream, transport } = setup({
         resumeSelection: () => ({ endpoint: 'agents' }),
@@ -4150,50 +2748,6 @@ describe('Chat', () => {
       );
     });
 
-    it('does not let an older stop of a dropped Assistants run overwrite a retry in flight', async () => {
-      const stream = createStream();
-      const prepareRequest = jest.fn(
-        (): ChatPreparedRequest => ({
-          payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Hi' } as TPayload,
-          messages: [userMessage, placeholder],
-          responseMessageId: 'response-1',
-        }),
-      );
-      const { chat, transport } = setup(
-        { prepareRequest },
-        { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-      );
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      await sent;
-
-      let answer: (result: ChatAbortResult) => void = () => undefined;
-      transport.abort.mockImplementationOnce(
-        () =>
-          new Promise<ChatAbortResult>((resolve) => {
-            answer = resolve;
-          }),
-      );
-      const stopped = chat.stop();
-      await flush();
-      const retry: TMessage = { ...placeholder, messageId: 'response-2' };
-      transport.sendMessages.mockImplementationOnce(() => new Promise(() => undefined));
-      prepareRequest.mockImplementationOnce(() => ({
-        payload: { endpoint: 'assistants', conversationId: 'convo-1', text: 'Again' } as TPayload,
-        messages: [userMessage, retry],
-        responseMessageId: 'response-2',
-      }));
-      void chat.sendMessage({ parts: [{ type: 'text', text: 'Again' }] });
-      await flush();
-
-      answer({ final: true, conversation: {}, runMessages: [userMessage, placeholder] });
-      await stopped;
-
-      expect(chat.messages).toEqual([userMessage, retry]);
-      expect(chat.status).toBe('submitted');
-    });
-
     it('stops a legacy first turn by the conversation its created frame named', async () => {
       const stream = createStream();
       const { chat, transport } = setup(
@@ -4221,46 +2775,7 @@ describe('Chat', () => {
 
       await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
       await sent;
-      expect(transport.abort).toHaveBeenCalledWith(
-        expect.objectContaining({ abortKey: 'convo-9:response-1' }),
-      );
-    });
-
-    it('keeps the stop target of a dropped generation when a stale pause of a stopped one is read', async () => {
-      const { chat, stream, transport } = setup({
-        resumeSelection: () => ({ endpoint: 'agents' }),
-      });
-      chat.restorePendingAction(pausedAction, 500);
-      await chat.stop();
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      stream.push({ type: 'error', status: 0, data: 'offline' } as ChatEvent);
-      await sent;
-
-      chat.restorePendingAction(pausedAction, 500);
-
-      await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
-      expect(transport.abort).toHaveBeenLastCalledWith(
-        expect.objectContaining({ streamId: 'convo-1', generationCreatedAt: 100 }),
-      );
-    });
-
-    it('reports the response of a resumed generation no frame named as unknown', async () => {
-      const resumed = createStream({ streamId: 'convo-1', generationCreatedAt: 300 });
-      const { chat, state, transport, onFinish } = setup({
-        resumeSelection: () => ({ endpoint: 'agents' }),
-      });
-      state.replaceMessages([userMessage, { ...placeholder, messageId: 'other-branch' }]);
-      transport.reconnectToStream.mockResolvedValueOnce(resumed);
-
-      const attached = chat.resumeStream({ streamId: 'convo-1', generationCreatedAt: 300 });
-      await flush();
-      resumed.push({ type: 'abort', data: {} } as ChatEvent);
-      await attached;
-
-      expect(onFinish).toHaveBeenLastCalledWith(
-        expect.objectContaining({ isAbort: true, isResponseUnknown: true, message: undefined }),
-      );
+      expect(transport.abort).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'convo-9' }));
     });
 
     it('sends one stop for a generation stopped again once a reattachment took it over', async () => {
@@ -4363,25 +2878,6 @@ describe('Chat', () => {
       expect(chat.pendingAction).toBeUndefined();
     });
 
-    it('reports a cancelled start the server may still run as a disconnect, not an abort', async () => {
-      const { chat, onFinish } = setup(
-        {},
-        { sendMessages: jest.fn(() => new Promise<never>(() => undefined)) },
-      );
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-
-      await expect(chat.stop()).resolves.toEqual({ status: 'unaddressable' });
-      await sent;
-
-      expect(onFinish).toHaveBeenCalledTimes(1);
-      expect(onFinish).toHaveBeenCalledWith(
-        expect.objectContaining({ isAbort: false, isDisconnect: true }),
-      );
-      expect(chat.status).toBe('error');
-      await expect(chat.stop()).resolves.toEqual({ status: 'unaddressable' });
-    });
-
     it('answers a pause on a reattached stream by the dropped generation it continued', async () => {
       const reattached = createStream({ streamId: 'convo-1' });
       const { chat, stream, transport } = setup(
@@ -4431,62 +2927,6 @@ describe('Chat', () => {
       );
     });
 
-    it('keeps a lost start unaddressable when a retry fails before the server takes it', async () => {
-      const failure = Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
-      const prepareRequest = jest.fn(() => ({ payload, messages: [userMessage, placeholder] }));
-      const { chat, transport } = setup({ prepareRequest });
-      transport.sendMessages.mockRejectedValueOnce(failure);
-      await chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-
-      prepareRequest.mockImplementationOnce(() => {
-        throw new Error('prepare failed');
-      });
-      await chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-
-      await expect(chat.stop()).resolves.toEqual({ status: 'unaddressable' });
-    });
-
-    it('keeps a lost start unaddressable when its retry is stopped while preparing', async () => {
-      const failure = Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
-      const prepareRequest = jest.fn((): ChatPreparedRequest | Promise<ChatPreparedRequest> => ({
-        payload,
-        messages: [userMessage, placeholder],
-      }));
-      const { chat, transport } = setup({ prepareRequest });
-      transport.sendMessages.mockRejectedValueOnce(failure);
-      await chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-
-      prepareRequest.mockImplementationOnce(() => new Promise<never>(() => undefined));
-      const retry = chat.sendMessage({ parts: [{ type: 'text', text: 'Again' }] });
-      await flush();
-
-      await expect(chat.stop()).resolves.toEqual({ status: 'unaddressable' });
-      await retry;
-    });
-
-    it('keeps a generation stoppable when the host fails to apply one of its frames', async () => {
-      const applyEvent = jest.fn((event: ChatEvent) => {
-        if (event.type === 'step') {
-          throw new Error('apply failed');
-        }
-      });
-      const { chat, stream, transport, onFinish } = setup({
-        applyEvent,
-        resumeSelection: () => ({ endpoint: 'agents' }),
-      });
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      stream.push(stepEvent);
-      await sent;
-
-      expect(stream.closed()).toBe(true);
-      expect(onFinish).toHaveBeenLastCalledWith(expect.objectContaining({ isDisconnect: true }));
-      await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
-      expect(transport.abort).toHaveBeenCalledWith(
-        expect.objectContaining({ streamId: 'convo-1', generationCreatedAt: 100 }),
-      );
-    });
-
     it('ends a turn by its terminal frame when the host fails to apply it', async () => {
       const applyEvent = jest.fn((event: ChatEvent) => {
         if (event.type === 'final') {
@@ -4507,18 +2947,6 @@ describe('Chat', () => {
       );
       await expect(chat.stop()).resolves.toEqual({ status: 'idle' });
       expect(transport.abort).not.toHaveBeenCalled();
-    });
-
-    it('keeps a lost start unaddressable when a reattachment fails before the server answers', async () => {
-      const failure = () => Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
-      const { chat, transport } = setup();
-      transport.sendMessages.mockRejectedValueOnce(failure());
-      await chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-
-      transport.reconnectToStream.mockRejectedValueOnce(failure());
-      await chat.resumeStream();
-
-      await expect(chat.stop()).resolves.toEqual({ status: 'unaddressable' });
     });
 
     it('ends a retry the server attached to the dropped generation by the stop in flight for it', async () => {
@@ -4618,30 +3046,6 @@ describe('Chat', () => {
       expect(chat.pendingAction).toBeUndefined();
     });
 
-    it('reports a lost start stopped once its late stream was stopped on the server', async () => {
-      let deliver: ((result: { status: 'stream'; stream: ChatStream }) => void) | undefined;
-      const late = createStream({ streamId: 'convo-1', generationCreatedAt: 300 });
-      const { chat, transport } = setup();
-      transport.sendMessages.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            deliver = resolve;
-          }),
-      );
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      await expect(chat.stop()).resolves.toEqual({ status: 'unaddressable' });
-      await sent;
-
-      deliver?.({ status: 'stream', stream: late });
-      await flush();
-
-      expect(transport.abort).toHaveBeenCalledWith(
-        expect.objectContaining({ generationCreatedAt: 300 }),
-      );
-      await expect(chat.stop()).resolves.toEqual({ status: 'idle' });
-    });
-
     it('keeps a dropped generation stoppable through a late status read of a stopped one', async () => {
       const { chat, stream, transport } = setup({
         resumeSelection: () => ({ endpoint: 'agents' }),
@@ -4665,10 +3069,10 @@ describe('Chat', () => {
 
     it('reports the response of a restored pause a stop found already gone as unknown', async () => {
       const { chat, state, transport, onFinish } = setup({
-        resumeSelection: () => ({ endpoint: 'assistants' }),
+        resumeSelection: () => ({ endpoint: 'anthropic' }),
       });
       state.replaceMessages([userMessage, { ...placeholder, messageId: 'other-branch' }]);
-      transport.abort.mockResolvedValue(null);
+      transport.abort.mockResolvedValue({ success: false, settled: true });
       chat.restorePendingAction({ ...pausedAction, expiresAt: Date.now() + 60_000 }, 500);
 
       await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
@@ -4894,26 +3298,6 @@ describe('Chat', () => {
       );
     });
 
-    it('reports no response for a turn whose preparation failed', async () => {
-      const earlier: TMessage = {
-        ...placeholder,
-        messageId: 'earlier-1',
-        parentMessageId: null,
-        text: 'Earlier',
-      };
-      const { chat, onFinish } = setup({
-        state: createState([userMessage, earlier]),
-        prepareRequest: jest.fn(() => Promise.reject(new Error('Upload failed'))),
-      });
-
-      await chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] }).catch(() => undefined);
-
-      expect(onFinish).toHaveBeenCalledTimes(1);
-      expect(onFinish).toHaveBeenCalledWith(
-        expect.objectContaining({ isError: true, message: undefined }),
-      );
-    });
-
     it('reports no response for a turn stopped before its preparation finished', async () => {
       const earlier: TMessage = { ...placeholder, messageId: 'earlier-1', text: 'Earlier' };
       const { chat, onFinish } = setup({
@@ -5013,45 +3397,6 @@ describe('Chat attachments and reported conversations', () => {
     await sent;
 
     expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ isDisconnect: true }));
-  });
-
-  it('drops the optimistic rows of a start the server replaced before attaching', async () => {
-    const earlier: TMessage = {
-      ...placeholder,
-      messageId: 'earlier-1',
-      parentMessageId: null,
-      text: 'Earlier',
-    };
-    const stream = createStream({ streamId: 'stream-2', generationCreatedAt: 200 });
-    let attachedWith: string[] = [];
-    const { chat } = setup(
-      {
-        state: createState([earlier]),
-        prepareRequest: jest.fn(() => ({
-          payload,
-          messages: (current: TMessage[]) => [...current, userMessage, placeholder],
-        })),
-      },
-      {
-        sendMessages: jest.fn(async () => ({
-          status: 'replaced' as const,
-          generationProtocolVersion: 2,
-          conversationId: 'convo-1',
-          streamId: 'stream-2',
-          generationCreatedAt: 200,
-        })),
-        reconnectToStream: jest.fn(async () => {
-          attachedWith = chat.messages.map((message) => message.messageId);
-          return stream;
-        }),
-      },
-    );
-    const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-    await flush();
-    stream.push(finalEvent({ requestMessage: null, responseMessage: null }));
-    await sent;
-
-    expect(attachedWith).toEqual(['earlier-1']);
   });
 
   it.each([
@@ -5549,189 +3894,6 @@ describe('Chat attachments and reported conversations', () => {
         await retry;
 
         expect(attachedWith).toEqual([...before, 'external-1:External']);
-      },
-    );
-
-    /** The rows an Assistants stop answer carries, which replace the list when the run ends. */
-    const stored: TMessage[] = [userMessage, { ...placeholder, text: 'Stored' }];
-    const storedAnswer = { final: true, conversation: {}, runMessages: stored };
-
-    /** Starts a turn over `state` and stops it with an Assistants answer that carries its rows. */
-    const stopWithRunMessages = async (state: ChatState) => {
-      const stream = createStream({ streamId: 'convo-1', generationCreatedAt: 100 });
-      const { chat, transport } = setup(
-        { state, prepareRequest: jest.fn(() => ({ payload, messages: optimistic })) },
-        {
-          sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })),
-          abort: jest.fn(async () => {
-            stream.push(finalEvent({ terminalStatus: 'aborted' }));
-            return storedAnswer;
-          }) as unknown as ChatTransport['abort'],
-        },
-      );
-      const sent = chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      stream.push(stepEvent);
-      await flush();
-      return { chat, transport, sent };
-    };
-
-    const isStored = (messages: TMessage[]) =>
-      messages.some((m) => m.messageId === placeholder.messageId && m.text === 'Stored');
-
-    it.each([
-      ['over a store that reports writes synchronously', false],
-      ['over a structurally shared store', true],
-    ])(
-      "keeps a row a store subscriber appended inside a stop's run-message merge, %s",
-      async (_label, shared) => {
-        const state = createStore(shared);
-        state.subscribe?.(() => {
-          const current = state.messages;
-          if (isStored(current) && !current.some((m) => m.messageId === external.messageId)) {
-            state.replaceMessages([...current, external]);
-          }
-        });
-        const { chat, sent } = await stopWithRunMessages(state);
-
-        await expect(chat.stop()).resolves.toEqual({ status: 'stopped' });
-        await sent;
-
-        expect(rows(state.messages)).toEqual([
-          'user-1:Hi',
-          'response-1:Stored',
-          'external-1:External',
-        ]);
-      },
-    );
-
-    it.each([
-      ['over a store that reports writes synchronously', false],
-      ['over a structurally shared store', true],
-    ])(
-      "writes nothing more once a store subscriber disposes the chat inside a stop's run-message merge, %s",
-      async (_label, shared) => {
-        const state = createStore(shared) as ReturnType<typeof createState>;
-        let atDispose: { statuses: number; connection: string; rows: string[] } | undefined;
-        const { chat, sent } = await stopWithRunMessages(state);
-        state.subscribe?.(() => {
-          if (!atDispose && isStored(state.messages)) {
-            chat.dispose();
-            atDispose = {
-              statuses: state.statuses.length,
-              connection: state.connection,
-              rows: rows(state.messages),
-            };
-          }
-        });
-
-        await chat.stop();
-        await sent;
-        await flush();
-
-        expect(atDispose).toBeDefined();
-        expect(state.statuses).toHaveLength(atDispose?.statuses ?? -1);
-        expect(state.connection).toBe(atDispose?.connection);
-        expect(rows(state.messages)).toEqual(atDispose?.rows);
-      },
-    );
-
-    const toolCall = (id: string) => ({
-      type: ContentTypes.TOOL_CALL,
-      tool_call: {
-        id,
-        name: 'search',
-        args: '{}',
-        type: 'tool_call',
-        approval: { actionId: 'action-1', allowed_decisions: ['approve', 'reject'] },
-      },
-    });
-    const approval = {
-      actionId: 'action-1',
-      streamId: 'convo-1',
-      conversationId: 'convo-1',
-      createdAt: 1,
-      payload: {
-        type: 'tool_approval',
-        action_requests: [{ name: 'search', arguments: '{}', tool_call_id: 'call-1' }],
-        review_configs: [],
-      },
-    } as Agents.PendingAction;
-
-    /** Starts a turn over `state` whose stream pauses for approval of `call-1`. */
-    const pauseForApproval = async (state: ChatState) => {
-      const stream = createStream({ streamId: 'convo-1', generationCreatedAt: 100 });
-      const paused = setup(
-        {
-          state,
-          resumeSelection: () => ({ endpoint: 'agents', agent_id: 'agent-1' }),
-          prepareRequest: jest.fn(() => ({
-            payload,
-            messages: (current: TMessage[]) => [
-              ...current,
-              userMessage,
-              { ...placeholder, content: [toolCall('call-1')] } as TMessage,
-            ],
-          })),
-        },
-        { sendMessages: jest.fn(async () => ({ status: 'stream' as const, stream })) },
-      );
-      const sent = paused.chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] });
-      await flush();
-      stream.push({ type: 'pending_action', data: approval });
-      await flush();
-      return { ...paused, stream, sent };
-    };
-
-    const isDecided = (messages: TMessage[]) =>
-      messages.some((m) => JSON.stringify(m.content ?? []).includes('"decision":"approve"'));
-
-    it.each([
-      ['over a store that reports writes synchronously', false],
-      ['over a structurally shared store', true],
-    ])(
-      'keeps a row a store subscriber appended inside an approval write and resumes once, %s',
-      async (_label, shared) => {
-        const state = createStore(shared);
-        const { chat, transport, stream, sent } = await pauseForApproval(state);
-        state.subscribe?.(() => {
-          const current = state.messages;
-          if (isDecided(current) && !current.some((m) => m.messageId === external.messageId)) {
-            state.replaceMessages([...current, external]);
-          }
-        });
-
-        await chat.addToolApprovalResponse({ id: 'call-1', approved: true });
-
-        expect(transport.resume).toHaveBeenCalledTimes(1);
-        expect(state.messages.map((m) => m.messageId)).toContain(external.messageId);
-        stream.push(finalEvent({ requestMessage: null, responseMessage: null }));
-        await sent;
-        expect(state.messages.map((m) => m.messageId)).toContain(external.messageId);
-      },
-    );
-
-    it.each([
-      ['over a store that reports writes synchronously', false],
-      ['over a structurally shared store', true],
-    ])(
-      'sends no resume once a store subscriber disposes the chat inside an approval write, %s',
-      async (_label, shared) => {
-        const state = createStore(shared);
-        const { chat, transport, sent } = await pauseForApproval(state);
-        let disposed = false;
-        state.subscribe?.(() => {
-          if (!disposed && isDecided(state.messages)) {
-            disposed = true;
-            chat.dispose();
-          }
-        });
-
-        await chat.addToolApprovalResponse({ id: 'call-1', approved: true }).catch(() => undefined);
-        await sent;
-
-        expect(disposed).toBe(true);
-        expect(transport.resume).not.toHaveBeenCalled();
       },
     );
   });

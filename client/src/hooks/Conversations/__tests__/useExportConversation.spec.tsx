@@ -3,8 +3,8 @@ import download from 'downloadjs';
 import exportFromJSON from 'export-from-json';
 import { act, renderHook } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { Constants, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Constants, ContentTypes, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import useExportConversation from '../useExportConversation';
@@ -58,16 +58,20 @@ const canonical = {
   privacyRevision: 'revision',
 } as TMessage;
 
-function setup(type: string, pending: TMessage[] = [submitted]) {
+function setup(
+  type: string,
+  pending: TMessage[] = [submitted],
+  options: { saved?: TConversation; includeOptions?: boolean } = {},
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData([QueryKeys.messages, conversationId], pending);
   const hook = renderHook(
     () =>
       useExportConversation({
-        conversation,
+        conversation: options.saved ?? conversation,
         filename: 'protected',
         type,
-        includeOptions: false,
+        includeOptions: options.includeOptions ?? false,
         exportBranches: false,
         recursive: false,
       }),
@@ -105,6 +109,26 @@ beforeEach(() => {
   document.body.append(mockScreenshotRef.current);
 });
 
+it.each(['json', 'markdown', 'text'])('records the UTC timestamp in %s exports', async (type) => {
+  const timestamp = '2026-12-16T15:43:18.000Z';
+  mockGetMessages.mockResolvedValueOnce([canonical]);
+  const { result } = setup(type);
+  jest.useFakeTimers({ now: new Date(timestamp) });
+  try {
+    await act(async () => {
+      await result.current.exportConversation();
+    });
+  } finally {
+    jest.useRealTimers();
+  }
+  if (type === 'json') {
+    const saved = await readBlob(jest.mocked(download).mock.calls[0][0] as Blob);
+    expect(JSON.parse(saved).exportAt).toBe(timestamp);
+  } else {
+    expect(jest.mocked(exportFromJSON).mock.calls[0][0].data).toContain(`exportAt: ${timestamp}\n`);
+  }
+});
+
 it('exports acknowledged canonical text rather than a pending private cache value', async () => {
   mockGetMessages.mockResolvedValueOnce([canonical]);
   const { result } = setup('json');
@@ -133,6 +157,78 @@ it.each(['csv', 'markdown', 'text'])(
     const payload = JSON.stringify(jest.mocked(exportFromJSON).mock.calls[0][0]);
     expect(payload).toContain(canonical.text);
     expect(payload).not.toContain('alice@example.com');
+  },
+);
+
+it('exports assistant content parts in the CSV text column when message.text is empty', async () => {
+  const userMessage = {
+    conversationId,
+    messageId: 'user-1',
+    parentMessageId: Constants.NO_PARENT,
+    isCreatedByUser: true,
+    sender: 'User',
+    text: 'Hello there',
+  } as TMessage;
+  const assistantMessage = {
+    conversationId,
+    messageId: 'assistant-1',
+    parentMessageId: 'user-1',
+    isCreatedByUser: false,
+    sender: 'FakeLocal',
+    text: '',
+    content: [{ type: ContentTypes.TEXT, text: 'Echo: Hello there' }],
+  } as TMessage;
+
+  mockGetMessages.mockResolvedValueOnce([userMessage, assistantMessage]);
+  const { result } = setup('csv', [userMessage, assistantMessage]);
+  await act(async () => {
+    await result.current.exportConversation();
+  });
+
+  expect(exportFromJSON).toHaveBeenCalledTimes(1);
+  const exportArgs = jest.mocked(exportFromJSON).mock.calls[0][0] as {
+    data: Array<Partial<TMessage>>;
+  };
+  expect(exportArgs.data).toHaveLength(2);
+  expect(exportArgs.data[0].text).toBe('Hello there');
+  expect(exportArgs.data[1].text).toBe('Echo: Hello there');
+  // Original message object should not be mutated
+  expect(assistantMessage.text).toBe('');
+});
+
+it.each([
+  ['json', 'assistants', null],
+  ['markdown', 'azureAssistants', null],
+  ['text', EModelEndpoint.openAI, 'azureAssistants'],
+] as const)(
+  'preserves retired endpoint settings in %s without exporting internal fields',
+  async (type, endpoint, endpointType) => {
+    const settings = {
+      endpoint,
+      endpointType,
+      model: 'historical-model',
+      instructions: 'Historical instructions',
+      promptPrefix: 'Historical prefix',
+    };
+    const saved = { ...conversation, ...settings, user: 'internal-owner', key: 'private-key' };
+    mockGetMessages.mockResolvedValueOnce([canonical]);
+    const { result } = setup(type, [submitted], { saved, includeOptions: true });
+    await act(async () => {
+      await result.current.exportConversation();
+    });
+    const output =
+      type === 'json'
+        ? await readBlob(jest.mocked(download).mock.calls[0][0] as Blob)
+        : String(jest.mocked(exportFromJSON).mock.calls[0][0].data);
+    if (type === 'json') {
+      expect(JSON.parse(output).options).toMatchObject(settings);
+    } else {
+      expect(output).toContain(`model: ${settings.model}`);
+      expect(output).toContain(`instructions: ${settings.instructions}`);
+      expect(output).toContain(`promptPrefix: ${settings.promptPrefix}`);
+    }
+    expect(output).not.toContain('internal-owner');
+    expect(output).not.toContain('private-key');
   },
 );
 
