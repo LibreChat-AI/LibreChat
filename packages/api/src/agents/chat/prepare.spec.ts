@@ -1,5 +1,8 @@
-import { logger } from '@librechat/data-schemas';
+import { Readable } from 'stream';
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import { AgentCapabilities, PermissionBits } from 'librechat-data-provider';
+import { createMethods, createModels, logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ChatAgentContext, ChatRunDeps, ChatRun } from './prepare';
 import type { ExecutionContext } from '~/agents/authority/context';
@@ -7,7 +10,9 @@ import type { RequestBody } from '~/types/http';
 import type { TurnScope } from '~/agents/scope';
 import { endMCPLoad, PreflightError, noteMCPLoadFailure } from '~/agents/authority/readiness';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
+import { primeInvokedSkillsForProfiles } from '~/agents/skillFiles';
 import { makeRunFiles, makeStore } from './__tests__/helpers/host';
+import { createCodeApiUploadRegistry } from '~/utils/code';
 import { AgentNotFoundError } from '~/agents/errors';
 import { getMCPRequestContext } from '~/mcp/request';
 import { createTurnUsage } from '~/insights/record';
@@ -352,5 +357,127 @@ describe('prepareChatRun', () => {
     await expect(prepareChatRun(run, deps)).rejects.toBeInstanceOf(AgentNotFoundError);
 
     expect(deps.initializeAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('skills a chat turn loads itself', () => {
+  const author = new Types.ObjectId();
+  let mongoServer: MongoMemoryServer;
+
+  beforeAll(async () => {
+    mongoServer = await MongoMemoryServer.create();
+    createModels(mongoose);
+    await mongoose.connect(mongoServer.getUri());
+  });
+
+  afterEach(async () => {
+    await mongoose.models.Skill.deleteMany({});
+    await mongoose.models.SkillFile.deleteMany({});
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongoServer.stop();
+  });
+
+  /** A stored skill with one bundled script. The latest created is the newest by name. */
+  async function makeSkill(name: string, fields: object = {}) {
+    const skill = await mongoose.models.Skill.create({
+      name,
+      description: `Use ${name}`,
+      body: `Run scripts/${name}.py`,
+      author,
+      authorName: 'Author',
+      version: 1,
+      fileCount: 1,
+      ...fields,
+    });
+    await mongoose.models.SkillFile.create({
+      skillId: skill._id,
+      relativePath: 'scripts/run.py',
+      file_id: `file-${skill._id}`,
+      filename: 'run.py',
+      filepath: `/storage/${skill._id}/run.py`,
+      source: 'local',
+      mimeType: 'text/x-python',
+      bytes: 5,
+      author,
+    });
+    return { _id: skill._id as Types.ObjectId, name, body: skill.body as string };
+  }
+
+  type Skill = Awaited<ReturnType<typeof makeSkill>>;
+
+  /** Prepares a turn whose agent resolved these skills. Storage and the code service are fakes. */
+  async function prepare(primes: { manual?: Skill[]; always?: Skill[] }, body: RequestBody = {}) {
+    const { run, deps, scope } = setup();
+    Object.assign(scope.body as RequestBody, body);
+    const ids = (await mongoose.models.Skill.find().lean()).map((skill) => skill._id);
+    const db = createMethods(mongoose);
+    const upload = jest.fn(
+      async ({ id, files }: { id: string; files: { filename: string }[] }) => ({
+        storage_session_id: `session-${id}`,
+        files: files.map(({ filename }) => ({ fileId: `uploaded-${id}`, filename })),
+      }),
+    );
+    deps.skills.findAccessible = jest.fn(async () => ids);
+    deps.skills.prime = (input) =>
+      primeInvokedSkillsForProfiles({
+        ...input,
+        req: { user: { id: user.id }, config: run.scope.config } as Parameters<
+          typeof primeInvokedSkillsForProfiles
+        >[0]['req'],
+        uploadRegistry: createCodeApiUploadRegistry(),
+        getSkillByName: db.getSkillByName,
+        listSkillFiles: db.listSkillFiles,
+        getStrategyFunctions: () => ({
+          getDownloadStream: async () => Readable.from(Buffer.from('print')),
+        }),
+        batchUploadCodeEnvFiles: upload,
+      });
+    deps.initializeAgent = jest.fn(async ({ agent }) => ({
+      ...makeConfig(agent),
+      codeEnvAvailable: true,
+      manualSkillPrimes: primes.manual,
+      alwaysApplySkillPrimes: primes.always,
+    }));
+    const prepared = await prepareChatRun(run, deps);
+    return { upload, prime: prepared.primeInvokedSkills };
+  }
+
+  const uploadedIds = (upload: jest.Mock) => upload.mock.calls.map(([{ id }]) => id).sort();
+
+  it('uploads the bundled files of manual and always-apply skills without a skill call', async () => {
+    const manual = await makeSkill('manual-skill');
+    const always = await makeSkill('always-skill');
+    const { upload, prime } = await prepare({ manual: [manual], always: [always] });
+
+    const primed = await prime?.([{ role: 'user', content: 'Run it' }]);
+
+    expect(uploadedIds(upload)).toEqual([String(manual._id), String(always._id)].sort());
+    const files = primed?.initialSessions?.get('execute_code')?.files ?? [];
+    expect(files.map((file) => file.name).sort()).toEqual([
+      'skills/always-skill/scripts/run.py',
+      'skills/manual-skill/scripts/run.py',
+    ]);
+  });
+
+  it('uploads the files of the skill it resolved when a newer one has the same name', async () => {
+    const chosen = await makeSkill('shared-name');
+    await makeSkill('shared-name', { author: new Types.ObjectId(), userInvocable: false });
+    const { upload, prime } = await prepare({ manual: [chosen] });
+
+    await prime?.([{ role: 'user', content: 'Run it' }]);
+
+    expect(uploadedIds(upload)).toEqual([String(chosen._id)]);
+  });
+
+  it('uploads nothing when a compaction summarizes the branch', async () => {
+    const always = await makeSkill('always-skill');
+    const { upload, prime } = await prepare({ always: [always] }, { compact: true });
+
+    await prime?.([{ role: 'user', content: 'Run it' }]);
+
+    expect(upload).not.toHaveBeenCalled();
   });
 });

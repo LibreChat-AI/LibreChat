@@ -229,7 +229,6 @@ const {
   isInteractiveAssistantRequest,
   assertResumeRuntimeContentAllowed,
   collectReachableAgents,
-  collectFreshSkillPrimeNames,
   isStatefulCodeEnvironmentToolName,
   stampMcpServerIdentities,
   attachSubagentContent,
@@ -4164,11 +4163,6 @@ class AgentClient extends BaseClient {
         this.getEncoding(),
       );
 
-      /** A compaction summarizes what was already said. No user turn was
-       *  submitted, so it primes no skills into the transcript it is about
-       *  to summarize and runs no memory pass over it. */
-      const isCompactionTurn = this.isCompactionTurn();
-
       /** Pre-resolve invoked skill bodies + re-prime files before formatting messages */
       if (this.eventActorContinuation === 'cold') {
         this.eventActorSkillPrimeResult = undefined;
@@ -4177,10 +4171,7 @@ class AgentClient extends BaseClient {
       let skillPrimeResult = this.eventActorSkillPrimeResult;
       if (skillPrimeResult == null) {
         skillPrimeResult = this.options.primeInvokedSkills
-          ? await this.options.primeInvokedSkills(
-              payload,
-              isCompactionTurn ? [] : [...collectFreshSkillPrimeNames(this.options.agent ?? {})],
-            )
+          ? await this.options.primeInvokedSkills(payload)
           : undefined;
       }
       this.eventActorSkillPrimeResult = skillPrimeResult;
@@ -4204,6 +4195,10 @@ class AgentClient extends BaseClient {
         this.options.agent,
         ...(this.agentConfigs ? Array.from(this.agentConfigs.values()) : []),
       ]);
+      /** A compaction summarizes what was already said. No user turn was
+       *  submitted, so it primes no skills into the transcript it is about
+       *  to summarize and runs no memory pass over it. */
+      const isCompactionTurn = this.isCompactionTurn();
       const useLegacyContent = this.options.agent?.useLegacyContent === true;
       const reachableAgents = collectReachableAgents([
         this.options.agent,
