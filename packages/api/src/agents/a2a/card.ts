@@ -1,0 +1,149 @@
+import { createHash } from 'node:crypto';
+import { verifyAgentCardSignature } from '@a2a-js/sdk';
+import { extractEnvVariable, ErrorTypes } from 'librechat-data-provider';
+import {
+  ClientFactory,
+  RestTransportFactory,
+  JsonRpcTransportFactory,
+  DefaultAgentCardResolver,
+} from '@a2a-js/sdk/client';
+import type { A2ARuntimeOptions } from 'librechat-data-provider';
+import type { AgentCard, AgentInterface } from '@a2a-js/sdk';
+import type { Client } from '@a2a-js/sdk/client';
+import type { A2AFetch } from './fetch';
+import { SdkAgentRuntimeError } from '../sdk';
+import { createA2AFetch } from './fetch';
+import { A2ARunError } from './errors';
+
+/** A remote agent whose card was read and accepted, and the client that talks to it. */
+export interface A2AAgent {
+  client: Client;
+  /** Shown to the user next to what the remote agent asks for. */
+  host: string;
+  /** What the card says the agent accepts, such as `image/png` or `text/*`. */
+  inputModes: readonly string[];
+  streaming: boolean;
+  /** For files the agent returned by URL: any public address, and never our credentials. */
+  download: A2AFetch;
+}
+
+type TrustedKeys = Exclude<A2ARuntimeOptions['trustedKeys'], string | undefined>;
+
+const BINDINGS = ['JSONRPC', 'HTTP+JSON'];
+const MAX_AGENTS = 200;
+const agents = new Map<string, { expiresAt: number; agent: Promise<A2AAgent> }>();
+
+function getCredentials({ auth }: A2ARuntimeOptions): Record<string, string> | undefined {
+  if (auth.type === 'none') return undefined;
+  const secret = extractEnvVariable(auth.secret);
+  /** The variable is not set. Its name is no credential, and the agent must not learn it. */
+  if (!secret || /\$\{[^}]+\}/.test(secret))
+    throw new SdkAgentRuntimeError('sdk_runtime_unavailable');
+  return auth.type === 'bearer' ? { authorization: `Bearer ${secret}` } : { [auth.header]: secret };
+}
+
+/** The interface to use: A2A 1.x, over a binding we speak, on an origin the operator allows. */
+function selectInterface(
+  card: AgentCard,
+  { binding }: A2ARuntimeOptions,
+  origins: ReadonlySet<string>,
+): AgentInterface {
+  const usable = card.supportedInterfaces.filter(
+    ({ url, protocolVersion }) =>
+      /^1(\.|$)/.test(protocolVersion) && URL.canParse(url) && origins.has(new URL(url).origin),
+  );
+  for (const name of binding === 'auto' ? BINDINGS : [binding]) {
+    const match = usable.find(({ protocolBinding }) => protocolBinding.toUpperCase() === name);
+    if (match) return match;
+  }
+  throw new SdkAgentRuntimeError('sdk_runtime_invalid');
+}
+
+async function verifyCard(
+  card: AgentCard,
+  trusted: NonNullable<A2ARuntimeOptions['trustedKeys']>,
+  fetch: A2AFetch,
+): Promise<void> {
+  const { keys }: TrustedKeys =
+    typeof trusted === 'string' ? await (await fetch(trusted)).json() : trusted;
+  /** The card may name an address for its key (`jku`). It is ignored: only our keys count. */
+  await verifyAgentCardSignature(async (kid) => {
+    const key = keys.find((candidate) => candidate.kid === kid);
+    if (!key) throw new SdkAgentRuntimeError('sdk_runtime_invalid');
+    return key;
+  })(card);
+}
+
+const withDeadline = (fetch: A2AFetch, signal: AbortSignal): A2AFetch =>
+  Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, signal }),
+    { preconnect: () => undefined },
+  );
+
+async function connect(options: A2ARuntimeOptions): Promise<A2AAgent> {
+  const { allowedAddresses, connectTimeoutMs, rpcTimeoutMs, maxFileBytes } = options;
+  const shared = {
+    allowedAddresses,
+    connectTimeoutMs,
+    maxResponseBytes: 4 * (options.maxArtifactBytes + maxFileBytes),
+  };
+  const origins = new Set(
+    [options.card, ...options.allowedOrigins].map((address) => new URL(address).origin),
+  );
+  const fetchImpl = createA2AFetch({ ...shared, origins, credentials: getCredentials(options) });
+  const plain = createA2AFetch({ ...shared, maxResponseBytes: maxFileBytes });
+  const deadline = AbortSignal.timeout(rpcTimeoutMs);
+  const cardResolver = new DefaultAgentCardResolver({
+    fetchImpl: withDeadline(fetchImpl, deadline),
+  });
+
+  let card: AgentCard;
+  try {
+    card = await cardResolver.resolve(options.card, '');
+  } catch {
+    throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
+  }
+  if (options.trustedKeys != null) {
+    try {
+      await verifyCard(card, options.trustedKeys, withDeadline(plain, deadline));
+    } catch {
+      throw new SdkAgentRuntimeError('sdk_runtime_invalid');
+    }
+  }
+  /** We implement no extension, so one the agent insists on cannot be honored. */
+  if (card.capabilities?.extensions.some(({ required }) => required)) {
+    throw new SdkAgentRuntimeError('sdk_runtime_extension_required');
+  }
+
+  const selected = selectInterface(card, options, origins);
+  const factory = new ClientFactory({
+    cardResolver,
+    transports: [
+      new JsonRpcTransportFactory({ fetchImpl }),
+      new RestTransportFactory({ fetchImpl }),
+    ],
+  });
+  return {
+    client: await factory.createFromAgentCard({ ...card, supportedInterfaces: [selected] }),
+    host: new URL(selected.url).host,
+    inputModes: card.defaultInputModes,
+    streaming: card.capabilities?.streaming === true,
+    download: plain,
+  };
+}
+
+/** Reads the agent's card, or reuses the one read less than `cardTtlMs` ago. */
+export function connectA2AAgent(options: A2ARuntimeOptions): Promise<A2AAgent> {
+  const key = createHash('sha256').update(JSON.stringify(options)).digest('hex');
+  const now = Date.now();
+  const known = agents.get(key);
+  if (known && known.expiresAt > now) return known.agent;
+  if (agents.size >= MAX_AGENTS) agents.clear();
+
+  const agent = connect(options);
+  agents.set(key, { agent, expiresAt: now + options.cardTtlMs });
+  agent.catch(() => {
+    if (agents.get(key)?.agent === agent) agents.delete(key);
+  });
+  return agent;
+}

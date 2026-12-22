@@ -5069,6 +5069,23 @@ describe('AgentClient - titleConvo', () => {
       ).rejects.toThrow('Run not initialized');
     });
 
+    it('titles a remote agent’s chat from the message, without a model or a run', async () => {
+      const card = 'https://agent.example/card.json';
+      client.run = null;
+      client.options.agent.sdk_runtime = { id: 'travel', protocolVersion: 1 };
+      client.options.req.config.endpoints.agents = { sdkRuntimes: { travel: { a2a: { card } } } };
+      const abortController = new AbortController();
+      const title = client.titleConvo({ text: 'Book  me a train', abortController });
+      await expect(title).resolves.toBe('Book me a train');
+      expect(mockRun.generateTitle).not.toHaveBeenCalled();
+      expect(client.isUnbilled()).toBe(true);
+      expect(client.buildActivityLabelWiring('stream', abortController.signal)).toBeUndefined();
+      expect(client.buildActivityPhaseWiring('stream', abortController.signal)).toBeUndefined();
+      expect(client.buildReasoningLabelWiring('stream', abortController.signal)).toBeUndefined();
+      delete client.options.agent.sdk_runtime;
+      expect(client.isUnbilled()).toBe(false);
+    });
+
     it('waits for the run in immediate mode instead of throwing', async () => {
       client.run = null;
       const abortController = new AbortController();

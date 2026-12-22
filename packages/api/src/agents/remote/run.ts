@@ -42,6 +42,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
+import { isA2AAgent } from '../a2a/context';
 import { createRunLoop } from '../loop';
 import { createRun } from '../run';
 
@@ -161,7 +162,9 @@ export function createRemoteUsageSettlement(
   },
 ): SettleUsage {
   const { primaryConfig, resolveEndpointTokenConfig } = setup;
+  const unbilled = isA2AAgent(agent, appConfig?.endpoints?.agents);
   return async (outcome, collectedUsage, estimate) => {
+    if (unbilled) return;
     const aborted = outcome === 'stopped';
     const charge = {
       user: principal.userId,

@@ -520,6 +520,29 @@ describe('createRemoteUsageSettlement', () => {
     );
   });
 
+  it('charges nothing for a remote A2A agent, stopped or not, whatever was reported', async () => {
+    const card = 'https://agent.example/card.json';
+    const services = createServices();
+    const step = createStep();
+    Object.assign(services.appConfig?.endpoints?.agents ?? {}, {
+      sdkRuntimes: { travel: { a2a: { card }, roles: ['ADMIN'] } },
+    });
+    step.agent.sdk_runtime = { id: 'travel', protocolVersion: 1 };
+    const record = jest.fn(async () => undefined);
+    const settleUsage = createRemoteUsageSettlement(step, services, deps, {
+      getBalanceConfig,
+      getSafeErrorMetadata,
+      getTransactionsConfig,
+      recordCollectedUsage: record,
+      recordFallbackTokenUsage,
+    });
+    await settleUsage('stopped', [], estimate);
+    await settleUsage('completed', usage, estimate);
+    delete step.agent.sdk_runtime;
+    expect(record).not.toHaveBeenCalled();
+    expect(deps.db.spendTokens).not.toHaveBeenCalled();
+  });
+
   it('charges nothing for a run stopped before it began', async () => {
     await settle(
       jest.fn(async () => undefined),

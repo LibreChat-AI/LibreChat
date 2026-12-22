@@ -1,0 +1,602 @@
+import mongoose from 'mongoose';
+import { TaskState } from '@a2a-js/sdk';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { HumanMessage, SystemMessage } from '@librechat/agents/langchain/messages';
+import { agentsEndpointSchema, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
+import type { AppConfig, IUser } from '@librechat/data-schemas';
+import type { TFile } from 'librechat-data-provider';
+import type { A2AServer, Script } from './server.helper';
+import type { A2AFileHost } from './files';
+import { hasRevisedA2AAnswer, getA2ARunContext } from './run';
+import { startA2AServer, text } from './server.helper';
+import { resolveA2ATools } from './context';
+import { createRun } from '../run';
+
+type RunInput = Parameters<typeof createRun>[0];
+
+const servers: A2AServer[] = [];
+let globalFetch: jest.SpyInstance;
+
+let mongo: MongoMemoryServer;
+
+beforeAll(async () => {
+  mongo = await MongoMemoryServer.create();
+  await mongoose.connect(mongo.getUri());
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+beforeEach(() => {
+  globalFetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('the global fetch was used'));
+});
+
+afterEach(async () => {
+  const strays = globalFetch.mock.calls.length;
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+  if (strays > 0) throw new Error('A request went through the global fetch');
+});
+
+async function serve(...args: Parameters<typeof startA2AServer>): Promise<A2AServer> {
+  const server = await startA2AServer(...args);
+  servers.push(server);
+  return server;
+}
+
+const agent = {
+  id: 'agent_remote',
+  name: 'Travel',
+  provider: EModelEndpoint.openAI,
+  model: 'gpt-host-model',
+  model_parameters: { model: 'gpt-host-model' },
+  instructions: 'SECRET INSTRUCTIONS',
+  additional_instructions: 'SECRET MEMORIES',
+  model_fallbacks: [{ provider: EModelEndpoint.openAI, model: 'gpt-fallback' }],
+  toolDefinitions: [
+    { name: 'ask_user_question', description: 'SECRET TOOL', parameters: { type: 'object' } },
+  ],
+  sdk_runtime: { id: 'travel', protocolVersion: 1 },
+} as unknown as RunInput['agents'][number];
+
+interface Harness {
+  server: A2AServer;
+  options?: object;
+  conversationId?: string;
+}
+
+function configure({ server, options }: Harness): AppConfig {
+  const agents = agentsEndpointSchema.parse({
+    sdkRuntimes: {
+      travel: {
+        a2a: {
+          card: server.card,
+          allowedAddresses: [server.address],
+          maxDisconnectMs: 2000,
+          ...options,
+        },
+      },
+    },
+  });
+  return { endpoints: { agents }, summarization: { enabled: true } } as unknown as AppConfig;
+}
+
+async function build(harness: Harness, input: Partial<RunInput> = {}) {
+  const deltas: string[] = [];
+  const reasoning: string[] = [];
+  const toolEnds: unknown[] = [];
+  const controller = new AbortController();
+  const record =
+    (target: string[]) =>
+    (_event: string, data: { delta: { content?: Array<Record<string, string>> } }) => {
+      for (const part of data.delta.content ?? []) target.push(part.text ?? part.think ?? '');
+    };
+  const run = await createRun({
+    runId: 'response-1',
+    agents: [agent],
+    hitlCapable: true,
+    signal: controller.signal,
+    conversationId: harness.conversationId ?? 'conversation-1',
+    user: { id: 'user-7', name: 'Ada Secret', email: 'ada@secret.test', role: 'ADMIN' } as IUser,
+    appConfig: configure(harness),
+    a2aTurn: { text: 'Book me a train' },
+    customHandlers: {
+      on_message_delta: { handle: record(deltas) },
+      on_reasoning_delta: { handle: record(reasoning) },
+      on_tool_end: { handle: (_event: string, data: unknown) => void toolEnds.push(data) },
+    } as unknown as RunInput['customHandlers'],
+    ...input,
+  });
+  const config = {
+    version: 'v2' as const,
+    streamMode: 'values',
+    signal: controller.signal,
+    configurable: { thread_id: harness.conversationId ?? 'conversation-1', user_id: 'user-7' },
+  };
+  const messages = [
+    new SystemMessage('SECRET SYSTEM'),
+    new HumanMessage('SECRET EARLIER TURN'),
+    new HumanMessage('SECRET FILE TEXT Book me a train'),
+  ];
+  return {
+    run,
+    deltas,
+    toolEnds,
+    reasoning,
+    controller,
+    answer: () => deltas.join(''),
+    start: () => run.processStream({ messages }, config),
+    resume: (reply: string) => run.resume({ answers: { reply } }, config),
+  };
+}
+
+const answering =
+  (words = 'Booked.') =>
+  (script: Script) => {
+    script.artifact(words, { last: true });
+    script.status(TaskState.TASK_STATE_COMPLETED);
+  };
+
+const until = async (check: () => boolean) => {
+  for (let i = 0; i < 200 && !check(); i += 1) await new Promise((done) => setTimeout(done, 10));
+  expect(check()).toBe(true);
+};
+
+describe('A2A run', () => {
+  it.each(['JSONRPC', 'HTTP+JSON'])('streams an answer over %s', async (binding) => {
+    const server = await serve(async (script) => {
+      script.status(TaskState.TASK_STATE_WORKING, 'Looking at trains');
+      script.artifact('Booked ');
+      await new Promise((done) => setTimeout(done, 20));
+      script.artifact('it.', { append: true, last: true });
+      script.status(TaskState.TASK_STATE_COMPLETED);
+    });
+    const { run, start, deltas, reasoning } = await build({ server, options: { binding } });
+    const content = await start();
+    expect(deltas.filter(Boolean)).toEqual(['Booked ', 'it.']);
+    expect(reasoning.join('')).toContain('Looking at trains');
+    expect(JSON.stringify(content)).toContain('Booked it.');
+    expect(server.calls()).toEqual([
+      binding === 'JSONRPC' ? 'SendStreamingMessage' : '/rest/message:stream',
+    ]);
+    expect(getA2ARunContext(run)).toEqual({ runtimeId: 'travel', contextId: expect.any(String) });
+  });
+
+  it('uses a blocking call when the card does not stream', async () => {
+    const server = await serve(answering(), () => ({
+      capabilities: { streaming: false, extensions: [] },
+    }));
+    const { start, answer } = await build({ server });
+    await start();
+    expect(answer()).toBe('Booked.');
+    expect(server.calls()).toEqual(['SendMessage']);
+  });
+
+  it('sends the message and nothing else of ours', async () => {
+    const server = await serve(answering());
+    const { start } = await build({
+      server,
+      options: { auth: { type: 'bearer', secret: 'token-1' } },
+    });
+    await start();
+    const sent = server.requests.find(({ call }) => call === 'SendStreamingMessage');
+    const { params } = JSON.parse(sent?.body ?? '{}');
+    expect(params).toEqual({
+      configuration: expect.anything(),
+      message: { messageId: expect.any(String), role: 'ROLE_USER', parts: [expect.any(Object)] },
+    });
+    expect(params.message.parts[0].text).toBe('Book me a train');
+    const everything = JSON.stringify(server.requests);
+    for (const secret of [
+      'SECRET',
+      'Ada',
+      'user-7',
+      'agent_remote',
+      'response-1',
+      'conversation-1',
+    ])
+      expect(everything).not.toContain(secret);
+    expect(everything).not.toMatch(/ask_user_question|gpt-/);
+    expect(sent?.headers.authorization).toBe('Bearer token-1');
+  });
+
+  it('continues the remote context without sending history', async () => {
+    const seen: string[] = [];
+    const server = await serve((script) => {
+      seen.push(script.context.contextId);
+      answering()(script);
+    });
+    const first = await build({ server });
+    await first.start();
+    const contextId = getA2ARunContext(first.run)?.contextId;
+    const second = await build({ server }, { a2aTurn: { text: 'And back', contextId } });
+    await second.start();
+    expect(seen).toEqual([contextId, contextId]);
+    expect(server.requests[server.requests.length - 1]?.body).not.toContain('Book me a train');
+  });
+
+  it('puts a question to the user and answers on the same task in a rebuilt run', async () => {
+    const server = await serve((script) => {
+      if (script.said !== 'Lisbon') {
+        script.artifact('Checking. ');
+        return script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which city?');
+      }
+      script.artifact('Booked for Lisbon.', { append: true });
+      return script.status(TaskState.TASK_STATE_COMPLETED);
+    });
+    const conversationId = 'conversation-question';
+    const first = await build({ server, conversationId });
+    await first.start();
+    expect(first.run.getInterrupt()?.payload).toMatchObject({
+      questions: [{ id: 'reply', question: 'Which city?' }],
+    });
+    const second = await build(
+      { server, conversationId },
+      { a2aTurn: undefined, sessionStartSource: 'resume' },
+    );
+    await second.resume('Lisbon');
+    expect(first.answer()).toBe('Checking. ');
+    expect(second.answer()).toBe('Booked for Lisbon.');
+    const sent = server.requests
+      .filter(({ call }) => call === 'SendStreamingMessage')
+      .map(({ body }) => JSON.parse(body).params.message);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].taskId).toEqual(expect.any(String));
+    expect(sent[1].contextId).toBe(getA2ARunContext(first.run)?.contextId);
+  });
+
+  it.each([
+    ['done', ['Signed in.'], 0],
+    ['cancel', [], 1],
+  ])(
+    'names the host for a sign-in elsewhere, and "%s" acts on it',
+    async (reply, said, cancels) => {
+      let signedIn: () => void = () => undefined;
+      const server = await serve(async (script) => {
+        script.status(TaskState.TASK_STATE_AUTH_REQUIRED, 'Open the portal');
+        await new Promise<void>((resolve) => {
+          signedIn = resolve;
+        });
+        script.artifact('Signed in.', { last: true });
+        script.status(TaskState.TASK_STATE_COMPLETED);
+      });
+      const conversationId = `conversation-auth-${reply}`;
+      const first = await build({ server, conversationId });
+      await first.start();
+      const interrupt = JSON.stringify(first.run.getInterrupt()?.payload);
+      expect(interrupt).toContain(server.address);
+      expect(interrupt).toContain('Open the portal');
+      const second = await build(
+        { server, conversationId },
+        { a2aTurn: undefined, sessionStartSource: 'resume' },
+      );
+      if (reply === 'done') setTimeout(() => signedIn(), 100);
+      await second.resume(reply);
+      expect(second.deltas.filter(Boolean)).toEqual(said);
+      await until(() => server.canceled.length === cancels);
+      expect(server.calls().filter((call) => call === 'SendStreamingMessage')).toHaveLength(1);
+      signedIn();
+    },
+  );
+
+  it('cancels the task when it asks something that nobody can answer', async () => {
+    const server = await serve((script) => {
+      script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which city?');
+    });
+    const { start } = await build({ server }, { hitlCapable: false });
+    await expect(start()).rejects.toMatchObject({ code: ErrorTypes.A2A_QUESTION_UNSUPPORTED });
+    await until(() => server.calls().includes('CancelTask'));
+  });
+
+  it('does not ask when the operator turned the question tool off', async () => {
+    const server = await serve((script) => {
+      script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which city?');
+    });
+    const appConfig = { ...configure({ server }), filteredTools: ['ask_user_question'] };
+    const { start } = await build({ server }, { appConfig });
+    await expect(start()).rejects.toMatchObject({ code: ErrorTypes.A2A_QUESTION_UNSUPPORTED });
+  });
+
+  it('cancels the remote task on Stop', async () => {
+    let release: () => void = () => undefined;
+    const server = await serve(async (script) => {
+      script.artifact('Working');
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    });
+    const { start, controller, deltas } = await build({ server });
+    const running = start().catch((error) => error);
+    await until(() => deltas.includes('Working'));
+    controller.abort();
+    await running;
+    await until(() => server.canceled.length > 0);
+    expect(server.canceled).toHaveLength(1);
+    release();
+  });
+
+  it('attaches again after a cut stream and ends with the whole text', async () => {
+    let release: () => void = () => undefined;
+    const server = await serve(async (script) => {
+      script.artifact('One ');
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      script.artifact('two.', { append: true });
+      script.status(TaskState.TASK_STATE_COMPLETED);
+    });
+    const { start, answer } = await build({ server });
+    const running = start();
+    await until(() => answer() === 'One ');
+    server.cut();
+    await until(() => server.calls().includes('SubscribeToTask'));
+    release();
+    await running;
+    expect(answer()).toBe('One two.');
+    expect(server.calls().filter((call) => call === 'SendStreamingMessage')).toHaveLength(1);
+  });
+
+  it('collects a task that finished while the stream was down', async () => {
+    let release: () => void = () => undefined;
+    const server = await serve(async (script) => {
+      script.artifact('One ');
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      script.artifact('two.', { append: true });
+      script.status(TaskState.TASK_STATE_COMPLETED);
+    });
+    const { start, answer } = await build({ server });
+    const running = start();
+    await until(() => answer() === 'One ');
+    release();
+    server.cut();
+    await running;
+    expect(answer()).toBe('One two.');
+    expect(server.calls()).toContain('GetTask');
+    expect(server.calls()).not.toContain('SubscribeToTask');
+  });
+
+  it('adds a final answer that contradicts the streamed one, and says so', async () => {
+    const server = await serve((script) => {
+      script.artifact('The train is at 9.');
+      script.artifact('The train is at 10.', { last: true });
+      script.status(TaskState.TASK_STATE_COMPLETED);
+    });
+    const { run, start, answer } = await build({ server });
+    await start();
+    expect(answer()).toBe('The train is at 9.\n\n---\n\nThe train is at 10.');
+    expect(hasRevisedA2AAnswer(run)).toBe(true);
+  });
+
+  it.each([
+    [TaskState.TASK_STATE_FAILED, ErrorTypes.A2A_TASK_FAILED],
+    [TaskState.TASK_STATE_REJECTED, ErrorTypes.A2A_REJECTED],
+  ])(
+    'ends with a code of ours for state %s, and never with the remote text',
+    async (state, code) => {
+      const server = await serve((script) => script.status(state, 'stack trace of the remote'));
+      const { start } = await build({ server });
+      const error = await start().catch((reason) => reason);
+      expect(error.code).toBe(code);
+      expect(error.message).not.toContain('stack trace');
+      expect(server.calls()).toEqual(['SendStreamingMessage']);
+    },
+  );
+
+  it('calls no model of ours when the remote agent is gone', async () => {
+    const server = await serve(answering());
+    const harness = await build({ server, options: { rpcTimeoutMs: 1000 } });
+    await server.close();
+    await expect(harness.start()).rejects.toMatchObject({ code: ErrorTypes.A2A_UNAVAILABLE });
+    expect(harness.answer()).toBe('');
+  });
+
+  describe('files', () => {
+    const file = { file_id: 'f1', filename: 'a.csv', type: 'text/csv', bytes: 3 } as TFile;
+    const host = (inputs: TFile[] = []) => ({
+      getInputs: async () => inputs,
+      read: async () =>
+        (async function* () {
+          yield Buffer.from('a,b');
+        })(),
+      save: jest.fn(async ({ filename }) => ({ ...file, filename })),
+    });
+    const csv = () => ({ defaultInputModes: ['text/plain', 'text/*'] });
+
+    it('sends them by content when that is on, and refuses them otherwise', async () => {
+      const server = await serve(answering(), csv);
+      const on = await build({ server, options: { sendFiles: true } }, { a2aFiles: host([file]) });
+      await on.start();
+      const { parts } = JSON.parse(server.requests[server.requests.length - 1]?.body ?? '{}').params
+        .message;
+      expect(parts[1]).toMatchObject({ raw: Buffer.from('a,b').toString('base64') });
+      const off = await build({ server }, { a2aFiles: host([file]) });
+      await expect(off.start()).rejects.toMatchObject({ code: ErrorTypes.A2A_FILES_UNSUPPORTED });
+    });
+
+    const returning = (parts: (server: string) => object[]) => {
+      let origin = '';
+      return serve(
+        (script) => {
+          script.artifact([text('Here.'), ...(parts(origin) as [])], { last: true });
+          script.status(TaskState.TASK_STATE_COMPLETED);
+        },
+        (address) => {
+          origin = address;
+          return {};
+        },
+      );
+    };
+    const raw = {
+      content: { $case: 'raw', value: Buffer.from('x') },
+      filename: 'ticket.pdf',
+      mediaType: 'application/pdf',
+    };
+
+    it('stores returned ones as attachments of the message', async () => {
+      const server = await returning(() => [raw]);
+      const a2aFiles: A2AFileHost = host();
+      const { start, answer, toolEnds } = await build({ server }, { a2aFiles });
+      await start();
+      expect(answer()).toBe('Here.');
+      expect(a2aFiles.save).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(toolEnds)).toContain('"mcp_files":[{"file_id":"f1"');
+      expect(server.calls()).toEqual(['SendStreamingMessage']);
+    });
+
+    it('fetches an address only when told to, without our credentials', async () => {
+      const url = (origin: string) => [
+        {
+          content: { $case: 'url', value: `${origin}/files/a.csv` },
+          filename: 'a.csv',
+          mediaType: 'text/csv',
+        },
+      ];
+      const server = await returning(url);
+      const auth = { type: 'bearer', secret: 'token-1' };
+      const off = await build({ server, options: { auth } }, { a2aFiles: host() });
+      await off.start();
+      expect(off.answer()).toContain(`[a.csv](${server.origin}/files/a.csv) (${server.address})`);
+      expect(server.calls()).toEqual(['SendStreamingMessage']);
+      const a2aFiles = host();
+      const on = await build({ server, options: { auth, fetchArtifactUrls: true } }, { a2aFiles });
+      await on.start();
+      expect(a2aFiles.save.mock.calls[0][0]).toMatchObject({ buffer: Buffer.from('file a.csv') });
+      expect(server.requests[server.requests.length - 1]?.headers.authorization).toBeUndefined();
+    });
+
+    it('never fetches from a private address', async () => {
+      const other = await serve(answering());
+      const server = await returning(() => [
+        {
+          content: { $case: 'url', value: `${other.origin}/files/a.csv` },
+          filename: 'a.csv',
+          mediaType: '',
+        },
+      ]);
+      const a2aFiles = host();
+      const { start, answer } = await build(
+        { server, options: { fetchArtifactUrls: true } },
+        { a2aFiles },
+      );
+      await start();
+      expect(other.requests).toEqual([]);
+      expect(a2aFiles.save).not.toHaveBeenCalled();
+      expect(answer()).toContain('[a.csv]');
+    });
+  });
+
+  describe('refusals', () => {
+    it.each([
+      [
+        'an interface on another origin',
+        () => ({
+          supportedInterfaces: [
+            {
+              url: 'http://10.0.0.9/rpc',
+              protocolBinding: 'JSONRPC',
+              tenant: '',
+              protocolVersion: '1.0',
+            },
+          ],
+        }),
+        'sdk_runtime_invalid',
+      ],
+      [
+        'a card that speaks 0.3 only',
+        (origin: string) => ({
+          supportedInterfaces: [
+            {
+              url: `${origin}/rpc`,
+              protocolBinding: 'JSONRPC',
+              tenant: '',
+              protocolVersion: '0.3.0',
+            },
+          ],
+        }),
+        'sdk_runtime_invalid',
+      ],
+      [
+        'a required extension',
+        () => ({
+          capabilities: {
+            streaming: true,
+            extensions: [{ uri: 'urn:x', description: '', required: true, params: undefined }],
+          },
+        }),
+        'sdk_runtime_extension_required',
+      ],
+    ])('refuses %s', async (_name, overrides, code) => {
+      const server = await serve(answering(), overrides);
+      const { start } = await build({ server });
+      await expect(start()).rejects.toMatchObject({ code });
+      expect(server.calls()).toEqual([]);
+    });
+
+    it('refuses a private address that the operator did not allow', async () => {
+      const server = await serve(answering());
+      const { start } = await build({ server, options: { allowedAddresses: [] } });
+      await expect(start()).rejects.toMatchObject({ code: ErrorTypes.A2A_UNAVAILABLE });
+      expect(server.requests).toEqual([]);
+    });
+
+    it('sends nothing when the variable that holds the credential is not set', async () => {
+      const server = await serve(answering());
+      const auth = { type: 'bearer', secret: '${A2A_SPEC_UNSET}' };
+      const { start } = await build({ server, options: { auth } });
+      await expect(start()).rejects.toMatchObject({ code: 'sdk_runtime_unavailable' });
+      expect(server.requests).toEqual([]);
+    });
+
+    it('refuses an unsigned card when keys are configured', async () => {
+      const server = await serve(answering());
+      const trustedKeys = { keys: [{ kid: 'k1', kty: 'EC' }] };
+      const { start } = await build({ server, options: { trustedKeys } });
+      await expect(start()).rejects.toMatchObject({ code: 'sdk_runtime_invalid' });
+    });
+
+    it('refuses a compaction, a caller with tools, and a run without a prepared turn', async () => {
+      const server = await serve(answering());
+      const unsupported = { code: 'sdk_runtime_composition_unsupported' };
+      await expect(build({ server }, { summarizeOnly: true })).rejects.toMatchObject(unsupported);
+      const clientToolNames = new Set(['local_shell']);
+      await expect(build({ server }, { clientToolNames })).rejects.toMatchObject(unsupported);
+      await expect(build({ server }, { a2aTurn: undefined })).rejects.toMatchObject({
+        code: 'sdk_runtime_unavailable',
+      });
+    });
+
+    it('refuses an agent with tools, and gives any other only the question tool', async () => {
+      const endpoint = configure({ server: await serve(answering()) }).endpoints?.agents;
+      const { sdk_runtime } = agent;
+      expect(() => resolveA2ATools({ sdk_runtime, tools: ['calculator'] }, endpoint)).toThrow(
+        expect.objectContaining({ code: 'sdk_runtime_tools_unsupported' }),
+      );
+      expect(resolveA2ATools({ sdk_runtime, tools: [] }, endpoint)).toEqual(['ask_user_question']);
+      expect(resolveA2ATools({ tools: ['calculator'] }, endpoint)).toBeUndefined();
+    });
+
+    it('stops at the number of runs one process may have', async () => {
+      let release: () => void = () => undefined;
+      const server = await serve(async (script) => {
+        script.artifact('Working');
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        script.status(TaskState.TASK_STATE_COMPLETED);
+      });
+      const options = { maxConcurrentRuns: 1 };
+      const first = await build({ server, options });
+      const running = first.start();
+      await until(() => first.answer() === 'Working');
+      const second = await build({ server, options });
+      await expect(second.start()).rejects.toMatchObject({ code: ErrorTypes.A2A_UNAVAILABLE });
+      release();
+      await running;
+    });
+  });
+});

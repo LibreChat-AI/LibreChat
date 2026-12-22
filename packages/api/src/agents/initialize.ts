@@ -196,6 +196,7 @@ import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
+import { resolveA2ATools } from './a2a/context';
 import { getProviderConfig } from '~/endpoints';
 import { primeResources } from './resources';
 import { pinAgentModel } from './pin';
@@ -1320,9 +1321,10 @@ export async function initializeAgent(
     inputAgent.tools == null
       ? inputAgent.tools
       : narrowGrantedTools(params.req, inputAgent.id, inputAgent.tools);
+  const a2aTools = resolveA2ATools(inputAgent, runtime.appConfig?.endpoints?.agents);
   const agent =
-    shouldUseChatProjectContext || grantedTools !== inputAgent.tools
-      ? { ...inputAgent, tools: grantedTools }
+    shouldUseChatProjectContext || grantedTools !== inputAgent.tools || a2aTools != null
+      ? { ...inputAgent, tools: a2aTools ?? grantedTools }
       : inputAgent;
   /**
    * Before anything appends to the instruction tail: the author's text is the
