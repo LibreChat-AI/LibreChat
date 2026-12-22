@@ -146,7 +146,7 @@ const DESTINATION_OPTION = /(?:url|endpoint|host|path|instancename|proxy|locatio
  */
 const REQUEST_OPTIONS: ReadonlySet<string> = new Set(['firstPartyEndpoint']);
 
-function isDestinationOption(key: string): boolean {
+export function isDestinationOption(key: string): boolean {
   return DESTINATION_OPTION.test(key) && !REQUEST_OPTIONS.has(key);
 }
 

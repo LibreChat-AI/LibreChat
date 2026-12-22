@@ -97,7 +97,7 @@ function getAddress(...options: readonly string[]): string {
  * Where a built-in endpoint's client sends its key: its proxy, or the variable its SDK reads, alone
  * if set. `undefined` when these settings do not decide it (Vertex AI, or a LangSmith gateway).
  */
-function getProviderAddress(config: AppConfig, provider: string): string | undefined {
+export function getProviderAddress(config: AppConfig, provider: string): string | undefined {
   const { env } = process;
   switch (provider) {
     case EModelEndpoint.openAI:
