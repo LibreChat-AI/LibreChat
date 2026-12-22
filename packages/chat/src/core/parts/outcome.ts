@@ -21,9 +21,9 @@ import { resolveToolCallPhase } from './toolCallPhase';
 import { isBashProgrammaticToolCall } from './routing';
 import { filterAttachmentsForPart } from '../files';
 import { isToolCallPreparing } from './preparation';
+import { isUnreported, readA2AStep } from './steps';
 import { isMemoryFailureOutput } from './memory';
 import { parseCommandOutput } from './command';
-import { readA2AStep } from './steps';
 import { isError } from './output';
 
 /**
@@ -43,6 +43,8 @@ export interface ToolMeta {
   failed: boolean;
   cancelled: boolean;
   preparing?: boolean;
+  /** Set for a remote agent's step that ended without a result, so nothing says that it ran. */
+  unreported?: boolean;
   /** Set for a detached task: its dispatch step is long closed, so whether the
    *  WORK is still going is a separate fact — the cards say "Running in
    *  background" until a status marker or harvested files arrive. */
@@ -202,6 +204,8 @@ export function getToolMeta(
       name,
       iconName,
       ...(label && { label }),
+      ...(name === A2A_STEP_TOOL &&
+        isUnreported({ output: tc.output, runStepStatus }) && { unreported: true }),
       ...(backgroundHandle != null && {
         background: backgroundSettled ? ('finished' as const) : ('running' as const),
       }),

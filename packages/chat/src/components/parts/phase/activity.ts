@@ -1,6 +1,7 @@
 import {
   Constants,
   ContentTypes,
+  A2A_STEP_TOOL,
   isOpaqueReasoning,
   readableReasoning,
   resolveDisplayToolCall,
@@ -193,6 +194,9 @@ function toolCallLine(
   }
   if (!label) {
     return { text: localize('com_ui_running_action'), generic: true };
+  }
+  if (meta?.unreported === true) {
+    return { text: label, generic: true };
   }
   return {
     text: localize(meta?.hasOutput === true ? 'com_ui_completed_function' : 'com_ui_running_var', {
@@ -501,7 +505,8 @@ export function getLiveActivity(
 export type FailedLine = {
   /** The row's own failed label: `Failed: <intent or tool>`. */
   text: string;
-  /** The first line of what the tool returned, with the error prefix removed. */
+  /** The first line of what the tool returned, with the error prefix removed. A remote agent's
+   *  step has none, as on its card: those words are not ours. */
   detail: string;
   iconName: string;
   /** The failure time, if the host recorded it. Detached tasks use settlement, not dispatch. */
@@ -544,7 +549,7 @@ export function getFailedLines(
       (meta.background != null || toolCall.backgrounded ? undefined : toolCall.runStepClosedAt);
     lines.push({
       text: subject ? localize('com_ui_failed_subject', { 0: subject }) : localize('com_ui_failed'),
-      detail: firstErrorLine(toolCall.output),
+      detail: toolCall.name === A2A_STEP_TOOL ? '' : firstErrorLine(toolCall.output),
       iconName: meta.iconName,
       ...(failedAt != null && { failedAt }),
     });

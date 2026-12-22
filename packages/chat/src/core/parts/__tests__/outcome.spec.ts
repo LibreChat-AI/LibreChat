@@ -90,4 +90,24 @@ describe('the step of a remote agent', () => {
   it('has no label of its own without one', () => {
     expect(getToolMeta(step('{"tool":"","input":""}'))).not.toHaveProperty('label');
   });
+
+  it.each([
+    ['completed', undefined, true],
+    ['completed', '', undefined],
+    ['cancelled', undefined, undefined],
+    [undefined, undefined, undefined],
+  ] as const)('that is %s with the output %j is unreported: %s', (status, output, unreported) => {
+    const meta = getToolMeta({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        type: ToolCallTypes.TOOL_CALL,
+        id: 'a1',
+        name: 'a2a_step',
+        args: '{"tool":"look"}',
+        output,
+        runStepStatus: status,
+      },
+    });
+    expect(meta?.unreported).toBe(unreported);
+  });
 });

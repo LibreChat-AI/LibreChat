@@ -1,6 +1,6 @@
 import { useLocalize } from '@librechat/client';
 import type { AgentToolCall, ToolRenderProps } from '../partTypes';
-import { readA2AStep } from '../../core/parts/steps';
+import { isUnreported, readA2AStep } from '../../core/parts/steps';
 import ToolCall from './ToolCall';
 
 interface RemoteStepProps
@@ -29,7 +29,7 @@ export default function RemoteStep({
   const { name, output, runStepStatus } = toolCall;
   const { tool, host, input, shortened } = readA2AStep(toolCall.args);
   const notes = [
-    runStepStatus === 'completed' && !output && localize('com_ui_a2a_step_no_result'),
+    isUnreported(toolCall) && localize('com_ui_a2a_step_no_result'),
     shortened && localize('com_ui_a2a_step_shortened'),
   ].filter(Boolean);
   return (

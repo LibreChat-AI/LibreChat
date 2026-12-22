@@ -82,6 +82,32 @@ describe('RemoteStep', () => {
     expect(container).toHaveTextContent('No result reported');
   });
 
+  it('takes an empty result for a result', () => {
+    const { container } = show({ input: 'x' }, { output: '' });
+    expect(container).toHaveTextContent('Ran look');
+    open();
+    expect(container).not.toHaveTextContent('No result reported');
+  });
+
+  it('shows all of a result that looks like content blocks', () => {
+    const output = '[{"text":"Paris","temperature":21},{"temperature":30}]';
+    const { container } = show({}, { output });
+    open();
+    expect(container).toHaveTextContent('"text": "Paris"');
+    expect(container).toHaveTextContent('"temperature": 21');
+    expect(container).toHaveTextContent('"temperature": 30');
+  });
+
+  it('shows all of a result that reads as an error, and still says whose it is', () => {
+    const output = 'Error: tool call failed: sign in first\n Please fix your mistakes.';
+    const { container } = show({}, { output });
+    const row = screen.getByTestId('tool-call');
+    expect(row).toHaveTextContent('from agents.example.com');
+    expect(row).not.toHaveTextContent('sign in first');
+    open();
+    expect(container).toHaveTextContent(output.replace(/\s+/g, ' '));
+  });
+
   it.each([
     ['cancelled', 'Cancelled'],
     ['failed', 'failed'],

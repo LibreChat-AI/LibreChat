@@ -47,9 +47,10 @@ export type ToolCallProps = {
   toolCallId?: string;
   stepId?: string;
   name: string;
-  /** Shown in place of the name, which is then not read for a server, an action or a label. */
+  /** For a call that somebody else's agent made. Shown in place of the name, which is then not
+   *  read for a server, an action or a label, and the output is shown as the data it is. */
   title?: string;
-  /** What the row says beside it, unless an error takes the place. */
+  /** What the row says beside a title, also when the call failed. */
   subtitle?: string;
   /** A line of ours below the parameters and output. */
   note?: string;
@@ -412,12 +413,12 @@ export default function ToolCall({
    *  wrong is the fact the reader needs from that slot, ahead of which server
    *  the call went through. */
   const subtitle = useMemo(() => {
+    if (title != null) {
+      return ownSubtitle;
+    }
     const errorLine = phase === 'failed' ? firstErrorLine(output) : '';
     if (errorLine.length > 0) {
       return errorLine;
-    }
-    if (ownSubtitle != null) {
-      return ownSubtitle;
     }
     if (isMCPToolCall && mcpServerName) {
       return localize('com_ui_via_server', { 0: mcpServerName });
@@ -426,7 +427,7 @@ export default function ToolCall({
       return localize('com_ui_via_server', { 0: domain });
     }
     return undefined;
-  }, [phase, output, ownSubtitle, isMCPToolCall, mcpServerName, domain, localize]);
+  }, [phase, output, title, ownSubtitle, isMCPToolCall, mcpServerName, domain, localize]);
 
   /** Model-authored live label, streamed as the first args key (injected by
    *  the `tool_intents` capability); persists as the settled label.
@@ -494,7 +495,7 @@ export default function ToolCall({
       return intent;
     }
     /** Nothing says that it ran: a remote agent can report a call that still waits for approval. */
-    if (title != null && !output) {
+    if (title != null && output == null) {
       return title;
     }
     if (isMCPToolCall === true) {
@@ -593,7 +594,11 @@ export default function ToolCall({
                   domain={domain || undefined}
                 />
               ) : (
-                <ToolCallInfo input={args ?? ''} output={output} />
+                <ToolCallInfo
+                  input={args ?? ''}
+                  output={output}
+                  variant={title != null ? 'data' : 'default'}
+                />
               )}
               {note && <p className="text-text-secondary px-3 pb-3 text-xs">{note}</p>}
             </div>

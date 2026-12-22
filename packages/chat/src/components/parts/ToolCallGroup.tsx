@@ -185,6 +185,7 @@ export default function ToolCallGroup({
     let taskCheckCount = 0;
     let failedCount = 0;
     let cancelledCount = 0;
+    let unreportedCount = 0;
     let preparingCount = 0;
     let executingCount = 0;
 
@@ -213,6 +214,9 @@ export default function ToolCallGroup({
       if (tool.cancelled) {
         cancelledCount++;
       }
+      if (tool.unreported) {
+        unreportedCount++;
+      }
       if (!tool.name) {
         continue;
       }
@@ -234,6 +238,7 @@ export default function ToolCallGroup({
       taskCheckCount,
       failedCount,
       cancelledCount,
+      unreportedCount,
       preparingCount,
       executingCount,
       toolNameSummary,
@@ -574,9 +579,13 @@ export default function ToolCallGroup({
       }
       return singleToolLabel || localize('com_ui_used_one_tool');
     }
-    return localize(groupDone ? 'com_ui_ran_n_actions' : 'com_ui_running_n_actions', {
-      0: String(count),
-    });
+    if (!groupDone) {
+      return localize('com_ui_running_n_actions', { 0: String(count) });
+    }
+    return localize(
+      activitySummary.unreportedCount > 0 ? 'com_ui_n_actions' : 'com_ui_ran_n_actions',
+      { 0: String(count) },
+    );
   };
   /** The generated line wins over the generic category verb — but only once
    *  it exists. An unfilled label part leaves the block rendering exactly as
@@ -610,6 +619,16 @@ export default function ToolCallGroup({
           ? 'com_ui_one_action_cancelled'
           : 'com_ui_n_actions_cancelled',
         { 0: String(activitySummary.cancelledCount) },
+      ),
+    );
+  }
+  if (groupDone && count > 1 && activitySummary.unreportedCount > 0) {
+    groupDetailParts.push(
+      localize(
+        activitySummary.unreportedCount === 1
+          ? 'com_ui_one_action_unreported'
+          : 'com_ui_n_actions_unreported',
+        { 0: String(activitySummary.unreportedCount) },
       ),
     );
   }

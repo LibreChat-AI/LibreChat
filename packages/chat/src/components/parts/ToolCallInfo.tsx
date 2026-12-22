@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { cn, useLocalize } from '@librechat/client';
 import type { CSSProperties } from 'react';
+import type { OutputVariant } from '../../core/parts/output';
 import { hasToolParams } from '../../core/parts/params';
 import useExpandCollapse from './useExpandCollapse';
 import OutputRenderer from './OutputRenderer';
@@ -96,9 +97,11 @@ function InputRenderer({ input }: { input: string }) {
 export default function ToolCallInfo({
   input,
   output,
+  variant,
 }: {
   input: string;
   output?: string | null;
+  variant?: OutputVariant;
 }): React.JSX.Element {
   const localize = useLocalize();
   const [showParams, setShowParams] = useState(false);
@@ -108,7 +111,7 @@ export default function ToolCallInfo({
 
   return (
     <div className="w-full p-3">
-      {output && <OutputRenderer text={output} />}
+      {output && <OutputRenderer text={output} variant={variant} />}
       {output && hasParams && <div className="border-border-inset my-2 border-t" />}
       {hasParams && (
         <>
