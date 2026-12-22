@@ -20,6 +20,15 @@ import type { SettingDefinition } from 'librechat-data-provider';
 import type { OpenAI } from 'openai';
 import type * as t from '~/types';
 import {
+  PROMPT_CACHE_ADMIN_FIELDS,
+  PROMPT_CACHE_WIRE_FIELDS,
+  PROMPT_CACHE_LEVERS,
+  PROMPT_CACHE_KEY_LEVER,
+  PROMPT_CACHE_RETENTION_LEVER,
+  PROMPT_CACHE_EXPLICIT_LEVER,
+  isPromptCacheLeverDropped,
+} from './promptCache';
+import {
   sanitizeModelName,
   constructAzureURL,
   isCanonicalAzureURL,
@@ -28,14 +37,6 @@ import {
   constructAzureChatBasePath,
   constructAzureInstanceBasePath,
 } from '~/utils/azure';
-import {
-  PROMPT_CACHE_ADMIN_FIELDS,
-  PROMPT_CACHE_WIRE_FIELDS,
-  PROMPT_CACHE_LEVERS,
-  PROMPT_CACHE_KEY_LEVER,
-  PROMPT_CACHE_RETENTION_LEVER,
-  isPromptCacheLeverDropped,
-} from './promptCache';
 import { providerFromBaseURL } from '~/endpoints/custom/providers';
 import { isEnabled } from '~/utils/common';
 
@@ -1448,6 +1449,16 @@ export function getOpenAILLMConfig({
     !promptCacheKeyDropped
   ) {
     llmConfig.promptCacheKeyEnabled = true;
+    if (
+      firstPartyEndpoint &&
+      llmConfig.useResponsesApi === true &&
+      llmConfig.promptCacheExplicit !== true &&
+      modelKwargs.prompt_cache_options == null &&
+      !dropParams?.includes('promptCacheBreakpoint') &&
+      !isPromptCacheLeverDropped(PROMPT_CACHE_EXPLICIT_LEVER, dropParams)
+    ) {
+      llmConfig.promptCacheBreakpointAllowed = true;
+    }
     const scope = groupPromptCacheScope ?? promptCacheScope;
     if (scope != null) {
       llmConfig.promptCacheScope = scope as typeof promptCacheScope;
