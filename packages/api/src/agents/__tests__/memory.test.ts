@@ -531,6 +531,35 @@ describe('processMemory - GPT-5+ handling', () => {
     });
   });
 
+  it('should free the tokens of a deleted memory for the next save in the same run', async () => {
+    await processMemory({
+      res: mockRes as Response,
+      userId: 'test-user',
+      setMemory: mockSetMemory,
+      deleteMemory: mockDeleteMemory,
+      messages: [],
+      memory: 'Test memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      instructions: 'Test instructions',
+      tokenLimit: 20,
+      totalTokens: 20,
+      tokenCountsByKey: new Map([['preferences', 20]]),
+    });
+
+    const { Run } = jest.requireMock('@librechat/agents');
+    const [setMemoryTool, deleteMemoryTool] = (Run.create as jest.Mock).mock.calls[0][0].graphConfig
+      .tools;
+
+    const [, saved] = await Promise.all([
+      deleteMemoryTool.func({ key: ' preferences ' }),
+      setMemoryTool.func({ key: 'interests', value: 'Likes chess' }),
+    ]);
+
+    expect(mockDeleteMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'preferences' }));
+    expect(saved[0]).toBe('Memory set for key "interests" (11 tokens)');
+  });
+
   it('should remove temperature for GPT-5 models', async () => {
     await processMemory({
       res: mockRes as Response,
