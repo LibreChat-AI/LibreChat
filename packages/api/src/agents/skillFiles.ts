@@ -255,16 +255,26 @@ async function collectSkillUploadFiles(
     }
     signal.throwIfAborted();
   }
+  let complete = true;
   for (const [index, result] of streamResults.entries()) {
     if (result.status === 'fulfilled' && result.value) {
       filesToUpload.push(result.value);
     } else if (result.status === 'rejected') {
+      complete = false;
       /* The path belongs in the message: the default console format drops metadata. */
       logger.error(
         `[primeSkillFiles] Failed to get stream for "${skillFiles[index].relativePath}":`,
         getSafeErrorMetadata(result.reason),
       );
     }
+  }
+
+  /* A file that fails to open leaves nothing to upload, so the skill counts as not loaded. */
+  if (!complete) {
+    for (const file of filesToUpload) {
+      destroySkillUploadStream(file.stream);
+    }
+    return [];
   }
 
   return filesToUpload;

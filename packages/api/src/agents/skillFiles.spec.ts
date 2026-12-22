@@ -1099,7 +1099,7 @@ describe('primeSkillFiles — resource identity propagation', () => {
     jest.clearAllMocks();
   });
 
-  it('names the file whose stream failed and uploads the rest of the bundle', async () => {
+  it('names the file whose stream failed and reports the skill as not loaded', async () => {
     const missingPathError = Object.assign(new Error('ENOENT: /srv/skills/secret/missing.dotx'), {
       code: 'ENOENT',
     });
@@ -1131,17 +1131,36 @@ describe('primeSkillFiles — resource identity propagation', () => {
 
     const result = await primeSkillFiles(deps);
 
-    const { files } = (deps.batchUploadCodeEnvFiles as jest.Mock).mock.calls[0][0];
-    expect(files.map((file: { filename: string }) => file.filename)).toEqual([
-      'skills/brand-guidelines/SKILL.md',
-      'skills/brand-guidelines/references/style.md',
-    ]);
-    expect(result?.storage_session_id).toBe('session-fresh');
+    expect(result).toBeNull();
+    expect(deps.batchUploadCodeEnvFiles).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalledWith(
       '[primeSkillFiles] Failed to get stream for "masters/missing.dotx":',
       { type: 'Error' },
     );
+  });
+
+  it('loads the rest of a bundle when a file sits on storage without downloads', async () => {
+    const deps = makeSkillFilesDeps({
+      skillFiles: ['missing', 'style'].map((name) => ({
+        relativePath: `references/${name}.md`,
+        filename: `${name}.md`,
+        filepath: `/storage/${name}.md`,
+        source: name === 'missing' ? 'no_download' : 'local',
+        bytes: 5,
+      })),
+      getStrategyFunctions: jest.fn((source: string) =>
+        source === 'no_download'
+          ? {}
+          : { getDownloadStream: jest.fn(async () => Readable.from(Buffer.from('style'))) },
+      ),
+    });
+
+    const result = await primeSkillFiles(deps);
+
+    expect(result?.files.map((file) => file.name)).toEqual([
+      'skills/brand-guidelines/references/style.md',
+    ]);
   });
 
   it('fresh-upload path: emits resource_id=skill._id, kind=skill, version on each file', async () => {
