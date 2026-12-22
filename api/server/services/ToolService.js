@@ -902,16 +902,14 @@ async function loadToolDefinitionsWrapper({
     });
 
     for (const [actionIndex, action] of actionSets.entries()) {
-      const { domain, spec } = domainResults[actionIndex];
+      const { domain, spec, refusal } = domainResults[actionIndex];
       const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
 
       const legacyDomain = legacyDomainEncode(action.metadata.domain);
       const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
       if (!spec) {
-        logger.warn(
-          `[Actions] Action "${action.action_id}" has an invalid or disallowed destination`,
-        );
+        logger.warn(refusal);
         continue;
       }
 
@@ -2214,15 +2212,13 @@ async function loadActionToolsForExecution({
   for (let index = 0; index < actionSets.length; index++) {
     const action = actionSets[index];
     const storedAction = storedActions[index];
-    const { domain, spec } = domainResults[index];
+    const { domain, spec, refusal } = domainResults[index];
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
     const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
     if (!spec) {
-      logger.warn(
-        `[Actions] Action "${action.action_id}" has an invalid or disallowed destination`,
-      );
+      logger.warn(refusal);
       continue;
     }
 

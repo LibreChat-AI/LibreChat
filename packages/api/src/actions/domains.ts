@@ -1,5 +1,6 @@
 import { validateActionDomain, validateAndParseOpenAPISpec } from 'librechat-data-provider';
 import type { ValidationResult } from 'librechat-data-provider';
+import { getActionRefusalKey } from '~/auth/domain';
 
 type ActionDestination = {
   origin: string;
@@ -46,6 +47,20 @@ export interface ActionDomainResolution {
   /** Encoded domain used to build tool names. */
   domain: string;
   spec?: ActionDestination['spec'];
+  /** Set without a `spec`: why the action is left out, for the server log. */
+  refusal?: string;
+}
+
+/** Names the origin only: a spec's server URL can hold a path, a query or credentials. */
+function describeRefusal(
+  id: string | undefined,
+  origin: string | undefined,
+  allowedDomains?: string[] | null,
+): string {
+  const action = `[Actions] Action "${id ?? 'unknown'}" was left out`;
+  return origin
+    ? `${action}: ${origin} is not allowed by ${getActionRefusalKey(origin, allowedDomains)} in librechat.yaml`
+    : `${action}: its OpenAPI spec is missing or invalid, or names another server than its domain`;
 }
 
 /**
@@ -54,7 +69,10 @@ export interface ActionDomainResolution {
  * Results keep the order of `actionSets`; a rejected check rejects the whole call.
  */
 export function resolveActionDomains(
-  actionSets: Array<{ metadata: { domain: string; raw_spec?: string | null } }>,
+  actionSets: Array<{
+    action_id?: string;
+    metadata: { domain: string; raw_spec?: string | null };
+  }>,
   deps: ActionDomainDeps,
 ): Promise<ActionDomainResolution[]> {
   const { allowedDomains, allowedAddresses, domainParser, isActionDomainAllowed } = deps;
@@ -68,7 +86,12 @@ export function resolveActionDomains(
         domainParser(action.metadata.domain, true),
         destination && isActionDomainAllowed(destination.origin, allowedDomains, allowedAddresses),
       ]);
-      return allowed && destination ? { domain, spec: destination.spec } : { domain };
+      return allowed && destination
+        ? { domain, spec: destination.spec }
+        : {
+            domain,
+            refusal: describeRefusal(action.action_id, destination?.origin, allowedDomains),
+          };
     }),
   );
 }

@@ -289,6 +289,50 @@ export function getEffectivePort(
   return normalizePort(port ? port : defaultPortForProtocol(protocol));
 }
 
+/** Whether a rule of an allowed-domains list covers the domain, by host, protocol and port. */
+function matchesAllowedDomains(
+  inputSpec: ParsedDomainSpec,
+  allowedDomains: string[],
+  supportedProtocols: SupportedProtocol[],
+): boolean {
+  for (const allowedDomain of allowedDomains) {
+    const allowedSpec = parseDomainSpec(allowedDomain);
+    if (!allowedSpec) {
+      continue;
+    }
+
+    // Skip allowedDomains with unsupported protocols for this context
+    if (allowedSpec.protocol !== null && !supportedProtocols.includes(allowedSpec.protocol)) {
+      continue;
+    }
+
+    // Check hostname match (with wildcard support)
+    if (!hostnameMatches(inputSpec.hostname, allowedSpec)) {
+      continue;
+    }
+
+    // If allowedSpec has protocol restriction, input must match
+    if (allowedSpec.protocol !== null) {
+      // Input must have protocol specified to match a protocol-restricted rule
+      if (inputSpec.protocol === null || inputSpec.protocol !== allowedSpec.protocol) {
+        continue;
+      }
+    }
+
+    // If allowedSpec has explicit port restriction, input must have matching explicit port
+    if (allowedSpec.explicitPort) {
+      // Input must also have an explicit port that matches
+      if (!inputSpec.explicitPort || inputSpec.port !== allowedSpec.port) {
+        continue;
+      }
+    }
+
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Core domain validation logic with configurable protocol support.
  * SECURITY: Applies the address policy even when a domain rule matches.
@@ -324,42 +368,7 @@ async function isDomainAllowedCore(
   }
 
   /** When allowedDomains is configured, check against the list with protocol/port matching */
-  for (const allowedDomain of allowedDomains) {
-    const allowedSpec = parseDomainSpec(allowedDomain);
-    if (!allowedSpec) {
-      continue;
-    }
-
-    // Skip allowedDomains with unsupported protocols for this context
-    if (allowedSpec.protocol !== null && !supportedProtocols.includes(allowedSpec.protocol)) {
-      continue;
-    }
-
-    // Check hostname match (with wildcard support)
-    if (!hostnameMatches(inputSpec.hostname, allowedSpec)) {
-      continue;
-    }
-
-    // If allowedSpec has protocol restriction, input must match
-    if (allowedSpec.protocol !== null) {
-      // Input must have protocol specified to match a protocol-restricted rule
-      if (inputSpec.protocol === null || inputSpec.protocol !== allowedSpec.protocol) {
-        continue;
-      }
-    }
-
-    // If allowedSpec has explicit port restriction, input must have matching explicit port
-    if (allowedSpec.explicitPort) {
-      // Input must also have an explicit port that matches
-      if (!inputSpec.explicitPort || inputSpec.port !== allowedSpec.port) {
-        continue;
-      }
-    }
-
-    return safeAddress();
-  }
-
-  return false;
+  return matchesAllowedDomains(inputSpec, allowedDomains, supportedProtocols) && safeAddress();
 }
 
 /**
@@ -378,6 +387,21 @@ export async function isActionDomainAllowed(
     return false;
   }
   return isDomainAllowedCore(domain, allowedDomains, HTTP_PROTOCOLS, allowedAddresses);
+}
+
+/**
+ * The setting that refused an Action origin `isActionDomainAllowed` turned down: the domain list
+ * when it has rules and none covers the origin, otherwise the private-address block. No DNS.
+ */
+export function getActionRefusalKey(
+  origin: string,
+  allowedDomains?: string[] | null,
+): 'actions.allowedDomains' | 'actions.allowedAddresses' {
+  const inputSpec = parseDomainSpec(origin);
+  const listed =
+    !allowedDomains?.length ||
+    (inputSpec != null && matchesAllowedDomains(inputSpec, allowedDomains, HTTP_PROTOCOLS));
+  return listed ? 'actions.allowedAddresses' : 'actions.allowedDomains';
 }
 
 /**

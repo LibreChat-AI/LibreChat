@@ -57,7 +57,10 @@ describe('resolveActionDomains', () => {
 
     expect(await pending).toEqual([
       { domain: 'enc_https://a.example', spec: expect.any(Object) },
-      { domain: 'enc_https://b.example' },
+      {
+        domain: 'enc_https://b.example',
+        refusal: expect.stringContaining('https://b.example:443'),
+      },
       { domain: 'enc_https://c.example', spec: expect.any(Object) },
     ]);
     expect(isActionDomainAllowed).toHaveBeenCalledWith(
@@ -87,6 +90,41 @@ describe('resolveActionDomains', () => {
       expect(denied.spec).toBeUndefined();
     },
   );
+
+  it.each([
+    ['https://93.184.216.34', ['https://a.example'], 'https://93.184.216.34:443', 'allowedDomains'],
+    ['http://10.0.0.5', ['10.0.0.5'], 'http://10.0.0.5:80', 'allowedAddresses'],
+    ['http://10.0.0.5', undefined, 'http://10.0.0.5:80', 'allowedAddresses'],
+  ])(
+    'names the origin of %s and the setting that refused it',
+    async (domain, list, origin, key) => {
+      const url = `${domain.replace('://', '://user:hunter2@')}/private/path?key=hunter2`;
+      const [{ spec, refusal }] = await resolveActionDomains(
+        [{ action_id: 'act1', metadata: { domain, raw_spec: rawSpec(url) } }],
+        { allowedDomains: list, domainParser, isActionDomainAllowed },
+      );
+
+      expect(spec).toBeUndefined();
+      expect(refusal).toBe(
+        `[Actions] Action "act1" was left out: ${origin} is not allowed by actions.${key} in librechat.yaml`,
+      );
+    },
+  );
+
+  it('says when the spec is the problem, without repeating it', async () => {
+    const [{ refusal }] = await resolveActionDomains(
+      [
+        {
+          action_id: 'act1',
+          metadata: { domain: 'https://a.example', raw_spec: rawSpec('https://b.example/secret') },
+        },
+      ],
+      { domainParser, isActionDomainAllowed },
+    );
+
+    expect(refusal).toContain('Action "act1" was left out: its OpenAPI spec');
+    expect(refusal).not.toMatch(/example|secret/);
+  });
 
   it('returns an empty list for no actions', async () => {
     const isActionDomainAllowed = jest.fn();
