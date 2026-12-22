@@ -3,6 +3,7 @@ import { logger, scopedCacheKey } from '@librechat/data-schemas';
 import {
   Time,
   getSpeechText,
+  extractEnvVariable,
   findLastSeparatorIndex,
   MAX_TTS_PREFETCH_CHUNKS,
   isSpeechProviderConfigured,
