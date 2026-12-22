@@ -34,12 +34,12 @@ jest.mock('@librechat/api', () => ({
     type: error instanceof Error ? 'Error' : 'UnknownError',
     ...(Number.isInteger(error?.response?.status) && { status: error.response.status }),
   })),
-  applyAxiosProxyConfig: jest.fn(),
+  getSpeechTransport: jest.fn(),
   resolveConfigSecret: jest.fn((value) => value),
   /* Real OpenAI STT request preparation and language validation logic. */
   getValidatedLanguageCode: jest.requireActual('@librechat/api').getValidatedLanguageCode,
   prepareOpenAISTTRequest: jest.requireActual('@librechat/api').prepareOpenAISTTRequest,
-  applySSRFSafeAgentIfDirect: jest.fn(),
+  applySpeechTransport: jest.fn(),
   contentFilterBlockResponse: jest.fn((finding) => ({
     error: 'content_filter_block',
     message: 'Submitted content contains a protected value. Remove it and try again.',

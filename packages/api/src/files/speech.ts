@@ -10,9 +10,11 @@ import {
   DEFAULT_TTS_PREFETCH_CHUNKS,
 } from 'librechat-data-provider';
 import type { TMessage, TCustomConfig } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { AxiosRequestConfig } from 'axios';
 import type { Readable } from 'node:stream';
 import type { Response } from 'express';
-import type { RequestUser } from '~/types';
+import type { RequestUser, SpeechTransport } from '~/types';
 import {
   isClientDisconnect,
   logAxiosError,
@@ -20,10 +22,48 @@ import {
   PrefetchCanceledError,
   addConfiguredHeaders,
 } from '~/utils';
+import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
+import { guardStoredRequest } from '~/endpoints/address';
 import { sendOpenIDReauthResponse } from '~/utils/oidc';
+import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
 
 const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
+
+type SpeechHost = { url?: string; instanceName?: string };
+
+/** `appConfig.config` is librechat.yaml itself; `appConfig.speech` has stored overrides merged in. */
+export function getSpeechTransport(
+  appConfig: Pick<AppConfig, 'config' | 'speech'> | undefined,
+  section: 'stt' | 'tts',
+  provider: string,
+): SpeechTransport {
+  const find = (config?: Partial<Record<string, unknown>>) =>
+    config?.[provider] as SpeechHost | undefined;
+  const host = find(appConfig?.speech?.[section]);
+  const operator = find(appConfig?.config?.speech?.[section]);
+  return {
+    allowedAddresses: appConfig?.speech?.[section]?.allowedAddresses,
+    operatorHost:
+      operator != null &&
+      operator.url === host?.url &&
+      operator.instanceName === host?.instanceName,
+  };
+}
+
+/** Behind a proxy, only a host the operator set may be left for the proxy to resolve. */
+export function applySpeechTransport(
+  config: AxiosRequestConfig,
+  url: string,
+  { allowedAddresses, operatorHost }: SpeechTransport = {},
+): void {
+  if (operatorHost) {
+    applyAxiosProxyConfig(config, url);
+  } else {
+    guardStoredRequest(config, url, allowedAddresses);
+  }
+  applySSRFSafeAgentIfDirect(config, url, allowedAddresses);
+}
 
 export interface OpenAITTSSchema {
   url?: string;

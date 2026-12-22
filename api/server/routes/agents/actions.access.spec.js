@@ -1,3 +1,4 @@
+const dns = require('node:dns');
 const express = require('express');
 const mongoose = require('mongoose');
 const request = require('supertest');
@@ -92,6 +93,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  /** Saving an Action looks up its host, and these names are not real. */
+  jest.spyOn(dns.promises, 'lookup').mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   for (const model of ['Agent', 'MCPServer', 'Action', 'AclEntry', 'User', 'Token']) {
     await mongoose.models[model].deleteMany({});
   }

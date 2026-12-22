@@ -211,6 +211,8 @@ export type ParsedServerConfig = MCPOptions & {
   dbId?: string;
   /** Origin of this server definition — determines trust level and placeholder resolution */
   source?: MCPServerSource;
+  /** Set by the registry when `proxy` is not the value librechat.yaml gives this server. */
+  storedProxy?: boolean;
   /** True if access is only via agent (not directly shared with user) */
   consumeOnly?: boolean;
   /** Ids of the agents that give this user the server, set with `consumeOnly` on a single lookup. */
