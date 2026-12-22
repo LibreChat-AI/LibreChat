@@ -125,6 +125,7 @@ export default function FileRow({
               <div key={fileIndex} className="flex max-w-full shrink-0">
                 {isImage ? (
                   <Image
+                    alt={file.filename || undefined}
                     url={getPreviewUrl(file.file_id) ?? file.preview ?? file.filepath}
                     onDelete={handleDelete}
                     progress={file.progress}
