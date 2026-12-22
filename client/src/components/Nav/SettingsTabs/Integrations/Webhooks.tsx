@@ -105,6 +105,7 @@ export default function Webhooks({
                 surface="transparent"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                resultCount={shown.length}
               />
             )}
             {list.isLoading && (

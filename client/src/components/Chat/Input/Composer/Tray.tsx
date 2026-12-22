@@ -1,8 +1,10 @@
 import { memo } from 'react';
+import { LiveStatus } from '@librechat/client';
 import { ComposerTray } from '@librechat/chat/components';
 import type { ComposerTrayProps } from '@librechat/chat/components';
 import type { TConversation } from 'librechat-data-provider';
 import { useFileHandlingNoChatContext } from '~/hooks';
+import useUploadStatus from './useUploadStatus';
 
 interface TrayProps extends Omit<ComposerTrayProps, 'abortUpload'> {
   conversation: TConversation | null;
@@ -18,12 +20,17 @@ function Tray({ conversation, ...props }: TrayProps) {
     conversation,
   });
 
+  const uploadStatus = useUploadStatus(props.files);
+
   return (
-    <ComposerTray
-      {...props}
-      abortUpload={abortUpload}
-      resetKey={conversation?.conversationId ?? undefined}
-    />
+    <>
+      <LiveStatus message={uploadStatus} />
+      <ComposerTray
+        {...props}
+        abortUpload={abortUpload}
+        resetKey={conversation?.conversationId ?? undefined}
+      />
+    </>
   );
 }
 

@@ -351,6 +351,10 @@ export default function ProjectsView() {
       label={localize('com_ui_search_projects')}
       value={search}
       onChange={(event) => setSearch(event.target.value)}
+      resultCount={
+        isSearchPending || showSkeleton || showError || isPreviousData ? undefined : projects.length
+      }
+      hasMoreResults={(hasNextPage === true && shown !== 'shared') || isSharedCut}
       containerClassName="min-w-0 flex-1"
       className="min-w-0"
       size={workspace ? 'default' : 'sm'}
