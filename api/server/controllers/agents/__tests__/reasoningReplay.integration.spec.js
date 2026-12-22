@@ -279,7 +279,7 @@ describe('reasoning replay across the MongoDB boundary and signature fallback', 
       clientOptions: {
         model: fixtures.anthropic.model,
         apiKey: 'test-key',
-        thinking: { type: 'enabled', budget_tokens: 1024 },
+        thinking: { type: 'adaptive' },
       },
     });
     const anthropicOpts = anthropicRun.Graph.agentContexts.get('agent-anthropic').clientOptions;
