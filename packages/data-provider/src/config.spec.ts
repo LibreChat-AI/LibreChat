@@ -4738,6 +4738,30 @@ describe('custom endpoint freeOfCharge schema', () => {
   });
 });
 
+describe('custom endpoint bearerAuth schema', () => {
+  const baseEndpoint = {
+    name: 'Claude-Gateway',
+    provider: 'anthropic' as const,
+    apiKey: 'user_provided',
+    baseURL: 'https://gateway.example.com',
+    models: { default: ['claude-sonnet-4-5'] },
+  };
+
+  it('accepts bearerAuth when true, false, or omitted', () => {
+    expect(endpointSchema.parse({ ...baseEndpoint, bearerAuth: true }).bearerAuth).toBe(true);
+    expect(endpointSchema.parse({ ...baseEndpoint, bearerAuth: false }).bearerAuth).toBe(false);
+    expect(endpointSchema.parse(baseEndpoint).bearerAuth).toBeUndefined();
+  });
+
+  it('rejects non-boolean bearerAuth values', () => {
+    for (const invalid of ['bearer', 'true', 1, null]) {
+      expect(endpointSchema.safeParse({ ...baseEndpoint, bearerAuth: invalid }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
 describe('speech.stt.openai language and extraParams schema', () => {
   const baseOpenAI = {
     apiKey: 'sk-test',

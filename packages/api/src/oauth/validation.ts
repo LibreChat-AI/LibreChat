@@ -1,5 +1,6 @@
 import { AuthTypeEnum } from 'librechat-data-provider';
 
+import { actionOriginWithPort } from '~/actions/domains';
 import { isActionDomainAllowed } from '~/auth';
 
 type ActionOAuthEndpointField = 'authorization_url' | 'client_url';
@@ -40,7 +41,9 @@ export async function validateActionOAuthEndpoint(
     invalidActionOAuth(fieldName, 'only HTTPS endpoint URLs are permitted.');
   }
 
-  if (!(await isActionDomainAllowed(url, allowedDomains, allowedAddresses))) {
+  /** The port is spelled out, as for the action's API host, so a rule naming 443 covers it. */
+  const origin = actionOriginWithPort(url);
+  if (!(await isActionDomainAllowed(origin, allowedDomains, allowedAddresses))) {
     invalidActionOAuth(fieldName, 'endpoint URL is not allowed.');
   }
 }

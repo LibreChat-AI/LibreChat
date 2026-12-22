@@ -79,6 +79,8 @@ export type OAIClientOptions = Omit<OpenAIClientOptions, 'verbosity'> & {
    * Endpoint policy allows a deterministic `prompt_cache_key` on this request.
    */
   promptCacheKeyEnabled?: boolean;
+  /** Resolved before the run knows whether it can build a stable prefix. */
+  promptCacheBreakpointAllowed?: boolean;
   /**
    * Partition the synthesized key carries. Read by `createRun` alongside the
    * flag above and, like it, removed before the request is sent.

@@ -31,9 +31,10 @@ import {
   getClaudeHeaders,
 } from './helpers';
 import { createAnthropicVertexClient, getVertexDeploymentName } from './vertex';
+import { filterUnshadowedHeaders, mergeHeaders } from '~/utils/headers';
+import { createAnthropicBearerClientFactory } from './bearer';
 import { createSSRFSafeUndiciConnect } from '~/auth';
 import { getProxyDispatcher } from '~/utils/proxy';
-import { mergeHeaders } from '~/utils/headers';
 
 const WEB_SEARCH_BETA = 'web-search-2025-03-05';
 
@@ -202,6 +203,8 @@ function getLLMConfig(
     apiKey = credentials[AuthKeys.ANTHROPIC_API_KEY] ?? null;
   }
 
+  const isBearerAuth = !vertex && options.bearerAuth === true;
+
   if (vertex) {
     // Vertex AI configuration - use custom client with optional YAML config
     // Map the visible model name to the actual deployment name for Vertex AI
@@ -217,8 +220,12 @@ function getLLMConfig(
     requestOptions.createClient = () =>
       createAnthropicVertexClient(vertex, requestOptions.clientOptions, options.vertexOptions);
   } else if (apiKey) {
-    // Direct API configuration
-    requestOptions.apiKey = apiKey;
+    if (isBearerAuth) {
+      requestOptions.createClient = createAnthropicBearerClientFactory(apiKey);
+    } else {
+      // Direct API configuration
+      requestOptions.apiKey = apiKey;
+    }
   } else {
     throw new Error(
       'Invalid credentials provided. Please provide either a valid Anthropic API key or service account credentials for Vertex AI.',
@@ -367,6 +374,10 @@ function getLLMConfig(
         return;
       }
 
+      if (param === 'createClient' && isBearerAuth) {
+        return;
+      }
+
       if (param in requestOptions) {
         delete requestOptions[param as keyof AnthropicClientOptions];
       }
@@ -453,17 +464,27 @@ function getLLMConfig(
     );
   }
 
+  if (isBearerAuth) {
+    delete requestOptions.apiKey;
+  }
+
   /**
    * Attach admin-configured custom headers (e.g. AI-gateway metadata) beneath
    * the provider-managed headers above, so beta/protocol headers always win.
    * Placeholders are kept intact here and resolved at request time.
+   * When Bearer auth is enabled, exclude colliding `Authorization` and
+   * `x-api-key` headers so the selected Bearer token stays authoritative and
+   * `x-api-key` is never sent.
    */
-  if (options.headers && Object.keys(options.headers).length > 0 && !shouldDropClientOptions) {
+  const configuredHeaders = isBearerAuth
+    ? filterUnshadowedHeaders({ Authorization: '', 'x-api-key': '' }, options.headers)
+    : options.headers;
+  if (configuredHeaders && Object.keys(configuredHeaders).length > 0 && !shouldDropClientOptions) {
     if (!requestOptions.clientOptions) {
       requestOptions.clientOptions = {};
     }
     requestOptions.clientOptions.defaultHeaders = mergeHeaders(
-      options.headers,
+      configuredHeaders,
       requestOptions.clientOptions.defaultHeaders as Record<string, string> | undefined,
     );
   }

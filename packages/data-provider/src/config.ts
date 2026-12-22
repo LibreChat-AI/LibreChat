@@ -191,6 +191,14 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.google.baseURL',
   'endpoints.catalogModelsTtlMs',
   'marketplace.enabled',
+  // Only the deployment operator can exempt private destinations from outbound checks.
+  'actions.allowedAddresses',
+  'mcpSettings.allowedAddresses',
+  'webSearch.allowedAddresses',
+  'speech.tts.allowedAddresses',
+  'speech.stt.allowedAddresses',
+  'endpoints.allowedAddresses',
+  'ocr.allowedAddresses',
 ] as const;
 /** Fields the server derives from another librechat.yaml field, which no config document writes:
  * the merge leaves a document's value or tombstone there out and derives them itself, and writes
@@ -907,6 +915,8 @@ const visionSchema = z.boolean().optional();
 
 export const modelConfigSchema = z
   .object({
+    /** Only explicitly declared Standard PAYG deployments support GPT-5.6 cache markers. */
+    deploymentType: z.enum(['standard', 'provisioned']).optional(),
     deploymentName: z.string().optional(),
     version: z.string().optional(),
     /**
@@ -3682,6 +3692,13 @@ export const endpointSchema = baseEndpointSchema.merge(
      * OpenAI-compatible endpoints.
      */
     provider: z.literal(EModelEndpoint.anthropic).optional(),
+    /**
+     * Sends the endpoint's resolved API key (operator or user-provided) as
+     * `Authorization: Bearer <key>` instead of `x-api-key` on native Anthropic
+     * (`provider: anthropic`) custom endpoints. Default (omitted or `false`)
+     * keeps `x-api-key`. Ignored for OpenAI-compatible custom endpoints.
+     */
+    bearerAuth: z.boolean().optional(),
     headers: z.record(z.string(), z.string()).optional(),
     addParams: addParamsSchema.optional(),
     dropParams: z.array(z.string()).optional(),
