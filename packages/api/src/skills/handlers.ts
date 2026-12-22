@@ -156,6 +156,9 @@ export interface SkillsHandlersDeps
   /** Storage strategy resolver — returns stream/URL helpers keyed by source. */
   getStrategyFunctions: (source: string) => Partial<StrategyFunctions>;
 
+  /** Builds a `Content-Disposition` value that is valid for a file name in any script. */
+  getContentDisposition: (filename: string, disposition: 'inline' | 'attachment') => string;
+
   /** ObjectId validation helper from data-schemas. */
   isValidObjectIdString: (value: unknown) => boolean;
 }
@@ -1247,12 +1250,11 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       // with access to the user's session). Images stay inline for <img> rendering.
       if (req.query.raw === 'true') {
         const isImageMime = SAFE_INLINE_MIMES.has(file.mimeType);
-        const safeName = file.filename.replace(/["\\\n\r]/g, '_');
         res.setHeader('Content-Type', file.mimeType);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader(
           'Content-Disposition',
-          `${isImageMime ? 'inline' : 'attachment'}; filename="${safeName}"`,
+          deps.getContentDisposition(file.filename, isImageMime ? 'inline' : 'attachment'),
         );
         const stream = await strategy.getDownloadStream(req, resolveDownloadPath(file));
         stream.on('error', (err: Error) => {
