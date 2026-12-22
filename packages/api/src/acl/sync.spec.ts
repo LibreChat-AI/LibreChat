@@ -113,6 +113,40 @@ describe('createEntraGroupSync', () => {
     );
   });
 
+  it('clears only managed memberships when the directory reports no groups', async () => {
+    const { deps } = makeDeps({
+      includeOwners: true,
+      findGroupsByMemberId: jest.fn().mockResolvedValue([
+        { _id: 'obj-managed', idOnTheSource: 'g-managed' },
+        { _id: 'obj-other', idOnTheSource: 'g-other' },
+      ]),
+    });
+
+    await createEntraGroupSync(deps)(user, 'token', null, new Set(['g-managed']));
+
+    expect(deps.bulkUpdateGroups).toHaveBeenCalledWith(
+      { _id: { $in: ['obj-managed'] }, source: 'entra', memberIds: 'entra-user-1' },
+      { $pullAll: { memberIds: ['entra-user-1'] } },
+      {},
+    );
+  });
+
+  it.each(['getUserEntraGroups', 'getUserOwnedEntraGroups'] as const)(
+    'keeps every membership when %s fails',
+    async (lookup) => {
+      const { deps } = makeDeps({
+        includeOwners: true,
+        getUserEntraGroups: jest.fn().mockResolvedValue(['g-member']),
+        getUserOwnedEntraGroups: jest.fn().mockResolvedValue(['g-owned']),
+        findGroupsByMemberId: jest.fn().mockResolvedValue([{ _id: 'obj-1', idOnTheSource: 'g1' }]),
+        [lookup]: jest.fn().mockRejectedValue(new Error('directory unavailable')),
+      });
+
+      await expect(createEntraGroupSync(deps)(user, 'token')).resolves.toBeUndefined();
+      expect(deps.bulkUpdateGroups).not.toHaveBeenCalled();
+    },
+  );
+
   it('logs and swallows errors so authentication is not blocked', async () => {
     const boom = new Error('transient db outage');
     const { deps, logger } = makeDeps({
