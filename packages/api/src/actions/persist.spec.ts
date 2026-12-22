@@ -24,11 +24,17 @@ function store() {
   const signIns = new Set(['oauth', 'oauth_refresh']);
   const deps: PersistActionDeps<Refs, typeof action> = {
     updateAgent: async (query, data) => {
+      if (Object.keys(query).some((key) => key.startsWith('$'))) {
+        throw new Error('an update operator is not a filter');
+      }
       const stale = query.updatedAt && query.updatedAt.getTime() !== agent.updatedAt?.getTime();
       if (stale || (query.tools && String(query.tools) !== String(agent.tools))) {
         throw new Error('changed');
       }
-      return { ...Object.assign(agent, data, { updatedAt: new Date(++revision) }) };
+      const written = { ...Object.assign(agent, data, { updatedAt: new Date(++revision) }) };
+      /* Like the real method, which adds its own operators to the object it is given. */
+      Object.assign(data, { $push: { versions: written } });
+      return written;
     },
     updateAction: async (_query, data) => Object.assign(action, data.metadata),
     deleteAction: async () => undefined,
@@ -65,6 +71,17 @@ describe('persistAgentAction', () => {
     expect(signIns.size).toBe(2);
   });
 
+  it('restores the agent when the action write fails', async () => {
+    const { agent, deps } = store();
+    deps.updateAction = async () => {
+      throw new Error('db down');
+    };
+
+    await expect(persistAgentAction(params, deps)).rejects.toThrow('db down');
+
+    expect(agent).toMatchObject(previous);
+  });
+
   it('keeps a change someone else made while the action write was failing', async () => {
     const { agent, deps } = store();
     deps.updateAction = async () => {
@@ -80,11 +97,15 @@ describe('persistAgentAction', () => {
   it('keeps a later save that wrote the same references', async () => {
     const { agent, deps } = store();
     deps.updateAction = async () => {
-      await deps.updateAgent({ id: 'agent' }, params.next, {
-        updatingUserId: 'other',
-        forceVersion: true,
-        preserveMCPAccess: true,
-      });
+      await deps.updateAgent(
+        { id: 'agent' },
+        { ...params.next },
+        {
+          updatingUserId: 'other',
+          forceVersion: true,
+          preserveMCPAccess: true,
+        },
+      );
       throw new Error('db down');
     };
 

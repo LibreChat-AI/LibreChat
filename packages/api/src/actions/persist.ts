@@ -62,11 +62,13 @@ export async function persistAgentAction<TAgent, TAction>(
     preserveMCPAccess: true,
   } as const;
   const data = { action_id: actionId, ...record };
+  /** `updateAgent` adds its own operators to the object it is given, so each write gets a copy. */
+  const writeAgent = () => deps.updateAgent({ id: agentId }, { ...next }, options);
 
   if (isNew) {
     const action = await deps.updateAction(query, data);
     try {
-      const agent = await deps.updateAgent({ id: agentId }, next, options);
+      const agent = await writeAgent();
       return { agent, action };
     } catch (error) {
       await attempt('remove the unused action', () => deps.deleteAction(query));
@@ -74,7 +76,7 @@ export async function persistAgentAction<TAgent, TAction>(
     }
   }
 
-  const agent = await deps.updateAgent({ id: agentId }, next, options);
+  const agent = await writeAgent();
   try {
     /* The order matters. Sign-ins go after the agent write, so a refused save signs nobody out,
      * and before the action write, so none is stored beside a target it was not issued for. */
@@ -88,8 +90,8 @@ export async function persistAgentAction<TAgent, TAction>(
     const { updatedAt } = (agent ?? {}) as { updatedAt?: Date };
     await attempt('restore the agent', () =>
       deps.updateAgent(
-        { id: agentId, ...next, ...(updatedAt && { updatedAt }) },
-        previous,
+        { id: agentId, tools: next.tools, actions: next.actions, ...(updatedAt && { updatedAt }) },
+        { ...previous },
         options,
       ),
     );

@@ -358,6 +358,29 @@ describe('Action writes and agent-mediated MCP access', () => {
     }
   });
 
+  it('restores the agent when the write of an existing action fails', async () => {
+    const action = await createOAuthAction();
+    const before = await db.getAgent({ id: agent.id });
+    const write = jest
+      .spyOn(db, 'updateAction')
+      .mockRejectedValueOnce(new Error('fixture failure'));
+    try {
+      const response = await request(app)
+        .post(`/api/agents/actions/${agent.id}`)
+        .send({
+          action_id: action.action_id,
+          functions: [{ function: { name: 'other' } }],
+          metadata: oauthMetadata,
+        });
+      expect(response.status).toBe(500);
+      const stored = await db.getAgent({ id: agent.id });
+      expect(stored.tools).toEqual(before.tools);
+      expect(stored.actions).toEqual(before.actions);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it('rejects protected action headers at save time', async () => {
     const spec = (name) =>
       JSON.stringify({
