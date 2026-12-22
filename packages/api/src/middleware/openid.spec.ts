@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { logger } from '@librechat/data-schemas';
 import type { AppConfig, IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Agent, TConversation } from 'librechat-data-provider';
@@ -473,28 +474,35 @@ describe('createSpeechOpenIDTokenRefresh', () => {
     expect(provider).not.toHaveBeenCalled();
   });
 
-  it('passes OpenIDReauthRequiredError to next when speech refresh fails', async () => {
-    const { run } = setupSpeech('stt', async () => {
-      throw new Error('refresh revoked');
-    });
-    const req = {
-      method: 'POST',
-      user: makeUser(),
-      authStrategy: 'openidJwt',
-      config: {
-        speech: {
-          stt: {
-            openai: {
-              apiKey: 'sk-provider',
-              model: 'whisper-1',
-              headers: { 'x-user-token': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+  it('passes OpenIDReauthRequiredError to next and unlinks staged audio when STT refresh fails', async () => {
+    const unlink = jest.spyOn(fs.promises, 'unlink').mockResolvedValue(undefined);
+    try {
+      const { run } = setupSpeech('stt', async () => {
+        throw new Error('refresh revoked');
+      });
+      const req = {
+        method: 'POST',
+        user: makeUser(),
+        authStrategy: 'openidJwt',
+        file: { path: '/tmp/staged-dictation.webm', mimetype: 'audio/webm' },
+        config: {
+          speech: {
+            stt: {
+              openai: {
+                apiKey: 'sk-provider',
+                model: 'whisper-1',
+                headers: { 'x-user-token': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+              },
             },
           },
         },
-      },
-    } as unknown as ServerRequest;
+      } as unknown as ServerRequest;
 
-    await expect(run(req)).resolves.toBeInstanceOf(OpenIDReauthRequiredError);
+      await expect(run(req)).resolves.toBeInstanceOf(OpenIDReauthRequiredError);
+      expect(unlink).toHaveBeenCalledWith('/tmp/staged-dictation.webm');
+    } finally {
+      unlink.mockRestore();
+    }
   });
 
   it('refreshes expired tokens for audio uploads routed to context STT and skips non-STT routes', async () => {

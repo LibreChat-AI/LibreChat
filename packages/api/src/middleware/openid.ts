@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
@@ -391,6 +392,9 @@ export function createSpeechOpenIDTokenRefresh({
       reauthMessage: SPEECH_REAUTH_MESSAGE,
     });
     if (reauthError) {
+      if (req.file?.path) {
+        await fs.promises.unlink(req.file.path).catch(() => undefined);
+      }
       return next(reauthError);
     }
     next();

@@ -52,6 +52,10 @@ jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(() => ({})),
 }));
 
+jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
+  createOpenIDSessionTokenProvider: jest.fn(),
+}));
+
 jest.mock('~/server/middleware/roles/capabilities', () => ({
   hasCapability: jest.fn(() => (_req, _res, next) => next()),
 }));
