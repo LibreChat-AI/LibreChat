@@ -23,12 +23,14 @@ const {
   startUploadSseStream,
   sendUploadPolicyError,
   resolveUploadErrorMessage,
+  sendUploadErrorResponse,
   rejectRetiredUpload,
   toUpdatableAgent,
   verifyAgentUploadPermission,
   createCodeExecutionRouteKey,
   getCodeExecutionBaseUrl,
   assertUploadContentAllowed,
+  refreshUploadSpeechOpenIDToken,
   hasActiveFilePolicy,
   sanitizeFilename,
   checkToolResourceUploadPermission,
@@ -55,6 +57,7 @@ const {
   resolveUploadEndpoint,
   resolveUploadAgent,
 } = require('~/server/services/Files/routing');
+const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { fileAccess } = require('~/server/middleware/accessResources/fileAccess');
 const { getOpenAIFileStream } = require('~/server/services/Files/OpenAI');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -742,6 +745,16 @@ const handleFileUpload = async (req, res) => {
       readFile: fs.readFile,
     });
 
+    await refreshUploadSpeechOpenIDToken({
+      req,
+      res,
+      endpoint: metadata.endpoint,
+      toolResource: effectiveToolResource,
+      ocrConfigured: req.config?.ocr != null,
+      ragConfigured: !!process.env.RAG_API_URL,
+      createOpenIDSessionTokenProvider,
+    });
+
     metadata.temp_file_id = metadata.file_id;
     metadata.file_id = req.file_id;
 
@@ -773,25 +786,7 @@ const handleFileUpload = async (req, res) => {
       logger.error('[/files] Error deleting file:', getSafeErrorMetadata(cleanupError));
     }
 
-    const userErrorStatusCode = error?.userErrorStatusCode;
-    const errorStatusCode =
-      Number.isInteger(userErrorStatusCode) &&
-      userErrorStatusCode >= 400 &&
-      userErrorStatusCode <= 599
-        ? userErrorStatusCode
-        : 500;
-
-    if (sseStream) {
-      sseStream.sendError({
-        message,
-        code: errorStatusCode,
-        temp_file_id: metadata.temp_file_id,
-        tool_resource: metadata.tool_resource,
-        display_to_user: true,
-      });
-    } else {
-      res.status(errorStatusCode).json({ message });
-    }
+    sendUploadErrorResponse({ error, res, sseStream, message, metadata });
   } finally {
     if (cleanup) {
       try {

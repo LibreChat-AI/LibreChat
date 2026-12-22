@@ -798,6 +798,8 @@ registration:
 #       apiKey: '${TTS_API_KEY}'
 #       model: ''
 #       voices: ['']
+#       headers: # optional custom headers forwarded to OpenAI-compatible TTS endpoints (supports env vars and {{LIBRECHAT_USER_*}} placeholders)
+#         x-litellm-end-user-id: '{{LIBRECHAT_USER_EMAIL}}'
 #     allowedAddresses:
 #       - 'localhost:8020'
 #       - '127.0.0.1:8020'
@@ -810,6 +812,8 @@ registration:
 #       language: 'en' # optional ISO-639-1 / locale fallback (e.g. 'pl', 'en-US') when client sends none (OpenAI only)
 #       extraParams: # optional primitive key-value pairs forwarded to OpenAI-compatible STT endpoints (OpenAI only)
 #         vad_filter: true
+#       headers: # optional custom headers forwarded to OpenAI-compatible STT endpoints (supports env vars and {{LIBRECHAT_USER_*}} placeholders)
+#         x-litellm-end-user-id: '{{LIBRECHAT_USER_EMAIL}}'
 #     allowedAddresses:
 #       - 'localhost:8000'
 #       - '127.0.0.1:8000'

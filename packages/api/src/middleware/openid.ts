@@ -1,12 +1,16 @@
+import fs from 'node:fs';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
+  fileConfig,
   EModelEndpoint,
+  EToolResources,
+  mergeFileConfig,
   splitMCPToolKey,
-  buildServerNameAliases,
   isEphemeralAgentId,
   extractEnvVariable,
   normalizeEndpointName,
+  buildServerNameAliases,
 } from 'librechat-data-provider';
 import type {
   Agent,
@@ -17,20 +21,22 @@ import type {
 import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { OpenIDSessionRefreshService } from '~/auth/openid/session';
+import type { RequestUser, ServerRequest } from '~/types/http';
 import type { OpenIDRequest } from '~/auth/openid/types';
 import type { LoadAddedAgentDeps } from '~/agents/added';
-import type { ServerRequest } from '~/types/http';
 import {
   extractOpenIDTokenInfo,
   isOpenIDTokenValid,
   OpenIDReauthRequiredError,
 } from '~/utils/oidc';
+import { getUploadExtractedTextPlan, UPLOAD_EXTRACTED_TEXT_PLANS } from '~/protection/files';
 import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
+import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
 import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
+import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
 import { isUserProvided } from '~/utils/common';
-import { mergeHeaders } from '~/utils/headers';
 
 type Endpoints = NonNullable<AppConfig['endpoints']>;
 
@@ -58,6 +64,52 @@ export interface OpenIDTokenRefreshDeps
 
 const REAUTH_MESSAGE =
   'The OpenID session could not provide a current access token for the model request. Please sign in again.';
+const SPEECH_REAUTH_MESSAGE =
+  'The OpenID session could not provide a current access token for the speech request. Please sign in again.';
+
+async function refreshSessionAccessToken({
+  req,
+  res,
+  user,
+  createOpenIDSessionTokenProvider,
+  logMessage,
+  reauthMessage,
+}: {
+  req: ServerRequest;
+  res: Response;
+  user: RequestUser;
+  createOpenIDSessionTokenProvider: OpenIDSessionRefreshService['createOpenIDSessionTokenProvider'];
+  logMessage: string;
+  reauthMessage: string;
+}): Promise<OpenIDReauthRequiredError | null> {
+  let tokens;
+  try {
+    tokens = await createOpenIDSessionTokenProvider({
+      req,
+      res,
+      user,
+      tokenPreference: 'access_token',
+    })();
+  } catch (error) {
+    logger.warn(logMessage, getSafeErrorMetadata(error));
+    const reauthError = new OpenIDReauthRequiredError(reauthMessage);
+    reauthError.cause = error;
+    return reauthError;
+  }
+
+  if (tokens?.access_token) {
+    user.federatedTokens = {
+      access_token: tokens.access_token,
+      id_token: tokens.id_token ?? user.federatedTokens?.id_token,
+      refresh_token: tokens.refresh_token ?? user.federatedTokens?.refresh_token,
+      expires_at: tokens.expires_at,
+    };
+  }
+  if (!isOpenIDTokenValid(extractOpenIDTokenInfo(user))) {
+    return new OpenIDReauthRequiredError(reauthMessage);
+  }
+  return null;
+}
 
 /**
  * The header templates a request to the target resolves, merged as its endpoint initializer merges
@@ -249,35 +301,166 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
       return next();
     }
 
-    let tokens;
-    try {
-      tokens = await deps.createOpenIDSessionTokenProvider({
-        req,
-        res,
-        user,
-        tokenPreference: 'access_token',
-      })();
-    } catch (error) {
-      logger.warn(
-        '[refreshOpenIDToken] OpenID session refresh failed before the model request',
-        getSafeErrorMetadata(error),
-      );
-      const reauthError = new OpenIDReauthRequiredError(REAUTH_MESSAGE);
-      reauthError.cause = error;
+    const reauthError = await refreshSessionAccessToken({
+      req,
+      res,
+      user,
+      createOpenIDSessionTokenProvider: deps.createOpenIDSessionTokenProvider,
+      logMessage: '[refreshOpenIDToken] OpenID session refresh failed before the model request',
+      reauthMessage: REAUTH_MESSAGE,
+    });
+    if (reauthError) {
       return next(reauthError);
-    }
-
-    if (tokens?.access_token) {
-      user.federatedTokens = {
-        access_token: tokens.access_token,
-        id_token: tokens.id_token ?? user.federatedTokens?.id_token,
-        refresh_token: tokens.refresh_token ?? user.federatedTokens?.refresh_token,
-        expires_at: tokens.expires_at,
-      };
-    }
-    if (!isOpenIDTokenValid(extractOpenIDTokenInfo(user))) {
-      return next(new OpenIDReauthRequiredError(REAUTH_MESSAGE));
     }
     next();
   };
+}
+
+export type SpeechOpenIDRefreshTarget = 'tts' | 'stt';
+
+export interface SpeechOpenIDTokenRefreshDeps
+  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'> {
+  target: SpeechOpenIDRefreshTarget;
+}
+
+export interface UploadSpeechOpenIDRefreshParams
+  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'> {
+  req: ServerRequest;
+  res: Response;
+  endpoint?: string;
+  toolResource?: string;
+  ocrConfigured: boolean;
+  ragConfigured: boolean;
+}
+
+function speechSchemaNeedsOpenIDAccessToken(
+  schema: { apiKey?: string; headers?: Record<string, string | undefined> } | undefined,
+  contentType: string,
+): boolean {
+  if (schema?.headers == null) {
+    return false;
+  }
+  const apiKey = schema.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
+  const providerHeaders: Record<string, string> = {
+    'Content-Type': contentType,
+    ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+  };
+  const effective = filterUnshadowedHeaders(providerHeaders, schema.headers);
+  return needsOpenIDAccessToken(effective);
+}
+
+/**
+ * Refreshes the user's OpenID access token before a speech (TTS/STT) request
+ * when the configured OpenAI-compatible speech headers require `{{LIBRECHAT_OPENID_ACCESS_TOKEN}}`.
+ */
+export function createSpeechOpenIDTokenRefresh({
+  createOpenIDSessionTokenProvider,
+  target,
+}: SpeechOpenIDTokenRefreshDeps) {
+  return async function refreshSpeechOpenIDToken(
+    req: ServerRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    if (req.method !== 'POST') {
+      return next();
+    }
+    const user = req.user;
+    const speech = req.config?.speech;
+    if (user == null || speech == null || req.authStrategy !== 'openidJwt') {
+      return next();
+    }
+    const needsToken =
+      target === 'tts'
+        ? speechSchemaNeedsOpenIDAccessToken(speech.tts?.openai, 'application/json')
+        : speechSchemaNeedsOpenIDAccessToken(speech.stt?.openai, 'multipart/form-data');
+    if (!needsToken) {
+      return next();
+    }
+    const tokenInfo = extractOpenIDTokenInfo(user);
+    if (tokenInfo == null || isOpenIDTokenValid(tokenInfo)) {
+      return next();
+    }
+
+    const reauthError = await refreshSessionAccessToken({
+      req,
+      res,
+      user,
+      createOpenIDSessionTokenProvider,
+      logMessage:
+        '[refreshSpeechOpenIDToken] OpenID session refresh failed before the speech request',
+      reauthMessage: SPEECH_REAUTH_MESSAGE,
+    });
+    if (reauthError) {
+      if (req.file?.path) {
+        await fs.promises.unlink(req.file.path).catch(() => undefined);
+      }
+      return next(reauthError);
+    }
+    next();
+  };
+}
+
+/**
+ * Refreshes the user's OpenID access token for a file upload only when upload routing
+ * selects the STT transcription path and OpenAI STT headers require `{{LIBRECHAT_OPENID_ACCESS_TOKEN}}`.
+ * Throws {@link OpenIDReauthRequiredError} if refresh fails so the upload route returns 401 and cleans up.
+ */
+export async function refreshUploadSpeechOpenIDToken({
+  req,
+  res,
+  endpoint,
+  toolResource,
+  ocrConfigured,
+  ragConfigured,
+  createOpenIDSessionTokenProvider,
+}: UploadSpeechOpenIDRefreshParams): Promise<void> {
+  if (toolResource !== EToolResources.context) {
+    return;
+  }
+  const user = req.user;
+  const speech = req.config?.speech;
+  const mimeType = req.file?.mimetype;
+  if (user == null || speech == null || !mimeType || req.authStrategy !== 'openidJwt') {
+    return;
+  }
+  const mergedFileConfig = mergeFileConfig(req.config?.fileConfig);
+  const extractedTextPlan = getUploadExtractedTextPlan({
+    endpoint,
+    toolResource,
+    mimeType,
+    fileConfig: mergedFileConfig,
+    ocrConfigured,
+    ragConfigured,
+  });
+  if (
+    extractedTextPlan === UPLOAD_EXTRACTED_TEXT_PLANS.configuredOCR ||
+    extractedTextPlan === UPLOAD_EXTRACTED_TEXT_PLANS.documentParser
+  ) {
+    return;
+  }
+  const supported = mergedFileConfig.stt?.supportedMimeTypes ?? [];
+  if (!fileConfig.checkType(mimeType, supported)) {
+    return;
+  }
+  if (!speechSchemaNeedsOpenIDAccessToken(speech.stt?.openai, 'multipart/form-data')) {
+    return;
+  }
+  const tokenInfo = extractOpenIDTokenInfo(user);
+  if (tokenInfo == null || isOpenIDTokenValid(tokenInfo)) {
+    return;
+  }
+
+  const reauthError = await refreshSessionAccessToken({
+    req,
+    res,
+    user,
+    createOpenIDSessionTokenProvider,
+    logMessage:
+      '[refreshUploadSpeechOpenIDToken] OpenID session refresh failed before audio transcription',
+    reauthMessage: SPEECH_REAUTH_MESSAGE,
+  });
+  if (reauthError) {
+    throw reauthError;
+  }
 }

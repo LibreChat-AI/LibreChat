@@ -334,6 +334,24 @@ export class OpenIDReauthRequiredError extends Error {
   }
 }
 
+/**
+ * Sends a 401 `invalid_token` response when `error` is an `OpenIDReauthRequiredError`.
+ * Returns `true` when the error was recognized as an OpenID reauthentication failure.
+ */
+export function sendOpenIDReauthResponse(
+  error: unknown,
+  res: { headersSent: boolean; status: (code: number) => { json: (body: unknown) => unknown } },
+): boolean {
+  if (!(error instanceof OpenIDReauthRequiredError)) {
+    return false;
+  }
+  logger.warn('OpenID re-authentication required: ' + error.message);
+  if (!res.headersSent) {
+    res.status(401).json({ error: 'invalid_token', message: error.message });
+  }
+  return true;
+}
+
 export function extractOpenIDTokenInfo(
   user: (Partial<UserRecord> & { id?: string }) | null | undefined,
 ): OpenIDTokenInfo | null {
