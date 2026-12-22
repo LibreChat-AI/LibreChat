@@ -343,9 +343,7 @@ describe('preparePermissionPrincipals', () => {
       source: 'entra' as const,
       idOnTheSource: id,
     });
-    const createGroupDeps = (
-      stored: Array<{ id: string; source: string; [key: string]: string }>,
-    ) => {
+    const createGroupDeps = (stored: Array<{ id: string; [key: string]: string | undefined }>) => {
       const deps = createDeps();
       deps.findPermissionGroup.mockImplementation(
         async (query: Record<string, string>) =>
