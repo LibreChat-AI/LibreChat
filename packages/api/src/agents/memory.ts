@@ -316,6 +316,7 @@ export const createMemoryTool = ({
   totalTokens = 0,
   tokenCountsByKey,
   hasKey,
+  readUsage,
   filters,
   onWrite,
   usage = createMemoryUsage(totalTokens, tokenCountsByKey),
@@ -331,6 +332,9 @@ export const createMemoryTool = ({
   tokenCountsByKey?: ReadonlyMap<string, number>;
   /** Looks up a stored key that `tokenCountsByKey` was not loaded for. */
   hasKey?: (key: string) => Promise<boolean>;
+  /** Reads the stored usage again before each limit check, for tools whose `usage` does not
+   *  see every change to the partition. */
+  readUsage?: () => Promise<Pick<FormattedMemoriesResult, 'totalTokens' | 'tokenCountsByKey'>>;
   filters?: FiltersConfig;
   onWrite?: () => void;
   /** Writes are queued here so calls run in parallel can't each pass the limit
@@ -388,6 +392,16 @@ export const createMemoryTool = ({
           }
 
           const tokenCount = await countTokens(value);
+          if (tokenLimit && readUsage) {
+            const stored = await readUsage();
+            usage.total = stored.totalTokens ?? 0;
+            for (const known of usage.byKey.keys()) {
+              usage.byKey.set(known, 0);
+            }
+            for (const [storedKey, count] of stored.tokenCountsByKey ?? []) {
+              usage.byKey.set(storedKey, count);
+            }
+          }
           /** Total excluding this key's prior persisted or in-run value,
            *  so a rewrite is measured as a replacement rather than an addition. */
           const baseTotalTokens = usage.total - (usage.byKey.get(trimmedKey) ?? 0);
@@ -830,6 +844,18 @@ export async function resolveMemoryAgent<T>(
   return agent == null ? { memories: await loadRequestMemories(params) } : { agent };
 }
 
+/** One queue per request partition, so the inline memory tools of a turn change it in turn
+ *  even though each tool round builds its own instances. */
+const requestMemoryUsage = new WeakMap<object, Map<string, MemoryUsage>>();
+
+function getRequestMemoryUsage(req: object, agentId = ''): MemoryUsage {
+  const partitions = requestMemoryUsage.get(req) ?? new Map<string, MemoryUsage>();
+  requestMemoryUsage.set(req, partitions);
+  const usage = partitions.get(agentId) ?? createMemoryUsage();
+  partitions.set(agentId, usage);
+  return usage;
+}
+
 /**
  * Drops the cached memories for a request partition so the next
  * {@link getRequestMemories} re-fetches. Inline `set_memory`/`delete_memory`
@@ -933,6 +959,7 @@ export async function buildInlineMemoryTool({
       deleteMemory: memoryMethods.deleteMemory,
       validKeys,
       onWrite: () => invalidateRequestMemories(req, memoryAgentId),
+      usage: getRequestMemoryUsage(req, memoryAgentId),
     });
   }
 
@@ -954,8 +981,16 @@ export async function buildInlineMemoryTool({
       agentId: memoryAgentId,
       getFormattedMemories: memoryMethods.getFormattedMemories,
     });
-  let totalTokens = 0;
-  let tokenCountsByKey: ReadonlyMap<string, number> | undefined;
+  const read = async () => {
+    const formatted = await load();
+    /** Reported as a failed write: "invalid key" would have the model save a second entry,
+     *  and without the usage total the limit cannot be checked. */
+    if (formatted.readFailed) {
+      throw new Error('Stored memories could not be read');
+    }
+    return formatted;
+  };
+  const usage = getRequestMemoryUsage(req, memoryAgentId);
   if (tokenLimit) {
     try {
       const formatted = await load();
@@ -963,8 +998,12 @@ export async function buildInlineMemoryTool({
       if (formatted.readFailed) {
         return null;
       }
-      totalTokens = formatted.totalTokens ?? 0;
-      tokenCountsByKey = formatted.tokenCountsByKey;
+      /** A key deleted later in the turn stays known under its stored name. */
+      for (const [key, count] of formatted.tokenCountsByKey ?? []) {
+        if (!usage.byKey.has(key)) {
+          usage.byKey.set(key, count);
+        }
+      }
     } catch (error) {
       logger.error(
         '[memory] Failed to load memory token count for set_memory',
@@ -983,16 +1022,9 @@ export async function buildInlineMemoryTool({
     validKeys,
     charLimit,
     tokenLimit,
-    totalTokens,
-    tokenCountsByKey,
-    hasKey: async (key) => {
-      const formatted = await load();
-      /** Reported as a failed write: "invalid key" would have the model save a second entry. */
-      if (formatted.readFailed) {
-        throw new Error('Stored memory keys could not be read');
-      }
-      return formatted.tokenCountsByKey?.has(key) ?? false;
-    },
+    usage,
+    hasKey: async (key) => (await read()).tokenCountsByKey?.has(key) ?? false,
+    readUsage: read,
     filters: req.config?.filters,
     onWrite: () => invalidateRequestMemories(req, memoryAgentId),
   });
