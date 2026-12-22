@@ -5,24 +5,12 @@ import type { AppConfig } from '@librechat/data-schemas';
 import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
 import { isStoredEndpoint, isStoredAzureGroup } from '~/endpoints/address';
 import { getProviderConfig } from '~/endpoints/config/providers';
-import { asRecord, isDestinationOption } from '~/app/rebinding';
+import { getSummaryCredentials } from '~/app/rebinding';
 import { isUserProvided } from '~/utils/common';
 
-const CREDENTIAL = /(?:(?:api|access)_?key(?:_?id)?|token|secret|password|authorization)$/i;
-
-/** The credentials `summarization.parameters` holds, as written, by location. */
-function getCredentials(value: unknown, at: readonly string[] = []): [string, string][] {
-  if (typeof value !== 'string') {
-    return Object.entries(asRecord(value) ?? {}).flatMap(([key, item]) =>
-      getCredentials(item, [...at, key]),
-    );
-  }
-  const key = at[at.length - 1] ?? '';
-  const isCredential =
-    CREDENTIAL.test(key) ||
-    at.some((part) => /headers$/i.test(part)) ||
-    (value.includes('${') && !isDestinationOption(key));
-  return isCredential && value.trim() !== '' ? [[at.join('.'), value]] : [];
+/** The credentials in `summarization.parameters`, each with its location as text. */
+function getCredentials(parameters: unknown): [string, string][] {
+  return getSummaryCredentials(parameters).map(({ at, value }) => [at.join('.'), value]);
 }
 
 /** Who decides where an endpoint's client sends its requests. An unknown one is not trusted. */
@@ -60,7 +48,8 @@ function getAddressOwner(
 /**
  * The setting of `summarization.parameters` that keeps a summary from the client of `endpoint`, with
  * its variables as written: a credential there is sent only to an address the operator set. One a
- * stored document holds may also go to the stored endpoint it names, which the merge compared.
+ * stored document holds may also go to the stored endpoint it names: the merge drops it once that
+ * endpoint has another address than it was entered for (`createSecretRebindingGuard`).
  */
 export function getWithheldCredential({
   model,
