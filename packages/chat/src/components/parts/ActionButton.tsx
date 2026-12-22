@@ -6,6 +6,8 @@ import type { IconInput } from '@librechat/client';
 interface ActionButtonProps {
   icon: IconInput;
   isActive: boolean;
+  /** Makes the button a toggle that holds this state. */
+  pressed?: boolean;
   label: string;
   activeLabel: string;
   iconOnly?: boolean;
@@ -25,6 +27,7 @@ const ActionButton: React.ForwardRefExoticComponent<
     {
       icon,
       isActive,
+      pressed,
       label,
       activeLabel,
       iconOnly = false,
@@ -47,9 +50,11 @@ const ActionButton: React.ForwardRefExoticComponent<
         disabled={disabled}
         tabIndex={tabIndex}
         aria-label={currentLabel}
+        aria-pressed={pressed}
         className={cn(
           'text-text-secondary duration-theme-fast inline-flex items-center justify-center transition-colors ease-out select-none motion-reduce:transition-none',
           'hover:bg-surface-hover hover:text-text-primary',
+          'aria-pressed:bg-surface-hover aria-pressed:text-text-primary',
           'disabled:pointer-events-none',
           disabledInkClasses,
           'focus-visible:outline-focus-subtle focus-visible:outline focus-visible:outline-2',
