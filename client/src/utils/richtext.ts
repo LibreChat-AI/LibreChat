@@ -424,7 +424,10 @@ export function markdownToHtml(
   markdown: string,
   mode: RichTextMode = { variant: 'full', latex: false },
 ): string {
-  const extensions: MicromarkExtension[] = [gfm(), math({ singleDollarTextMath: false })];
+  const extensions: MicromarkExtension[] = [
+    gfm({ singleTilde: false }),
+    math({ singleDollarTextMath: false }),
+  ];
   if (mode.variant === 'full') {
     extensions.push(directive(), artifactDirective());
   }

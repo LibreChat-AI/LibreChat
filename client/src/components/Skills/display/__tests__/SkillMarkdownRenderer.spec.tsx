@@ -76,6 +76,14 @@ describe('SkillMarkdownRenderer', () => {
     expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', href);
   });
 
+  it('keeps single-tilde ranges unstruck while rendering double-tilde strikethrough', () => {
+    const { container } = renderMarkdown('Latency 20~60 ms or 30~50 ms, ~~legacy~~');
+
+    expect(container.querySelector('sub')).toBeNull();
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('legacy');
+  });
+
   it('continues to sanitize unsafe URL protocols', () => {
     renderMarkdown('[unsafe](javascript:alert(1))');
 

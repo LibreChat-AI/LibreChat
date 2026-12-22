@@ -1,11 +1,8 @@
 import { memo, useMemo } from 'react';
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
-import supersub from 'remark-supersub';
 import { useLocation } from 'react-router-dom';
+import { MATH_REMARK } from '@librechat/chat/components';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import type { AnchorHTMLAttributes } from 'react';
-import type { PluggableList } from 'unified';
 import type { Element } from 'hast';
 import {
   DETECT_HIGHLIGHT,
@@ -16,12 +13,6 @@ import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComp
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { skillHref } from '~/components/Skills/utils/links';
-
-const REMARK_PLUGINS: PluggableList = [
-  supersub,
-  remarkGfm,
-  [remarkMath, { singleDollarTextMath: false }],
-];
 
 const MARKDOWN_COMPONENTS = { code: codeNoExecution };
 const URI_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
@@ -154,7 +145,7 @@ function SkillMarkdownRenderer({
   return (
     <ReactMarkdown
       /** @ts-ignore - PluggableList vs Pluggable[] shape drift */
-      remarkPlugins={REMARK_PLUGINS}
+      remarkPlugins={MATH_REMARK}
       /** @ts-ignore - PluggableList vs Pluggable[] shape drift */
       rehypePlugins={rehypePlugins}
       components={components as unknown as Record<string, React.ElementType>}

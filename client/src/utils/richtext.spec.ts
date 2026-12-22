@@ -110,8 +110,12 @@ describe('markdownToHtml', () => {
     );
   });
 
-  it('leaves an approximate tilde out of the subscript pairing', () => {
+  it('leaves approximate and numeric-range tildes unstruck while keeping double-tilde strikethrough', () => {
     expect(markdownToHtml('about ~50% of the time')).toBe('<p>about ∼50% of the time</p>');
+    expect(markdownToHtml('20~60 and 30~50, H~2~O, ~~gone~~')).toBe(
+      '<p>20∼60 and 30∼50, H<sub>2</sub>O, <s>gone</s></p>',
+    );
+    expect(markdownToHtml('20~60 and **50~150**')).toBe('<p>20∼60 and <strong>50∼150</strong></p>');
   });
 
   it('absolutizes relative links and images so they survive the paste', () => {
