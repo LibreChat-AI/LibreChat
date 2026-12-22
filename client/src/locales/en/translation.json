@@ -5045,6 +5045,7 @@
   "com_ui_web_search_shopping": "Shopping results",
   "com_ui_web_search_source": "{{count}} source",
   "com_ui_web_search_sources": "{{count}} sources",
+  "com_ui_web_search_uses_responses_api": "Web Search switches this endpoint to the Responses API instead of Chat Completions.",
   "com_ui_web_searched": "Searched the web",
   "com_ui_web_searching": "Searching the web",
   "com_ui_web_searching_again": "Searching the web again",

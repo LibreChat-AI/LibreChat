@@ -1,11 +1,14 @@
 import { useMemo } from 'react';
+import { Alert } from '@librechat/client';
 import { presetSettings, getSettingsKeys, applyModelAwareDefaults } from 'librechat-data-provider';
 import type { SettingDefinition } from 'librechat-data-provider';
 import type { TModelSelectProps } from '~/common';
+import { webSearchSwitchesCustomEndpoint } from '~/components/SidePanel/Parameters/routing';
 import { componentMapping } from '~/components/SidePanel/Parameters/components';
+import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { useModelReasoning } from '~/hooks/Endpoint/useModelReasoning';
-import { useGetEndpointsQuery } from '~/data-provider';
 import { getModelLabel } from '~/utils';
+import { useLocalize } from '~/hooks';
 
 export default function OpenAISettings({
   conversation,
@@ -14,7 +17,9 @@ export default function OpenAISettings({
   modelLabels,
   readonly,
 }: TModelSelectProps) {
+  const localize = useLocalize();
   const { data: endpointsConfig } = useGetEndpointsQuery();
+  const { data: startupConfig } = useGetStartupConfig();
   const { modelReasoning } = useModelReasoning(
     endpointsConfig,
     conversation?.endpoint ?? '',
@@ -53,6 +58,15 @@ export default function OpenAISettings({
     };
   }, [conversation, endpointsConfig, modelReasoning]);
 
+  const webSearchUsesResponsesApi = webSearchSwitchesCustomEndpoint({
+    provider: conversation?.endpoint,
+    endpointType: conversation?.endpointType,
+    model: conversation?.model,
+    endpointsConfig,
+    startupConfig,
+    values: conversation,
+  });
+
   if (!parameters) {
     return null;
   }
@@ -87,6 +101,17 @@ export default function OpenAISettings({
             value: model,
           }))}
         />
+      );
+    }
+
+    if (key === 'web_search' && webSearchUsesResponsesApi) {
+      return (
+        <div key={key} className="flex flex-col gap-2">
+          <Component {...props} />
+          <Alert variant="info" role="status">
+            {localize('com_ui_web_search_uses_responses_api')}
+          </Alert>
+        </div>
       );
     }
 

@@ -742,4 +742,63 @@ describe('ModelPanel', () => {
       expect(formRef.current?.getValues('model_parameters')).toEqual({});
     });
   });
+
+  it('shows the Responses API note when web search switches an OpenAI-compatible custom endpoint', () => {
+    mockEndpoints.mockReturnValue({
+      OVHcloud: { order: 0, type: EModelEndpoint.custom },
+    });
+
+    const { getByRole, queryByRole } = render(
+      <TestForm
+        defaultProvider="OVHcloud"
+        defaultModel="qwen3.5-397b"
+        models={{ OVHcloud: ['qwen3.5-397b'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(queryByRole('status')).toBeNull();
+    fireEvent.click(getByRole('switch', { name: 'com_ui_web_search' }));
+    expect(getByRole('status')).toHaveTextContent('com_ui_web_search_uses_responses_api');
+
+    fireEvent.click(getByRole('switch', { name: 'com_endpoint_use_responses_api' }));
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('hides the custom Responses API note when useResponsesApi is dropped or web search is role-denied', () => {
+    mockEndpoints.mockReturnValue({
+      OVHcloud: { order: 0, type: EModelEndpoint.custom },
+    });
+    mockStartupConfig.mockReturnValue({
+      endpointsDropParamsMap: { OVHcloud: ['useResponsesApi'] },
+    });
+
+    const { queryByRole, unmount } = render(
+      <TestForm
+        defaultProvider="OVHcloud"
+        defaultModel="qwen3.5-397b"
+        defaultModelParameters={{ web_search: true }}
+        models={{ OVHcloud: ['qwen3.5-397b'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(queryByRole('status')).toBeNull();
+    unmount();
+
+    mockStartupConfig.mockReturnValue({});
+    mockWebSearchAllowed.mockReturnValue(false);
+    const denied = render(
+      <TestForm
+        defaultProvider="OVHcloud"
+        defaultModel="qwen3.5-397b"
+        defaultModelParameters={{ web_search: true }}
+        models={{ OVHcloud: ['qwen3.5-397b'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(denied.getByRole('status')).toHaveTextContent('com_ui_native_web_search_denied');
+    expect(denied.queryByText('com_ui_web_search_uses_responses_api')).toBeNull();
+  });
 });
