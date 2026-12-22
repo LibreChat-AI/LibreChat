@@ -2559,7 +2559,10 @@ export const a2aRuntimeSchema = z
       ])
       .optional(),
     sendFiles: z.boolean().default(false),
-    /** Downloads files the agent returns by URL. Off, they are shown as links. */
+    /**
+     * Downloads files the agent returns by URL, from the origins above or any public address.
+     * Off, they are shown as links.
+     */
     fetchArtifactUrls: z.boolean().default(false),
     /** Earlier turns sent as text when the remote agent has no context for the conversation. */
     historyTurns: z.number().int().min(0).max(100).default(0),

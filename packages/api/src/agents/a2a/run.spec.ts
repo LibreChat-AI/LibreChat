@@ -647,7 +647,7 @@ describe('A2A run', () => {
       expect(server.requests[server.requests.length - 1]?.headers.authorization).toBeUndefined();
     });
 
-    it('never fetches from a private address', async () => {
+    it('never fetches from a private address of another origin, exempted or not', async () => {
       const other = await serve(answering());
       const server = await returning(() => [
         {
@@ -658,7 +658,13 @@ describe('A2A run', () => {
       ]);
       const a2aFiles = host();
       const { start, answer } = await build(
-        { server, options: { fetchArtifactUrls: true } },
+        {
+          server,
+          options: {
+            fetchArtifactUrls: true,
+            allowedAddresses: [server.address, other.address],
+          },
+        },
         { a2aFiles },
       );
       await start();

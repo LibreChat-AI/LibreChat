@@ -29,8 +29,11 @@ export interface A2AAgent {
   /** What the card says the agent accepts, such as `image/png` or `text/*`. */
   inputModes: readonly string[];
   streaming: boolean;
-  /** For files the agent returned by URL: any public address, and never our credentials. */
-  download: A2AFetch;
+  /**
+   * For files the agent returned by URL, and never with our credentials. The runtime's own origins
+   * may be private ones that the operator exempted. Any other address has to be public.
+   */
+  download: (url: URL, init?: RequestInit) => Promise<Response>;
   log: A2AHost['log'];
 }
 
@@ -120,7 +123,9 @@ async function connect(
     [options.card, ...options.allowedOrigins].map((address) => new URL(address).origin),
   );
   const fetchImpl = createFetch({ ...shared, origins, credentials: getCredentials(options) });
-  const plain = createFetch({ ...shared, maxResponseBytes: maxFileBytes });
+  const files = { connectTimeoutMs, maxResponseBytes: maxFileBytes };
+  const fetchOwn = createFetch({ ...shared, ...files, origins });
+  const fetchPublic = createFetch(files);
   const deadline = AbortSignal.timeout(rpcTimeoutMs);
   const cardResolver = new DefaultAgentCardResolver({
     fetchImpl: withDeadline(fetchImpl, deadline),
@@ -134,7 +139,9 @@ async function connect(
   }
   if (options.trustedKeys != null) {
     try {
-      await verifyCard(card, options.trustedKeys, withDeadline(plain, deadline));
+      /** The operator chose the address of the keys, so the exemptions hold for it. */
+      const fetchKeys = createFetch({ ...shared, ...files });
+      await verifyCard(card, options.trustedKeys, withDeadline(fetchKeys, deadline));
     } catch {
       throw new SdkAgentRuntimeError('sdk_runtime_invalid');
     }
@@ -160,7 +167,7 @@ async function connect(
     host: new URL(selected.url).host,
     inputModes: card.defaultInputModes ?? [],
     streaming: card.capabilities?.streaming === true,
-    download: plain,
+    download: (url, init) => (origins.has(url.origin) ? fetchOwn : fetchPublic)(url, init),
     log,
   };
 }

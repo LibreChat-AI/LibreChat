@@ -191,6 +191,7 @@ export async function startA2AServer(
   app.get('/files/:name', (req, res) => {
     res.type('text/csv').send(`file ${req.params.name}`);
   });
+  app.get('/moved', (req, res) => res.redirect(String(req.query.to)));
   const running: A2AServer = {
     origin,
     requests,
