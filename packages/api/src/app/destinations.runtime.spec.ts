@@ -621,6 +621,51 @@ describe('web search', () => {
   });
 });
 
+describe('agent settings', () => {
+  const runtimes = (card: string, secret: string) => ({
+    endpoints: {
+      agents: {
+        sdkRuntimes: {
+          remote: { a2a: { card, auth: { type: 'bearer', secret }, allowedOrigins: [card] } },
+        },
+      },
+    },
+  });
+
+  it('take the remote agents, their addresses and secrets from librechat.yaml alone', async () => {
+    const own = runtimes('https://agent.example.com/card.json', '${OPENAI_API_KEY}');
+    const stored = runtimes('https://other.example.com/card.json', REFERENCE);
+    const { compared, config } = await serve(stored, own);
+    expect(compared).toEqual([]);
+    const { endpoints } = await AppService({ config: own as Partial<TCustomConfig> });
+    expect(endpoints?.agents?.sdkRuntimes).toMatchObject(own.endpoints.agents.sdkRuntimes);
+    expect(config.endpoints?.agents?.sdkRuntimes).toEqual(endpoints?.agents?.sdkRuntimes);
+
+    const without = await serve(stored);
+    expect(without.compared).toEqual([]);
+    expect(without.config.endpoints?.agents?.sdkRuntimes).toBeUndefined();
+  });
+
+  it('do not pair a remote agent secret with an address outside librechat.yaml', async () => {
+    const card = 'https://agent.example.com/card.json';
+    const entry = {
+      name: 'Gateway',
+      apiKey: REFERENCE,
+      baseURL: 'https://other.example.com/v1',
+      models: { default: ['m'] },
+    };
+    const { compared } = await serve({ endpoints: { custom: [entry] } }, runtimes(card, REFERENCE));
+    expect(compared).toEqual([entry.baseURL]);
+  });
+
+  it('have no address to compare for a variable in a token issuer', async () => {
+    const issuer = `https://login.example.com/${REFERENCE}`;
+    const oidc = { enabled: true, issuer, audience: 'api' };
+    const { compared } = await serve({ endpoints: { agents: { remoteApi: { auth: { oidc } } } } });
+    expect(compared).toEqual([expect.stringMatching(/^setting:/)]);
+  });
+});
+
 describe('a summarizer', () => {
   const custom = (name: string) => ({
     name,
