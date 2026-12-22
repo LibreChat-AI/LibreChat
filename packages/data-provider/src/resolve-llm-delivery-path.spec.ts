@@ -1010,6 +1010,20 @@ describe('resolveTurnLLMDeliveryPath', () => {
     ).toBe('text');
   });
 
+  it('does not fall back to text when stored text is an HTML preview', () => {
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: {
+          ...routedCsv,
+          text: '<!DOCTYPE html><html><title>Preview</title></html>',
+          textFormat: 'html',
+        },
+        consumers: noReader,
+        endpointConfig,
+      }),
+    ).toBe('none');
+  });
+
   it('keeps the tool route on an endpoint that has not enabled the fallback', () => {
     expect(
       resolveTurnLLMDeliveryPath({

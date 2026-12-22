@@ -3,6 +3,7 @@ import { HumanMessage } from '@librechat/agents/langchain';
 import {
   FileSources,
   EModelEndpoint,
+  hasModelReadableText,
   isBedrockDocumentType,
   resolveTurnLLMDeliveryPath,
 } from 'librechat-data-provider';
@@ -153,7 +154,10 @@ export function createRunFileMessageEncoder(
       if (deliveryPath === 'none') {
         continue;
       }
-      if (deliveryPath === 'text' && !file.text) {
+      if (deliveryPath === 'text' && !hasModelReadableText(file)) {
+        if (file.textFormat === 'html') {
+          continue;
+        }
         throw new Error(
           `Shared file "${file.filename}" requires extracted text for this agent. Attach a text version or use an agent that supports the original file.`,
         );

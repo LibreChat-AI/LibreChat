@@ -5227,4 +5227,70 @@ describe('Code Process', () => {
       ]);
     });
   });
+
+  describe('generated file delivery-path resolution', () => {
+    it.each([
+      ['chart.png', 'image/png', 'provider', true],
+      ['report.pdf', 'application/pdf', 'provider', false],
+      ['bundle.zip', 'application/zip', 'none', false],
+      ['table.csv', 'text/csv', 'none', false],
+      ['notes.txt', 'text/plain', 'text', false],
+    ])(
+      'resolves %s (%s) to llmDeliveryPath "%s"',
+      async (name, mimeType, expectedPath, isImage) => {
+        const buffer = Buffer.from('generated-content');
+        getStrategyFunctions.mockReturnValue({
+          saveBuffer: jest.fn().mockResolvedValue(`/uploads/${name}`),
+        });
+        convertImage.mockResolvedValue({
+          filepath: `/images/${name}`,
+          bytes: buffer.length,
+          width: 100,
+          height: 100,
+          sha256: 'img-sha',
+        });
+        determineFileType.mockResolvedValue({ mime: mimeType });
+
+        const result = await processCodeOutput({
+          ...baseParams,
+          name,
+          preparedBuffer: buffer,
+        });
+
+        expect(result.file.llmDeliveryPath).toBe(expectedPath);
+        if (isImage) {
+          expect(result.file.type).toBe('image/webp');
+        } else {
+          expect(result.file.type).toBe(mimeType);
+        }
+      },
+    );
+
+    it('honors endpoint defaultLLMDeliveryPath overrides on generated code outputs', async () => {
+      const buffer = Buffer.from('%PDF-1.4');
+      getStrategyFunctions.mockReturnValue({
+        saveBuffer: jest.fn().mockResolvedValue('/uploads/report.pdf'),
+      });
+      determineFileType.mockResolvedValue({ mime: 'application/pdf' });
+
+      const result = await processCodeOutput({
+        ...baseParams,
+        req: {
+          ...mockReq,
+          config: {
+            ...mockReq.config,
+            fileConfig: {
+              endpoints: {
+                agents: { defaultLLMDeliveryPath: { overrides: { 'application/pdf': 'none' } } },
+              },
+            },
+          },
+        },
+        name: 'report.pdf',
+        preparedBuffer: buffer,
+      });
+
+      expect(result.file.llmDeliveryPath).toBe('none');
+    });
+  });
 });

@@ -1,5 +1,6 @@
 import {
   Providers,
+  FileContext,
   EModelEndpoint,
   EToolResources,
   mergeFileConfig,
@@ -12,7 +13,10 @@ import {
   getCustomEndpointProvider,
   isSpeechProviderConfigured,
   resolveUploadLLMDeliveryPath,
+  resolveDefaultUploadLLMDeliveryPath,
 } from 'librechat-data-provider';
+import type { EndpointFileConfig, TDefaultLLMDeliveryPath } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { CheckUploadCapability } from './code';
@@ -197,4 +201,62 @@ export async function resolveEffectiveToolResource({
     throw new UnsupportedProviderAudioError();
   }
   return path === 'text' ? EToolResources.context : undefined;
+}
+
+const GENERATED_DELIVERY_CONTEXTS = new Set<string>([
+  FileContext.execute_code,
+  FileContext.execute_code_snapshot,
+  FileContext.run_artifact,
+  FileContext.image_generation,
+  FileContext.assistants_output,
+]);
+
+/**
+ * Resolves the initial inferred delivery path for a generated file (code output or tool artifact)
+ * through the same delivery-path resolution uploads use.
+ */
+export function resolveGeneratedFileDeliveryPath({
+  mimeType,
+  config,
+  endpoint = EModelEndpoint.agents,
+  endpointConfig,
+  codeInterpreterEnabled,
+}: {
+  mimeType: string;
+  config?: Pick<AppConfig, 'fileConfig' | 'speech' | 'endpoints'>;
+  endpoint?: string;
+  endpointConfig?: EndpointFileConfig;
+  codeInterpreterEnabled?: boolean;
+}): TDefaultLLMDeliveryPath {
+  const fileConfig = mergeFileConfig(config?.fileConfig);
+  const resolvedEndpoint = endpoint || EModelEndpoint.agents;
+  const resolvedEndpointConfig =
+    endpointConfig ?? getEndpointFileConfig({ fileConfig, endpoint: resolvedEndpoint });
+  return resolveDefaultUploadLLMDeliveryPath({
+    mimeType,
+    endpointConfig: resolvedEndpointConfig,
+    fileConfig,
+    endpoint: resolvedEndpoint,
+    endpointProvider: getCustomEndpointProvider(config?.endpoints?.custom, resolvedEndpoint),
+    sttConfigured: isSpeechProviderConfigured(config?.speech?.stt),
+    codeInterpreterEnabled,
+  });
+}
+
+/**
+ * Returns `{ llmDeliveryPath }` when `context` is a generated file context, or `{}` for
+ * non-generated contexts such as avatars.
+ */
+export function getGeneratedFileDeliveryFields(params: {
+  mimeType: string;
+  context?: string | null;
+  config?: Pick<AppConfig, 'fileConfig' | 'speech' | 'endpoints'>;
+  endpoint?: string;
+  endpointConfig?: EndpointFileConfig;
+  codeInterpreterEnabled?: boolean;
+}): { llmDeliveryPath?: TDefaultLLMDeliveryPath } {
+  if (!params.context || !GENERATED_DELIVERY_CONTEXTS.has(params.context)) {
+    return {};
+  }
+  return { llmDeliveryPath: resolveGeneratedFileDeliveryPath(params) };
 }

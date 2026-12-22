@@ -12,6 +12,7 @@ import {
   isAgentsEndpoint,
   AgentCapabilities,
   isSpreadsheetMimeType,
+  hasModelReadableText,
   hasInferredLLMDeliveryPath,
   resolveAllowedStatefulCodeEnvironments,
   hasActivePiiFields,
@@ -2108,7 +2109,7 @@ export async function initializeAgent(
       .filter(
         (file) =>
           file.llmDeliveryPath === 'none' &&
-          !(typeof file.text === 'string' && file.text.length > 0) &&
+          !hasModelReadableText(file) &&
           hasInferredLLMDeliveryPath(file) &&
           isSpreadsheetMimeType(file.metadata?.routingMimeType ?? file.type ?? ''),
       )
@@ -3304,7 +3305,7 @@ export async function initializeAgent(
         currentTurnFileIds.has(file.file_id) &&
         unextractedCodeSpreadsheets.has(file.file_id) &&
         file.llmDeliveryPath === 'text' &&
-        !(typeof file.text === 'string' && file.text.length > 0),
+        !hasModelReadableText(file),
     )
   ) {
     throw new CodeInterpreterSpreadsheetUnavailableError();

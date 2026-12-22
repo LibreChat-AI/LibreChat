@@ -377,3 +377,37 @@ describe('saveBase64Image and uploadImageBuffer with imageGeneration.watermark',
     expect(lastSavedBuffer().equals(png)).toBe(true);
   });
 });
+
+describe('generated image delivery-path resolution', () => {
+  it('resolves llmDeliveryPath through normal delivery-path resolution and honors overrides', async () => {
+    const png = await sharp({
+      create: { width: 16, height: 16, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+
+    const defaultFile = await save(dataUrl('image/png', png));
+    expect(defaultFile.llmDeliveryPath).toBe('provider');
+
+    const overriddenReq = {
+      ...req,
+      config: {
+        ...req.config,
+        fileConfig: {
+          ...req.config.fileConfig,
+          endpoints: {
+            openAI: { defaultLLMDeliveryPath: { overrides: { 'image/*': 'none' } } },
+          },
+        },
+      },
+    };
+    const overriddenFile = await saveBase64Image(dataUrl('image/png', png), {
+      req: overriddenReq,
+      file_id: 'file-2',
+      filename: 'tool_img_overridden',
+      endpoint: 'openAI',
+      context: 'image_generation',
+    });
+    expect(overriddenFile.llmDeliveryPath).toBe('none');
+  });
+});
