@@ -7,7 +7,7 @@ import { probeStyle } from './style.helpers';
 /**
  * The Agent Builder, Tools and Skills panels after they moved onto the shared pieces: the empty
  * state, tooltip buttons in place of native titles, the card choice, the reserved scrollbar band
- * and the one-turn spin on the reset icon.
+ * and reset feedback in the sidebar.
  */
 
 /** Tooltips open on a pointer that hovers, and the panels sit in the desktop rail. */
@@ -101,24 +101,17 @@ test('the builder column reserves its scrollbar band @scenario:builder-column-re
   expect(bands).toContain(reserved);
 });
 
-test('pressing Reset Model Parameters spins its icon once @scenario:reset-model-parameters-spins-its-icon-once', async ({
+test('resetting model parameters announces success without spinning the sidebar icon @scenario:sidebar-model-parameters-reset', async ({
   page,
 }) => {
   const form = await openAgentBuilder(page);
   await selectMockModel(page);
 
   const reset = form.getByRole('button', { name: 'Reset Model Parameters' });
-  const animation = () =>
-    reset.locator('svg').evaluate((icon) => {
-      const style = getComputedStyle(icon);
-      return { name: style.animationName, count: style.animationIterationCount };
-    });
-  expect((await animation()).name).toBe('none');
-
   await reset.click();
-  expect(await animation()).toEqual({ name: 'reset-spin', count: '1' });
-
-  /** The icon is replaced on every press, so each press plays the turn again. */
-  await reset.click();
-  expect((await animation()).name).toBe('reset-spin');
+  const moving = await reset.evaluate((button) =>
+    button.getAnimations({ subtree: true }).some((effect) => !(effect instanceof CSSTransition)),
+  );
+  expect(moving).toBe(false);
+  await expect(page.getByText('Model Parameters have been reset.', { exact: true })).toBeAttached();
 });

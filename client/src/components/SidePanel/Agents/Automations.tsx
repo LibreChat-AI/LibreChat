@@ -1,9 +1,9 @@
 import { useId, useRef } from 'react';
 import { useSetAtom } from 'jotai';
-import { Plug } from 'lucide-react';
+import { Workflow, Plug } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import { Alert, Button, InfoHoverCard, TooltipAnchor } from '@librechat/client';
+import { EmptyState, Alert, Button, InfoHoverCard, TooltipAnchor } from '@librechat/client';
 import type { ConnectionProvider } from 'librechat-data-provider';
 import type { CreateTrigger } from '~/components/Automations/CreateMenu';
 import {
@@ -65,15 +65,19 @@ function EventNotices({
     );
   } else if (disconnected) {
     notice = (
-      <p className="text-text-secondary text-xs">
-        {localize(canManage ? 'com_ui_events_no_connection_manage' : 'com_ui_events_no_connection')}
-      </p>
+      <EmptyState
+        icon={Workflow}
+        title={localize(
+          canManage ? 'com_ui_events_no_connection_manage' : 'com_ui_events_no_connection',
+        )}
+      />
     );
   } else if (subscriptions.data?.length === 0) {
     notice = (
-      <p className="text-text-secondary text-xs">
-        {localize(canCreate ? 'com_ui_events_empty' : 'com_ui_events_empty_read_only')}
-      </p>
+      <EmptyState
+        icon={Workflow}
+        title={localize(canCreate ? 'com_ui_events_empty' : 'com_ui_events_empty_read_only')}
+      />
     );
   }
   return (
@@ -225,9 +229,7 @@ export default function Automations({
       );
     } else if (!canEvents && scheduleCount === 0) {
       scheduleNotice = (
-        <p className="text-text-secondary text-xs">
-          {localize('com_ui_automations_schedule_empty')}
-        </p>
+        <EmptyState icon={Workflow} title={localize('com_ui_automations_schedule_empty')} />
       );
     }
   }
@@ -338,9 +340,6 @@ export default function Automations({
       </div>
       {unavailable && (
         <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
-      )}
-      {!unavailable && agentId == null && (
-        <p className="text-text-secondary text-2xs">{localize('com_ui_automations_save_first')}</p>
       )}
       {eventAgent != null && (
         <EventNotices

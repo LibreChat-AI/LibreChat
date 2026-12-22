@@ -39,9 +39,9 @@ jest.mock('@librechat/api', () => ({
     }
     return false;
   },
+  checkRequestBans: jest.requireActual('@librechat/api').checkRequestBans,
   keyvMongo: {},
   getBanIp: jest.requireActual('@librechat/api').getBanIp,
-  removePorts: jest.fn((req) => req.ip),
   redirectToAuthFailure: (res, { clientDomain, authFailedError }) =>
     res.redirect(`${clientDomain}/login?redirect=false&error=${authFailedError}`),
 }));
@@ -60,6 +60,7 @@ const { ViolationTypes } = require('librechat-data-provider');
 const { findUser } = require('~/models');
 const denyRequest = require('~/server/middleware/denyRequest');
 const uap = require('ua-parser-js');
+const { asTurn } = require('../../helpers/turn');
 
 const createReq = (overrides = {}) => ({
   ip: '192.168.1.1',
@@ -122,13 +123,17 @@ describe('checkBan middleware', () => {
       expect(next).toHaveBeenCalledWith();
     });
 
-    it('calls next() when ban duration is <= 0', async () => {
+    it('enforces an active stored ban with zero default duration and a cache miss', async () => {
       mockBanLogs.opts.ttl = 0;
+      mockBanLogsGet.mockResolvedValueOnce({ expiresAt: Date.now() + 60_000 });
       const next = jest.fn();
+      const req = createReq();
 
-      await checkBan(createReq(), createRes(), next);
+      await checkBan(req, createRes(), next);
 
-      expect(next).toHaveBeenCalledWith();
+      expect(mockBanLogsGet).toHaveBeenCalled();
+      expect(req.banned).toBe(true);
+      expect(next).not.toHaveBeenCalled();
     });
 
     it('calls next() when no ban exists in cache or DB', async () => {
@@ -147,9 +152,9 @@ describe('checkBan middleware', () => {
       process.env.USE_REDIS = String(useRedis);
     });
 
-    const userKey = useRedis ? 'ban_cache:user:user123' : 'user123';
-    const ipKey = useRedis ? 'ban_cache:ip:127.0.0.1' : '127.0.0.1';
-    const createTriggerReq = () => createReq({ ip: '127.0.0.1', _isAgentTrigger: true });
+    const userKey = 'user:user123';
+    const ipKey = 'ip:127.0.0.1';
+    const createTriggerReq = () => createReq({ ip: '127.0.0.1', ...asTurn({ triggered: true }) });
 
     it('ignores cached and persistent loopback bans without querying either IP key', async () => {
       const ban = { expiresAt: Date.now() + 60000 };
@@ -211,7 +216,7 @@ describe('checkBan middleware', () => {
       const req = createReq({
         ip: '127.0.0.1',
         headers: { 'x-lc-agent-trigger': '1' },
-        _isAgentTrigger: false,
+        ...asTurn({ triggered: false }),
       });
       const res = createRes();
       const next = jest.fn();
@@ -418,16 +423,13 @@ describe('checkBan middleware', () => {
       expect(next).not.toHaveBeenCalled();
       expect(req.banned).toBe(true);
       expect(res.status).toHaveBeenCalledWith(403);
-      expect(mockBanCacheSet).toHaveBeenCalledTimes(2);
+      expect(mockBanCacheSet).toHaveBeenCalledTimes(1);
 
-      const [ipCacheCall, userCacheCall] = mockBanCacheSet.mock.calls;
-      expect(ipCacheCall[0]).toBe('192.168.1.1');
+      const [ipCacheCall] = mockBanCacheSet.mock.calls;
+      expect(ipCacheCall[0]).toBe('ip:192.168.1.1');
       expect(ipCacheCall[1]).toBe(banRecord);
       expect(ipCacheCall[2]).toBeGreaterThan(0);
       expect(ipCacheCall[2]).toBeLessThanOrEqual(3600000);
-
-      expect(userCacheCall[0]).toBe('user123');
-      expect(userCacheCall[1]).toBe(banRecord);
     });
 
     it('caches only IP when no userId is present', async () => {
@@ -439,7 +441,7 @@ describe('checkBan middleware', () => {
 
       expect(mockBanCacheSet).toHaveBeenCalledTimes(1);
       expect(mockBanCacheSet).toHaveBeenCalledWith(
-        '192.168.1.1',
+        'ip:192.168.1.1',
         expect.any(Object),
         expect.any(Number),
       );
@@ -517,7 +519,7 @@ describe('checkBan middleware', () => {
       await checkBan(req, createRes(), next);
 
       expect(next).toHaveBeenCalledWith();
-      expect(mockBanCacheGet).toHaveBeenCalledWith(objectIdHex);
+      expect(mockBanCacheGet).toHaveBeenCalledWith(`user:${objectIdHex}`);
       expect(mockBanLogsGet).toHaveBeenCalledWith(objectIdHex);
       for (const [key] of mockBanCacheGet.mock.calls) {
         expect(typeof key).toBe('string');
@@ -527,7 +529,7 @@ describe('checkBan middleware', () => {
     it('stringifies numeric user keys when Redis is off', async () => {
       await checkBan(createReq({ user: { _id: 12345 } }), createRes(), jest.fn());
 
-      expect(mockBanCacheGet).toHaveBeenCalledWith('12345');
+      expect(mockBanCacheGet).toHaveBeenCalledWith('user:12345');
       expect(mockBanLogsGet).toHaveBeenCalledWith('12345');
     });
 
@@ -536,17 +538,7 @@ describe('checkBan middleware', () => {
 
       await checkBan(createReq({ user: { _id: objectId } }), createRes(), jest.fn());
 
-      expect(mockBanCacheGet).toHaveBeenCalledWith(`ban_cache:user:${objectIdHex}`);
-      expect(mockBanLogsGet).toHaveBeenCalledWith(objectIdHex);
-    });
-
-    it('stringifies ObjectId user keys from email lookup', async () => {
-      findUser.mockResolvedValueOnce({ _id: objectId });
-      const req = createReq({ user: null, body: { email: 'oauth@example.com' } });
-
-      await checkBan(req, createRes(), jest.fn());
-
-      expect(mockBanCacheGet).toHaveBeenCalledWith(objectIdHex);
+      expect(mockBanCacheGet).toHaveBeenCalledWith(`user:${objectIdHex}`);
       expect(mockBanLogsGet).toHaveBeenCalledWith(objectIdHex);
     });
   });
@@ -559,8 +551,8 @@ describe('checkBan middleware', () => {
     it('uses cache-prefixed keys for banCache.get', async () => {
       await checkBan(createReq(), createRes(), jest.fn());
 
-      expect(mockBanCacheGet).toHaveBeenCalledWith('ban_cache:ip:192.168.1.1');
-      expect(mockBanCacheGet).toHaveBeenCalledWith('ban_cache:user:user123');
+      expect(mockBanCacheGet).toHaveBeenCalledWith('ip:192.168.1.1');
+      expect(mockBanCacheGet).toHaveBeenCalledWith('user:user123');
     });
 
     it('uses raw keys (not cache-prefixed) for banLogs.delete on cleanup', async () => {
@@ -585,15 +577,11 @@ describe('checkBan middleware', () => {
       await checkBan(createReq(), createRes(), jest.fn());
 
       expect(mockBanCacheSet).toHaveBeenCalledWith(
-        'ban_cache:ip:192.168.1.1',
+        'ip:192.168.1.1',
         expect.any(Object),
         expect.any(Number),
       );
-      expect(mockBanCacheSet).toHaveBeenCalledWith(
-        'ban_cache:user:user123',
-        expect.any(Object),
-        expect.any(Number),
-      );
+      expect(mockBanCacheSet).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -667,30 +655,13 @@ describe('checkBan middleware', () => {
     });
   });
 
-  describe('user lookup by email', () => {
-    it('resolves userId from email when not on request', async () => {
-      const req = createReq({ user: null, body: { email: 'test@example.com' } });
-      findUser.mockResolvedValueOnce({ _id: 'resolved-user-id' });
-      const expiresAt = Date.now() + 3600000;
-      mockBanLogsGet
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce({ expiresAt, type: 'ban' });
-
-      await checkBan(req, createRes(), jest.fn());
-
-      expect(findUser).toHaveBeenCalledWith({ email: 'test@example.com' }, '_id');
-      expect(req.banned).toBe(true);
-    });
-
-    it('continues with IP-only check when email lookup finds no user', async () => {
-      const req = createReq({ user: null, body: { email: 'unknown@example.com' } });
-      findUser.mockResolvedValueOnce(null);
-      const next = jest.fn();
-
-      await checkBan(req, createRes(), next);
-
-      expect(next).toHaveBeenCalledWith();
-    });
+  it('uses only the IP subject when an anonymous request claims an email', async () => {
+    const req = createReq({ user: null, body: { email: 'test@example.com' } });
+    const next = jest.fn();
+    await checkBan(req, createRes(), next);
+    expect(findUser).not.toHaveBeenCalled();
+    expect(mockBanLogsGet.mock.calls).toEqual([['192.168.1.1']]);
+    expect(next).toHaveBeenCalledWith();
   });
 
   describe('error handling', () => {

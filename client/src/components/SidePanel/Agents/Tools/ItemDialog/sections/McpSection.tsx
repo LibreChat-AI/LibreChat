@@ -31,6 +31,7 @@ import {
 } from '~/hooks';
 import { matchesMcpServer, mcpAllToken, mcpServerToken } from '../../items/selectors';
 import MCPServerStatusIcon from '~/components/MCP/MCPServerStatusIcon';
+import MCPServerContact from '~/components/MCP/MCPServerContact';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import ApprovalOption from '../../../ApprovalOption';
@@ -140,6 +141,7 @@ export default function McpSection({ item }: Props) {
   /** Live server data — `item.server` is a snapshot from card click and goes stale once
    * the MCP query refetches (e.g., after a server connects), so read from the live map. */
   const liveServer = mcpServersMap.get(serverName) ?? item.server;
+  const displayName = liveServer.metadata?.name?.trim() || item.name?.trim() || serverName;
   /** Sorted by display name (case-insensitive, `tool2` before `tool10`) instead of the
    * arbitrary order the server's `tools/list` returned them in. */
   const tools = useMemo(
@@ -487,6 +489,8 @@ export default function McpSection({ item }: Props) {
         </p>
       )}
 
+      <MCPServerContact server={liveServer} className="text-sm" />
+
       <div className="flex flex-col">
         {(statusDisplay || showStatusAction) && (
           <div
@@ -534,7 +538,7 @@ export default function McpSection({ item }: Props) {
               {isBusy && !canCancel && <Spinner className="size-4" />}
               {canCancel
                 ? localize('com_ui_cancel')
-                : localize('com_nav_mcp_connect_server', { 0: serverName })}
+                : localize('com_nav_mcp_connect_server', { 0: displayName })}
             </Button>
           </div>
         </div>
@@ -705,6 +709,7 @@ export default function McpSection({ item }: Props) {
         open={oauthOpen && !isReadyForAgent}
         onOpenChange={setOauthOpen}
         serverName={serverName}
+        displayName={displayName}
         oauthUrl={oauthUrl ?? getOAuthUrl(serverName) ?? ''}
         iconUrl={getIconForItem(item).iconUrl}
       />

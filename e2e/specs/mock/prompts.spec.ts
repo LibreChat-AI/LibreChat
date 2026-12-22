@@ -117,12 +117,12 @@ async function openPromptsPanel(page: Page) {
 }
 
 async function ensureAutoSendPrompts(page: Page) {
-  const autoSend = page.getByRole('button', { name: 'Send prompts immediately when selected' });
+  const autoSend = page.getByRole('switch', { name: 'Auto-send' });
   await expect(autoSend).toBeVisible();
-  if ((await autoSend.getAttribute('aria-pressed')) !== 'true') {
+  if ((await autoSend.getAttribute('aria-checked')) !== 'true') {
     await autoSend.click();
   }
-  await expect(autoSend).toHaveAttribute('aria-pressed', 'true');
+  await expect(autoSend).toHaveAttribute('aria-checked', 'true');
 }
 
 test.describe('prompt manager', () => {

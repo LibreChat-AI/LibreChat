@@ -5,6 +5,7 @@ import { notifyManager, useQueryClient } from '@tanstack/react-query';
 import {
   Constants,
   QueryKeys,
+  SystemRoles,
   Permissions,
   EModelEndpoint,
   PermissionTypes,
@@ -85,11 +86,14 @@ function useQueryCacheValue<T>(read: () => T): T {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-function isRoleInitialPending(queryClient: QueryClient, auth: TAuthContext | undefined): boolean {
+function isRoleInitialPending(
+  queryClient: QueryClient,
+  auth: TAuthContext | undefined,
+  roleName: string = auth?.user?.role ?? '',
+): boolean {
   if (auth?.roles == null || !auth.isAuthenticated) {
     return false;
   }
-  const roleName = auth.user?.role ?? '';
   if (!roleName || auth.roles[roleName] != null) {
     return false;
   }
@@ -97,6 +101,24 @@ function isRoleInitialPending(queryClient: QueryClient, auth: TAuthContext | und
   return (
     isQueryInitialPending(queryClient, [QueryKeys.roles, roleName], true) ||
     (roleQuery?.state.status === 'success' && roleQuery.state.data != null)
+  );
+}
+
+/**
+ * Whether the chat route can still give this chat an endpoint. It waits for the startup config,
+ * the default role and the user's own role, so once one of them failed to load no endpoint comes.
+ */
+function canStartChat(
+  queryClient: QueryClient,
+  auth: TAuthContext,
+  startupConfig: TStartupConfig | undefined,
+): boolean {
+  const names = [SystemRoles.USER, auth.user?.role].filter((name): name is string => !!name);
+  return (
+    startupConfig != null &&
+    names.every(
+      (name) => auth.roles?.[name] != null || isRoleInitialPending(queryClient, auth, name),
+    )
   );
 }
 
@@ -212,7 +234,7 @@ export function useRailReadiness({
             parametersReady = false;
           }
         }
-      } else {
+      } else if (canStartChat(queryClient, auth, startupConfig)) {
         const chatMatch = CHAT_ROUTE.exec(location.pathname);
         if (chatMatch != null) {
           const convoId = chatMatch[1];

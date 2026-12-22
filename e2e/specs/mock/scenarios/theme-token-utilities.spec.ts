@@ -196,10 +196,10 @@ test.describe('logged out', () => {
     });
 
     await page.goto('/register', { timeout: 15000 });
-    await expectColorTransition(page.getByRole('link', { name: 'Login', exact: true }));
+    await expectColorTransition(page.getByRole('link', { name: 'Sign in', exact: true }));
 
     await page.goto('/forgot-password', { timeout: 15000 });
-    await expectColorTransition(page.getByRole('link', { name: 'Back to Login', exact: true }));
+    await expectColorTransition(page.getByRole('link', { name: 'Back to sign in', exact: true }));
 
     // Exercise the response state without delivering email; only the rendered link is under test.
     await page.route('**/api/auth/requestPasswordReset', (route) =>
@@ -208,7 +208,7 @@ test.describe('logged out', () => {
     await page.getByLabel('Email', { exact: true }).fill('transition-check@example.com');
     await page.getByRole('button', { name: 'Continue with password reset' }).click();
     await expect(page.getByRole('form', { name: 'Password reset form' })).not.toBeVisible();
-    await expectColorTransition(page.getByRole('link', { name: 'Back to Login', exact: true }));
+    await expectColorTransition(page.getByRole('link', { name: 'Back to sign in', exact: true }));
   });
 
   test('the login email field transitions only its colors @scenario:the-login-email-field-transitions-only-its-colors', async ({

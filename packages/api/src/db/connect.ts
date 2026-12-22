@@ -20,6 +20,16 @@ export interface MongoConnectionOptions {
 
 export interface MongoConnectionLike {
   readonly readyState: number;
+  readonly config?: { autoCreate?: boolean; autoIndex?: boolean };
+  readonly models?: Readonly<
+    Record<
+      string,
+      {
+        schema: { options: { autoCreate?: boolean | null } };
+        createCollection(): Promise<unknown>;
+      }
+    >
+  >;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
@@ -133,6 +143,29 @@ export function buildMongoConnectionOptions(
   };
 }
 
+/**
+ * Secondary reads can implicitly disable both Mongoose defaults. Passing true
+ * to connect instead is rejected. DocumentDB needs even empty collections to
+ * exist before a transaction touches them, including retention-only updates.
+ */
+async function prepareCollections(connection: MongoConnectionLike, opts: MongoConnectionOptions) {
+  if (connection.config?.autoIndex === false && opts.autoIndex === undefined) {
+    logger.warn(
+      '[connectDb] Mongoose disabled automatic indexing. Check readPreference and verify schema indexes on the primary before serving traffic.',
+    );
+  }
+  if (connection.config?.autoCreate !== false || opts.autoCreate !== undefined) {
+    return;
+  }
+
+  // Model.createCollection handles existing collections and concurrent creation.
+  await Promise.all(
+    Object.values(connection.models ?? {})
+      .filter((model) => model.schema.options.autoCreate == null)
+      .map((model) => model.createCollection()),
+  );
+}
+
 function attachConnectionListeners(connection: MongoConnectionLike): void {
   const target = connection as MongoConnectionLike & { [LISTENERS_ATTACHED]?: boolean };
   if (target[LISTENERS_ATTACHED]) {
@@ -194,15 +227,18 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
       logger.info('Mongo Connection options');
       logger.info(JSON.stringify(opts, null, 2));
       mongoose.set('strictQuery', true);
-      const pending = mongoose.connect(uri, opts).then(
-        (client) => client.connection,
-        (err) => {
+      const pending = mongoose
+        .connect(uri, opts)
+        .then(async ({ connection }) => {
+          await prepareCollections(connection, opts);
+          return connection;
+        })
+        .catch((err) => {
           if (cached.promise === pending) {
             cached.promise = null;
           }
           throw err;
-        },
-      );
+        });
       cached.promise = pending;
     }
 

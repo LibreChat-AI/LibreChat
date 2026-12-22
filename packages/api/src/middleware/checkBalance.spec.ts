@@ -10,7 +10,12 @@ import type { BalanceConfig, IBalance } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { BalanceReservation, CheckBalanceDeps } from './checkBalance';
 import type { ServerRequest } from '~/types/http';
-import { checkBalance, createBalanceReservations, withBalanceReservations } from './checkBalance';
+import {
+  checkBalance,
+  createBalanceReservations,
+  withBalanceReservations,
+  takeOverBalance,
+} from './checkBalance';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -185,6 +190,38 @@ describe('checkBalance', () => {
       await reservation.release();
       await jest.advanceTimersByTimeAsync(50_000);
       expect(deps.renewBalanceReservation).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves a reservation for another process unrenewed, and renews it there', async () => {
+      const deps = createMockDeps({ balanceConfig: { reservationTtlMs: 10_000 } });
+      const held = await checkBalance({ req, res, txData: baseTxData, handoverId: 'intent' }, deps);
+      expect(reserveRequest(deps).reservationId).toBe('intent');
+      await jest.advanceTimersByTimeAsync(9_000);
+      expect(deps.renewBalanceReservation).not.toHaveBeenCalled();
+
+      const takeBalanceReservation = jest.fn().mockResolvedValue(true);
+      const { credits } = held;
+      const taken = await takeOverBalance(
+        { user: 'user-1', handoverId: 'intent', credits },
+        { ...deps, takeBalanceReservation },
+      );
+      const { nextId } = takeBalanceReservation.mock.calls[0][0];
+      expect(takeBalanceReservation).toHaveBeenCalledWith({
+        user: 'user-1',
+        reservationId: 'intent',
+        nextId,
+        expiresAt: new Date(Date.now() + 10_000),
+      });
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(deps.renewBalanceReservation).toHaveBeenCalledWith(
+        expect.objectContaining({ reservationId: nextId }),
+      );
+      await taken?.release();
+      expect(deps.releaseBalanceReservation).toHaveBeenCalledWith({
+        user: 'user-1',
+        reservationId: nextId,
+        amount: credits,
+      });
     });
 
     it('retries a failed renewal well before the reservation would expire', async () => {

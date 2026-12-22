@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { channelSnowflakeSchema } from 'librechat-data-provider';
+import { BACKGROUND_SIGN_IN_PATH, channelSnowflakeSchema } from 'librechat-data-provider';
 import type { createDiscordEffectStorage, DiscordEffectClaim } from '@librechat/data-schemas';
 import type { DiscordPrivateReply, createDiscordWebhookClient } from './webhook';
 import type { DiscordWorkerDecision, DiscordTelemetry } from './telemetry';
 import type { createDiscordAskGeneration } from './generation';
 import type { AdmittedInteraction } from './commands';
 import type { DiscordKeyring } from './keys';
+import { BACKGROUND_SIGN_IN_REQUIRED_CODE } from '~/auth/background/errors';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { DiscordKeyError, discordInboxScope } from './keys';
 import { discordSnowflakeTime } from './telemetry';
@@ -26,6 +27,12 @@ function stored(value: unknown): unknown {
   if (!value || typeof value !== 'object') return value;
   const { askOwner, ...rest } = value as Record<string, unknown>;
   return askOwner === undefined ? rest : { ...rest, sender: askOwner };
+}
+/** Only its sender sees it. Their question was not run and is not kept, so they ask again. */
+function signInReply(webBase: string): DiscordPrivateReply {
+  const url = `${webBase.replace(/\/+$/, '')}${BACKGROUND_SIGN_IN_PATH}`;
+  const button = { type: 2 as const, style: 5 as const, label: copy.signInOpen, url };
+  return { content: copy.signIn, components: [{ type: 1, components: [button] }] };
 }
 const captured: z.ZodType<AdmittedInteraction> = z.object({
   applicationId: channelSnowflakeSchema,
@@ -277,7 +284,10 @@ export function createDiscordCommandWorker(deps: {
                 error.retryable
               )
                 throw error;
-              result = { content: copy.rejectedAnswer };
+              result =
+                error.code === BACKGROUND_SIGN_IN_REQUIRED_CODE
+                  ? { ...signInReply(webBase), revokePublic: event.ask?.public === true }
+                  : { content: copy.rejectedAnswer };
             }
             if ('generation' in result) decide('handoff', 'generation_started');
             else decide('prepared', 'generation_rejected');

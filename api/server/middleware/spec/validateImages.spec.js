@@ -233,7 +233,7 @@ describe('validateImageRequest middleware', () => {
             ],
           },
         },
-        { _id: 1 },
+        { _id: 1, 'avatar.filepath': 1 },
       );
     });
 

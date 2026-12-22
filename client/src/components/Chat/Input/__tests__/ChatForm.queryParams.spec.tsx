@@ -24,8 +24,11 @@ import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
 import { startupConfigKey } from '~/data-provider';
+import { stubRequests } from 'test/requests';
 import ChatForm from '../ChatForm';
 import store from '~/store';
+
+stubRequests();
 
 const initialConversation = {
   conversationId: 'new',
@@ -255,7 +258,10 @@ function mountComposer(
     },
   });
   queryClient.setQueryData([QueryKeys.files], []);
-  queryClient.setQueryData(startupConfigKey(true), { modelSpecs: { list: [] } });
+  queryClient.setQueryData(startupConfigKey(true), {
+    autoSubmitFromUrlOptIn: true,
+    modelSpecs: { list: [] },
+  });
   queryClient.setQueryData(startupConfigKey(false), { modelSpecs: { list: [] } });
   queryClient.setQueryData([QueryKeys.fileConfig], {});
   queryClient.setQueryData([QueryKeys.tokenConfig], {});

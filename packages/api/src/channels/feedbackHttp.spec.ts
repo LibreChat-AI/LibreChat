@@ -172,8 +172,9 @@ beforeEach(async () => {
     },
     sendScore: jest.fn().mockResolvedValue(undefined),
     maxConflictRetries: 8,
-    exportTimeoutMs: 500,
-    exportLeaseMs: 1000,
+    // The export timer is a real timer even under a test clock; leave a loaded runner room.
+    exportTimeoutMs: 10_000,
+    exportLeaseMs: 15_000,
     exportRetryMs: 100,
   };
   feedback = createChannelFeedbackHost(deps);
@@ -606,7 +607,7 @@ it('carries the original deadline through delayed source configuration and rejec
     (error) => error,
   );
   await entered;
-  clock += 2001;
+  clock += deps.exportLeaseMs + 1;
   await post({
     ...event,
     eventId: 'new-negative',

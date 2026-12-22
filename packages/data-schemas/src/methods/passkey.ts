@@ -173,7 +173,7 @@ export function createPasskeyMethods(mongoose: typeof import('mongoose')): Passk
     const renamed = (await Passkey.findOneAndUpdate(
       { _id: passkeyId, user: userId },
       { name },
-      { new: true },
+      { returnDocument: 'after' },
     )
       .lean()
       .exec()) as unknown as StoredPasskey | null;

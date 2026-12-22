@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import type { TChatProject } from 'librechat-data-provider';
 import type { OptionWithIcon } from '~/common';
+import { listedProjects } from '~/data-provider/Projects/lists';
 import { useProjectsInfiniteQuery } from '~/data-provider';
 import { ProjectIcon } from '~/components/Projects/icon';
 
@@ -17,10 +17,7 @@ const PROJECT_LIST_PARAMS = {
 function useLoadedProjects(enabled: boolean) {
   const { data, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch } =
     useProjectsInfiniteQuery(PROJECT_LIST_PARAMS, { enabled });
-  const projects = useMemo<TChatProject[]>(
-    () => data?.pages.flatMap((page) => page.projects) ?? [],
-    [data?.pages],
-  );
+  const projects = useMemo(() => listedProjects(data), [data]);
   const hasNextPage = data?.pages[data.pages.length - 1]?.nextCursor != null;
   const queryClient = useQueryClient();
   /** Asks again for what failed: the next page, or the pages already shown when it was a

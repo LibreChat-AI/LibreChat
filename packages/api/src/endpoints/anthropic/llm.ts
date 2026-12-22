@@ -434,16 +434,18 @@ function getLLMConfig(
     if (!requestOptions.clientOptions) {
       requestOptions.clientOptions = {};
     }
-    requestOptions.clientOptions.defaultHeaders = appendAnthropicBetaHeader(
-      requestOptions.clientOptions.defaultHeaders as Record<string, string> | undefined,
-      bindsThinkingBlocks(resolvedModel) ? THINKING_BINDING_BETA : FINE_GRAINED_TOOL_STREAMING_BETA,
-    );
-    if (requestsThinkingDisplayUpdates(requestOptions.thinking)) {
-      requestOptions.clientOptions.defaultHeaders = appendAnthropicBetaHeader(
-        requestOptions.clientOptions.defaultHeaders as Record<string, string> | undefined,
-        THINKING_DISPLAY_UPDATES_BETA,
-      );
+    /** Without the first, every model holds back the arguments of a tool until they are complete. */
+    const betas = [FINE_GRAINED_TOOL_STREAMING_BETA];
+    if (bindsThinkingBlocks(resolvedModel)) {
+      betas.push(THINKING_BINDING_BETA);
     }
+    if (requestsThinkingDisplayUpdates(requestOptions.thinking)) {
+      betas.push(THINKING_DISPLAY_UPDATES_BETA);
+    }
+    requestOptions.clientOptions.defaultHeaders = betas.reduce(
+      appendAnthropicBetaHeader,
+      requestOptions.clientOptions.defaultHeaders as Record<string, string> | undefined,
+    );
   }
 
   /**

@@ -8,6 +8,7 @@ import { Constants, ContentTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ChatPanelProps } from '../Panel';
+import { Stream } from '../../../__fixtures__/stream';
 import { ChatPanel } from '../Panel';
 
 jest.mock('copy-to-clipboard', () => ({ __esModule: true, default: jest.fn(() => true) }));
@@ -98,36 +99,6 @@ const settled: Answer = {
   body: { status: 'settled', conversationId: id, generationProtocolVersion: 2 },
 };
 
-/** The event stream a started turn is read from, which the test writes frames to. */
-class Stream extends EventTarget {
-  static HEADERS_RECEIVED = 2;
-  static opened: Stream[] = [];
-  status = 200;
-  readyState = 0;
-  response = '';
-  responseText = '';
-  open() {
-    Stream.opened.push(this);
-  }
-  setRequestHeader() {}
-  send() {}
-  abort() {}
-  getAllResponseHeaders() {
-    return 'content-type: text/event-stream\r\n';
-  }
-  write(...frames: object[]) {
-    if (this.readyState < Stream.HEADERS_RECEIVED) {
-      this.readyState = Stream.HEADERS_RECEIVED;
-      this.dispatchEvent(new Event('readystatechange'));
-    }
-    for (const frame of frames) {
-      this.responseText += `event: message\ndata: ${JSON.stringify(frame)}\n\n`;
-    }
-    this.response = this.responseText;
-    this.dispatchEvent(new Event('progress'));
-  }
-}
-
 function mount(props: Partial<ChatPanelProps> = {}) {
   return render(
     <div style={{ height: 600 }}>
@@ -217,6 +188,32 @@ describe('ChatPanel message actions', () => {
     expect(await screen.findByRole('menuitem', { name: 'com_ui_feedback_positive' })).toBeVisible();
   });
 
+  it.each([
+    ['text alone', { content: undefined, text: 'West led. \\ui{a} Write `\\ui{a}`.' }],
+    [
+      'content parts',
+      {
+        text: '',
+        content: [{ type: ContentTypes.TEXT as const, text: 'West led. \\ui{a} Write `\\ui{a}`.' }],
+      },
+    ],
+  ])('copies a reply of %s without the marker of a resource it draws', async (_name, saved) => {
+    stored = [
+      { ...prompt, text: 'Draw \\ui{a}' },
+      { ...reply, ...saved },
+    ];
+    routes();
+    mount({ slots: { renderResource: () => <i>chart</i> } });
+    fireEvent.click(await screen.findByRole('button', { name: gallery.title }));
+    await waitFor(() => expect(document.getElementById(reply.messageId)).not.toBeNull());
+    const copyOf = (row: HTMLElement) =>
+      fireEvent.click(within(row).getByRole('button', { name: 'com_ui_copy_to_clipboard' }));
+    copyOf(replyById());
+    expect(copy).toHaveBeenLastCalledWith('West led. Write `\\ui{a}`.', { format: 'text/plain' });
+    copyOf(promptById());
+    expect(copy).toHaveBeenLastCalledWith('Draw \\ui{a}', { format: 'text/plain' });
+  });
+
   it('copies a prompt and a reply as their text', async () => {
     routes();
     mount();
@@ -286,7 +283,7 @@ describe('ChatPanel message actions', () => {
     expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
 
     await act(async () => start.settle());
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_rerun_failed');
     expect(screen.getByText(prompt.text)).toBeVisible();
     expect(within(replyById()).getByRole('button', { name: 'com_ui_regenerate' })).toBeVisible();
   });
@@ -489,7 +486,7 @@ describe('ChatPanel message actions', () => {
     expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
 
     await act(async () => start.settle());
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_rerun_failed');
     expect(within(replyById()).getByRole('button', { name: 'com_ui_continue' })).toBeVisible();
   });
 
@@ -546,15 +543,19 @@ describe('ChatPanel message actions', () => {
   it('sends an edited prompt again as a new branch with its files', async () => {
     const file = { file_id: 'brief', filename: 'brief.txt', type: 'text/plain' };
     stored = [{ ...prompt, files: [file] }, reply];
-    const edited: TMessage = {
-      ...prompt,
-      messageId: 'gallery-prompt-2',
-      text: 'Which regions shrank?',
-      createdAt: '2026-11-24T12:02:00.000Z',
-    };
     const calls = routes({
       'POST /api/agents/chat/agents': () => {
-        stored = [...stored, edited];
+        /* Saved under the id it was sent with, as LibreChat saves one. */
+        const { messageId } = calls[calls.length - 1].body as Pick<TMessage, 'messageId'>;
+        stored = [
+          ...stored,
+          {
+            ...prompt,
+            messageId,
+            text: 'Which regions shrank?',
+            createdAt: '2026-11-24T12:02:00.000Z',
+          },
+        ];
         return settled;
       },
     });
@@ -577,6 +578,72 @@ describe('ChatPanel message actions', () => {
       name: 'com_ui_sibling_navigation',
     });
     expect(within(branches).getByRole('status')).toHaveTextContent('2 / 2');
+  });
+
+  it.each([
+    ['the server refuses it', { status: 400, body: {} }],
+    ['the server never answers it', { status: 502, body: {} }],
+  ])('keeps the editor and its text when %s', async (_, answer) => {
+    const start = deferred();
+    const calls = routes({
+      'POST /api/agents/chat/agents': { ...answer, pending: start.pending },
+    });
+    mount();
+    await open();
+    fireEvent.click(within(promptRow()).getByRole('button', { name: 'com_ui_edit' }));
+    fireEvent.change(within(editor()).getByRole('textbox'), {
+      target: { value: 'Which regions shrank?' },
+    });
+    fireEvent.click(within(editor()).getByRole('button', { name: 'com_ui_update_rerun' }));
+    await waitFor(() => expect(calls.some((call) => call.method === 'POST')).toBe(true));
+    await act(async () => start.settle());
+
+    await waitFor(() =>
+      expect(within(editor()).getByRole('alert')).toHaveTextContent('com_ui_composer_send_failed'),
+    );
+    expect(within(editor()).getByRole('textbox')).toHaveValue('Which regions shrank?');
+    fireEvent.keyDown(within(editor()).getByRole('textbox'), { key: 'Escape' });
+    expect(screen.getByText(prompt.text)).toBeVisible();
+  });
+
+  it('closes the editor once the server runs the rerun, before its reply ends', async () => {
+    routes({
+      'POST /api/agents/chat/agents': {
+        body: {
+          streamId: id,
+          conversationId: id,
+          generationCreatedAt: 3000,
+          generationProtocolVersion: 2,
+          status: 'started',
+        },
+      },
+    });
+    mount();
+    await open();
+    fireEvent.click(within(promptRow()).getByRole('button', { name: 'com_ui_edit' }));
+    fireEvent.change(within(editor()).getByRole('textbox'), {
+      target: { value: 'Which regions shrank?' },
+    });
+    fireEvent.click(within(editor()).getByRole('button', { name: 'com_ui_update_rerun' }));
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    await act(async () =>
+      Stream.opened[0].write({
+        created: true,
+        message: { ...prompt, messageId: 'asked', text: 'Which regions shrank?' },
+        turn: { responseMessageId: 'answer' },
+      }),
+    );
+    expect(screen.queryByRole('region', { name: 'com_ui_edit_message' })).toBeNull();
+    expect(screen.getByText('Which regions shrank?')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
+
+    /* The original prompt opens as it is stored, not with the text that was sent. */
+    const branches = within(rowOf('Which regions shrank?')).getByRole('navigation', {
+      name: 'com_ui_sibling_navigation',
+    });
+    fireEvent.click(within(branches).getByRole('button', { name: 'com_ui_previous_sibling' }));
+    expect(await screen.findByText(prompt.text)).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'com_ui_edit_message' })).toBeNull();
   });
 
   it('closes the editor on Escape and keeps the prompt as it was', async () => {
@@ -640,20 +707,22 @@ describe('ChatPanel message actions', () => {
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     fireEvent.click(more());
-    const rated = await screen.findByRole('menuitemcheckbox', {
-      name: 'com_ui_feedback_positive',
+    const rated = await screen.findByRole('menuitem', {
+      name: 'com_ui_feedback_positive com_a11y_selected',
     });
-    expect(rated).toHaveAttribute('aria-checked', 'true');
 
-    /* Pressing it clears the rating; the next opening offers both again. */
+    /* Its panel adds a note or removes the rating; the next opening offers both again. */
     fireEvent.click(rated);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_feedback_add_details' }));
+    const dialog = await screen.findByRole('dialog', { name: 'com_ui_feedback' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_feedback_remove_rating' }));
     await waitFor(() => expect(puts()).toBe(2));
     expect(calls.filter((call) => call.method === 'PUT')[1].body).toEqual({});
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     fireEvent.click(more());
     expect(await screen.findByRole('menuitem', { name: 'com_ui_feedback_positive' })).toBeVisible();
-    expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /com_a11y_selected/ })).toBeNull();
   });
 
   it('leaves ratings out where the deployment turned them off', async () => {

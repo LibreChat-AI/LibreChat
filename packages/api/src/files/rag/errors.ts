@@ -1,6 +1,6 @@
 export type RagEmbeddingFailureCode = 'RAG_EMBEDDING_REFUSED' | 'RAG_EMBEDDING_OUTCOME_UNKNOWN';
 
-/** Only a validated no-side-effect receipt establishes a definitive refusal. */
+/** A refusal needs a validated no-side-effect receipt or an HTTP status that rejects the request. */
 export class RagEmbeddingError extends Error {
   readonly code: RagEmbeddingFailureCode;
 

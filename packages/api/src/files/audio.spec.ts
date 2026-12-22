@@ -1,6 +1,7 @@
 import fs from 'fs';
 import type { FileObject, ServerRequest, STTService } from '~/types';
 import { UninspectableFileError } from '~/protection/files';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { processAudioFile } from './audio';
 
 jest.mock('fs', () => {
@@ -59,14 +60,15 @@ describe('processAudioFile transcript inspection coverage', () => {
       size: 5,
     };
 
+    const user = { id: 'user-1', email: 'user@example.com' } as ServerRequest['user'];
     const result = await processAudioFile({
-      req: {} as ServerRequest,
+      req: { user } as ServerRequest,
       file: allowedAddressFile,
       sttService,
     });
 
     expect(result.text).toBe('transcribed');
-    expect(sttRequest).toHaveBeenCalledWith('openai', schema, expect.any(Object), [
+    expect(sttRequest).toHaveBeenCalledWith('openai', schema, expect.objectContaining({ user }), [
       'stt.internal:8020',
     ]);
   });
@@ -93,5 +95,14 @@ describe('processAudioFile transcript inspection coverage', () => {
     await expect(
       processAudioFile({ req: createRequest('block'), file, sttService }),
     ).resolves.toEqual({ text: 'inspectable transcript', bytes: 22 });
+  });
+
+  it('rethrows OpenIDReauthRequiredError without converting it to an uninspectable error', async () => {
+    const reauthError = new OpenIDReauthRequiredError('Please sign in again');
+    const sttService = createSttService(jest.fn().mockRejectedValue(reauthError));
+
+    await expect(processAudioFile({ req: createRequest('block'), file, sttService })).rejects.toBe(
+      reauthError,
+    );
   });
 });

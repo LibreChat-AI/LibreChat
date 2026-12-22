@@ -2,9 +2,10 @@ import { useId, useMemo, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
 import { Check, Copy } from 'lucide';
 import * as Ariakit from '@ariakit/react';
-import { Ellipsis, KeyRound, Trash, Undo2 } from 'lucide-react';
 import { CONNECTION_NAME_MAX_LENGTH } from 'librechat-data-provider';
+import { Webhook, Ellipsis, KeyRound, Trash, Undo2 } from 'lucide-react';
 import {
+  EmptyState,
   Chip,
   Alert,
   Input,
@@ -94,7 +95,7 @@ export default function Sources({ access }: { access: EventSetupAccess }) {
         </div>
       )}
       {list.data != null && sources.length === 0 && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_events_sources_empty')}</p>
+        <EmptyState icon={Webhook} title={localize('com_ui_events_sources_empty')} />
       )}
       {sources.length > 0 && (
         <ul className="flex flex-col gap-0.5">

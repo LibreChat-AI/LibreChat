@@ -5,13 +5,14 @@ import type { ServerSentEvent } from '../types/events';
 
 type Source = {
   createdAt: number;
+  completedAt?: number;
   userMessage?: { messageId?: string };
   responseMessageId?: string;
   idempotencyClientRequestId?: string;
   terminalPersistencePending?: boolean;
 };
 
-/** Projects only the identifiers and disposition a detached queue can consume. */
+/** Projects only the identifiers, times and disposition a client that left can consume. */
 export function terminalOutcome(
   status: JobStatus,
   source: Source,
@@ -47,5 +48,6 @@ export function terminalOutcome(
     userMessageId,
     responseMessageId,
     clientRequestId: source.idempotencyClientRequestId,
+    completedAt: source.completedAt,
   };
 }

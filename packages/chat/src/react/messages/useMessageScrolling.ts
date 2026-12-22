@@ -17,6 +17,11 @@ export type MessageScrollingInput = {
   setAbortScroll: Dispatch<SetStateAction<boolean>>;
   /** Whether opening a conversation lands the reader on its newest message. */
   autoScroll: boolean;
+  /**
+   * Keeps a reader who is on the end there while no reply is running too: rows that settle late,
+   * or a pane whose height changes around them. Off by default, which follows a running reply only.
+   */
+  holdEnd?: boolean;
 };
 
 /** The scroll machinery of the message list. */
@@ -31,10 +36,20 @@ export type MessageScrolling = {
   scrollToBottom?: ThrottledFunction;
   /** Scrolls smoothly to the end, from the scroll-to-bottom control. */
   handleSmoothToRef: (event: MouseEvent<HTMLButtonElement>) => void;
+  /** Takes the reader to the end and keeps them there, moving the list's own container alone:
+   *  `handleSmoothToRef` also scrolls the containers around it, which an embedded list must not. */
+  followBottom: (behavior?: ScrollBehavior) => void;
   /** The container's scroll listener. */
   debouncedHandleScroll: () => void;
   /** Reports whether the end marker is in view. */
   handleNearBottomChange: (isNearBottom: boolean) => void;
+  /** Ends a smooth trip to the end that is still under way, so it neither moves the reader nor puts
+   *  them back on the end when its time is up. Does nothing otherwise. */
+  cancelGlide: () => void;
+  /** Whether a smooth trip to the end is under way. */
+  isGliding: () => boolean;
+  /** Puts the reader back where they were, and keeps them on the end only if that is the end. */
+  returnTo: (top: number) => void;
   /** Reports content added above the reader, by its height. */
   handleInsertAbove: (height: number) => void;
 };
@@ -66,6 +81,7 @@ export default function useMessageScrolling({
   abortScroll,
   setAbortScroll,
   autoScroll,
+  holdEnd = false,
 }: MessageScrollingInput): MessageScrolling {
   const scrollableRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -79,7 +95,8 @@ export default function useMessageScrolling({
   /** Raised wherever a reader gesture lets go of the bottom, so a glide already in
    *  flight knows not to re-pin them when it lands. */
   const glideInterruptedRef = useRef(false);
-  const glideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Stops waiting for the glide in flight to land, by its event and by its time. */
+  const retireGlideRef = useRef<() => void>();
   /** Seeded below zero rather than at 0 so the first event after mount is read as
    *  "no previous sample" instead of as a jump down from the top. Every
    *  programmatic move writes the position it left the thread at, so this stands
@@ -277,16 +294,21 @@ export default function useMessageScrolling({
 
     isGlidingRef.current = true;
     glideInterruptedRef.current = false;
-    if (glideTimerRef.current != null) {
-      clearTimeout(glideTimerRef.current);
-    }
+    retireGlideRef.current?.();
+    const start = scrollEl.scrollTop;
+    /** Content that shrank just before left the thread higher than it was last seen. Judged against
+     *  that, the scroll event the browser still owes for it reads as the reader letting go. */
+    lastScrollTopRef.current = start;
+    /** A jump made just before reports its own end after the glide has set off, from where the
+     *  glide started. Taken for the landing, it would call the trip over on its first frame. */
+    const arrive = () => {
+      if (scrollEl.scrollTop !== start || glideInterruptedRef.current) {
+        land();
+      }
+    };
     const land = () => {
       isGlidingRef.current = false;
-      scrollEl.removeEventListener('scrollend', land);
-      if (glideTimerRef.current != null) {
-        clearTimeout(glideTimerRef.current);
-        glideTimerRef.current = null;
-      }
+      retireGlideRef.current?.();
       /** Scrolling up during the glide is the reader taking over. Re-pinning them
        *  here would hand the thread straight back to the stream on the next resize,
        *  and the timeout fires for the whole glide window even once the animation
@@ -305,10 +327,46 @@ export default function useMessageScrolling({
       }
       lastScrollTopRef.current = scrollEl.scrollTop;
     };
-    scrollEl.addEventListener('scrollend', land, { once: true });
-    glideTimerRef.current = setTimeout(land, glideTimeout);
+    scrollEl.addEventListener('scrollend', arrive);
+    const timer = setTimeout(land, glideTimeout);
+    retireGlideRef.current = () => {
+      clearTimeout(timer);
+      scrollEl.removeEventListener('scrollend', arrive);
+      retireGlideRef.current = undefined;
+    };
     scrollEl.scrollTo({ top: target, behavior: 'smooth' });
   }, []);
+
+  const cancelGlide = useCallback(() => {
+    const scrollEl = scrollableRef.current;
+    if (!scrollEl || !isGlidingRef.current) {
+      return;
+    }
+    glideInterruptedRef.current = true;
+    isStuckRef.current = false;
+    /** Writing the position it has reached stops the browser's own animation. */
+    const reached = scrollEl.scrollTop;
+    scrollEl.scrollTop = reached;
+    lastScrollTopRef.current = reached;
+  }, []);
+
+  const isGliding = useCallback(() => isGlidingRef.current, []);
+
+  const returnTo = useCallback(
+    (top: number) => {
+      const scrollEl = scrollableRef.current;
+      if (!scrollEl) {
+        return;
+      }
+      cancelGlide();
+      scrollEl.scrollTop = top;
+      isStuckRef.current = distanceFromEnd() <= detachThreshold;
+      isNearBottomRef.current = getIsNearBottom();
+      rememberScrollPosition();
+      rememberResting();
+    },
+    [cancelGlide, distanceFromEnd, getIsNearBottom, rememberResting, rememberScrollPosition],
+  );
 
   const clampScrollToContent = useCallback(() => {
     const scrollEl = scrollableRef.current;
@@ -374,11 +432,11 @@ export default function useMessageScrolling({
        *  could never resume the ride while the button, which touches no wheel,
        *  always could. Whether the reader is riding the stream is answered here by
        *  where they actually are and which way they were going. */
-      if (shouldFollowResize && isSubmitting && isStuckRef.current) {
+      if (shouldFollowResize && isStuckRef.current && (isSubmitting || (holdEnd && wasOnEnd))) {
         followBottom();
       }
     },
-    [clampScrollToContent, followBottom, getIsNearBottom, isSubmitting],
+    [clampScrollToContent, followBottom, getIsNearBottom, holdEnd, isSubmitting],
   );
 
   useEffect(() => {
@@ -399,6 +457,27 @@ export default function useMessageScrolling({
     observer.observe(contentEl);
     return () => observer.disconnect();
   }, [reconcileContentResize, rememberResting]);
+
+  /** The container changing height moves the end as well, with no change to the content. Where
+   *  the reader stood is read against the height it had, since the end has already moved. */
+  useEffect(() => {
+    const scrollEl = scrollableRef.current;
+    if (!holdEnd || !scrollEl || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+
+    let height = scrollEl.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const distance = scrollEl.scrollHeight - scrollEl.scrollTop - height;
+      height = scrollEl.clientHeight;
+      if (distance <= detachThreshold && isStuckRef.current && !isGlidingRef.current) {
+        followBottom();
+      }
+      rememberResting();
+    });
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
+  }, [followBottom, holdEnd, rememberResting]);
 
   useEffect(() => {
     const contentEl = contentRef.current;
@@ -462,14 +541,7 @@ export default function useMessageScrolling({
     };
   }, [setAbortScroll]);
 
-  useEffect(
-    () => () => {
-      if (glideTimerRef.current != null) {
-        clearTimeout(glideTimerRef.current);
-      }
-    },
-    [],
-  );
+  useEffect(() => () => retireGlideRef.current?.(), []);
 
   useEffect(() => {
     if (!messagesTree || messagesTree.length === 0) {
@@ -576,6 +648,10 @@ export default function useMessageScrolling({
     messagesEndRef,
     scrollToBottom,
     handleSmoothToRef,
+    followBottom,
+    cancelGlide,
+    isGliding,
+    returnTo,
     debouncedHandleScroll,
     handleNearBottomChange,
     handleInsertAbove,

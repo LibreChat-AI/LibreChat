@@ -143,7 +143,12 @@ describe('FilePreviewDialog lifecycle', () => {
       'blob:display',
     );
     expect(screen.queryByText('extracted document')).toBeNull();
-    expect(mockUseFilePreview).toHaveBeenLastCalledWith('f1', { enabled: false }, undefined);
+    expect(mockUseFilePreview).toHaveBeenLastCalledWith(
+      'f1',
+      { enabled: false },
+      undefined,
+      undefined,
+    );
     expect(screen.getByRole('radio', { name: 'com_ui_preview_original' })).toHaveAttribute(
       'aria-checked',
       'true',
@@ -152,7 +157,12 @@ describe('FilePreviewDialog lifecycle', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'com_ui_preview_extracted_text' }));
     expect(screen.getByText('extracted document')).toBeInTheDocument();
     expect(screen.queryByTitle('com_ui_preview: report.pdf')).toBeNull();
-    expect(mockUseFilePreview).toHaveBeenLastCalledWith('f1', { enabled: true }, undefined);
+    expect(mockUseFilePreview).toHaveBeenLastCalledWith(
+      'f1',
+      { enabled: true },
+      undefined,
+      undefined,
+    );
 
     fireEvent.click(screen.getByRole('radio', { name: 'com_ui_preview_original' }));
     expect(screen.getByTitle('com_ui_preview: report.pdf')).toBeInTheDocument();
@@ -319,7 +329,12 @@ describe('FilePreviewDialog lifecycle', () => {
     expect(screen.queryByRole('radiogroup')).toBeNull();
     view.rerender(<FilePreviewDialog {...props} deliveryPath="text" />);
     fireEvent.click(screen.getByRole('radio', { name: 'com_ui_preview_extracted_text' }));
-    expect(mockUseFilePreview).toHaveBeenLastCalledWith('f1', { enabled: true }, 'public-share');
+    expect(mockUseFilePreview).toHaveBeenLastCalledWith(
+      'f1',
+      { enabled: true },
+      'public-share',
+      undefined,
+    );
     expect(screen.getByText('extracted document')).toBeInTheDocument();
     expect(mockOwnedPreview).not.toHaveBeenCalled();
   });

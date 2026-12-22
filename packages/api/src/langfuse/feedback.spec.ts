@@ -262,6 +262,48 @@ describe('Langfuse feedback scores', () => {
         langfuseSampled: false,
       });
     });
+
+    it.each([
+      ['protected traces are off', protect({ protectedTraces: { mode: 'off' } })],
+      ['only the tenant gets traces', protect({ protectedTraces: { mode: 'tenant' } })],
+      ['privacy is metricsOnly', protect({ privacy: { mode: 'metricsOnly' } })],
+      ['no PII pattern is active', protect({}, { ...pii, starterPatterns: [] })],
+      [
+        'temporary chats are no longer traced',
+        { ...protect(), interfaceConfig: { retentionMode: 'ephemeral' } } as AppConfig,
+      ],
+    ])('deletes a score where the trace went although %s now', async (_name, appConfig) => {
+      const { sendFeedbackScore } = await loadFeedback();
+      const { getLangfuseTraceDestinationIds } = await import('./destinations');
+      const before = { ...protect(), filters: undefined };
+      const destinationIds = await getLangfuseTraceDestinationIds(before, 'trace-id', true);
+      const removal = { ...input, appConfig, feedback: null, destinationIds };
+      expect(destinationIds).toHaveLength(2);
+
+      await sendFeedbackScore({ ...removal, centralTraceExportEnabled: true });
+
+      expect(getFetchMock().mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+        ['DELETE', 'https://cloud.langfuse.com/api/public/scores/feedback-trace-id'],
+        ['DELETE', 'https://us.cloud.langfuse.com/api/public/scores/feedback-trace-id'],
+      ]);
+      expect(getFetchMock().mock.calls.every(([, init]) => init?.body === undefined)).toBe(true);
+
+      getFetchMock().mockClear();
+      await sendFeedbackScore({ ...removal, centralTraceExportEnabled: false });
+      expect(getFetchMock().mock.calls.map(([url]) => url)).toEqual([
+        'https://us.cloud.langfuse.com/api/public/scores/feedback-trace-id',
+      ]);
+    });
+
+    it('asks nothing of Langfuse for a removal without a record of where the trace went', async () => {
+      const { sendFeedbackScore } = await loadFeedback();
+      const appConfig = protect({ protectedTraces: { mode: 'off' } });
+
+      await sendFeedbackScore({ ...input, appConfig, feedback: null });
+      await sendFeedbackScore({ ...input, appConfig, feedback: null, destinationIds: [] });
+
+      expect(getFetchMock()).not.toHaveBeenCalled();
+    });
   });
 
   it('posts feedback scores when Langfuse tracing is enabled by default', async () => {
@@ -667,6 +709,29 @@ describe('Langfuse feedback scores', () => {
         runCreated: true,
       }),
     ).resolves.toMatchObject({ langfuseSampled: true, langfuseRunId: 'run-1' });
+  });
+
+  it.each([
+    { agentId: 'ephemeral_abc', sampled: false },
+    { agentId: 'agent_saved', sampled: true },
+  ])('records scope for completed and failed turns with $agentId', async ({ agentId, sampled }) => {
+    await loadFeedback();
+    const { getFailedTurnTraceFields, getLangfuseTraceMessageFields } = await import(
+      './destinations'
+    );
+    const config = { langfuse: { trace: { scope: 'agents' } } } as AppConfig;
+    const reply = await getLangfuseTraceMessageFields(config, 'run-1', { agentId });
+    const error = await getFailedTurnTraceFields(config, {
+      messageId: 'error-1',
+      runId: 'run-1',
+      runCreated: true,
+      agentId,
+    });
+    expect(reply.langfuseSampled).toBe(sampled);
+    expect(error).toEqual({ ...reply, langfuseRunId: 'run-1' });
+    if (!sampled) {
+      expect(reply.langfuseDestinationIds).toEqual([]);
+    }
   });
 
   it('records a temporary turn as untraced unless the deployment opts in', async () => {

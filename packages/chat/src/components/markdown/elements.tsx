@@ -1,26 +1,30 @@
 import React, { memo, useMemo, useRef, useState, useEffect, useContext, useCallback } from 'react';
 import { ImageOff } from 'lucide-react';
-import { cn, useLocalize } from '@librechat/client';
+import { Button, cn, useLocalize } from '@librechat/client';
 import type { TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
+import type { MediaSources } from '../../react/parts/media';
+import {
+  ConversationFilesContext,
+  ProtectedImageContext,
+  useMediaBase,
+  useMediaContext,
+  useProtectedImage,
+  getProtectedImagePath,
+} from '../../react/parts/media';
+import {
+  resolveInlineMedia,
+  resolveSandboxLink,
+  toAbsoluteFilePath,
+  toAbsoluteLinkPath,
+  findAttachmentByPath,
+} from '../../core/media';
 import {
   markImagePainted,
   cacheImageDimensions,
   parseImageDimensions,
   getCachedImageDimensions,
 } from '../../core/dimensions';
-import {
-  ConversationFilesContext,
-  useMediaBase,
-  useMediaContext,
-  useProtectedImage,
-} from '../../react/parts/media';
-import {
-  resolveInlineMedia,
-  resolveSandboxLink,
-  toAbsoluteFilePath,
-  findAttachmentByPath,
-} from '../../core/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
@@ -144,9 +148,10 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const showToast = useToast();
   const localize = useLocalize();
   const { messageId } = useMessage();
-  const { filesByName } = useMediaContext();
+  const { filesByName, attachmentsByName } = useMediaContext();
   const conversationFiles = useContext(ConversationFilesContext);
   const base = useMediaBase();
+  const canLoadProtectedImage = useContext(ProtectedImageContext) != null;
   const sandbox = resolveSandboxLink(href, filesByName, conversationFiles, messageId);
 
   const {
@@ -167,6 +172,67 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   }, [user?.id, href]);
 
   const downloadFile = useFileDownload(file_id);
+  // A linked image can render a consent button. Keep that button outside the link
+  // so keyboard and assistive technology users get two independent actions.
+  const images: React.ReactNode[] = [];
+  const imageLabels: string[] = [];
+  const imageOccurrences = new Map<string, number>();
+  const extract = (child: React.ReactNode): React.ReactNode => {
+    if (
+      !React.isValidElement<{
+        src?: string;
+        alt?: string;
+        node?: Element;
+        children?: React.ReactNode;
+      }>(child)
+    )
+      return child;
+    if (
+      child.type === img &&
+      resolveMarkdownImage(child.props.src, base, attachmentsByName, canLoadProtectedImage).remote
+    ) {
+      const alt = child.props.alt?.trim();
+      if (alt) imageLabels.push(alt);
+      const offset = child.props.node?.position?.start.offset;
+      let key: string;
+      if (offset != null) {
+        key = `markdown:${offset}`;
+      } else {
+        const source = child.props.src ?? '';
+        const occurrence = imageOccurrences.get(source) ?? 0;
+        imageOccurrences.set(source, occurrence + 1);
+        key = `source:${source}:${occurrence}`;
+      }
+      images.push(React.cloneElement(child, { key }));
+      return null;
+    }
+    if (child.props.children == null) return child;
+    const previous = images.length;
+    const label = React.Children.map(child.props.children, extract);
+    if (previous === images.length) return child;
+    return label?.length ? React.cloneElement(child, {}, label) : null;
+  };
+  const hasLabel = (child: React.ReactNode): boolean => {
+    if (typeof child === 'string') return child.trim().length > 0;
+    if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return false;
+    return child.type === img || React.Children.toArray(child.props.children).some(hasLabel);
+  };
+  const text = React.Children.map(children, extract);
+  const separateImage = images.length > 0;
+  let linkText = children;
+  if (separateImage) {
+    linkText = text?.some(hasLabel)
+      ? text
+      : imageLabels.join(' · ') || localize('com_ui_open_link');
+  }
+  const wrapLink = (link: React.ReactNode) =>
+    separateImage ? (
+      <>
+        {images} {link}
+      </>
+    ) : (
+      link
+    );
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
 
   /** `/mnt/data/...` exists only inside the sandbox, so the browser would request
@@ -185,22 +251,22 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       user: file.user,
       source: file.source,
     };
-    const customLink = renderFileLink?.({ ...link, children });
+    const customLink = renderFileLink?.({ ...link, children: linkText });
     if (customLink != null) {
-      return <>{customLink}</>;
+      return wrapLink(customLink);
     }
-    return (
+    return wrapLink(
       <a href={toAbsoluteFilePath(link.href, base)} rel="noopener noreferrer" {...props}>
-        {children}
-      </a>
+        {linkText}
+      </a>,
     );
   }
 
   if (!file_id || !filename || useFileDownload === useNoDownload) {
-    return (
-      <a href={href} {...props}>
-        {children}
-      </a>
+    return wrapLink(
+      <a href={href ? toAbsoluteLinkPath(href, base) : href} {...props}>
+        {linkText}
+      </a>,
     );
   }
 
@@ -227,7 +293,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   const domainServerBaseUrl = `${base}/api`;
 
-  return (
+  return wrapLink(
     <a
       href={
         filepath?.startsWith('files/')
@@ -236,8 +302,8 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       }
       {...props}
     >
-      {children}
-    </a>
+      {linkText}
+    </a>,
   );
 });
 a.displayName = 'MarkdownAnchor';
@@ -344,6 +410,43 @@ type TImageProps = {
   className?: string;
 };
 
+function remoteImageURL(source: string | undefined): string | undefined {
+  if (!source) {
+    return;
+  }
+  try {
+    const documentURL =
+      typeof window === 'undefined' ? 'https://invalid.invalid/' : window.location.href;
+    const documentOrigin = new URL(documentURL).origin;
+    const url = new URL(source, typeof document === 'undefined' ? documentURL : document.baseURI);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && url.origin !== documentOrigin) {
+      return url.href;
+    }
+  } catch {
+    return;
+  }
+}
+
+function resolveMarkdownImage(
+  source: string | undefined,
+  base: string,
+  attachmentsByName: MediaSources['attachmentsByName'],
+  canLoadProtectedImage: boolean,
+) {
+  const named = resolveInlineMedia(source, attachmentsByName);
+  const attachment = named ?? findAttachmentByPath(source, attachmentsByName, base);
+  const path = named?.filepath ?? source;
+  const resolved = path ? toAbsoluteFilePath(path, base) : path;
+  return {
+    resolved,
+    attachment: attachment as (TFile & TAttachmentMetadata) | undefined,
+    remote:
+      attachment || (canLoadProtectedImage && getProtectedImagePath(resolved, base))
+        ? undefined
+        : remoteImageURL(resolved),
+  };
+}
+
 export const img: React.ElementType = memo(function MarkdownImage({
   src,
   alt,
@@ -357,26 +460,27 @@ export const img: React.ElementType = memo(function MarkdownImage({
   const localize = useLocalize();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const baseURL = useMediaBase();
+  const canLoadProtectedImage = useContext(ProtectedImageContext) != null;
   /** A model writing `![DTI](5_dti.png)` is naming a file its run produced,
    *  not a path the browser can fetch. Resolving the reference against the
    *  turn's attachments is what turns those into the chart instead of a
    *  broken-image glyph; an unmatched source keeps its original behavior. */
   const { attachmentsByName } = useMediaContext();
 
-  const { resolved, attachment } = useMemo(() => {
-    if (!src) {
-      return { resolved: src, attachment: undefined };
+  const { resolved, attachment, remote } = useMemo(
+    () => resolveMarkdownImage(src, baseURL, attachmentsByName, canLoadProtectedImage),
+    [src, baseURL, attachmentsByName, canLoadProtectedImage],
+  );
+  const [allowed, setAllowed] = useState<string>();
+  const restoreFocus = useRef(false);
+  const focusAfterConsent = useCallback((element: HTMLElement | null) => {
+    if (element && restoreFocus.current) {
+      restoreFocus.current = false;
+      element.focus();
     }
-    const inlineAttachment = resolveInlineMedia(src, attachmentsByName);
-    const resolvedPath = inlineAttachment?.filepath ?? src;
-    const matchedAttachment =
-      inlineAttachment ?? findAttachmentByPath(src, attachmentsByName, baseURL);
-    return {
-      resolved: toAbsoluteFilePath(resolvedPath, baseURL),
-      attachment: matchedAttachment as (TFile & TAttachmentMetadata) | undefined,
-    };
-  }, [src, baseURL, attachmentsByName]);
-  const image = useProtectedImage(resolved);
+  }, []);
+  const blocked = remote != null && remote !== allowed;
+  const image = useProtectedImage(blocked ? undefined : (remote ?? resolved));
   const fixedSrc = image.url;
 
   const dims = useMemo(() => {
@@ -412,11 +516,34 @@ export const img: React.ElementType = memo(function MarkdownImage({
     [fixedSrc],
   );
 
-  const handleError = useCallback(() => {
-    if (fixedSrc) {
-      setFailedSrc(fixedSrc);
-    }
-  }, [fixedSrc]);
+  const handleError = useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement>) => {
+      if (fixedSrc) {
+        restoreFocus.current = remote != null && event.currentTarget === document.activeElement;
+        setFailedSrc(fixedSrc);
+      }
+    },
+    [fixedSrc, remote],
+  );
+
+  if (blocked) {
+    const label = localize('com_ui_image_load_external_from', { 0: new URL(remote).hostname });
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        className={cn('h-auto max-w-full break-all whitespace-normal', className)}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          restoreFocus.current = event.currentTarget === document.activeElement;
+          setAllowed(remote);
+        }}
+      >
+        {alt?.trim() ? `${label} · ${alt.trim()}` : label}
+      </Button>
+    );
+  }
 
   const hasError = image.failed || Boolean(fixedSrc && failedSrc === fixedSrc);
   if (hasError) {
@@ -429,6 +556,8 @@ export const img: React.ElementType = memo(function MarkdownImage({
         aria-label={ariaLabel}
         title={title ?? altLabel ?? unavailableText}
         data-testid="markdown-image-fallback"
+        tabIndex={remote ? -1 : undefined}
+        ref={focusAfterConsent}
         className={cn(
           'border-border-light bg-surface-secondary text-text-secondary my-2 inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-2 align-middle text-sm',
           className,
@@ -452,6 +581,9 @@ export const img: React.ElementType = memo(function MarkdownImage({
   return (
     <img
       src={fixedSrc}
+      tabIndex={remote ? -1 : undefined}
+      ref={focusAfterConsent}
+      referrerPolicy={remote ? 'no-referrer' : undefined}
       alt={alt}
       title={title}
       width={dims?.width}

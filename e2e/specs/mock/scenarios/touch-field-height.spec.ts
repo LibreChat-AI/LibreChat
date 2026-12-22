@@ -93,7 +93,7 @@ test.describe('field height on touch devices', () => {
     }) => {
       const fields = await measureFields(page);
       await expectRootFontPx(page, 16);
-      expect(fields.email.height).toBeCloseTo(44, 1);
+      expect(fields.email.height).toBeCloseTo(52, 1);
       expect(fields.field.height).toBeCloseTo(40, 1);
       expect(fields.title.height).toBeCloseTo(48, 1);
       expect(fields.sized.height).toBeCloseTo(36, 1);
@@ -111,7 +111,7 @@ test.describe('field height on touch devices', () => {
       await withStoredScale(page, 0.5);
       const fields = await measureFields(page);
       await expectRootFontPx(page, 8);
-      expect(fields.email.height).toBeCloseTo(22, 1);
+      expect(fields.email.height).toBeCloseTo(26, 1);
       expect(fields.field.height).toBeCloseTo(20, 1);
       expect(fields.title.height).toBeCloseTo(24, 1);
     });

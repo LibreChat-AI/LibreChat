@@ -1,6 +1,8 @@
 import { Suspense, useMemo, Fragment } from 'react';
 import { DelayedRender } from '@librechat/client';
+import { withoutQuietGuide } from '@librechat/chat';
 import { ContentTypes } from 'librechat-data-provider';
+import { ContentFilterNotice, isContentFilteredMessage } from '@librechat/chat/components';
 import { MessageContext, MessagePartIndex, useMessageContext } from '@librechat/chat/react';
 import type { Agents, TMessage, TAttachment, SearchResultData } from 'librechat-data-provider';
 import type { ReactNode, ReactElement } from 'react';
@@ -55,7 +57,8 @@ const SearchContent = ({
   );
 
   if (Array.isArray(message.content) && message.content.length > 0) {
-    const parts = message.content.filter((part) => part != null);
+    const shown = withoutQuietGuide(message.content) ?? [];
+    const parts = shown.flatMap((part, index) => (part != null ? [{ part, index }] : []));
     /** Active agent from the latest preceding AGENT_UPDATE: post-steer content
      *  after a handoff belongs to that agent, not the message-level author.
      *  Captured BEFORE the current part's own handoff applies, mirroring
@@ -66,7 +69,7 @@ const SearchContent = ({
         <MessageContext.Provider value={scopedMessageContext}>
           <MediaContext.Provider value={media}>
             <SearchContext.Provider value={{ searchResults }}>
-              {parts.map((part, idx) => {
+              {parts.map(({ part, index }, idx) => {
                 const toolCallId =
                   part.type === ContentTypes.TOOL_CALL
                     ? ((part.tool_call as Agents.ToolCall | undefined)?.id ?? '')
@@ -75,7 +78,7 @@ const SearchContent = ({
                 const resumesAfterSteer =
                   authorHeader != null &&
                   idx > 0 &&
-                  parts[idx - 1].type === ContentTypes.STEER &&
+                  parts[idx - 1].part.type === ContentTypes.STEER &&
                   part.type !== ContentTypes.STEER;
                 const resumeAgentId = resumesAfterSteer ? activeAgentId : undefined;
                 if (part.type === ContentTypes.AGENT_UPDATE) {
@@ -92,11 +95,11 @@ const SearchContent = ({
                   />
                 );
                 /** An error part resolves the agent a handoff made active from its own position,
-                 *  which it reads from the message context; persisted content is compacted, so `idx` is
-                 *  that position in `message.content`. */
+                 *  which it reads from the message context. `index` is that position in
+                 *  `message.content`; `idx` only counts what is shown. */
                 const rendered: ReactElement =
                   part.type === ContentTypes.ERROR ? (
-                    <MessagePartIndex key={`display-${messageId}-${idx}`} index={idx}>
+                    <MessagePartIndex key={`display-${messageId}-${idx}`} index={index}>
                       {partElement}
                     </MessagePartIndex>
                   ) : (
@@ -123,6 +126,9 @@ const SearchContent = ({
                   </DelayedRender>
                 </Suspense>
               )}
+              {message.unfinished !== true && isContentFilteredMessage(message) && (
+                <ContentFilterNotice message={message} />
+              )}
             </SearchContext.Provider>
           </MediaContext.Provider>
         </MessageContext.Provider>
@@ -147,6 +153,7 @@ const SearchContent = ({
       >
         <MarkdownLite content={message.text || ''} />
       </div>
+      {isContentFilteredMessage(message) && <ContentFilterNotice message={message} />}
     </MediaContext.Provider>
   );
 };

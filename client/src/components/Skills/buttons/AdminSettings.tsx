@@ -30,7 +30,7 @@ const AdminSettings = ({ iconOnly = false }: { iconOnly?: boolean }) => {
       permissions={permissions}
       menuId="skill-role-dropdown"
       mutation={mutation}
-      sharing="com_ui_skills_allow_share"
+      sharing
       iconOnly={iconOnly}
     />
   );

@@ -112,6 +112,7 @@ export type FileConfig = {
   };
   text?: {
     supportedMimeTypes?: RegexLike[];
+    allowWindows1252Fallback?: boolean;
   };
   stt?: {
     supportedMimeTypes?: RegexLike[];
@@ -156,6 +157,7 @@ export type FileConfigInput = {
   };
   text?: {
     supportedMimeTypes?: string[];
+    allowWindows1252Fallback?: boolean;
   };
   stt?: {
     supportedMimeTypes?: string[];
@@ -179,6 +181,15 @@ export type RunFileProvenance = {
   sourceFileId: string;
   publishedAt: string;
   inputFileIds: string[];
+};
+
+/** Provenance of an embedded MCP binary resource persisted for code execution. */
+export type MCPFileTransferMetadata = {
+  serverName: string;
+  toolName: string;
+  uri?: string;
+  sha256: string;
+  sandboxFilename?: string;
 };
 
 /** Shared wire bound, not a deployment setting. */
@@ -249,6 +260,7 @@ export type TFile = {
   metadata?: {
     runFile?: RunFileProvenance;
     codeOutput?: CodeOutputProvenance;
+    mcpFileTransfer?: MCPFileTransferMetadata;
     fileIdentifier?: string;
     /**
      * Structured form of `fileIdentifier`. Persisted alongside the
@@ -299,6 +311,8 @@ export interface TFileWorkspaceImports {
 
 export type TFileUpload = TFile & {
   temp_file_id: string;
+  /** Safe translation key or notice returned when fallback text extraction fails or yields no readable text. */
+  warning?: string;
 };
 
 /**

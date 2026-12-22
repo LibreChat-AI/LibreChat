@@ -91,3 +91,61 @@ describe('savePreset default handling', () => {
     expect(await defaultsFor(user)).toEqual(['a']);
   });
 });
+
+describe('savePreset field clearing', () => {
+  it('unsets fields explicitly passed as null while keeping omitted fields intact', async () => {
+    await methods.savePreset(user, {
+      presetId: 'clear-1',
+      title: 'Preset One',
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      promptPrefix: 'Always answer in French.',
+      max_tokens: 512,
+      temperature: 0.3,
+    });
+
+    const updated = await methods.savePreset(user, {
+      presetId: 'clear-1',
+      title: 'Preset One',
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      promptPrefix: null,
+      max_tokens: null,
+    });
+
+    expect('message' in updated).toBe(false);
+    const stored = await mongoose.models.Preset.findOne({ presetId: 'clear-1', user }).lean();
+    expect(stored).not.toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(stored, 'promptPrefix')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(stored, 'max_tokens')).toBe(false);
+    expect(stored?.temperature).toBe(0.3);
+  });
+
+  it('combines null unsets with defaultPreset removal and protects required metadata fields', async () => {
+    await methods.savePreset(user, {
+      presetId: 'clear-2',
+      title: 'Default Preset',
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      promptPrefix: 'Be terse.',
+      defaultPreset: true,
+    });
+
+    await methods.savePreset(user, {
+      presetId: 'clear-2',
+      title: 'Default Preset',
+      endpoint: null,
+      user: null,
+      defaultPreset: false,
+      promptPrefix: null,
+    });
+
+    const stored = await mongoose.models.Preset.findOne({ presetId: 'clear-2', user }).lean();
+    expect(stored).not.toBeNull();
+    expect(stored?.endpoint).toBe('openAI');
+    expect(stored?.user).toBe(user);
+    expect(Object.prototype.hasOwnProperty.call(stored, 'promptPrefix')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(stored, 'defaultPreset')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(stored, 'order')).toBe(false);
+  });
+});

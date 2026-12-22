@@ -2,6 +2,7 @@
 
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { familyIn } from './i18n.mts';
 
 const args = new Map();
 for (let index = 2; index < process.argv.length; index += 1) {
@@ -49,6 +50,43 @@ function mergeValues(base, current) {
   return { value, restored };
 }
 
+function* leaves(value, prefix = '') {
+  if (!isObject(value)) return;
+  for (const [key, child] of Object.entries(value)) {
+    const name = prefix ? `${prefix}.${key}` : key;
+    if (isObject(child)) yield* leaves(child, name);
+    else yield name;
+  }
+}
+
+/**
+ * Drops the keys whose family English no longer has, adding their names to `dropped`. Locize keeps
+ * a key after English deletes it, because the push sync never deletes, so every download brings
+ * those keys back for every language.
+ */
+function prune(value, inEnglish, dropped, prefix = '') {
+  if (!isObject(value)) return value;
+  const kept = {};
+  for (const [key, child] of Object.entries(value)) {
+    const name = prefix ? `${prefix}.${key}` : key;
+    if (!isObject(child)) {
+      if (inEnglish(name)) kept[key] = child;
+      else dropped.add(name);
+      continue;
+    }
+    const before = dropped.size;
+    const pruned = prune(child, inEnglish, dropped, name);
+    if (dropped.size === before || Object.keys(pruned).length > 0) kept[key] = pruned;
+  }
+  return kept;
+}
+
+/** The English file a locale file translates: `de/translation.json` → `en/translation.json`. */
+function sourceOf(relative) {
+  const [language, ...rest] = relative.split(path.sep);
+  return language === 'en' || rest.length === 0 ? null : path.join('en', ...rest);
+}
+
 async function jsonFiles(directory, relative = '') {
   const entries = await readdir(path.join(directory, relative), { withFileTypes: true });
   const files = [];
@@ -64,22 +102,47 @@ async function readJson(filePath) {
   return JSON.parse(await readFile(filePath, 'utf8'));
 }
 
-let restored = 0;
-let changedFiles = 0;
-for (const relative of await jsonFiles(baseDir)) {
-  const basePath = path.join(baseDir, relative);
-  const currentPath = path.join(currentDir, relative);
-  const base = await readJson(basePath);
-  let current;
+async function readOptionalJson(filePath) {
   try {
-    current = await readJson(currentPath);
+    return await readJson(filePath);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    current = {};
+    return null;
   }
+}
+
+/**
+ * English as the repository has it, which the workflow restores over the download after this step.
+ * A missing or empty English file drops nothing.
+ */
+const families = new Map();
+async function familiesOf(relative) {
+  const source = sourceOf(relative);
+  if (source === null) return null;
+  if (!families.has(source)) {
+    const keys = [...leaves((await readOptionalJson(path.join(baseDir, source))) ?? {})];
+    families.set(source, keys.length > 0 ? familyIn(keys) : null);
+  }
+  return families.get(source);
+}
+
+const [baseFiles, currentFiles] = await Promise.all([jsonFiles(baseDir), jsonFiles(currentDir)]);
+const baseSet = new Set(baseFiles);
+let restored = 0;
+let dropped = 0;
+let changedFiles = 0;
+for (const relative of new Set([...baseFiles, ...currentFiles])) {
+  const currentPath = path.join(currentDir, relative);
+  const inEnglish = await familiesOf(relative);
+  const names = new Set();
+  const keep = (value) => (inEnglish ? prune(value, inEnglish, names) : value);
+  const current = keep((await readOptionalJson(currentPath)) ?? {});
+  const pruned = names.size > 0;
+  const base = keep(baseSet.has(relative) ? await readJson(path.join(baseDir, relative)) : {});
+  dropped += names.size;
 
   const merged = mergeValues(base, current);
-  if (merged.restored === 0) continue;
+  if (merged.restored === 0 && !pruned) continue;
   await mkdir(path.dirname(currentPath), { recursive: true });
   await writeFile(currentPath, `${JSON.stringify(merged.value, null, 2)}\n`);
   restored += merged.restored;
@@ -87,5 +150,5 @@ for (const relative of await jsonFiles(baseDir)) {
 }
 
 console.log(
-  `Preserved ${restored} repository translation value(s) across ${changedFiles} file(s).`,
+  `Preserved ${restored} repository translation value(s) and dropped ${dropped} key(s) English no longer has across ${changedFiles} file(s).`,
 );

@@ -27,6 +27,8 @@ import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createTriggerExecutionContext } from './authority/context';
 import { ensureEventTurnConversation } from '~/conversations/save';
 import { buildPendingAction } from '~/agents/hitl/policy';
+import { readChatTurnState } from '~/agents/chat/state';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { stopGeneration } from './stop';
 
 const database = new mongoose.Mongoose();
@@ -96,7 +98,7 @@ async function fixture(
   };
   const req = {
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: agentId,
       conversationId,
@@ -147,7 +149,7 @@ async function fixture(
   if (!owner) throw new Error('Missing fixture owner');
   const refusal = await admitEventProject(request, owner, subscription, identity, verification);
   expect(refusal).toBeUndefined();
-  expect(request._eventChatProject != null).toBe(target !== 'existing');
+  expect(readChatTurnState(request).project != null).toBe(target !== 'existing');
 
   const trigger = createTriggerExecutionContext(req)?.source;
   if (trigger?.type !== 'trigger') throw new Error('Missing fixture trigger');
@@ -455,7 +457,7 @@ async function fixedFixture(tenantId: string) {
     upsertBalance: async () => null,
     initializeNullBalance: async () => null,
     resolveAgentFireAccess: async () => 'ok',
-    getChatProject: async () => null,
+    getChatProjectGrant: async () => null,
     isUserDeleting: async () => false,
     enqueueAgentTrigger: async () => undefined,
     getTriggerDelivery: async () => null,

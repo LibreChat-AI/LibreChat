@@ -8,6 +8,7 @@ const {
   createModels,
   runAsSystem,
   tenantStorage,
+  createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const { User } = createModels(mongoose);
@@ -238,6 +239,7 @@ async function gracefulExit(code = 0) {
           openCheckpointDeletion,
           deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
           deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
+          withdrawTokenConnections: (id) => createConnections(mongoose).withdrawAdded(id),
           deleteStoredFiles: (files) =>
             runInUserTenant(async () => processDeleteRequest({ req: fileRequest, files })),
           /** Server names are unique per tenant, so these lookups stay in the deleted user's tenant. */

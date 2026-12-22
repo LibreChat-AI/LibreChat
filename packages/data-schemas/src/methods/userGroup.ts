@@ -1,6 +1,12 @@
 import { Types } from 'mongoose';
 import { CacheKeys, PrincipalType, SystemRoles } from 'librechat-data-provider';
-import type { Model, ClientSession, QueryFilter, UpdateWithAggregationPipeline } from 'mongoose';
+import type {
+  Model,
+  ClientSession,
+  QueryFilter,
+  QueryOptions,
+  UpdateWithAggregationPipeline,
+} from 'mongoose';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
 import type { CacheStore, IGroup, IRole, IUser } from '~/types';
 import {
@@ -125,6 +131,11 @@ export function createUserGroupMethods(
     source?: 'entra' | 'local',
     session?: ClientSession,
   ) => Promise<IGroup[]>;
+  findGroupsByMemberId: (
+    memberId: string,
+    source?: 'entra' | 'local',
+    session?: ClientSession,
+  ) => Promise<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>>;
   findGroupsByNamePattern: (
     namePattern: string,
     source?: 'entra' | 'local' | null,
@@ -533,7 +544,8 @@ export function createUserGroupMethods(
   }
 
   /**
-   * Find multiple groups by their external IDs (e.g., Entra IDs) in a single query
+   * Find multiple groups by their external IDs (e.g., Entra IDs) in a single query.
+   * Reads from primary outside explicit sessions so sync checks see recently created groups.
    * @param idsOnTheSource - Array of external IDs
    * @param source - The source ('entra' or 'local')
    * @param session - Optional MongoDB session for transactions
@@ -544,6 +556,9 @@ export function createUserGroupMethods(
     source: 'entra' | 'local' = 'entra',
     session?: ClientSession,
   ): Promise<IGroup[]> {
+    if (idsOnTheSource.length === 0) {
+      return [];
+    }
     const Group = mongoose.models.Group as Model<IGroup>;
     const query = Group.find(
       { idOnTheSource: { $in: idsOnTheSource }, source },
@@ -551,8 +566,36 @@ export function createUserGroupMethods(
     );
     if (session) {
       query.session(session);
+    } else {
+      query.read('primary');
     }
     return await query.lean<IGroup[]>();
+  }
+
+  /**
+   * Find groups that currently include a member for a given source.
+   * Reads from primary outside explicit sessions so membership diffs see recent writes.
+   * @param memberId - The member identifier stored in `memberIds`
+   * @param source - The group source ('entra' or 'local')
+   * @param session - Optional MongoDB session for transactions
+   * @returns Array of group stubs containing `_id` and `idOnTheSource`
+   */
+  async function findGroupsByMemberId(
+    memberId: string,
+    source: 'entra' | 'local' = 'entra',
+    session?: ClientSession,
+  ): Promise<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>> {
+    if (!memberId) {
+      return [];
+    }
+    const Group = mongoose.models.Group as Model<IGroup>;
+    const query = Group.find({ memberIds: memberId, source }, { _id: 1, idOnTheSource: 1 });
+    if (session) {
+      query.session(session);
+    } else {
+      query.read('primary');
+    }
+    return await query.lean<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>>();
   }
 
   /**
@@ -623,19 +666,19 @@ export function createUserGroupMethods(
   ): Promise<IGroup | null> {
     const Group = mongoose.models.Group as Model<IGroup>;
     const options = {
-      new: true,
+      returnDocument: 'after',
       upsert: true,
       ...(session ? { session } : {}),
-    };
+    } satisfies QueryOptions;
 
     if (updateData.memberIds === undefined) {
       return await Group.findOneAndUpdate({ idOnTheSource, source }, { $set: updateData }, options);
     }
-    /** Atomic pre-image (`new: false`) so members added concurrently before the $set are invalidated too. */
+    /** Atomic pre-image (`returnDocument: 'before'`) so members added concurrently before the $set are invalidated too. */
     const previous = await Group.findOneAndUpdate(
       { idOnTheSource, source },
       { $set: updateData },
-      { ...options, new: false },
+      { ...options, returnDocument: 'before' },
     ).lean<IGroup>();
     await runAfterTransaction(session, () =>
       invalidateMemberGroupsCache([
@@ -664,7 +707,10 @@ export function createUserGroupMethods(
     const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
 
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
 
     const user = await User.findById(userId, 'idOnTheSource', options).lean<{
       idOnTheSource?: string;
@@ -750,7 +796,10 @@ export function createUserGroupMethods(
     const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
 
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
 
     const user = await User.findById(userId, 'idOnTheSource email', options).lean<{
       idOnTheSource?: string;
@@ -1165,7 +1214,7 @@ export function createUserGroupMethods(
     const previous = await Group.findOneAndUpdate(
       { _id: groupId, $or: entries.map(([key, value]) => ({ [key]: { $ne: value } })) },
       { $set: data },
-      { new: false },
+      { returnDocument: 'before' },
     ).lean<IGroup>();
     if (!previous) {
       return unchanged();
@@ -1183,17 +1232,20 @@ export function createUserGroupMethods(
     session?: ClientSession,
   ): Promise<IGroup | null> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
     if (data.memberIds === undefined) {
       return Group.findByIdAndUpdate(groupId, { $set: data }, options).lean<IGroup>();
     }
-    /** Atomic pre-image (`new: false`) so members added concurrently before the $set are invalidated too. */
+    /** Atomic pre-image (`returnDocument: 'before'`) so members added concurrently before the $set are invalidated too. */
     const previous = await Group.findByIdAndUpdate(
       groupId,
       { $set: data },
       {
         ...options,
-        new: false,
+        returnDocument: 'before',
       },
     ).lean<IGroup>();
     const nextMemberIds = Array.isArray(data.memberIds)
@@ -1322,7 +1374,10 @@ export function createUserGroupMethods(
     session?: ClientSession,
   ): Promise<{ group: IGroup | null; changed: boolean }> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
     const changedGroup = await Group.findOneAndUpdate(
       { _id: groupId, memberIds: memberId },
       { $pull: { memberIds: memberId } },
@@ -1348,6 +1403,7 @@ export function createUserGroupMethods(
     findGroupById,
     findGroupByExternalId,
     findGroupsByExternalIds,
+    findGroupsByMemberId,
     findGroupsByNamePattern,
     createGroup,
     upsertGroupByExternalId,

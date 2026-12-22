@@ -236,6 +236,7 @@ describe('MCPConnectionFactory', () => {
      * neither the flow nor the config opts out.
      */
     mockMCPOAuthHandler.matchesResourceParameterDecision.mockReturnValue(true);
+    mockMCPOAuthHandler.matchesPromptParameterDecision.mockReturnValue(true);
     mockMCPTokenStorage.isCurrentAccessToken.mockResolvedValue(true);
     mockMCPTokenStorage.getClientInfoAndMetadata.mockResolvedValue({
       clientInfo: { client_id: 'persisted-client' },
@@ -1326,6 +1327,88 @@ describe('MCPConnectionFactory', () => {
       });
       expect(oauthStart).not.toHaveBeenCalledWith(
         expect.stringContaining('resource='),
+        expect.anything(),
+      );
+    });
+
+    it('replaces a recent PENDING OAuth flow whose prompt-parameter decision changed', async () => {
+      const currentConfig = {
+        type: 'sse' as const,
+        url: 'https://server-a.example.com/mcp',
+        initTimeout: 5000,
+        oauth: { skip_offline_access_consent_prompt: true },
+      } as t.SSEOptions;
+      const staleMetadata = {
+        serverName: 'test-server',
+        userId: 'user123',
+        serverUrl: 'https://server-a.example.com/mcp',
+        state: 'stale-state',
+        authorizationUrl: 'https://auth.example.com/old-authorize?prompt=consent',
+        clientInfo: { client_id: 'dynamic-client' },
+        clientSource: 'dynamic' as const,
+        metadata: {
+          authorization_endpoint: 'https://auth.example.com/authorize',
+          token_endpoint: 'https://auth.example.com/token',
+        },
+      };
+      const freshTokens: MCPOAuthTokens = {
+        access_token: 'fresh-access-token',
+        token_type: 'Bearer',
+        obtained_at: Date.now(),
+      };
+      const oauthStart = jest.fn();
+
+      mockProcessMCPEnv.mockReturnValue(currentConfig);
+      mockMCPOAuthHandler.generateFlowId.mockReturnValue('flow123');
+      mockMCPOAuthHandler.matchesPromptParameterDecision.mockReturnValue(false);
+      mockFlowManager.getFlowState.mockResolvedValue({
+        status: 'PENDING',
+        type: 'mcp_oauth',
+        metadata: staleMetadata,
+        createdAt: Date.now(),
+      });
+      mockMCPOAuthHandler.initiateOAuthFlow.mockResolvedValue({
+        authorizationUrl: 'https://auth.example.com/fresh-authorize',
+        flowId: 'fresh-flow',
+        flowMetadata: {
+          ...staleMetadata,
+          state: 'fresh-state',
+          authorizationUrl: 'https://auth.example.com/fresh-authorize',
+          skipOfflineAccessConsentPrompt: true,
+        },
+      });
+      mockFlowManager.createFlow.mockResolvedValue(freshTokens);
+
+      const factory = new InspectableMCPConnectionFactory(
+        { serverName: 'test-server', serverConfig: currentConfig },
+        {
+          useOAuth: true,
+          user: mockUser,
+          flowManager: mockFlowManager,
+          oauthStart,
+          tokenMethods: {
+            findToken: jest.fn(),
+            createToken: jest.fn(),
+            replaceTokenIfCurrent: jest.fn(),
+            updateToken: jest.fn(),
+            deleteTokens: jest.fn(),
+          },
+        },
+      );
+
+      const result = await factory.handleOAuthRequiredForTest();
+
+      expect(mockMCPOAuthHandler.matchesPromptParameterDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ state: 'stale-state' }),
+        currentConfig.oauth,
+      );
+      expect(result?.tokens).toEqual(freshTokens);
+      expect(oauthStart).toHaveBeenCalledWith('https://auth.example.com/fresh-authorize', {
+        expiresAt: expect.any(Number),
+        onPublished: expect.any(Function),
+      });
+      expect(oauthStart).not.toHaveBeenCalledWith(
+        expect.stringContaining('prompt=consent'),
         expect.anything(),
       );
     });

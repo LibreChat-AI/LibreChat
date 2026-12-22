@@ -1153,6 +1153,44 @@ test.describe('gallery', () => {
     });
   }
 
+  for (const mode of ['light', 'dark']) {
+    test(`returns a narrow panel to its newest message: ${mode}`, async ({ page }) => {
+      await open(page, `mode=${mode}`);
+      const frame = page.getByTestId('gallery-frame');
+      /* A side panel on a page that scrolls itself. */
+      await frame.evaluate((node) => {
+        Object.assign(node.style, { width: '400px', height: '520px', marginBottom: '3000px' });
+      });
+      const column = page.locator('[data-chat-panel] .scrollbar-gutter-stable');
+      const left = () =>
+        column.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+      const control = page.getByRole('button', { name: 'Scroll to bottom' });
+      await column.evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
+      await expect(control).toHaveCount(0);
+
+      await column.hover();
+      await page.mouse.wheel(0, -400);
+      await expect(control).toBeEnabled();
+      expect(await left()).toBeGreaterThan(100);
+      const box = (await control.boundingBox())!;
+      const view = (await column.boundingBox())!;
+      const band = (await page.locator('[data-composer-band]').boundingBox())!;
+      expect(box.y).toBeGreaterThan(view.y);
+      expect(box.y + box.height).toBeLessThan(band.y);
+      expect(box.x).toBeGreaterThan(view.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(view.x + view.width);
+      const background = await control.evaluate((node) => getComputedStyle(node).backgroundColor);
+      expect(background).not.toBe('rgba(0, 0, 0, 0)');
+      if (shots) await frame.screenshot({ path: `${shots}/scroll-${mode}.png` });
+
+      const scrolled = await page.evaluate(() => window.scrollY);
+      await control.click();
+      await expect.poll(left).toBeLessThanOrEqual(1);
+      await expect(control).toHaveCount(0);
+      expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    });
+  }
+
   test('the reference theme reaches the surfaces the stock theme draws', async ({ page }) => {
     await open(page, 'mode=light');
     const stock = await paint(page);

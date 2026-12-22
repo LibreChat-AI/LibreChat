@@ -61,10 +61,10 @@ describe('Code API summary liveness over HTTP', () => {
   });
   const req = {
     user: { id: 'owner' },
-    app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
   } as unknown as ServerRequest;
   const request = axios.create({ proxy: false });
   const service = createProvisionService({
+    uploadRegistry: createCodeApiUploadRegistry(),
     getStrategyFunctions: (source) =>
       source === FileSources.execute_code
         ? {

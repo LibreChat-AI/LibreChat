@@ -289,4 +289,20 @@ describe('UnfinishedMessage', () => {
       'This response stopped before it finished. Regenerate it or send a new message.',
     );
   });
+
+  it('shows the content-filter notice on a filtered plain-text reply', () => {
+    draw(
+      <MessageBody
+        {...props({
+          text: 'We the People...',
+          isCreatedByUser: false,
+          message: message({ isCreatedByUser: false, finish_reason: 'content_filter' }),
+        })}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This response was stopped by a content filter.',
+    );
+  });
 });

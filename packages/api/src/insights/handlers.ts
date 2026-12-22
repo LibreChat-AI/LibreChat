@@ -66,7 +66,7 @@ const timeZoneValue = (value: unknown): string | undefined => {
 
 /** The deployment's `interface.insights`: `false`, or `{ enabled: false }`, turns the
  *  administrator default off, and `{ limit }` sets the rows in each ranking. */
-const insightsConfig = (req: ServerRequest) => {
+export const insightsConfig = (req: ServerRequest): { enabled: boolean; limit?: number } => {
   const setting = req.config?.interfaceConfig?.insights;
   return typeof setting === 'object' && setting != null
     ? { enabled: setting.enabled !== false, limit: setting.limit }

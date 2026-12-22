@@ -106,6 +106,7 @@ import { registerShutdownTask, getRemainingShutdownMs } from '~/app/shutdown';
 import { SubagentTaskOwnerUnavailableError } from './subagentTaskRouting';
 import { SET_MEMORY_TOOL_NAME, DELETE_MEMORY_TOOL_NAME } from './memory';
 import { ASK_USER_QUESTION_TOOL_NAME } from './hitl/askUserQuestionTool';
+import { ARTIFACT_TOOL_NAMES } from '~/exhibit/tools/names';
 import { normalizeActionToolName } from '~/actions/tools';
 import { truncateMiddle } from '~/utils';
 
@@ -160,6 +161,8 @@ const EXCLUDED_BACKGROUND_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   DELETE_MEMORY_TOOL_NAME,
   ASK_USER_QUESTION_TOOL_NAME,
   CHECK_BACKGROUND_TASK_NAME,
+  /** The model has to see what became of a version before it can go on. */
+  ...ARTIFACT_TOOL_NAMES,
   /**
    * Built-ins whose results are turned into user-visible attachments/citations
    * by the foreground `toolEndCallback`; a detached run stores only content, so

@@ -1,0 +1,204 @@
+/* A third-party page: its own reset, type and colors, all in the layer `host`. Where that layer
+   sorts against the chat's is what `?layer=` selects. */
+@layer host {
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    background: #e9e6df;
+    color: #3b2f2a;
+    font:
+      16px/1.5 Georgia,
+      'Times New Roman',
+      serif;
+  }
+
+  body[data-mode='dark'] {
+    background: #1d1a17;
+    color: #e6dccf;
+  }
+
+  h1,
+  h2 {
+    margin: 0 0 0.5em;
+    color: #7b2d43;
+    font-weight: 400;
+  }
+
+  button {
+    border: 1px solid #7b2d43;
+    border-radius: 0;
+    background: #f7efe6;
+    font: inherit;
+  }
+
+  table {
+    border-collapse: collapse;
+  }
+
+  td,
+  th {
+    border: 1px dashed #b3a394;
+    padding: 2px 6px;
+  }
+
+  .host-page {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+
+  .host-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .host-history {
+    width: 260px;
+    flex: none;
+    border-right: 1px solid #b3a394;
+    padding: 16px 12px;
+    overflow-y: auto;
+  }
+
+  .host-history ul {
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .host-history button {
+    width: 100%;
+    padding: 6px 10px;
+    color: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .host-history li button {
+    border: 0;
+    background: none;
+  }
+
+  .host-history li [aria-current] {
+    background: #7b2d43;
+    color: #f7efe6;
+  }
+
+  .host-article {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    padding: 24px 32px;
+  }
+
+  .host-frame {
+    flex: none;
+    height: 100%;
+    overflow: hidden;
+    border-left: 1px solid #b3a394;
+  }
+
+  .host-frame[data-frame='panel'] {
+    width: 420px;
+  }
+
+  .host-frame[data-frame='wide'] {
+    width: 760px;
+  }
+
+  .host-frame[data-frame='page'] {
+    flex: 1;
+    border: 0;
+  }
+
+  .host-table {
+    width: 100%;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .host-note {
+    margin: 0;
+    padding: 8px;
+    font-size: 13px;
+  }
+
+  .host-chart {
+    margin: 8px 0;
+    border: 1px solid #b3a394;
+    padding: 12px;
+    font-size: 13px;
+  }
+
+  .host-chart figcaption {
+    margin-bottom: 8px;
+  }
+
+  .host-bar {
+    display: grid;
+    grid-template-columns: 52px 1fr 40px;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0;
+  }
+
+  .host-bar i {
+    height: 10px;
+    background: #2f6f73;
+  }
+
+  .host-bar[data-negative] i {
+    background: #b4532a;
+  }
+
+  .host-bar b {
+    text-align: right;
+    font-weight: 400;
+  }
+
+  .bench-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    border-bottom: 1px solid #b3a394;
+    background: #2b2522;
+    padding: 6px 12px;
+    color: #f2e9dd;
+    font:
+      12px/1.4 ui-monospace,
+      Consolas,
+      monospace;
+  }
+
+  .bench-bar select,
+  .bench-bar button,
+  .bench-bar a {
+    border: 1px solid #6b5f56;
+    background: #2b2522;
+    padding: 2px 6px;
+    color: inherit;
+    font: inherit;
+    text-decoration: none;
+  }
+
+  .bench-gallery {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    padding: 20px;
+  }
+
+  .bench-cell {
+    width: 420px;
+  }
+
+  .bench-cell > div {
+    height: 720px;
+    border: 1px solid #b3a394;
+  }
+}

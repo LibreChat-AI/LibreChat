@@ -122,6 +122,8 @@ function fixture(messageAdapter?: boolean) {
           },
         });
       if (path.endsWith('/stop-thread')) return json({ cancellationRequested: false });
+      if (path.endsWith('/assistant/thread')) return json({ authorized: true });
+      if (path.endsWith('/review')) return new Response('{}', { status: 409 });
       throw new Error(`Unexpected fixture path ${path}`);
     },
   );
@@ -324,9 +326,90 @@ function parity(enabled: boolean | undefined) {
       thread_ts: '1.000001',
       event_ts: '1.000002',
     };
-    expect((await send({ ...envelope(), event })).status).toBe(200);
-    expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/runs/stop-thread');
+    const organization = {
+      team_id: 'E1',
+      authorizations: [{ enterprise_id: 'E1', team_id: 'T1' }],
+    };
+    for (const origin of [{}, organization]) {
+      current.calls.length = 0;
+      expect((await send({ ...envelope(), ...origin, event })).status).toBe(200);
+      expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/runs/stop-thread');
+    }
     expect(current.normalize).not.toHaveBeenCalled();
+  });
+  it('routes assistant_thread_started and assistant_thread_context_changed outside the message adapter', async () => {
+    const started = {
+      ...envelope(),
+      event: {
+        type: 'assistant_thread_started',
+        event_ts: '1.000003',
+        assistant_thread: {
+          user_id: 'UACTOR',
+          channel_id: 'D1',
+          thread_ts: '1.000003',
+          context: { channel_id: 'C1', team_id: 'T1' },
+        },
+      },
+    };
+    const changed = {
+      ...started,
+      event: {
+        ...started.event,
+        type: 'assistant_thread_context_changed',
+        event_ts: '1.000004',
+      },
+    };
+    for (const payload of [started, changed]) {
+      current.calls.length = 0;
+      expect((await send(payload)).status).toBe(200);
+      expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/assistant/thread');
+    }
+    expect(current.normalize).not.toHaveBeenCalled();
+  });
+  it('routes inline one-click tool approval buttons by runId', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const interaction = {
+      type: 'block_actions',
+      team: { id: 'T1' },
+      api_app_id: 'A1',
+      user: { id: 'UACTOR' },
+      channel: { id: 'C1' },
+      actions: [
+        {
+          action_id: 'channel_native_approve_once',
+          value: JSON.stringify({
+            runId: 'run-1',
+            revision: 'r1',
+            actionId: 'act-1',
+            channelId: 'C1',
+            actorId: 'UACTOR',
+            expiresAt,
+            decision: 'approve',
+            scope: 'once',
+          }),
+        },
+      ],
+    };
+    const bytes = new URLSearchParams({ payload: JSON.stringify(interaction) }).toString();
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature =
+      'v0=' +
+      createHmac('sha256', 'test-signature').update(`v0:${timestamp}:${bytes}`).digest('hex');
+    const reply = jest.spyOn(SlackClient.prototype, 'ephemeral').mockResolvedValue();
+    current.calls.length = 0;
+    const response = await fetch(base + '/slack/interactions/org.a/A1', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Slack-Signature': signature,
+        'X-Slack-Request-Timestamp': timestamp,
+      },
+      body: bytes,
+    });
+    expect(response.status).toBe(200);
+    expect(current.calls.some(({ path }) => path.endsWith('/resolve'))).toBe(true);
+    expect(current.calls.some(({ path }) => path.endsWith('/runs/run-1/review'))).toBe(true);
+    reply.mockRestore();
   });
   it.each([
     { user: 'UBOT' },
@@ -339,6 +422,17 @@ function parity(enabled: boolean | undefined) {
       (await send({ ...envelope(), event: { ...envelope().event, ...overrides } })).status,
     ).toBe(200);
     expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(false);
+  });
+  it('admits the text of a message sent with a file', async () => {
+    const event = {
+      ...envelope().event,
+      type: 'message',
+      channel_type: 'im',
+      subtype: 'file_share',
+      files: [{ id: 'F1' }],
+    };
+    expect((await send({ ...envelope(), event })).status).toBe(200);
+    expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(true);
   });
   it('isolates callback tenants and validates each app with its own secret', async () => {
     const wrongTenant = await send(envelope(), true, 'org.b');
@@ -449,23 +543,25 @@ it('routes action references by durable run/link/message identity and rejects a 
     kind: 'link',
     linkId: 'link-a',
   });
-  expect(
-    slackRouteLookup(
-      {
-        kind: 'interaction',
-        payload: {
-          ...payload,
-          actions: [
-            {
-              action_id: 'channel_run_cancel',
-              value: JSON.stringify({ runId: 'run-a', revision: 'r1' }),
-            },
-          ],
+  for (const actionId of ['channel_run_cancel', 'channel_run_retry']) {
+    expect(
+      slackRouteLookup(
+        {
+          kind: 'interaction',
+          payload: {
+            ...payload,
+            actions: [
+              {
+                action_id: actionId,
+                value: JSON.stringify({ runId: 'run-a', revision: 'r1' }),
+              },
+            ],
+          },
         },
-      },
-      'A1',
-    )?.target,
-  ).toEqual({ kind: 'run', runId: 'run-a' });
+        'A1',
+      )?.target,
+    ).toEqual({ kind: 'run', runId: 'run-a' });
+  }
   expect(() => slackRouteLookup({ kind: 'interaction', payload }, 'A2')).toThrow(
     'Slack app mismatch',
   );

@@ -52,5 +52,7 @@ const tokenSchema: Schema<IToken> = new Schema({
 tokenSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 tokenSchema.index({ scope: 1 }, { unique: true, sparse: true, name: 'unique_token_scope' });
 tokenSchema.index({ userId: 1, type: 1, identifier: 1, tenantId: 1 });
+/** Pages the users holding a credential for one MCP server in user id order. */
+tokenSchema.index({ identifier: 1, tenantId: 1, userId: 1 });
 
 export default tokenSchema;

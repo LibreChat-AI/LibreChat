@@ -3,6 +3,7 @@ import { fixedOccurrenceToken, tenantStorage } from '@librechat/data-schemas';
 import { fixedOccurrenceDrained, admitFixedOccurrence, persistFixedOccurrence } from './occurrence';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { sanitizeJobMetadata } from '~/stream/metadata';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const ref = {
   scheduleId: 'schedule',
@@ -13,7 +14,7 @@ const ref = {
 };
 const input = { ...ref, isNewConversation: false, deliveryKey: 'delivery', agentId: 'agent' };
 const req = {
-  _isAgentTrigger: true,
+  ...asTurn({ triggered: true }),
   body: {
     agentTrigger: {
       version: 1,
@@ -30,7 +31,7 @@ it('admits only an existing destination enrolled by the verified schedule delive
   const target = jest.fn(async () => true);
   const decline = jest.fn(async () => true);
   await expect(
-    admitFixedOccurrence({ ...req, _isAgentTrigger: false }, input, target, decline),
+    admitFixedOccurrence({ ...req, ...asTurn({ triggered: false }, req) }, input, target, decline),
   ).resolves.toBeUndefined();
   await expect(
     admitFixedOccurrence(req, { ...input, isNewConversation: true }, target, decline),

@@ -1,5 +1,5 @@
-import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import type {
   TSkill,
   TSkillFile,
@@ -69,7 +69,7 @@ function addSkillToCachedLists(
 }
 
 /** Replace a skill by id in every cached page that contains it. */
-function replaceSkillInCachedLists(
+export function replaceSkillInCachedLists(
   queryClient: ReturnType<typeof useQueryClient>,
   skill: TSkill,
 ): void {
@@ -142,6 +142,32 @@ export const useCreateSkillMutation = (
   });
 };
 
+async function cacheImport(queryClient: ReturnType<typeof useQueryClient>, skill: TSkill) {
+  await queryClient.cancelQueries([QueryKeys.skills]);
+  queryClient.setQueryData<TSkill>([QueryKeys.skill, skill._id], skill);
+  addSkillToCachedLists(queryClient, skill);
+  void queryClient.invalidateQueries([QueryKeys.skills]);
+}
+
+export function useImportGitHubSkillMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationKey: [MutationKeys.importGitHubSkill],
+    mutationFn: dataService.importGitHubSkill,
+    retry: false,
+    onSuccess: async (result) => {
+      if ('_id' in result) {
+        await cacheImport(queryClient, result);
+      }
+    },
+    onError: () => {
+      // A lost response or incomplete rollback may have left a saved skill.
+      queryClient.removeQueries([QueryKeys.skills], { type: 'inactive' });
+      void queryClient.invalidateQueries([QueryKeys.skills]);
+    },
+  });
+}
+
 /**
  * Import a skill from a .md, .zip, or .skill file. On success, writes the
  * new skill into both the detail and list caches.
@@ -155,10 +181,7 @@ export const useImportSkillMutation = (
     mutationFn: (formData: FormData) => dataService.importSkill(formData),
     ...rest,
     onSuccess: async (skill, variables, context) => {
-      await queryClient.cancelQueries([QueryKeys.skills]);
-      queryClient.setQueryData<TSkill>([QueryKeys.skill, skill._id], skill);
-      addSkillToCachedLists(queryClient, skill);
-      void queryClient.invalidateQueries([QueryKeys.skills]);
+      await cacheImport(queryClient, skill);
       if (onSuccess) onSuccess(skill, variables, context);
     },
     onError: (error, variables, context) => {

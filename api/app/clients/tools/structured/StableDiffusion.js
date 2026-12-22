@@ -2,7 +2,6 @@
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
-const sharp = require('sharp');
 const { v4: uuidv4 } = require('uuid');
 const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
@@ -11,6 +10,7 @@ const {
   getBasePath,
   configuredRequestBudget,
   applySSRFSafeAgentIfDirect,
+  writeGeneratedImageFile,
 } = require('@librechat/api');
 const paths = require('~/config/paths');
 
@@ -177,6 +177,7 @@ class StableDiffusionAPI extends Tool {
           req: this.req,
           context: FileContext.image_generation,
           resize: false,
+          toolName: this.name,
           metadata: {
             buffer,
             height: info.height,
@@ -200,19 +201,17 @@ class StableDiffusionAPI extends Tool {
         };
       }
 
-      await sharp(buffer)
-        .withMetadata({
-          iptcpng: {
-            parameters: info.infotexts[0],
-          },
-        })
-        .toFile(filepath);
-      this.result = this.getMarkdownImageUrl(imageName);
+      await writeGeneratedImageFile({
+        buffer,
+        filepath,
+        setting: this.req?.config?.fileConfig?.imageGeneration,
+        toolName: this.name,
+      });
+      return this.returnValue(this.getMarkdownImageUrl(imageName));
     } catch (error) {
       logger.error('[StableDiffusion] Error while saving the image:', error);
+      throw error;
     }
-
-    return this.returnValue(this.result);
   }
 }
 

@@ -53,6 +53,15 @@ export function isPrivateIPv4(a: number, b: number, c: number): boolean {
   return false;
 }
 
+/** Checks if a pre-normalized (lowercase, bracket-stripped) IPv6 address falls within fc00::/7 */
+function isIPv6UniqueLocal(ipv6: string): boolean {
+  // A hostname such as fdstatmcp.firstdata.io shares the prefix but is not an address
+  if (!ipv6.includes(':')) {
+    return false;
+  }
+  return ipv6.startsWith('fc') || ipv6.startsWith('fd');
+}
+
 /** Checks if a pre-normalized (lowercase, bracket-stripped) IPv6 address falls within fe80::/10 */
 function isIPv6LinkLocal(ipv6: string): boolean {
   if (!ipv6.includes(':')) {
@@ -151,8 +160,7 @@ export function isPrivateIP(ip: string): boolean {
   if (
     normalized === '::1' ||
     normalized === '::' ||
-    normalized.startsWith('fc') || // fc00::/7 — exactly prefixes 'fc' and 'fd'
-    normalized.startsWith('fd') ||
+    isIPv6UniqueLocal(normalized) ||
     isIPv6LinkLocal(normalized) // fe80::/10 — spans 0xfe80–0xfebf; bitwise check required
   ) {
     return true;

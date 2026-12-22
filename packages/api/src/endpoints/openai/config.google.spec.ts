@@ -159,6 +159,7 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         'gemini-3.7-flash',
         'gemini-3.8-flash',
         'gemini-4-argon',
+        'gemini-4-carbon',
         'gemini-4-neon',
       ])(
         'should strip Flash-blocked addParams so the transform cannot re-add them (%s)',
@@ -195,8 +196,43 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         },
       );
 
+      it.each(['gemini-4-argon', 'gemini-4-carbon'])(
+        'should not re-add rejected endpoint defaults or inference parameters (%s)',
+        (model) => {
+          const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+          const rejected = {
+            n: 2,
+            candidate_count: 2,
+            presence_penalty: 0.5,
+            thinking_budget: 4096,
+          };
+          for (const inferenceParameters of [{}, { ...rejected }]) {
+            const result = getOpenAIConfig(
+              apiKey,
+              {
+                modelOptions: { model },
+                inferenceParameters,
+                customParams: {
+                  defaultParamsEndpoint: 'google',
+                  paramDefinitions: Object.entries({ ...rejected, user_tag: 'kept' }).map(
+                    ([key, value]) => ({ key, default: value }),
+                  ),
+                },
+                reverseProxyUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+              },
+              'Gemini (Custom)',
+            );
+            const sent = { ...result.llmConfig, ...(result.llmConfig.modelKwargs ?? {}) };
+
+            for (const key of Object.keys(rejected)) expect(sent).not.toHaveProperty(key);
+            expect(sent).toHaveProperty('user_tag', 'kept');
+          }
+        },
+      );
+
       it.each([
         ['gemini-4-argon', false],
+        ['gemini-4-carbon', false],
         ['gemini-4-neon', true],
         ['gemini-3.8-flash', true],
       ])(
@@ -310,6 +346,24 @@ describe('getOpenAIConfig - Google Compatibility', () => {
 
         expect(result.llmConfig.modelKwargs).toMatchObject({
           maxOutputTokens: 32768,
+        });
+      });
+
+      it('should cap Gemini 4 long-decode maxOutputTokens at the eight-segment limit on a Google custom endpoint', () => {
+        const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-4-neon' },
+            customParams: { defaultParamsEndpoint: 'google' },
+            addParams: { maxOutputTokens: 600000 },
+            reverseProxyUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          },
+          'Gemini (Custom)',
+        );
+
+        expect(result.llmConfig.modelKwargs).toMatchObject({
+          maxOutputTokens: 524288,
         });
       });
     });
@@ -673,6 +727,8 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         'gemini-3.8-flash',
         'gemini-4-argon',
         'gemini-4-argon-cyber-permissive',
+        'gemini-4-carbon',
+        'gemini-4-carbon-cyber-permissive',
         'gemini-4-neon',
       ])('does not forward the default level a Flash model fills in (%s)', (model) => {
         const result = getGeminiConfig({ model });
@@ -684,6 +740,8 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         ['gemini-4-argon', 'minimal', 'low'],
         ['gemini-4-argon', 'high', 'high'],
         ['gemini-4-argon-cyber-permissive', 'low', 'low'],
+        ['gemini-4-carbon', 'minimal', 'low'],
+        ['gemini-4-carbon', 'high', 'high'],
         ['gemini-4-neon', 'minimal', 'low'],
         ['gemini-4-neon', 'medium', 'medium'],
         ['gemini-3.8-flash', 'minimal', 'low'],
@@ -738,6 +796,25 @@ describe('getOpenAIConfig - Google Compatibility', () => {
 
         expect(result.llmConfig.reasoning).toEqual({ effort: 'medium' });
         expect(sentEffort(result)).toBeUndefined();
+      });
+
+      it('removes nested Helium budgets and cache references without suppressing minimal', () => {
+        const google = {
+          thinking_config: { thinking_budget: 512 },
+          cached_content: 'cachedContents/test',
+          topK: 10,
+          safety_settings: [],
+        };
+        const result = getGeminiConfig(
+          { model: 'gemini-helium', thinkingLevel: 'minimal' },
+          { addParams: { extra_body: { google } } },
+        );
+
+        expect(result.llmConfig.modelKwargs?.extra_body).toEqual({
+          google: { safety_settings: [] },
+        });
+        expect(sentEffort(result)).toBe('minimal');
+        expect(google.thinking_config.thinking_budget).toBe(512);
       });
 
       it.each(['thinking_config', 'thinkingConfig'])(

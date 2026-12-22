@@ -45,6 +45,7 @@ function harvest(source: GenerationSettledSource, row: { unfinished: boolean }) 
   const update = jest.fn(async () => ({ matched: true, unfinished: row.unfinished }));
   const handler = createBackgroundCodeResultHandler({
     req: { user: { id: 'user' } } as ServerRequest,
+    getExpiry: async () => ({}),
     preflightCodeOutputBatch: async () => [],
     processCodeOutput: jest.fn(),
     updateToolCallResult: update,

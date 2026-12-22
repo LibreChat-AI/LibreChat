@@ -1,7 +1,7 @@
 import { SYSTEM_TENANT_ID, getTenantId } from '@librechat/data-schemas';
 import { createHash, createPrivateKey, randomUUID, sign as cryptoSign } from 'crypto';
 import type { KeyObject, JsonWebKey } from 'crypto';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { isEnabled } from '~/utils';
 
 type CodeApiJwtAlg = 'EdDSA' | 'RS256';
@@ -208,7 +208,7 @@ function stringifyClaimValue(value: unknown): string | undefined {
   return undefined;
 }
 
-function resolveUser(req: ServerRequest): CodeApiUserContext {
+function resolveUser(req: TurnCaller): CodeApiUserContext {
   const user = req.user as CodeApiUserContext | undefined;
   if (!user) {
     throw new Error('Code API token minting requires an authenticated user');
@@ -256,7 +256,7 @@ export function getCodeApiTenantIdForUser(user: { tenantId?: string }): string {
   return tenantId;
 }
 
-export function getCodeApiTenantId(req: ServerRequest): string {
+export function getCodeApiTenantId(req: TurnCaller): string {
   const user = resolveUser(req);
   return getCodeApiTenantIdForUser({ tenantId: stringifyClaimValue(user.tenantId) });
 }
@@ -270,7 +270,7 @@ export function isCodeApiJwtAuthEnabled(): boolean {
   return isManagedCodeApiJwtMode() || isEnabled(process.env.CODEAPI_JWT_ENABLED);
 }
 
-function resolvePrincipalSource(req: ServerRequest): PrincipalSource {
+function resolvePrincipalSource(req: TurnCaller): PrincipalSource {
   if (req.authStrategy === 'openidJwt') {
     return 'openid_reuse';
   }
@@ -299,7 +299,7 @@ function canonicalContextHash(input: {
 }
 
 function buildClaims(
-  req: ServerRequest,
+  req: TurnCaller,
   config: SigningConfig,
   now: number,
   codeWorkerId?: string,
@@ -392,7 +392,7 @@ function pruneTokenCache(now: number): void {
   }
 }
 
-export async function mintCodeApiToken(req: ServerRequest, codeWorkerId?: string): Promise<string> {
+export async function mintCodeApiToken(req: TurnCaller, codeWorkerId?: string): Promise<string> {
   if (!isCodeApiJwtAuthEnabled()) {
     return '';
   }
@@ -424,7 +424,7 @@ export async function mintCodeApiToken(req: ServerRequest, codeWorkerId?: string
 }
 
 export async function getCodeApiAuthHeaders(
-  req?: ServerRequest,
+  req?: TurnCaller,
   codeWorkerId?: string,
 ): Promise<Record<string, string>> {
   if (!req || !isCodeApiJwtAuthEnabled()) {

@@ -10,8 +10,9 @@ const {
   getHttpsProxyAgent,
   resolveFluxResultRequest,
   createImageToolArtifact,
+  saveDirectGeneratedImage,
 } = require('@librechat/api');
-const { FileContext, ContentTypes } = require('librechat-data-provider');
+const { ContentTypes } = require('librechat-data-provider');
 
 const fluxApiJsonSchema = {
   type: 'object',
@@ -122,6 +123,8 @@ class FluxAPI extends Tool {
     this.tenantId = fields.req?.user?.tenantId;
     this.retentionRequest = createMinimalRetentionRequest(fields.req);
     this.fileStrategy = fields.fileStrategy;
+    this.fileStrategies = fields.req?.config?.fileStrategies;
+    this.imageGeneration = fields.req?.config?.fileConfig?.imageGeneration;
 
     /** @type {boolean} **/
     this.isAgent = fields.isAgent;
@@ -134,6 +137,12 @@ class FluxAPI extends Tool {
     if (fields.processFileURL) {
       /** @type {processFileURL} Necessary for output to contain all image metadata. */
       this.processFileURL = fields.processFileURL.bind(this);
+    }
+    if (fields.uploadImageBuffer) {
+      this.uploadImageBuffer = fields.uploadImageBuffer.bind(this);
+    }
+    if (fields.readRemoteFileBuffer) {
+      this.readRemoteFileBuffer = fields.readRemoteFileBuffer;
     }
 
     this.apiKey = fields.FLUX_API_KEY || this.getApiKey();
@@ -333,16 +342,7 @@ class FluxAPI extends Tool {
 
     try {
       logger.debug('[FluxAPI] Saving image:', imageUrl);
-      const result = await this.processFileURL({
-        fileStrategy: this.fileStrategy,
-        userId: this.userId,
-        URL: imageUrl,
-        fileName: imageName,
-        basePath: 'images',
-        context: FileContext.image_generation,
-        tenantId: this.tenantId,
-        req: this.retentionRequest,
-      });
+      const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Image saved to path:', result.filepath);
 
@@ -550,16 +550,7 @@ class FluxAPI extends Tool {
 
     try {
       logger.debug('[FluxAPI] Saving finetuned image:', imageUrl);
-      const result = await this.processFileURL({
-        fileStrategy: this.fileStrategy,
-        userId: this.userId,
-        URL: imageUrl,
-        fileName: imageName,
-        basePath: 'images',
-        context: FileContext.image_generation,
-        tenantId: this.tenantId,
-        req: this.retentionRequest,
-      });
+      const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Finetuned image saved to path:', result.filepath);
 
@@ -568,6 +559,23 @@ class FluxAPI extends Tool {
     } catch (error) {
       return this.returnValue(formatToolError(error, 'Flux'));
     }
+  }
+
+  saveDirectImage(imageUrl, imageName) {
+    return saveDirectGeneratedImage({
+      imageUrl,
+      imageName,
+      toolName: this.name,
+      userId: this.userId,
+      tenantId: this.tenantId,
+      fileStrategy: this.fileStrategy,
+      fileStrategies: this.fileStrategies,
+      imageGeneration: this.imageGeneration,
+      retentionRequest: this.retentionRequest,
+      readRemoteFileBuffer: this.readRemoteFileBuffer,
+      processFileURL: this.processFileURL,
+      uploadImageBuffer: this.uploadImageBuffer,
+    });
   }
 }
 

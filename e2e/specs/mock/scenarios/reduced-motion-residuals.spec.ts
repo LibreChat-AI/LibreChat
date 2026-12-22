@@ -167,7 +167,7 @@ test.describe('reduced motion residuals', () => {
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       const normal = await page.evaluate(() => {
         const caret = document.querySelector('.animate-caret-blink') as HTMLElement | null;
-        const slot = caret?.closest('.h-11.w-11') as HTMLElement | null;
+        const slot = caret?.closest('.h-14.w-12') as HTMLElement | null;
         return {
           caretAnimName: caret ? getComputedStyle(caret).animationName : null,
           caretAnimDur: caret ? getComputedStyle(caret).animationDuration : null,
@@ -182,7 +182,7 @@ test.describe('reduced motion residuals', () => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       const reduced = await page.evaluate(() => {
         const caret = document.querySelector('.animate-caret-blink') as HTMLElement | null;
-        const slot = caret?.closest('.h-11.w-11') as HTMLElement | null;
+        const slot = caret?.closest('.h-14.w-12') as HTMLElement | null;
         const animations = document.getAnimations();
         const runningCaretAnims = caret
           ? animations.filter((anim) => anim.effect?.target === caret).length
@@ -512,7 +512,7 @@ test.describe('reduced motion residuals', () => {
         const manageDialog = page.getByRole('dialog', { name: 'Manage connection', exact: true });
         await expect(manageDialog).toBeVisible();
         await manageDialog.getByRole('button', { name: 'Change identity mode' }).click();
-        const confirm = page.getByRole('dialog', {
+        const confirm = page.getByRole('alertdialog', {
           name: 'Disable to change who can use it?',
           exact: true,
         });

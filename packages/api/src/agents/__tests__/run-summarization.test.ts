@@ -217,6 +217,7 @@ async function callAndCapture(
     discoveredToolNames?: string[];
     compactionSemanticIndex?: CompactionSemanticIndex;
     subagentTasks?: SubagentTaskConfig;
+    onSkillPrimed?: (id: string) => void;
     modelCallbacks?: readonly ModelBoundChatModelCallback[];
     user?: IUser;
     tenantId?: string;
@@ -240,6 +241,7 @@ async function callAndCapture(
     discoveredToolNames: opts.discoveredToolNames,
     compactionSemanticIndex: opts.compactionSemanticIndex,
     subagentTasks: opts.subagentTasks,
+    onSkillPrimed: opts.onSkillPrimed,
     modelCallbacks: opts.modelCallbacks,
     user: opts.user,
     tenantId: opts.tenantId,
@@ -1990,11 +1992,22 @@ describe('Cyber direct endpoint summary routing', () => {
 describe('Cyber summary target shaping', () => {
   it.each([
     { sourceModel: 'gpt-6-sol', baseURL: undefined, endpoint: EModelEndpoint.openAI },
+    {
+      sourceModel: 'gpt-6-sol',
+      baseURL: 'https://api.openai.com/v1',
+      endpoint: EModelEndpoint.openAI,
+    },
     { sourceModel: 'gpt-4.1-mini', baseURL: undefined, endpoint: EModelEndpoint.openAI },
     { sourceModel: 'gpt-6-sol', baseURL: 'https://api.openai.com/v1', endpoint: 'Daybreak' },
   ])(
     'shapes a Cyber summary while preserving $sourceModel transport',
     async ({ sourceModel, baseURL, endpoint }) => {
+      if (baseURL) {
+        jest.replaceProperty(process, 'env', {
+          ...process.env,
+          OPENAI_API_BASE: 'https://gateway.example/v1',
+        });
+      }
       const user = { id: 'summary-user', tenantId: 'summary-tenant' } as IUser;
       const { llmConfig, configOptions } = getOpenAIConfig(
         'resolved-user-key',
@@ -2007,7 +2020,7 @@ describe('Cyber summary target shaping', () => {
         },
         endpoint,
       );
-      const before = { ...llmConfig.modelKwargs };
+      const before = llmConfig.modelKwargs && { ...llmConfig.modelKwargs };
       const agents = await callAndCapture({
         agents: [
           makeReasoningAgent({
@@ -2036,8 +2049,12 @@ describe('Cyber summary target shaping', () => {
         model: 'gpt-6-cyber',
         access_programs: { cyber: 'daybreak_red' },
         safety_identifier: expect.stringMatching(/^[a-f0-9]{64}$/),
-        prompt_cache_options: { ttl: '12h' },
       });
+      if (sourceModel === 'gpt-6-sol' && endpoint === EModelEndpoint.openAI) {
+        expect(requests[0].body.prompt_cache_options).toEqual({ ttl: '12h' });
+      } else {
+        expect(requests[0].body).not.toHaveProperty('prompt_cache_options');
+      }
       expect(requests[0].body).not.toHaveProperty('reasoning');
       expect(llmConfig.modelKwargs).toEqual(before);
       expect((agents[0].clientOptions as Record<string, unknown>).modelKwargs).toEqual(before);
@@ -2382,6 +2399,47 @@ describe('Azure deployment alias', () => {
   });
 
   it.each([
+    'https://user-instance.openai.azure.com/summary-path',
+    'https://${INSTANCE_NAME}.openai.azure.com/summary-path/${INSTANCE_NAME}',
+  ])('retains Azure summary DNS and redirect protection for %s', async (baseURL) => {
+    const model = 'gpt-4.1';
+    const { llmConfig, configOptions } = getOpenAIConfig(
+      'resolved-user-key',
+      {
+        azure: {
+          azureOpenAIApiKey: 'resolved-user-key',
+          azureOpenAIApiInstanceName: 'user-instance',
+          azureOpenAIApiDeploymentName: 'user-deployment',
+          azureOpenAIApiVersion: '2024-10-21',
+        },
+        reverseProxyUrl: 'https://user-instance.openai.azure.com',
+        baseURLIsUserProvided: true,
+        modelOptions: { model },
+      },
+      EModelEndpoint.azureOpenAI,
+    );
+    const agents = await callAndCapture({
+      agents: [
+        makeReasoningAgent({
+          endpoint: EModelEndpoint.azureOpenAI,
+          provider: Providers.AZURE,
+          model,
+          model_parameters: { ...llmConfig, configuration: configOptions },
+        }),
+      ],
+      appConfig: makeAppConfig([]),
+      summarizeOnly: true,
+      summarizationConfig: { model, parameters: { baseURL } },
+    });
+    const summary = agents[0].summarizationConfig as AgentInputs['summarizationConfig'];
+    expect(summary?.parameters?.configuration).toMatchObject({
+      fetchOptions: expect.objectContaining({ redirect: 'error' }),
+    });
+    const { requests } = await compactSummary(agents);
+    expect(requests[0].url.href).not.toMatch(/INSTANCE_NAME|DEPLOYMENT_NAME/);
+  });
+
+  it.each([
     { model: 'gpt-6-astra', initialResponses: true, useResponsesApi: true },
     { model: 'gpt-4.1', initialResponses: false, useResponsesApi: false },
     { model: 'gpt-6-astra', initialResponses: true, useResponsesApi: false },
@@ -2403,13 +2461,19 @@ describe('Azure deployment alias', () => {
         },
         EModelEndpoint.azureOpenAI,
       );
+      const inheritedFetch = jest.fn();
+      const sourceConfiguration = {
+        ...configOptions,
+        fetch: inheritedFetch,
+        fetchOptions: { redirect: 'error' as const },
+      };
       const agents = await callAndCapture({
         agents: [
           makeReasoningAgent({
             endpoint: EModelEndpoint.azureOpenAI,
             provider: initialResponses ? Providers.OPENAI : Providers.AZURE,
             model,
-            model_parameters: { ...llmConfig, configuration: configOptions },
+            model_parameters: { ...llmConfig, configuration: sourceConfiguration },
           }),
         ],
         appConfig: makeAppConfig([]),
@@ -2426,6 +2490,8 @@ describe('Azure deployment alias', () => {
         },
       });
       expect(agents[0].summarizationEnabled).toBe(true);
+      const summary = agents[0].summarizationConfig as AgentInputs['summarizationConfig'];
+      expect(summary?.parameters?.configuration).toHaveProperty('fetch', undefined);
       const { requests } = await compactSummary(agents);
       expect(requests).toHaveLength(1);
       expect(requests[0].url.origin + requests[0].url.pathname).toBe(
@@ -2439,7 +2505,7 @@ describe('Azure deployment alias', () => {
       const chatTokenKey = model === 'gpt-6-astra' ? 'max_completion_tokens' : 'max_tokens';
       expect(requests[0].body[useResponsesApi ? 'max_output_tokens' : chatTokenKey]).toBe(1536);
       expect((agents[0].clientOptions as Record<string, unknown>).configuration).toEqual(
-        configOptions,
+        sourceConfiguration,
       );
     },
   );
@@ -2450,6 +2516,7 @@ describe('Azure deployment alias', () => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
         AZURE_API_KEY: 'user_provided',
+        AZURE_OPENAI_BASEURL: 'https://my-instance.openai.azure.com',
         SUMMARY_HEADER_SECRET: 'must-not-leak',
       });
       const user = { id: 'user-1', username: '${SUMMARY_HEADER_SECRET}' };
@@ -2651,6 +2718,7 @@ describe('Azure deployment alias', () => {
       {
         modelOptions: { model: 'gpt-5.6' },
         promptCacheKeyEnabled: true,
+        addParams: { prompt_cache_options: { ttl: '12h' } },
       },
       EModelEndpoint.openAI,
     );
@@ -2671,6 +2739,8 @@ describe('Azure deployment alias', () => {
     const parameters = summaryConfig.parameters as Record<string, unknown>;
     /** The key names the agent's stable prefix, which a summary request does not send. */
     expect(parameters).toHaveProperty('promptCacheKey', undefined);
+    expect(llmConfig.modelKwargs?.prompt_cache_options).toEqual({ ttl: '12h' });
+    expect(parameters).toHaveProperty('modelKwargs.prompt_cache_options', undefined);
   });
 
   it('keeps the deployment alias when the summarizer runs the agent model', async () => {
@@ -4156,6 +4226,15 @@ describe('built-in provider request shaping', () => {
     },
   );
 
+  it.each(['gpt-6.3-astra', 'gpt-6.2-astra'])(
+    'normalizes %s summary controls after user overrides',
+    async (model) => {
+      const result = await summarizeWith({ reasoning_effort: 'none', temperature: 0.7 }, model);
+      expect(result).toMatchObject({ firstPartyEndpoint: true, reasoning: { effort: 'low' } });
+      expect(result.temperature).toBeUndefined();
+    },
+  );
+
   it('clears inherited unsupported controls when switching summaries to Sol 6.2', async () => {
     const sourceModel = 'gpt-6.1-sol';
     const { llmConfig } = getOpenAIConfig(
@@ -4328,6 +4407,11 @@ describe('built-in provider request shaping', () => {
 // Suite 8: subagentConfigs
 // ---------------------------------------------------------------------------
 describe('subagentConfigs', () => {
+  const isolatedSearch = {
+    name: 'tool_search',
+    description: expect.stringContaining('other: deep_tool'),
+  };
+
   it('is undefined when subagents are not enabled', async () => {
     const agents = await callAndCapture({});
     expect(agents[0].subagentConfigs).toBeUndefined();
@@ -4715,7 +4799,7 @@ describe('subagentConfigs', () => {
       (agents[0].toolRegistry as Map<string, { defer_loading?: boolean }>).get('deep_tool'),
     ).toMatchObject({ defer_loading: false });
     expect(memberRegistry.get('deep_tool')).toMatchObject({ defer_loading: true });
-    expect(memberInput.toolDefinitions).toEqual([{ name: 'tool_search' }]);
+    expect(memberInput.toolDefinitions).toMatchObject([isolatedSearch]);
   });
 
   it('advertises graph teams without enabling ordinary self-spawn or explicit agents', async () => {
@@ -4935,11 +5019,12 @@ describe('subagentConfigs', () => {
   });
 
   it("adds each graph member's always-apply skills to its isolated context", async () => {
+    const primed: string[] = [];
     const member = makeAgent({
       id: 'agent_skilled_member',
       additional_instructions: 'Keep the response concise.',
       alwaysApplySkillPrimes: [
-        { name: 'member-workflow', body: 'Follow the member-specific workflow.' },
+        { _id: 'skill-1', name: 'member-workflow', body: 'Follow the member-specific workflow.' },
       ],
     });
     const definition = {
@@ -4952,6 +5037,8 @@ describe('subagentConfigs', () => {
       result_agent_id: 'agent_skilled_member',
     };
     const agents = await callAndCapture({
+      onSkillPrimed: (id) => primed.push(id),
+      messages: [new HumanMessage('Start')],
       agents: [
         makeAgent({
           subagents: { enabled: true, allowSelf: false, graphs: [definition] },
@@ -4962,6 +5049,17 @@ describe('subagentConfigs', () => {
 
     const [config] = agents[0].subagentConfigs as Array<Record<string, unknown>>;
     const [memberInput] = config.agents as Array<Record<string, unknown>>;
+    const options = memberInput.clientOptions as {
+      callbacks: Array<{ name: string; handleChatModelStart: (...args: unknown[]) => void }>;
+    };
+    expect(primed).toEqual([]);
+    const observer = options.callbacks.find(
+      (callback) => callback.name === 'librechat-skill-usage',
+    );
+    observer?.handleChatModelStart({}, [], 'summary', undefined, {}, [], { summarization: true });
+    expect(primed).toEqual([]);
+    observer?.handleChatModelStart({}, [], 'child');
+    expect(primed).toEqual(['skill-1']);
     expect(memberInput.additional_instructions).toBe(
       'Keep the response concise.\n\n' +
         '# Always-apply skill: member-workflow\nFollow the member-specific workflow.',
@@ -5000,7 +5098,7 @@ describe('subagentConfigs', () => {
     const memberRegistry = memberInputs[0].toolRegistry as Map<string, { defer_loading?: boolean }>;
     expect(parentRegistry.get('deep_tool')?.defer_loading).toBe(false);
     expect(memberRegistry.get('deep_tool')?.defer_loading).toBe(true);
-    expect(memberInputs[0].toolDefinitions).toEqual([{ name: 'tool_search' }]);
+    expect(memberInputs[0].toolDefinitions).toMatchObject([isolatedSearch]);
   });
 
   it('snapshots graph members before an earlier top-level input mutates them', async () => {
@@ -5039,7 +5137,7 @@ describe('subagentConfigs', () => {
     const memberRegistry = memberInputs[0].toolRegistry as Map<string, { defer_loading?: boolean }>;
     expect(earlierRegistry.get('deep_tool')?.defer_loading).toBe(false);
     expect(memberRegistry.get('deep_tool')?.defer_loading).toBe(true);
-    expect(memberInputs[0].toolDefinitions).toEqual([{ name: 'tool_search' }]);
+    expect(memberInputs[0].toolDefinitions).toMatchObject([isolatedSearch]);
   });
 
   it('preserves explicit nested subagents across the SDK child graph boundary', async () => {
@@ -5279,6 +5377,40 @@ async function callAndCaptureRunConfig({
   return createMock.mock.calls[0][0] as Record<string, unknown>;
 }
 
+describe('signed reasoning capture', () => {
+  const stable = {
+    endpoints: { agents: { promptCache: { stableContext: true } } },
+  } as unknown as AppConfig;
+  const primaryInput = (runConfig: Record<string, unknown>): Record<string, unknown> =>
+    (runConfig.graphConfig as { agents: Array<Record<string, unknown>> }).agents[0];
+
+  it.each([
+    ['Anthropic Messages API', 'anthropic', stable, {}, true],
+    ['Bedrock Claude', 'bedrock', stable, { model: 'us.anthropic.claude-test-v1:0' }, true],
+    ['stableContext off', 'anthropic', undefined, {}, false],
+    ['Vertex AI custom client', 'anthropic', stable, { createClient: () => ({}) }, false],
+    ['non-Claude Bedrock model', 'bedrock', stable, { model: 'deepseek.r1-v1:0' }, false],
+    ['OpenAI', 'openAI', stable, {}, false],
+  ])(
+    'sets providerReasoningReplay for %s -> %s',
+    async (_label, provider, appConfig, client, expected) => {
+      const runConfig = await callAndCaptureRunConfig({
+        overrides: {
+          provider,
+          endpoint: provider,
+          model_parameters: { model: 'model-1', ...client },
+        },
+        appConfig,
+      });
+      if (expected) {
+        expect(primaryInput(runConfig).providerReasoningReplay).toBe(true);
+      } else {
+        expect(primaryInput(runConfig)).not.toHaveProperty('providerReasoningReplay');
+      }
+    },
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Suite: Langfuse run config
 // ---------------------------------------------------------------------------
@@ -5363,6 +5495,21 @@ describe('Langfuse run config', () => {
       },
       librechatTraceAttributes: exportTelemetry('central_only', 'fanout_disabled'),
     });
+  });
+
+  it.each([
+    { scope: undefined, id: 'ephemeral_abc', traced: true },
+    { scope: 'all', id: 'ephemeral_abc', traced: true },
+    { scope: 'agents', id: 'ephemeral_abc', traced: false },
+    { scope: 'agents', id: 'agent_abc123', traced: true },
+  ])('traces $id under scope $scope: $traced', async ({ scope, id, traced }) => {
+    process.env.LANGFUSE_PUBLIC_KEY = 'pk-central';
+    process.env.LANGFUSE_SECRET_KEY = 'sk-central';
+    const { langfuse } = await callAndCaptureRunConfig({
+      overrides: { id },
+      appConfig: { langfuse: { trace: { scope } } } as AppConfig,
+    });
+    expect(langfuse).toMatchObject(traced ? { publicKey: 'pk-central' } : { enabled: false });
   });
 
   it('adds tenant Langfuse credentials from tenant-scoped app config', async () => {

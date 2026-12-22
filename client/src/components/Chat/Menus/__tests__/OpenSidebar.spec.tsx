@@ -10,6 +10,7 @@ jest.mock('~/hooks/useKeyboardShortcuts', () => ({
 }));
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   Button: ({
     children,
     size: _size,

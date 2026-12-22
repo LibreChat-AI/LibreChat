@@ -183,7 +183,6 @@ export default function MCPBuilderPanel() {
           servers={filteredServers}
           getServerStatusIconProps={getServerStatusIconProps}
           isFiltered={searchQuery.trim().length > 0}
-          onClearFilter={() => setSearchQuery('')}
           onOpen={workspace ? setOpen : undefined}
         />
       </PanelContent>

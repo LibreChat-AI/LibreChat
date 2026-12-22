@@ -33,6 +33,8 @@ export function shouldSweepMemoryCaches(
   );
 }
 
+const DEFAULT_ROLE_TTL = roleCacheConfigSchema.parse({}).ttlMs;
+
 export interface RegionalRoleCache extends CacheStore {
   configure(ttlMs: number): void;
   invalidate(): Promise<void>;
@@ -52,7 +54,8 @@ export function createRegionalRoleCache({
   onError: (error: unknown) => void;
   now?: () => number;
 }): RegionalRoleCache {
-  let ttlMs: number | undefined;
+  let ttlMs = DEFAULT_ROLE_TTL;
+  let strictMutationErrors = false;
   const generationKey = '__regional_role_generation';
   const bypass: CacheStore = {
     primaryReads: true,
@@ -68,9 +71,6 @@ export function createRegionalRoleCache({
   }
 
   async function snapshot(): Promise<CacheStore> {
-    if (ttlMs === undefined) {
-      return cache;
-    }
     const lifetime = ttlMs;
     const startedAt = now();
     try {
@@ -112,40 +112,51 @@ export function createRegionalRoleCache({
     }
   }
 
-  async function mutate(operation: () => Promise<unknown>): Promise<unknown> {
-    if (ttlMs === undefined) {
-      return operation();
+  function configure(value: number): void {
+    if (!Number.isInteger(value) || value <= 0) {
+      throw new RangeError('Role cache TTL must be a positive integer');
     }
-    // Preserve the caller's cache-publication failure contract even if its DB write committed.
-    await invalidate();
-    return true;
+    ttlMs = value;
+    strictMutationErrors = true;
+    // Enroll the underlying memory store in the expired-entry sweep.
+    cache.opts.ttl = value;
+  }
+
+  // A mutation must never certify a no-op from Keyv or its Redis adapter.
+  cache.throwOnErrors = true;
+  const adapter = cache.opts.store;
+  if (adapter && 'throwOnErrors' in adapter) {
+    adapter.throwOnErrors = true;
+  }
+  cache.opts.ttl = DEFAULT_ROLE_TTL;
+
+  async function mutate(key: string): Promise<boolean> {
+    // Older replicas read unversioned keys from the same cache namespace.
+    try {
+      const results = await Promise.allSettled([cache.delete(key), invalidate()]);
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
+      return true;
+    } catch (error) {
+      if (strictMutationErrors) throw error;
+      // The database mutation already committed. Preserve legacy callers'
+      // error contract while the cached generation reaches its bounded TTL.
+      onError(error);
+      return false;
+    }
   }
 
   return {
-    configure: (value) => {
-      if (!Number.isInteger(value) || value <= 0) {
-        throw new RangeError('Role cache TTL must be a positive integer');
-      }
-      // Keyv and Redis each swallow failures by default. Enable both error boundaries
-      // only for the opt-in cache; foreground invalidation must never certify a no-op.
-      cache.throwOnErrors = true;
-      const adapter = cache.opts.store;
-      if (adapter && 'throwOnErrors' in adapter) {
-        adapter.throwOnErrors = true;
-      }
-      ttlMs = value;
-      if (cache.opts) {
-        // Enroll the underlying memory store in the app's expired-entry cleanup.
-        // Every role fill supplies its own TTL; generation metadata explicitly never expires.
-        cache.opts.ttl = value;
-      }
-    },
+    configure,
     snapshot,
     invalidate,
     get: async (key) => (await snapshot()).get(key),
-    set: (key, value, ttl) => mutate(() => cache.set(key, value, ttl)),
-    delete: (key) => mutate(() => cache.delete?.(key) ?? Promise.resolve()),
-    clear: () => mutate(() => cache.clear?.() ?? Promise.resolve()),
+    set: mutate,
+    delete: mutate,
+    clear: async () => {
+      await cache.clear();
+      await invalidate();
+    },
   };
 }
 

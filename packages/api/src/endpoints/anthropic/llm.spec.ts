@@ -1419,7 +1419,7 @@ describe('getLLMConfig', () => {
         expect(payload.output_config).toEqual({ effort: AnthropicEffort.max });
         expect(payload.temperature).toBeUndefined();
         expect(llmConfig.clientOptions?.defaultHeaders).toMatchObject({
-          'anthropic-beta': 'thinking-binding-controls-2026-08-01',
+          'anthropic-beta': `${FINE_GRAINED_TOOL_STREAMING_BETA},${THINKING_BINDING_BETA}`,
         });
         expect(llmConfig.createClient?.({})).toMatchObject({ region: 'global' });
       });
@@ -1467,7 +1467,7 @@ describe('getLLMConfig', () => {
               'anthropic-beta'
             ];
             expect(beta).toContain('thinking-binding-controls-2026-08-01');
-            expect(beta).not.toContain('fine-grained-tool-streaming-2025-05-14');
+            expect(beta).toContain(FINE_GRAINED_TOOL_STREAMING_BETA);
           },
         );
 
@@ -2281,9 +2281,9 @@ describe('getLLMConfig', () => {
           const headers = result.llmConfig.clientOptions?.defaultHeaders;
           expect(headers).toBeDefined();
           const betaHeader = (headers as Record<string, string>)['anthropic-beta'];
-          /** Sonnet 5.5+ (here `claude-sonnet-6`) swaps the streaming beta for the binding beta. */
+          /** Sonnet 5.5+ (here `claude-sonnet-6`) gets the binding beta as well. */
           const baseBeta = bindsThinkingBlocks(model)
-            ? THINKING_BINDING_BETA
+            ? `${FINE_GRAINED_TOOL_STREAMING_BETA},${THINKING_BINDING_BETA}`
             : FINE_GRAINED_TOOL_STREAMING_BETA;
           expect(betaHeader).toContain(baseBeta);
 

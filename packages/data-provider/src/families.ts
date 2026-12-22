@@ -49,3 +49,15 @@ export function gpt6Tier(model?: string | null): Gpt6Tier | undefined {
 export function gpt6Release(model?: string | null): string | undefined {
   return GPT6_TIER.exec(model ?? '')?.[0];
 }
+
+/** Releases that cannot turn reasoning off: effort `none` and sampling controls are invalid on both APIs. */
+const ALWAYS_REASONING = new Set(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra']);
+
+export function alwaysReasons(model?: string | null): boolean {
+  return ALWAYS_REASONING.has(gpt6Release(model)?.toLowerCase() ?? '');
+}
+
+/** GPT-6.3 Astra runs in standard reasoning mode only. */
+export function supportsProMode(model?: string | null): boolean {
+  return gpt6Release(model)?.toLowerCase() !== 'gpt-6.3-astra';
+}

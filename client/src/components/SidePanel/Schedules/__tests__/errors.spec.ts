@@ -121,6 +121,13 @@ it('explains transient MCP infrastructure failures without server outcomes', () 
   expect(scheduleMCPErrorMessage(error, (key) => key)).toBe('com_ui_schedule_mcp_unavailable');
 });
 
+it('says where to sign in when a run started by hand needs it', () => {
+  const error = Object.assign(new Error('Run skipped'), {
+    response: { status: 409, data: { skipped: 'sign_in_required' } },
+  });
+  expect(scheduleMCPErrorMessage(error, (key) => key)).toBe('com_ui_schedule_sign_in_required');
+});
+
 it('explains administrator-revoked MCP permission', () => {
   const error = Object.assign(new Error('permission denied'), {
     response: {

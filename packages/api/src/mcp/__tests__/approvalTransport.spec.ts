@@ -13,7 +13,8 @@ test('SDK-internal OAuth recovery cannot retry tools/call under a replacement ac
     oauthTokens: {
       access_token: 'synthetic-a',
       token_type: 'Bearer',
-      credential_set_id: 'account-a',
+      credential_set_id: 'refreshed-generation',
+      authorization_id: 'account-a',
       obtained_at: Date.now(),
     },
   });

@@ -14,6 +14,7 @@ let mockConversationsHandlerDeps;
 let mockUser = { id: 'user-id', role: 'USER' };
 
 jest.mock('@librechat/api', () => ({
+  createUsageHandler: () => jest.fn(),
   createInsightsAccessHandler: (...args) => {
     [mockAccessHandlerDeps] = args;
     return mockCreateInsightsAccessHandler(...args);

@@ -1,5 +1,21 @@
 # Upgrading LibreChat
 
+## Amazon DocumentDB and secondary reads
+
+As of v0.8.9, conversation saves can use transactions on DocumentDB. A missing
+collection can abort the entire save with error 303, even for an update that
+matches no documents. With `readPreference=secondaryPreferred`, Mongoose skips
+automatic collection and index creation. LibreChat now creates registered
+collections before startup completes unless you set `MONGO_AUTO_CREATE=false`.
+
+Before upgrading, verify the schema indexes on the primary, especially unique
+indexes. If you manage collections yourself, create missing collections before
+starting the API. To use Mongoose's automatic setup, remove the secondary read
+preference and leave `MONGO_AUTO_CREATE` and `MONGO_AUTO_INDEX` unset. Check
+the startup logs for failed index builds and resolve duplicate data before
+retrying unique indexes. Setting either option to `true` with
+`secondaryPreferred` prevents Mongoose from connecting.
+
 ## Native-only web search after v0.8.8-rc2
 
 Since v0.8.8-rc3 (#15875), `WEB_SEARCH.USE` authorizes both LibreChat's

@@ -1,11 +1,11 @@
 import jwt from 'jsonwebtoken';
 import { createHmac } from 'node:crypto';
+import { isTriggered, readTurnKind } from '../agents/chat/origin';
 
 export const AGENT_TRIGGER_SCOPE = 'agent_trigger';
 
 type AgentTriggerRequest = {
   headers?: Record<string, string | string[] | undefined>;
-  _isAgentTrigger?: boolean;
 };
 
 /**
@@ -49,7 +49,7 @@ export const isAgentTriggerRequest = (req?: AgentTriggerRequest): boolean => {
 
 /** Skip the shared loopback IP bucket while retaining per-user and concurrency limits. */
 export const exemptAgentTriggerFromIpLimiter = (req?: AgentTriggerRequest): boolean =>
-  typeof req?._isAgentTrigger === 'boolean' ? req._isAgentTrigger : isAgentTriggerRequest(req);
+  readTurnKind(req) === undefined ? isAgentTriggerRequest(req) : isTriggered(req);
 
 export const FIXED_SCHEDULE_SCOPE = 'fixed_schedule_v1';
 export const FIXED_SCHEDULE_DISPATCH_PATH = '/api/agents/chat/fixed/dispatch';

@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useId, useRef } from 'react';
-import { Square, X } from 'lucide-react';
 import { useAtomValue, useSetAtom } from 'jotai';
+import { PanelRight, Square, X } from 'lucide-react';
 import { getToolDisplayLabel, isDocumentId } from '@librechat/chat';
-import { Button, IconButton, TooltipAnchor, useFocusTrap } from '@librechat/client';
+import {
+  DIALOG_FRAME_CLASSES,
+  EmptyState,
+  Button,
+  IconButton,
+  TooltipAnchor,
+  useFocusTrap,
+} from '@librechat/client';
 import {
   resolveChildAgent,
   activeSubagentPanel,
@@ -258,8 +265,8 @@ export default function SessionRail({
       aria-labelledby={titleId}
       data-testid="session-rail"
       className={cn(
-        'bg-surface-sidebar text-text-primary flex h-full shrink-0 flex-col',
-        sheet ? 'fixed inset-0 z-[100]' : 'w-full',
+        'text-text-primary flex h-full shrink-0 flex-col',
+        sheet ? cn(DIALOG_FRAME_CLASSES, 'fixed inset-0 z-[100]') : 'bg-surface-sidebar w-full',
       )}
     >
       <div className="flex h-[3.25rem] shrink-0 items-center gap-1 ps-4 pe-2">
@@ -362,9 +369,9 @@ export default function SessionRail({
         )}
         <Files view={files} />
         {rows.length === 0 && files.rows.length === 0 && !view.loadFailed && !view.incomplete && (
-          <p className="text-text-secondary px-2 pt-1 text-sm peer-not-empty:hidden">
-            {localize('com_ui_session_empty')}
-          </p>
+          <div className="peer-not-empty:hidden">
+            <EmptyState icon={PanelRight} title={localize('com_ui_session_empty')} />
+          </div>
         )}
       </div>
     </Root>
