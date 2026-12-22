@@ -214,7 +214,8 @@ const localName = (name: string): string => name.slice(name.indexOf(':') + 1);
  * File-name numbers of the slides in the order the presentation shows them, which `p:sldIdLst`
  * gives through the relationships part. Undefined when the package does not say, as for a deck
  * without those parts or with a listed slide that has no relationship id or whose target is not
- * a `slides/slideN.xml` path: a partial order would drop that slide.
+ * a `slides/slideN.xml` path: a partial order would drop that slide. A slide listed twice makes
+ * the order unusable too, as every slide has one place.
  */
 function slideOrder({ presentation, relationships }: PptxParts): number[] | undefined {
   if (!presentation || !relationships) {
@@ -246,8 +247,8 @@ function slideOrder({ presentation, relationships }: PptxParts): number[] | unde
       }
     },
   });
-  const order = listed?.filter((number) => number != null);
-  return order?.length === listed?.length ? order : undefined;
+  const order = new Set(listed?.filter((number) => number != null));
+  return listed && order.size === listed.length ? [...order] : undefined;
 }
 
 /** The slides of a presentation by file-name number, each with its paragraphs of text. */
@@ -268,7 +269,7 @@ export async function pptxToText(buffer: Buffer): Promise<string> {
     throw new Error(`Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`);
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
-  const order = slideOrder(parts) ?? parts.slides.map((slide) => slide.number);
+  const order = slideOrder(parts) ?? [...xml.keys()];
   const blocks: string[] = [];
   order.forEach((number, index) => {
     const { title, body } = extractSlideText(xml.get(number) ?? '');

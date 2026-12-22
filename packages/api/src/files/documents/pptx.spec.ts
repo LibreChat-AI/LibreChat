@@ -160,6 +160,27 @@ describe('pptxToText', () => {
     expect((await pptxToText(deck)).startsWith(start)).toBe(true);
   });
 
+  it('reads a slide once when the presentation lists it many times', async () => {
+    const order = Array.from({ length: 100_000 }, () => 1);
+
+    expect(await pptxToText(await pptx({ 1: paragraph('Only') }, order))).toBe('Slide 1\nOnly');
+  });
+
+  it('reads a slide once when two list entries share it', async () => {
+    const slides = { 1: paragraph('Agenda'), 2: paragraph('Closing') };
+    const deck = await pptx(slides, [2, 1, 3], (id) => `slides/slide${id === 3 ? 2 : id}.xml`);
+
+    expect(await pptxToText(deck)).toBe('Slide 1\nAgenda\n\nSlide 2\nClosing');
+  });
+
+  it('reads a slide number once when two files of the package have it', async () => {
+    const zip = await JSZip.loadAsync(await pptx({ 1: paragraph('Agenda') }));
+    zip.file('ppt/slides/slide01.xml', `<p:sld>${paragraph('Copy')}</p:sld>`);
+    const text = await pptxToText(await zip.generateAsync({ type: 'nodebuffer' }));
+
+    expect(text.match(/^Slide \d+$/gm)).toEqual(['Slide 1']);
+  });
+
   it('refuses a slide that is not XML', async () => {
     const deck = await edited('ppt/slides/slide1.xml', () => '<a:p>'.repeat(1000));
 
