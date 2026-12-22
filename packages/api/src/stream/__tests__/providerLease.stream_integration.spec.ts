@@ -441,6 +441,101 @@ test.each(['same', 'other'] as const)(
   },
 );
 
+/** A paused run whose review can be answered while its owner still has to record its drain. */
+async function answerable() {
+  const stream = randomUUID();
+  const first = await replica();
+  const other = await replica(directUrl());
+  const job = await first.manager.createJob(stream, owner, stream, options);
+  const provider = job.metadata.providerExecutionId!;
+  expect(
+    await first.manager.beginFencedChatProvider(stream, job.createdAt, provider, undefined, policy),
+  ).toBe(true);
+  const action = {
+    actionId: randomUUID(),
+    streamId: stream,
+    conversationId: stream,
+    createdAt: Date.now(),
+    payload: { type: 'ask_user_question' as const, question: { question: 'Continue?' } },
+  };
+  expect(
+    await first.manager.approvals.pause(stream, action, {
+      expectedCreatedAt: job.createdAt,
+      expectedProviderExecutionId: provider,
+      persistencePending: true,
+    }),
+  ).toBe(true);
+  expect(
+    await first.manager.approvals.finishPausePersistence(stream, action.actionId, job.createdAt),
+  ).toBe(true);
+  const answer = (replica: typeof first, actionId = action.actionId) =>
+    replica.manager.approvals.resolve(
+      stream,
+      actionId,
+      { providerExecutionId: randomUUID(), providerDrained: true },
+      job.createdAt,
+    );
+  const drain = () => first.manager.markProviderExecutionDrained(stream, job.createdAt, provider);
+  return { stream, job, first, other, answer, drain };
+}
+
+test.each(['first', 'other'] as const)(
+  'an answer on the %s replica waits for the pausing owner to drain, and only one wins',
+  async (placement) => {
+    await withGenerationWrites(async () => {
+      const paused = await answerable();
+      const reads = jest.spyOn(paused[placement].store, 'getJob');
+      const answers = Promise.all([
+        paused.answer(paused[placement]),
+        paused.answer(paused[placement]),
+      ]);
+      await waitUntil(() => reads.mock.calls.length >= 4);
+      expect(await paused.drain()).toBe(true);
+      expect((await answers).sort()).toEqual([false, true]);
+      expect(await paused.answer(paused[placement])).toBe(false);
+    });
+  },
+);
+
+test('an answer to another action does not wait for the owner', async () => {
+  await withGenerationWrites(async () => {
+    const paused = await answerable();
+    const reads = jest.spyOn(paused.other.store, 'getJob');
+    expect(await paused.answer(paused.other, randomUUID())).toBe(false);
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+});
+
+test('an answer to a drained pause reads the job once', async () => {
+  await withGenerationWrites(async () => {
+    const paused = await answerable();
+    expect(await paused.drain()).toBe(true);
+    const reads = jest.spyOn(paused.other.store, 'getJob');
+    expect(await paused.answer(paused.other)).toBe(true);
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+});
+
+test('a waiting answer is refused once the run is stopped', async () => {
+  await withGenerationWrites(async () => {
+    const paused = await answerable();
+    const reads = jest.spyOn(paused.other.store, 'getJob');
+    const answer = paused.answer(paused.other);
+    await waitUntil(() => reads.mock.calls.length >= 2);
+    await paused.first.manager.abortJob(paused.stream);
+    expect(await answer).toBe(false);
+  });
+});
+
+test('a waiting answer takes over from an owner that dies before it drains', async () => {
+  await withGenerationWrites(async () => {
+    const paused = await answerable();
+    const answer = paused.answer(paused.other);
+    redis.block();
+    expect(await answer).toBe(true);
+  });
+});
+
 test('a Redis outage longer than the lease keeps a live owner running when no successor exists', async () => {
   const stream = randomUUID();
   const owner_ = await replica();

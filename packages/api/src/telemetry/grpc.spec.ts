@@ -23,6 +23,7 @@ import { InMemoryJobStore } from '../stream/implementations/InMemoryJobStore';
 import { createMockPublisher } from '../stream/__tests__/helpers/publisher';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
 import { createFixedPauseReferences } from '../schedules/reference';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { observeToolExecution } from './tools';
 
 const LOGS_EXPORT_PATH = '/opentelemetry.proto.collector.logs.v1.LogsService/Export';
@@ -51,7 +52,7 @@ function chat(
   tenantId: string,
   config: AppConfig | Error | undefined,
   emit: () => Promise<void>,
-  authenticated?: { _isAgentTrigger: boolean },
+  authenticated?: object,
 ) {
   const req = Object.assign({} as Request & { config?: AppConfig }, {
     method: 'POST',
@@ -413,7 +414,7 @@ describe('OTLP/gRPC export', () => {
         ),
         chat('tenant-b', ordinary, async () => emitCanary('ordinary-concurrent')),
         chat('tenant-a', ordinary, async () => emitCanary('detached-trigger-receiver'), {
-          _isAgentTrigger: true,
+          ...asTurn({ triggered: true }),
         }),
       ]);
       const app = express();

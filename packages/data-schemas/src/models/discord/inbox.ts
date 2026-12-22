@@ -8,13 +8,32 @@ export interface DiscordOccurrence {
   eventId: string;
   fingerprint: string;
   publicReply?: boolean;
+  direct?: true;
+  directAuthority?: string;
   encryptedPayload?: string;
   actorKey?: string;
   channelKey?: string;
   applicationSlot?: number;
   actorSlot?: number;
   channelSlot?: number;
-  state: 'queued' | 'processing' | 'reply' | 'completed' | 'expired';
+  reservation?: {
+    replay?: true;
+    attempt: string;
+    pending: string[];
+    rates: string[];
+    backend?: 'mongo' | 'redis';
+    deadline: Date;
+    chargedAt?: Date;
+  };
+  state:
+    | 'admitting'
+    | 'refused'
+    | 'direct'
+    | 'queued'
+    | 'processing'
+    | 'reply'
+    | 'completed'
+    | 'expired';
   createdAt: Date;
   leaseId?: string;
   leaseUntil?: Date;
@@ -23,6 +42,8 @@ export interface DiscordOccurrence {
   replyReadyAt?: Date;
   ackDeadline?: Date;
   attempts?: number;
+  /** Failed processing steps; delivery retries count only in `attempts`. */
+  failures?: number;
   encryptedReply?: string;
   expiresAt: Date;
   purgeAt: Date;
@@ -37,6 +58,8 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       applicationId: { type: String, required: true, immutable: true },
       eventId: { type: String, required: true, immutable: true },
       fingerprint: { type: String, required: true, immutable: true, select: false },
+      direct: Boolean,
+      directAuthority: { type: String, immutable: true, select: false },
       publicReply: { type: Boolean, immutable: true },
       encryptedPayload: { type: String, select: false },
       actorKey: String,
@@ -44,6 +67,20 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       applicationSlot: Number,
       actorSlot: Number,
       channelSlot: Number,
+      reservation: {
+        type: new Schema(
+          {
+            replay: Boolean,
+            attempt: { type: String, required: true },
+            pending: [String],
+            rates: [String],
+            backend: { type: String, enum: ['mongo', 'redis'] },
+            deadline: { type: Date, required: true },
+            chargedAt: Date,
+          },
+          { _id: false },
+        ),
+      },
       leaseId: { type: String, select: false },
       leaseUntil: Date,
       availableAt: Date,
@@ -51,10 +88,20 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       replyReadyAt: Date,
       ackDeadline: Date,
       attempts: Number,
+      failures: Number,
       encryptedReply: { type: String, select: false },
       state: {
         type: String,
-        enum: ['queued', 'processing', 'reply', 'completed', 'expired'],
+        enum: [
+          'admitting',
+          'refused',
+          'direct',
+          'queued',
+          'processing',
+          'reply',
+          'completed',
+          'expired',
+        ],
         required: true,
       },
       expiresAt: { type: Date, required: true, immutable: true },
@@ -64,6 +111,10 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
   );
   schema.index({ applicationId: 1, eventId: 1 }, { unique: true });
   schema.index({ state: 1, applicationId: 1, expiresAt: 1 });
+  schema.index(
+    { tenantId: 1, applicationId: 1, state: 1, 'reservation.deadline': 1 },
+    { partialFilterExpression: { 'reservation.attempt': { $exists: true } } },
+  );
   schema.index({ purgeAt: 1 }, { expireAfterSeconds: 0 });
   schema.index(
     { tenantId: 1, applicationId: 1, applicationSlot: 1 },

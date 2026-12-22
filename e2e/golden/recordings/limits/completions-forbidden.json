@@ -1,0 +1,24 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "content_policy_violation",
+          "message": "This request was refused by the moderation check.",
+          "param": null,
+          "type": "invalid_request_error"
+        }
+      },
+      "status": 400,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [],
+    "messages": [],
+    "usage": []
+  }
+}

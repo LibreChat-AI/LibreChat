@@ -9,6 +9,7 @@ import {
   processMCPEnv,
   encodeHeaderValue,
 } from './env';
+import { getUserApiKeyVariable } from '~/mcp/registry/binding';
 import { applyRequestHeaders } from '~/mcp/utils';
 
 function isStdioOptions(options: MCPOptions): options is Extract<MCPOptions, { type?: 'stdio' }> {
@@ -1804,20 +1805,121 @@ describe('processMCPEnv', () => {
       delete process.env.DATABASE_URL;
     });
 
+    describe('generated key binding', () => {
+      const config: Extract<MCPOptions, { type: 'sse' }> = {
+        type: 'sse',
+        url: 'https://example.invalid/mcp',
+        apiKey: { source: 'user', authorization_type: 'bearer' },
+      };
+      const field = getUserApiKeyVariable(config);
+      const declaration = { title: 'Setting', description: 'A user setting' };
+      const options = {
+        ...config,
+        customUserVars: { [field]: declaration, SETTING: declaration },
+        headers: { Authorization: `Bearer {{${field}}}`, 'X-Setting': '{{SETTING}}' },
+      };
+      const customUserVars = { [field]: 'sample-value', SETTING: 'sample-setting' };
+
+      it('resolves the generated authentication header for the bound destination', () => {
+        expect(processMCPEnv({ options, dbSourced: true, customUserVars })).toMatchObject({
+          headers: { Authorization: 'Bearer sample-value', 'X-Setting': 'sample-setting' },
+        });
+      });
+
+      it.each([
+        { ...options, apiKey: undefined },
+        { ...options, url: 'https://example.invalid/other' },
+        { ...options, headers: { ...options.headers, authorization: 'Bearer sample-header' } },
+      ])('drops generated fields outside the current binding', (stored) => {
+        const result = processMCPEnv({ options: stored, dbSourced: true, customUserVars });
+        expect(result.customUserVars).toEqual({ SETTING: declaration });
+        expect('headers' in result && result.headers?.Authorization).toBeUndefined();
+        expect('headers' in result && result.headers?.['X-Setting']).toBe('sample-setting');
+      });
+
+      describe('legacy unhashed key', () => {
+        const legacy = {
+          ...config,
+          customUserVars: { MCP_API_KEY: declaration, SETTING: declaration },
+          headers: { Authorization: 'Bearer {{MCP_API_KEY}}' },
+        };
+        const values = { MCP_API_KEY: 'legacy-value', SETTING: 'sample-setting' };
+
+        it('resolves only in its exact generated authentication header', () => {
+          const result = processMCPEnv({
+            options: {
+              ...legacy,
+              headers: { ...legacy.headers, 'X-Copy': '{{MCP_API_KEY}}' },
+              oauth_headers: { 'X-Copy': '{{MCP_API_KEY}}' },
+            },
+            dbSourced: true,
+            customUserVars: values,
+          });
+          expect(result).toMatchObject({
+            headers: { Authorization: 'Bearer legacy-value' },
+            customUserVars: { MCP_API_KEY: declaration, SETTING: declaration },
+          });
+          expect(JSON.stringify(result)).not.toContain('{{MCP_API_KEY}}');
+          expect(JSON.stringify(result).match(/legacy-value/g)).toHaveLength(1);
+        });
+
+        it.each([
+          ['an undeclared field', { ...legacy, customUserVars: { SETTING: declaration } }],
+          ['an edited header value', { ...legacy, headers: { Authorization: '{{MCP_API_KEY}}' } }],
+          [
+            'a different header name',
+            { ...legacy, headers: { 'X-Api-Key': 'Bearer {{MCP_API_KEY}}' } },
+          ],
+          [
+            'a duplicated header',
+            {
+              ...legacy,
+              headers: { ...legacy.headers, authorization: 'Bearer {{MCP_API_KEY}}' },
+            },
+          ],
+          ['a non-user key source', { ...legacy, apiKey: undefined }],
+          ['a destination set by a variable', { ...legacy, url: 'https://{{SETTING}}/mcp' }],
+        ])('refuses %s', (_case, stored) => {
+          const result = processMCPEnv({
+            options: stored,
+            dbSourced: true,
+            customUserVars: values,
+          });
+          expect(JSON.stringify(result)).not.toContain('legacy-value');
+        });
+
+        it('is upgraded to the bound field on the next save', () => {
+          expect(getUserApiKeyVariable(config, legacy)).toBe(field);
+        });
+      });
+
+      it('keeps ordinary request header settings', () => {
+        const result = processMCPEnv({
+          options: applyRequestHeaders({
+            ...options,
+            requestHeaders: { 'X-Request': '{{SETTING}}' },
+          }),
+          dbSourced: true,
+          customUserVars,
+        });
+        expect(result).toMatchObject({ headers: { 'X-Request': 'sample-setting' } });
+      });
+    });
+
     it('should resolve customUserVars when dbSourced is true', () => {
       const options: MCPOptions = {
         type: 'streamable-http',
         url: 'https://api.example.com',
-        customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+        customUserVars: { USER_SETTING: { title: 'API Key', description: 'Per-user key' } },
         headers: {
-          Authorization: 'Bearer {{MCP_API_KEY}}',
+          Authorization: 'Bearer {{USER_SETTING}}',
         },
       };
 
       const result = processMCPEnv({
         options,
         dbSourced: true,
-        customUserVars: { MCP_API_KEY: 'user-secret-key' },
+        customUserVars: { USER_SETTING: 'user-secret-key' },
       });
 
       if (isStreamableHTTPOptions(result)) {
@@ -1925,9 +2027,9 @@ describe('processMCPEnv', () => {
       const options: MCPOptions = {
         type: 'streamable-http',
         url: '${DATABASE_URL}',
-        customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+        customUserVars: { USER_SETTING: { title: 'API Key', description: 'Per-user key' } },
         headers: {
-          Authorization: 'Bearer {{MCP_API_KEY}}',
+          Authorization: 'Bearer {{USER_SETTING}}',
           'X-Env-Leak': '${TEST_API_KEY}',
           'X-User-Id': '{{LIBRECHAT_USER_ID}}',
           'X-Body': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
@@ -1939,7 +2041,7 @@ describe('processMCPEnv', () => {
         user,
         body,
         dbSourced: true,
-        customUserVars: { MCP_API_KEY: 'user-key-value' },
+        customUserVars: { USER_SETTING: 'user-key-value' },
       });
 
       if (isStreamableHTTPOptions(result)) {
@@ -1958,9 +2060,9 @@ describe('processMCPEnv', () => {
       const options: MCPOptions = {
         type: 'streamable-http',
         url: 'https://api.example.com',
-        customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+        customUserVars: { USER_SETTING: { title: 'API Key', description: 'Per-user key' } },
         headers: {
-          Authorization: 'Bearer {{MCP_API_KEY}}',
+          Authorization: 'Bearer {{USER_SETTING}}',
           'X-Env': '${TEST_API_KEY}',
           'X-User-Id': '{{LIBRECHAT_USER_ID}}',
         },
@@ -1970,7 +2072,7 @@ describe('processMCPEnv', () => {
         options,
         user,
         dbSourced: false,
-        customUserVars: { MCP_API_KEY: 'user-key-value' },
+        customUserVars: { USER_SETTING: 'user-key-value' },
       });
 
       if (isStreamableHTTPOptions(result)) {
@@ -2080,9 +2182,9 @@ describe('processMCPEnv', () => {
       const options: MCPOptions = {
         type: 'streamable-http',
         url: 'https://api.example.com',
-        customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+        customUserVars: { USER_SETTING: { title: 'API Key', description: 'Per-user key' } },
         headers: {
-          Authorization: 'Bearer {{MCP_API_KEY}}',
+          Authorization: 'Bearer {{USER_SETTING}}',
         },
       };
 
@@ -2090,7 +2192,7 @@ describe('processMCPEnv', () => {
       const result = processMCPEnv({ options, dbSourced: true });
 
       if (isStreamableHTTPOptions(result)) {
-        expect(result.headers?.Authorization).toBe('Bearer {{MCP_API_KEY}}');
+        expect(result.headers?.Authorization).toBe('Bearer {{USER_SETTING}}');
       } else {
         throw new Error('Expected streamable-http options');
       }
@@ -2100,9 +2202,9 @@ describe('processMCPEnv', () => {
       const options: MCPOptions = {
         type: 'streamable-http',
         url: '${DATABASE_URL}',
-        customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+        customUserVars: { USER_SETTING: { title: 'API Key', description: 'Per-user key' } },
         headers: {
-          Authorization: 'Bearer {{MCP_API_KEY}}',
+          Authorization: 'Bearer {{USER_SETTING}}',
           'X-Env': '${TEST_API_KEY}',
         },
       };
@@ -2113,7 +2215,7 @@ describe('processMCPEnv', () => {
       processMCPEnv({
         options,
         dbSourced: true,
-        customUserVars: { MCP_API_KEY: 'resolved' },
+        customUserVars: { USER_SETTING: 'resolved' },
       });
 
       expect(options.url).toBe(originalUrl);
@@ -2128,7 +2230,7 @@ describe('processMCPEnv', () => {
         url: 'https://api.example.com',
         headers: {
           'X-Key': '${TEST_API_KEY}',
-          'X-Custom': '{{MCP_API_KEY}}',
+          'X-Custom': '{{USER_SETTING}}',
         },
       };
 
@@ -2136,7 +2238,7 @@ describe('processMCPEnv', () => {
 
       if (isStreamableHTTPOptions(result)) {
         expect(result.headers?.['X-Key']).toBe('${TEST_API_KEY}');
-        expect(result.headers?.['X-Custom']).toBe('{{MCP_API_KEY}}');
+        expect(result.headers?.['X-Custom']).toBe('{{USER_SETTING}}');
       } else {
         throw new Error('Expected streamable-http options');
       }

@@ -2,9 +2,10 @@ import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { isDocumentSupportedProvider } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
-import type { ServerRequest, StrategyFunctions, AudioResult } from '~/types';
+import type { StrategyFunctions, AudioResult } from '~/types';
 import type { MissingAttachmentHandler } from './utils';
 import type { DocumentRecipient } from './document';
+import type { TurnCaller } from '~/agents/scope';
 import {
   getFileStream,
   getAudioFormat,
@@ -32,7 +33,7 @@ import { runGuardedEncode } from './memoryGuard';
  * @returns Promise that resolves to audio and file metadata
  */
 export async function encodeAndFormatAudios(
-  req: ServerRequest,
+  req: TurnCaller,
   files: IMongoFile[],
   params: {
     provider: Providers;

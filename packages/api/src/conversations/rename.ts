@@ -96,3 +96,10 @@ export function createRenameConversationHandler(
     }
   };
 }
+
+/** Derive URL prompt submission from the user's effective interface settings. */
+export function getUrlPromptCapabilities(config: AppConfig['interfaceConfig']): {
+  autoSubmitFromUrlOptIn: boolean;
+} {
+  return { autoSubmitFromUrlOptIn: config?.autoSubmitFromUrl === true };
+}

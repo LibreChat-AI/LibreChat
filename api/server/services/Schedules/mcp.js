@@ -17,6 +17,8 @@ const readinessDeps = {
   getModelsConfig: (user) => getModelsConfig({ user }),
   getUser: (id) => methods.findUser({ _id: id }),
   getAppConfig,
+  getUpstreamTokens: (user) =>
+    require('~/server/services/BackgroundSignIn').getUpstreamTokens(user),
   ensureConfigServers: (config, limit) =>
     getMCPServersRegistry().ensureConfigServers(config, limit),
   getServerConfigs: (userId, config, role) =>
@@ -40,8 +42,8 @@ const readinessDeps = {
 
 /**
  * Builds the schedule MCP preflight with an optional host-owned renewable
- * credential resolver. The default application has no durable upstream
- * credential source and therefore remains fail-closed for unattended OBO.
+ * credential resolver. Without one the check connects with the sign-in the
+ * owner stored; with neither it remains fail-closed for unattended OBO.
  *
  * @param {object} [options]
  * @param {import('@librechat/api').HostUpstreamTokenProviderResolver} [options.resolveUpstreamTokenProvider]

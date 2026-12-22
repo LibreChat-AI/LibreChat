@@ -8,6 +8,7 @@ const mockAccess = jest.fn(() => (req, res, next) => {
 });
 jest.mock('~/server/middleware', () => ({
   canAccessAgentResource: (...args) => mockAccess(...args),
+  checkBan: (_req, _res, next) => next(),
   requireJwtAuth: (req, res, next) => {
     if (req.headers['x-test-owner'] !== 'yes') return res.sendStatus(401);
     next();
@@ -32,15 +33,20 @@ jest.mock('~/server/services/Channels', () => {
     'renew',
     'yieldLease',
     'advance',
+    'uploadInboundFile',
+    'skipInboundFile',
     'prepareResponse',
     'bindResponse',
     'cancel',
+    'retry',
     'review',
     'submitReview',
     'plan',
     'planProgress',
     'beginProgress',
     'settleProgress',
+    'beginPreview',
+    'settlePreview',
     'reconcileProgress',
     'reconcileDelivery',
     'begin',
@@ -51,11 +57,21 @@ jest.mock('~/server/services/Channels', () => {
   ];
   return {
     ...Object.fromEntries(
-      ['list', 'create', 'manifest', 'update', 'remove', 'bundle', 'getThread', 'putThread'].map(
-        (name) => [name, handler(name)],
-      ),
+      [
+        'list',
+        'create',
+        'manifest',
+        'update',
+        'remove',
+        'bundle',
+        'started',
+        'getThread',
+        'putThread',
+      ].map((name) => [name, handler(name)]),
     ),
     runs: Object.fromEntries(names.map((name) => [name, handler(name)])),
+    assistant: { thread: handler('assistant.thread') },
+    home: { home: handler('home.home') },
     identityHandlers: Object.fromEntries(
       ['inspectActor', 'issue', 'confirm', 'reply', 'preview', 'accept', 'list', 'revoke'].map(
         (name) => [name, handler(`identity.${name}`)],
@@ -94,6 +110,7 @@ jest.mock('~/server/services/DiscordManagement', () =>
       'guilds',
       'disconnect',
       'configure',
+      'remove',
       'connect',
       'cancel',
     ].map((name) => [name, (_req, res) => res.json({ handler: `discord.${name}` })]),
@@ -113,15 +130,20 @@ it.each([
   ['post', '/run/renew', 'renew'],
   ['post', '/run/yield', 'yieldLease'],
   ['post', '/run/advance', 'advance'],
+  ['post', '/run/files', 'uploadInboundFile'],
+  ['post', '/run/files/skip', 'skipInboundFile'],
   ['post', '/run/response/prepare', 'prepareResponse'],
   ['post', '/run/response/bind', 'bindResponse'],
   ['post', '/run/cancel', 'cancel'],
+  ['post', '/run/retry', 'retry'],
   ['post', '/run/review', 'review'],
   ['post', '/run/review/decision', 'submitReview'],
   ['post', '/run/plan', 'plan'],
   ['post', '/run/progress/plan', 'planProgress'],
   ['post', '/run/progress/begin', 'beginProgress'],
   ['post', '/run/progress/settle', 'settleProgress'],
+  ['post', '/run/preview/begin', 'beginPreview'],
+  ['post', '/run/preview/settle', 'settlePreview'],
   ['post', '/run/progress/reconcile', 'reconcileProgress'],
   ['post', '/run/delivery/begin', 'begin'],
   ['post', '/run/delivery/settle', 'settle'],
@@ -132,6 +154,15 @@ it.each([
 ])('routes %s /runs%s to the guarded %s handler', async (method, suffix, handler) => {
   const result = await request(app)[method](`/channels/service/channel/runs${suffix}`).expect(200);
   expect(result.body).toEqual({ handler });
+});
+
+it('mounts the bound gateway bundle and its start report', async () => {
+  const bundle = await request(app).get('/channels/service/slack/tenant/channel').expect(200);
+  expect(bundle.body).toEqual({ handler: 'bundle' });
+  const started = await request(app)
+    .post('/channels/service/slack/tenant/channel/started')
+    .expect(200);
+  expect(started.body).toEqual({ handler: 'started' });
 });
 
 it('mounts feedback and service-side actor confirmation separately', async () => {
@@ -175,11 +206,11 @@ it('requires feature policy and Agent SHARE for management routes', async () => 
 });
 
 it.each([
-  ['/channels/discord/agents/agent/bindings', 'discord.agentBindings', []],
+  ['/channels/discord/agents/agent/bindings', 'discord.agentBindings', ['reads']],
   ['/channels/discord/agents/agent/binding?inspect=true', 'discord.binding', ['inspect']],
   ['/channels/discord/apps/1/commands?revision=r', 'discord.commands', ['reads']],
-  ['/channels/discord/apps', 'discord.applications', []],
-  ['/channels/discord/guilds', 'discord.guilds', []],
+  ['/channels/discord/apps', 'discord.applications', ['reads']],
+  ['/channels/discord/guilds', 'discord.guilds', ['reads']],
   ['/channels/links', 'identity.list', ['reads']],
   ['/channels/links/summary', 'links.summary', ['reads']],
   ['/channels/links/discord', 'links.page', ['page']],

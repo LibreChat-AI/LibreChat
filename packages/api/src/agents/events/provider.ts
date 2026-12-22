@@ -411,7 +411,8 @@ export interface Replying {
  */
 export interface TokenStore {
   /** A token connection with its token, secret, webhooks and wanted revision; `null` when gone. */
-  held(id: string): Promise<HeldToken | null>;
+  held(id: string, host?: string): Promise<HeldToken | null>;
+  canChangeHooks?(id: string): Promise<boolean>;
   /**
    * Saves a token connection's webhooks as a pass left them, and marks `revision` applied when it
    * is still the one wanted: `false` when a change arrived meanwhile, for the next pass.
@@ -432,8 +433,11 @@ export interface TokenStore {
   watched(connection: Connection): Promise<string[]>;
   /** Where a token connection's webhooks post: its own address at the receiver. */
   ingress(id: string): string;
-  /** Removes a connection whose webhooks are gone, with its access entries. */
-  finish(connection: Connection): Promise<void>;
+  /**
+   * Removes a connection with its access entries, once its webhooks are gone. `left` is how many
+   * may stay at the provider, when nothing can be asked there.
+   */
+  finish(connection: Connection, left?: number): Promise<void>;
 }
 
 /** How a token connection's check ended: see `TokenHooks.check`. */
@@ -469,11 +473,11 @@ export interface TokenHooks {
   check(connection: string, targets: readonly string[]): Promise<HookCheck>;
   /**
    * Brings one connection's webhooks in line with what is wanted now, or removes a connection
-   * being removed. For the leader's reconcile job only, one connection at a time. `guard` is
+   * being removed. Direct disconnects and the leader both honor the persisted removal time plus graceMs. `guard` is
    * asked before each change at the provider; once it answers `false` (leadership lost, or the
    * job stopping) the pass ends there with `ReconcileStopped`, recording nothing.
    */
-  reconcile(connection: string, guard?: () => Promise<boolean>): Promise<boolean>;
+  reconcile(connection: string, guard?: () => Promise<boolean>, graceMs?: number): Promise<boolean>;
 }
 
 /** What a provider's own client is built with. */

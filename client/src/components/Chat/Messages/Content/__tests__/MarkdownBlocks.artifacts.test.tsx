@@ -185,6 +185,20 @@ describe.each([
     const [artifactNode] = await screen.findAllByTestId('art');
     expect(artifactNode.getAttribute('data-content')).toBe(`${markdown}\n`);
   });
+
+  it('preserves <br> tags inside unfenced artifact content', async () => {
+    const content = [
+      ':::artifact{identifier="html-doc" type="text/markdown" title="Doc"}',
+      'line1<br>',
+      'line2',
+      ':::',
+    ].join('\n');
+
+    renderMessage(content, streamed);
+
+    const [artifactNode] = await screen.findAllByTestId('art');
+    expect(artifactNode.getAttribute('data-content')).toBe('line1<br>\nline2');
+  });
 });
 
 /** The directive grammar the default artifacts prompt documents for models. */
@@ -246,5 +260,101 @@ describe('artifact directive grammar', () => {
 
     const [artifactNode] = await screen.findAllByTestId('art');
     expect(artifactNode.getAttribute('data-content')).toBe('# Doc\n');
+  });
+
+  it.each([
+    ['a finished', false],
+    ['a streamed', true],
+  ])(
+    'renders comma-separated attributes as an artifact in %s message',
+    async (_label, streamed) => {
+      const content = [
+        ':::artifact{identifier="demo", type="text/markdown", title="Demo, v1"}',
+        '````markdown',
+        '# Results',
+        '````',
+        ':::',
+      ].join('\n');
+
+      renderMessage(content, streamed);
+
+      const [artifactNode] = await screen.findAllByTestId('art');
+      expect(artifactNode.getAttribute('data-id')).toBe('demo');
+      expect(artifactNode.getAttribute('data-content')).toBe('# Results\n');
+    },
+  );
+
+  it('preserves blank lines, emphasis characters, headings, and markup in unfenced artifacts', async () => {
+    const body = [
+      "import { useState } from 'react'",
+      '',
+      'export default function Counter() {',
+      '  const [n, setN] = useState(2*3*4)',
+      '  # not a heading',
+      '  return <button onClick={() => setN(n + 1)}>{n}</button>',
+      '}',
+    ].join('\n');
+    const content = [
+      ':::artifact{identifier="counter" type="application/vnd.react" title="Counter"}',
+      body,
+      ':::',
+    ].join('\n');
+
+    renderMessage(content, false);
+
+    const [artifactNode] = await screen.findAllByTestId('art');
+    expect(artifactNode.getAttribute('data-id')).toBe('counter');
+    expect(artifactNode.getAttribute('data-content')).toBe(body);
+  });
+
+  it('preserves 4-space indented unfenced HTML and unfenced markdown containing inner fences', async () => {
+    const indentedHtml = ['    <div>', '      <p>Hello</p>', '    </div>'].join('\n');
+    const unfencedMarkdown = ['```bash', 'echo hi', '```', '', 'After code'].join('\n');
+    const content = [
+      ':::artifact{identifier="html", type="text/html", title="HTML"}',
+      indentedHtml,
+      ':::',
+      '',
+      ':::artifact{identifier="md", type="text/markdown", title="MD"}',
+      unfencedMarkdown,
+      ':::',
+      '',
+      ':::artifact{identifier="empty", type="text/plain", title="Empty"}',
+      ':::',
+    ].join('\n');
+
+    renderMessage(content, true);
+
+    const nodes = await screen.findAllByTestId('art');
+    expect(nodes.map((node) => node.getAttribute('data-content'))).toEqual([
+      indentedHtml,
+      unfencedMarkdown,
+      '',
+    ]);
+  });
+
+  it('strips enclosing blockquote and list prefixes from unfenced artifacts while keeping inner > lines', async () => {
+    const content = [
+      '> :::artifact{identifier="quoted", type="text/markdown", title="Quoted"}',
+      '> const a = 1;',
+      '>',
+      '> > inner quote',
+      '> const b = 2;',
+      '> :::',
+      '',
+      '- :::artifact{identifier="listed" type="text/plain" title="Listed"}',
+      '  first line',
+      '',
+      '  second line',
+      '  :::',
+    ].join('\n');
+
+    renderMessage(content, false);
+
+    const nodes = await screen.findAllByTestId('art');
+    expect(nodes.map((node) => node.getAttribute('data-content'))).toEqual([
+      'const a = 1;\n\n> inner quote\nconst b = 2;',
+      'first line\n\nsecond line',
+    ]);
   });
 });

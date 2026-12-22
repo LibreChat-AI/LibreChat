@@ -1,4 +1,4 @@
-import type { QueryFilter, Model } from 'mongoose';
+import type { QueryFilter, QueryOptions, Model } from 'mongoose';
 import type { ActionQuery, IAction } from '~/types';
 import { buildFilter, type FieldMap } from '~/utils/criteria';
 
@@ -30,7 +30,7 @@ export function createActionMethods(mongoose: typeof import('mongoose')): {
     updateData: Partial<IAction>,
   ): Promise<IAction | null> {
     const Action = mongoose.models.Action as Model<IAction>;
-    const options = { new: true, upsert: true };
+    const options = { returnDocument: 'after', upsert: true } satisfies QueryOptions;
     return await Action.findOneAndUpdate(actionFilter(query), updateData, options).lean<IAction>();
   }
 

@@ -253,15 +253,6 @@ const linkKey = 'channel-link-return';
 /** Tab storage for the `/channels/link` ticket that survives a sign-in or a provider redirect. */
 export const linkTicketKey = 'channel_link_pending_ticket';
 
-/** Whether this tab still holds a link ticket the link page can resume. */
-export function hasLinkTicket(): boolean {
-  try {
-    return sessionStorage.getItem(linkTicketKey) != null;
-  } catch {
-    return false;
-  }
-}
-
 export function rememberLink(user: Identity, expiresAt: number): boolean {
   try {
     if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;

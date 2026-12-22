@@ -17,9 +17,9 @@ import {
 } from '@librechat/client';
 import type { ValidSource, ImageResult } from 'librechat-data-provider';
 import { FaviconImage, getCleanDomain } from '~/components/Web/SourceHovercard';
+import { useOptionalMessagesConversation, useSearchContext } from '~/Providers';
 import SourcesErrorBoundary from './SourcesErrorBoundary';
 import { useFileDownload } from '~/data-provider';
-import { useSearchContext } from '~/Providers';
 import { cn, triggerDownload } from '~/utils';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
@@ -214,8 +214,10 @@ const FileItem = React.memo(function FileItem({
   const user = useRecoilValue(store.user);
   const { showToast } = useToastContext();
 
+  const projectId = useOptionalMessagesConversation().conversation?.chatProjectId;
   const { refetch: downloadFile } = useFileDownload(user?.id ?? '', file.file_id, {
     source: file.source,
+    projectId,
   });
 
   // Extract error message logic to avoid duplication
@@ -402,8 +404,8 @@ const SourcesGroup = React.memo(function SourcesGroup({
             </div>
           </OGDialogTrigger>
         )}
-        <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden rounded-lg p-0 md:max-w-[37.5rem]">
-          <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b px-3 py-2">
+        <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden md:max-w-[37.5rem]">
+          <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b pb-2">
             <OGDialogTitle className="text-base font-medium">
               {localize('com_sources_title')}
             </OGDialogTitle>
@@ -414,7 +416,7 @@ const SourcesGroup = React.memo(function SourcesGroup({
               <X className="size-4" aria-hidden="true" />
             </OGDialogClose>
           </div>
-          <div className="flex-1 overflow-y-auto px-3 py-2">
+          <div className="flex-1 overflow-y-auto">
             <div className="flex flex-col gap-2">
               {[...visibleSources, ...remainingSources].map((source, i) => (
                 <a
@@ -500,8 +502,8 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
             </div>
           </OGDialogTrigger>
         )}
-        <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden rounded-lg p-0 md:max-w-[37.5rem]">
-          <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b px-3 py-2">
+        <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden md:max-w-[37.5rem]">
+          <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b pb-2">
             <OGDialogTitle className="text-base font-medium">
               {localize('com_sources_agent_files')}
             </OGDialogTitle>
@@ -512,7 +514,7 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
               <X className="size-4" aria-hidden="true" />
             </OGDialogClose>
           </div>
-          <div className="flex-1 overflow-y-auto px-3 py-2">
+          <div className="flex-1 overflow-y-auto">
             <div className="flex flex-col gap-2">
               {[...visibleFiles, ...remainingFiles].map((file, i) => (
                 <FileItem

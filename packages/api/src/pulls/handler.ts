@@ -15,6 +15,7 @@ import type { PullRequestErrorCode, PullRequestLookup } from './types';
 import type { PullRequestSettings } from './settings';
 import type { ServerRequest } from '~/types';
 import {
+  pullRequestIntegration,
   resolvePullRequestHost,
   resolvePullRequestOAuth,
   resolvePullRequestToken,
@@ -275,21 +276,36 @@ const agentsPullRequests = (config: AppConfig): PullRequestSettings | undefined 
  * administrators; letting one choose any of them would let it send a token to a server of its
  * choosing.
  */
-export async function readPullRequestSettings(
+export async function readPullRequestConfig(
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>,
   user: AppConfigUserLike | null | undefined,
-): Promise<PullRequestSettings | undefined> {
+): Promise<{ base: AppConfig; settings: PullRequestSettings | undefined }> {
   const options = { ...getAppConfigOptionsFromUser(user), skipRuntimeAugmentation: true };
   const [resolved, base] = await Promise.all([
     getAppConfig({ ...options, failClosed: true }),
     getAppConfig({ ...options, baseOnly: true }),
   ]);
+  return { base, settings: resolvePullRequestSettings(resolved, base) };
+}
+
+export async function readPullRequestSettings(
+  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>,
+  user: AppConfigUserLike | null | undefined,
+): Promise<PullRequestSettings | undefined> {
+  return (await readPullRequestConfig(getAppConfig, user)).settings;
+}
+
+function resolvePullRequestSettings(
+  resolved: AppConfig,
+  base: AppConfig,
+): PullRequestSettings | undefined {
   const settings = agentsPullRequests(resolved);
-  if (settings == null) return undefined;
-  const { host: _host, provider: _provider, oauth: _oauth, ...rest } = settings;
+  if (settings == null && base.integrations?.github == null) return undefined;
+  const { host: _host, provider: _provider, oauth: _oauth, ...rest } = settings ?? {};
   const operator = agentsPullRequests(base);
   return {
     ...rest,
+    integrations: base.integrations,
     ...(operator?.provider != null ? { provider: operator.provider } : {}),
     ...(operator?.host != null ? { host: operator.host } : {}),
     ...(operator?.oauth != null ? { oauth: operator.oauth } : {}),
@@ -405,7 +421,11 @@ export function createConversationPullRequestHandler(deps: {
         return;
       }
       /** Users can connect their own account and this one has not: nothing to look up with. */
-      if (credential == null && resolvePullRequestOAuth(settings, deps.env) != null) {
+      if (
+        credential == null &&
+        (pullRequestIntegration(settings, deps.env) != null ||
+          resolvePullRequestOAuth(settings, deps.env) != null)
+      ) {
         res.status(200).json(NONE);
         return;
       }
@@ -534,7 +554,8 @@ export function createConversationPullRequestsHandler(deps: {
       if (
         credential == null &&
         !userTokenFailed &&
-        resolvePullRequestOAuth(settings, deps.env) != null
+        (pullRequestIntegration(settings, deps.env) != null ||
+          resolvePullRequestOAuth(settings, deps.env) != null)
       ) {
         res.status(200).json(none());
         return;

@@ -1,9 +1,20 @@
-import { getConfigDefaults, RetentionMode } from 'librechat-data-provider';
+import { configSchema, getConfigDefaults, RetentionMode } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig } from '~/types';
 import { loadDefaultInterface, deriveSpecInterface } from './interface';
 
 describe('loadDefaultInterface', () => {
+  it('loads the usage switch and retention from the deployment configuration', async () => {
+    const configDefaults = getConfigDefaults();
+    const settings = { usageStats: true, usageStatsRetentionDays: 14 };
+    const config = configSchema.parse({ version: '1.3.5', interface: settings });
+    expect(await loadDefaultInterface({ config, configDefaults })).toMatchObject(settings);
+    expect(await loadDefaultInterface({ configDefaults })).toMatchObject({
+      usageStats: false,
+      usageStatsRetentionDays: 90,
+    });
+  });
+
   it('copies the configured logo through', async () => {
     const logo = { url: '/brand/logo.svg', iconUrl: 'https://cdn.example.com/icon.png' };
     const interfaceConfig = await loadDefaultInterface({
@@ -20,7 +31,7 @@ describe('loadDefaultInterface', () => {
       configDefaults: getConfigDefaults(),
     });
 
-    expect(interfaceConfig?.autoSubmitFromUrl).toBe(true);
+    expect(interfaceConfig?.autoSubmitFromUrl).toBe(false);
   });
 
   it('uses the schema default for code highlight throttling when not configured', async () => {

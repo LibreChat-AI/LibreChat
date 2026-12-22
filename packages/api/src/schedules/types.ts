@@ -222,10 +222,10 @@ export interface ScheduleEngineDeps {
     user: ScheduleUserContext,
   ) => Promise<'ok' | 'missing' | 'forbidden'>;
   /**
-   * Whether the owner still owns the schedule's destination chat project. Projects
-   * are user-owned, so 'missing' covers both deletion and a pinned id belonging to
-   * someone else — the fire path treats them identically because the observable
-   * outcome is the same: the conversation would be filed nowhere.
+   * Whether the schedule's owner may open its destination chat project: their own, or one
+   * shared with them. 'missing' covers deletion, lost access and a pinned id never shared
+   * with them — the fire path treats them identically because the observable outcome is the
+   * same: the conversation would be filed nowhere.
    */
   projectAccess: (projectId: string, user: ScheduleUserContext) => Promise<'ok' | 'missing'>;
   /** Whether the owning user's current role still grants SCHEDULES access. */
@@ -299,6 +299,10 @@ export interface ScheduleEngineDeps {
    * unchecked.
    */
   isTermsBlocked: (user: ScheduleUserContext) => Promise<boolean>;
+  /** Told when the owner no longer may use schedules, before theirs is turned off. */
+  onAccessLost?: (user: ScheduleUserContext) => Promise<void>;
+  /** Whether the owner must sign in again before a run may act for them. Throws on an outage. */
+  isSignInRequired?: (user: ScheduleUserContext) => Promise<boolean>;
   /**
    * Runs `claim` against the lowest free GLOBAL capacity slot, retrying the next slot
    * when the unique partial index rejects a collision. Enforces fireConcurrency in the
@@ -363,6 +367,7 @@ export interface FireResult {
     | 'permission_revoked'
     | 'project_deleted'
     | 'project_required'
+    | 'sign_in_required'
     | 'rate_limited'
     | 'workspace_enable_required'
     | 'disabled';

@@ -2,7 +2,9 @@ import path from 'path';
 import crypto from 'node:crypto';
 import { createReadStream } from 'fs';
 import { readFile, stat } from 'fs/promises';
-import { UnsupportedProviderAudioError } from '~/files/upload/errors';
+import type { Response } from 'express';
+import { UnsupportedProviderAudioError, UnsupportedTextEncodingError } from '~/files/upload/errors';
+import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
 const USER_FACING_UPLOAD_ERRORS = [
   ['Invalid file format', 'Invalid file format'],
@@ -113,7 +115,11 @@ export function resolveUploadErrorMessage(
   defaultMessage = 'Error processing file',
   redactDetails = false,
 ): string {
-  if (error instanceof UnsupportedProviderAudioError) {
+  if (
+    error instanceof UnsupportedProviderAudioError ||
+    error instanceof UnsupportedTextEncodingError ||
+    error instanceof OpenIDReauthRequiredError
+  ) {
     return error.message;
   }
   const errorMessage = error?.message;
@@ -142,6 +148,54 @@ export function resolveUploadErrorMessage(
   }
 
   return defaultMessage;
+}
+
+/** Resolves the HTTP status code for a file upload error. */
+export function resolveUploadErrorStatus(error: unknown): number {
+  if (error instanceof OpenIDReauthRequiredError) {
+    return 401;
+  }
+  const statusCode = (error as { userErrorStatusCode?: unknown } | null)?.userErrorStatusCode;
+  if (
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 400 &&
+    statusCode <= 599
+  ) {
+    return statusCode;
+  }
+  return 500;
+}
+
+/** Writes a file upload error over SSE or HTTP JSON, preserving 401 OpenID reauth responses. */
+export function sendUploadErrorResponse({
+  error,
+  res,
+  sseStream,
+  message,
+  metadata,
+}: {
+  error: unknown;
+  res: Response;
+  sseStream?: { sendError: (payload: Record<string, unknown>) => void } | null;
+  message: string;
+  metadata?: { temp_file_id?: string; tool_resource?: string };
+}): void {
+  const code = resolveUploadErrorStatus(error);
+  if (sseStream) {
+    sseStream.sendError({
+      message,
+      code,
+      temp_file_id: metadata?.temp_file_id,
+      tool_resource: metadata?.tool_resource,
+      display_to_user: true,
+    });
+    return;
+  }
+  if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  res.status(code).json({ message });
 }
 
 /**

@@ -1,0 +1,40 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "content_filter_block",
+          "message": "Submitted content contains a blocked word. Remove it and try again.",
+          "param": null,
+          "type": "invalid_request_error"
+        }
+      },
+      "status": 400,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "outputTokens": 0,
+        "reason": "content_filter_block",
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

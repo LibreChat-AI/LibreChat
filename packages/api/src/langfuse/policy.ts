@@ -1,5 +1,5 @@
 import * as agentsRuntime from '@librechat/agents';
-import { isForcedTemporaryRetention } from 'librechat-data-provider';
+import { isEphemeralAgentId, isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { TStartupConfig, TLangfuseUnavailableReason } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import { protectsChatTelemetry } from '~/protection/telemetry';
@@ -163,6 +163,18 @@ export function isLangfuseTraceAllowed(
   }
   return (
     isTemporary !== true && !isForcedTemporaryRetention(appConfig?.interfaceConfig?.retentionMode)
+  );
+}
+
+/** Scope applies at run creation and persistence. Later feedback uses the stored decision. */
+export function isLangfuseRunAllowed(
+  appConfig: AppConfig | undefined,
+  isTemporary?: boolean,
+  agentId?: string | null,
+): boolean {
+  return (
+    isLangfuseTraceAllowed(appConfig, isTemporary) &&
+    (appConfig?.langfuse?.trace?.scope !== 'agents' || !isEphemeralAgentId(agentId))
   );
 }
 

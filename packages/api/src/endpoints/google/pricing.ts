@@ -1,4 +1,11 @@
-import { isGeminiNeon, isGeminiHydrogen, getGeminiHydrogenRates } from 'librechat-data-provider';
+import {
+  isGeminiNeon,
+  isGeminiArgon,
+  isGeminiCarbon,
+  isGeminiHelium,
+  isGeminiHydrogen,
+  getGeminiHydrogenRates,
+} from 'librechat-data-provider';
 import type { TGoogleTokenConfig } from 'librechat-data-provider';
 import type { EndpointTokenConfig } from '~/types';
 
@@ -17,12 +24,17 @@ export function getGoogleTokenConfig(
   if (rates) {
     return { ...rates, read: rates.cacheRead };
   }
+  const regional = location != null && location !== '' && location !== 'global';
+  /** Google routes Argon to Carbon at Carbon rates. */
+  if (isGeminiCarbon(model) || isGeminiArgon(model)) {
+    const read = regional ? 0.22 : 0.2;
+    return { prompt: regional ? 4.4 : 4, completion: regional ? 22 : 20, read, cacheRead: read };
+  }
   if (isGeminiNeon(model)) {
-    const regional = location != null && location !== '' && location !== 'global';
     const read = regional ? 0.165 : 0.15;
     return { prompt: regional ? 3.3 : 3, completion: regional ? 16.5 : 15, read, cacheRead: read };
   }
-  if (!isGeminiHydrogen(model)) {
+  if (!isGeminiHydrogen(model) && !isGeminiHelium(model)) {
     return undefined;
   }
   const standard = getGeminiHydrogenRates(location);

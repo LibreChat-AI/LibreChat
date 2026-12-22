@@ -13,6 +13,7 @@ export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
   'data-icon-motion'?: 'off';
+  'data-icon-motion-scope'?: string;
   children?: React.ReactNode;
   keyPrefix?: string;
   trigger: React.ReactNode;
@@ -86,6 +87,7 @@ const hasSubmenu = (item: t.MenuItemProps): boolean =>
 
 const Menu: React.FC<MenuProps> = ({
   'data-icon-motion': iconMotion,
+  'data-icon-motion-scope': motionScope,
   items,
   children,
   menuId,
@@ -222,6 +224,7 @@ const Menu: React.FC<MenuProps> = ({
     .map((item, index) => renderItem(item, index, menuId));
   const popup = (
     <Ariakit.Menu
+      data-icon-motion-scope={motionScope}
       data-icon-motion={iconMotion}
       id={menuId}
       modal={modal}

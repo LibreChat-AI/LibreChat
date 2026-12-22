@@ -25,6 +25,7 @@ const { MongoClient } = require('mongodb');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const request = require('supertest');
 const { Tools, Constants, ResourceType, AgentCapabilities } = require('librechat-data-provider');
+const { asTurn, setTurn } = require('../../../../test/helpers/turn');
 
 const USER_ID = 'user-1';
 const TENANT_ID = 'tenant-1';
@@ -160,7 +161,10 @@ jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
   stampForcedRetention: (...args) => mockStampForcedRetention(...args),
   getConvo: (...args) => mockGetConvo(...args),
-  getChatProject: (...args) => mockGetChatProject(...args),
+  getChatProjectGrant: async (viewer, id) => {
+    const project = await mockGetChatProject(viewer.id, id);
+    return project && { project, owner: true, permissions: 15 };
+  },
   getMessages: (...args) => mockGetMessages(...args),
   getFiles: (...args) => mockGetFiles(...args),
   getProjectFiles: (...args) => mockGetProjectFiles(...args),
@@ -476,7 +480,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           isTemporary: req.body.isTemporary,
           turnStartedAt: req.turnStartedAt,
           conversationCreatedAt: req.conversationCreatedAt,
-          isScheduledFire: req._isScheduledFire,
+          isScheduledFire: jest.requireActual('@librechat/api').isScheduleFireRequest(req),
           timezone: req.body.timezone,
           checkpointNamespace,
           foregroundRunId,
@@ -548,10 +552,14 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
   const configureEventActorResume = (expiredAt = new Date(Date.now() + 60_000)) => {
     requestStateOverrides = {
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: TENANT_ID,
-      _agentEventBindingRetention: { isTemporary: true, expiredAt },
+      ...asTurn({
+        retention: { isTemporary: true, expiredAt },
+        eventBinding: {
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: TENANT_ID,
+        },
+      }),
     };
     mockGetConvo.mockResolvedValue({
       conversationId: 'parent-conversation',
@@ -599,11 +607,17 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           expiresAt: new Date(Date.now() + 60_000),
         });
         const claim = await store.claim(scope, proposal.id);
-        const recorded = await store.record(scope, proposal.id, claim, {
-          status: 'copied',
-          conversationId: CONVO_ID,
-          anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
-        });
+        const recorded = await store.record(
+          scope,
+          proposal.id,
+          claim,
+          {
+            status: 'copied',
+            conversationId: CONVO_ID,
+            anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
+          },
+          { deadline: new Date(Date.now() + 60_000), keepUntil: new Date(Date.now() + 120_000) },
+        );
         if (!recorded) throw new Error('Could not record fixture copy');
         const binding = {
           agentId: AGENT_ID,
@@ -752,7 +766,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
   describe('event-bound actor resume lifecycle', () => {
     it('claims a versioned Conversation suspension and recovers an ambiguous job projection ACK', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const expectedAction = { toolName: 'lookup' };
       const suspension = {
         version: 1,
@@ -960,7 +974,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('refuses a prior-head expected-action suspension before claiming it on an incapable replica', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const expectedAction = { toolName: 'submit_move' };
       const suspension = {
         version: 1,
@@ -1309,7 +1323,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('uses the guard-normalized tenant for a legacy untenanted event actor', async () => {
       const expiredAt = configureEventActorResume();
-      requestStateOverrides._agentEventBindingTenantId = undefined;
+      setTurn(requestStateOverrides, { eventBinding: { tenantId: undefined } });
       mockGetConvo.mockResolvedValue({
         conversationId: 'parent-conversation',
         agent_id: 'parent-agent',
@@ -1374,7 +1388,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       principal: { userId: USER_ID, tenantId: TENANT_ID },
       agentId: AGENT_ID,
       source: { type: 'trigger', ...trigger, manual: false, resumed: true },
-      unattended: false,
+      unattended: true,
     });
     expect(capturedInit.isScheduledFire).not.toBe(true);
     expect(mockClaimScheduleResume).not.toHaveBeenCalled();
@@ -1391,8 +1405,12 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     };
 
     /** Rebuilds an attached code target that permits the owner's choice. */
-    const resumeWithChoice = async (job, body = approveBody()) => {
-      requestStateOverrides.requestedResumeCodeApprovalMode = 'fullAccess';
+    const resumeWithChoice = async (
+      job,
+      body = approveBody(),
+      { requested, permissions: allowed = permissions } = { requested: 'fullAccess' },
+    ) => {
+      requestStateOverrides.requestedResumeCodeApprovalMode = requested;
       mockGenerationJobManager.getJob.mockResolvedValue(job);
       const resumedClient = makeClient({
         options: {
@@ -1400,7 +1418,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
             id: AGENT_ID,
             codeExecutionContext: {
               environmentType: 'attached',
-              codeEnvironmentConfigSchema: { permissions },
+              codeEnvironmentConfigSchema: { permissions: allowed },
             },
           },
         },
@@ -1424,6 +1442,30 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     it('takes and saves the choice on an ordinary interactive run', async () => {
       await expect(resumeWithChoice(makeToolApprovalJob())).resolves.toBe('fullAccess');
       expect(mockSetConvoCodeApprovalMode).toHaveBeenCalledWith(USER_ID, CONVO_ID, 'fullAccess');
+      expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
+        CONVO_ID,
+        { codeApprovalMode: 'fullAccess' },
+        expect.any(Number),
+      );
+    });
+
+    it('keeps the paused mode when the approval names none', async () => {
+      await expect(resumeWithChoice(makeToolApprovalJob(), approveBody(), {})).resolves.toBe('ask');
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
+    });
+
+    it('does not widen on a machine that refuses the choice', async () => {
+      const restricted = {
+        ...permissions,
+        commandExecution: { allowed: ['ask', 'deny'], default: 'ask' },
+      };
+      await expect(
+        resumeWithChoice(makeToolApprovalJob(), approveBody(), {
+          requested: 'fullAccess',
+          permissions: restricted,
+        }),
+      ).resolves.toBe('ask');
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
     });
 
     it('keeps the pinned mode on a subscription run that has no schedule', async () => {
@@ -1455,7 +1497,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('keeps the pinned mode on an event actor delivery saved without a suspension', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const job = makeToolApprovalJob({
         metadata: { agentEventDeliveryKey: 'trigger_event_delivery' },
       });
@@ -1466,7 +1508,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('keeps the pinned mode on an event actor suspension', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const suspension = {
         version: 1,
         suspensionId: 'suspension-1',
@@ -1508,6 +1550,54 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockResumeAgentEventActor).toHaveBeenCalledTimes(1);
       expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['a schedule', { scheduleId: 'schedule-1', scheduledFor: '2026-08-17T12:00:00.000Z' }],
+    ['an event', { agentEventInvocationKey: 'trigger_event_delivery' }],
+  ])('takes nothing from the paused run of %s when the balance refuses', async (_run, metadata) => {
+    const { createAgentRunBalance } = jest.requireActual('@librechat/api');
+    const { negotiateExistingGenerationProtocol } = require('../protocol');
+    const reserveBalance = jest.fn().mockResolvedValue(null);
+    const balance = createAgentRunBalance({
+      getMultiplier: () => 1,
+      reserveBalance,
+      renewBalanceReservation: jest.fn(),
+      takeBalanceReservation: jest.fn(),
+      releaseBalanceReservation: jest.fn(),
+      logViolation: jest.fn(),
+    });
+    requestConfigOverrides = { balance: { enabled: true } };
+    mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob({ metadata }));
+    app.post(
+      '/resume',
+      balance.admitResume({
+        jobs: mockGenerationJobManager,
+        getProtocol: negotiateExistingGenerationProtocol,
+        resume: (req, res, next) =>
+          ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
+      }),
+    );
+
+    const res = await request(app).post('/resume').send(approveBody());
+
+    expect(res.status).toBe(429);
+    expect(res.body).toEqual({ code: 'token_balance', generationProtocolVersion: 1 });
+    expect(reserveBalance).toHaveBeenCalled();
+    for (const taken of [
+      mockIsScheduleLive,
+      mockClaimScheduleResume,
+      mockRecordScheduleOutcome,
+      mockClaimAgentEventActorSuspension,
+      mockAcquireEventChildGenerationLease,
+      mockCheckAndIncrementPendingRequest,
+      mockGenerationJobManager.approvals.resolve,
+      mockGenerationJobManager.expireApproval,
+      mockGenerationJobManager.abortJob,
+      mockInitializeClient,
+    ]) {
+      expect(taken).not.toHaveBeenCalled();
+    }
   });
 
   describe('scheduled occurrence lifecycle', () => {
@@ -3153,6 +3243,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           : getChatProjectContextKey({
               ...projectRecord(pendingRevision),
               projectId: 'project-1',
+              files: [{ file_id: 'file-1', user: USER_ID }],
               resources: [toCanonicalProjectResource(projectResource)],
             });
       mockGetConvo.mockResolvedValue(projectConversation);
@@ -4226,6 +4317,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
       const client = await mockInitializeClient.mock.results[0].value.then((r) => r.client);
       expect(client.resumeCompletion).toHaveBeenCalledWith(expect.objectContaining({ runSteps }));
+      expect(client.responseMessageId).toBe(RESPONSE_MSG_ID);
     });
 
     it('restores authored skills only from the claimed generation metadata', async () => {

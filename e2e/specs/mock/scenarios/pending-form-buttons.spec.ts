@@ -25,8 +25,8 @@ async function openSettingsDataTab(page: Page): Promise<Locator> {
     timeout: 15_000,
   });
   const dataNav = settings
-    .getByRole('tab', { name: 'Data & Privacy' })
-    .or(settings.getByRole('button', { name: 'Data & Privacy' }))
+    .getByRole('tab', { name: 'Data controls' })
+    .or(settings.getByRole('button', { name: 'Data controls' }))
     .first();
   await dataNav.click();
   return settings;
@@ -124,6 +124,21 @@ test.describe('pending form and confirmation button geometry', () => {
         });
         return;
       }
+      if (url.pathname === `/api/projects/${PROJECT_ID}` && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            _id: PROJECT_ID,
+            name: PROJECT_NAME,
+            description: 'Synthetic project for pending delete verification',
+            conversationCount: 2,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-12-03T10:00:00.000Z',
+          }),
+        });
+        return;
+      }
       if (url.pathname === `/api/projects/${PROJECT_ID}` && method === 'DELETE') {
         deleteAttempt += 1;
         const current = pendingDelete;
@@ -146,17 +161,16 @@ test.describe('pending form and confirmation button geometry', () => {
       await route.continue();
     });
 
-    await page.goto('/projects', { timeout: 15_000 });
-    const card = page
-      .locator('main [role="listitem"] > div')
-      .filter({ hasText: PROJECT_NAME })
-      .first();
-    await expect(card).toBeVisible({ timeout: 15_000 });
+    await page.goto(`/workspace/projects/${PROJECT_ID}`, { timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: new RegExp(PROJECT_NAME) })).toBeVisible({
+      timeout: 15_000,
+    });
 
-    await card.locator('button[aria-haspopup="menu"]').first().click();
-    await page.getByRole('menuitem', { name: /Delete/i }).click();
+    await page.getByRole('button', { name: 'Project settings', exact: true }).click();
+    const settingsDialog = page.getByRole('dialog', { name: 'Project settings' });
+    await settingsDialog.getByRole('button', { name: 'Delete project', exact: true }).click();
 
-    const dialog = page.getByRole('dialog', { name: 'Delete project?' });
+    const dialog = page.getByRole('alertdialog');
     await assertStablePendingConfirmation({
       page,
       dialog,
@@ -297,9 +311,15 @@ test.describe('pending form and confirmation button geometry', () => {
       await route.continue();
     });
 
-    const settings = await openSettingsDataTab(page);
+    const dataTab = await openSettingsDataTab(page);
+    await dataTab.getByRole('button', { name: 'Code environments', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Code environments' });
     const pairForm = settings.locator('form').first();
     await expect(pairForm).toBeVisible({ timeout: 15_000 });
+    /** The dialog opens with a scale animation; measure the settled geometry, not a frame of it. */
+    await settings.evaluate((node) =>
+      Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)),
+    );
 
     const nameInput = pairForm.getByLabel('Name');
     await nameInput.fill('My Test VM');
@@ -336,7 +356,8 @@ test.describe('pending form and confirmation button geometry', () => {
     expect(pairAttempt).toBe(2);
 
     // Remove confirmation dialog stays open while pending, recovers on error, and closes on retry.
-    const deleteTrigger = settings.getByRole('button', { name: 'Delete Dev Sandbox VM' });
+    await settings.getByRole('button', { name: 'Manage Dev Sandbox VM' }).click();
+    const deleteTrigger = page.getByRole('button', { name: 'Delete Dev Sandbox VM' });
     await deleteTrigger.scrollIntoViewIfNeeded();
     await deleteTrigger.click();
 

@@ -17,6 +17,7 @@ const pageKey = (principal: string, provider: ChannelLinkProvider) => [
 
 export function useLinksSummary(principal: string) {
   return useQuery<ChannelLinksSummary>(summaryKey(principal), dataService.getChannelLinksSummary, {
+    enabled: principal !== '',
     retry: false,
   });
 }
@@ -37,10 +38,13 @@ export function useProviderLinks(
 const status = (error: unknown) => (isAxiosError(error) ? error.response?.status : undefined);
 
 /** A failure the reader can act on: a changed link, a rate limit, or anything else. */
-export function failureLabel(error: unknown): TranslationKeys {
+export function failureLabel(
+  error: unknown,
+  fallback: TranslationKeys = 'com_ui_channel_link_error',
+): TranslationKeys {
   if (status(error) === 409) return 'com_ui_channel_link_changed';
   if (status(error) === 429) return 'com_ui_channel_links_rate_limited';
-  return 'com_ui_channel_link_error';
+  return fallback;
 }
 
 /**
@@ -48,14 +52,19 @@ export function failureLabel(error: unknown): TranslationKeys {
  * A rate limit is the one failure that proves nothing changed and would refuse a reread too.
  * Both outcomes wait for the reread, so the mutation stays loading and no row is offered again
  * with a revision the reread is about to replace.
+ *
+ * Removing a link also removes the user's stored sign-in, so its status is read again too. No row
+ * depends on that, so nothing waits for it.
  */
 function useReconcile(principal: string, provider: ChannelLinkProvider) {
   const queryClient = useQueryClient();
-  return () =>
-    Promise.all([
+  return () => {
+    void queryClient.invalidateQueries([QueryKeys.backgroundSignIn]);
+    return Promise.all([
       queryClient.invalidateQueries(pageKey(principal, provider)),
       queryClient.invalidateQueries(summaryKey(principal)),
     ]);
+  };
 }
 
 export function useRevokeLink(principal: string, provider: ChannelLinkProvider) {

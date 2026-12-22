@@ -23,8 +23,11 @@ describe('resolveAgentTurnExecutionPlan', () => {
     ['user', {}, 'user'],
     ['subagent', { isSubagent: true }, 'subagent'],
     ['completion', { event: { type: 'subagent.completion' } }, 'completion'],
-    ['schedule', { isSchedule: true }, 'schedule'],
-    ['event', { isEvent: true }, 'event'],
+    ['user chat', { kind: 'user' }, 'user'],
+    ['schedule', { kind: 'schedule' }, 'schedule'],
+    ['event', { kind: 'event' }, 'event'],
+    ['queued', { kind: 'queued' }, 'event'],
+    ['reported', { kind: 'event', event: { type: 'subagent.completion' } }, 'completion'],
     ['resume', { isResume: true }, 'resume'],
   ] as const)('classifies a %s turn from trusted request facts', (_label, overrides, origin) => {
     expect(resolveAgentTurnExecutionPlan({ ...baseInput(), ...overrides }).origin).toBe(origin);

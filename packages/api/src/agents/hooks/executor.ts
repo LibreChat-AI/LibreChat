@@ -7,6 +7,7 @@ import type { PluginHookExecutor, PluginHookExecutionRequest } from './runtime';
 import type { PluginHookCapabilities } from './compatibility';
 import type { PluginHookHandler } from './schema';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { windowsCommand } from './windows';
 import { createReaper } from './reaper';
 
 const MAX_CAPTURED_STREAM_BYTES = 1_048_576;
@@ -379,7 +380,16 @@ function buildInvocation(
     const quotedArgs = args.map((arg) => `'${arg.replace(/'/g, "''")}'`);
     return {
       executable: 'powershell.exe',
-      argv: ['-NoLogo', '-NoProfile', '-Command', [command, ...quotedArgs].join(' ')],
+      argv: [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        windowsCommand(
+          [command, ...quotedArgs].join(' '),
+          EVENT_TRAITS[request.targetEvent].exitTwo !== 'prevent',
+        ),
+      ],
     };
   }
   if (handler.shell === 'powershell' && handler.commandWindows === undefined) {

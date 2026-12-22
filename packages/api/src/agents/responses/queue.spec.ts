@@ -99,6 +99,7 @@ it('executes queued Responses through its registered runtime, never through chat
       throw new Error('Chat transport must not run');
     });
     const queue = createBackgroundResponseQueue({
+      refuse: async () => {},
       storage,
       enqueue: (...args) => service!.enqueue(...args),
       authorize: async (record) => record.sourceKeyId === 'original-api-key',
@@ -149,6 +150,7 @@ it('does not let a queue worker without the Responses capability claim the respo
     });
     await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3088 } });
     const queue = createBackgroundResponseQueue({
+      refuse: async () => {},
       storage,
       enqueue: (...args) => service!.enqueue(...args),
       authorize: async () => true,
@@ -184,6 +186,7 @@ it('rejects a tampered source envelope and revoked original authority before exe
     const execute = jest.fn(async () => ({ status: 'started' as const }));
     let authorized = true;
     const queue = createBackgroundResponseQueue({
+      refuse: async () => {},
       storage,
       enqueue: async () => {
         throw new Error('Not used');
@@ -254,6 +257,7 @@ it('deduplicates saved decisions in the existing queue and excludes old Response
     });
     await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3088 } });
     const queue = createResponseResumeQueue({
+      refuse: async () => {},
       storage,
       enqueue: (...args) => service!.enqueue(...args),
       authorize: async () => true,
@@ -309,6 +313,7 @@ it('rechecks exact saved decision and source grant before dispatching the resume
     const execute = jest.fn(async () => ({ status: 'resumed' as const, generationCreatedAt: 100 }));
     let authorized = true;
     const queue = createResponseResumeQueue({
+      refuse: async () => {},
       storage,
       enqueue: async () => {
         throw new Error('Not used');
@@ -347,6 +352,7 @@ it('never starts a cancelled decision and does not confuse queue settlement with
   scope(async () => {
     const execute = jest.fn(async () => ({ status: 'resumed' as const }));
     const queue = createResponseResumeQueue({
+      refuse: async () => {},
       storage,
       enqueue: async () => {
         throw new Error('Not used');
@@ -368,6 +374,7 @@ it('rejects an old delivery after a newer provider segment has paused for a diff
   scope(async () => {
     const execute = jest.fn(async () => ({ status: 'resumed' as const }));
     const queue = createResponseResumeQueue({
+      refuse: async () => {},
       storage,
       enqueue: async () => {
         throw new Error('Not used');
@@ -413,6 +420,7 @@ it.each([null, ''])(
     await tenantStorage.run(principal, async () => {
       const execute = jest.fn().mockResolvedValue({ status: 'started', generationCreatedAt: 100 });
       const queue = createBackgroundResponseQueue({
+        refuse: async () => {},
         storage,
         enqueue: (...args) => service!.enqueue(...args),
         authorize: async () => true,

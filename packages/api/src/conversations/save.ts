@@ -2,15 +2,21 @@ import { logger } from '@librechat/data-schemas';
 import { excludedKeys, isAgentsEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { AppConfig, ConversationMethods, IConversation } from '@librechat/data-schemas';
 import type { TConversation } from 'librechat-data-provider';
+import type { AnchorStoreDb, PendingContextAnchor } from '~/agents/turnContext/store';
+import type { ResolvedChatProjectContext } from '~/projects/context';
 import type { PersistedReply } from './announce';
+import { storePendingContextAnchor } from '~/agents/turnContext/store';
 import { readSessionStartTitle } from '~/agents/sessions/origin';
+import { readEventBinding } from '~/agents/chat/origin';
+import { readChatTurnState } from '~/agents/chat/state';
 import { isAnnounceableReply } from './announce';
 
 type SaveConvo = ConversationMethods['saveConvo'];
 type SaveConvoOptions = NonNullable<Parameters<SaveConvo>[2]>;
 type SavedMessageId = NonNullable<SaveConvoOptions['appendMessageIds']>[number];
 type ConversationStore = Pick<ConversationMethods, 'getConvo' | 'saveConvo'> &
-  Partial<Pick<ConversationMethods, 'recordTurnCodeApprovalMode'>>;
+  Partial<Pick<ConversationMethods, 'recordTurnCodeApprovalMode'>> &
+  Partial<AnchorStoreDb>;
 
 /** Retention context a message or conversation write runs under. */
 export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
@@ -21,19 +27,14 @@ export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
 export interface TurnConversationRequest {
   user?: { id?: string };
   body?: { isTemporary?: boolean; newConversationId?: string };
-  _isAgentTrigger?: boolean;
   config?: { interfaceConfig?: AppConfig['interfaceConfig'] };
   /** Server-captured creation time, stamped only when a write inserts the row. */
   conversationCreatedAt?: string;
   observedHistory?: { revision?: string };
   /** `null` once looked up and absent; unset until something has read it. */
   resolvedConversation?: Partial<IConversation> | null;
-  _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
-  _eventChatProject?: NonNullable<ConversationWriteContext['initialProject']> & {
-    revision: number;
-  };
-  /** Set for subagent threads, whose rows only their parent run may create. */
-  _agentEventBindingParentConversationId?: string;
+  /** Resolved for this request's user, who may therefore file its chat in that project. */
+  chatProjectContext?: Pick<ResolvedChatProjectContext, 'projectId'> | null;
 }
 
 /** The conversation fields a turn writes, shared by its seed and its message saves. */
@@ -64,6 +65,10 @@ export interface TurnConversationWrite extends TurnConversationFields {
   initialized?: boolean;
   /** The message this write just saved, appended to the conversation's message list. */
   savedMessageId?: SavedMessageId;
+  /** Context anchor opened by this turn; persisted once the conversation exists. */
+  pendingContextAnchor?: PendingContextAnchor;
+  /** User id fallback for anchor storage when the request object is absent. */
+  anchorUserId?: string | null;
   /**
    * The assistant reply this write persisted, if any. Absent for the user's own turn and for a
    * reply whose message write resolved empty; whether it may raise an indicator is decided by
@@ -76,6 +81,8 @@ export interface TurnConversationResult {
   conversation: Awaited<ReturnType<SaveConvo>>;
   /** Whether the conversation was already stored, so later writes in the turn skip that work. */
   initialized: boolean;
+  /** Context anchor still pending after this save (undefined once persisted). */
+  pendingContextAnchor?: PendingContextAnchor;
 }
 
 function hasResolvedConversation(req?: TurnConversationRequest): boolean {
@@ -100,6 +107,7 @@ export function getConversationWriteContext(
   const revision = req?.observedHistory
     ? req.observedHistory.revision
     : resolved?.messageHistoryRevision;
+  const { retention, project } = readChatTurnState(req);
   const title = readSessionStartTitle(req);
   const newConversationId = req?.body?.newConversationId;
   return {
@@ -107,13 +115,13 @@ export function getConversationWriteContext(
     ...(title &&
       newConversationId && { initialSession: { conversationId: newConversationId, title } }),
     ...(revision && { messageHistoryRevision: revision }),
-    isTemporary:
-      req?._agentEventBindingRetention?.isTemporary ??
-      resolved?.isTemporary ??
-      req?.body?.isTemporary,
-    expiredAt: req?._agentEventBindingRetention?.expiredAt ?? resolved?.expiredAt ?? undefined,
+    isTemporary: retention?.isTemporary ?? resolved?.isTemporary ?? req?.body?.isTemporary,
+    expiredAt: retention?.expiredAt ?? resolved?.expiredAt ?? undefined,
     interfaceConfig: req?.config?.interfaceConfig,
-    ...(req?._eventChatProject != null && { initialProject: req._eventChatProject }),
+    ...(project != null && { initialProject: project }),
+    ...(req?.chatProjectContext != null && {
+      openedProjectId: req.chatProjectContext.projectId,
+    }),
   };
 }
 
@@ -123,7 +131,8 @@ export function isExistingEventProjectTurn(
   conversationId: string,
 ): boolean {
   return (
-    req?._eventChatProject?.conversationId === conversationId && req.resolvedConversation != null
+    readChatTurnState(req).project?.conversationId === conversationId &&
+    req?.resolvedConversation != null
   );
 }
 
@@ -255,7 +264,7 @@ async function writeConversation(
           ? getUnsetFields(existing, endpointOptions, agentOwned, write.preservedFields)
           : {},
       noUpsert:
-        req?._agentEventBindingParentConversationId != null ||
+        readEventBinding(req)?.parentConversationId != null ||
         isExistingEventProjectTurn(req, conversationId) ||
         (!inserting && ctx.initialProject?.conversationId === conversationId),
       initialAgentId: agentOwned ? (write.agentId ?? null) : null,
@@ -277,7 +286,8 @@ export function ensureEventTurnConversation(
 ): Promise<void> | undefined {
   const { req, conversationId } = fields;
   if (
-    req?._eventChatProject?.conversationId !== conversationId ||
+    req == null ||
+    readChatTurnState(req).project?.conversationId !== conversationId ||
     req.resolvedConversation != null
   ) {
     return;
@@ -329,7 +339,23 @@ export async function saveTurnConversation(
 ): Promise<TurnConversationResult> {
   const existing = await loadExistingConversation(deps, write);
   const appendMessageIds = write.savedMessageId != null ? [write.savedMessageId] : undefined;
-  return writeConversation(deps, write, existing, appendMessageIds);
+  const result = await writeConversation(deps, write, existing, appendMessageIds);
+  if (
+    write.pendingContextAnchor == null ||
+    typeof deps.setConvoContextAnchor !== 'function' ||
+    typeof deps.setMessageContextAnchor !== 'function'
+  ) {
+    return { ...result, pendingContextAnchor: write.pendingContextAnchor };
+  }
+  const pendingContextAnchor = await storePendingContextAnchor({
+    pending: write.pendingContextAnchor,
+    userId: write.req?.user?.id || write.anchorUserId || write.ctx.userId,
+    db: {
+      setConvoContextAnchor: deps.setConvoContextAnchor,
+      setMessageContextAnchor: deps.setMessageContextAnchor,
+    },
+  });
+  return { ...result, pendingContextAnchor };
 }
 
 /**

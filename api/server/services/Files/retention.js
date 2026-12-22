@@ -1,6 +1,7 @@
 const {
   getRetentionExpiry: getRetentionExpiryWithDeps,
   getAgentFileRetentionExpiry: getAgentFileRetentionExpiryWithDeps,
+  readChatTurnState,
 } = require('@librechat/api');
 const { logger, createChatExpirationDate } = require('@librechat/data-schemas');
 const db = require('~/models');
@@ -14,7 +15,7 @@ const getRetentionDependencies = () => ({
 /** Event-bound actors inherit the binding's server-authenticated deadline. Never
  * extend files beyond the child conversation that makes them addressable. */
 function getEventBindingRetention(req) {
-  const retention = req?._agentEventBindingRetention;
+  const { retention } = readChatTurnState(req);
   if (retention?.expiredAt == null) {
     return null;
   }

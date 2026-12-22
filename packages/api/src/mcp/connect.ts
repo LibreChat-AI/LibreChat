@@ -8,7 +8,11 @@ import type { MCPServersRegistry } from './registry/MCPServersRegistry';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { UpstreamTokenProvider } from './oauth/obo';
 import type { ParsedServerConfig } from './types';
-import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from './errors';
+import {
+  toOpenIDReauthError,
+  MCPAuthenticationRejectedError,
+  MCPAuthenticationRefreshError,
+} from './errors';
 import { setMCPOAuthCsrfCookieFromUrl } from './oauth/callback';
 import { resolveMCPReinitializeConfig } from './reinitialize';
 import { createAuthIdentityContext } from '~/utils/identity';
@@ -27,7 +31,11 @@ export interface MCPReinitializeDependencies {
   oauthHandlingTimeout: number;
   getOAuthFlowId: (userId: string, serverName: string) => string;
   getMCPManager: () => {
-    disconnectUserConnection: (userId: string, serverName: string) => Promise<void>;
+    disconnectUserConnection: (
+      userId: string,
+      serverName: string,
+      options?: { reason?: 'lifecycle' },
+    ) => Promise<void>;
     beginCatalogRefresh: (userId: string, serverName: string) => () => void;
   };
   getMCPServersRegistry: () => Pick<MCPServersRegistry, 'getServerConfig' | 'recoverServerConfig'>;
@@ -59,7 +67,14 @@ export interface MCPReinitializeDependencies {
     oboIdentityContext: AuthIdentityContext;
     recoveryPolicy?: Partial<MCPServerCatalogRecoveryPolicy>;
     mcpApps: TMCPAppsPolicy;
-  }) => Promise<(MCPReinitializeResponse & { oauthExpiresAt?: number }) | undefined>;
+  }) => Promise<
+    | (MCPReinitializeResponse & {
+        oauthExpiresAt?: number;
+        /** The server accepted the connection but gave no tool list. */
+        toolListFailed?: boolean;
+      })
+    | undefined
+  >;
 }
 
 function getMCPReinitializeOAuthTimeout(defaultTimeout: number, oauthExpiresAt?: number) {
@@ -203,6 +218,11 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         return;
       }
 
+      /** Left open, the connection would keep reporting the server as connected. */
+      if (result.toolListFailed) {
+        await mcpManager.disconnectUserConnection(user.id, serverName, { reason: 'lifecycle' });
+      }
+
       const {
         success,
         message,
@@ -244,6 +264,10 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         error instanceof OpenIDReauthRequiredError
       ) {
         return next(error);
+      }
+      const reauthError = toOpenIDReauthError(error);
+      if (reauthError) {
+        return next(reauthError);
       }
       logger.error('[MCP Reinitialize] Unexpected error', getSafeErrorMetadata(error));
       res.status(500).json({ error: 'Internal server error' });

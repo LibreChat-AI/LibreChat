@@ -18,6 +18,7 @@ import {
 } from './twoFactor';
 import { clearSessionHintCookie, setLocalSessionCookies } from '~/oauth/csrf';
 import { sanitizeAzureUser } from '~/cdn/response';
+import { createRefreshUserLookup } from './ban';
 import { math } from '~/utils/math';
 
 const EXPIRED_REFRESH_MESSAGE = 'Refresh token expired or not found for this user';
@@ -59,6 +60,8 @@ interface LocalRefreshDependencies {
   endpoint?: string;
   userProjection: string;
   getUserById: (userId: string, projection: string) => Promise<RefreshUser | null>;
+  /** Whether the account is banned; a banned account cannot refresh. */
+  isBanned?: (userId: string) => Promise<boolean>;
   findSession: (
     query: { userId: string; refreshToken: string },
     options: { lean: false; graceMs: number },
@@ -122,6 +125,11 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
    * between, deleting the old session while the newly minted token postdates credentialsChangedAt.
    * Read the cutoff after minting so that race withdraws the resurrected session.
    */
+  const isBanned = deps.isBanned;
+  const readUser = isBanned
+    ? createRefreshUserLookup({ getUserById: deps.getUserById, isBanned })
+    : deps.getUserById;
+
   const isCredentialRetired = async (userId: string, credential: TokenIssuance) => {
     const current = await deps.getUserById(userId, TOKEN_RETIREMENT_FIELDS);
     return isTokenRetired(credential, current);
@@ -199,7 +207,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
         throw new jwt.JsonWebTokenError('Invalid refresh token payload');
       }
       const userId = payload.id;
-      const user = await deps.getUserById(userId, deps.userProjection);
+      const user = await readUser(userId, deps.userProjection);
       if (!user) {
         clearSessionHintCookie(res);
         return res.status(401).send({ message: EXPIRED_REFRESH_MESSAGE });

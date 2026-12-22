@@ -351,7 +351,7 @@ describe('AutomationsPanel', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   });
 
-  it('filters rows with search, announces result count, and shows NoMatches with Clear', () => {
+  it('filters rows with search, announces result count, and recovers from a search with no results', () => {
     renderPanel();
 
     const filter = screen.getByRole('textbox', { name: 'Search automations' });
@@ -362,7 +362,7 @@ describe('AutomationsPanel', () => {
 
     fireEvent.change(filter, { target: { value: 'does-not-exist' } });
     expect(screen.getByText('No automation matches these filters.')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Clear search'));
+    fireEvent.change(filter, { target: { value: '' } });
     expect(screen.getByText('Morning briefing')).toBeInTheDocument();
   });
 

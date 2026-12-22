@@ -111,11 +111,13 @@ export interface MCPOAuthRetainedFence {
 }
 
 interface CleanupDeletedUsersParams {
-  ownerUserId: string;
+  /** Omitted when the caller cleans one page of a larger audience and the owner separately. */
+  ownerUserId?: string;
   serverName: string;
   serverConfig?: MCPOptions;
   snapshot: MCPServerOAuthDeletionSnapshot;
-  getTokenUserIds: () => Promise<Array<{ toString(): string } | string>>;
+  /** Omitted when the caller pages the remaining token holders itself. */
+  getTokenUserIds?: () => Promise<Array<{ toString(): string } | string>>;
   getUserPrincipals: (userId: string) => Promise<OAuthAclSubject[]>;
   resolveAllowlists: (
     userId: string,
@@ -152,15 +154,16 @@ export async function cleanupDeletedMCPServerOAuthUsers({
   strictRevocation,
   retainFence,
 }: CleanupDeletedUsersParams): Promise<MCPOAuthRevocationFailure[]> {
-  const tokenUserIdsAfterDelete = (await getTokenUserIds()).map(String);
+  const tokenUserIdsAfterDelete = ((await getTokenUserIds?.()) ?? []).map(String);
+  const owners = ownerUserId ? [ownerUserId] : [];
   const candidateUserIds = [
-    ...new Set([ownerUserId, ...snapshot.tokenUserIds, ...tokenUserIdsAfterDelete]),
+    ...new Set([...owners, ...snapshot.tokenUserIds, ...tokenUserIdsAfterDelete]),
   ];
   /** Named by the view ACL itself, so they had access without a principal lookup. */
   const viewerUserIds = new Set(
     (snapshot.viewerUserIds ?? []).filter((userId) => userId !== ownerUserId),
   );
-  const affectedUserIds = [ownerUserId, ...viewerUserIds];
+  const affectedUserIds = [...owners, ...viewerUserIds];
   const sharedCandidates = candidateUserIds.filter(
     (userId) => userId !== ownerUserId && !viewerUserIds.has(userId),
   );
@@ -630,10 +633,14 @@ async function cleanupMCPServerOAuthWithFenceHeld({
     return;
   }
 
-  const revocationMetadata = {
+  const revocationMetadata: Parameters<typeof MCPOAuthHandler.revokeOAuthToken>[3] = {
     serverUrl: storedServerUrl,
     clientId: clientInfo.client_id,
     clientSecret: clientInfo.client_secret ?? '',
+    clientSource: storedClientSource,
+    tokenEndpoint: clientMetadata.token_endpoint,
+    configuredTokenEndpoint: serverConfig.oauth?.token_url,
+    configuredRevocationEndpoint: serverConfig.oauth?.revocation_endpoint,
     revocationEndpoint: clientMetadata.revocation_endpoint,
     revocationEndpointAuthMethodsSupported: Array.isArray(
       clientMetadata.revocation_endpoint_auth_methods_supported,

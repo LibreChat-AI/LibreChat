@@ -10,6 +10,11 @@ import { ComposerHostProvider } from '../../../react/input';
 import { NO_HOST_BINDINGS } from '../../../core/shortcuts';
 import ComposerPalette from '../Palette';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: () => '/apps/chat',
+}));
+
 /**
  * Keyboard and list contract of the package palette. The app host supplies real rows; here the
  * host is a fixture, and the list is the unwindowed fallback so every row is mounted.
@@ -105,6 +110,34 @@ describe('ComposerPalette', () => {
     expect(document.querySelector('[aria-selected="true"]')).toHaveTextContent(
       'Upload to Provider',
     );
+  });
+
+  it('loads saved image thumbnails under the deployment base', () => {
+    const filename = 'photo.png';
+    const filepath = `/images/user/${filename}`;
+    renderPalette(
+      {},
+      hostWith({
+        ...sources,
+        recentFiles: [
+          {
+            user: 'user',
+            file_id: 'saved-image',
+            filename,
+            filepath,
+            type: 'image/png',
+            bytes: 128,
+            embedded: false,
+            object: 'file',
+            usage: 0,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      screen.getByText(filename).closest('[role="row"]')?.querySelector('img'),
+    ).toHaveAttribute('src', `/apps/chat${filepath}`);
   });
 
   it('chooses the active row on Enter and says when a search matches nothing', () => {

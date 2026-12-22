@@ -1,7 +1,7 @@
 import { useState, useRef, useMemo, useEffect, useContext, useCallback } from 'react';
 import { cn, useLocalize } from '@librechat/client';
-import { Tools, Constants, ContentTypes } from 'librechat-data-provider';
 import { ListChecks, MessageCircleQuestion, TriangleAlert, Users } from 'lucide-react';
+import { Tools, Constants, ContentTypes, resolveDisplayToolCall } from 'librechat-data-provider';
 import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import type { ToolMeta } from '../../core/parts/outcome';
@@ -9,6 +9,7 @@ import type { PartWithIndex } from '../../core/content';
 import {
   LoneGroupContext,
   SoleToolContext,
+  DisclosureReportContext,
   GeneratedToolLabelContext,
 } from '../../react/parts/disclosure';
 import { useFoldPath, FoldRail, useRailHover, revealFoldHeader, FoldHeaderContext } from './rail';
@@ -290,9 +291,9 @@ export default function ToolCallGroup({
           return true;
         }
         const toolCall = part[ContentTypes.TOOL_CALL] as
-          | { name?: string; id?: string; output?: string | null }
+          | { name?: string; id?: string; args?: unknown; output?: string | null }
           | undefined;
-        if (toolCall?.name !== ASK_USER_QUESTION) {
+        if (toolCall == null || resolveDisplayToolCall(toolCall).name !== ASK_USER_QUESTION) {
           return true;
         }
         return (
@@ -390,6 +391,10 @@ export default function ToolCallGroup({
     }
   }, [autoCollapse, userOverride]);
 
+  const report = useContext(DisclosureReportContext);
+  /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens. */
+  const held = useRef({ parts, isExpanded });
+  held.current = { parts, isExpanded };
   const handleToggle = useCallback(() => {
     const nextExpanded = !isExpanded;
     setUserOverride(true);
@@ -398,7 +403,12 @@ export default function ToolCallGroup({
     }
     setIsExpanded(nextExpanded);
     onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
-  }, [isExpanded, onExpansionChange]);
+    report?.({
+      kind: 'group',
+      open: nextExpanded,
+      parts: held.current.parts.map(({ part }) => part),
+    });
+  }, [isExpanded, onExpansionChange, report]);
 
   /** The rail stays drawn while the panel animates shut, so a second click on
    *  it must not reopen what the first one closed. */
@@ -415,7 +425,10 @@ export default function ToolCallGroup({
     setShouldRenderBody(true);
     setIsExpanded(true);
     onExpansionChange?.({ isExpanded: true, userOverride: true });
-  }, [onExpansionChange]);
+    if (!held.current.isExpanded) {
+      report?.({ kind: 'group', open: true, parts: held.current.parts.map(({ part }) => part) });
+    }
+  }, [onExpansionChange, report]);
 
   /** The group relays a request for its failures: from the pill beside its
    *  own header when it stands alone, or from a phase above. Either way it

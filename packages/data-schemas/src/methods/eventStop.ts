@@ -1,6 +1,6 @@
 import { Schema } from 'mongoose';
 import type { Connection } from 'librechat-data-provider';
-import type { Model } from 'mongoose';
+import type { Model, QueryOptions } from 'mongoose';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createChannelIndexGate } from './channelIndexes';
 import { runAsSystem } from '~/config/tenantContext';
@@ -61,7 +61,10 @@ export function createEventStops(mongoose: typeof import('mongoose')): EventStop
         await indexed();
         const filter = { ...scope(connection), _id: key };
         const insert = { cutoff, expiresAt };
-        const options = { new: true, projection: { cutoff: 1, applied: 1 } };
+        const options = {
+          returnDocument: 'after',
+          projection: { cutoff: 1, applied: 1 },
+        } satisfies QueryOptions;
         let row: Pick<Receipt, 'cutoff' | 'applied'> | null;
         try {
           row = await Model.findOneAndUpdate(

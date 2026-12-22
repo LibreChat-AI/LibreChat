@@ -30,7 +30,7 @@ const AdminSettings = ({ iconOnly = false }: { iconOnly?: boolean }) => {
       permissions={permissions}
       menuId="agent-role-dropdown"
       mutation={mutation}
-      sharing="com_ui_agents_allow_share"
+      sharing
       iconOnly={iconOnly}
     />
   );

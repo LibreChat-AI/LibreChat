@@ -4,6 +4,7 @@ import { Constants, actionDelimiter } from 'librechat-data-provider';
 import type { ToolPreparationInput } from '../../core/parts/preparation';
 import { isToolCallPreparing } from '../../core/parts/preparation';
 import { getToolDisplayLabel } from '../../core/parts/toolLabels';
+import { isArtifactWriter } from '../../core/parts/exhibit';
 
 const ToolPreparationContext = createContext<string | undefined>(undefined);
 
@@ -27,7 +28,9 @@ export function ToolPreparation({
   /** Generic integration cards own their configured MCP/action name parsing. */
   const usesIntegrationName =
     name.includes(Constants.mcp_delimiter) || name.includes(actionDelimiter);
-  if (isSubmitting && !usesIntegrationName && isToolCallPreparing(call)) {
+  /** An artifact is written in the arguments, so its card names it while they arrive. */
+  const namesItself = usesIntegrationName || isArtifactWriter(name);
+  if (isSubmitting && !namesItself && isToolCallPreparing(call)) {
     const label = getToolDisplayLabel(name, localize);
     text = label
       ? localize('com_ui_tool_preparing', { 0: label })

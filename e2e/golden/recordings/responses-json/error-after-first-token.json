@@ -1,0 +1,53 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "error": {
+          "code": null,
+          "message": "The model provider closed the connection before the response finished. Try again. (Response id: <resp:1>)",
+          "param": null,
+          "type": "server_error"
+        }
+      },
+      "status": 500,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "cut",
+      "stream": true,
+      "tools": []
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "outputTokens": 0,
+        "reason": "run_failed",
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

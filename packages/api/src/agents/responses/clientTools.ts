@@ -72,7 +72,7 @@ const CLIENT_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 const SINGLE_CALL_NOTICE = 'Call this tool on its own: it must be the only tool call of its turn.';
 
 /** A tool entry the caller will execute itself. */
-function isFunctionTool(tool: Tool | undefined | null): tool is FunctionTool {
+export function isFunctionTool(tool: Tool | undefined | null): tool is FunctionTool {
   return tool?.type === 'function';
 }
 
@@ -489,8 +489,8 @@ export interface ClientToolHandoff {
   toolDefinitions: LCTool[];
   /**
    * The caller's `function` entries that reached the model. Hosted entries the
-   * server ignores are absent, and `strict` is dropped because the run has no
-   * way to enforce it -- so echoing this on the response describes the tools
+   * server ignores are absent, and `strict: false` is reported because the run has no
+   * way to enforce strict generation -- so echoing this on the response describes the tools
    * the run actually ran with rather than the request's ask.
    */
   appliedTools: FunctionTool[];
@@ -573,7 +573,13 @@ export function createClientToolHandoff({
     toolDefinitions,
     appliedTools: (tools ?? [])
       .filter((tool): tool is FunctionTool => isFunctionTool(tool) && names.has(tool.name))
-      .map(({ strict: _strict, ...applied }) => applied),
+      .map(({ name, description, parameters }) => ({
+        type: 'function',
+        name,
+        description: description ?? null,
+        parameters: parameters ?? EMPTY_PARAMETERS,
+        strict: false,
+      })),
     clientToolNames: names,
     wrapRunStep: (delegate) => createClientToolRunStepHandler({ delegate, clientToolNames: names }),
     wrapRunStepDelta: (delegate) =>

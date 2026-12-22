@@ -4,6 +4,7 @@ import { createBackgroundCodeResultHandler, createBackgroundToolResultHandler } 
 const req = {
   user: { id: 'user-1' },
 } as ServerRequest;
+const getExpiry = async () => ({});
 
 const params = {
   toolName: 'execute_code',
@@ -42,6 +43,7 @@ describe('createBackgroundCodeResultHandler generated-file preflight', () => {
     const runPreviewFinalize = jest.fn();
     const handler = createBackgroundCodeResultHandler({
       req,
+      getExpiry,
       preflightCodeOutputBatch,
       processCodeOutput,
       updateToolCallResult,
@@ -60,6 +62,7 @@ describe('createBackgroundCodeResultHandler generated-file preflight', () => {
     expect(processCodeOutput).toHaveBeenCalledWith(
       expect.objectContaining({
         req,
+        getExpiry,
         id: 'file-1',
         name: 'output.txt',
         session_id: 'storage-session',
@@ -88,6 +91,7 @@ describe('createBackgroundCodeResultHandler generated-file preflight', () => {
     const updateToolCallResult = jest.fn();
     const handler = createBackgroundCodeResultHandler({
       req,
+      getExpiry,
       preflightCodeOutputBatch,
       processCodeOutput,
       updateToolCallResult,
@@ -178,6 +182,7 @@ describe('createBackgroundCodeResultHandler long dispatch turns', () => {
   ) {
     return createBackgroundCodeResultHandler({
       req,
+      getExpiry,
       preflightCodeOutputBatch: jest
         .fn()
         .mockResolvedValue([{ file: params.artifact.files[0], sessionId: 'storage-session' }]),
@@ -336,6 +341,7 @@ describe('createBackgroundCodeResultHandler long dispatch turns', () => {
       const wait = jest.fn(async () => true);
       const handler = createBackgroundCodeResultHandler({
         req,
+        getExpiry,
         preflightCodeOutputBatch: async () => [],
         processCodeOutput: jest.fn(),
         runPreviewFinalize: jest.fn(),

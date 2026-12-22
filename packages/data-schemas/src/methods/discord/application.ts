@@ -1,14 +1,18 @@
-import { channelSnowflakeSchema } from 'librechat-data-provider';
+import { z } from 'zod';
+import { channelSnowflakeSchema, discordIconHashSchema } from 'librechat-data-provider';
 import type { DiscordRegistration, DiscordCommandName } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
+import type { DiscordApplicationRemoval } from './removal';
 import { consentCleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { activeDiscordOwners, active, tenant } from './authority';
+import { createBindingModel } from '~/models/discord/binding';
+import { createDiscordApplicationRemoval } from './removal';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { createGuildModel } from '~/models/discord/guild';
-import { active, tenant } from './authority';
 import { readServerTime } from './clock';
 
 interface Credentials {
@@ -28,6 +32,9 @@ interface Application {
   botUserId: string;
   publicKey: string;
   name?: string;
+  healthStatus?: 'token_invalid';
+  /** A takeover is still moving servers and links; saves and connections finish it first. */
+  moving?: true;
 }
 
 type Write =
@@ -46,14 +53,70 @@ function metadata(record: ApplicationRecord): Application {
     revision: record.revision,
     botUserId: record.botUserId,
     publicKey: record.publicKey,
+    ...(record.healthStatus && { healthStatus: record.healthStatus }),
+    ...(record.movedFrom && { moving: true as const }),
     ...(record.name == null ? {} : { name: record.name }),
   };
+}
+
+/**
+ * Moves servers, channels and member links to the owner and generation a takeover set. Saves,
+ * server connections and account erasure call it before relying on where those rows live.
+ */
+export async function finishDiscordTransfer(
+  db: typeof import('mongoose'),
+  record: Pick<ApplicationRecord, '_id' | 'tenantId' | 'createdBy' | 'revision' | 'movedFrom'> & {
+    generation?: string;
+  },
+): Promise<void> {
+  const applications = createApplicationModel(db);
+  const from = record.movedFrom;
+  if (!from) return;
+  const tenantId = record.tenantId ?? null;
+  const owned = { tenantId, applicationId: record._id };
+  const options = { overwriteImmutable: true, writeConcern: { w: 'majority' as const, j: true } };
+  const guilds = createGuildModel(db);
+  // A server still being connected was authorized for the previous owner; it starts over.
+  await guilds.deleteMany({ ...owned, generation: from, state: 'pending' });
+  await guilds.updateMany(
+    { ...owned, generation: from },
+    {
+      $set: {
+        applicationOwner: record.createdBy,
+        generation: record.generation ?? record.revision,
+      },
+    },
+    options,
+  );
+  // Links carry no generation, so they converge on whoever owns the application once written:
+  // a sweep resuming after a later takeover reads the new owner and writes it again.
+  const [bindings, consents] = [createBindingModel(db), createConsentModel(db)];
+  for (let owner: string | undefined = record.createdBy; owner; ) {
+    const moved = { ...owned, applicationOwner: { $ne: owner } };
+    const update = { $set: { applicationOwner: owner } };
+    await Promise.all([
+      bindings.updateMany(moved, update, options),
+      consents.updateMany(moved, update, options),
+    ]);
+    const now = await applications
+      .findOne({ _id: record._id, tenantId })
+      .select('createdBy')
+      .read('primary')
+      .lean();
+    owner = now && now.createdBy !== owner ? now.createdBy : undefined;
+  }
+  await applications.updateOne(
+    { _id: record._id, tenantId, revision: record.revision, movedFrom: from },
+    { $unset: { movedFrom: '' } },
+    { writeConcern: options.writeConcern },
+  );
 }
 
 /** The caller verifies Discord credentials and management permissions before configuration. */
 export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
   const applications = createApplicationModel(db);
   const ready = createChannelIndexGate(() => [applications]);
+  const remove: DiscordApplicationRemoval = createDiscordApplicationRemoval(db);
   async function finishRegistration(row: ApplicationRecord): Promise<void> {
     const change = row.registrationChange;
     if (!change) return;
@@ -76,7 +139,10 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       { writeConcern: { w: 'majority', j: true } },
     );
   }
+  const finishTransfer = (record: Parameters<typeof finishDiscordTransfer>[1]): Promise<void> =>
+    finishDiscordTransfer(db, record);
   async function finishRotation(record: ApplicationRecord): Promise<Write> {
+    await finishTransfer(record);
     // Every reserved or published guild must reject callbacks admitted under older credentials
     // before rotation returns. Replays finish interrupted sweeps, including overlapping rotations.
     const guilds = createGuildModel(db);
@@ -91,6 +157,8 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
     return { ok: true, application: metadata(record) };
   }
   return {
+    /** Removes an application at the revision the manager saw, with everything it authorized. */
+    remove: remove as DiscordApplicationRemoval,
     async read(applicationId: string): Promise<Application | null> {
       channelSnowflakeSchema.parse(applicationId);
       const row = await applications
@@ -102,6 +170,14 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         .read('primary')
         .lean();
       return row && (await active(db, row.createdBy, row.tenantId)) ? metadata(row) : null;
+    },
+    /** Finishes a takeover still moving the application's servers and links. */
+    async settle(applicationId: string): Promise<void> {
+      const row = await applications
+        .findOne({ _id: applicationId, tenantId: tenant() ?? null, movedFrom: { $exists: true } })
+        .read('primary')
+        .lean();
+      if (row) await finishTransfer(row);
     },
     /** Internal operator service only. The caller authorizes the principal before and after network work. */
     async credentials(applicationId: string): Promise<(Application & Credentials) | null> {
@@ -257,7 +333,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               encryptedClientSecret: input.sealed.encryptedClientSecret,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       return updated
@@ -303,8 +379,13 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       if (!(await active(db, actorId, tenantId))) return { ok: false, code: 'owner_unavailable' };
       if (expectedRevision !== undefined) {
         const current = await applications
-          .findOne({ ...partition, revision: expectedRevision, pendingUntil: { $exists: false } })
-          .select('createdBy generation +confirmation')
+          .findOne({
+            ...partition,
+            revision: expectedRevision,
+            pendingUntil: { $exists: false },
+            removing: { $exists: false },
+          })
+          .select('createdBy generation movedFrom +confirmation')
           .read('primary')
           .lean();
         if (!current) {
@@ -320,6 +401,19 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
           return { ok: false, code: 'owner_unavailable' };
         if (current.confirmation)
           await finishDiscordConfirmation(db, partition, current.confirmation);
+        // A takeover still moving rows finishes first, so the next one starts from settled owners.
+        await finishTransfer({ ...current, tenantId, revision: expectedRevision });
+        // Another manager saving verified credentials takes the application over, under a new
+        // generation its credentials are sealed to; its servers, channels and links move with it.
+        const generation = current.generation ?? expectedRevision;
+        const transfer =
+          current.createdBy === actorId
+            ? { generation }
+            : {
+                createdBy: actorId,
+                generation: revision,
+                movedFrom: generation,
+              };
         const updated = await applications
           .findOneAndUpdate(
             {
@@ -329,13 +423,14 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               botUserId: credentials.botUserId,
               confirmation: { $exists: false },
               pendingUntil: { $exists: false },
+              removing: { $exists: false },
             },
             {
-              $set: { ...fields, revision, generation: current.generation ?? expectedRevision },
+              $set: { ...fields, ...transfer, revision },
               $inc: { credentialEpoch: 1 },
-              $unset: { registrationChange: '' },
+              $unset: { registrationChange: '', healthStatus: '', healthObservedAt: '' },
             },
-            { new: true, overwriteImmutable: true },
+            { returnDocument: 'after', overwriteImmutable: true },
           )
           .lean();
         const accepted =
@@ -343,13 +438,24 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
           (await applications
             .findOne({
               ...partition,
-              createdBy: current.createdBy,
+              createdBy: { $in: [current.createdBy, actorId] },
               revision,
               pendingUntil: { $exists: false },
             })
             .read('primary')
             .lean());
-        return accepted ? finishRotation(accepted) : { ok: false, code: 'changed' };
+        if (!accepted) return { ok: false, code: 'changed' };
+        // A takeover can land after the taker's account erasure swept their applications. It is
+        // removed then, before moving anything, as that erasure would have had it come first.
+        if (
+          accepted.createdBy === actorId &&
+          current.createdBy !== actorId &&
+          !(await active(db, actorId, tenantId))
+        ) {
+          await remove(applicationId, accepted.revision);
+          return { ok: false, code: 'owner_unavailable' };
+        }
+        return finishRotation(accepted);
       }
       // Reserve without credentials before rechecking owner admission. Erasure deletes this
       // same record, so a delayed publisher can never recreate a removed owner's secrets.
@@ -407,7 +513,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         .findOneAndUpdate(
           { ...partition, createdBy: actorId, revision, pendingUntil: { $gt: new Date() } },
           { $set: fields, $unset: { pendingUntil: '' } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       const current =
@@ -421,6 +527,65 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         ok: false,
         code: (await active(db, actorId, tenantId)) ? 'claim_expired' : 'owner_unavailable',
       };
+    },
+    /** Published applications among `applicationIds` whose images were not read since `before`. */
+    async staleIcons(applicationIds: string[], before: Date): Promise<string[]> {
+      const ids = z.array(channelSnowflakeSchema).max(100).parse(applicationIds);
+      if (ids.length === 0) return [];
+      const rows = await applications
+        .find({
+          tenantId: tenant() ?? null,
+          _id: { $in: ids },
+          pendingUntil: { $exists: false },
+          healthStatus: { $exists: false },
+          $or: [{ iconCheckedAt: { $exists: false } }, { iconCheckedAt: { $lt: before } }],
+        })
+        .select('_id')
+        .read('primary')
+        .lean();
+      return rows.map((row) => row._id);
+    },
+    /** Claims one image read per window; the claim stands even when the read fails. */
+    async claimIcon(applicationId: string, before: Date, at: Date): Promise<boolean> {
+      channelSnowflakeSchema.parse(applicationId);
+      const result = await applications.updateOne(
+        {
+          tenantId: tenant() ?? null,
+          _id: applicationId,
+          pendingUntil: { $exists: false },
+          $or: [{ iconCheckedAt: { $exists: false } }, { iconCheckedAt: { $lt: before } }],
+        },
+        { $set: { iconCheckedAt: at } },
+      );
+      return result.modifiedCount === 1;
+    },
+    /**
+     * Stores the images read at `at`. With `claimed`, only the read that holds the claim at `at`
+     * writes, so a later save or claim wins; without it the write is a fresh verified read.
+     */
+    async storeIcon(
+      applicationId: string,
+      at: Date,
+      images: { icon?: string; avatar?: string },
+      claimed = true,
+    ): Promise<boolean> {
+      channelSnowflakeSchema.parse(applicationId);
+      const icon = discordIconHashSchema.optional().parse(images.icon);
+      const avatar = discordIconHashSchema.optional().parse(images.avatar);
+      const unset = { ...(!icon && { icon: '' }), ...(!avatar && { avatar: '' }) };
+      const result = await applications.updateOne(
+        {
+          tenantId: tenant() ?? null,
+          _id: applicationId,
+          pendingUntil: { $exists: false },
+          ...(claimed && { iconCheckedAt: at }),
+        },
+        {
+          $set: { iconCheckedAt: at, ...(icon && { icon }), ...(avatar && { avatar }) },
+          ...(Object.keys(unset).length > 0 && { $unset: unset }),
+        },
+      );
+      return result.matchedCount === 1;
     },
   };
 }
@@ -450,5 +615,112 @@ export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
           generation: app.generation,
         }
       : null;
+  };
+}
+
+/** The edge receives only keys whose application and owner pass the ordinary ingress lookup. */
+export function createDiscordPublicKeys(db: typeof import('mongoose')) {
+  const model = createApplicationModel(db);
+  let resumeAfter: string | undefined;
+  return (
+    limit: number,
+  ): Promise<{ applications: Array<{ id: string; key: string }>; complete: boolean }> =>
+    runAsSystem(async () => {
+      const result: Array<{ id: string; key: string }> = [];
+      let cursor = resumeAfter;
+      const whole = !cursor;
+      let remaining = Math.max(256, limit * 2);
+      while (remaining > 0) {
+        const size = Math.min(256, remaining);
+        const page = await model
+          .find({
+            ...(cursor && { _id: { $gt: cursor } }),
+            pendingUntil: { $exists: false },
+            publicKey: { $exists: true },
+            botUserId: { $exists: true },
+          })
+          .select('tenantId createdBy publicKey botUserId')
+          .sort({ _id: 1 })
+          .limit(size + 1)
+          .read('primary')
+          .lean();
+        const rows = page.slice(0, size);
+        if (!rows.length) {
+          resumeAfter = undefined;
+          return { applications: result, complete: whole };
+        }
+        const owners = await activeDiscordOwners(db, rows);
+        for (const row of rows) {
+          if (
+            row.publicKey &&
+            row.botUserId &&
+            owners.has(row.createdBy) &&
+            owners.get(row.createdBy) === (row.tenantId || undefined)
+          ) {
+            result.push({ id: row._id, key: row.publicKey });
+            if (result.length === limit) {
+              resumeAfter =
+                page.length > size || row !== rows[rows.length - 1] ? row._id : undefined;
+              return { applications: result, complete: whole && !resumeAfter };
+            }
+          }
+        }
+        if (page.length <= size) {
+          resumeAfter = undefined;
+          return { applications: result, complete: whole };
+        }
+        cursor = rows[rows.length - 1]._id;
+        remaining -= rows.length;
+      }
+      // Continue after ineligible owners on the next bounded refresh. Unknown keys relay to core.
+      resumeAfter = cursor;
+      return { applications: result, complete: false };
+    });
+}
+
+/** A delayed breaker transition can update only the sealed credential it examined. */
+/** Whether the user owns a published Discord application, which account deletion by an admin keeps. */
+export async function ownsDiscordApplication(
+  db: typeof import('mongoose'),
+  userId: string,
+  tenantId?: string | null,
+): Promise<boolean> {
+  const found = await runAsSystem(() =>
+    createApplicationModel(db)
+      .exists({
+        createdBy: userId,
+        tenantId: tenantId || { $in: [null, ''] },
+        pendingUntil: { $exists: false },
+      })
+      .read('primary'),
+  );
+  return found != null;
+}
+
+export function createDiscordHealthWriter(db: typeof import('mongoose')) {
+  const model = createApplicationModel(db);
+  return async (
+    id: string,
+    revision: string,
+    seal: string,
+    invalid: boolean,
+    observedAt: number,
+  ): Promise<boolean> => {
+    const result = await model.updateOne(
+      {
+        tenantId: tenant() ?? null,
+        _id: id,
+        revision,
+        encryptedBotToken: seal,
+        pendingUntil: { $exists: false },
+        $or: [{ healthObservedAt: { $exists: false } }, { healthObservedAt: { $lte: observedAt } }],
+      },
+      {
+        $set: { healthObservedAt: observedAt, ...(invalid && { healthStatus: 'token_invalid' }) },
+        ...(!invalid && { $unset: { healthStatus: '' } }),
+      },
+      { writeConcern: { w: 'majority', j: true } },
+    );
+    return result.matchedCount === 1;
   };
 }

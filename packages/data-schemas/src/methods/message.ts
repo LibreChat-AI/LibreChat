@@ -1,5 +1,7 @@
 import {
   Constants,
+  ContentTypes,
+  isFailedToolOutput,
   backgroundResultMetadata,
   HITL_MESSAGE_FILTER_FIELDS,
   coveredByCompaction,
@@ -7,7 +9,15 @@ import {
   isForcedTemporaryRetention,
   RetentionMode,
 } from 'librechat-data-provider';
-import type { ClientSession, DeleteResult, QueryFilter, Model, Types, UpdateQuery } from 'mongoose';
+import type {
+  ClientSession,
+  DeleteResult,
+  QueryFilter,
+  QueryOptions,
+  Model,
+  Types,
+  UpdateQuery,
+} from 'mongoose';
 import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type {
@@ -16,26 +26,31 @@ import type {
   PublicationView,
   RowWitness,
 } from './playgroundHistory';
+import type { AppConfig, IContextEntry, IConversation, IMessage } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
-import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
 import type { GenerationTarget } from './generationFence';
 import type { FileReferences } from './fileReferences';
+import {
+  splitProviderItems,
+  deleteProviderItemsFields,
+  mergeProviderItemsWithinBudget,
+} from '~/utils/providerItems';
 import {
   getGenerationWrites,
   clearGenerationFences,
   createGenerationFenceStorage,
 } from './generationFence';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
+import { MEILI_INTERNAL_FIELDS, withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
 import { applySharedParents, retainSharedParents } from './shareParents';
 import { prepareSubagentContentDeletion } from './subagentContent';
-import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
@@ -45,9 +60,12 @@ import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
+import { dropSharedMessage } from './projectChatRows';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
+import { missingDefaults } from '~/utils/defaults';
 import { createAclEntryMethods } from './aclEntry';
+import { durableWrite } from '~/utils/durability';
 import { historyLeaseKey } from '~/utils/lease';
 import logger from '~/config/winston';
 
@@ -65,6 +83,17 @@ const MAX_SUBAGENT_CONTROL_MESSAGE_LENGTH = 4 * 1024;
  * writer therefore has enough rounds for every admitted receipt to converge. */
 const MAX_SUBAGENT_CONTROL_RECEIPT_CAS_ATTEMPTS = 64;
 const HITL_MESSAGE_FILTER_FIELD_SET = new Set<string>(HITL_MESSAGE_FILTER_FIELDS);
+
+const CONTEXT_PRIVATE_FIELDS = ['contextUpdates', 'contextAnchor'] as const;
+
+/** Written only through `saveMessage` metadata and `setMessageContextAnchor`, never from input. */
+function stripContextFields(record: Record<string, unknown>): void {
+  for (const key of Object.keys(record)) {
+    if (CONTEXT_PRIVATE_FIELDS.some((field) => key === field || key.startsWith(`${field}.`))) {
+      delete record[key];
+    }
+  }
+}
 
 function normalizeUserSubmittedPaths(paths: unknown): string[] {
   if (!Array.isArray(paths)) {
@@ -290,22 +319,42 @@ function getMissingProvenanceFilter(): Record<string, unknown> {
   };
 }
 
+function stripChatReceipt(update: Record<string, unknown>) {
+  for (const key of Object.keys(update)) {
+    if (key === 'chatCompletionReceipt' || key.startsWith('chatCompletionReceipt.'))
+      delete update[key];
+  }
+}
+
 function isDuplicateKeyError(err: unknown): boolean {
   return (err as { code?: number }).code === 11000;
 }
 
-function getSteerUserSubmittedPaths(content: unknown): string[] {
-  if (!Array.isArray(content)) {
-    return [];
-  }
+function inspectContent(content: IMessage['content']) {
   const paths: string[] = [];
+  let failed = false;
+  if (!Array.isArray(content)) {
+    return { paths, failed };
+  }
   for (let index = 0; index < content.length; index++) {
-    const part = content[index] as { type?: unknown } | null | undefined;
+    const part = content[index] as {
+      type?: string;
+      tool_call?: { output?: unknown; runStepStatus?: string; inputValidationError?: boolean };
+    } | null;
     if (part?.type === 'steer') {
       paths.push(`/content/${index}`);
+    } else if (part?.type === ContentTypes.ERROR) {
+      failed = true;
+    } else if (part?.type === ContentTypes.TOOL_CALL && index === content.length - 1) {
+      // A tool failure followed by a recovery is not a failed turn.
+      const call = part.tool_call;
+      failed ||=
+        call?.runStepStatus === 'failed' ||
+        call?.inputValidationError === true ||
+        (typeof call?.output === 'string' && isFailedToolOutput(call.output));
     }
   }
-  return paths;
+  return { paths, failed };
 }
 
 /** Mongoose omits undefined $set values. Strip identity/version inputs before any sizing callback. */
@@ -324,6 +373,7 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
           'playgroundSequence',
           'playgroundTurn',
           'playgroundOrigin',
+          ...MEILI_INTERNAL_FIELDS,
         ].includes(key),
     ),
   );
@@ -343,6 +393,7 @@ function buildMessageSaveUpdate(
     stampModelOutputOnInsert: boolean;
     unsetContextMeta: boolean;
     unsetPrivateText?: boolean;
+    unsetExpiry?: boolean;
     retentionOnInsert?: { expiredAt: Date; isTemporary: false };
     createdAtOnInsert?: Date;
   },
@@ -359,8 +410,9 @@ function buildMessageSaveUpdate(
         ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
       },
     }),
-    ...((options.unsetContextMeta || options.unsetPrivateText) && {
+    ...((options.unsetContextMeta || options.unsetPrivateText || options.unsetExpiry) && {
       $unset: {
+        ...(options.unsetExpiry && { expiredAt: 1 }),
         ...(options.unsetContextMeta && { contextMeta: 1 }),
         ...(options.unsetPrivateText && {
           privateText: 1,
@@ -404,6 +456,8 @@ async function findOneAndMergeMessageProvenance(
     stampModelOutputOnInsert?: boolean;
     unsetContextMeta?: boolean;
     unsetPrivateText?: boolean;
+    unsetExpiry?: boolean;
+    durable?: ReturnType<typeof durableWrite>;
     retentionOnInsert?: { expiredAt: Date; isTemporary: false };
     createdAtOnInsert?: Date;
     prepareAppUpdate?: (
@@ -413,6 +467,8 @@ async function findOneAndMergeMessageProvenance(
     timestamps?: boolean;
     materializing?: boolean;
     privateMessagePaths?: string;
+    incomingProviderItems?: Record<string, unknown>;
+    unsetProviderItems?: boolean;
     onWrite?: (inserted: boolean, id: unknown) => void;
     claimWrite?: () => Promise<void>;
   },
@@ -422,6 +478,7 @@ async function findOneAndMergeMessageProvenance(
     safeUpdate,
     'isUserSubmitted',
   );
+  const hasIncomingProviderItems = options.incomingProviderItems != null;
 
   /** A small optimistic loop keeps the merge atomic while using only classic update operators. */
   for (let attempt = 0; attempt < MAX_PROVENANCE_CAS_ATTEMPTS; attempt += 1) {
@@ -434,6 +491,7 @@ async function findOneAndMergeMessageProvenance(
               isUserSubmitted: 1,
               userSubmittedPaths: 1,
               userSubmittedMessageFieldPaths: 1,
+              ...(hasIncomingProviderItems && { providerItems: 1, __v: 1 }),
               _id: 0,
             },
       )
@@ -442,6 +500,7 @@ async function findOneAndMergeMessageProvenance(
             _id?: Types.ObjectId;
             attachments?: unknown[];
             content?: unknown[];
+            providerItems?: Record<string, unknown>;
             __v?: number;
           })
         | null
@@ -458,9 +517,16 @@ async function findOneAndMergeMessageProvenance(
       typeof safeUpdate.isUserSubmitted === 'boolean' ? safeUpdate.isUserSubmitted : undefined,
       preservesStoredIsUserSubmitted,
     );
+    const mergedProviderItems = hasIncomingProviderItems
+      ? mergeProviderItemsWithinBudget(current?.providerItems, options.incomingProviderItems!)
+      : undefined;
+    const unsetProviderItems =
+      options.unsetProviderItems === true ||
+      (hasIncomingProviderItems && mergedProviderItems == null);
     const filter = {
       ...identity,
       ...(current == null ? getMissingProvenanceFilter() : getProvenanceSnapshotFilter(current)),
+      ...(hasIncomingProviderItems && current != null && { __v: current.__v ?? null }),
       ...(options.prepareAppUpdate &&
         (current != null
           ? {
@@ -469,9 +535,14 @@ async function findOneAndMergeMessageProvenance(
             }
           : { _id: new Message.base.Types.ObjectId() })),
     };
+    const nextUpdate = {
+      ...safeUpdate,
+      ...provenance,
+      ...(mergedProviderItems != null && { providerItems: mergedProviderItems }),
+    };
     const admittedUpdate = options.prepareAppUpdate
-      ? await options.prepareAppUpdate(current, { ...safeUpdate, ...provenance })
-      : { ...safeUpdate, ...provenance };
+      ? await options.prepareAppUpdate(current, nextUpdate)
+      : nextUpdate;
 
     try {
       if (options.claimWrite) await options.claimWrite();
@@ -487,9 +558,14 @@ async function findOneAndMergeMessageProvenance(
                 ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
               },
             }),
-          ...((options.unsetContextMeta || options.unsetPrivateText) && {
+          ...((options.unsetContextMeta ||
+            options.unsetPrivateText ||
+            options.unsetExpiry ||
+            unsetProviderItems) && {
             $unset: {
+              ...(options.unsetExpiry && { expiredAt: 1 }),
               ...(options.unsetContextMeta && { contextMeta: 1 }),
+              ...(unsetProviderItems && { providerItems: 1 }),
               ...(options.unsetPrivateText && {
                 privateText: 1,
                 privacyRevision: 1,
@@ -500,12 +576,13 @@ async function findOneAndMergeMessageProvenance(
         },
         {
           upsert: options.upsert && current == null,
-          new: true,
+          returnDocument: 'after',
           timestamps: options.materializing
             ? { createdAt: false }
             : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
           overwriteImmutable: options.materializing,
           session: options.session,
+          ...(options.durable && { writeConcern: options.durable }),
         },
       );
       if (message != null) {
@@ -608,13 +685,20 @@ const privateMarkers = ['playgroundEdge', 'playgroundTurn', 'playgroundSequence'
 function markerProjection(select: string | undefined, witness?: RowWitness) {
   if (!witness) return select;
   const tokens = (select ?? '').split(/\s+/).filter(Boolean);
-  return [
-    ...tokens.filter(
-      (token) =>
-        !privateMarkers.some((key) => token === key || token === '+' + key || token === '-' + key),
-    ),
-    ...privateMarkers.map((key) => '+' + key),
-  ].join(' ');
+  const kept = tokens.filter(
+    (token) =>
+      !privateMarkers.some((key) => token === key || token === '+' + key || token === '-' + key),
+  );
+  /** In Mongoose, `_id` plus `+field` un-hide tokens is not an inclusive
+   * projection and compiles to `{ _id: 1 }` plus `: 0` for every other
+   * `select: false` path — a mixed shape Amazon DocumentDB rejects and MongoDB
+   * executes as an exclusion returning full documents. Bare marker names keep
+   * an `_id`-only read a pure inclusion while still selecting the hidden
+   * markers for `observe`. */
+  const idOnly =
+    kept.includes('_id') && kept.every((token) => token === '_id' || token.startsWith('+'));
+  const prefix = idOnly ? '' : '+';
+  return [...kept, ...privateMarkers.map((key) => prefix + key)].join(' ');
 }
 
 function observe(row: Partial<IMessage>, witness: RowWitness) {
@@ -822,6 +906,11 @@ export interface PrivateTextRead {
 }
 
 interface MessageSaveMetadata {
+  responseFileReplay?: string;
+  chatCompletionReceipt?: Record<string, unknown>;
+  chatPublicationRow?: string;
+  /** A filled `chatPublicationRow` gets no `expiredAt` field unless retention sets one. */
+  omitEmptyExpiry?: boolean;
   artifactEdit?: { index: number; revision: number; version: number | null };
   context?: string;
   privateText?: PrivateTextWrite;
@@ -833,6 +922,8 @@ interface MessageSaveMetadata {
   requireParent?: boolean;
   /** Creation time to store when this save inserts the row; an existing row keeps its own. */
   createdAtOnInsert?: Date;
+  /** Context changes announced with this user message; the only way to write them. */
+  contextUpdates?: IContextEntry[];
 }
 
 export interface MessageMethods {
@@ -944,6 +1035,16 @@ export interface MessageMethods {
     overrideTimestamp?: boolean,
     provenance?: { privateTextTokens: ReadonlyMap<string, readonly string[]> },
   ): Promise<unknown>;
+  /**
+   * Stores the anchor of the context segment a summary opens, on the user's message carrying it.
+   * A stored anchor is never replaced: concurrent turns cannot move one in use.
+   * @returns whether the message now holds an anchor
+   */
+  setMessageContextAnchor(input: {
+    user: string;
+    messageId: string;
+    anchor: IContextEntry[];
+  }): Promise<boolean>;
   updateToolCallResult(params: {
     userId: string;
     messageId: string;
@@ -1212,8 +1313,13 @@ type SteplessToolCallFallback = {
 export interface MessageDependencies extends FixedScheduleWrites {
   readPlaygroundHistory?: PlaygroundHistory['read'];
   readPlaygroundMessage?: PlaygroundHistory['readMessage'];
-  /** Private data-schemas port: only canonical turn saves participate in this transaction. */
+  /**
+   * The transactional finisher of earlier releases, kept so the mixed-version spec can play it;
+   * no production caller.
+   */
   saveSession?: ClientSession;
+  /** Acknowledge message writes only once they survive a failover. */
+  durable?: boolean;
   /** Read from deployment config, never from a message/request or a principal override. */
   getMCPAppMessageBudget?: () => Promise<number | undefined>;
 }
@@ -1285,6 +1391,9 @@ export function createMessageMethods(
       retentionOnInsert?: { expiredAt: Date; isTemporary: false };
       createdAtOnInsert?: Date;
       unsetPrivateText?: boolean;
+      unsetExpiry?: boolean;
+      incomingProviderItems?: Record<string, unknown>;
+      unsetProviderItems?: boolean;
       timestamps?: boolean;
       materializing?: boolean;
       onWrite?: (inserted: boolean, id: unknown) => void;
@@ -1305,6 +1414,8 @@ export function createMessageMethods(
     if (
       !hasBoundAppSnapshots(update.attachments) &&
       !hasBoundAppSnapshots(existingApps?.attachments) &&
+      options.incomingProviderItems == null &&
+      options.unsetProviderItems !== true &&
       paths.length === 0 &&
       fields.length === 0
     ) {
@@ -1320,16 +1431,18 @@ export function createMessageMethods(
             retentionOnInsert: options.retentionOnInsert,
             createdAtOnInsert: options.createdAtOnInsert,
             unsetPrivateText: options.unsetPrivateText,
+            unsetExpiry: options.unsetExpiry,
           }),
           {
             upsert: options.upsert,
-            new: true,
+            returnDocument: 'after',
             timestamps: options.materializing
               ? { createdAt: false }
               : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
             overwriteImmutable: options.materializing,
             includeResultMetadata: true,
             session: deps.saveSession,
+            ...(deps.durable && { writeConcern: durableWrite(mongoose) }),
           },
         );
         if (fast.value) {
@@ -1343,6 +1456,7 @@ export function createMessageMethods(
     return findOneAndMergeMessageProvenance(Message, identity, update, paths, fields, {
       ...options,
       session: deps.saveSession,
+      durable: deps.durable ? durableWrite(mongoose) : undefined,
       privateMessagePaths: privateMessagePaths(),
       prepareAppUpdate: (current, sanitized) =>
         prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),
@@ -1441,6 +1555,14 @@ export function createMessageMethods(
       if (reserved == null || (reservation && reservation.id.toHexString() !== reserved.id))
         return null;
     }
+    if (metadata?.chatPublicationRow) {
+      if (!metadata.insertOnly || reservation || reserved) return null;
+      reservation = {
+        id: new mongoose.Types.ObjectId(metadata.chatPublicationRow),
+        token: '',
+        fresh: true,
+      };
+    }
     const target = reserved?.id;
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
@@ -1449,6 +1571,8 @@ export function createMessageMethods(
         user: userId,
         messageId: params.newMessageId || params.messageId,
       };
+      /** Written only from the provider items `saveMessage` splits off a response's content. */
+      deleteProviderItemsFields(update);
       delete update.artifactRevisions;
       delete update.checkpointReservation;
       delete update.playgroundEdge;
@@ -1456,9 +1580,25 @@ export function createMessageMethods(
       delete update.playgroundTurn;
       delete update.playgroundOrigin;
       delete update.snapshotOwner;
+      // Only the Responses storage owner may attach a sealed replay envelope.
+      delete update.responseFileReplay;
+      if (params.isUserSubmitted && metadata?.responseFileReplay) {
+        update.responseFileReplay = metadata.responseFileReplay;
+      }
+      stripChatReceipt(update);
+      if (
+        metadata?.chatCompletionReceipt &&
+        params.isCreatedByUser === false &&
+        params.isUserSubmitted === false
+      )
+        update.chatCompletionReceipt = metadata.chatCompletionReceipt;
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
+      stripContextFields(update);
+      if (metadata?.contextUpdates != null && params.isCreatedByUser === true) {
+        update.contextUpdates = metadata.contextUpdates;
+      }
       if (metadata?.privateText != null) {
         if (params.isCreatedByUser !== true || typeof params.text !== 'string') {
           throw new Error('Private text requires a user message.');
@@ -1468,6 +1608,19 @@ export function createMessageMethods(
       }
       delete update.isTemporary;
       delete update.expiredAt;
+      let incomingProviderItems: Record<string, unknown> | undefined;
+      let unsetProviderItems = false;
+      const split = splitProviderItems(update.content);
+      if (split != null) {
+        update.content = split.content;
+        if (params.isCreatedByUser !== true && params.isUserSubmitted !== true) {
+          if (split.providerItems != null) {
+            incomingProviderItems = split.providerItems;
+          } else if (split.overflowed === true) {
+            unsetProviderItems = true;
+          }
+        }
+      }
       let retentionOnInsert: { expiredAt: Date; isTemporary: false } | undefined;
 
       const forcedTemporary = isForcedTemporaryRetention(interfaceConfig?.retentionMode);
@@ -1554,9 +1707,18 @@ export function createMessageMethods(
         logger.info(`---\`saveMessage\` context: ${metadata?.context}`);
         update.tokenCount = 0;
       }
+      const { paths, failed } = inspectContent(params.content);
+      // A replacement may recover from an earlier failure. Metadata patches leave the flag alone.
+      if (
+        params.isCreatedByUser === false &&
+        params.error == null &&
+        Array.isArray(params.content)
+      ) {
+        update.error = !params.unfinished && failed;
+      }
       const userSubmittedPaths = normalizeUserSubmittedPaths([
         ...(Array.isArray(params.userSubmittedPaths) ? params.userSubmittedPaths : []),
-        ...getSteerUserSubmittedPaths(params.content),
+        ...paths,
       ]);
       const userSubmittedMessageFieldPaths = normalizeUserSubmittedMessageFieldPaths(
         params.userSubmittedMessageFieldPaths,
@@ -1591,6 +1753,12 @@ export function createMessageMethods(
             'checkpointReservation.until': { $gt: new Date() },
           }),
         };
+      } else if (metadata?.chatPublicationRow && reservation) {
+        identity = {
+          _id: reservation.id,
+          messageId: metadata.chatPublicationRow,
+          user: { $exists: false },
+        };
       } else if (reservation) {
         identity = {
           _id: reservation.id,
@@ -1602,8 +1770,12 @@ export function createMessageMethods(
       }
       if (metadata?.artifactEdit) identity.playgroundTurn = null;
       else identity.playgroundOrigin = { $ne: true };
+      const unsetExpiry =
+        metadata?.omitEmptyExpiry === true &&
+        !Object.prototype.hasOwnProperty.call(update, 'expiredAt') &&
+        retentionOnInsert == null;
       if (reservation?.fresh) {
-        update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
+        if (!unsetExpiry) update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
         if (retentionOnInsert) update.isTemporary = false;
         if (stampModelOutputOnInsert) update.isUserSubmitted = false;
         if (typeof snapshot === 'object') return null;
@@ -1642,6 +1814,7 @@ export function createMessageMethods(
           {
             $setOnInsert: {
               ...update,
+              ...(incomingProviderItems != null && { providerItems: incomingProviderItems }),
               ...(snapshot && stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
               ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
@@ -1652,7 +1825,7 @@ export function createMessageMethods(
           },
           {
             upsert: !reservation,
-            new: true,
+            returnDocument: 'after',
             timestamps: false,
             includeResultMetadata: true,
             session: deps.saveSession,
@@ -1679,9 +1852,10 @@ export function createMessageMethods(
           filter,
           {
             ...(fresh && {
+              ...(target && missingDefaults(Message, { $set: update })),
               createdAt: createdAtOnInsert ?? new Date(),
               // The placeholder's own expiry must not outlive it into the stored message.
-              expiredAt: null,
+              ...(!unsetExpiry && { expiredAt: null }),
               ...(stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...retentionOnInsert,
             }),
@@ -1692,11 +1866,15 @@ export function createMessageMethods(
           {
             upsert: target == null && !reservation && !snapshot && !artifact,
             materializing: fresh,
+            unsetExpiry: fresh && unsetExpiry,
             claimWrite,
             stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
             unsetContextMeta,
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
-            createdAtOnInsert: target ? undefined : createdAtOnInsert,
+            // Fresh placeholders receive createdAt in $set above.
+            createdAtOnInsert: target || fresh ? undefined : createdAtOnInsert,
+            incomingProviderItems,
+            unsetProviderItems,
             unsetPrivateText:
               metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
           },
@@ -1718,7 +1896,7 @@ export function createMessageMethods(
           message = await write({ ...identity, messageId, user: userId });
         }
       } else {
-        message = await write(identity);
+        message = await write(identity, Boolean(metadata?.chatPublicationRow));
       }
       if (message == null) return message;
       if (reserved) reserved.fresh = false;
@@ -1879,10 +2057,18 @@ export function createMessageMethods(
         }
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.playgroundOrigin;
+        deleteProviderItemsFields(normalizedMessage);
+        const splitBulkContent = splitProviderItems(normalizedMessage.content);
+        if (splitBulkContent != null) {
+          normalizedMessage.content = splitBulkContent.content;
+        }
         delete normalizedMessage.snapshotOwner;
+        delete normalizedMessage.responseFileReplay;
+        stripChatReceipt(normalizedMessage);
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
+        stripContextFields(normalizedMessage);
         const tokens = provenance?.privateTextTokens.get(String(message.messageId));
         const text = message.text;
         if (
@@ -1975,6 +2161,10 @@ export function createMessageMethods(
         upsertedCount: 0,
         upsertedIds: {} as Record<number, unknown>,
       };
+      const meiliModel = Message as Model<IMessage> &
+        Partial<Pick<SchemaWithMeiliMethods, 'prepareBulkMeiliWrite' | 'enqueueBulkMeiliSync'>>;
+      const meiliStamp = ordinary.length > 0 ? meiliModel.prepareBulkMeiliWrite?.() : null;
+      const failedOrdinary = new Set<number>();
       if (ordinary.length) {
         try {
           result = await tenantSafeBulkWrite(
@@ -1983,6 +2173,12 @@ export function createMessageMethods(
               updateOne: {
                 ...op.updateOne,
                 filter: { ...op.updateOne.filter, ...NO_BOUND_APPS },
+                update: meiliStamp
+                  ? {
+                      ...op.updateOne.update,
+                      $set: { ...op.updateOne.update.$set, ...meiliStamp },
+                    }
+                  : op.updateOne.update,
               },
             })),
             { ordered: false },
@@ -1998,7 +2194,19 @@ export function createMessageMethods(
           )
             throw error;
           result = failure.result;
-          for (const { index } of failure.writeErrors) guarded.push(ordinary[index]);
+          for (const { index } of failure.writeErrors) {
+            failedOrdinary.add(index);
+            guarded.push(ordinary[index]);
+          }
+        }
+        if (meiliStamp) {
+          const messageIds = ordinary
+            .filter((_, index) => !failedOrdinary.has(index))
+            .map((op) => op.updateOne.filter.messageId)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0);
+          if (messageIds.length > 0) {
+            meiliModel.enqueueBulkMeiliSync?.(meiliStamp._meiliIndexVersion, messageIds);
+          }
         }
       }
       // Ordinary imports stay batched; exceptional App rows are admitted one at a time.
@@ -2236,12 +2444,12 @@ export function createMessageMethods(
     };
     const claimWrite = claim && (() => claim({ user: userId, conversationId }));
     const settleOptions = {
-      new: true,
+      returnDocument: 'after',
       projection: { unfinished: 1 },
       ...(Object.keys(partPatch).length > 0 || disarmWakeup
         ? { arrayFilters: [partIdentityFilter] }
         : {}),
-    };
+    } satisfies QueryOptions;
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       /** A supplied claim is stamped BEFORE the settle write, on parts that
@@ -2892,7 +3100,7 @@ export function createMessageMethods(
            * aggregation-pipeline form this replaces. */
           { $set: { 'content.$[part].tool_call.backgroundTask.resultClaim': claimStamp } },
           {
-            new: true,
+            returnDocument: 'after',
             projection: { content: 1 },
             arrayFilters: [
               {
@@ -3017,7 +3225,7 @@ export function createMessageMethods(
       { user: userId, conversationId, messageId, content: { $type: 'array' } },
       { $unset: { 'content.$[part].tool_call.backgroundTask.resultClaim': 1 } },
       {
-        new: true,
+        returnDocument: 'after',
         projection: { content: 1 },
         arrayFilters: [
           {
@@ -3053,6 +3261,28 @@ export function createMessageMethods(
       : !remaining.some((result) => taskIds.includes(result.taskId));
   }
 
+  async function setMessageContextAnchor({
+    user,
+    messageId,
+    anchor,
+  }: {
+    user: string;
+    messageId: string;
+    anchor: IContextEntry[];
+  }): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    /** Server-written once per segment, not a turn write: no schedule claim or generation fence. */
+    const result = await Message.updateOne(
+      { messageId, user, contextAnchor: { $exists: false } },
+      { $set: { contextAnchor: anchor } },
+      { timestamps: false },
+    );
+    if (result.modifiedCount === 1) {
+      return true;
+    }
+    return (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;
+  }
+
   /**
    * Updates a message and returns sanitized fields.
    */
@@ -3064,6 +3294,12 @@ export function createMessageMethods(
     const claim = fixedScheduleClaim(deps);
     try {
       const { messageId, ...update } = message;
+      deleteProviderItemsFields(update);
+      const splitUpdateContent = splitProviderItems(update.content);
+      if (splitUpdateContent != null) {
+        update.content = splitUpdateContent.content;
+      }
+      stripChatReceipt(update);
       delete update.checkpointReservation;
       delete update.playgroundEdge;
       delete update.playgroundSequence;
@@ -3073,6 +3309,7 @@ export function createMessageMethods(
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
+      stripContextFields(update);
       const protectedFields = [
         'text',
         'content',
@@ -3257,7 +3494,7 @@ export function createMessageMethods(
       const updated = await Message.findOneAndUpdate(
         { ...identity, ...currentFilter },
         { $set: { 'subagentTask.controlReceipts': next } },
-        { new: false, projection: { messageId: 1 } },
+        { returnDocument: 'before', projection: { messageId: 1 } },
       ).lean<{ messageId: string } | null>();
       if (updated != null) return true;
     }
@@ -3503,7 +3740,7 @@ export function createMessageMethods(
         ...claimable,
       },
       { $set: { 'subagentTask.resultClaim': claim } },
-      { new: true, projection },
+      { returnDocument: 'after', projection },
     ).lean<IMessage | null>();
     if (acquired != null) {
       return { status: 'acquired', message: acquired };
@@ -5119,6 +5356,7 @@ export function createMessageMethods(
         throw new Error('Shared link changed during deletion');
       }
     }
+    await dropSharedMessage(mongoose, user, conversationId, row._id);
     const fileIds = stored ? [...sharedFileIds([stored])] : [];
     if (fileIds.length) {
       const refs = await Message.find({
@@ -5280,16 +5518,31 @@ export function createMessageMethods(
       queryFilter.$and = [...(queryFilter.$and ?? []), after];
     }
     const query = Message.find(queryFilter);
-    /** The cursor needs `_id`, so an `-_id` projection is applied after it is read. */
+    /** The cursor needs `_id` and `sortField`, so exclusions of either are applied after it is read. */
     const history = select === CLIENT_MESSAGE_SELECT;
     const tokens = select
       ? select.split(/\s+/).filter((token) => token && !(history && token === '-summary'))
       : [];
     const omitId = tokens.includes('-_id');
-    if (tokens.length > 0) {
-      query.select(
-        markerProjection(tokens.filter((token) => token !== '-_id').join(' '), witness)!,
-      );
+    const selected = tokens.filter((token) => token !== '-_id');
+    const isInclusion = selected.some((token) => !token.startsWith('+') && !token.startsWith('-'));
+    let omitSortField = false;
+    if (sortField !== '_id') {
+      if (isInclusion) {
+        if (!selected.includes(sortField) && !selected.includes(`+${sortField}`)) {
+          selected.push(sortField);
+          omitSortField = true;
+        }
+      } else if (selected.includes(`-${sortField}`)) {
+        omitSortField = true;
+      }
+    }
+    const effective =
+      omitSortField && !isInclusion
+        ? selected.filter((token) => token !== `-${sortField}`)
+        : selected;
+    if (effective.length > 0) {
+      query.select(markerProjection(effective.join(' '), witness)!);
     } else if (witness) {
       query.select(markerProjection(undefined, witness)!);
     }
@@ -5331,9 +5584,14 @@ export function createMessageMethods(
       const last = messages[messages.length - 1];
       nextCursor = formatMessageCursor(last[sortField as keyof IMessage], last._id);
     }
-    if (omitId) {
+    if (omitId || omitSortField) {
       for (const message of messages) {
-        delete (message as { _id?: unknown })._id;
+        if (omitId) {
+          delete (message as { _id?: unknown })._id;
+        }
+        if (omitSortField) {
+          delete (message as unknown as Record<string, unknown>)[sortField];
+        }
       }
     }
     return {
@@ -5455,6 +5713,7 @@ export function createMessageMethods(
     saveMessage: createCheckpointWriter(mongoose, saveMessage, deps.saveSession),
     settleCompactionSnapshot,
     bulkSaveMessages,
+    setMessageContextAnchor,
     updateToolCallResult,
     claimBackgroundToolResults,
     confirmBackgroundToolResultClaim,

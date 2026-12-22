@@ -172,6 +172,19 @@ async function maskFeedback(
   return { ...feedback, tag: await read(feedback.tag), text: await read(feedback.text) };
 }
 
+/**
+ * Whether feedback was taken back on a message whose trace recorded where it went. Removing the
+ * score sends no content, only its id, to projects that already hold it, so a policy set since
+ * the export must not keep it there. Without that record the policy still decides.
+ */
+function isRecordedRemoval({
+  feedback,
+  sampled,
+  destinationIds,
+}: Pick<SendFeedbackScoreParams, 'feedback' | 'sampled' | 'destinationIds'>): boolean {
+  return !feedback?.rating && sampled === true && destinationIds != null;
+}
+
 export async function sendFeedbackScore({
   traceId,
   scoreId: requestedScoreId,
@@ -189,17 +202,21 @@ export async function sendFeedbackScore({
 }: SendFeedbackScoreParams): Promise<void> {
   assertActive?.();
   signal?.throwIfAborted();
-  if (!traceId || destinationIds?.length === 0 || !isLangfuseTraceAllowed(appConfig, isTemporary)) {
+  if (!traceId || destinationIds?.length === 0) {
+    return;
+  }
+  const removal = isRecordedRemoval({ feedback, sampled, destinationIds });
+  if (!removal && !isLangfuseTraceAllowed(appConfig, isTemporary)) {
     return;
   }
   const mask = protectsChatTelemetry(appConfig) ? getTraceMask(appConfig) : undefined;
-  if (protectsChatTelemetry(appConfig) && mask == null) {
+  if (!removal && protectsChatTelemetry(appConfig) && mask == null) {
     return;
   }
 
   const destinationIdSet = destinationIds == null ? undefined : new Set(destinationIds);
   const destinations = (
-    await getScoreDestinations(appConfig, traceId, sampled, { centralTraceExportEnabled })
+    await getScoreDestinations(appConfig, traceId, sampled, { centralTraceExportEnabled, removal })
   ).filter(({ id }) => destinationIdSet == null || (id != null && destinationIdSet.has(id)));
   assertActive?.();
   signal?.throwIfAborted();
@@ -322,7 +339,12 @@ export async function exportBrowserFeedback(
     if (feedback?.success === false) return;
     const traceId = traceIdForMessage(message.langfuseRunId ?? message.messageId);
     const temporary = isTemporary || retentionDeadline != null;
-    if (!isLangfuseTraceAllowed(req.config, temporary)) return;
+    if (
+      !isRecordedRemoval({ feedback: feedback?.data, sampled, destinationIds }) &&
+      !isLangfuseTraceAllowed(req.config, temporary)
+    ) {
+      return;
+    }
     // The ordinary config middleware can fall back; only a strict read can permit export.
     const appConfig = await resolveStrictAppConfig(
       (options) => read({ ...options, skipRuntimeAugmentation: true }),

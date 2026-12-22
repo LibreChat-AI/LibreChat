@@ -3,7 +3,7 @@ import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 
-test('accepts a Discord ticket and revokes its channel connection from Account settings', async ({
+test('accepts a Discord ticket and revokes its channel connection from Integrations @scenario:discord-personal-consent', async ({
   page,
 }) => {
   const id = 'discord.46d5ca6d-e52c-462f-8daf-8285180c3ce1';
@@ -87,16 +87,17 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
   await (await accountButton(page)).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
-  await settings.getByRole('tab', { name: 'Account' }).click();
+  await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
   const discord = settings.getByRole('listitem').filter({ hasText: '1 connection' });
   await discord.getByRole('button', { name: 'Manage Discord connections' }).click();
   const dialog = page.getByRole('dialog', { name: 'Discord connections' });
   const row = dialog.getByRole('listitem').filter({ hasText: 'Example Guild' });
-  await expect(row.getByText('#support only')).toBeVisible();
+  await expect(row.getByText('#support', { exact: true })).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-personal.png' });
-  await row.getByRole('button', { name: 'Disconnect Example Guild, #support only' }).click();
-  await row.getByRole('button', { name: /^Confirm disconnecting Example Guild/ }).click();
+  await row.getByRole('button', { name: /^Unlink #support, Example Guild/ }).click();
+  const confirmation = page.getByRole('alertdialog', { name: /^Unlink #support, Example Guild/ });
+  await confirmation.getByRole('button', { name: 'Unlink', exact: true }).click();
   await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect(discord).toBeHidden();

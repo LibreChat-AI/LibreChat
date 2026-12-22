@@ -8,6 +8,7 @@ import type {
   ResponseCleanupIdentity,
 } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import { projectCanonicalResponseTurn } from './turnProjection';
 import { responseTenantId } from './scope';
 
@@ -29,6 +30,7 @@ export interface ResponseCompletion {
 }
 
 export interface ResponseCompletionDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   cleanupCheckpoint: (record: StoredResponseRecord, namespace: string) => Promise<void>;
   /** A prepared result is a proposal; only exact canonical drain permits its promotion. */
@@ -343,7 +345,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
         record.responseId,
         record.revision,
         receipt,
-        projectCanonicalResponseTurn(record, receipt),
+        projectCanonicalResponseTurn(record, receipt, deps.getFileCipher),
       );
       current = result.ok ? result.record : await deps.storage.read(record, record.responseId);
     } catch (error) {
@@ -410,7 +412,8 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
     }
     if (!current || !sameExecution(record, current, receipt))
       throw new Error('Response terminal receipt publication conflicted');
-    if (terminal(current)) return finish(current);
+    // The run's own output can land here after its time limit; it then ends the response.
+    if (terminal(current) || (!prepared && current.preparedTerminal)) return finish(current);
     throw new Error('Response terminal receipt publication conflicted');
   }
   return {
@@ -418,7 +421,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
     stageAndFinish,
     async prepare(record, receipt) {
       assertReceipt(record, receipt);
-      projectCanonicalResponseTurn(record, receipt);
+      projectCanonicalResponseTurn(record, receipt, deps.getFileCipher);
       try {
         const staged = await deps.storage.prepareTerminal(
           record,

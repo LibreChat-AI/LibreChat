@@ -40,6 +40,7 @@ jest.mock('@librechat/client', () => ({
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
+  MorphIcon: () => null,
 }));
 
 beforeAll(initEnglish);
@@ -49,8 +50,6 @@ jest.mock('lucide-react', () => ({
   CheckCircle2: () => null,
   ChevronDown: () => null,
   Clock3: () => null,
-  Maximize2: () => null,
-  Minimize2: () => null,
   XCircle: () => null,
 }));
 

@@ -135,7 +135,6 @@ const mockCanAuthorSkillFiles = jest.fn(
 );
 const mockGetSkillToolDeps = jest.fn(() => ({}));
 const mockBuildAgentScopedContext = jest.fn().mockResolvedValue(new Map());
-const mockBuildAgentContextAttachmentsByAgentId = jest.fn().mockReturnValue(new Map());
 const mockBuildInlineMemoryContext = jest.fn().mockResolvedValue('');
 const mockApplyContextToAgent = jest.fn().mockResolvedValue(undefined);
 const mockResponsesUsage = {
@@ -212,12 +211,47 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
   prepare: (...args) => mockPrepareKeyGrant(...args),
 }));
 
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
+
 jest.mock('@librechat/api', () => ({
+  createRemoteAgentPorts: (wiring) =>
+    jest.requireActual('@librechat/api').createRemoteAgentPorts(wiring, require('@librechat/api')),
+  createRemoteAgentExecutor: (deps) =>
+    jest.requireActual('@librechat/api').createRemoteAgentExecutor(deps, require('@librechat/api')),
+  admitRemoteAgentRun: (...args) =>
+    jest.requireActual('@librechat/api').admitRemoteAgentRun(...args, require('@librechat/api')),
+  createRemoteRun: (...args) =>
+    jest.requireActual('@librechat/api').createRemoteRun(...args, require('@librechat/api')),
+  createCachedTokenCounter: jest.fn(async () => () => 1),
+  createRemoteToolOptions: (...args) =>
+    jest.requireActual('@librechat/api').createRemoteToolOptions(...args),
+  createRemoteUsageSettlement: (...args) =>
+    jest
+      .requireActual('@librechat/api')
+      .createRemoteUsageSettlement(...args, require('@librechat/api')),
+  setUpRemoteAgentRun: (...args) =>
+    jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, require('@librechat/api')),
+  createPrivateTextCipher: (...args) =>
+    jest.requireActual('@librechat/api').createPrivateTextCipher(...args),
+  discoverRemoteHandoffs: (...args) =>
+    jest.requireActual('@librechat/api').discoverRemoteHandoffs(...args, require('@librechat/api')),
+  resolveRemoteSubagents: (...args) =>
+    jest.requireActual('@librechat/api').resolveRemoteSubagents(...args, {
+      setUpSubagents: require('@librechat/api').setUpSubagents,
+      context: {
+        buildAgentScopedContext: (...given) => mockBuildAgentScopedContext(...given),
+        buildInlineMemoryContext: (...given) => mockBuildInlineMemoryContext(...given),
+        applyContextToAgent: (...given) => mockApplyContextToAgent(...given),
+      },
+    }),
+  createMarketplaceAwareAgentLoader: (...args) =>
+    jest.requireActual('@librechat/api').createMarketplaceAwareAgentLoader(...args),
   isGranted: (...args) => mockIsGranted(...args),
   createKeyRunRecorder: jest.requireActual('@librechat/api').createKeyRunRecorder,
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
+  projectReaderFor: () => async () => null,
   createApiModelCallbacks: (...args) =>
     jest.requireActual('@librechat/api').createApiModelCallbacks(...args),
   createGeneratedFileQueue: (...args) =>
@@ -247,8 +281,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createResponseAccountingSnapshot(...args),
   withResponsePersistenceErrors: (...args) =>
     jest.requireActual('@librechat/api').withResponsePersistenceErrors(...args),
-  prepareResponseRunPrompt: (...args) =>
-    jest.requireActual('@librechat/api').prepareResponseRunPrompt(...args),
+  prepareRemoteResponsePrompt: (...args) =>
+    jest.requireActual('@librechat/api').prepareRemoteResponsePrompt(...args),
   createFileProvisionRecovery: () =>
     jest.requireActual('@librechat/api').createFileProvisionRecovery(),
   ...jest.requireActual('../../../../../packages/api/src/agents/responses/persistence'),
@@ -309,6 +343,7 @@ jest.mock('@librechat/api', () => ({
   createTerminalRunErrorObserver: (...args) =>
     jest.requireActual('@librechat/api').createTerminalRunErrorObserver(...args),
   buildInitialToolSessions: jest.fn().mockReturnValue(mockInitialSessions),
+  primeInvokedSkillsForProfiles: jest.fn(async () => ({})),
   applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
   buildRunToolSet: jest.fn().mockReturnValue(new Set()),
   /** No fixture declares a caller-executed tool, so the handoff stays inert. */
@@ -329,31 +364,16 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').resolveAdmittedCodeEnvironmentDecision(...args),
   resolvePersistableCodeEnvironmentDecision: (...args) =>
     jest.requireActual('@librechat/api').resolvePersistableCodeEnvironmentDecision(...args),
-  createMCPRuntimeRequestBody: ({
-    messageId,
-    conversationId,
-    parentMessageId,
-    codeEnvironmentMode,
-    codeWorkspaces,
-  }) => ({
-    messageId,
-    conversationId,
-    ...(codeEnvironmentMode !== undefined && { codeEnvironmentMode }),
-    ...(codeWorkspaces !== undefined && { codeWorkspaces }),
-    ...(parentMessageId !== undefined && {
-      parentMessageId: parentMessageId ?? '00000000-0000-0000-0000-000000000000',
-    }),
-  }),
+  createMCPRuntimeRequestBody: (...args) =>
+    jest.requireActual('@librechat/api').createMCPRuntimeRequestBody(...args),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
-  buildAgentContextAttachmentsByAgentId: (...args) =>
-    mockBuildAgentContextAttachmentsByAgentId(...args),
   scopeSkillIds: jest.fn().mockImplementation((ids) => ids),
   resolveAgentScopedSkillIds: jest
     .fn()
     .mockImplementation(({ accessibleSkillIds }) => accessibleSkillIds),
   loadSkillStates: jest.fn().mockResolvedValue({ skillStates: {}, defaultActiveOnShare: false }),
-  createSafeUser: jest.fn().mockReturnValue({ id: 'user-123' }),
+  createSafeUser: jest.fn(jest.requireActual('@librechat/api').createSafeUser),
   assertAgentModelAllowed: jest.fn().mockResolvedValue(undefined),
   initializeAgent: jest.fn().mockResolvedValue({
     id: 'agent-123',
@@ -377,7 +397,7 @@ jest.mock('@librechat/api', () => ({
       userMCPAuthMap: undefined,
     };
   }),
-  resolveSubagentGraphs: jest.fn().mockResolvedValue(undefined),
+  setUpSubagents: jest.fn().mockResolvedValue(undefined),
   getBalanceConfig: mockGetBalanceConfig,
   getTransactionsConfig: mockGetTransactionsConfig,
   recordCollectedUsage: mockRecordCollectedUsage,
@@ -430,22 +450,6 @@ jest.mock('@librechat/api', () => ({
   hasModelBoundContentProtection: mockHasModelBoundContentProtection,
   isContentFilterError: jest.fn((error) => error?.code === 'content_filter_block'),
   getSafeErrorMetadata: mockGetSafeErrorMetadata,
-  /** Mirrors the real helper's contract: generic copy under content protection, otherwise the
-   *  provider's own message. Stripping of LangChain's docs URL is covered in its own unit test. */
-  getUserFacingProviderError: (error, protectionEnabled) => {
-    const { AgentModelPolicyError, AgentRunBalanceError, PreflightError, MCP_NOT_READY_MESSAGE } =
-      jest.requireActual('@librechat/api');
-    if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
-      return error.message;
-    }
-    if (error instanceof PreflightError) {
-      return MCP_NOT_READY_MESSAGE;
-    }
-    if (protectionEnabled) {
-      return 'An error occurred while processing the request';
-    }
-    return error instanceof Error ? error.message : 'An error occurred';
-  },
   contentFilterBlockResponse: jest.fn().mockReturnValue({
     error: 'content_filter_block',
     message: 'Submitted content was blocked.',
@@ -458,6 +462,10 @@ jest.mock('@librechat/api', () => ({
   }),
   emitResponseCreated: jest.fn(),
   createResponseContext: jest.fn().mockReturnValue({ responseId: 'resp_123' }),
+  prepareResponseReasoningPrompt: (...args) =>
+    jest.requireActual('@librechat/api').prepareResponseReasoningPrompt(...args),
+  handleResponseReasoningFailure: (...args) =>
+    jest.requireActual('@librechat/api').handleResponseReasoningFailure(...args),
   createResponseTracker: jest.fn().mockReturnValue({
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
@@ -674,13 +682,17 @@ const mockBulkInsertTransactions = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('~/server/services/Agents/balance', () => ({
   admit: jest.fn().mockResolvedValue(undefined),
+  takeDecision: jest.fn().mockResolvedValue(undefined),
   admitBackground: jest.fn(),
 }));
 
 jest.mock('~/models', () => ({
+  stampConvoLastResponse: jest.fn(),
   getAgent: jest.fn().mockResolvedValue({ id: 'agent-123', name: 'Test Agent' }),
+  getAgentWithVersionCount: jest.fn(),
   getProjectFiles: jest.fn(),
   getFiles: jest.fn(),
+  getOwnedFiles: jest.fn(),
   getMessages: jest.fn().mockResolvedValue([]),
   getMessage: jest.fn().mockResolvedValue(null),
   saveMessage: jest.fn().mockImplementation(async (_context, message) => ({ ...message })),
@@ -746,6 +758,35 @@ describe('createResponse controller', () => {
     };
   });
 
+  it.each([false, true])(
+    'passes the authenticated user to model header resolution (stream=%s)',
+    async (stream) => {
+      const api = require('@librechat/api');
+      const actual = jest.requireActual('@librechat/api');
+      req.user.email = 'principal@example.org';
+      req.user.federatedTokens = { access_token: 'private-token-canary' };
+      req.body.user = 'caller@example.org';
+      req.body.stream = stream;
+      api.validateResponseRequest.mockImplementationOnce(actual.validateResponseRequest);
+      mockCreateAgentRunEnvelope.mockImplementationOnce(actual.createAgentRunEnvelope);
+
+      await createResponse(req, res);
+
+      const [run] = api.createRun.mock.calls[0];
+      expect(
+        actual.resolveModelHeaders({
+          headers: { 'X-User-Email': '{{LIBRECHAT_USER_EMAIL}}' },
+          user: run.user,
+        }),
+      ).toEqual({ 'X-User-Email': req.user.email });
+      const envelope = mockCreateAgentRunEnvelope.mock.results[0].value;
+      expect(envelope.principal).toEqual({ userId: req.user.id });
+      const serialized = JSON.stringify(envelope);
+      expect(serialized).not.toContain(req.user.email);
+      expect(serialized).not.toContain(req.user.federatedTokens.access_token);
+    },
+  );
+
   it.each([
     [true, true],
     [false, true],
@@ -802,7 +843,7 @@ describe('createResponse controller', () => {
     expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
       res,
       403,
-      'An error occurred while processing the request',
+      'An error occurred while processing the request. (Response id: resp_mock-123)',
       'invalid_request',
     );
   });
@@ -990,7 +1031,13 @@ describe('createResponse controller', () => {
         expect.objectContaining({ messageId: 'stored-assistant', content: storedContent }),
       ]),
     );
-    expect(formatAgentMessages).toHaveBeenCalledWith(stripped, {}, expect.anything());
+    expect(formatAgentMessages).toHaveBeenCalledWith(
+      stripped,
+      {},
+      expect.anything(),
+      undefined,
+      undefined,
+    );
   });
 
   it.each([false, true])(
@@ -1149,7 +1196,9 @@ describe('createResponse controller', () => {
     expect(mockApplyContextToAgent).toHaveBeenCalledWith(
       expect.objectContaining({
         agent,
-        sharedRunContext: expect.stringContaining(memoryInstructions),
+        runContext: expect.objectContaining({
+          memory: expect.stringContaining(memoryInstructions),
+        }),
       }),
     );
     expect(require('~/models').getFormattedMemories).toHaveBeenCalledWith({
@@ -1158,8 +1207,8 @@ describe('createResponse controller', () => {
     });
   });
 
-  it('resolves saved graph subagents for remote Responses API runs', async () => {
-    const { initializeAgent, resolveSubagentGraphs } = require('@librechat/api');
+  it.each(['graph', 'explicit'])('loads %s subagents', async (kind) => {
+    const { initializeAgent, setUpSubagents } = require('@librechat/api');
     const primaryConfig = {
       id: 'agent-123',
       model: 'claude-3',
@@ -1170,7 +1219,9 @@ describe('createResponse controller', () => {
       agentContextAttachments: [],
       subagents: {
         enabled: true,
-        graphs: [{ type: 'team', agent_ids: ['agent-123'], edges: [] }],
+        ...(kind === 'graph'
+          ? { graphs: [{ type: 'team', agent_ids: ['agent-123'], edges: [] }] }
+          : { allowSelf: false, agent_ids: ['agent-graph-member'] }),
       },
     };
     initializeAgent.mockResolvedValueOnce(primaryConfig);
@@ -1179,32 +1230,63 @@ describe('createResponse controller', () => {
       endpointTokenConfig: { 'custom-model': { prompt: 7 } },
       agentContextAttachments: [{ file_id: 'member-file' }],
     };
-    resolveSubagentGraphs.mockImplementationOnce(async ({ rootConfigs }, deps) => {
-      rootConfigs[0].subagentGraphConfigs = [
-        { definition: { type: 'team' }, memberConfigs: [memberConfig] },
-      ];
-      deps.onAgentInitialized(memberConfig.id, memberConfig, memberConfig);
+    setUpSubagents.mockImplementationOnce(async ({ rootConfigs, agentToolContexts }, host) => {
+      const register = () =>
+        agentToolContexts.set(
+          memberConfig.id,
+          host.buildAgentToolContext({ agent: memberConfig, config: memberConfig }),
+        );
+      if (kind === 'graph') {
+        rootConfigs[0].subagentGraphConfigs = [
+          { definition: { type: 'team' }, memberConfigs: [memberConfig] },
+        ];
+        register();
+      } else {
+        rootConfigs[0].lazySubagentConfigs = [
+          {
+            id: memberConfig.id,
+            resolve: async () => {
+              await host.admitAgent(memberConfig);
+              register();
+              return memberConfig;
+            },
+          },
+        ];
+        require('@librechat/api').createRun.mockResolvedValueOnce({
+          processStream: async () => {
+            expect(mockApplyContextToAgent).not.toHaveBeenCalledWith(
+              expect.objectContaining({ agentId: memberConfig.id }),
+            );
+            await rootConfigs[0].lazySubagentConfigs[0].resolve();
+          },
+        });
+      }
     });
     req.config.endpoints.agents.capabilities = ['subagents'];
 
     await createResponse(req, res);
 
-    expect(resolveSubagentGraphs).toHaveBeenCalledWith(
+    expect(setUpSubagents).toHaveBeenCalledWith(
       expect.objectContaining({
-        primaryConfig,
         rootConfigs: [primaryConfig],
         signal: mockExecution.signal,
-        resourceType: ResourceType.REMOTE_AGENT,
-        memoryAvailable: true,
+        access: expect.objectContaining({ memoryAvailable: true }),
+        routing: expect.objectContaining({
+          describe: expect.any(Function),
+          place: expect.any(Function),
+          settleExecution: expect.any(Function),
+          getToolContext: expect.any(Function),
+        }),
       }),
-      expect.objectContaining({ getAgent: expect.any(Function) }),
+      expect.objectContaining({
+        loadAgent: expect.any(Function),
+        getAppConfig: expect.any(Function),
+      }),
     );
-    expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith([
-      primaryConfig,
-      memberConfig,
-    ]);
     expect(mockBuildAgentScopedContext).toHaveBeenCalledWith(
-      expect.objectContaining({ agentIds: ['agent-123', 'agent-graph-member'] }),
+      expect.objectContaining({
+        agentIds: kind === 'graph' ? [primaryConfig.id, memberConfig.id] : [memberConfig.id],
+      }),
     );
     expect(mockApplyContextToAgent).toHaveBeenCalledWith(
       expect.objectContaining({ agent: memberConfig, agentId: 'agent-graph-member' }),
@@ -1314,9 +1396,6 @@ describe('createResponse controller', () => {
       'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
       toolError,
     );
-    expect(
-      require('~/server/services/ToolService').isFatalAgentInitializationError,
-    ).toHaveBeenCalledWith(toolError, { signal: loadAgentTools.mock.calls.at(-1)[0].signal });
   });
 
   /** As a run's tool load does when the warehouse server needs its owner to sign in again. */
@@ -1355,8 +1434,42 @@ describe('createResponse controller', () => {
       },
       mcp: [outcome],
     });
+    expect(api.primeInvokedSkillsForProfiles).not.toHaveBeenCalled();
+    expect(mockBuildAgentScopedContext).not.toHaveBeenCalled();
+    expect(mockBuildInlineMemoryContext).not.toHaveBeenCalled();
     expect(api.setupStreamingResponse).not.toHaveBeenCalled();
     expect(api.createRun).not.toHaveBeenCalled();
+  });
+
+  it('names an MCP server that a subagent loaded during the run went without', async () => {
+    const api = require('@librechat/api');
+    const actual = jest.requireActual('@librechat/api');
+    const child = { id: 'agent-child' };
+    api.initializeAgent.mockResolvedValueOnce({
+      id: 'agent-123',
+      model_parameters: {},
+      toolRegistry: {},
+      edges: [],
+      agentContextAttachments: [],
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child.id] },
+    });
+    api.setUpSubagents.mockImplementationOnce(async (_params, host) => {
+      api.createRun.mockResolvedValueOnce({
+        processStream: async () => {
+          const context = actual.getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+          actual.noteMCPLoadFailure(context, 'warehouse', { reason: 'oauth_required' });
+          actual.endMCPLoad(context, child.id, [{ server: 'warehouse', listed: false }]);
+          await host.admitAgent(child);
+        },
+      });
+    });
+    req.config.endpoints.agents.capabilities = ['subagents'];
+
+    await createResponse(req, res);
+
+    expect(api.buildAggregatedResponse.mock.calls.at(-1)[0]).toMatchObject({
+      mcp: [{ ...outcome, agentId: child.id, skipped: true }],
+    });
   });
 
   it('runs without an MCP server that is not ready, and names it on the Response', async () => {
@@ -1398,6 +1511,126 @@ describe('createResponse controller', () => {
     expect(api.createRun).not.toHaveBeenCalled();
   });
 
+  /* The shared executor must keep this route's own order: where a run is refused decides what has
+   * been read and whether the caller already holds an open stream. */
+  describe('order of the steps before the model call', () => {
+    let steps;
+    const step =
+      (name, value) =>
+      async (...args) => {
+        steps.push(name);
+        return typeof value === 'function' ? value(...args) : value;
+      };
+
+    beforeEach(() => {
+      const api = require('@librechat/api');
+      steps = [];
+      api.validateResponseRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', input: 'Hello', stream: true },
+      });
+      api.initializeAgent.mockResolvedValueOnce({
+        id: 'agent-123',
+        model: 'claude-3',
+        model_parameters: {},
+        toolRegistry: {},
+        edges: [],
+        memoryToolsRegistered: true,
+      });
+      api.primeInvokedSkillsForProfiles.mockImplementationOnce(step('skills', {}));
+      mockBuildAgentScopedContext.mockImplementationOnce(step('files', new Map()));
+      mockBuildInlineMemoryContext.mockImplementationOnce(
+        jest.requireActual('@librechat/api').buildInlineMemoryContext,
+      );
+      require('~/models').getFormattedMemories.mockImplementationOnce(
+        step('memories', { withKeys: 'likes blue', withoutKeys: 'likes blue' }),
+      );
+      require('~/server/services/Agents/balance').admit.mockImplementationOnce(step('balance'));
+      api.setupStreamingResponse.mockImplementationOnce(() => steps.push('stream'));
+      api.createRun.mockImplementationOnce(
+        step('model', { processStream: jest.fn().mockResolvedValue(undefined) }),
+      );
+    });
+
+    /** One-time steps a refused run never reached must not answer the next test. */
+    afterEach(() => {
+      const api = require('@librechat/api');
+      const admit = require('~/server/services/Agents/balance').admit;
+      const { getFormattedMemories } = require('~/models');
+      for (const [mock, value] of [
+        [api.primeInvokedSkillsForProfiles, {}],
+        [mockBuildAgentScopedContext, new Map()],
+        [mockBuildInlineMemoryContext, ''],
+        [mockApplyContextToAgent, undefined],
+        [getFormattedMemories, { withKeys: '', withoutKeys: '' }],
+        [api.createRun, { processStream: jest.fn().mockResolvedValue(undefined) }],
+        [admit, undefined],
+      ]) {
+        mock.mockReset().mockResolvedValue(value);
+      }
+      api.setupStreamingResponse.mockReset();
+    });
+
+    it('checks the balance first and opens the stream only after files and memories have been read', async () => {
+      mockApplyContextToAgent.mockImplementationOnce(step('instructions'));
+
+      await createResponse(req, res);
+
+      expect(steps).toEqual([
+        'balance',
+        'skills',
+        'files',
+        'memories',
+        'instructions',
+        'stream',
+        'model',
+      ]);
+    });
+
+    it('has read nothing when the balance refuses the run', async () => {
+      const { AgentRunBalanceError } = jest.requireActual('@librechat/api');
+      const refuse = () => {
+        throw new AgentRunBalanceError();
+      };
+      require('~/server/services/Agents/balance')
+        .admit.mockReset()
+        .mockImplementationOnce(step('balance', refuse));
+
+      await createResponse(req, res);
+
+      expect(steps).toEqual(['balance']);
+      expect(require('@librechat/api').sendResponsesErrorResponse.mock.calls[0][1]).toBe(429);
+    });
+
+    it('runs without memories when they cannot be read', async () => {
+      const fail = () => {
+        throw new Error('memories unavailable');
+      };
+      require('~/models')
+        .getFormattedMemories.mockReset()
+        .mockImplementationOnce(step('memories', fail));
+
+      await createResponse(req, res);
+
+      expect(steps).toEqual(['balance', 'skills', 'files', 'memories', 'stream', 'model']);
+      expect(mockApplyContextToAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ runContext: { memory: '', agentFiles: undefined } }),
+      );
+      expect(require('@librechat/api').sendResponsesErrorResponse).not.toHaveBeenCalled();
+    });
+
+    it('answers a context that cannot be built with an error status', async () => {
+      const fail = () => {
+        throw new Error('instructions unavailable');
+      };
+      mockApplyContextToAgent.mockImplementationOnce(step('instructions', fail));
+
+      await createResponse(req, res);
+
+      expect(steps).toEqual(['balance', 'skills', 'files', 'memories', 'instructions']);
+      expect(require('@librechat/api').sendResponsesErrorResponse.mock.calls[0][1]).toBe(500);
+    });
+  });
+
   it('holds the balance reservation until the run settles, then releases it', async () => {
     const balance = require('~/server/services/Agents/balance');
     const release = jest.fn(async () => undefined);
@@ -1407,6 +1640,129 @@ describe('createResponse controller', () => {
 
     expect(require('@librechat/api').createRun).toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the balance reservation when the context cannot be built', async () => {
+    const api = require('@librechat/api');
+    const release = jest.fn(async () => undefined);
+    require('~/server/services/Agents/balance').admit.mockResolvedValueOnce({
+      reservationId: 'hold',
+      release,
+    });
+    mockApplyContextToAgent.mockRejectedValueOnce(new Error('instructions unavailable'));
+
+    await createResponse(req, res);
+
+    expect(api.createRun).not.toHaveBeenCalled();
+    expect(api.sendResponsesErrorResponse.mock.calls[0][1]).toBe(500);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  /** A run keeps its key's record, MCP connections, grants and more per request object. */
+  it.each([false, true])(
+    'gives every helper the request object the route received (stream=%s)',
+    async (stream) => {
+      const api = require('@librechat/api');
+      const modules = {
+        ...api,
+        ...require('~/server/services/ToolService'),
+        ...require('~/server/controllers/agents/callbacks'),
+        ...require('~/server/services/Agents/balance'),
+        prepareGrant: mockPrepareKeyGrant,
+        ...require('~/server/services/MCP'),
+        buildScopedContext: mockBuildAgentScopedContext,
+        buildMemory: mockBuildInlineMemoryContext,
+        isGranted: mockIsGranted,
+      };
+      req.body.stream = stream;
+      api.validateResponseRequest.mockImplementationOnce(
+        jest.requireActual('@librechat/api').validateResponseRequest,
+      );
+      api.initializeAgent.mockImplementationOnce(async (params) => {
+        await params.loadTools({ tools: [], model: 'gpt-4', agentId: 'agent-123' });
+        return {
+          id: 'agent-123',
+          model: 'gpt-4',
+          model_parameters: {},
+          toolRegistry: {},
+          edges: [{ from: 'agent-123', to: 'agent-child' }],
+        };
+      });
+
+      await createResponse(req, res);
+
+      const isRequest = (value) =>
+        value != null && typeof value === 'object' && 'config' in value && 'body' in value;
+      const given = new Set();
+      for (const [name, helper] of Object.entries(modules)) {
+        for (const args of helper?.mock?.calls ?? []) {
+          for (const arg of args) {
+            const received = isRequest(arg) ? arg : arg?.req;
+            if (received == null) continue;
+            expect(received).toBe(req);
+            given.add(name);
+          }
+        }
+      }
+      expect([...given]).toEqual(
+        expect.arrayContaining([
+          'admit',
+          'prepareGrant',
+          'isGranted',
+          'loadAgentTools',
+          'buildScopedContext',
+          'discoverConnectedAgents',
+          'resolveConfigServers',
+          stream ? 'createResponsesToolEndCallback' : 'createToolEndCallback',
+        ]),
+      );
+    },
+  );
+
+  it('refuses a run of a disabled marketplace copy', async () => {
+    const api = require('@librechat/api');
+    const copy = { id: 'agent-123', marketplace: { disabled: true } };
+    require('~/models').getAgent.mockResolvedValueOnce(copy);
+
+    await createResponse(req, res);
+
+    expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+      res,
+      404,
+      'Agent not found: agent-123',
+      'not_found',
+      'model_not_found',
+    );
+    expect(api.initializeAgent).not.toHaveBeenCalled();
+    expect(api.createRun).not.toHaveBeenCalled();
+  });
+
+  it('hides a disabled marketplace copy from handoffs and subagents', async () => {
+    const api = require('@librechat/api');
+    const db = require('~/models');
+    const copy = { id: 'agent-child', version: 2, marketplace: { disabled: true } };
+    db.getAgentWithVersionCount.mockResolvedValueOnce(copy);
+    api.initializeAgent.mockResolvedValueOnce({
+      id: 'agent-123',
+      model_parameters: {},
+      toolRegistry: {},
+      edges: [{ from: 'agent-123', to: copy.id }],
+      subagents: { enabled: true, allowSelf: false, agent_ids: [copy.id] },
+    });
+    const discovered = {};
+    api.discoverConnectedAgents.mockImplementationOnce(async (_params, deps) => {
+      db.getAgent.mockResolvedValueOnce(copy);
+      discovered.handoff = await deps.getAgent({ id: copy.id });
+      return { agentConfigs: new Map(), edges: [], userMCPAuthMap: undefined };
+    });
+    api.setUpSubagents.mockImplementationOnce(async (_params, host) => {
+      discovered.subagent = await host.loadAgent(copy.id);
+    });
+    req.config.endpoints.agents.capabilities = ['subagents'];
+
+    await createResponse(req, res);
+
+    expect(discovered).toEqual({ handoff: null, subagent: null });
   });
 
   it('returns the resource recovery status and code before model invocation', async () => {
@@ -1452,6 +1808,7 @@ describe('createResponse controller', () => {
 
     expect(api.getLangfuseTraceMessageFields).toHaveBeenCalledWith(req.config, 'resp_mock-123', {
       isTemporary: false,
+      agentId: 'agent-123',
     });
     expect(saveMessage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-123' }),
@@ -1493,6 +1850,31 @@ describe('createResponse controller', () => {
       expect.anything(),
     );
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ store: true }));
+  });
+
+  it('hands MCP the same parent message its reply is saved with', async () => {
+    const api = require('@librechat/api');
+    const db = require('~/models');
+    api.validateResponseRequest.mockReturnValueOnce({ request: { ...req.body, store: true } });
+    api.convertInputToMessages.mockReturnValueOnce([
+      { role: 'user', content: 'Hello', messageId: 'input-chain' },
+    ]);
+
+    await createResponse(req, res);
+
+    const requestBody = {
+      messageId: 'resp_mock-123',
+      conversationId: expect.any(String),
+      parentMessageId: 'input-chain',
+      codeEnvironmentMode: 'without_attached',
+    };
+    expect(api.initializeAgent.mock.calls.at(-1)[0].requestBody).toEqual(requestBody);
+    expect(api.createRun.mock.calls.at(-1)[0].requestBody).toEqual(requestBody);
+    expect(db.saveMessage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ messageId: 'resp_mock-123', parentMessageId: 'input-chain' }),
+      expect.anything(),
+    );
   });
 
   it('continues a stored response ID in its owner-scoped conversation', async () => {
@@ -1614,6 +1996,7 @@ describe('createResponse controller', () => {
       expect(api.createRun).toHaveBeenCalledWith(expect.objectContaining({ isTemporary: true }));
       expect(api.getLangfuseTraceMessageFields).toHaveBeenCalledWith(req.config, 'resp_mock-123', {
         isTemporary: true,
+        agentId: 'agent-123',
       });
     },
   );
@@ -1649,11 +2032,25 @@ describe('createResponse controller', () => {
         });
       }
       expect(api.announceReply).toHaveBeenCalledWith(
-        db,
+        expect.objectContaining({ stampConvoLastResponse: db.stampConvoLastResponse }),
         expect.objectContaining({ reply: savedResponse }),
       );
     },
   );
+
+  it('checks the title of a stored turn against the deployment’s filters', async () => {
+    const api = require('@librechat/api');
+    req.config.filters = { conversationTitles: { pii: { starterPatterns: ['us_ssn'] } } };
+    api.validateResponseRequest.mockReturnValueOnce({ request: { ...req.body, store: true } });
+
+    await createResponse(req, res);
+
+    expect(mockResolveConversationTitle).toHaveBeenCalledWith({
+      filters: req.config.filters,
+      candidate: 'Test Agent',
+      fallback: 'New Chat',
+    });
+  });
 
   it('folds a leading developer message into the agent instructions', async () => {
     const api = require('@librechat/api');
@@ -1757,6 +2154,7 @@ describe('createResponse controller', () => {
           requestBody: {
             messageId: 'resp_mock-123',
             conversationId: expect.any(String),
+            parentMessageId: expect.any(String),
             codeEnvironmentMode: 'without_attached',
           },
         }),
@@ -2660,12 +3058,15 @@ describe('createResponse controller', () => {
       const errorLog = logger.error.mock.calls.find(
         ([message]) => message === '[Responses API] Error:',
       );
-      expect(errorLog).toEqual(['[Responses API] Error:', { type: 'Error', status: 502 }]);
+      expect(errorLog).toEqual([
+        '[Responses API] Error:',
+        { type: 'Error', status: 502, responseId: 'resp_mock-123' },
+      ]);
       expect(JSON.stringify(errorLog)).not.toContain(rawValue);
       expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
         res,
         500,
-        'An error occurred while processing the request',
+        'An error occurred while processing the request. (Response id: resp_mock-123)',
         'server_error',
       );
       expect(JSON.stringify(api.sendResponsesErrorResponse.mock.calls)).not.toContain(rawValue);
@@ -2708,14 +3109,15 @@ describe('createResponse controller', () => {
             errorOrigin: 'model_provider',
             errorType: '503',
             traceId: 'da34f2d846b1b1b770afe89e670770d5',
+            responseId: 'resp_mock-123',
+            providerCode: 'ERR_REMOTE',
           },
         ]);
         expect(JSON.stringify(errorLog)).not.toContain(rawValue);
-        expect(JSON.stringify(errorLog)).not.toContain('ERR_REMOTE');
       },
     );
 
-    it('preserves the legacy provider error when protection is inactive', async () => {
+    it('keeps the text of our own failure out of the JSON answer when protection is inactive', async () => {
       const api = require('@librechat/api');
       const rawValue = 'LEGACY-RESPONSES-PROVIDER-ERROR';
       api.createRun.mockRejectedValueOnce(
@@ -2727,7 +3129,7 @@ describe('createResponse controller', () => {
       expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
         res,
         500,
-        rawValue,
+        'An error occurred while processing the request. (Response id: resp_mock-123)',
         'server_error',
         'ERR_LEGACY_REMOTE',
         expect.anything(),
@@ -2737,21 +3139,24 @@ describe('createResponse controller', () => {
     it.each([
       ['a management-only prompt', { prompts: { pii: {} } }],
       ['an inert message', { messages: { pii: { starterPatterns: [] } } }],
-    ])('preserves the legacy provider error for %s policy', async (_policy, filters) => {
-      const api = require('@librechat/api');
-      const rawValue = 'LEGACY-RESPONSES-CONFIGURED-PROVIDER-ERROR';
-      req.config.filters = filters;
-      api.createRun.mockRejectedValueOnce(new Error(rawValue));
+    ])(
+      'keeps the text of our own failure out of the JSON answer for %s policy',
+      async (_policy, filters) => {
+        const api = require('@librechat/api');
+        const rawValue = 'LEGACY-RESPONSES-CONFIGURED-PROVIDER-ERROR';
+        req.config.filters = filters;
+        api.createRun.mockRejectedValueOnce(new Error(rawValue));
 
-      await createResponse(req, res);
+        await createResponse(req, res);
 
-      expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
-        res,
-        500,
-        rawValue,
-        'server_error',
-      );
-    });
+        expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+          res,
+          500,
+          'An error occurred while processing the request. (Response id: resp_mock-123)',
+          'server_error',
+        );
+      },
+    );
 
     it('logs bounded metadata for tool callback failures', async () => {
       const api = require('@librechat/api');
@@ -2862,6 +3267,53 @@ describe('createResponse controller', () => {
         models.getConvo.mock.invocationCallOrder[0],
       );
       expect(api.initializeAgent).toHaveBeenCalled();
+    });
+
+    it('seeds the files of skills that earlier turns used, on every code route of the run', async () => {
+      const api = require('@librechat/api');
+      const models = require('~/models');
+      const codeExecutionContext = { executionProfile: 'default', codeSessionKey: 'code' };
+      const skillSessions = new Map([['code', { session_id: 'skills', files: [] }]]);
+      models.getMessages.mockResolvedValueOnce([
+        {
+          messageId: 'question',
+          isCreatedByUser: true,
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+          text: 'Hi',
+        },
+        { messageId: 'resp_abc', parentMessageId: 'question', text: 'Hello' },
+      ]);
+      models.getMessage.mockResolvedValueOnce({
+        messageId: 'resp_abc',
+        conversationId: 'thread',
+        isCreatedByUser: false,
+      });
+      models.getConvo.mockResolvedValueOnce({ conversationId: 'thread' });
+      api.initializeAgent.mockResolvedValueOnce({
+        ...(await api.initializeAgent()),
+        codeEnvAvailable: true,
+        codeExecutionContext,
+      });
+      api.primeInvokedSkillsForProfiles.mockResolvedValueOnce({ initialSessions: skillSessions });
+      api.validateResponseRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', input: 'Hello', previous_response_id: 'resp_abc' },
+      });
+
+      await createResponse(req, res);
+
+      expect(api.primeInvokedSkillsForProfiles).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          req,
+          payload: [
+            expect.objectContaining({ messageId: 'question' }),
+            expect.objectContaining({ messageId: 'resp_abc' }),
+          ],
+          executionProfiles: [{ codeExecutionContext, codeSessionKeys: ['code'] }],
+        }),
+      );
+      expect(api.buildInitialToolSessions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ skillSessions }),
+      );
     });
 
     it('keeps Project-unavailable errors as Responses not-found responses', async () => {
@@ -3018,6 +3470,189 @@ describe('createResponse controller', () => {
 
   describe('remote-agent file authorization', () => {
     it.each([false, true])(
+      'passes document bytes to the configured provider (stream=%s)',
+      async (stream) => {
+        const api = require('@librechat/api');
+        const actual = jest.requireActual('@librechat/api');
+        const agents = require('@librechat/agents');
+        const payload = { filename: 'notes.txt', file_data: 'data:text/plain;base64,d29ya3M=' };
+        req.body.stream = stream;
+        req.body.input = [
+          {
+            role: 'user',
+            content: [
+              { type: 'input_text', text: 'read' },
+              { type: 'input_file', ...payload },
+            ],
+          },
+        ];
+        api.validateResponseRequest.mockImplementationOnce(actual.validateResponseRequest);
+        api.convertInputToMessages.mockImplementationOnce(actual.convertInputToMessages);
+        api.initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          endpoint: 'anthropic',
+          provider: 'anthropic',
+          model: 'claude',
+          model_parameters: {},
+          edges: [],
+          toolRegistry: {},
+        });
+        agents.formatAgentMessages.mockImplementationOnce(
+          jest.requireActual('@librechat/agents').formatAgentMessages,
+        );
+        await createResponse(req, res);
+        expect(api.createRun).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: expect.arrayContaining([
+              expect.objectContaining({
+                content: [
+                  { type: 'text', text: 'read' },
+                  expect.objectContaining({
+                    type: 'document',
+                    source: { type: 'text', data: 'works', media_type: 'text/plain' },
+                  }),
+                ],
+              }),
+            ]),
+          }),
+        );
+      },
+    );
+
+    it('replays an owned file through a stored response ID and rejects a revoked file before streaming', async () => {
+      const key = process.env.CREDS_KEY;
+      process.env.CREDS_KEY = '12'.repeat(32);
+      const actual = jest.requireActual('@librechat/api');
+      const api = require('@librechat/api');
+      const db = require('~/models');
+      const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+      const { Readable } = require('node:stream');
+      const metadata = {
+        file_id: 'upload',
+        type: 'text/plain',
+        filename: 'note.txt',
+        source: 'local',
+        filepath: 'note.txt',
+        bytes: 5,
+      };
+      const open = jest.fn(async () => Readable.from(['hello']));
+      async function submit(body) {
+        api.validateResponseRequest.mockImplementationOnce(actual.validateResponseRequest);
+        api.convertInputToMessages.mockImplementationOnce(actual.convertInputToMessages);
+        api.initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          endpoint: 'anthropic',
+          provider: 'anthropic',
+          model: 'claude',
+          model_parameters: {},
+          edges: [],
+          toolRegistry: {},
+        });
+        require('@librechat/agents').formatAgentMessages.mockImplementationOnce(
+          jest.requireActual('@librechat/agents').formatAgentMessages,
+        );
+        await createResponse({ ...req, body: { model: 'agent-123', ...body } }, res);
+      }
+      try {
+        db.getOwnedFiles.mockResolvedValueOnce([metadata]);
+        getStrategyFunctions.mockReturnValueOnce({ getDownloadStream: open });
+        await submit({
+          store: true,
+          input: [{ role: 'user', content: [{ type: 'input_file', file_id: 'upload' }] }],
+        });
+        const saved = db.saveMessage.mock.calls;
+        const [, user, options] = saved.find(([, row]) => row.isUserSubmitted);
+        const [, answer] = saved.find(([, row]) => !row.isUserSubmitted);
+        expect(options.responseFileReplay).toMatch(/^v1:/);
+        expect(JSON.stringify(user)).not.toContain('aGVsbG8');
+        const continuation = {
+          store: false,
+          input: 'read the previous file',
+          previous_response_id: answer.messageId,
+        };
+        function loadHistory() {
+          db.getMessage.mockResolvedValueOnce(answer);
+          db.getConvo.mockResolvedValueOnce({ conversationId: user.conversationId });
+          db.getMessages
+            .mockResolvedValueOnce([user, answer])
+            .mockResolvedValueOnce([
+              { messageId: user.messageId, responseFileReplay: options.responseFileReplay },
+            ]);
+        }
+        loadHistory();
+        db.getOwnedFiles.mockResolvedValueOnce([metadata]);
+        getStrategyFunctions.mockReturnValueOnce({ getDownloadStream: open });
+        await submit(continuation);
+        expect(api.createRun.mock.calls.at(-1)[0].messages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              content: expect.arrayContaining([
+                expect.objectContaining({
+                  type: 'document',
+                  source: expect.objectContaining({ data: 'hello' }),
+                }),
+              ]),
+            }),
+          ]),
+        );
+        expect(open).toHaveBeenCalledTimes(2);
+        const calls = api.createRun.mock.calls.length;
+        loadHistory();
+        db.getOwnedFiles.mockResolvedValueOnce([]);
+        await submit({ ...continuation, stream: true });
+        expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+          res,
+          404,
+          'File not found.',
+          'invalid_request',
+          'invalid_file_input',
+          expect.objectContaining({ status: 404 }),
+        );
+        expect(res.flushHeaders).not.toHaveBeenCalled();
+        expect(api.createRun).toHaveBeenCalledTimes(calls);
+        expect(open).toHaveBeenCalledTimes(2);
+      } finally {
+        if (key === undefined) delete process.env.CREDS_KEY;
+        else process.env.CREDS_KEY = key;
+      }
+    });
+
+    it.each([false, true])(
+      'rejects inaccessible input files before stream setup (stream=%s)',
+      async (stream) => {
+        const api = require('@librechat/api');
+        const db = require('~/models');
+        req.body.stream = stream;
+        req.body.input = [{ role: 'user', content: [{ type: 'input_file', file_id: 'missing' }] }];
+        api.validateResponseRequest.mockImplementationOnce(
+          jest.requireActual('@librechat/api').validateResponseRequest,
+        );
+        api.initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          provider: 'anthropic',
+          model_parameters: {},
+          edges: [],
+          toolRegistry: {},
+        });
+        db.getOwnedFiles.mockResolvedValueOnce([]);
+        await createResponse(req, res);
+        expect(db.getOwnedFiles).toHaveBeenCalledWith(['missing'], {
+          userId: 'user-123',
+        });
+        expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+          res,
+          404,
+          'File not found.',
+          'invalid_request',
+          'invalid_file_input',
+          expect.objectContaining({ status: 404 }),
+        );
+        expect(res.flushHeaders).not.toHaveBeenCalled();
+        expect(api.createRun).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([false, true])(
       'persists completed server tool results for continued history (stream=%s)',
       async (stream) => {
         const api = require('@librechat/api');
@@ -3087,8 +3722,12 @@ describe('createResponse controller', () => {
         const handlers = stream
           ? api.createResponsesEventHandlers.mock.results.at(-1).value.handlers
           : api.createAggregatorEventHandlers.mock.results.at(-1).value;
-        expect(customHandlers.on_run_step_completed).toBe(handlers.on_run_step_completed);
-        expect(customHandlers.on_run_step_completed.handle).toEqual(expect.any(Function));
+        const completed = { result: { id: 'step-1', type: 'tool_call', tool_call: {} } };
+        await customHandlers.on_run_step_completed.handle('on_run_step_completed', completed);
+        expect(handlers.on_run_step_completed.handle).toHaveBeenCalledWith(
+          'on_run_step_completed',
+          completed,
+        );
         expect(api.createOwnedToolEndHandler).toHaveBeenCalled();
       },
     );
@@ -3201,6 +3840,14 @@ describe('createResponse controller', () => {
         req.body.stream = stream;
         require('@librechat/api').validateResponseRequest.mockReturnValueOnce({
           request: { ...req.body },
+        });
+        initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          model: 'claude-3',
+          model_parameters: {},
+          toolRegistry: new Map([['file_search', { name: 'file_search' }]]),
+          edges: [],
+          agentContextAttachments: [],
         });
         await createResponse(req, res);
 
@@ -3344,30 +3991,23 @@ describe('createResponse controller', () => {
         edges: [],
         agentContextAttachments: [{ file_id: 'file-1', filename: 'ocr_file.pdf' }],
       });
-      mockBuildAgentContextAttachmentsByAgentId.mockReturnValueOnce(
-        new Map([['agent-123', [{ file_id: 'file-1', filename: 'ocr_file.pdf' }]]]),
-      );
       mockBuildAgentScopedContext.mockResolvedValueOnce(
         new Map([['agent-123', 'PDF context: ocr_file.pdf']]),
       );
 
       await createResponse(req, res);
 
-      expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith([
-        expect.objectContaining({ id: 'agent-123' }),
-      ]);
       expect(mockBuildAgentScopedContext).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentIds: ['agent-123'],
-          attachmentsByAgentId: expect.any(Map),
-          req,
-        }),
+        expect.objectContaining({ agentIds: ['agent-123'], req }),
+      );
+      expect(mockBuildAgentScopedContext.mock.calls[0][0].attachmentsByAgentId).toEqual(
+        new Map([['agent-123', [{ file_id: 'file-1', filename: 'ocr_file.pdf' }]]]),
       );
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(
         expect.objectContaining({
           agent: expect.objectContaining({ id: 'agent-123' }),
           agentId: 'agent-123',
-          sharedRunContext: 'PDF context: ocr_file.pdf',
+          runContext: expect.objectContaining({ agentFiles: 'PDF context: ocr_file.pdf' }),
         }),
       );
     });
@@ -3410,7 +4050,7 @@ describe('createResponse controller', () => {
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(
         expect.objectContaining({
           agentId: 'agent-handoff',
-          sharedRunContext: 'Handoff context',
+          runContext: expect.objectContaining({ agentFiles: 'Handoff context' }),
         }),
       );
     });

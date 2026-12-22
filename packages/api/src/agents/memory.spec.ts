@@ -31,6 +31,7 @@ import {
   buildInlineMemoryContext,
 } from './memory';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { ContentFilterError } from '~/middleware/contentFilter';
 import Tokenizer from '~/utils/tokenizer';
 
 jest.mock('~/middleware/access', () => ({
@@ -1075,6 +1076,58 @@ describe('buildInlineMemoryTool content filtering', () => {
   });
 });
 
+describe('buildInlineMemoryTool stored keys', () => {
+  const build = async (getFormattedMemories: jest.Mock) => {
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    const req = {
+      config: {
+        endpoints: { [EModelEndpoint.agents]: { capabilities: [AgentCapabilities.memory] } },
+        memory: { disabled: false },
+      },
+      user: { id: 'user-1', personalization: { memories: true } },
+    } as ServerRequest;
+    const memoryTool = await buildInlineMemoryTool({
+      toolName: 'set_memory',
+      req,
+      agent: { tools: [AgentCapabilities.memory] },
+      userId: 'user-1',
+      memoryMethods: { setMemory, deleteMemory: jest.fn(), getFormattedMemories },
+      getRoleByName: jest.fn(),
+    });
+    return { setMemory, memoryTool };
+  };
+
+  it('updates a stored key that predates the format rule without a token limit', async () => {
+    const getFormattedMemories = jest.fn().mockResolvedValue({
+      withKeys: '',
+      withoutKeys: '',
+      totalTokens: 4,
+      tokenCountsByKey: new Map([['work-info', 4]]),
+    });
+    const { setMemory, memoryTool } = await build(getFormattedMemories);
+
+    await memoryTool?.func({ key: 'preferences', value: 'Tea' });
+    expect(getFormattedMemories).not.toHaveBeenCalled();
+
+    await memoryTool?.func({ key: 'work-info', value: 'Works on backend' });
+    const refused = await memoryTool?.func({ key: 'home-info', value: 'Lives by the sea' });
+
+    expect(refused[0]).toContain('Invalid key "home-info"');
+    expect(setMemory.mock.calls.map(([{ key }]) => key)).toEqual(['preferences', 'work-info']);
+  });
+
+  it('reports a failed write, not an invalid key, when the stored keys could not be read', async () => {
+    const { setMemory, memoryTool } = await build(
+      jest
+        .fn()
+        .mockResolvedValue({ totalTokens: 0, tokenCountsByKey: new Map(), readFailed: true }),
+    );
+    const result = await memoryTool?.func({ key: 'work-info', value: 'Works on backend' });
+    expect(result[0]).toBe('Error setting memory for key "work-info"');
+    expect(setMemory).not.toHaveBeenCalled();
+  });
+});
+
 describe('buildInlineMemoryTool read failure', () => {
   it('refuses a limited write when current usage could not be read', async () => {
     const setMemory = jest.fn();
@@ -1172,6 +1225,7 @@ describe('buildInlineMemoryContext', () => {
       req: {} as never,
       userId: 'user-1',
       memoryAvailable: true,
+      getUserMemories: jest.fn(),
       getFormattedMemories,
     });
 
@@ -1193,6 +1247,7 @@ describe('buildInlineMemoryContext', () => {
       req: {} as never,
       userId: 'user-1',
       memoryAvailable: true,
+      getUserMemories: jest.fn(),
       getFormattedMemories,
     });
 
@@ -1212,6 +1267,7 @@ describe('buildInlineMemoryContext', () => {
         req: {} as never,
         userId: 'user-1',
         memoryAvailable: false,
+        getUserMemories: jest.fn(),
         getFormattedMemories,
       }),
     ).resolves.toBe('');
@@ -1226,6 +1282,7 @@ describe('buildInlineMemoryContext', () => {
         req: {} as never,
         userId: 'user-1',
         memoryAvailable: true,
+        getUserMemories: jest.fn(),
         getFormattedMemories,
       }),
     ).resolves.toBe('');
@@ -1244,6 +1301,7 @@ describe('buildInlineMemoryContext', () => {
         req: {} as never,
         userId: 'user-1',
         memoryAvailable: true,
+        getUserMemories: jest.fn(),
         getFormattedMemories,
       }),
     ).resolves.toBe('');
@@ -1258,10 +1316,81 @@ describe('buildInlineMemoryContext', () => {
         req: {} as never,
         userId: 'user-1',
         memoryAvailable: true,
+        getUserMemories: jest.fn(),
         getFormattedMemories,
       }),
     ).resolves.toBe('');
     expect(getFormattedMemories).not.toHaveBeenCalled();
+  });
+
+  describe('with a filter for memories', () => {
+    const policy = (fields?: Array<'key' | 'value'>) => ({
+      config: {
+        filters: {
+          memories: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [{ id: 'paint', label: 'paint word', regex: 'PAINT' }],
+              ...(fields && { fields }),
+            },
+          },
+        },
+      },
+    });
+    const stored = (key: string, value: string) => ({
+      getUserMemories: jest.fn().mockResolvedValue([{ key, value }]),
+      getFormattedMemories: jest.fn().mockResolvedValue({
+        withKeys: `${key}: ${value}`,
+        withoutKeys: value,
+        totalTokens: 4,
+      }),
+    });
+    const build = (req: object, methods: ReturnType<typeof stored>) =>
+      buildInlineMemoryContext({
+        agent: {
+          id: 'agent_memory',
+          memory_scope: MemoryScope.agent,
+          memoryToolsRegistered: true,
+        },
+        req: req as never,
+        userId: 'user-1',
+        memoryAvailable: true,
+        ...methods,
+      });
+
+    it('refuses a stored memory the filter blocks', async () => {
+      const methods = stored('likes', 'PAINT');
+      await expect(build(policy(), methods)).rejects.toThrow(ContentFilterError);
+      expect(methods.getUserMemories).toHaveBeenCalledWith({
+        userId: 'user-1',
+        agentId: 'agent_memory',
+      });
+    });
+
+    it('applies a filter for keys to keys alone', async () => {
+      await expect(build(policy(['key']), stored('PAINT', 'blue'))).rejects.toThrow(
+        ContentFilterError,
+      );
+      await expect(build(policy(['key']), stored('likes', 'PAINT'))).resolves.toContain(
+        'likes: PAINT',
+      );
+    });
+
+    it('passes on memories the filter allows', async () => {
+      await expect(build(policy(), stored('likes', 'blue'))).resolves.toContain('likes: blue');
+    });
+
+    it('leaves memories out when they cannot be read for the check', async () => {
+      const methods = stored('likes', 'PAINT');
+      methods.getUserMemories.mockRejectedValue(new Error('read failed'));
+      await expect(build(policy(), methods)).resolves.toBe('');
+    });
+
+    it('reads memories once when no filter for them is set', async () => {
+      const methods = stored('likes', 'PAINT');
+      await expect(build({}, methods)).resolves.toContain('likes: PAINT');
+      expect(methods.getUserMemories).not.toHaveBeenCalled();
+    });
   });
 });
 

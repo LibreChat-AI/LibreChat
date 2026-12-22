@@ -698,6 +698,16 @@ describe('AskUserQuestions', () => {
     expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled();
   });
 
+  test.each<[AskAnswerStatus, string]>([
+    ['error', "Your answer couldn't be sent. Try again."],
+    ['balance', 'You do not have enough balance left for this request.'],
+  ])('says why an answer failed (%s) and stays answerable', (status, text) => {
+    act(() => setStatus(`ask-failed-${status}`, status));
+    renderBatch(`ask-failed-${status}`);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeEnabled();
+  });
+
   test('skips the whole batch from any step', () => {
     renderBatch('ask-skip');
 

@@ -21,6 +21,11 @@ export const composerSurfaceClasses = (): string =>
 export const composerPlacementTransition = (): string =>
   cn('transition-[max-width,margin-bottom] duration-300 motion-reduce:transition-none');
 
+/** Whether the reader's main pointer is a finger. Focusing a text field then opens the on-screen
+ *  keyboard, so only their own tap should. */
+export const hasCoarsePointer = (): boolean =>
+  typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true;
+
 /** Elevation states for the composer surface. `within` is the CSS-only
  *  equivalent of the managed focused/blurred pair for surfaces that do not
  *  track focus in state. */
@@ -69,7 +74,7 @@ export const composerControlClasses = (): string =>
     /** No elevation: a row of raised pills inside the composer competes with the
      *  composer itself. The edge stays, because a fill alone against the composer
      *  surface is under 1.2:1 and would leave the control with no visible boundary. */
-    'hover:bg-surface-hover',
+    'hover:bg-surface-hover popup-open:bg-surface-hover',
   );
 
 /**

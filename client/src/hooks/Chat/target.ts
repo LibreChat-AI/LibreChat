@@ -12,6 +12,7 @@ import {
 } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { Dispatch, SetStateAction } from 'react';
+import type { Preference } from '~/utils/buildDefaultConvo';
 import {
   useGetStartupConfig,
   useGetEndpointsQuery,
@@ -19,6 +20,7 @@ import {
   useListAgentsQuery,
 } from '~/data-provider';
 import { updateConvoInAllQueries, conversationTarget, hasRetiredSavedSpec } from '~/utils/convos';
+import { pickModel, rememberedModel } from '~/utils/buildDefaultConvo';
 import { navigationGenerationAtom } from '~/store/navigation';
 import { getResponseStatus } from '~/utils/errors';
 
@@ -36,7 +38,7 @@ export function targetIdentity(conversation: TConversation | null | undefined): 
 
 /** Resolves the active target. Discovery may fill a missing choice, never replace one. */
 export default function useTarget(
-  conversation: TConversation | null,
+  conversation: (TConversation & Preference) | null,
   setConversation: Dispatch<SetStateAction<TConversation | null>>,
 ) {
   const queryClient = useQueryClient();
@@ -61,7 +63,9 @@ export default function useTarget(
   const recovery = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => recovery.current?.abort(), [identity]);
   const defaultAgent = needsAgent ? agents.data?.data[0]?.id : undefined;
-  const defaultModel = needsModel ? models.data?.[endpoint]?.[0] : undefined;
+  const defaultModel = needsModel
+    ? pickModel(models.data?.[endpoint], conversation?.[rememberedModel])
+    : undefined;
   useEffect(() => {
     const patch: Partial<TConversation> = {};
     if (defaultAgent) patch.agent_id = defaultAgent;
@@ -70,7 +74,9 @@ export default function useTarget(
     setConversation((current) => {
       if (targetIdentity(current) !== identity || !current) return current;
       if (Object.entries(patch).every(([key, value]) => current[key] === value)) return current;
-      return { ...current, ...patch };
+      const next: TConversation & Preference = { ...current, ...patch };
+      delete next[rememberedModel];
+      return next;
     });
   }, [identity, defaultAgent, defaultModel, setConversation]);
 

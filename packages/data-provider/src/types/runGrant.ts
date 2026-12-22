@@ -12,6 +12,9 @@ export const SCHEDULE_APPROVAL_REASON = 'schedule_owner_approval';
 /** The same, for an approval that the owner of an event subscription asked for. */
 export const SUBSCRIPTION_APPROVAL_REASON = 'subscription_owner_approval';
 
+/** The same, when a tool-approval policy hook fails to load or run and fails closed. */
+export const HOOK_FAILURE_APPROVAL_REASON = 'tool_approval_hook_failed';
+
 const identifier = z.string().trim().min(1).max(256);
 const timestamp = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const safeUrl = z

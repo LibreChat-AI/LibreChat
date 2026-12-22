@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import { OGDialogHeader, OGDialogTitle, OGDialogDescription } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from '../items/types';
@@ -25,7 +26,7 @@ function HeaderIcon({ item }: { item: AgentItem }) {
         aria-hidden="true"
       >
         <img
-          src={iconUrl}
+          src={resolveAppUrl(iconUrl)}
           alt=""
           className="h-full w-full object-cover"
           loading="lazy"
@@ -51,7 +52,7 @@ export default function ItemDialogHeader({ item }: { item: AgentItem }) {
   const kindLabel = localize(KIND_LABEL_KEYS[item.kind]);
 
   return (
-    <OGDialogHeader className="flex flex-row items-center gap-3 space-y-0 px-6 pt-5 pb-4 text-start">
+    <OGDialogHeader className="flex flex-row items-center gap-3 space-y-0 pe-8 pb-4 text-start">
       <HeaderIcon item={item} />
       <div className="min-w-0 flex-1">
         <OGDialogTitle className="truncate text-base font-semibold">{displayName}</OGDialogTitle>

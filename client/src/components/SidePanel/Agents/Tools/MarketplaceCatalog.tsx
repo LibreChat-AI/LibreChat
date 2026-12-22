@@ -1,5 +1,5 @@
 import { Search } from 'lucide-react';
-import { Skeleton } from '@librechat/client';
+import { EmptyState, Skeleton } from '@librechat/client';
 import type { AgentItem, ItemFilter, ItemStatus } from './items/types';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { itemKey } from './items/selectors';
@@ -70,11 +70,8 @@ export default function MarketplaceCatalog({
 
   if (items.length === 0 && !showSkeletons) {
     return (
-      <div role="status" className="flex flex-col items-center justify-center py-16 text-center">
-        <Search className="text-text-tertiary size-8 opacity-40" aria-hidden="true" />
-        <p className="text-text-secondary mt-3 text-sm">
-          {localize(emptyKey ?? EMPTY_COPY_KEYS[view])}
-        </p>
+      <div role="status">
+        <EmptyState icon={Search} title={localize(emptyKey ?? EMPTY_COPY_KEYS[view])} />
       </div>
     );
   }
