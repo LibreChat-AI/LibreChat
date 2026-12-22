@@ -300,6 +300,18 @@ describe('resolveToolApprovalResume', () => {
     ).toEqual({ status: 400, error: 'Invalid tool approval payload' });
   });
 
+  test.each([null, 'approve', { decision: 'approve' }])(
+    'refuses a decision that names no tool call: %j',
+    (decision) => {
+      const decisions = JSON.parse(JSON.stringify([decision]));
+
+      expect(resolveToolApprovalResume(payload, decisions)).toEqual({
+        status: 400,
+        error: 'Invalid tool approval decisions',
+      });
+    },
+  );
+
   test('returns the SDK decision map only for a complete unambiguous batch', () => {
     expect(
       resolveToolApprovalResume(payload, [

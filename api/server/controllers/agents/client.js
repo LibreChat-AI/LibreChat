@@ -3689,7 +3689,7 @@ class AgentClient extends BaseClient {
     if (!this.pendingRequestReleased) {
       try {
         if (!isConcurrencyExempt(this.options.req)) {
-          await decrementPendingRequest(this.options.req?.user?.id);
+          await decrementPendingRequest(this.options.req);
         }
         this.pendingRequestReleased = true;
       } catch (err) {

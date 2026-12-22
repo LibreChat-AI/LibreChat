@@ -1221,7 +1221,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   // Count the resume against the concurrency limit. The original turn released its slot
   // when it paused, so resuming must re-acquire one — otherwise pausing several turns
   // and resuming them at once would bypass LIMIT_CONCURRENT_MESSAGES.
-  const { allowed } = await checkAndIncrementPendingRequest(userId);
+  const { allowed } = await checkAndIncrementPendingRequest(req);
   if (!allowed) {
     return sendGenerationJson(
       res,
@@ -1259,7 +1259,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         execution.claimOptions(scheduleResumeOptions),
       );
     } catch (err) {
-      await decrementPendingRequest(userId);
+      await decrementPendingRequest(req);
       logger.error('[ResumeAgentController] Failed to claim scheduled resume capacity', err);
       return sendGenerationJson(
         res,
@@ -1269,7 +1269,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       );
     }
     if ('conflict' in scheduleClaim) {
-      await decrementPendingRequest(userId);
+      await decrementPendingRequest(req);
       if (scheduleClaim.conflict === 'capacity' || scheduleClaim.conflict === 'overlap') {
         res.set('Retry-After', '1');
         return sendGenerationJson(
@@ -1361,7 +1361,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
         await rollbackUnconsumedScheduleClaim(currentJob);
         await releaseScheduleFence();
-        await decrementPendingRequest(userId);
+        await decrementPendingRequest(req);
         res.set('Retry-After', '1');
         return sendGenerationJson(
           res,
@@ -1380,7 +1380,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
         await rollbackUnconsumedScheduleClaim(currentJob);
         await releaseScheduleFence();
-        await decrementPendingRequest(userId);
+        await decrementPendingRequest(req);
         if (bindingActive) {
           res.set('Retry-After', '1');
         }
@@ -1437,7 +1437,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
         await rollbackUnconsumedScheduleClaim(currentJob);
         await releaseScheduleFence();
-        await decrementPendingRequest(userId);
+        await decrementPendingRequest(req);
         return sendGenerationJson(res, 409, eventActorRejection, generationProtocolVersion);
       }
       /** Missing means this pause was produced by a pre-durable-suspension
@@ -1452,13 +1452,29 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           suspensionProjection.suspensionId.length > 0 &&
           Number.isSafeInteger(suspensionProjection.attempt) &&
           suspensionProjection.attempt >= 0;
-        const actorSnapshot = projectionValid
-          ? await getAgentEventActorSnapshot({
-              user: userId,
-              conversationId,
-              ...(eventBinding?.tenantId == null ? {} : { tenantId: eventBinding.tenantId }),
-            })
-          : undefined;
+        let suspensionRejection = {
+          code: 'EVENT_ACTOR_SUSPENSION_STALE',
+          error: 'This event actor action is no longer current',
+        };
+        let actorSnapshot;
+        try {
+          actorSnapshot = projectionValid
+            ? await getAgentEventActorSnapshot({
+                user: userId,
+                conversationId,
+                ...(eventBinding?.tenantId == null ? {} : { tenantId: eventBinding.tenantId }),
+              })
+            : undefined;
+        } catch (error) {
+          logger.warn(
+            '[ResumeAgentController] Event actor snapshot is unavailable',
+            getSafeErrorMetadata(error),
+          );
+          suspensionRejection = {
+            code: 'EVENT_ACTOR_NOT_READY',
+            error: 'The event actor is temporarily unavailable',
+          };
+        }
         const suspensionRecord = actorSnapshot?.suspension;
         if (
           projectionValid &&
@@ -1487,7 +1503,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
             await rollbackUnconsumedScheduleClaim(currentJob);
             await releaseScheduleFence();
-            await decrementPendingRequest(userId);
+            await decrementPendingRequest(req);
             return sendGenerationJson(
               res,
               409,
@@ -1502,16 +1518,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
           await rollbackUnconsumedScheduleClaim(currentJob);
           await releaseScheduleFence();
-          await decrementPendingRequest(userId);
-          return sendGenerationJson(
-            res,
-            409,
-            {
-              code: 'EVENT_ACTOR_SUSPENSION_STALE',
-              error: 'This event actor action is no longer current',
-            },
-            generationProtocolVersion,
-          );
+          await decrementPendingRequest(req);
+          return sendGenerationJson(res, 409, suspensionRejection, generationProtocolVersion);
         }
       }
       if (
@@ -1522,7 +1530,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
         await rollbackUnconsumedScheduleClaim(currentJob);
         await releaseScheduleFence();
-        await decrementPendingRequest(userId);
+        await decrementPendingRequest(req);
         res.set('Retry-After', '1');
         return sendGenerationJson(
           res,
@@ -1542,12 +1550,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     //
     // The claim runs AFTER the slot increment above but BEFORE the run's own try/finally
     // that releases it, so a store/Redis error here (unlike the clean `!claimed` branch)
-    // would leak the concurrency slot until the counter TTL expires — spuriously 429'ing
+    // would leak the concurrency slot for as long as it is renewed, spuriously 429'ing
     // the user when they retry the still-paused approval. Release the slot on that path too.
     const claimCleanup = {
       rollback: rollbackUnconsumedScheduleClaim,
       releaseFence: releaseScheduleFence,
-      decrementPending: decrementPendingRequest,
+      decrementPending: () => decrementPendingRequest(req),
     };
     if (!(await execution.claimConversation(claimCleanup, sendScheduleRejection))) return;
     const claimJobApproval = () => {
@@ -1721,7 +1729,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       }
     }
     if (!claimed) {
-      await decrementPendingRequest(userId);
+      await decrementPendingRequest(req);
       const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
       await rollbackUnconsumedScheduleClaim(currentJob);
       await releaseScheduleFence();
@@ -1757,7 +1765,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         release: releaseScheduleFence,
         beforeStop: async () => {
           resumeSlotReleased = true;
-          await decrementPendingRequest(userId);
+          await decrementPendingRequest(req);
         },
         stop: stopSchedule,
         prune: (checkpointNamespace) =>
@@ -1794,7 +1802,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         sendGenerationJson(res, 409, PROJECT_CONTEXT_CHANGED_RESPONSE, generationProtocolVersion);
         await rejectPendingEventActorResume(new Error(PROJECT_CONTEXT_CHANGED_REASON));
         resumeSlotReleased = true;
-        await decrementPendingRequest(userId);
+        await decrementPendingRequest(req);
         await releaseScheduleFence();
         const settlement = execution.settleProjectChange();
         if (settlement) await settlement;
@@ -2216,7 +2224,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         // released it on a re-pause (so a fast /resume isn't 429'd). On a normal finish or
         // error it didn't, so release here. A re-pause re-acquires its own slot next resume.
         if (!resumeSlotReleased && !client?.pendingRequestReleased) {
-          await decrementPendingRequest(userId);
+          await decrementPendingRequest(req);
         }
         if (client) {
           disposeClient(client);

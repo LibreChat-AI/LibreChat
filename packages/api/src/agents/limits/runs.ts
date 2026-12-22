@@ -6,6 +6,7 @@ import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { createErrorResponse } from '../openai/service';
 import { createAgentRateLimiter } from './rate';
 import { QUEUED_HOLDER } from './slots';
+import { keepLease } from './lease';
 
 /** Defaults when neither librechat.yaml nor the environment sets a value. */
 export const AGENT_RUN_LIMIT_DEFAULTS = {
@@ -118,11 +119,10 @@ interface Hold {
   holder: string;
   /** A worker's run id is durable, so freeing it marks it released against a late transfer. */
   worker: boolean;
-  timer?: NodeJS.Timeout;
-  renewal: Promise<void>;
+  /** Stops renewing first, so a late renewal cannot re-add a slot after it is freed. */
+  stop: () => Promise<boolean>;
   /** The final handler started; from then on a client that leaves does not free the slot. */
   entered: boolean;
-  done: boolean;
 }
 
 function parse(value: string | undefined, fallback: number): number {
@@ -159,37 +159,17 @@ export function createAgentRunConcurrency({
   const leaseMs = parse(lease, AGENT_RUN_LIMIT_DEFAULTS.leaseSeconds) * 1000;
   const holds = new WeakMap<Request, Hold>();
 
-  const hold = (owner: string, id: string, holder: string, worker: boolean): Hold => {
-    const held: Hold = {
-      owner,
-      id,
-      holder,
-      worker,
-      renewal: Promise.resolve(),
-      entered: false,
-      done: false,
-    };
-    held.timer = setInterval(
-      () => {
-        held.renewal = slots.adopt(owner, id, holder, leaseMs).catch(onError);
-      },
-      Math.max(1000, Math.floor(leaseMs / 3)),
-    );
-    held.timer.unref();
-    return held;
-  };
-
-  /** Stops renewing first, so a late renewal cannot re-add a slot after it is freed. */
-  const stop = async (held: Hold): Promise<boolean> => {
-    if (held.done) return false;
-    held.done = true;
-    clearInterval(held.timer);
-    await held.renewal;
-    return true;
-  };
+  const hold = (owner: string, id: string, holder: string, worker: boolean): Hold => ({
+    owner,
+    id,
+    holder,
+    worker,
+    stop: keepLease({ slots, owner, id, holder, leaseMs, onError }),
+    entered: false,
+  });
 
   const finish = async (held: Hold): Promise<void> => {
-    if (!(await stop(held))) return;
+    if (!(await held.stop())) return;
     await slots
       .release(held.owner, held.id, held.holder, held.worker ? leaseMs : undefined)
       .catch(onError);
@@ -255,7 +235,7 @@ export function createAgentRunConcurrency({
     },
     async transfer(req, responseId) {
       const held = holds.get(req);
-      if (held == null || !(await stop(held))) return;
+      if (held == null || !(await held.stop())) return;
       await slots.transfer(held.owner, held.id, held.holder, responseId, leaseMs).catch(onError);
     },
     async release(owner, responseId) {
