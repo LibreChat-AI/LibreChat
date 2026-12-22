@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  extractEnvVariable,
   STT_LANGUAGE_LOCALE_REGEX,
   STT_OPENAI_RESERVED_EXTRA_PARAMS,
 } from 'librechat-data-provider';
@@ -125,7 +126,7 @@ export function prepareOpenAISTTRequest(
   language?: unknown,
   user?: Partial<RequestUser>,
 ): [string, OpenAISTTRequestData, OpenAISTTHeaders] {
-  const url = schema?.url || DEFAULT_OPENAI_STT_URL;
+  const url = extractEnvVariable(schema?.url || '') || DEFAULT_OPENAI_STT_URL;
   const apiKey = schema?.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
 
   const data: OpenAISTTRequestData = {

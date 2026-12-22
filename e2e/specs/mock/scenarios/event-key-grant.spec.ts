@@ -31,7 +31,7 @@ async function setup(request: APIRequestContext, subagents = false) {
       headers,
       data: {
         overrides: {
-          mcpSettings: { allowedDomains: [origin], allowedAddresses: [new URL(origin).host] },
+          mcpSettings: { allowedDomains: [origin] },
         },
       },
     });

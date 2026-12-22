@@ -40,7 +40,7 @@ import {
   reasoningOverrideSchema,
   ReasoningParameterFormat,
 } from './schemas';
-import { gpt6Tier, gpt6Release, alwaysReasons, supportsProMode } from './families';
+import { gpt6Tier, gpt6Release, isGpt6Cyber, alwaysReasons, supportsProMode } from './families';
 import { resolveEffectiveUseResponsesApi } from './file-config';
 import { clampSettingRange } from './generate';
 
@@ -1794,7 +1794,7 @@ function applyModelFamilyDefaults(
         : setting,
     );
   }
-  if (model === 'gpt-6-cyber' && endpoint === EModelEndpoint.openAI) {
+  if (isGpt6Cyber(model) && endpoint === EModelEndpoint.openAI) {
     return settings
       .filter(
         (setting) =>
@@ -1882,7 +1882,7 @@ function applyModelFamilyDefaults(
         !['thinking', 'thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
     );
   }
-  /** Sonnet 5.5+ keeps the toggle: "off" maps to its `between_tools` floor. */
+  /** Sonnet 5.5 keeps the toggle: "off" maps to its `between_tools` floor. */
   if (hasBetweenToolsThinkingFloor(model)) {
     return settings
       .map((setting) =>

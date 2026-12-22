@@ -1,3 +1,6 @@
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { rm, writeFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
@@ -7,6 +10,7 @@ import {
   getAccessToken,
   messagesView,
   requestJson,
+  sendMessage,
   sendMessageAndWaitForCompletion,
 } from './helpers';
 import { cleanupAgent, selectAgent, uniqueAgentName } from './agents.helpers';
@@ -128,6 +132,47 @@ test('an artifact opens beside the chat, follows its updates and is there after 
     await expect(panel(page)).toHaveCount(0);
     await expect(row(page, 1)).toBeFocused();
   });
+});
+
+test('a call that is still being written keeps its title and text after a reload', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const id = randomUUID();
+  const title = 'Half-written report';
+  const gate = join(__dirname, '../../.generated', `artifact-call-${id}.release`);
+  const text = '<h1>First half</h1><p title="second">Second half</p>';
+  /** Ends between the backslash and the quote it escapes. */
+  const after = '<h1>First half</h1><p title=\\';
+  const args = { title, kind: 'html', files: [{ path: 'index.html', content: text }] };
+  const prompt = { name: 'create_artifact', args, hold: { id, after } };
+  const call = messagesView(page).getByRole('button', { name: new RegExp(title) });
+  /** The preview keeps a second, empty frame to load the next version of the text into. */
+  const draft = page
+    .locator(`section:has(h2:text-is("${title}")) iframe:not([src]):not([srcdoc=""])`)
+    .first()
+    .contentFrame();
+
+  try {
+    await withAuthor(page, async (token) => {
+      await sendMessage(page, `E2E_ARTIFACT_CALL:${JSON.stringify(prompt)}`);
+      await expect(call).toBeVisible();
+      await expect(draft.locator('h1').first()).toHaveText('First half');
+      await expect(page).toHaveURL(/\/c\/(?!new)/);
+
+      await page.reload();
+      await expect(call).toBeVisible();
+      await expect(draft.locator('h1').first()).toHaveText('First half');
+
+      await writeFile(gate, '');
+      await expect(messagesView(page).getByText('E2E create_artifact done')).toBeVisible();
+      await expect(content(page, title).locator('p')).toHaveText('Second half');
+      await expect(content(page, title).locator('p')).toHaveAttribute('title', 'second');
+      await published(page, token, title);
+    });
+  } finally {
+    await rm(gate, { force: true });
+  }
 });
 
 for (const { name, files, repair, problem } of [

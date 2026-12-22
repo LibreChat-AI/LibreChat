@@ -250,3 +250,38 @@ export function formatMessageText({
     .map((text) => formatText(text[0], text[1]))
     .join('\n\n\n');
 }
+
+export function formatMessageCSVText({
+  message,
+  localize,
+}: {
+  message: Partial<TMessage> | undefined;
+  localize: LocalizeFunction;
+}): string {
+  if (!message) {
+    return '';
+  }
+
+  if (!message.content || message.content.length === 0) {
+    return message.text || '';
+  }
+
+  const sender = message.sender || '';
+  const formatted = message.content
+    .filter((content) => content != null)
+    .map((content) =>
+      formatMessageContent({
+        sender,
+        content,
+        format: 'text',
+        localize,
+      }),
+    )
+    .filter(hasFormattedContent)
+    .map(([partSender, partText]) =>
+      partSender && partSender !== sender ? `${partSender}: ${partText}` : partText,
+    )
+    .join('\n\n');
+
+  return formatted || message.text || '';
+}
