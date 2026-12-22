@@ -51,14 +51,18 @@ export async function refuseSavedOrigin(
 
 const ADDRESS_ERRORS = new Set(['ESSRF', 'ENOTFOUND', 'ENODATA', 'EAI_AGAIN', 'EAI_FAIL']);
 
-const read = (error: unknown, key: 'code' | 'cause'): unknown =>
+const read = (error: unknown, key: 'code' | 'cause' | 'address'): unknown =>
   error != null && typeof error === 'object' ? Reflect.get(error, key) : undefined;
 
 /** Logs a failed Action request and returns the text of the tool result. */
 export function describeActionFailure(message: string, error: unknown): string {
   const text = logAxiosError({ message, error });
-  const codes = [read(error, 'code'), read(read(error, 'cause'), 'code')];
-  return codes.some((code) => ADDRESS_ERRORS.has(String(code)))
+  const errors = [error, read(error, 'cause')];
+  const address = errors.map((entry) => read(entry, 'address')).find(Boolean);
+  if (address && errors.some((entry) => read(entry, 'code') === 'ESSRF')) {
+    logger.warn(`[Actions] ${message} The host resolved to the blocked address ${address}`);
+  }
+  return errors.some((entry) => ADDRESS_ERRORS.has(String(read(entry, 'code'))))
     ? `${message} ${ADDRESS_RULE}`
     : text;
 }

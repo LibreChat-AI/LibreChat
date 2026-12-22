@@ -3,7 +3,6 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { checkServerIdentity } from 'node:tls';
-import { logger } from '@librechat/data-schemas';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { Agent, Pool, ProxyAgent, buildConnector, fetch as undiciFetch } from 'undici';
 import type { AxiosRequestConfig } from 'axios';
@@ -20,12 +19,12 @@ import { isPrivateIP } from './ip';
 
 type LookupResult = string | dns.LookupAddress[];
 
-/** Callers may show the message to a user, so only the server log names the address. */
+/** Callers may show the message to a user, so the address is kept apart from it, for logs. */
 function createSSRFLookupError(hostname: string, address: string): NodeJS.ErrnoException {
-  logger.warn(`[SSRF] Connection refused: ${hostname} resolved to the blocked address ${address}`);
   return Object.assign(new Error(`SSRF protection: ${hostname} resolved to a blocked address`), {
     code: 'ESSRF',
-  }) as NodeJS.ErrnoException;
+    address,
+  });
 }
 
 function getBlockedLookupAddress(

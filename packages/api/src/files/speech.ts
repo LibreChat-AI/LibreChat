@@ -57,11 +57,11 @@ export function applySpeechTransport(
   url: string,
   { allowedAddresses, operatorHost }: SpeechTransport = {},
 ): void {
-  if (!operatorHost) {
+  if (operatorHost) {
+    applyAxiosProxyConfig(config, url);
+  } else {
     guardStoredRequest(config, url, allowedAddresses);
-    return;
   }
-  applyAxiosProxyConfig(config, url);
   applySSRFSafeAgentIfDirect(config, url, allowedAddresses);
 }
 
