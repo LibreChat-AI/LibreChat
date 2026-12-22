@@ -8,6 +8,7 @@ import type { ErrorRequestHandler, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
 import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
+import { processMCPEnv, resolveHeaders } from '~/utils/env';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import {
   createOpenIDTokenRefresh,
@@ -15,11 +16,18 @@ import {
   refreshUploadSpeechOpenIDToken,
 } from './openid';
 import { loadAddedAgent } from '~/agents/added';
-import { resolveHeaders } from '~/utils/env';
 import { ErrorController } from './error';
 
 const now = () => Math.floor(Date.now() / 1000);
 const BEARER = { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' };
+const server = {
+  type: 'streamable-http' as const,
+  url: 'https://tools.example.test',
+  headers: {
+    Authorization: 'Bearer {{LIBRECHAT_OPENID_ID_TOKEN}}',
+    'X-API-Key': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+  },
+};
 const FRESH: OIDCTokens = {
   access_token: 'fresh-access-token',
   id_token: 'fresh-id-token',
@@ -90,6 +98,21 @@ function makeReq({
   } as unknown as ServerRequest;
 }
 
+function queued(options: Parameters<typeof makeReq>[0] = {}) {
+  const user = makeUser({});
+  const req = makeReq({ ...options, user, authStrategy: 'jwt' });
+  captureChatTurnOrigin(req, {
+    triggered: true,
+    body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
+  });
+  return { req, user };
+}
+
+function currentId() {
+  const payload = Buffer.from(JSON.stringify({ exp: now() + 600 })).toString('base64url');
+  return 'header.' + payload + '.signature';
+}
+
 /** A saved agent the access check did not cache, as it does not for administrators. */
 const SAVED_AGENT = 'agent_saved';
 
@@ -103,6 +126,9 @@ function setup(
     createOpenIDSessionTokenProvider,
     getAgent: jest.fn(getAgent),
     getAccessibleMCPServers: async () => ({
+      trusted: { ...server, source: 'yaml' },
+      personal: { ...server, source: 'user' },
+      plugin: { ...server, source: 'plugin' },
       'team_mcp_docs!': {
         type: 'streamable-http',
         url: 'https://docs.example.test',
@@ -141,12 +167,7 @@ describe('createOpenIDTokenRefresh', () => {
     'reports queued session failure (%s) to the trigger host',
     async (failure, status, code) => {
       const { middleware } = setup(async () => null);
-      const user = makeUser({});
-      const req = makeReq({ user, authStrategy: 'jwt' });
-      captureChatTurnOrigin(req, {
-        triggered: true,
-        body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
-      });
+      const { req, user } = queued();
       bindUpstreamTokens(req, user.id, async () => {
         if (failure === 'empty') return null;
         throw Object.assign(new Error('private details'), {
@@ -165,22 +186,32 @@ describe('createOpenIDTokenRefresh', () => {
     },
   );
 
+  it.each(['trusted', 'personal', 'plugin'])(
+    'resolves queued credentials only for trusted MCP templates without model headers (%s)',
+    async (name) => {
+      const { run } = setup(async () => null);
+      const { req, user } = queued({ provider: 'plain', tools: ['read_mcp_' + name] });
+      const id = currentId();
+      bindUpstreamTokens(req, user.id, async () => ({ ...FRESH, id_token: id }));
+      await expect(run(req)).resolves.toBeUndefined();
+      if (name !== 'trusted') {
+        expect(user.federatedTokens).toEqual({});
+        return;
+      }
+      expect(processMCPEnv({ options: server, user })).toMatchObject({
+        headers: { Authorization: 'Bearer ' + id, 'X-API-Key': 'fresh-access-token' },
+      });
+    },
+  );
+
   it.each([true, false])(
     'supplies queued ID headers with an access header set to %s',
     async (access) => {
       const { run } = setup(async () => null);
-      const user = makeUser({});
       const headers = { ...(access && BEARER), 'X-ID': '{{LIBRECHAT_OPENID_ID_TOKEN}}' };
       const endpoints = { custom: [custom('gateway', headers)] } as Endpoints;
-      const req = makeReq({ user, endpoints, authStrategy: 'jwt' });
-      captureChatTurnOrigin(req, {
-        triggered: true,
-        body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
-      });
-      const id =
-        'header.' +
-        Buffer.from(JSON.stringify({ exp: now() + 600 })).toString('base64url') +
-        '.signature';
+      const { req, user } = queued({ endpoints });
+      const id = currentId();
       let current: OIDCTokens = { ...FRESH, id_token: id };
       bindUpstreamTokens(req, user.id, async () => current);
       await expect(run(req)).resolves.toBeUndefined();

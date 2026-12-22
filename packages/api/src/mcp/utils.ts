@@ -22,6 +22,7 @@ import {
   isGeneratedUserApiKeyVariable,
 } from './headers';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
+import { OPENID_CREDENTIAL_PLACEHOLDER_PATTERN } from '~/utils/oidc';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
 import { isEnabled } from '~/utils/common';
@@ -407,6 +408,16 @@ function addRuntimeBodyPlaceholderFields(
 
 function canResolveRuntimePlaceholders(config: UserScopedConnectionConfig): boolean {
   return !isUserSourced(config) && !isPluginSourced(config);
+}
+
+/** Match the fields and trust boundary used by processMCPEnv, including request headers. */
+export function needsOpenIDCredentials(config: ParsedServerConfig): boolean {
+  return (
+    canResolveRuntimePlaceholders(config) &&
+    placeholderBearingFields(config).some((value) =>
+      hasPlaceholder(value, OPENID_CREDENTIAL_PLACEHOLDER_PATTERN),
+    )
+  );
 }
 
 /**

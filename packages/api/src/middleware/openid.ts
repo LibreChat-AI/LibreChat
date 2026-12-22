@@ -23,6 +23,7 @@ import type { NextFunction, Response } from 'express';
 import type { OpenIDSessionRefreshService } from '~/auth/openid/session';
 import type { OpenIDRequest } from '~/auth/openid/types';
 import type { LoadAddedAgentDeps } from '~/agents/added';
+import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestUser, ServerRequest } from '~/types/http';
 import {
   extractOpenIDTokenInfo,
@@ -38,6 +39,7 @@ import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
+import { needsOpenIDCredentials } from '~/mcp/utils';
 import { readTurnKind } from '~/agents/chat/origin';
 import { isUserProvided } from '~/utils/common';
 import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
@@ -211,7 +213,7 @@ async function resolveAddedAgent(
 async function getTurnTargets(
   req: TurnRequest,
   { getAgent, getAccessibleMCPServers }: OpenIDTokenRefreshDeps,
-  checkObo: boolean,
+  needsCredentials?: (server: ParsedServerConfig) => boolean,
 ) {
   const option = req.body?.endpointOption as TurnOption | undefined;
   const added = option?.addedConvo;
@@ -234,12 +236,12 @@ async function getTurnTargets(
     add(added.endpoint, resolveAddedModel(added, req.config?.modelSpecs));
   }
   const user = req.user;
-  if (!checkObo || !user?.id) {
-    return { targets, obo: false };
+  if (!needsCredentials || !user?.id) {
+    return { targets, mcp: false };
   }
 
   /** An added model spec can pin different servers. Keep its selection rules, but leave
-   * the tools unexpanded: the server name alone decides whether OBO needs a session. */
+   * the tools unexpanded. Only the server configuration matters here. */
   let catalog: ReturnType<typeof getAccessibleMCPServers> | undefined;
   const { id, role } = user;
   const getServers = () => (catalog ??= getAccessibleMCPServers(id, role));
@@ -256,18 +258,20 @@ async function getTurnTargets(
       : addedAgent;
   const tools = [...(agent?.tools ?? []), ...(pane?.tools ?? [])];
   if (!tools.some((tool) => tool.includes(Constants.mcp_delimiter))) {
-    return { targets, obo: false };
+    return { targets, mcp: false };
   }
   const servers = await getServers();
   const raw = Object.keys(servers);
   const aliases = buildServerNameAliases(raw);
   /** Legacy keys use raw names, which can themselves contain the MCP delimiter. */
   const names = [...raw, ...aliases.keys()];
-  const obo = tools.some((tool) => {
+  const mcp = tools.some((tool) => {
     const [, name] = splitMCPToolKey(tool, names);
-    return name != null && servers[aliases.get(name) ?? name]?.obo != null;
+    if (name == null) return false;
+    const server = servers[aliases.get(name) ?? name];
+    return server != null && needsCredentials(server);
   });
-  return { targets, obo };
+  return { targets, mcp };
 }
 
 /**
@@ -278,8 +282,8 @@ async function getTurnTargets(
  * access token only once the turn is running. The session reuses its live token or refreshes it
  * through the IdP, as for MCP bearer headers; when it cannot, the request ends with a 401 before
  * the turn starts, so the client refreshes its session and retries. A queued turn has a separate source
- * bound at admission. Consult it only for models that forward OpenID tokens. MCP looks up
- * the live session again when each tool runs.
+ * bound at admission. Model and MCP templates need a snapshot before substitution.
+ * OBO exchanges still fetch the live session at tool invocation.
  */
 export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
   return async function refreshOpenIDToken(
@@ -293,26 +297,27 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
     if (user == null || (!queued && req.authStrategy !== 'openidJwt')) {
       return next();
     }
-    /** A still-valid ID bearer can outlive the session that supplies OBO's access token.
-     * Live sessions already refresh at tool invocation, so skip the catalog in that case. */
-    const lapsed = !queued && req.session != null && !req.session.openidTokens;
-    const forwards = endpoints != null && anyForwardsOpenIDToken(endpoints, !!queued);
-    if (!lapsed && !forwards) {
-      return next();
+    let check: ((server: ParsedServerConfig) => boolean) | undefined;
+    if (queued && !user.federatedTokens?.access_token) {
+      check = needsOpenIDCredentials;
+    } else if (!queued && req.session != null && !req.session.openidTokens) {
+      // A still-valid ID bearer can outlive the session that supplies OBO's access token.
+      check = (server) => server.obo != null;
     }
+    const forwards = endpoints != null && anyForwardsOpenIDToken(endpoints, !!queued);
     const tokenInfo = forwards ? extractOpenIDTokenInfo(user) : null;
     const needsHeader = endpoints != null && tokenInfo != null && !isOpenIDTokenValid(tokenInfo);
-    if (!lapsed && !needsHeader) {
+    if (!check && !needsHeader) {
       return next();
     }
     let turn;
     try {
-      turn = await getTurnTargets(req, deps, lapsed);
+      turn = await getTurnTargets(req, deps, check);
     } catch (error) {
       return next(error);
     }
     if (
-      !turn.obo &&
+      !turn.mcp &&
       (!needsHeader ||
         !turn.targets.some((target) => needsSession(getTargetHeaders(endpoints, target), !!queued)))
     ) {
