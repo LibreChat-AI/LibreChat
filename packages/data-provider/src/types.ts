@@ -808,6 +808,8 @@ export type TConfig = {
   version?: string;
   modelDisplayLabel?: string;
   modelLabels?: Record<string, string>;
+  /** The server refuses the address an administrator saved, so the endpoint cannot be used. */
+  addressBlocked?: boolean;
   userProvide?: boolean | null;
   userProvideURL?: boolean | null;
   userProvideAccessKeyId?: boolean;

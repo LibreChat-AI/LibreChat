@@ -26,6 +26,7 @@ import type {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import { createBlockedAddressError, isEndpointBlocked } from '~/endpoints/address';
 import { isEndpointWithheld } from '~/endpoints/config/availability';
 import { getToolOptionsLimitError } from './options';
 import { AgentModelPolicyError } from './errors';
@@ -526,6 +527,10 @@ async function checkAgentModel(
         message: `{ "type": "${ErrorTypes.ENDPOINT_MODELS_NOT_LOADED}", "info": "${endpoint}" }`,
       },
     };
+  }
+
+  if (await isEndpointBlocked(options.config, catalogKey)) {
+    return { isValid: false, error: { message: createBlockedAddressError().message } };
   }
 
   await options.onMismatch?.();
