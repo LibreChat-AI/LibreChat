@@ -10,22 +10,28 @@ export function parseTrustedProxyHops(value: string | undefined): number {
   return Number.isSafeInteger(hops) && hops > 0 ? hops : 0;
 }
 
+interface SessionProxyCheck {
+  /** Whether the session cookie is marked `Secure`. */
+  secure: boolean;
+  /** The raw `TRUST_PROXY` setting. */
+  trustProxy: string | undefined;
+  logger: { warn: (message: string) => void };
+}
+
 /**
+ * Warns when a login keeps its state in an express-session cookie that may never be set.
  * express-session only sets a `Secure` cookie on requests it sees as HTTPS. Behind a
  * TLS-terminating proxy that requires `trust proxy`; without it the session cookie is
- * silently dropped and SSO callbacks fail with "Unable to verify authorization request state".
+ * silently dropped and the callback fails with "Unable to verify authorization request state".
  */
-export function getSecureCookieProxyWarning(
-  secureCookie: boolean,
-  trustProxy: string | undefined,
-): string | null {
-  if (!secureCookie || parseTrustedProxyHops(trustProxy) > 0) {
-    return null;
+export function warnSessionProxy({ secure, trustProxy, logger }: SessionProxyCheck): void {
+  if (!secure || parseTrustedProxyHops(trustProxy) > 0) {
+    return;
   }
-  return (
-    'Session cookies are marked Secure but TRUST_PROXY is not set. Behind a TLS-terminating ' +
-    'reverse proxy the session cookie will not be set and SSO logins will fail with ' +
-    '"Unable to verify authorization request state". Set TRUST_PROXY to the number of trusted proxy hops.'
+  logger.warn(
+    'OpenID session cookies are marked Secure but TRUST_PROXY is not set. Behind a TLS-terminating ' +
+      'reverse proxy the session cookie will not be set and OpenID logins will fail with ' +
+      '"Unable to verify authorization request state". Set TRUST_PROXY to the number of trusted proxy hops.',
   );
 }
 

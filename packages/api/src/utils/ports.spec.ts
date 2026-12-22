@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import type { Request } from 'express';
-import { getSecureCookieProxyWarning, parseTrustedProxyHops, removePorts } from './ports';
+import { parseTrustedProxyHops, removePorts, warnSessionProxy } from './ports';
 
 const req = (ip: string | undefined): Request => ({ ip }) as Request;
 
@@ -138,19 +138,30 @@ describe('parseTrustedProxyHops', () => {
   });
 });
 
-describe('getSecureCookieProxyWarning', () => {
+describe('warnSessionProxy', () => {
+  const logger = { warn: jest.fn() };
+
+  beforeEach(() => logger.warn.mockClear());
+
   test.each([undefined, '', '0', 'true'])(
     'warns when cookies are Secure and TRUST_PROXY is %p',
     (value) => {
-      expect(getSecureCookieProxyWarning(true, value)).toContain('TRUST_PROXY');
+      warnSessionProxy({ secure: true, trustProxy: value, logger });
+
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('TRUST_PROXY'));
     },
   );
 
   it('stays silent when a proxy hop is trusted', () => {
-    expect(getSecureCookieProxyWarning(true, '1')).toBeNull();
+    warnSessionProxy({ secure: true, trustProxy: '1', logger });
+
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('stays silent when cookies are not Secure', () => {
-    expect(getSecureCookieProxyWarning(false, undefined)).toBeNull();
+    warnSessionProxy({ secure: false, trustProxy: undefined, logger });
+
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });
