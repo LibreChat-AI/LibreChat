@@ -3,35 +3,59 @@ import type { A2AStoredMessage } from './turn';
 import type { A2AFileHost } from './files';
 import type { A2ARunInput } from './run';
 import type { A2ATurn } from './model';
+import { getA2ABinding, isA2AAgent } from './context';
+import { readChatTurnState } from '../chat/state';
 import { hasRevisedA2AAnswer } from './run';
 import { createA2AChatTurn } from './turn';
-import { getA2ABinding } from './context';
 
 type Lookup = Parameters<typeof getA2ABinding>;
 
+/** What the chat knows of the turn it runs. */
+export interface A2AChatOptions {
+  agent?: Lookup[0];
+  req?: {
+    body?: { isTemporary?: boolean };
+    config?: { endpoints?: { agents?: Lookup[1] } };
+  };
+  a2aFiles?: A2AFileHost;
+}
+
 const MAX_TITLE_CHARS = 60;
 
+const getAgentsConfig = ({ req }: A2AChatOptions): Lookup[1] => req?.config?.endpoints?.agents;
+
+/** Whether the turn is a remote agent's: unpriced, and none of our models may read it. */
+export const isA2ATurn = (options: A2AChatOptions): boolean =>
+  isA2AAgent(options.agent, getAgentsConfig(options));
+
+/** Whether a model of ours may put labels on the turn's work. They are sent to a live stream. */
+export const canLabelTurn = (
+  options: A2AChatOptions,
+  streamId: string | null | undefined,
+): streamId is string => Boolean(streamId) && !isA2ATurn(options);
+
+/** What a pause records as held. Nothing is for a remote agent, so no balance stops the answer. */
+export const readHeldCredits = (options: A2AChatOptions): number | undefined =>
+  isA2ATurn(options) ? 0 : readChatTurnState(options.req).heldCredits;
+
 /** What the chat hands to `createRun` for a remote agent, and nothing for any other agent. */
-export function createA2ARunOptions({
-  rows,
-  agent,
-  files,
-  endpoint,
-  contextMeta,
-  onContext,
-}: {
-  agent: Lookup[0];
-  endpoint: Lookup[1];
-  /** Absent when a paused run goes on, which has its message already. */
-  rows?: readonly A2AStoredMessage[];
-  files?: A2AFileHost;
-  contextMeta?: Parameters<typeof createA2AChatTurn>[0]['contextMeta'];
-  onContext: NonNullable<A2ARunInput['onContext']>;
-}): { a2aTurn?: A2ATurn; a2aFiles?: A2AFileHost; onA2AContext?: () => void } {
-  const binding = getA2ABinding(agent, endpoint);
+export function createA2ARunOptions(
+  options: A2AChatOptions,
+  {
+    rows,
+    contextMeta,
+    onContext,
+  }: {
+    /** Absent when a paused run goes on, which has its message already. */
+    rows?: readonly A2AStoredMessage[];
+    contextMeta?: Parameters<typeof createA2AChatTurn>[0]['contextMeta'];
+    onContext: NonNullable<A2ARunInput['onContext']>;
+  },
+): { a2aTurn?: A2ATurn; a2aFiles?: A2AFileHost; onA2AContext?: () => void } {
+  const binding = getA2ABinding(options.agent, getAgentsConfig(options));
   if (!binding) return {};
   return {
-    a2aFiles: files,
+    a2aFiles: options.a2aFiles,
     onA2AContext: onContext,
     ...(rows && { a2aTurn: createA2AChatTurn({ rows, binding, contextMeta }) }),
   };
@@ -54,4 +78,13 @@ export function createA2ATitle(text: string): string | undefined {
   const cut = line.slice(0, MAX_TITLE_CHARS);
   const space = cut.lastIndexOf(' ');
   return `${(space > MAX_TITLE_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** The title of a remote agent's chat, if it gets one. Nothing for any other agent's. */
+export function resolveA2ATitle(
+  options: A2AChatOptions,
+  text: string,
+): { title?: string } | undefined {
+  if (!isA2ATurn(options)) return undefined;
+  return options.req?.body?.isTemporary ? {} : { title: createA2ATitle(text) };
 }

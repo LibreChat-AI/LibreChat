@@ -12,6 +12,7 @@ export interface A2AStoredMessage {
   text?: string | null;
   content?: unknown;
   quotes?: unknown;
+  files?: unknown;
   isCreatedByUser?: boolean | null;
 }
 
@@ -24,7 +25,17 @@ export interface A2ARequestMessage {
 interface Said {
   user: boolean;
   text: string;
+  /** Whether it holds something that is no text. */
+  other?: boolean;
 }
+
+/** What a stored answer holds besides its words. It was for the reader of that chat alone. */
+const ASIDES = new Set<unknown>([
+  ContentTypes.THINK,
+  ContentTypes.ERROR,
+  ContentTypes.TOOL_CALL,
+  'reasoning',
+]);
 
 function readParts(content: unknown): { text: string; other: boolean } {
   if (typeof content === 'string') return { text: content, other: false };
@@ -42,16 +53,19 @@ function readParts(content: unknown): { text: string; other: boolean } {
   return { text, other };
 }
 
-/** The last turns as one text. It is the user who sends it, so it says who said what. */
-function renderHistory(
+/** The last turns, as many as the operator allows. */
+function keepTurns(
   said: Said[],
   { historyTurns }: Pick<A2ARuntimeOptions, 'historyTurns'>,
-): string | undefined {
-  if (historyTurns === 0) return undefined;
+): Said[] {
+  if (historyTurns === 0) return [];
   const starts = said.flatMap(({ user }, index) => (user ? [index] : []));
-  const kept = said
-    .slice(starts[starts.length - historyTurns] ?? 0)
-    .filter(({ text }) => text.trim());
+  return said.slice(starts[starts.length - historyTurns] ?? 0);
+}
+
+/** Those turns as one text. It is the user who sends it, so it says who said what. */
+function renderHistory(turns: Said[]): string | undefined {
+  const kept = turns.filter(({ text }) => text.trim());
   if (kept.length === 0) return undefined;
   const lines = kept.map(({ user, text }) => `${user ? 'User' : 'Assistant'}: ${text}`);
   return `Earlier in this conversation:\n\n${lines.join('\n\n')}`;
@@ -80,14 +94,23 @@ export function createA2AChatTurn({
     user: row.isCreatedByUser === true,
     text: row.text || readParts(row.content).text,
   }));
-  return { text, history: renderHistory(said, binding.options) };
+  return { text, history: renderHistory(keepTurns(said, binding.options)) };
 }
 
+/** Stored messages as an API request would carry them, with what was attached to them. */
 export const toA2ARequestMessages = (rows: readonly A2AStoredMessage[]): A2ARequestMessage[] =>
-  rows.map(({ isCreatedByUser, text, content }) => ({
-    role: isCreatedByUser ? 'user' : 'assistant',
-    content: text || content,
-  }));
+  rows.map(({ isCreatedByUser, text, content, files }) => {
+    const parts = (Array.isArray(content) ? content : []).filter((part) => !ASIDES.has(part?.type));
+    const attached = Array.isArray(files) && files.length > 0;
+    return {
+      role: isCreatedByUser ? 'user' : 'assistant',
+      content: [
+        { type: ContentTypes.TEXT, text: text || readParts(parts).text },
+        ...parts.filter((part) => readParts([part]).other),
+        ...(attached ? [{ type: 'file' }] : []),
+      ],
+    };
+  });
 
 /** The turn of an API request to a remote agent, or nothing for any other agent. */
 export function resolveA2ARequestTurn(
@@ -124,10 +147,13 @@ export function createA2ARequestTurn({
   ) {
     throw new A2ARunError(ErrorTypes.A2A_HISTORY_UNSUPPORTED);
   }
-  if (other) throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
   const said = earlier.map(({ role, content }) => ({
     user: role === 'user',
-    text: readParts(content).text,
+    ...readParts(content),
   }));
-  return { text, history: renderHistory(said, binding.options) };
+  const kept = keepTurns(said, binding.options);
+  if (other || kept.some((turn) => turn.other)) {
+    throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
+  }
+  return { text, history: renderHistory(kept) };
 }

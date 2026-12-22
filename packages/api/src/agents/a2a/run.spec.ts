@@ -379,13 +379,25 @@ describe('A2A run', () => {
     'ends with a code of ours for state %s, and never with the remote text',
     async (state, code) => {
       const server = await serve((script) => script.status(state, 'stack trace of the remote'));
-      const { start } = await build({ server });
+      const { run, start, answer, reasoning } = await build({ server });
       const error = await start().catch((reason) => reason);
       expect(error.code).toBe(code);
       expect(error.message).not.toContain('stack trace');
+      expect(answer() + reasoning.join('')).toBe('');
+      expect(JSON.stringify(run.getRunMessages() ?? [])).not.toContain('stack trace');
       expect(server.calls()).toEqual(['SendStreamingMessage']);
     },
   );
+
+  it.each([
+    ['an answer', TaskState.TASK_STATE_COMPLETED],
+    ['a question', TaskState.TASK_STATE_INPUT_REQUIRED],
+  ])('refuses %s in a status that is larger than an artifact may be', async (_name, state) => {
+    const server = await serve((script) => script.status(state, 'é'.repeat(600)));
+    const { start, answer } = await build({ server, options: { maxArtifactBytes: 1024 } });
+    await expect(start()).rejects.toMatchObject({ code: ErrorTypes.A2A_TOO_LARGE });
+    expect(answer()).toBe('');
+  });
 
   it('calls no model of ours when the remote agent is gone', async () => {
     const server = await serve(answering());

@@ -351,14 +351,21 @@ class TaskLeg {
     if (this.text.revised) yield { type: 'revised' };
     if (state === TaskState.TASK_STATE_COMPLETED) {
       const text = said || this.held;
-      if (!this.text.shown && text) yield { type: 'text', text };
+      if (!this.text.shown && text) yield { type: 'text', text: this.bound(text) };
       return;
     }
     yield* this.release();
     if (this.waiting) return yield* this.ask(said, steps);
-    if (state !== TaskState.TASK_STATE_FAILED) throw new A2ARunError(ErrorTypes.A2A_REJECTED);
-    yield* this.think(said);
-    throw new A2ARunError(ErrorTypes.A2A_TASK_FAILED);
+    /** What the agent said about it can hold its internals, so it is shown nowhere. */
+    throw new A2ARunError(
+      state === TaskState.TASK_STATE_FAILED ? ErrorTypes.A2A_TASK_FAILED : ErrorTypes.A2A_REJECTED,
+    );
+  }
+
+  /** Text outside of an artifact has the limit of an artifact. */
+  private bound(text: string): string {
+    if (Buffer.byteLength(text) <= this.input.options.maxArtifactBytes) return text;
+    throw new A2ARunError(ErrorTypes.A2A_TOO_LARGE);
   }
 
   private *ask(text: string, steps: A2AStep[]): Generator<A2AOutput, void, undefined> {
@@ -370,7 +377,7 @@ class TaskLeg {
     const call = steps.find(({ waits }) => waits);
     const pause: A2APause = { runtimeId, taskId, contextId, auth, seen };
     if (call) pause.call = { id: call.id, name: call.name };
-    yield { type: 'question', question: { text, call, pause } };
+    yield { type: 'question', question: { text: this.bound(text), call, pause } };
   }
 }
 

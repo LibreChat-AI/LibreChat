@@ -4,11 +4,15 @@ import type { Artifact, Part } from '@a2a-js/sdk';
 import { A2ARunError } from './errors';
 import { readParts } from './parts';
 
-/** What an earlier leg of the same task already showed of one artifact. */
-export interface A2ASeenArtifact {
-  id: string;
+interface Segment {
   length: number;
   hash: string;
+}
+
+/** What earlier legs of the same task already showed of one artifact, one segment for each. */
+export interface A2ASeenArtifact {
+  id: string;
+  segments: Segment[];
 }
 
 export interface A2AReturnedFile {
@@ -23,14 +27,23 @@ interface Entry {
   /** The part of `content` the user has. */
   shown: string;
   closed: boolean;
-  seen?: A2ASeenArtifact;
-  /** Whether `shown` starts somewhere inside the artifact, after an earlier leg. */
-  partial?: boolean;
+  /** What earlier legs showed. `content` and `shown` begin after it until the whole text comes. */
+  earlier: Segment[];
 }
 
 const MAX_NAME_CHARS = 200;
 
 const digest = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex');
+
+/** The start of `content` that earlier legs showed, or nothing when it says something else now. */
+function matchEarlier(content: string, segments: Segment[]): string | undefined {
+  let end = 0;
+  for (const { length, hash } of segments) {
+    if (digest(content.slice(end, end + length)) !== hash) return undefined;
+    end += length;
+  }
+  return content.slice(0, end);
+}
 
 function cleanName(name: string): string {
   return name
@@ -81,15 +94,27 @@ export class ArtifactText {
     private readonly fetchUrls: boolean,
     seen: readonly A2ASeenArtifact[] = [],
   ) {
-    for (const item of seen) {
-      this.entries.set(item.id, { name: '', content: '', shown: '', closed: false, seen: item });
+    for (const { id, segments } of seen) {
+      this.entries.set(id, {
+        name: '',
+        content: '',
+        shown: '',
+        closed: false,
+        earlier: segments,
+      });
     }
   }
 
   /** Records an artifact and returns the files in it that were not returned before. */
   apply(artifact: Artifact, appended: boolean, closed: boolean): A2AReturnedFile[] {
     const { artifactId: id, name, parts } = artifact;
-    const entry = this.entries.get(id) ?? { name, content: '', shown: '', closed: false };
+    const entry = this.entries.get(id) ?? {
+      name,
+      content: '',
+      shown: '',
+      closed: false,
+      earlier: [],
+    };
     this.entries.set(id, entry);
     const { text, steps } = readParts(parts, (part) => renderPart(part, this.fetchUrls));
     /** A step that is reported on an artifact is no new version of its text. */
@@ -100,16 +125,11 @@ export class ArtifactText {
     entry.name = name || entry.name;
     entry.content = append ? entry.content + text : text;
     entry.closed ||= closed;
-    if (entry.seen) {
-      const { length, hash } = entry.seen;
-      const start = entry.content.slice(0, length);
-      entry.seen = undefined;
-      entry.partial = append;
+    if (entry.earlier.length > 0 && !append) {
+      const start = matchEarlier(entry.content, entry.earlier);
+      entry.earlier = [];
       /** Text that differs from what was shown stays unmatched, and counts as revised. */
-      if (!append) entry.shown = digest(start) === hash ? start : `${start}\0`;
-    } else if (entry.partial && !append && entry.content.endsWith(entry.shown)) {
-      entry.partial = false;
-      entry.shown = entry.content;
+      entry.shown = start == null ? `${entry.content}\0` : start + entry.shown;
     }
     return this.collectFiles(id, parts);
   }
@@ -144,13 +164,14 @@ export class ArtifactText {
     let first = true;
     for (const entry of this.entries.values()) {
       const settled = final || entry.closed;
-      const { content, shown } = entry;
-      if (content !== shown && !entry.seen) {
-        const heading = !first && shown === '' ? this.separate(entry.name) : '';
+      const { content, shown, earlier } = entry;
+      if (content !== shown) {
+        const heading =
+          !first && shown === '' && earlier.length === 0 ? this.separate(entry.name) : '';
         if (content.startsWith(shown)) {
           added += heading + content.slice(shown.length);
           entry.shown = content;
-        } else if (settled && !entry.partial) {
+        } else if (settled) {
           this.revised = true;
           added += `\n\n---\n\n${content}`;
           entry.shown = content;
@@ -170,8 +191,9 @@ export class ArtifactText {
 
   /** What to carry over a pause, so that the next leg does not repeat it. */
   snapshot(): A2ASeenArtifact[] {
-    return [...this.entries].map(
-      ([id, { seen, shown }]) => seen ?? { id, length: shown.length, hash: digest(shown) },
-    );
+    return [...this.entries].map(([id, { earlier, shown }]) => ({
+      id,
+      segments: shown ? [...earlier, { length: shown.length, hash: digest(shown) }] : earlier,
+    }));
   }
 }

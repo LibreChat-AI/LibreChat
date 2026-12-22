@@ -243,10 +243,12 @@ const {
   restoreCompactionSemanticIndexSnapshot,
   MAX_AGENT_CONTEXT_SKILLS,
   normalizeContextMeta,
-  isA2AAgent,
-  createA2ATitle,
-  getA2ARunContext,
+  isA2ATurn,
+  canLabelTurn,
+  readHeldCredits,
+  resolveA2ATitle,
   settleA2AAnswer,
+  getA2ARunContext,
   createA2ARunOptions,
   isCurrentAgentFadingTier,
   resolveRunContextMeta,
@@ -386,26 +388,9 @@ function captureRunContextMeta(client) {
   });
 }
 
-/** Whether the turn is a remote agent's: unpriced, and none of our models may read it. */
-function runsOnA2A({ options }) {
-  return isA2AAgent(options?.agent, options?.req?.config?.endpoints?.agents);
-}
-
-/** What a run needs only when its agent is a remote one; empty for every other agent. */
-function a2aRunOptions(client, rows) {
-  return createA2ARunOptions({
-    rows,
-    agent: client.options.agent,
-    endpoint: client.options.req?.config?.endpoints?.agents,
-    contextMeta: client.contextMeta,
-    files: client.options.a2aFiles,
-    onContext: () => void client.publishRunContextMeta({ live: true }),
-  });
-}
-
 class AgentClient extends BaseClient {
   isUnbilled() {
-    return runsOnA2A(this);
+    return isA2ATurn(this.options);
   }
 
   getModelBoundAttachmentsForEndpoint(attachments) {
@@ -1459,7 +1444,7 @@ class AgentClient extends BaseClient {
    * @param {string | undefined} streamId
    */
   buildActivityLabelWiring(streamId, abortSignal) {
-    if (!streamId || runsOnA2A(this)) {
+    if (!canLabelTurn(this.options, streamId)) {
       return undefined;
     }
     /** Per-endpoint opt-in via `activityLabel: true` in librechat.yaml,
@@ -1638,8 +1623,7 @@ class AgentClient extends BaseClient {
   /** Builds the independently opt-in parent activity-phase collector. */
   buildActivityPhaseWiring(streamId, abortSignal, initialSnapshot) {
     if (
-      !streamId ||
-      runsOnA2A(this) ||
+      !canLabelTurn(this.options, streamId) ||
       typeof Run?.prototype?.generateActivityPhaseLabel !== 'function'
     ) {
       return undefined;
@@ -1728,8 +1712,7 @@ class AgentClient extends BaseClient {
   /** Builds the independently opt-in live reasoning-label controller. */
   buildReasoningLabelWiring(streamId, abortSignal, seedFromContent = false) {
     if (
-      !streamId ||
-      runsOnA2A(this) ||
+      !canLabelTurn(this.options, streamId) ||
       typeof Run?.prototype?.generateReasoningLabel !== 'function'
     ) {
       return undefined;
@@ -3896,7 +3879,7 @@ class AgentClient extends BaseClient {
         // reload/cross-replica resume can't reconstruct the ephemeral config client-side,
         // so the server restores it and rebuilds the same graph (and the fingerprint matches).
         resumeContext,
-        heldCredits: runsOnA2A(this) ? 0 : readChatTurnState(this.options.req).heldCredits,
+        heldCredits: readHeldCredits(this.options),
         codeExecutionBinding,
         toolApprovalAliases: collectAllowAlwaysAliases(interruptPayload, getRunMCPToolAliases(run)),
       },
@@ -4368,7 +4351,7 @@ class AgentClient extends BaseClient {
         );
         config = withPrivateTextAdmissionConfig(config, initialModelBoundAdmission);
 
-        if (this.processMemory && !isCompactionTurn && !runsOnA2A(this)) {
+        if (this.processMemory && !isCompactionTurn && !isA2ATurn(this.options)) {
           memoryPromise = runSessionAssistantSideEffect(sessionSpend, appConfig, () =>
             this.runMemory(
               memoryMessages,
@@ -4458,7 +4441,11 @@ class AgentClient extends BaseClient {
           onSkillPrimed: this.options.onSkillPrimed,
           sdkModelHost: this.options.req?.app?.locals?.sdkModelHost,
           sdkFiles: this.options.sdkFiles,
-          ...a2aRunOptions(this, this.branchRows),
+          ...createA2ARunOptions(this.options, {
+            rows: this.branchRows,
+            contextMeta: this.contextMeta,
+            onContext: () => void this.publishRunContextMeta({ live: true }),
+          }),
           grantExecution: runGrant,
           recordGrantDenial: createScheduledMCPPolicyRecorder(
             scheduleExecution(getMCPRequestContext(this.options.req)),
@@ -5215,7 +5202,9 @@ class AgentClient extends BaseClient {
       const loop = await createRunLoop({
         sdkModelHost: this.options.req?.app?.locals?.sdkModelHost,
         sdkFiles: this.options.sdkFiles,
-        ...a2aRunOptions(this),
+        ...createA2ARunOptions(this.options, {
+          onContext: () => void this.publishRunContextMeta({ live: true }),
+        }),
         sdkResumeState: { content: seedContent, steps: runSteps },
         grantExecution: grantExecution(getMCPRequestContext(this.options.req)),
         recordGrantDenial: createScheduledMCPPolicyRecorder(
@@ -5526,8 +5515,9 @@ class AgentClient extends BaseClient {
    *   title derives from the user's input only (`contentParts` is empty).
    */
   async titleConvo({ text, abortController, immediate = false }) {
-    if (runsOnA2A(this)) {
-      return this.options.req?.body?.isTemporary ? undefined : createA2ATitle(text);
+    const remote = resolveA2ATitle(this.options, text);
+    if (remote) {
+      return remote.title;
     }
     if (!this.run) {
       if (!immediate) {
@@ -5727,7 +5717,7 @@ class AgentClient extends BaseClient {
     completionTokens,
     context,
   }) {
-    if (runsOnA2A(this)) {
+    if (this.isUnbilled()) {
       return;
     }
     await recordTurnFallbackUsage(db, turnUsage(this), {
