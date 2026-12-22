@@ -13,6 +13,7 @@ import {
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
 import { cn, wrapVariable, defaultTextProps, extractVariableInfo } from '~/utils';
 import { useAuthContext, useLocalize, useSubmitMessage } from '~/hooks';
+import useEnterSubmit from '~/hooks/Input/useEnterSubmit';
 import { useRecordPromptUsage } from '~/data-provider';
 import { PromptVariableGfm } from '../editor/Markdown';
 
@@ -67,11 +68,13 @@ export default function VariableForm({
   group,
   onClose,
   promptText,
+  enterToSend,
 }: {
   group: TPromptGroup;
   onClose: () => void;
   /** Resolved prompt text; falls back to the production prompt when absent. */
   promptText?: string;
+  enterToSend: boolean;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -88,6 +91,7 @@ export default function VariableForm({
 
   const { submitPrompt } = useSubmitMessage();
   const recordUsage = useRecordPromptUsage();
+  const handleKeyDown = useEnterSubmit(enterToSend);
   const { control, handleSubmit } = useForm<FormValues>({
     defaultValues: {
       fields: uniqueVariables.map((variable) => ({
@@ -193,6 +197,7 @@ export default function VariableForm({
                         value={value}
                         onChange={onChange}
                         onBlur={onBlur}
+                        onKeyDown={handleKeyDown}
                         id={`fields.${index}.value`}
                         className={cn(
                           defaultTextProps,
