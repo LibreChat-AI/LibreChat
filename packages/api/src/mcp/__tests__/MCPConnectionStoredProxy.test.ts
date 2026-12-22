@@ -1,5 +1,6 @@
 import dns from 'node:dns';
 import http from 'node:http';
+import { isIP } from 'node:net';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import type * as t from '../types';
@@ -12,6 +13,10 @@ jest.mock('@librechat/data-schemas', () => ({
 type LookupCallback = (error: Error | null, addresses: dns.LookupAddress[]) => void;
 
 const TARGET = '192.0.2.10:9443';
+const HOST_ADDRESSES: Record<string, string> = {
+  'mcp.example.com': '8.8.8.8',
+  'internal.example.com': '10.1.2.3',
+};
 
 describe('MCP connections through a configured proxy', () => {
   let proxy: http.Server;
@@ -31,9 +36,17 @@ describe('MCP connections through a configured proxy', () => {
     await once(proxy, 'listening');
     port = (proxy.address() as AddressInfo).port;
     const lookup = jest.spyOn(dns, 'lookup') as unknown as jest.Mock;
-    lookup.mockImplementation((_host: string, _options: object, callback: LookupCallback) =>
-      process.nextTick(callback, null, [{ address: '127.0.0.1', family: 4 }]),
-    );
+    lookup.mockImplementation((host: string, _options: object, callback: LookupCallback) => {
+      if (host === 'proxy-only.example.com') {
+        const error = Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), {
+          code: 'ENOTFOUND',
+        });
+        process.nextTick(callback, error, []);
+        return;
+      }
+      const address = isIP(host) ? host : (HOST_ADDRESSES[host] ?? '127.0.0.1');
+      process.nextTick(callback, null, [{ address, family: 4 }]);
+    });
   });
 
   afterEach(async () => {
@@ -48,10 +61,11 @@ describe('MCP connections through a configured proxy', () => {
     host: string,
     storedProxy: boolean,
     allowed: string[] = [],
+    target = TARGET,
   ) {
     const serverConfig: t.ParsedServerConfig = {
       type,
-      url: `https://${TARGET}/mcp`,
+      url: `https://${target}/mcp`,
       proxy: `http://${host}:${port}`,
       ...(storedProxy && { storedProxy }),
     };
@@ -78,6 +92,28 @@ describe('MCP connections through a configured proxy', () => {
       await connect(type, 'proxy.example.com', true, [`proxy.example.com:${port}`]);
       expect(asked).toHaveBeenCalledWith(TARGET);
     });
+
+    it('gives the proxy the checked address of a host name', async () => {
+      await connect(type, '127.0.0.1', false, [], 'mcp.example.com');
+      expect(asked).toHaveBeenCalledWith('8.8.8.8:443');
+      expect(asked).not.toHaveBeenCalledWith('mcp.example.com:443');
+    });
+
+    it.each(['internal.example.com', 'proxy-only.example.com'])(
+      'does not ask the proxy for %s, which has no public address here',
+      async (target) => {
+        await connect(type, '127.0.0.1', false, [], target);
+        expect(asked).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['mcp.example.com', 'proxy-only.example.com'])(
+      'gives the proxy the name of %s when the operator lists it',
+      async (target) => {
+        await connect(type, '127.0.0.1', false, [`${target}:443`], target);
+        expect(asked).toHaveBeenCalledWith(`${target}:443`);
+      },
+    );
 
     it('uses the private proxy of librechat.yaml', async () => {
       await connect(type, '127.0.0.1', false);

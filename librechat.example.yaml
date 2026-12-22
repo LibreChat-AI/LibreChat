@@ -1011,6 +1011,10 @@ actions:
 #   # include a port (`host:port`, `private.ip:port`, or `[ipv6]:port`) and must
 #   # not be URLs, paths, CIDR ranges, bare hosts/IPs, or public IP literals.
 #   # Hostname entries trust whatever IP they resolve to on the listed port.
+#   # Behind an HTTP(S) proxy, a server is looked up here and the proxy receives the checked
+#   # address. A hostname listed here is sent to the proxy by name instead, for a host that only
+#   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, every MCP
+#   # server hostname must be listed.
 #   allowedAddresses:
 #     - 'host.docker.internal:8080'
 #     - '127.0.0.1:8080'
