@@ -29,7 +29,7 @@ import {
 } from '~/app/rebinding';
 import { getEffectivePort, isAddressAllowed, isSSRFTarget } from '~/auth/domain';
 import { getProxyUrlForUrl } from '~/utils/proxy';
-import { constructAzureURL } from '~/utils/azure';
+import { getAzureTargetURL } from '~/utils/azure';
 
 /**
  * An endpoint address in a stored config document (a tenant, role, group or user override) must be
@@ -69,13 +69,14 @@ export function getAzureGroupLabel(group: string): string {
   return `${EModelEndpoint.azureOpenAI}/${group}`;
 }
 
-/** Where a URL leads, or `null` when it is none, or a `${VAR}` in it still hides its host. */
+/** Where a URL leads, or `null` when it is none, or a `${VAR}` in it still hides its host or port. */
 function toDestination(value: string): Destination | null {
-  if (value.includes('${')) {
-    return null;
-  }
+  const fill = (text: string) => new URL(value.replace(/\$\{[^}]*\}/g, text));
   try {
-    const url = new URL(value);
+    const url = fill('a');
+    if (url.origin !== fill('b').origin) {
+      return null;
+    }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       return null;
     }
@@ -472,11 +473,11 @@ export function getAzureGroupURLs(
   azureOptions: AzureOptions,
 ): string[] | null {
   if (baseURL) {
-    return [constructAzureURL({ baseURL, azureOptions })];
+    return [getAzureTargetURL(baseURL, azureOptions)];
   }
   const instance = azureOptions.azureOpenAIApiInstanceName ?? '';
   if (AZURE_INSTANCE_NAME.test(instance)) {
-    return [];
+    return [getAzureTargetURL(undefined, azureOptions)];
   }
   warnOnce(
     `[endpoints] "${EModelEndpoint.azureOpenAI}" is not available for a group saved in the admin panel: its instance name ${JSON.stringify(instance)} is not the name of an Azure resource.`,
@@ -508,15 +509,18 @@ function getStoredClients(appConfig: AppConfig): StoredEndpoint[] {
   const stored: StoredEndpoint[] = [];
   const groups = appConfig.endpoints?.[EModelEndpoint.azureOpenAI]?.groupMap ?? {};
   for (const [name, group] of Object.entries(groups)) {
-    if (group?.baseURL && isStoredAzureGroup(appConfig, name, group)) {
-      const azureOptions = {
-        azureOpenAIApiInstanceName: group.instanceName,
+    /** Without one of its own a group uses the environment's base URL, the operator's if it is fixed. */
+    const shared = group?.baseURL ? undefined : process.env.AZURE_OPENAI_BASEURL;
+    if (
+      group != null &&
+      toDestination(shared ?? '') == null &&
+      isStoredAzureGroup(appConfig, name, group)
+    ) {
+      const urls = getAzureGroupURLs(extractEnvVariable(group.baseURL ?? shared ?? ''), {
+        azureOpenAIApiInstanceName: extractEnvVariable(group.instanceName ?? ''),
         azureOpenAIApiDeploymentName: group.deploymentName,
-      };
-      stored.push({
-        name: getAzureGroupLabel(name),
-        urls: [constructAzureURL({ baseURL: extractEnvVariable(group.baseURL), azureOptions })],
       });
+      stored.push({ name: getAzureGroupLabel(name), urls: urls ?? [] });
     }
   }
   const parameters = appConfig.summarization?.parameters;

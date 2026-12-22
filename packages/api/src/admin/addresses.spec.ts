@@ -53,6 +53,16 @@ describe('getPrivateAddressIssues', () => {
     expect(against({ custom: [{ name: 'Other', baseURL: PRIVATE }] })).toEqual(refused);
   });
 
+  it('reads the host in front of a variable that only fills in the path', () => {
+    const baseURL = 'http://10.0.0.5:8080/openai/deployments/${DEPLOYMENT_NAME}';
+    const candidate = document({
+      endpoints: { azureOpenAI: { groups: [{ group: 'eu', baseURL }] } },
+    });
+    expect(getPrivateAddressIssues({ candidate, stored: null, yaml: {} })).toEqual([
+      issue(['endpoints', 'azureOpenAI', 'groups', '0', 'baseURL'], '10.0.0.5:8080'),
+    ]);
+  });
+
   it('takes an exemption from librechat.yaml alone', () => {
     const candidate = document({
       endpoints: {
@@ -78,6 +88,7 @@ describe('getPrivateAddressIssues', () => {
       { name: 'B', baseURL: 'https://missing.corp.example.com/v1' },
       { name: 'C', baseURL: 'user_provided' },
       { name: 'D', baseURL: 'http://${OLLAMA_HOST}:11434/v1' },
+      { name: 'E', baseURL: 'http://10.0.0.5:${OLLAMA_PORT}/v1' },
     );
     expect(getPrivateAddressIssues({ candidate, stored: null, yaml: {} })).toEqual([]);
     expect(resolve).not.toHaveBeenCalled();

@@ -25,7 +25,8 @@ const {
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
-  skipBlockedEndpoint,
+  resolveMemoryAgent,
+  loadRequestMemories,
   usageDeps,
   recordCollectedUsage,
   collectedUsageParams,
@@ -2902,26 +2903,15 @@ class AgentClient extends BaseClient {
     const memoryAgentId = getMemoryAgentId(this.options.agent);
     this.processMemory = undefined;
 
-    const readMemories = async () => {
-      try {
-        const { withKeys, withoutKeys } = await getRequestMemories({
-          req: this.options.req,
-          userId,
-          agentId: memoryAgentId,
-          getFormattedMemories: db.getFormattedMemories,
-        });
-        return { withKeys, withoutKeys };
-      } catch (error) {
-        logger.error(
-          '[api/server/controllers/agents/client.js #useMemory] Error loading memories',
-          getSafeErrorMetadata(error),
-        );
-        return;
-      }
+    const memoryParams = {
+      req: this.options.req,
+      userId,
+      agentId: memoryAgentId,
+      getFormattedMemories: db.getFormattedMemories,
     };
 
     if (!isMemoryAgentEnabled(memoryConfig)) {
-      return readMemories();
+      return loadRequestMemories(memoryParams);
     }
 
     /** @type {Agent} */
@@ -3017,10 +3007,9 @@ class AgentClient extends BaseClient {
       },
     );
 
-    /** Without its endpoint the memory agent records nothing; the turn still reads what is stored. */
-    const agent = await skipBlockedEndpoint(initializing);
+    const { agent, memories } = await resolveMemoryAgent(initializing, memoryParams);
     if (!agent) {
-      return readMemories();
+      return memories;
     }
 
     const llmConfig = Object.assign(

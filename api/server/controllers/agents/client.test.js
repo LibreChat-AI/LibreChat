@@ -11898,10 +11898,7 @@ describe('AgentClient - titleConvo', () => {
       expect(mockInitializeAgent).not.toHaveBeenCalled();
       expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
       expect(client.processMemory).toBeUndefined();
-      expect(errorSpy).toHaveBeenCalledWith(
-        '[api/server/controllers/agents/client.js #useMemory] Error loading memories',
-        { type: 'Error' },
-      );
+      expect(errorSpy).toHaveBeenCalledWith('[memory] Error loading memories', { type: 'Error' });
       expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('DB connection failed');
       errorSpy.mockRestore();
     });

@@ -16,7 +16,7 @@ import {
 import { getDirectDispatcher, getProxyDispatcher, getProxyUrlForUrl } from '~/utils/proxy';
 import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from './llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { constructAzureResponsesURL, constructAzureURL } from '~/utils/azure';
+import { constructAzureResponsesURL, getAzureTargetURL } from '~/utils/azure';
 import { isOpenAIHost, getStoredTransport } from '~/endpoints/address';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
 import { rememberOpenAITransport } from './transportIdentity';
@@ -121,7 +121,9 @@ export function getOpenAIConfig(
     ? createSSRFSafeAgents(options.allowedAddresses)
     : undefined;
   const { storedEndpoint } = options;
-  const isStored = storedEndpoint != null && !shouldProtectUserBaseURL && !!baseURL;
+  /** An Azure client without a base URL has an address too: the one its instance name stands for. */
+  const isStored =
+    storedEndpoint != null && !shouldProtectUserBaseURL && (!!baseURL || options.azure != null);
   const isGuarded = shouldProtectUserBaseURL || isStored;
 
   let llmConfig: t.OAIClientOptions;
@@ -294,14 +296,13 @@ export function getOpenAIConfig(
   }
 
   const transportTimeouts = options.transportTimeouts;
-  const transportBaseURL =
-    isGuarded && azure ? constructAzureURL({ baseURL, azureOptions: azure }) : baseURL;
+  const transportBaseURL = isGuarded && azure ? getAzureTargetURL(baseURL, azure) : baseURL;
   /** The exact URL a `directEndpoint` posts to, whatever path its client appends. */
   const getDirectTarget = () => (directEndpoint ? (configOptions.baseURL ?? undefined) : undefined);
   const storedTransport = isStored
     ? getStoredTransport({
         endpoint: storedEndpoint,
-        url: transportBaseURL ?? baseURL,
+        url: transportBaseURL ?? '',
         target: getDirectTarget,
         timeouts: transportTimeouts,
         allowedAddresses: options.allowedAddresses,

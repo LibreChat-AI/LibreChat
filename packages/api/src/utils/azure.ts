@@ -123,6 +123,23 @@ export function constructAzureInstanceBasePath(azureOptions: AzureOptions): stri
   return host ? `https://${host}/openai/deployments` : undefined;
 }
 
+/** Where an Azure client sends its requests: its base URL, or the host its instance name stands for. */
+export function getAzureTargetURL(
+  baseURL: string | null | undefined,
+  azureOptions: AzureOptions,
+): string {
+  if (baseURL) {
+    return constructAzureURL({ baseURL, azureOptions });
+  }
+  return (
+    constructAzureInstanceBasePath(azureOptions) ??
+    genAzureEndpoint({
+      azureOpenAIApiInstanceName: azureOptions.azureOpenAIApiInstanceName ?? '',
+      azureOpenAIApiDeploymentName: azureOptions.azureOpenAIApiDeploymentName ?? '',
+    })
+  );
+}
+
 export function constructAzureChatBasePath(baseURL: string, azureOptions: AzureOptions): string {
   const resolvedURL = constructAzureURL({ baseURL, azureOptions });
   if (isCanonicalAzureURL(resolvedURL)) {

@@ -1,4 +1,4 @@
-export { skipBlockedEndpoint, reportStoredAddresses } from './address';
+export { reportStoredAddresses } from './address';
 export * from './anthropic';
 export * from './bedrock';
 export * from './config';

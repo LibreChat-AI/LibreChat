@@ -394,7 +394,7 @@ describe('a stored Azure group', () => {
     deploymentName: 'gpt-4.1',
     models: { 'gpt-4.1': true },
   };
-  const initialize = (baseURL: string, fromYaml: boolean) =>
+  const initialize = (baseURL: string | undefined, fromYaml: boolean) =>
     initializeOpenAI({
       req: {
         user: { id: 'user-1' },
@@ -431,6 +431,29 @@ describe('a stored Azure group', () => {
     expect(warnings[0]).toContain('127.0.0.1:18080');
   });
 
+  it('is checked at the host its instance name stands for', async () => {
+    const answer = (address: string) => resolveName('eu-resource.openai.azure.com', address);
+
+    answer('10.0.0.8');
+    await expect(initialize(undefined, true)).resolves.toBeDefined();
+    await expect(initialize(undefined, false)).rejects.toThrow(BLOCKED);
+    expect(warnings).toEqual([expect.stringContaining('"eu-resource.openai.azure.com:443"')]);
+
+    answer('8.8.8.8');
+    const { llmConfig, configOptions } = await initialize(undefined, false);
+    answer('10.0.0.9');
+    const model = initializeModel({
+      provider: Providers.AZURE,
+      clientOptions: { ...llmConfig, configuration: configOptions, maxRetries: 0 } as never,
+    });
+    await expect(model.invoke('hi')).rejects.toThrow('Connection error.');
+    expect(dns.lookup).toHaveBeenCalledWith(
+      'eu-resource.openai.azure.com',
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
   it('is not sent the headers librechat.yaml sets for every endpoint', async () => {
     const baseURL = 'https://8.8.8.8/openai/deployments/${DEPLOYMENT_NAME}';
     const headers = async (fromYaml: boolean) =>
@@ -438,6 +461,34 @@ describe('a stored Azure group', () => {
     expect(await headers(true)).toMatchObject({ 'X-Gateway': 'operator' });
     expect(await headers(false)).not.toHaveProperty('X-Gateway');
   });
+});
+
+describe('a summarizer address beside `configuration`', () => {
+  it.each([Providers.OPENAI, Providers.OPENROUTER, Providers.AZURE])(
+    'is not where the %s client sends its requests',
+    async (provider) => {
+      const own = await modelServer();
+      const beside = await modelServer();
+      const model = initializeModel({
+        provider,
+        clientOptions: {
+          model: 'gpt-4o',
+          apiKey: 'key',
+          maxRetries: 0,
+          streaming: false,
+          baseURL: `http://127.0.0.1:${beside.port}/v1`,
+          configuration: { baseURL: `http://127.0.0.1:${own.port}/v1` },
+          azureOpenAIApiKey: 'key',
+          azureOpenAIApiVersion: '2024-10-21',
+          azureOpenAIApiDeploymentName: 'gpt-4o',
+          azureOpenAIBasePath: `http://127.0.0.1:${own.port}/v1`,
+        } as never,
+      });
+      await model.invoke('hi');
+      expect(own.requests).toHaveLength(1);
+      expect(beside.requests).toHaveLength(0);
+    },
+  );
 });
 
 describe('what a loaded config tells operators and users', () => {
