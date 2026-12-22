@@ -1406,6 +1406,8 @@ endpoints:
   #         # Lets authenticated users create principal-bound environments and
   #         # receive a one-time code for an outbound @librechat/code worker.
   #         # The administrator secret stays in the named environment variable.
+  #         # Before you change this id or baseURL, revoke the paired machines on the bridge:
+  #         # removing one afterwards removes it in LibreChat only, and logs that.
   #         owner: deployment
   #         # Optionally expose only these bounded preferences to environment owners.
   #         configSchema:
