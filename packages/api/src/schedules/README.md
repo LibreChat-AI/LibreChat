@@ -23,11 +23,17 @@ Supported authentication is determined by a successful unattended connection:
 
 Browser-only credentials, interactive OpenID bearer/OBO sources, missing user
 variables, and OAuth grants needing renewed consent cannot be assumed available.
-An OBO server without a host-owned renewable upstream-token provider reports
-`mcp_configuration_missing` with `detail: 'unattended_auth_required'` (a
-backward-compatible subtype); reconnecting in a browser cannot make it ready.
-The operator must configure a properly authorized unattended provider, or the
-owner must remove the server from the agent. Other servers with missing user
+An OBO server with nowhere to take the owner's token from (background sign-in is off for
+`automations`, or the owner does not use OpenID, and there is no host-owned renewable
+upstream-token provider) reports `mcp_configuration_missing` with
+`detail: 'unattended_auth_required'` (a backward-compatible subtype); reconnecting in a
+browser cannot make it ready. The operator must turn on background sign-in for `automations`
+or configure a properly authorized unattended provider, or the owner must remove the server
+from the agent.
+Where background sign-in is on and an OpenID owner has none stored, the server reports
+`mcp_reauth_required` instead, and a refused write answers `skipped: 'sign_in_required'`, as
+Run Now does. A server that takes the user's OpenID token as its bearer needs a host bearer
+adapter; a stored sign-in does not make it ready. Other servers with missing user
 credentials can be reconnected or configured in an interactive agent chat.
 A browser connection alone does not prove readiness; enabling always reruns
 the unattended check.

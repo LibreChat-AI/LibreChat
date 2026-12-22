@@ -751,6 +751,7 @@
   "com_ui_schedule_mcp_ready": "Ready for scheduled chats",
   "com_ui_schedule_mcp_reauth": "Reconnect this MCP server before enabling the schedule.",
   "com_ui_schedule_mcp_authorization": "This schedule is not authorized to use this MCP server. Open Scheduled MCP authorization from the schedule's menu and confirm.",
+  "com_ui_schedule_mcp_background_sign_in": "This MCP server needs a background sign-in to act as you. Ask your administrator to set up background sign-in for schedules; reconnecting in chat will not fix this.",
   "com_ui_schedule_mcp_unattended_auth": "Unattended access is not configured for this MCP server. Ask your administrator to set up a renewable credential provider; reconnecting in chat will not fix this.",
   "com_ui_schedule_mcp_configuration": "Configure or remove this MCP server before enabling the schedule.",
   "com_ui_schedule_mcp_permission": "An administrator must restore your MCP server permission.",
