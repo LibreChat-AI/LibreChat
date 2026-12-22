@@ -519,7 +519,7 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve ge
   await serverCard.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('menuitem', { name: 'Connect', exact: true }).click();
 
-  const oauthDialog = page.getByRole('dialog', { name: `Connect ${serverName}`, exact: true });
+  const oauthDialog = page.getByRole('dialog', { name: 'Connect QA OAuth Server', exact: true });
   await expect(oauthDialog).toBeVisible({ timeout: 10000 });
 
   const readQrGrid = () =>

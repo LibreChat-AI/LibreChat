@@ -15,7 +15,7 @@ import { createAgent, selectAgent } from '../subagents.helpers';
 
 const SERVER_NAME = 'e2e-oauth';
 const LABEL = 'oauth-reconnect';
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SIGN_IN_BUTTON = /Sign-in to E2E OAuth/i;
 
 type GenerationStatus = {
   active?: boolean;
