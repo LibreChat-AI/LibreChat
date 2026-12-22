@@ -14,16 +14,21 @@ import type {
   ToolFilter,
   ToolFilterPattern,
 } from 'librechat-data-provider';
+import type { TokenPreference } from '~/auth/openid/types';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestBody } from '~/types';
 import {
   filterUserApiKeyHeaders,
+  getAdminApiKeyHeader,
   isApiKeyHeaderOverridden,
   isGeneratedUserApiKeyVariable,
 } from './headers';
+import {
+  isDirectOpenIDBearerRecoveryEnabled,
+  removeShadowedOpenIDAuthorization,
+} from '~/mcp/openid';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
 import { OPENID_CREDENTIAL_PLACEHOLDER_PATTERN } from '~/utils/oidc';
-import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
 import { isEnabled } from '~/utils/common';
 
@@ -411,13 +416,21 @@ function canResolveRuntimePlaceholders(config: UserScopedConnectionConfig): bool
 }
 
 /** Match the fields and trust boundary used by processMCPEnv, including request headers. */
-export function needsOpenIDCredentials(config: ParsedServerConfig): boolean {
-  return (
-    canResolveRuntimePlaceholders(config) &&
-    placeholderBearingFields(config).some((value) =>
-      hasPlaceholder(value, OPENID_CREDENTIAL_PLACEHOLDER_PATTERN),
-    )
+export function getOpenIDCredential(config: ParsedServerConfig): TokenPreference | undefined {
+  if (!canResolveRuntimePlaceholders(config)) return;
+  const effective = removeShadowedOpenIDAuthorization(applyRequestHeaders(config));
+  const admin = getAdminApiKeyHeader(effective.apiKey);
+  const fields = placeholderBearingFields(
+    admin && 'headers' in effective
+      ? { ...effective, headers: { ...effective.headers, [admin.name]: admin.value } }
+      : effective,
   );
+  if (fields.some((value) => hasPlaceholder(value, /\{\{LIBRECHAT_OPENID_ID_TOKEN\}\}/))) {
+    return 'id_token';
+  }
+  if (fields.some((value) => hasPlaceholder(value, OPENID_CREDENTIAL_PLACEHOLDER_PATTERN))) {
+    return 'access_token';
+  }
 }
 
 /**

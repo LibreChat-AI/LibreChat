@@ -20,13 +20,14 @@ import type {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
+import type { OpenIDRequest, TokenPreference } from '~/auth/openid/types';
 import type { OpenIDSessionRefreshService } from '~/auth/openid/session';
-import type { OpenIDRequest } from '~/auth/openid/types';
 import type { LoadAddedAgentDeps } from '~/agents/added';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestUser, ServerRequest } from '~/types/http';
 import {
   extractOpenIDTokenInfo,
+  isIdTokenCurrent,
   isOpenIDTokenValid,
   OpenIDReauthRequiredError,
 } from '~/utils/oidc';
@@ -39,8 +40,8 @@ import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
-import { needsOpenIDCredentials } from '~/mcp/utils';
 import { readTurnKind } from '~/agents/chat/origin';
+import { getOpenIDCredential } from '~/mcp/utils';
 import { isUserProvided } from '~/utils/common';
 import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
 
@@ -159,16 +160,20 @@ function getTargetHeaders(
 
 /** Browser requests already carry the ID token. A queued request must load it even
  * when the model forwards only the ID token. The header resolver checks its expiry. */
-function needsSession(headers: Record<string, string> | undefined, queued: boolean): boolean {
-  return (
-    needsOpenIDAccessToken(headers) ||
-    (queued &&
-      Object.values(headers ?? {}).some(
-        (value) =>
-          typeof value === 'string' &&
-          extractEnvVariable(value)?.includes('{{LIBRECHAT_OPENID_ID_TOKEN}}'),
-      ))
-  );
+function headerCredential(
+  headers: Record<string, string> | undefined,
+  queued: boolean,
+): TokenPreference | undefined {
+  if (
+    queued &&
+    Object.values(headers ?? {}).some(
+      (value) =>
+        typeof value === 'string' &&
+        extractEnvVariable(value)?.includes('{{LIBRECHAT_OPENID_ID_TOKEN}}'),
+    )
+  )
+    return 'id_token';
+  if (needsOpenIDAccessToken(headers)) return 'access_token';
 }
 
 function anyForwardsOpenIDToken(endpoints: Endpoints, queued: boolean): boolean {
@@ -181,7 +186,7 @@ function anyForwardsOpenIDToken(endpoints: Endpoints, queued: boolean): boolean 
       (group) => group?.additionalHeaders,
     ),
     ...(endpoints.custom ?? []).map((config) => config.headers),
-  ].some((headers) => needsSession(headers, queued));
+  ].some((headers) => headerCredential(headers, queued) != null);
 }
 
 /**
@@ -213,7 +218,7 @@ async function resolveAddedAgent(
 async function getTurnTargets(
   req: TurnRequest,
   { getAgent, getAccessibleMCPServers }: OpenIDTokenRefreshDeps,
-  needsCredentials?: (server: ParsedServerConfig) => boolean,
+  credential?: (server: ParsedServerConfig) => TokenPreference | undefined,
 ) {
   const option = req.body?.endpointOption as TurnOption | undefined;
   const added = option?.addedConvo;
@@ -236,8 +241,8 @@ async function getTurnTargets(
     add(added.endpoint, resolveAddedModel(added, req.config?.modelSpecs));
   }
   const user = req.user;
-  if (!needsCredentials || !user?.id) {
-    return { targets, mcp: false };
+  if (!credential || !user?.id) {
+    return { targets, mcp: undefined };
   }
 
   /** An added model spec can pin different servers. Keep its selection rules, but leave
@@ -258,19 +263,22 @@ async function getTurnTargets(
       : addedAgent;
   const tools = [...(agent?.tools ?? []), ...(pane?.tools ?? [])];
   if (!tools.some((tool) => tool.includes(Constants.mcp_delimiter))) {
-    return { targets, mcp: false };
+    return { targets, mcp: undefined };
   }
   const servers = await getServers();
   const raw = Object.keys(servers);
   const aliases = buildServerNameAliases(raw);
   /** Legacy keys use raw names, which can themselves contain the MCP delimiter. */
   const names = [...raw, ...aliases.keys()];
-  const mcp = tools.some((tool) => {
+  let mcp: TokenPreference | undefined;
+  for (const tool of tools) {
     const [, name] = splitMCPToolKey(tool, names);
-    if (name == null) return false;
+    if (name == null) continue;
     const server = servers[aliases.get(name) ?? name];
-    return server != null && needsCredentials(server);
-  });
+    if (!server) continue;
+    mcp = credential(server) ?? mcp;
+    if (mcp === 'id_token') break;
+  }
   return { targets, mcp };
 }
 
@@ -297,12 +305,12 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
     if (user == null || (!queued && req.authStrategy !== 'openidJwt')) {
       return next();
     }
-    let check: ((server: ParsedServerConfig) => boolean) | undefined;
+    let check: ((server: ParsedServerConfig) => TokenPreference | undefined) | undefined;
     if (queued && !user.federatedTokens?.access_token) {
-      check = needsOpenIDCredentials;
+      check = getOpenIDCredential;
     } else if (!queued && req.session != null && !req.session.openidTokens) {
       // A still-valid ID bearer can outlive the session that supplies OBO's access token.
-      check = (server) => server.obo != null;
+      check = (server) => (server.obo != null ? 'access_token' : undefined);
     }
     const forwards = endpoints != null && anyForwardsOpenIDToken(endpoints, !!queued);
     const tokenInfo = forwards ? extractOpenIDTokenInfo(user) : null;
@@ -316,13 +324,14 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
     } catch (error) {
       return next(error);
     }
-    if (
-      !turn.mcp &&
-      (!needsHeader ||
-        !turn.targets.some((target) => needsSession(getTargetHeaders(endpoints, target), !!queued)))
-    ) {
-      return next();
+    let required = turn.mcp;
+    if (needsHeader) {
+      for (const target of turn.targets) {
+        if (required === 'id_token') break;
+        required = headerCredential(getTargetHeaders(endpoints, target), !!queued) ?? required;
+      }
     }
+    if (!required) return next();
 
     function requireSignIn(cause?: unknown): void {
       // The trigger host retries a 401 with a fresh worker JWT, which cannot restore a session.
@@ -346,6 +355,14 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
           tokenPreference: 'access_token',
         });
       tokens = await provide();
+      // Access and ID tokens can expire independently. Only renew an ID token a template needs.
+      if (
+        required === 'id_token' &&
+        tokens &&
+        !isIdTokenCurrent(extractOpenIDTokenInfo({ provider: 'openid', federatedTokens: tokens }))
+      ) {
+        tokens = await provide({ forceRefresh: true });
+      }
     } catch (error) {
       logger.warn(
         '[refreshOpenIDToken] OpenID session refresh failed before the model request',
@@ -371,7 +388,8 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
         expires_at: tokens.expires_at,
       };
     }
-    if (!isOpenIDTokenValid(extractOpenIDTokenInfo(user))) {
+    const current = extractOpenIDTokenInfo(user);
+    if (!isOpenIDTokenValid(current) || (required === 'id_token' && !isIdTokenCurrent(current))) {
       return requireSignIn();
     }
     next();

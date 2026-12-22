@@ -108,8 +108,8 @@ function queued(options: Parameters<typeof makeReq>[0] = {}) {
   return { req, user };
 }
 
-function currentId() {
-  const payload = Buffer.from(JSON.stringify({ exp: now() + 600 })).toString('base64url');
+function idToken(exp = now() + 600) {
+  const payload = Buffer.from(JSON.stringify({ exp })).toString('base64url');
   return 'header.' + payload + '.signature';
 }
 
@@ -129,6 +129,13 @@ function setup(
       trusted: { ...server, source: 'yaml' },
       personal: { ...server, source: 'user' },
       plugin: { ...server, source: 'plugin' },
+      oauth: { ...server, source: 'yaml', headers: BEARER, oauth: { client_id: 'configured' } },
+      admin: {
+        ...server,
+        source: 'yaml',
+        headers: BEARER,
+        apiKey: { source: 'admin', key: 'operator-key', authorization_type: 'bearer' },
+      },
       'team_mcp_docs!': {
         type: 'streamable-http',
         url: 'https://docs.example.test',
@@ -162,14 +169,16 @@ describe('createOpenIDTokenRefresh', () => {
   it.each([
     ['lost', 403, 'OPENID_REAUTH_REQUIRED'],
     ['empty', 403, 'OPENID_REAUTH_REQUIRED'],
+    ['expired-id', 403, 'OPENID_REAUTH_REQUIRED'],
     ['timeout', 503, 'MCP_AUTHENTICATION_REFRESH_FAILED'],
   ] as const)(
     'reports queued session failure (%s) to the trigger host',
     async (failure, status, code) => {
       const { middleware } = setup(async () => null);
-      const { req, user } = queued();
+      const { req, user } = queued({ tools: ['read_mcp_trusted'] });
       bindUpstreamTokens(req, user.id, async () => {
         if (failure === 'empty') return null;
+        if (failure === 'expired-id') return { ...FRESH, id_token: idToken(now() - 10) };
         throw Object.assign(new Error('private details'), {
           code: failure === 'timeout' ? 'ETIMEDOUT' : 'OPENID_REFRESH_OWNERSHIP_LOST',
         });
@@ -186,13 +195,16 @@ describe('createOpenIDTokenRefresh', () => {
     },
   );
 
-  it.each(['trusted', 'personal', 'plugin'])(
-    'resolves queued credentials only for trusted MCP templates without model headers (%s)',
+  it.each(['trusted', 'personal', 'plugin', 'oauth', 'admin'])(
+    'loads queued credentials only for effective, trusted MCP templates (%s)',
     async (name) => {
       const { run } = setup(async () => null);
       const { req, user } = queued({ provider: 'plain', tools: ['read_mcp_' + name] });
-      const id = currentId();
-      bindUpstreamTokens(req, user.id, async () => ({ ...FRESH, id_token: id }));
+      const id = idToken();
+      bindUpstreamTokens(req, user.id, async (options) => ({
+        ...FRESH,
+        id_token: options?.forceRefresh ? id : idToken(now() - 10),
+      }));
       await expect(run(req)).resolves.toBeUndefined();
       if (name !== 'trusted') {
         expect(user.federatedTokens).toEqual({});
@@ -211,9 +223,13 @@ describe('createOpenIDTokenRefresh', () => {
       const headers = { ...(access && BEARER), 'X-ID': '{{LIBRECHAT_OPENID_ID_TOKEN}}' };
       const endpoints = { custom: [custom('gateway', headers)] } as Endpoints;
       const { req, user } = queued({ endpoints });
-      const id = currentId();
+      const id = idToken();
       let current: OIDCTokens = { ...FRESH, id_token: id };
-      bindUpstreamTokens(req, user.id, async () => current);
+      bindUpstreamTokens(req, user.id, async (options) =>
+        !access && !options?.forceRefresh && current.id_token
+          ? { ...current, id_token: idToken(now() - 10) }
+          : current,
+      );
       await expect(run(req)).resolves.toBeUndefined();
       expect(resolveHeaders({ headers, user })).toEqual({
         ...(access && { Authorization: 'Bearer fresh-access-token' }),
