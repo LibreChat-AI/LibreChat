@@ -22,6 +22,7 @@ jest.mock('~/server/services/Config', () => ({
 
 jest.mock('@librechat/api', () => ({
   provisionSocialUser: jest.requireActual('@librechat/api').provisionSocialUser,
+  importSocialAvatar: jest.requireActual('@librechat/api').importSocialAvatar,
   getBalanceConfig: jest.fn(() => ({
     enabled: false,
   })),
@@ -149,6 +150,32 @@ describe('handleExistingUser', () => {
       manual: 'false',
     });
     expect(updateUser).toHaveBeenCalledWith('user123', { avatar: 'processed-avatar-url' });
+  });
+
+  it.each([
+    ['cannot be downloaded', () => resizeAvatar.mockRejectedValue(new Error('ENOTFOUND'))],
+    [
+      'cannot be stored',
+      () => {
+        resizeAvatar.mockResolvedValue(Buffer.from('resized-image'));
+        getStrategyFunctions.mockReturnValue({
+          processAvatar: jest.fn().mockRejectedValue(new Error('storage unavailable')),
+        });
+      },
+    ],
+  ])('keeps the sign-in and the email update when the avatar %s', async (_case, fail) => {
+    process.env.CDN_PROVIDER = 's3';
+    fail();
+
+    const oldUser = { _id: 'user123', avatar: null, email: 'old@example.com' };
+    await handleExistingUser(
+      oldUser,
+      'https://example.com/avatar.png',
+      undefined,
+      'new@example.com',
+    );
+
+    expect(updateUser).toHaveBeenCalledWith('user123', { email: 'new@example.com' });
   });
 
   it('should not update if avatar already has manual flag in non-local storage', async () => {
@@ -365,6 +392,16 @@ describe('createSocialUser', () => {
       expect(updateUser).toHaveBeenCalledWith('newUser123', {
         avatar: 'https://cdn.example/avatar.png',
       });
+    });
+
+    it('returns the new account when its avatar cannot be stored', async () => {
+      process.env.CDN_PROVIDER = FileSources.s3;
+      resizeAvatar.mockRejectedValue(new Error('ENOTFOUND'));
+      getAppConfig.mockResolvedValue({});
+      getUserById.mockResolvedValue({ _id: 'newUser123' });
+
+      await expect(createSocialUser(params)).resolves.toEqual({ _id: 'newUser123' });
+      expect(updateUser).not.toHaveBeenCalled();
     });
   });
 

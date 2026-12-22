@@ -46,11 +46,10 @@ export interface EntraGroupSyncLogger {
 
 export interface EntraGroupSyncDeps<TSession = unknown> {
   isFeatureEnabled: (user: EntraSyncUser) => boolean;
-  getUserEntraGroups: (accessToken: string, sub?: string) => Promise<string[] | null | undefined>;
-  getUserOwnedEntraGroups: (
-    accessToken: string,
-    sub?: string,
-  ) => Promise<string[] | null | undefined>;
+  /** Rejects when the lookup fails; an empty list means the directory reports no groups. */
+  getUserEntraGroups: (accessToken: string, sub?: string) => Promise<string[]>;
+  /** Rejects when the lookup fails; an empty list means the directory reports no groups. */
+  getUserOwnedEntraGroups: (accessToken: string, sub?: string) => Promise<string[]>;
   getEntraGroupDetailsBatch: (
     accessToken: string,
     sub: string | undefined,
@@ -86,6 +85,7 @@ export interface EntraGroupSyncDeps<TSession = unknown> {
  * Builds the Entra ID group membership sync runner.
  * Reads the user's current local Entra group memberships once, computes additions
  * and removals against the directory set, and writes only real membership changes.
+ * A failed directory lookup leaves every membership as it is; an empty answer clears them.
  */
 export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDeps<TSession>) {
   const batchSize = deps.upsertBatchSize ?? ENTRA_GROUP_UPSERT_BATCH_SIZE;
@@ -108,7 +108,7 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
 
       const memberGroupIds = await deps.getUserEntraGroups(accessToken, user.openidId);
       const desired = new Set<string>();
-      for (const id of memberGroupIds || []) {
+      for (const id of memberGroupIds) {
         if (id) {
           desired.add(allowed ? id.toLowerCase() : id);
         }
@@ -116,20 +116,13 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
 
       if (deps.includeOwners) {
         const ownedGroupIds = await deps.getUserOwnedEntraGroups(accessToken, user.openidId);
-        for (const id of ownedGroupIds || []) {
+        for (const id of ownedGroupIds) {
           if (id) {
             desired.add(allowed ? id.toLowerCase() : id);
           }
         }
       }
 
-      // Early return if no groups found (protects against temporary API failures)
-      if (desired.size === 0) {
-        deps.logger.debug(`${LOG_PREFIX} No groups found for user ${user._id}`);
-        return;
-      }
-
-      // Filter after the empty-response guard so zero matches can still revoke listed memberships.
       const allGroupIds = allowed ? [...desired].filter((id) => allowed.has(id)) : [...desired];
       const activeSession = session ?? undefined;
       const sessionOptions = activeSession ? { session: activeSession } : {};

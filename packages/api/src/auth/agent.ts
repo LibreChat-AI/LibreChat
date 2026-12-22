@@ -14,16 +14,17 @@ import {
   normalizeAllowedAddressesSet,
   isAddressInAllowedSet,
 } from './allowedAddresses';
-import { getTunnelHeadersTimeout } from '~/utils/proxy';
+import { getProxyUrlForUrl, getTunnelHeadersTimeout } from '~/utils/proxy';
 import { isPrivateIP } from './ip';
 
 type LookupResult = string | dns.LookupAddress[];
 
+/** Callers may show the message to a user, so the address is kept apart from it, for logs. */
 function createSSRFLookupError(hostname: string, address: string): NodeJS.ErrnoException {
-  return Object.assign(
-    new Error(`SSRF protection: ${hostname} resolved to blocked address ${address}`),
-    { code: 'ESSRF' },
-  ) as NodeJS.ErrnoException;
+  return Object.assign(new Error(`SSRF protection: ${hostname} resolved to a blocked address`), {
+    code: 'ESSRF',
+    address,
+  });
 }
 
 function getBlockedLookupAddress(
@@ -545,4 +546,19 @@ export function applySSRFSafeAgentIfDirect(
   config.httpAgent = httpAgent;
   config.httpsAgent = httpsAgent;
   return config;
+}
+
+/**
+ * Fetch options for a destination the operator did not configure: the address is checked when the
+ * connection opens, behind a proxy too, and a redirect is refused.
+ */
+export function createSSRFSafeFetchOptions(
+  url: string,
+  allowedAddresses?: string[] | null,
+): { dispatcher: Dispatcher; redirect: 'error' } {
+  const proxy = getProxyUrlForUrl(url);
+  const dispatcher = proxy
+    ? createSSRFSafeProxyAgent(proxy, allowedAddresses)
+    : createSSRFSafeDispatcher(allowedAddresses);
+  return { dispatcher, redirect: 'error' };
 }

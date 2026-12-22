@@ -187,7 +187,6 @@ describe('isSSRFTarget', () => {
       expect(isSSRFTarget('fea0::1')).toBe(true);
       expect(isSSRFTarget('feb0::1')).toBe(true);
       expect(isSSRFTarget('febf::1')).toBe(true);
-      expect(isSSRFTarget('fec0::1')).toBe(false);
     });
 
     it('should NOT false-positive on hostnames whose first label resembles a link-local prefix', () => {
@@ -309,9 +308,42 @@ describe('isPrivateIP', () => {
       expect(isPrivateIP('feb0::1')).toBe(true);
       expect(isPrivateIP('febf::1')).toBe(true);
       expect(isPrivateIP('[fe90::1]')).toBe(true);
-      expect(isPrivateIP('fec0::1')).toBe(false);
       expect(isPrivateIP('fe90.example.com')).toBe(false);
     });
+
+    it.each(['fec0::1', 'feff:ffff::1', '[fec0::1]', 'FEC0:0:0:0:0:0:0:1', 'fec0::1%eth0'])(
+      'should detect site-local %s (fec0::/10)',
+      (address) => expect(isPrivateIP(address)).toBe(true),
+    );
+
+    it.each(['ff00::', 'ff02::1', 'ffff::1', '[ff05::2]'])(
+      'should detect multicast %s (ff00::/8)',
+      (address) => expect(isPrivateIP(address)).toBe(true),
+    );
+
+    it.each(['fec0.example.com', 'ff02.example.com', 'fe00::1', '2606:4700::1111'])(
+      'should leave %s outside the local scopes',
+      (address) => expect(isPrivateIP(address)).toBe(false),
+    );
+
+    it.each([
+      '168.63.129.16',
+      '::ffff:168.63.129.16',
+      '::ffff:a83f:8110',
+      '::ffff:0:a83f:8110',
+      '::a83f:8110',
+      '64:ff9b::a83f:8110',
+      '2002:a83f:8110::1',
+      '2001:0:102:304:0:beef:57c0:7eef',
+      '2001:db8::5efe:a83f:8110',
+    ])('should detect the Azure platform address as %s', (address) =>
+      expect(isPrivateIP(address)).toBe(true),
+    );
+
+    it.each(['168.63.129.15', '168.63.129.17', '168.63.128.16', '64:ff9b::a83f:8111'])(
+      'should leave its neighbour %s public',
+      (address) => expect(isPrivateIP(address)).toBe(false),
+    );
   });
 
   describe('IPv4-mapped IPv6 addresses', () => {

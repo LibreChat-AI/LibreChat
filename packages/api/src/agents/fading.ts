@@ -9,6 +9,7 @@ import type {
   IAgentEventActorContextMeta,
   IAgentFadingTierEntry,
   IAgentFadingTier,
+  IAgentA2AContext,
 } from '@librechat/data-schemas';
 
 export { isAgentFadingTier, isCurrentAgentFadingTier, isAgentFadingTierEntries };
@@ -79,6 +80,8 @@ export type RunContextMetaParams = {
   fadingTier: unknown;
   /** Per-agent tiers from `Run.getFadingTiers()` or the live graph. */
   fadingTiers?: unknown;
+  /** The remote A2A agent's context, from `getA2ARunContext`. */
+  a2a?: IAgentA2AContext;
   /** Resolved lazily: only consulted when there is something to persist. */
   getEncoding: () => string;
 };
@@ -98,7 +101,8 @@ export function resolveRunContextMeta(
   const fading = resolvePersistableFadingTier(params.fadingTier);
   const fadingTiers = resolvePersistableFadingTiers(params.fadingTiers);
   const calibrated = calibrationRatio > 0 && calibrationRatio !== 1;
-  if (!calibrated && fading == null && fadingTiers == null) {
+  const { a2a } = params;
+  if (!calibrated && fading == null && fadingTiers == null && a2a == null) {
     return undefined;
   }
   return {
@@ -106,5 +110,6 @@ export function resolveRunContextMeta(
     encoding: params.getEncoding(),
     ...(fading == null ? {} : { fading }),
     ...(fadingTiers == null ? {} : { fadingTiers }),
+    ...(a2a == null ? {} : { a2a }),
   };
 }

@@ -9,6 +9,7 @@ import {
 import type { IntegrationAccounts } from '@librechat/data-schemas';
 import type { PullRequestOAuthStore } from '~/pulls/oauth';
 import type { GitHubIntegration } from './settings';
+import { startRedirect } from '~/pulls/__tests__/helpers/redirect';
 import { createPullRequestOAuth } from '~/pulls/oauth';
 import { createIntegrationService } from './service';
 
@@ -304,6 +305,43 @@ describe('integration service', () => {
         ).toBe(0);
       } finally {
         pending.mockRestore();
+      }
+    }));
+
+  it('keeps the account when GitHub answers a refresh with a redirect', () =>
+    inTenant(async () => {
+      let clock = Date.now();
+      const github = fakeGitHub({ alice: { id: 1, login: 'alice' } });
+      const svc = service(github, () => clock);
+      const user = userId();
+      const { account } = await signIn(svc, user, 'alice', ['pulls'], app);
+      clock += 60_000;
+      const redirect = await startRedirect();
+      try {
+        github.fetchFn.mockImplementationOnce(redirect.fetchFn);
+        await expect(svc.token(user, account.id, app)).rejects.toThrow();
+        expect(redirect.paths).toEqual(['/login/oauth/access_token']);
+        expect(await svc.token(user, account.id, app)).toMatchObject({
+          token: 'refresh-0-access-1',
+        });
+      } finally {
+        await redirect.close();
+      }
+    }));
+
+  it('does not follow a redirect when it revokes a grant', () =>
+    inTenant(async () => {
+      const github = fakeGitHub({ alice: { id: 1, login: 'alice' } });
+      const svc = service(github);
+      const user = userId();
+      const { account } = await signIn(svc, user, 'alice', ['pulls']);
+      const redirect = await startRedirect();
+      try {
+        github.fetchFn.mockImplementationOnce(redirect.fetchFn);
+        expect(await svc.disconnect(user, account.id, gh)).toEqual({ revoked: false });
+        expect(redirect.paths).toEqual(['/applications/client-1/grant']);
+      } finally {
+        await redirect.close();
       }
     }));
 

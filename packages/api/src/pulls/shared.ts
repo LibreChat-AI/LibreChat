@@ -1,3 +1,5 @@
+import { logger } from '@librechat/data-schemas';
+
 /** Defaults for the operator bounds in `endpoints.agents.pullRequests`, shared by every provider. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 export const DEFAULT_LOOKUP_TIMEOUT_MS = 30_000;
@@ -10,6 +12,28 @@ export const MAX_TITLE_LENGTH = 256;
 
 /** The only part of `fetch` the sources call, so any compatible client can be injected. */
 export type PullRequestFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Sends a request whose body holds a client secret or a user's token, to its own host only. A
+ * redirect fails like an outage, so a caller never takes it for a refused grant.
+ */
+export async function fetchWithSecret(
+  fetchFn: PullRequestFetch,
+  url: string,
+  init: RequestInit,
+): Promise<Response> {
+  try {
+    return await fetchFn(url, { ...init, redirect: 'error' });
+  } catch (error) {
+    const cause = isRecord(error) ? error.cause : undefined;
+    if (isRecord(cause) && cause.message === 'unexpected redirect') {
+      logger.warn(
+        `[OAuth] ${new URL(url).host} answered with a redirect, which is not followed. If the host was renamed, configure its new name.`,
+      );
+    }
+    throw error;
+  }
+}
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   value != null && typeof value === 'object' && !Array.isArray(value);

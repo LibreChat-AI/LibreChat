@@ -9,7 +9,7 @@ const { FileContext, ContentTypes } = require('librechat-data-provider');
 const {
   getBasePath,
   configuredRequestBudget,
-  applySSRFSafeAgentIfDirect,
+  guardStoredRequest,
   writeGeneratedImageFile,
 } = require('@librechat/api');
 const paths = require('~/config/paths');
@@ -123,7 +123,7 @@ class StableDiffusionAPI extends Tool {
     try {
       const requestUrl = `${url}/sdapi/v1/txt2img`;
       const requestConfig = {
-        ...(this.isUserProvidedEndpoint ? applySSRFSafeAgentIfDirect({}, requestUrl) : {}),
+        ...(this.isUserProvidedEndpoint ? guardStoredRequest({}, requestUrl) : {}),
         ...configuredRequestBudget(this.req?.config, 'imageGenerationMs'),
       };
       generationResponse = await axios.post(requestUrl, payload, requestConfig);

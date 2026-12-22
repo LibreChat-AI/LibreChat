@@ -97,6 +97,7 @@ import type { RunFileSession } from './files/session';
 import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
+import type { A2AFileHost, A2ATurn } from './a2a';
 import type { AgentUsage } from '~/insights/runs';
 import type { RunFadingTiers } from './fading';
 import type { ServerRequest } from '~/types';
@@ -237,6 +238,7 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
+import { createA2ARun } from './a2a';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -2925,6 +2927,36 @@ function resolveRunTraceContext({
   };
 }
 
+/** Adds the hooks of the deployment's plugins to a run, and its registry when it had none. */
+function registerPluginHooks(
+  hooks: HookRegistry | undefined,
+  {
+    agent,
+    askDecisionSupported,
+    ...context
+  }: {
+    agent: RunAgent | undefined;
+    askDecisionSupported: boolean;
+    sessionId?: string;
+    userId?: string;
+    sessionStartSource?: string;
+  },
+): HookRegistry | undefined {
+  const source = getPluginHookSource();
+  if (source?.hasHooks() !== true) return hooks;
+  const registry = hooks ?? new HookRegistry();
+  source.register({
+    registry,
+    askDecisionSupported,
+    context: {
+      ...context,
+      agentType: agent?.id,
+      model: agent?.model_parameters?.model ?? agent?.model ?? undefined,
+    },
+  });
+  return registry;
+}
+
 export async function createRun({
   agentUsage,
   runId,
@@ -2988,6 +3020,9 @@ export async function createRun({
   sdkModelHost,
   sdkFiles,
   sdkResumeState,
+  a2aTurn,
+  a2aFiles,
+  onA2AContext,
   streaming = true,
   streamUsage = true,
   interactiveAssistant = false,
@@ -3188,6 +3223,10 @@ export async function createRun({
   sdkModelHost?: SdkModelHost;
   sdkFiles?: SdkFileSession;
   sdkResumeState?: import('@librechat/agents/runtime').RemoteSdkResumeState;
+  /** What a remote A2A agent is sent. Such a run reads nothing from `messages`. */
+  a2aTurn?: A2ATurn;
+  a2aFiles?: A2AFileHost;
+  onA2AContext?: () => void;
 } & Pick<
   RunConfig,
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
@@ -3277,6 +3316,70 @@ export async function createRun({
     if (messages != null) inspectAssistantHistory(assistant, messages, signal);
   }
   const protection = assistant == null ? undefined : gateAssistantRelease(assistant);
+  if (registration?.a2a != null) {
+    /** Nothing below applies: it prepares a model of ours, or hands our tools to one. */
+    if (summarizeOnly || clientToolNames?.size || grantExecution != null || granted) {
+      throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
+    }
+    await steering?.preemption?.disable?.();
+    const [agent] = agents;
+    const mayAsk =
+      hitlCapable &&
+      pauseGap == null &&
+      !isAskUserQuestionAdminDisabled(appConfig) &&
+      agentRequestsAskUserQuestion(agent);
+    const hooks = registerPluginHooks(undefined, {
+      agent,
+      sessionStartSource,
+      userId: user?.id,
+      askDecisionSupported: false,
+      sessionId: requestBody?.conversationId,
+    });
+    const checkpointer =
+      mayAsk || eventActorCheckpointing
+        ? await getAgentCheckpointer(
+            appConfig?.endpoints?.agents?.checkpointer,
+            conversationId ?? requestBody?.conversationId,
+            hooks?.hasHookFor('Stop', resolvedRunId) ||
+              hooks?.hasHookFor('StopFinalize', resolvedRunId),
+          )
+        : undefined;
+    return createA2ARun({
+      checkpointer,
+      /** A question is lost without a durable place to wait, so it is refused there. */
+      canAsk: mayAsk && checkpointer != null,
+      signal,
+      turn: a2aTurn,
+      files: a2aFiles,
+      agentId: agent.id,
+      options: registration.a2a,
+      onContext: onA2AContext,
+      toolInputValidationErrors,
+      runtimeId: registration.binding.id,
+      resumed: sessionStartSource === 'resume',
+      onStart: () => agentUsage?.sdk(agent.id),
+      config: {
+        hooks,
+        customHandlers,
+        runId: resolvedRunId,
+        langfuse: buildLangfuseConfig({
+          user,
+          appConfig,
+          isTemporary,
+          agentId: agent.id,
+          runId: resolvedRunId,
+          centralTraceExportEnabled,
+          tenantId: tenantId ?? user?.tenantId,
+          traceContext: resolveRunTraceContext({
+            agents,
+            conversationId,
+            requestBody,
+            traceContext,
+          }),
+        }),
+      },
+    });
+  }
   const runFilesActive =
     toolProtection == null &&
     runFiles?.activate(
@@ -4313,31 +4416,22 @@ export async function createRun({
    * via DEPLOYMENT_PLUGIN_HOOKS. The conversation id doubles as the plugin
    * "session", giving SessionStart its once-per-conversation scope.
    */
-  const pluginHookSource = getPluginHookSource();
-  if (pluginHookSource?.hasHooks() === true) {
-    hooks = hooks ?? new HookRegistry();
-    const primaryAgent = agents[0];
-    pluginHookSource.register({
-      registry: hooks,
-      context: {
-        sessionId: requestBody?.conversationId,
-        userId: user?.id,
-        sessionStartSource,
-        model: primaryAgent?.model_parameters?.model ?? primaryAgent?.model ?? undefined,
-        agentType: primaryAgent?.id,
-      },
-      // `ask` needs the checkpointer + resume surface; without HITL wiring the
-      // source tightens plugin `ask` decisions to `deny` rather than stranding
-      // the run on an un-resumable interrupt.
-      askDecisionSupported: hitl != null,
-    });
-  }
+  hooks = registerPluginHooks(hooks, {
+    agent: agents[0],
+    userId: user?.id,
+    sessionStartSource,
+    sessionId: requestBody?.conversationId,
+    // `ask` needs the checkpointer + resume surface; without HITL wiring the
+    // source tightens plugin `ask` decisions to `deny` rather than stranding
+    // the run on an un-resumable interrupt.
+    askDecisionSupported: hitl != null,
+  });
 
   if (hitl || asksUserQuestions || eventActorCheckpointing) {
     const checkpointer = await getAgentCheckpointer(
       agentsEndpointConfig?.checkpointer,
       conversationId ?? requestBody?.conversationId,
-      hooks.hasHookFor('Stop', resolvedRunId) || hooks.hasHookFor('StopFinalize', resolvedRunId),
+      hooks?.hasHookFor('Stop', resolvedRunId) || hooks?.hasHookFor('StopFinalize', resolvedRunId),
     );
     graphConfig.compileOptions = { ...graphConfig.compileOptions, checkpointer };
   }

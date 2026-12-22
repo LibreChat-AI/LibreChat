@@ -358,27 +358,54 @@ async function isDomainAllowedCore(
   supportedProtocols: SupportedProtocol[],
   allowedAddresses?: string[] | null,
 ): Promise<boolean> {
+  const refusal = await findRefusal(domain, allowedDomains, supportedProtocols, allowedAddresses);
+  return refusal == null || refusal === 'unresolved';
+}
+
+/** Why a destination cannot be used: the domain rules, or what the lookup of its host says. */
+export type DomainRefusal = 'domain' | 'blocked' | 'unresolved';
+
+async function findRefusal(
+  domain: string,
+  allowedDomains: string[] | null | undefined,
+  supportedProtocols: SupportedProtocol[],
+  allowedAddresses?: string[] | null,
+): Promise<DomainRefusal | null> {
   const inputSpec = parseDomainSpec(domain);
   if (!inputSpec) {
-    return false;
+    return 'domain';
   }
 
   // SECURITY: Reject unsupported protocols (e.g., WebSocket for OpenAPI Actions)
   if (inputSpec.protocol !== null && !supportedProtocols.includes(inputSpec.protocol)) {
-    return false;
-  }
-
-  const effectivePort = getEffectivePort(inputSpec.protocol, inputSpec.port);
-  const safeAddress = async () =>
-    !isSSRFTarget(inputSpec.actualHostname, allowedAddresses, effectivePort) &&
-    !(await resolveHostnameSSRF(inputSpec.actualHostname, allowedAddresses, effectivePort));
-
-  if (!Array.isArray(allowedDomains) || !allowedDomains.length) {
-    return safeAddress();
+    return 'domain';
   }
 
   /** When allowedDomains is configured, check against the list with protocol/port matching */
-  return matchesAllowedDomains(inputSpec, allowedDomains, supportedProtocols) && safeAddress();
+  if (
+    Array.isArray(allowedDomains) &&
+    allowedDomains.length > 0 &&
+    !matchesAllowedDomains(inputSpec, allowedDomains, supportedProtocols)
+  ) {
+    return 'domain';
+  }
+
+  const port = getEffectivePort(inputSpec.protocol, inputSpec.port);
+  if (isSSRFTarget(inputSpec.actualHostname, allowedAddresses, port)) {
+    return 'blocked';
+  }
+  const isPrivate = await hasPrivateAddress(inputSpec.actualHostname, allowedAddresses, port);
+  if (isPrivate == null) {
+    return 'unresolved';
+  }
+  return isPrivate ? 'blocked' : null;
+}
+
+/** The one answer for an address that is private and for one that cannot be looked up. */
+export function getAddressRule(
+  setting: 'actions.allowedAddresses' | 'mcpSettings.allowedAddresses',
+): string {
+  return `The server must have a public address, or an administrator must allow its host and port in ${setting} in librechat.yaml`;
 }
 
 /**
@@ -397,6 +424,16 @@ export async function isActionDomainAllowed(
     return false;
   }
   return isDomainAllowedCore(domain, allowedDomains, HTTP_PROTOCOLS, allowedAddresses);
+}
+
+/** Why an Action origin cannot be saved; unlike {@link isActionDomainAllowed}, a failed lookup counts. */
+export async function findActionRefusal(
+  origin?: string | null,
+  allowedDomains?: string[] | null,
+  allowedAddresses?: string[] | null,
+): Promise<DomainRefusal | null> {
+  if (!origin || typeof origin !== 'string') return 'domain';
+  return findRefusal(origin, allowedDomains, HTTP_PROTOCOLS, allowedAddresses);
 }
 
 /** Whether a rule of the list names the Action origin. False without a list. No address check. */
@@ -464,6 +501,16 @@ export async function isMCPDomainAllowed(
   allowedDomains?: string[] | null,
   allowedAddresses?: string[] | null,
 ): Promise<boolean> {
+  const refusal = await findMCPRefusal(config, allowedDomains, allowedAddresses);
+  return refusal == null || refusal === 'unresolved';
+}
+
+/** Why {@link isMCPDomainAllowed} refuses a server, or that its name could not be looked up. */
+export async function findMCPRefusal(
+  config: Record<string, unknown>,
+  allowedDomains?: string[] | null,
+  allowedAddresses?: string[] | null,
+): Promise<DomainRefusal | null> {
   const domain = extractMCPServerDomain(config);
   const hasAllowlist = Array.isArray(allowedDomains) && allowedDomains.length > 0;
 
@@ -473,16 +520,16 @@ export async function isMCPDomainAllowed(
     config.url.trim().length > 0;
 
   if (!domain && hasExplicitUrl && hasAllowlist) {
-    return false;
+    return 'domain';
   }
 
   // Stdio transports (no URL) are always allowed
   if (!domain) {
-    return true;
+    return null;
   }
 
   // Use MCP_PROTOCOLS (HTTP/HTTPS/WS/WSS) for MCP server validation
-  return isDomainAllowedCore(String(config.url), allowedDomains, MCP_PROTOCOLS, allowedAddresses);
+  return findRefusal(String(config.url), allowedDomains, MCP_PROTOCOLS, allowedAddresses);
 }
 
 /**

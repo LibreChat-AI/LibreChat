@@ -452,7 +452,8 @@ type ForkPrivateFields = 'privateText' | 'privacyRevision' | 'privateTextTokens'
 
 /**
  * Removes server-private provenance, trace refs, and provider items from a cloned message
- * before saving a conversation fork.
+ * before saving a conversation fork. A remote agent's context stays with the original too: two
+ * chats that shared it would read each other's later messages.
  */
 export function withoutForkPrivateFields<T extends object>(
   message: T,
@@ -462,13 +463,19 @@ export function withoutForkPrivateFields<T extends object>(
     privacyRevision: _privacyRevision,
     privateTextTokens: _privateTextTokens,
     providerItems: _providerItems,
+    contextMeta,
     ...rest
-  } = message as T & Partial<Record<ForkPrivateFields, unknown>> & { content?: unknown };
+  } = message as T &
+    Partial<Record<ForkPrivateFields, unknown>> & {
+      content?: unknown;
+      contextMeta?: { a2a?: unknown } | null;
+    };
   if (Array.isArray(rest.content)) {
     rest.content = stripProviderItems(rest.content);
   }
-  return withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]) as Omit<
-    T,
-    ForkPrivateFields
-  > & { langfuseSampled: false };
+  const { a2a: _a2a, ...calibration } = contextMeta ?? {};
+  return {
+    ...withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]),
+    ...(contextMeta != null && { contextMeta: calibration }),
+  } as Omit<T, ForkPrivateFields> & { langfuseSampled: false };
 }

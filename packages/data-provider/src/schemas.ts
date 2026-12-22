@@ -1214,6 +1214,10 @@ export const tMessageSchema = z.object({
         .array(agentFadingTierSchema.extend({ agentId: z.string().min(1) }))
         .optional()
         .describe('Latched context-fading tiers keyed by agent ID, stored as entries'),
+      a2a: z
+        .object({ runtimeId: z.string(), contextId: z.string() })
+        .optional()
+        .describe("Ties the conversation to a remote A2A agent's memory of it; server-side only"),
     })
     .optional(),
   /**

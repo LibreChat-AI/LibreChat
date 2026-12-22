@@ -228,6 +228,7 @@ interface ResolvedSecretField {
  */
 const RESOLVED_SECRET_FIELDS: readonly ResolvedSecretField[] = [
   { path: 'endpoints.agents.sdkRuntimes.*.remote.secret', isPassthroughValue: isEnvPlaceholder },
+  { path: 'endpoints.agents.sdkRuntimes.*.a2a.auth.secret', isPassthroughValue: isEnvPlaceholder },
   { path: 'endpoints.azureOpenAI.groups.*.apiKey', isPassthroughValue: isCredentialReference },
   { path: 'endpoints.azureOpenAI.groupMap.*.apiKey', isPassthroughValue: isCredentialReference },
   { path: 'endpoints.anthropic.vertex.serviceKeyFile', isPassthroughValue: isEnvPlaceholder },

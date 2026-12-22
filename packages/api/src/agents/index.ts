@@ -140,6 +140,8 @@ export * from './codeFilesSession';
 export * from './run';
 export * from './loop';
 export * from './fading';
+export * from './contextMeta';
+export * from './a2a';
 export * from './publication';
 export * from './runtime';
 export * from './sdk';
