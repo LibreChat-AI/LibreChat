@@ -8,6 +8,11 @@ import { contentTypeOf, readerPolicy, filePolicy, viewPolicy, FRAME_SANDBOX } fr
 const PREFIX = '/exhibit/';
 /** Kept, and asked for again at each use, so that a copy does not outlive the access to it. */
 const CHECKED = 'private, no-cache';
+/**
+ * For pages. A proxy in front of LibreChat may write scripts of its own into HTML. The policy
+ * blocks them or they fail in the sandbox, and either way the artifact is blamed for it.
+ */
+const CHECKED_PAGE = `${CHECKED}, no-transform`;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const READER_PREFIX = `${PREFIX}reader/`;
 const VIEW = /^\/exhibit\/[^/]+\/view$/;
@@ -178,7 +183,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       const frameUrl = isRead ? readerUrl : contentUrl;
       /** An image or text file cannot say that it is there, so the frame's own event has to do. */
       const isPlain = !isRead && !contentTypeOf(version.entry).startsWith('text/html');
-      res.setHeader('Cache-Control', CHECKED);
+      res.setHeader('Cache-Control', CHECKED_PAGE);
       res.setHeader('Content-Security-Policy', viewPolicy({ scriptUrl, frameUrl, ancestors }));
       res
         .type('text/html; charset=utf-8')
@@ -198,7 +203,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       const styles = reader.styles.map(
         (name) => `<link rel="stylesheet" href="${bundleUrl}${name}">`,
       );
-      res.setHeader('Cache-Control', CHECKED);
+      res.setHeader('Cache-Control', CHECKED_PAGE);
       res.setHeader(
         'Content-Security-Policy',
         readerPolicy({
@@ -225,7 +230,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     }
     const type = contentTypeOf(file.path);
     const isPage = type.startsWith('text/html');
-    res.setHeader('Cache-Control', CHECKED);
+    res.setHeader('Cache-Control', isPage ? CHECKED_PAGE : CHECKED);
     res.setHeader('ETag', `"${file.sha256}${isPage ? `-${shim.name.slice(5, 21)}` : ''}"`);
     res.setHeader(
       'Content-Security-Policy',
