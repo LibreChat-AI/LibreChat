@@ -178,6 +178,7 @@ import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { readUpstreamSource } from '~/auth/openid/upstream';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
@@ -1526,6 +1527,12 @@ export async function initializeAgent(
     throw new Error(
       `{ "type": "${ErrorTypes.INVALID_AGENT_PROVIDER}", "info": "${agent.provider}" }`,
     );
+  }
+
+  // Connected agents and lazy subagents are first known after the primary turn's preflight.
+  if (!isInitialAgent && params.req) {
+    const prepare = readUpstreamSource(params.req, user)?.prepare;
+    if (prepare) await prepare(agent);
   }
 
   /**

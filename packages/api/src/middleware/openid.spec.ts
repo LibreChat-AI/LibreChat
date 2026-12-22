@@ -8,6 +8,7 @@ import type { ErrorRequestHandler, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
 import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
+import { resolveGraphTokenPlaceholder } from '~/utils/graph';
 import { processMCPEnv, resolveHeaders } from '~/utils/env';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import {
@@ -127,6 +128,11 @@ function setup(
     getAgent: jest.fn(getAgent),
     getAccessibleMCPServers: async () => ({
       trusted: { ...server, source: 'yaml' },
+      graph: {
+        ...server,
+        source: 'yaml',
+        headers: { Authorization: 'Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}' },
+      },
       personal: { ...server, source: 'user' },
       plugin: { ...server, source: 'plugin' },
       oauth: { ...server, source: 'yaml', headers: BEARER, oauth: { client_id: 'configured' } },
@@ -215,6 +221,24 @@ describe('createOpenIDTokenRefresh', () => {
       });
     },
   );
+
+  it('supplies a Graph exchange when only the MCP server needs a credential', async () => {
+    const { run } = setup(async () => null);
+    const { req, user } = queued({ provider: 'plain', tools: ['read_mcp_graph'] });
+    bindUpstreamTokens(req, user.id, async () => ({ ...FRESH, id_token: idToken() }));
+    await run(req);
+    await expect(
+      resolveGraphTokenPlaceholder('Bearer {{LIBRECHAT_GRAPH_ACCESS_TOKEN}}', {
+        user,
+        graphTokenResolver: async (_user, access) => ({
+          access_token: 'graph-' + access,
+          token_type: 'Bearer',
+          expires_in: 600,
+          scope: 'read',
+        }),
+      }),
+    ).resolves.toBe('Bearer graph-fresh-access-token');
+  });
 
   it.each([true, false])(
     'supplies queued ID headers with an access header set to %s',

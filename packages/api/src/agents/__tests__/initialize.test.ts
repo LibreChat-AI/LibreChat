@@ -177,6 +177,10 @@ jest.mock('../../middleware/modelBoundContent', () => {
 });
 
 import { initializeAgent } from '../initialize';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '../chat/origin';
+import { createOpenIDTokenRefresh } from '~/middleware/openid';
+import { bindUpstreamTokens } from '~/auth/openid/upstream';
+import { resolveHeaders } from '~/utils/env';
 import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
@@ -527,6 +531,41 @@ describe('initializeAgent — execution context', () => {
 describe('initializeAgent: allowed providers', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('loads the queued source when only a child model needs a bearer', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const headers = { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' };
+    Object.assign(req, {
+      config: { endpoints: { openAI: { headers } } },
+      body: { endpointOption: { agent: Promise.resolve({ provider: 'plain' }) } },
+    });
+    Object.assign(req.user!, { provider: 'openid', openidId: 'subject' });
+    captureChatTurnOrigin(req, {
+      triggered: true,
+      body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
+    });
+    bindUpstreamTokens(req, req.user!.id, async () => ({ access_token: 'queued-access' }));
+    const refresh = createOpenIDTokenRefresh({
+      getAgent: async () => null,
+      getAccessibleMCPServers: async () => ({}),
+      createOpenIDSessionTokenProvider: () => async () => null,
+    });
+    await refresh(req, res, jest.fn());
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+      },
+      db,
+    );
+    expect(resolveHeaders({ headers, user: req.user })).toEqual({
+      Authorization: 'Bearer queued-access',
+    });
   });
 
   /** The effective config serves `endpoints.agents.allowedProviders` in served names, so a

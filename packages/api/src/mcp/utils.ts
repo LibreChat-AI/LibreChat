@@ -28,8 +28,8 @@ import {
   removeShadowedOpenIDAuthorization,
 } from '~/mcp/openid';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
-import { OPENID_CREDENTIAL_PLACEHOLDER_PATTERN } from '~/utils/oidc';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
+import { hasUserCredentialPlaceholder } from '~/utils/oidc';
 import { isEnabled } from '~/utils/common';
 
 /** The system prompt section of MCP server instructions, in the given server order. */
@@ -359,7 +359,7 @@ function hasRuntimeContextPlaceholder(value: PlaceholderValue): boolean {
   );
 }
 
-function hasPlaceholder(value: PlaceholderValue, pattern: RegExp): boolean {
+function hasPlaceholder(value: PlaceholderValue, pattern: Pick<RegExp, 'test'>): boolean {
   if (typeof value === 'string') {
     return pattern.test(value) || pattern.test(extractEnvVariable(value));
   }
@@ -428,7 +428,7 @@ export function getOpenIDCredential(config: ParsedServerConfig): TokenPreference
   if (fields.some((value) => hasPlaceholder(value, /\{\{LIBRECHAT_OPENID_ID_TOKEN\}\}/))) {
     return 'id_token';
   }
-  if (fields.some((value) => hasPlaceholder(value, OPENID_CREDENTIAL_PLACEHOLDER_PATTERN))) {
+  if (fields.some((value) => hasPlaceholder(value, { test: hasUserCredentialPlaceholder }))) {
     return 'access_token';
   }
 }

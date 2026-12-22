@@ -33,10 +33,10 @@ import {
 } from '~/utils/oidc';
 import { getUploadExtractedTextPlan, UPLOAD_EXTRACTED_TEXT_PLANS } from '~/protection/files';
 import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
+import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
 import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
 import { isRetryableOboExchangeError } from '~/mcp/oauth/obo';
 import { MCPAuthenticationRefreshError } from '~/mcp/errors';
-import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
@@ -217,15 +217,17 @@ async function resolveAddedAgent(
  */
 async function getTurnTargets(
   req: TurnRequest,
-  { getAgent, getAccessibleMCPServers }: OpenIDTokenRefreshDeps,
+  getAgent: OpenIDTokenRefreshDeps['getAgent'],
+  getServers: () => ReturnType<OpenIDTokenRefreshDeps['getAccessibleMCPServers']>,
   credential?: (server: ParsedServerConfig) => TokenPreference | undefined,
+  child?: Agent,
 ) {
   const option = req.body?.endpointOption as TurnOption | undefined;
-  const added = option?.addedConvo;
+  const added = child ? undefined : option?.addedConvo;
   const savedAgentId =
     added?.agent_id && !isEphemeralAgentId(added.agent_id) ? added.agent_id : undefined;
   const [agent, addedAgent] = await Promise.all([
-    option?.agent,
+    child ?? option?.agent,
     savedAgentId ? resolveAddedAgent(req, savedAgentId, getAgent) : undefined,
   ]);
   const targets: Target[] = [];
@@ -247,9 +249,6 @@ async function getTurnTargets(
 
   /** An added model spec can pin different servers. Keep its selection rules, but leave
    * the tools unexpanded. Only the server configuration matters here. */
-  let catalog: ReturnType<typeof getAccessibleMCPServers> | undefined;
-  const { id, role } = user;
-  const getServers = () => (catalog ??= getAccessibleMCPServers(id, role));
   const pane =
     added && !savedAgentId
       ? await loadAddedAgent(
@@ -318,79 +317,101 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
     if (!check && !needsHeader) {
       return next();
     }
-    let turn;
-    try {
-      turn = await getTurnTargets(req, deps, check);
-    } catch (error) {
-      return next(error);
-    }
-    let required = turn.mcp;
-    if (needsHeader) {
-      for (const target of turn.targets) {
-        if (required === 'id_token') break;
-        required = headerCredential(getTargetHeaders(endpoints, target), !!queued) ?? required;
+    let catalog: ReturnType<typeof deps.getAccessibleMCPServers> | undefined;
+    const getServers = () => (catalog ??= deps.getAccessibleMCPServers(user.id, user.role));
+    const requirement = async (child?: Agent) => {
+      const turn = await getTurnTargets(req, deps.getAgent, getServers, check, child);
+      let required = turn.mcp;
+      if (endpoints && (needsHeader || child)) {
+        for (const target of turn.targets) {
+          if (required === 'id_token') break;
+          required = headerCredential(getTargetHeaders(endpoints, target), !!queued) ?? required;
+        }
       }
-    }
-    if (!required) return next();
+      return required;
+    };
 
-    function requireSignIn(cause?: unknown): void {
+    const ready = (required: TokenPreference) => {
+      const current = extractOpenIDTokenInfo(user);
+      return isOpenIDTokenValid(current) && (required !== 'id_token' || isIdTokenCurrent(current));
+    };
+    const hydrate = async (required: TokenPreference) => {
+      let tokens;
+      try {
+        const provide =
+          queued ??
+          deps.createOpenIDSessionTokenProvider({
+            req,
+            res,
+            user,
+            tokenPreference: 'access_token',
+          });
+        tokens = await provide();
+        // Access and ID tokens can expire independently. Only renew an ID token a template needs.
+        if (
+          required === 'id_token' &&
+          tokens &&
+          !isIdTokenCurrent(extractOpenIDTokenInfo({ provider: 'openid', federatedTokens: tokens }))
+        ) {
+          tokens = await provide({ forceRefresh: true });
+        }
+      } catch (error) {
+        logger.warn(
+          '[refreshOpenIDToken] OpenID session refresh failed before the model request',
+          getSafeErrorMetadata(error),
+        );
+        if (queued && isRetryableOboExchangeError(error)) {
+          throw new MCPAuthenticationRefreshError(error);
+        }
+        const failure = new OpenIDReauthRequiredError(REAUTH_MESSAGE);
+        failure.cause = error;
+        throw failure;
+      }
+
+      if (queued && tokens?.access_token) {
+        user.federatedTokens = {
+          access_token: tokens.access_token,
+          id_token: tokens.id_token,
+          expires_at: tokens.expires_at,
+        };
+      } else if (tokens?.access_token) {
+        user.federatedTokens = {
+          access_token: tokens.access_token,
+          id_token: tokens.id_token ?? user.federatedTokens?.id_token,
+          refresh_token: tokens.refresh_token ?? user.federatedTokens?.refresh_token,
+          expires_at: tokens.expires_at,
+        };
+      }
+      if (!ready(required)) {
+        throw new OpenIDReauthRequiredError(REAUTH_MESSAGE);
+      }
+    };
+
+    if (queued && check) {
+      // Siblings share the request user. Serialize snapshot updates so an older access-only
+      // read cannot overwrite a newer ID-token renewal. OBO always calls the live provider.
+      let pending = Promise.resolve();
+      bindUpstreamTokens(req, user.id, queued, async (child) => {
+        const required = await requirement(child);
+        if (!required) return;
+        const ensure = async () => {
+          if (!ready(required)) await hydrate(required);
+        };
+        // A failed sibling reports its own error and leaves later attempts free to retry.
+        pending = pending.then(ensure, ensure);
+        return pending;
+      });
+    }
+    try {
+      const required = await requirement();
+      if (required) await hydrate(required);
+    } catch (error) {
       // The trigger host retries a 401 with a fresh worker JWT, which cannot restore a session.
-      if (queued) {
+      if (queued && error instanceof OpenIDReauthRequiredError) {
         res.status(403).json({ code: 'OPENID_REAUTH_REQUIRED', message: REAUTH_MESSAGE });
         return;
       }
-      const error = new OpenIDReauthRequiredError(REAUTH_MESSAGE);
-      error.cause = cause;
-      next(error);
-    }
-
-    let tokens;
-    try {
-      const provide =
-        queued ??
-        deps.createOpenIDSessionTokenProvider({
-          req,
-          res,
-          user,
-          tokenPreference: 'access_token',
-        });
-      tokens = await provide();
-      // Access and ID tokens can expire independently. Only renew an ID token a template needs.
-      if (
-        required === 'id_token' &&
-        tokens &&
-        !isIdTokenCurrent(extractOpenIDTokenInfo({ provider: 'openid', federatedTokens: tokens }))
-      ) {
-        tokens = await provide({ forceRefresh: true });
-      }
-    } catch (error) {
-      logger.warn(
-        '[refreshOpenIDToken] OpenID session refresh failed before the model request',
-        getSafeErrorMetadata(error),
-      );
-      if (queued && isRetryableOboExchangeError(error)) {
-        return next(new MCPAuthenticationRefreshError(error));
-      }
-      return requireSignIn(error);
-    }
-
-    if (queued && tokens?.access_token) {
-      user.federatedTokens = {
-        access_token: tokens.access_token,
-        id_token: tokens.id_token,
-        expires_at: tokens.expires_at,
-      };
-    } else if (tokens?.access_token) {
-      user.federatedTokens = {
-        access_token: tokens.access_token,
-        id_token: tokens.id_token ?? user.federatedTokens?.id_token,
-        refresh_token: tokens.refresh_token ?? user.federatedTokens?.refresh_token,
-        expires_at: tokens.expires_at,
-      };
-    }
-    const current = extractOpenIDTokenInfo(user);
-    if (!isOpenIDTokenValid(current) || (required === 'id_token' && !isIdTokenCurrent(current))) {
-      return requireSignIn();
+      return next(error);
     }
     next();
   };
