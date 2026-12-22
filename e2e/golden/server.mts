@@ -79,6 +79,8 @@ export interface Setup {
   root?: string;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
   code?: boolean;
+  /** An approval hook asks about `echo_mcp_plain`, and notes in this file whom it was built for. */
+  hook?: string;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
 }

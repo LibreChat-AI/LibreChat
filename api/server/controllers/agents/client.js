@@ -4936,14 +4936,6 @@ class AgentClient extends BaseClient {
 
       /** @type {AppConfig['endpoints']['agents']} */
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
-      const resolvedToolApprovalHooks = isHITLEnabled(agentsEConfig?.toolApproval)
-        ? buildToolApprovalHooks({
-            userId: this.options.req?.user?.id,
-            conversationId: this.conversationId,
-            tenantId: resolveRequestTenantId(this.options.req ?? {}),
-            appConfig,
-          })
-        : undefined;
 
       BaseClient.prototype.setModelBoundStoredMessages.call(
         this,
@@ -5238,7 +5230,6 @@ class AgentClient extends BaseClient {
         approvalCard: showsApprovalCard(this.options.req),
         toolApprovalStorage: db,
         reviewedToolApprovals,
-        resolvedToolApprovalHooks,
         skillLearning: resolveChatSkillLearning({
           client: this,
           agents: graphAgents,

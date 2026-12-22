@@ -3192,6 +3192,10 @@ describe('AgentClient - startup telemetry', () => {
       });
       expect(run.resume).toHaveBeenCalledTimes(1);
       expect(processMemory).not.toHaveBeenCalled();
+      const rebuilt = mockCreateRun.mock.calls.at(-1)[0];
+      /** `createRun` builds the approval hooks itself then, for this conversation. */
+      expect(rebuilt.resolvedToolApprovalHooks).toBeUndefined();
+      expect(rebuilt).toMatchObject({ user: { id: 'user-123' }, conversationId: 'memory-resume' });
     });
   });
 
