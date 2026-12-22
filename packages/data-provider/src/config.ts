@@ -7307,6 +7307,7 @@ const responsesReasoningOpenAIModels = [
 /** Catalog models whose native execution defaults to the Responses API. */
 export const responsesPreferredOpenAIModels: readonly string[] = [
   // Restricted to approved Daybreak projects, never a universal catalog default.
+  'gpt-6.2-cyber',
   'gpt-6-cyber',
   ...responsesOnlyOpenAIModels,
   ...responsesReasoningOpenAIModels,
@@ -7343,8 +7344,10 @@ const sharedAnthropicModels = [
   'claude-fable-5-2',
   'claude-fable-5-1',
   'claude-fable-5',
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-opus-4-8',
   'claude-opus-4-7',
@@ -7383,8 +7386,10 @@ export const bedrockModels = [
   'global.anthropic.claude-fable-5-2',
   'global.anthropic.claude-fable-5-1',
   'global.anthropic.claude-fable-5',
+  'global.anthropic.claude-opus-5-6',
   'global.anthropic.claude-opus-5-5',
   'global.anthropic.claude-opus-5',
+  'global.anthropic.claude-sonnet-5-6',
   'global.anthropic.claude-sonnet-5-5',
   'global.anthropic.claude-opus-4-8',
   'global.anthropic.claude-opus-4-7',

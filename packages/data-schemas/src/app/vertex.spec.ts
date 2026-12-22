@@ -13,6 +13,7 @@ describe('defaultVertexModels', () => {
     expect(defaultVertexModels).toEqual(
       expect.arrayContaining([
         'claude-opus-5',
+        'claude-opus-5-6',
         'claude-opus-5-5',
         'claude-opus-4-8',
         'claude-opus-4-7',
@@ -31,7 +32,7 @@ describe('defaultVertexModels', () => {
 
   it('keeps the modern Sonnet models', () => {
     expect(defaultVertexModels).toEqual(
-      expect.arrayContaining(['claude-sonnet-5', 'claude-sonnet-4-6']),
+      expect.arrayContaining(['claude-sonnet-5-6', 'claude-sonnet-5', 'claude-sonnet-4-6']),
     );
   });
 
@@ -59,6 +60,8 @@ describe('validateVertexConfig region gating', () => {
     'claude-fable-5-2',
     'claude-fable-5-1',
     'claude-fable-5',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
     'claude-opus-5-5',
     'claude-opus-5',
     'claude-opus-4-8',

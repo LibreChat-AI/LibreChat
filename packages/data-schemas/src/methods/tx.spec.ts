@@ -3652,6 +3652,29 @@ describe('Opus 5.5 pricing', () => {
   });
 });
 
+/** https://platform.claude.com/docs/en/about-claude/pricing */
+describe.each([
+  { family: 'opus', prompt: 4, completion: 20, write: 5, write1h: 8, read: 0.2 },
+  { family: 'sonnet', prompt: 2, completion: 10, write: 2.5, write1h: 4, read: 0.1 },
+])('Claude $family 5.6 pricing', ({ family, prompt, completion, write, write1h, read }) => {
+  it.each([
+    [`claude-${family}-5-6`, `claude-${family}-5-6`],
+    [`claude-${family}-5.6`, `claude-${family}-5.6`],
+    [`anthropic/claude-${family}-5.6`, `claude-${family}-5.6`],
+    [`global.anthropic.claude-${family}-5-6`, `claude-${family}-5-6`],
+  ])('prices %s at the published rates for any prompt size', (model, key) => {
+    expect(getValueKey(model)).toBe(key);
+    for (const inputTokenCount of [1000, 200000, 1000000]) {
+      const rate = (tokenType: 'prompt' | 'completion') =>
+        getMultiplier({ model, tokenType, inputTokenCount });
+      const cache = (cacheType: 'write' | 'write1h' | 'read') =>
+        getCacheMultiplier({ model, cacheType, inputTokenCount });
+      expect([rate('prompt'), rate('completion')]).toEqual([prompt, completion]);
+      expect([cache('write'), cache('write1h'), cache('read')]).toEqual([write, write1h, read]);
+    }
+  });
+});
+
 describe('Haiku 5.5 pricing', () => {
   const models = [
     'claude-haiku-5-5',

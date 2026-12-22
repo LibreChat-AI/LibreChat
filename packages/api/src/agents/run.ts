@@ -24,6 +24,7 @@ import {
   normalizeEndpointName,
   mapModelToAzureConfig,
   resolveUseResponsesApi,
+  isGpt6Cyber,
   alwaysReasons,
 } from 'librechat-data-provider';
 import type {
@@ -799,7 +800,7 @@ function summarizationModelKwargs(
   ) {
     return undefined;
   }
-  const cyberAccess = agentModel === 'gpt-6-cyber' && 'access_programs' in agentKwargs;
+  const cyberAccess = isGpt6Cyber(agentModel) && 'access_programs' in agentKwargs;
   const effort = dropEffort && 'reasoning_effort' in agentKwargs;
   if (!('model' in agentKwargs) && !cyberAccess && !effort) {
     return undefined;
@@ -1501,7 +1502,7 @@ function resolveSummarizationProvider(
       {
         reverseProxyUrl: baseURL,
         requestIdentity: { userId: headerContext.user?.id, tenantId: headerContext.user?.tenantId },
-        ...(target.model === 'gpt-6-cyber' ? { modelOptions: { model: target.model } } : {}),
+        ...(isGpt6Cyber(target.model) ? { modelOptions: { model: target.model } } : {}),
         proxy: process.env.PROXY ?? null,
         headers: resolvedHeaders,
         addParams: customEndpointConfig.addParams,
@@ -1791,7 +1792,7 @@ function shapeSummarizationConfig(
   }
 
   if (
-    model === 'gpt-6-cyber' &&
+    isGpt6Cyber(model) &&
     config?.enabled !== false &&
     !targetUnavailable &&
     provider === Providers.OPENAI

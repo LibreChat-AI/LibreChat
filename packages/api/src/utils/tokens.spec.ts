@@ -4,6 +4,7 @@ import {
   matchModelName,
   getModelMaxTokens,
   getModelTokenValue,
+  maxTokensMap,
   findMatchingPattern,
 } from './tokens';
 
@@ -468,6 +469,32 @@ describe('Opus 5.5 token limits', () => {
   });
 });
 
+/** https://platform.claude.com/docs/en/about-claude/models/overview */
+describe.each(['opus', 'sonnet'])('Claude %s 5.6 token limits', (family) => {
+  it.each([
+    [`claude-${family}-5-6`, `claude-${family}-5-6`],
+    [`claude-${family}-5.6`, `claude-${family}-5.6`],
+    [`anthropic/claude-${family}-5.6`, `claude-${family}-5.6`],
+    [`global.anthropic.claude-${family}-5-6`, `claude-${family}-5-6`],
+    [`us.anthropic.claude-${family}-5-6`, `claude-${family}-5-6`],
+  ])('resolves %s through its own key', (model, key) => {
+    for (const endpoint of [
+      EModelEndpoint.anthropic,
+      EModelEndpoint.bedrock,
+      EModelEndpoint.custom,
+    ]) {
+      expect(getModelMaxTokens(model, endpoint)).toBe(1000000);
+      expect(findMatchingPattern(model, maxTokensMap[endpoint])).toBe(key);
+    }
+  });
+
+  it('leaves earlier releases on their own keys', () => {
+    for (const release of [`claude-${family}-5`, `claude-${family}-5-5`]) {
+      expect(findMatchingPattern(release, maxTokensMap[EModelEndpoint.anthropic])).toBe(release);
+    }
+  });
+});
+
 describe('Haiku 5.5 token limits', () => {
   it.each([
     'claude-haiku-5-5',
@@ -588,8 +615,9 @@ describe('Claude Mythos version boundaries', () => {
   );
 });
 describe('GPT-6 Cyber', () => {
-  it('resolves the published context window for configured models', () => {
-    expect(getModelMaxTokens('gpt-6-cyber', EModelEndpoint.openAI)).toBe(1050000);
+  it.each(['gpt-6-cyber', 'gpt-6.2-cyber'])('resolves the published window of %s', (model) => {
+    expect(getModelMaxTokens(model, EModelEndpoint.openAI)).toBe(1050000);
+    expect(findMatchingPattern(model, maxTokensMap[EModelEndpoint.openAI])).toBe(model);
   });
 
   /** https://developers.openai.com/api/docs/models/gpt-5.6-cyber */

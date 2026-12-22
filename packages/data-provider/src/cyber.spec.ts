@@ -2,18 +2,20 @@ import { paramSettings, applyModelAwareDefaults } from './parameterSettings';
 import { defaultModels, initialModelsConfig } from './config';
 import { EModelEndpoint } from './schemas';
 
-it('keeps the restricted model out of universal catalogs', () => {
+const releases = ['gpt-6-cyber', 'gpt-6.2-cyber'];
+
+it.each(releases)('keeps %s out of universal catalogs', (model) => {
   for (const models of [...Object.values(defaultModels), ...Object.values(initialModelsConfig)]) {
-    expect(models).not.toContain('gpt-6-cyber');
+    expect(models).not.toContain(model);
   }
 });
 
-it('offers the published output limit without an invented reasoning effort enum', () => {
+it.each(releases)('offers the published output limit of %s without an effort enum', (model) => {
   const result = applyModelAwareDefaults(
     paramSettings[EModelEndpoint.openAI]!,
     EModelEndpoint.openAI,
-    'gpt-6-cyber',
-    { 'gpt-6-cyber': { default: true, on: true, off: false } },
+    model,
+    { [model]: { default: true, on: true, off: false } },
   );
   expect(result.find((setting) => setting.key === 'max_tokens')?.range?.max).toBe(128000);
   expect(result.find((setting) => setting.key === 'useResponsesApi')?.default).toBe(true);

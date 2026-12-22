@@ -61,3 +61,14 @@ export function alwaysReasons(model?: string | null): boolean {
 export function supportsProMode(model?: string | null): boolean {
   return gpt6Release(model)?.toLowerCase() !== 'gpt-6.3-astra';
 }
+
+/**
+ * Daybreak Red releases: Responses only, with an access program on every request.
+ * Exact ids, because each release needs its own approval from OpenAI.
+ * https://developers.openai.com/api/docs/guides/daybreak
+ */
+const GPT6_CYBER = new Set(['gpt-6-cyber', 'gpt-6.2-cyber']);
+
+export function isGpt6Cyber(model?: string | null): boolean {
+  return GPT6_CYBER.has(model ?? '');
+}
