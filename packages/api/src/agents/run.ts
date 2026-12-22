@@ -124,6 +124,18 @@ import {
   applyReasoningOnlyConstraints,
 } from '~/endpoints/openai/llm';
 import {
+  getEndpointURLs,
+  isStoredEndpoint,
+  getAzureGroupURLs,
+  getAzureGroupLabel,
+  hasInternalAddress,
+  isStoredAzureGroup,
+  isStoredSummarization,
+  SUMMARIZATION_ADDRESS,
+  withoutConfiguredHeaders,
+  guardSummarizationOptions,
+} from '~/endpoints/address';
+import {
   createAssistantModel,
   createAssistantProtection,
   gateAssistantRelease,
@@ -1058,6 +1070,7 @@ function resolveOpenAISummarization(
     requestBody?: t.RequestBody;
     agent?: Partial<Agent>;
   },
+  storedTransport: boolean,
 ): { provider: string; clientOverrides: SummarizationClientOverrides } | undefined {
   const overrides = summarizationTransportOverrides(parameters);
   const baseURL = overrides.baseURL ?? getBuiltInBaseURL(EModelEndpoint.openAI);
@@ -1076,13 +1089,20 @@ function resolveOpenAISummarization(
     );
     return undefined;
   }
-  const headers = mergeHeaders(
+  const isStored = storedTransport && overrides.baseURL != null;
+  const configured = appConfig?.config?.endpoints;
+  const merged = mergeHeaders(
     appConfig?.endpoints?.all?.headers,
     appConfig?.endpoints?.openAI?.headers,
   );
+  const headers = isStored
+    ? withoutConfiguredHeaders(merged, configured?.all?.headers, configured?.openAI?.headers)
+    : merged;
   const { llmConfig, configOptions } = getOpenAIConfig(
     apiKey,
     {
+      storedEndpoint: isStored ? SUMMARIZATION_ADDRESS : undefined,
+      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
       requestIdentity: { userId: headerContext.user?.id, tenantId: headerContext.user?.tenantId },
       modelOptions: {
         model,
@@ -1198,6 +1218,7 @@ function resolveAzureSummarization(
     agent?: Partial<Agent>;
   },
   summaryModelFromCaller: boolean,
+  storedTransport: boolean,
   source?: RunAgent,
 ): { provider: string; clientOverrides: SummarizationClientOverrides } | undefined {
   const sourceOptions = source?.model_parameters as Partial<t.OAIClientOptions> | undefined;
@@ -1213,6 +1234,7 @@ function resolveAzureSummarization(
   }
   const { baseURL, headers, serverless, group } = target;
   const overrides = summarizationTransportOverrides(parameters);
+  const overridden = storedTransport && overrides.baseURL != null;
   const azureOptions: t.AzureOptions = {
     ...target.azureOptions,
     azureOpenAIApiKey: overrides.apiKey ?? target.azureOptions.azureOpenAIApiKey,
@@ -1276,10 +1298,41 @@ function resolveAzureSummarization(
   const userSelectedOrigin =
     (sourceIsGuarded && (overrides.baseURL == null || sameOrigin === true)) ||
     (originTemplate != null && !hasFixedAzureOrigin(originTemplate));
+  const azureConfig = appConfig?.endpoints?.[EModelEndpoint.azureOpenAI];
+  const groupName = azureConfig?.modelGroupMap[source?.model ?? model]?.group;
+  const servedGroup = groupName ? azureConfig?.groupMap[groupName] : undefined;
+  const isStoredGroup =
+    !overridden &&
+    overrides.baseURL == null &&
+    !userSelectedOrigin &&
+    servedGroup != null &&
+    (!!baseURL || !hasFixedAzureOrigin(resolvedBaseURL)) &&
+    isStoredAzureGroup(appConfig, groupName ?? '', servedGroup);
+  const azureLabel = getAzureGroupLabel(groupName ?? '');
+  const storedGroup = isStoredGroup ? azureLabel : undefined;
+  if (isStoredGroup) {
+    const urls = getAzureGroupURLs(resolvedBaseURL, azureOptions);
+    const allowedAddresses = appConfig?.endpoints?.allowedAddresses;
+    if (urls == null || hasInternalAddress(azureLabel, urls, allowedAddresses)) {
+      return undefined;
+    }
+  }
+  const sharedHeaders =
+    overridden || isStoredGroup
+      ? withoutConfiguredHeaders(
+          appConfig?.endpoints?.all?.headers,
+          appConfig?.config?.endpoints?.all?.headers,
+        )
+      : appConfig?.endpoints?.all?.headers;
+  const sourceHeaders = sourceOptions?.configuration?.defaultHeaders as
+    | Record<string, string>
+    | undefined;
+  /** The headers of the agent's or the group's own address stay behind when the summary has another. */
+  const ownSourceHeaders = overridden ? undefined : sourceHeaders;
   const resolvedHeaders = sourceOptions
-    ? (sourceOptions.configuration?.defaultHeaders as Record<string, string> | undefined)
+    ? ownSourceHeaders
     : resolveModelHeaders({
-        headers: mergeHeaders(appConfig?.endpoints?.all?.headers, headers) ?? {},
+        headers: mergeHeaders(sharedHeaders, overridden ? undefined : headers) ?? {},
         user: createSafeUser(headerContext.user),
         tenantId: headerContext.tenantId,
         body: headerContext.requestBody,
@@ -1291,7 +1344,8 @@ function resolveAzureSummarization(
       azure: serverless ? undefined : azureOptions,
       reverseProxyUrl: resolvedBaseURL,
       proxy: process.env.PROXY ?? undefined,
-      baseURLIsUserProvided: userSelectedOrigin,
+      baseURLIsUserProvided: userSelectedOrigin && !overridden,
+      storedEndpoint: overridden ? SUMMARIZATION_ADDRESS : storedGroup,
       allowedAddresses: appConfig?.endpoints?.allowedAddresses,
       headers:
         serverless || sourceOptions != null
@@ -1390,6 +1444,8 @@ function resolveSummarizationProvider(
 ): {
   provider: string;
   clientOverrides?: SummarizationClientOverrides;
+  /** The endpoint's stored address is refused, so nothing is summarized there. */
+  unavailable?: boolean;
 } {
   if (!appConfig || !isNonEmptyString(rawProvider)) {
     return { provider: rawProvider };
@@ -1423,6 +1479,15 @@ function resolveSummarizationProvider(
     if (isUserProvided(rawApiKey) || isUserProvided(rawBaseURL)) {
       return { provider: rawProvider };
     }
+    const { allowedAddresses } = appConfig.endpoints ?? {};
+    const isStored = isStoredEndpoint(appConfig, customEndpointConfig);
+    if (
+      isStored &&
+      hasInternalAddress(rawProvider, getEndpointURLs(customEndpointConfig), allowedAddresses)
+    ) {
+      return { provider: rawProvider, unavailable: true };
+    }
+    const storedEndpoint = isStored ? rawProvider : undefined;
     const apiKey = extractEnvVariable(rawApiKey);
     const baseURL = extractEnvVariable(rawBaseURL);
     /**
@@ -1467,6 +1532,8 @@ function resolveSummarizationProvider(
         modelOptions: {},
         proxy: process.env.PROXY ?? undefined,
         reverseProxyUrl: baseURL,
+        storedEndpoint,
+        allowedAddresses,
         headers: resolvedHeaders,
         addParams: customEndpointConfig.addParams,
         dropParams: customEndpointConfig.dropParams,
@@ -1507,6 +1574,8 @@ function resolveSummarizationProvider(
         requestIdentity: { userId: headerContext.user?.id, tenantId: headerContext.user?.tenantId },
         ...(isGpt6Cyber(target.model) ? { modelOptions: { model: target.model } } : {}),
         proxy: process.env.PROXY ?? null,
+        storedEndpoint,
+        allowedAddresses,
         headers: resolvedHeaders,
         addParams: customEndpointConfig.addParams,
         dropParams: customEndpointConfig.dropParams,
@@ -1606,6 +1675,8 @@ function shapeSummarizationConfig(
     rawProvider === EModelEndpoint.azureOpenAI ||
     (agentEndpoint === EModelEndpoint.azureOpenAI && config?.provider == null);
   const userParameters = expandSummarizationTransport(config?.parameters, targetsAzure);
+  /** Compared before variables are expanded, as librechat.yaml holds them. */
+  const storedTransport = isStoredSummarization(appConfig, config?.parameters);
 
   const selfAzureModel =
     agentEndpoint === EModelEndpoint.azureOpenAI &&
@@ -1629,6 +1700,7 @@ function shapeSummarizationConfig(
         userParameters,
         headerContext,
         config?.model == null || (selfAzureModel && agent?.model !== model),
+        storedTransport,
         selfAzureModel ? agent : undefined,
       )
     : undefined;
@@ -1638,26 +1710,28 @@ function shapeSummarizationConfig(
     config.enabled !== false &&
     isNonEmptyString(model);
   const openAIOverrides = selectsOpenAIForAzureAgent
-    ? resolveOpenAISummarization(model, appConfig, userParameters, headerContext)
+    ? resolveOpenAISummarization(model, appConfig, userParameters, headerContext, storedTransport)
     : undefined;
   /**
    * A target resolved here is not handed to another client when resolution fails. Azure Responses
    * shares the `openAI` provider, so the SDK would summarize an OpenAI target through the agent's
    * Azure resource, and would send an unmapped Azure model name where a deployment belongs.
    */
-  const targetUnavailable =
+  const transportUnavailable =
     (selectsAzureDeployment && azureOverrides == null) ||
     (selectsOpenAIForAzureAgent && openAIOverrides == null);
-  const { provider, clientOverrides } =
+  const resolvedTarget: ReturnType<typeof resolveSummarizationProvider> =
     openAIOverrides ??
     azureOverrides ??
     (isSameEndpointAsAgent
-      ? { provider: fallbackProvider, clientOverrides: undefined }
+      ? { provider: fallbackProvider }
       : resolveSummarizationProvider(rawProvider, appConfig, headerContext, {
           model,
           parameters: userParameters,
           agentProvider: fallbackProvider,
         }));
+  const { provider, clientOverrides } = resolvedTarget;
+  const targetUnavailable = transportUnavailable || resolvedTarget.unavailable === true;
   const trigger =
     config?.trigger?.type && typeof config?.trigger?.value === 'number'
       ? { type: config.trigger.type, value: config.trigger.value }
@@ -1962,9 +2036,20 @@ function shapeSummarizationConfig(
     }
   }
 
+  const guardedParameters = storedTransport
+    ? guardSummarizationOptions({
+        provider,
+        options: parameters,
+        parameters: userParameters,
+        inherited: inheritedParameters,
+        allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+      })
+    : parameters;
+
   return {
     enabled:
       !targetUnavailable &&
+      guardedParameters !== null &&
       config?.enabled !== false &&
       isNonEmptyString(provider) &&
       isNonEmptyString(model),
@@ -1972,7 +2057,7 @@ function shapeSummarizationConfig(
       trigger,
       provider,
       model,
-      parameters,
+      parameters: guardedParameters ?? undefined,
       prompt: config?.prompt,
       updatePrompt: config?.updatePrompt,
       reserveRatio: config?.reserveRatio,

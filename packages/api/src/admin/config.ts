@@ -186,6 +186,7 @@ import { trackLangfuseTransition } from '~/langfuse/tracking';
 import { DEFAULT_OVERRIDE_CACHE_TTL } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mergeOverrideLayers } from '~/app/overrides';
+import { getStoredAddressIssues } from './addresses';
 import { expandCustomEndpoint } from '~/app/params';
 
 const UNSAFE_SEGMENTS = /(?:^|\.)(__[\w]*|constructor|prototype)(?:\.|$)/;
@@ -3800,6 +3801,14 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
             if (issues.length > 0) {
               return { draft: null, result: { status: 400, issues } };
             }
+            const addressIssues = getStoredAddressIssues({
+              candidate: preserved,
+              stored: stored?.overrides,
+              yaml: baseYaml,
+            });
+            if (addressIssues.length > 0) {
+              return { draft: null, result: { status: 400, issues: addressIssues } };
+            }
             /** A changed URL beside a stored key that stays needs that key entered again. */
             const candidate = replaceConfigOverrides(storedState, preserved);
             const reentry = getKeptKeyReentryIssues(stored, candidate, entered, baseConfig);
@@ -4173,6 +4182,14 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
               applyPatchSteps(toConfigOverrideState(stored), steps),
               entryRenames,
             );
+            const addressIssues = getStoredAddressIssues({
+              candidate: state.overrides,
+              stored: stored?.overrides,
+              yaml: baseYaml,
+            });
+            if (addressIssues.length > 0) {
+              return { draft: null, result: { status: 400, issues: addressIssues } };
+            }
             /** A changed URL beside a stored key that stays needs that key entered again. */
             const reentry = getKeptKeyReentryIssues(stored, state, entered, baseConfig);
             if (reentry.length > 0) {
@@ -4902,6 +4919,14 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           );
           if (issues.length > 0) {
             return { draft: null, result: { stop: { kind: 'issues', issues } } };
+          }
+          const addressIssues = getStoredAddressIssues({
+            candidate: state.overrides,
+            stored: stored?.overrides,
+            yaml: baseYaml,
+          });
+          if (addressIssues.length > 0) {
+            return { draft: null, result: { stop: { kind: 'issues', issues: addressIssues } } };
           }
           /** Judged on the values the batch ends up storing: a credential a change kept,
            *  carried or renamed from the stored document was not entered again. */

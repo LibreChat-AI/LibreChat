@@ -213,6 +213,36 @@ describe('useModelCatalog', () => {
     expect(getModels).toHaveBeenCalledWith(EModelEndpoint.openAI);
   });
 
+  it('keeps an endpoint whose address the server refuses in the list, without models', async () => {
+    getModels.mockResolvedValue({
+      [EModelEndpoint.openAI]: ['gpt-4o'],
+      [EModelEndpoint.anthropic]: ['claude'],
+    });
+    activateCatalog('models');
+    const { wrapper } = setup();
+    const { result } = renderHook(
+      () =>
+        useEndpoints({
+          agents: [],
+          endpointsConfig: {
+            ...endpointsConfig,
+            [EModelEndpoint.anthropic]: {
+              ...endpointsConfig[EModelEndpoint.anthropic]!,
+              addressBlocked: true,
+            },
+          },
+          startupConfig,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.mappedEndpoints[0]?.models).toHaveLength(1));
+    const blocked = result.current.mappedEndpoints.find(
+      (endpoint) => endpoint.value === EModelEndpoint.anthropic,
+    );
+    expect(blocked).toMatchObject({ isBlocked: true, hasModels: false });
+    expect(blocked?.models).toBeUndefined();
+  });
+
   it('keeps endpoints visible while their independent model lists are unresolved', async () => {
     const pending = deferred<TModelsConfig>();
     getModels.mockImplementation((endpoint) =>

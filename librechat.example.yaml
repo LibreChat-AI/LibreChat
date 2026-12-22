@@ -955,10 +955,12 @@ actions:
 
 # Custom endpoint baseURL exemption list
 # SECURITY: User-provided baseURLs (`baseURL: 'user_provided'`) are validated against
-# the same SSRF block as Actions and MCP. If your users legitimately point at private
-# services (self-hosted Ollama, internal LLM gateway, etc.), list those hostname/IP
-# + port pairs here so the validator allows them through. Public destinations are
-# unaffected.
+# the same SSRF block as Actions and MCP, and so are addresses saved in the admin panel
+# (custom endpoints, Azure OpenAI groups, summarization). If your users or administrators
+# legitimately point at private services (self-hosted Ollama, internal LLM gateway, etc.),
+# list those hostname/IP + port pairs here so the validator allows them through. Public
+# destinations are unaffected, and so is every baseURL set in this file.
+# Set these exemptions in librechat.yaml. Tenant, role, and user overrides do not apply.
 #
 # Entries must include a port: `host:port`, `private.ip:port`, or `[ipv6]:port`.
 # Do not use URLs, paths, CIDR ranges, bare hosts/IPs, or public IP literals.
@@ -1361,6 +1363,9 @@ endpoints:
   #     principalWorkers:
   #       enabled: true
   #       maxPerUser: 25
+  #     # An environment saved in the admin panel is used only when this list has one with the
+  #     # same baseURL (CODEAPI_JWT_ENABLED=true), or else when its address is public or listed
+  #     # in endpoints.allowedAddresses.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
   #     # `remote-bridge` backend leases work to an outbound @librechat/code worker.
   #     environments:

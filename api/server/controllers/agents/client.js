@@ -25,6 +25,8 @@ const {
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
+  resolveMemoryAgent,
+  loadRequestMemories,
   usageDeps,
   recordCollectedUsage,
   collectedUsageParams,
@@ -2888,22 +2890,15 @@ class AgentClient extends BaseClient {
     const memoryAgentId = getMemoryAgentId(this.options.agent);
     this.processMemory = undefined;
 
+    const memoryParams = {
+      req: this.options.req,
+      userId,
+      agentId: memoryAgentId,
+      getFormattedMemories: db.getFormattedMemories,
+    };
+
     if (!isMemoryAgentEnabled(memoryConfig)) {
-      try {
-        const { withKeys, withoutKeys } = await getRequestMemories({
-          req: this.options.req,
-          userId,
-          agentId: memoryAgentId,
-          getFormattedMemories: db.getFormattedMemories,
-        });
-        return { withKeys, withoutKeys };
-      } catch (error) {
-        logger.error(
-          '[api/server/controllers/agents/client.js #useMemory] Error loading memories',
-          getSafeErrorMetadata(error),
-        );
-        return;
-      }
+      return loadRequestMemories(memoryParams);
     }
 
     /** @type {Agent} */
@@ -2958,7 +2953,7 @@ class AgentClient extends BaseClient {
           context: 'memoryAgent',
         })
       : null;
-    const agent = await initializeAgent(
+    const initializing = initializeAgent(
       {
         req: this.options.req,
         res: this.options.res,
@@ -2999,12 +2994,9 @@ class AgentClient extends BaseClient {
       },
     );
 
+    const { agent, memories } = await resolveMemoryAgent(initializing, memoryParams);
     if (!agent) {
-      logger.warn(
-        '[api/server/controllers/agents/client.js #useMemory] No agent found for memory',
-        memoryConfig,
-      );
-      return;
+      return memories;
     }
 
     const llmConfig = Object.assign(
