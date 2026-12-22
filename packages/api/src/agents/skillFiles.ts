@@ -38,6 +38,7 @@ import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './cod
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
+import { isDeploymentSkillFileSource } from '~/skills/deployment';
 import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
@@ -260,7 +261,10 @@ async function collectSkillUploadFiles(
     if (result.status === 'fulfilled' && result.value) {
       filesToUpload.push(result.value);
     } else if (result.status === 'rejected') {
-      complete = false;
+      /* A deployment skill's files are registered at boot, so one removed since is skipped. */
+      if (!isDeploymentSkillFileSource(skillFiles[index].source)) {
+        complete = false;
+      }
       /* The path belongs in the message: the default console format drops metadata. */
       logger.error(
         `[primeSkillFiles] Failed to get stream for "${skillFiles[index].relativePath}":`,

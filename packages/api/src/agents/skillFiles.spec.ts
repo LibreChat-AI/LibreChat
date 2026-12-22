@@ -1099,7 +1099,7 @@ describe('primeSkillFiles — resource identity propagation', () => {
     jest.clearAllMocks();
   });
 
-  it('names the file whose stream failed and reports the skill as not loaded', async () => {
+  it('names the file whose stream failed and uploads the rest of the bundle', async () => {
     const missingPathError = Object.assign(new Error('ENOENT: /srv/skills/secret/missing.dotx'), {
       code: 'ENOENT',
     });
@@ -1131,13 +1131,42 @@ describe('primeSkillFiles — resource identity propagation', () => {
 
     const result = await primeSkillFiles(deps);
 
-    expect(result).toBeNull();
-    expect(deps.batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+    const { files } = (deps.batchUploadCodeEnvFiles as jest.Mock).mock.calls[0][0];
+    expect(files.map((file: { filename: string }) => file.filename)).toEqual([
+      'skills/brand-guidelines/SKILL.md',
+      'skills/brand-guidelines/references/style.md',
+    ]);
+    expect(result?.storage_session_id).toBe('session-fresh');
     expect(logger.error).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalledWith(
       '[primeSkillFiles] Failed to get stream for "masters/missing.dotx":',
       { type: 'Error' },
     );
+  });
+
+  it('reports a stored skill as not loaded when one of its files fails to open', async () => {
+    const deps = makeSkillFilesDeps({
+      skillFiles: ['missing', 'style'].map((name) => ({
+        relativePath: `references/${name}.md`,
+        filename: `${name}.md`,
+        filepath: `/storage/${name}.md`,
+        source: 's3',
+        bytes: 5,
+      })),
+      getStrategyFunctions: jest.fn().mockReturnValue({
+        getDownloadStream: jest.fn(async (_req: unknown, filepath: string) => {
+          if (filepath.endsWith('missing.md')) {
+            throw new Error('unavailable');
+          }
+          return Readable.from(Buffer.from('style'));
+        }),
+      }),
+    });
+
+    const result = await primeSkillFiles(deps);
+
+    expect(result).toBeNull();
+    expect(deps.batchUploadCodeEnvFiles).not.toHaveBeenCalled();
   });
 
   it('loads the rest of a bundle when a file sits on storage without downloads', async () => {
