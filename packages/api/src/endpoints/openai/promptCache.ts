@@ -31,6 +31,7 @@ type PromptCacheProjection = (value: unknown, context: PromptCacheProjectionCont
  */
 export const PROMPT_CACHE_MARKER_FIELDS = [
   'promptCacheKeyEnabled',
+  'promptCacheBreakpointAllowed',
   'promptCacheScope',
   'promptCacheScopeId',
   'promptCacheTenantId',
@@ -97,6 +98,7 @@ export const PROMPT_CACHE_ADMIN_FIELDS = [
   'promptCacheKey',
   'promptCacheRetention',
   'promptCacheExplicit',
+  'promptCacheBreakpoint',
   ...PROMPT_CACHE_MARKER_FIELDS,
 ] as const;
 
