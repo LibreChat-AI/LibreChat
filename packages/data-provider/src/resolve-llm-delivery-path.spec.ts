@@ -9,6 +9,7 @@ import type { TEndpoint } from './config';
 import {
   hasTurnFileConsumer,
   hasTextExtractionPath,
+  isSpreadsheetMimeType,
   isNativelyReadableText,
   hasToolResourceProvisioning,
   hasToolResourceDestination,
@@ -29,6 +30,7 @@ import {
   getEndpointFileConfig,
 } from './file-config';
 import { EToolResources } from './types/tools';
+import { FileSources } from './types/files';
 
 function resolveTurnLLMDeliveryPath({
   file,
@@ -1209,5 +1211,133 @@ describe('retained code destination', () => {
     expect(hasToolResourceProvisioning(file, EToolResources.execute_code)).toBe(false);
     expect(hasToolResourceDestination(file, EToolResources.execute_code)).toBe(true);
     expect(hasToolResourceDestination(file, EToolResources.file_search)).toBe(false);
+  });
+});
+
+describe('spreadsheet routing with Code Interpreter', () => {
+  const spreadsheetTypes = [
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel',
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    'application/vnd.oasis.opendocument.spreadsheet',
+    'text/csv',
+    'application/csv',
+    'text/csv; charset=utf-8',
+    'text/tab-separated-values',
+  ];
+
+  it.each(spreadsheetTypes)(
+    'routes %s to none when Code Interpreter is enabled and keeps text when off',
+    (mimeType) => {
+      expect(isSpreadsheetMimeType(mimeType)).toBe(true);
+      expect(
+        resolveUploadLLMDeliveryPath({
+          mimeType,
+          endpoint: 'openAI',
+          codeInterpreterEnabled: true,
+        }),
+      ).toBe('none');
+      expect(
+        resolveUploadLLMDeliveryPath({
+          mimeType,
+          endpoint: 'openAI',
+          codeInterpreterEnabled: false,
+        }),
+      ).toBe('text');
+    },
+  );
+
+  it('keeps non-spreadsheets and explicit user or admin overrides unchanged when Code Interpreter is enabled', () => {
+    const xlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    expect(isSpreadsheetMimeType('text/plain')).toBe(false);
+    expect(
+      resolveUploadLLMDeliveryPath({
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        endpoint: 'openAI',
+        codeInterpreterEnabled: true,
+      }),
+    ).toBe('text');
+    expect(
+      resolveUploadLLMDeliveryPath({
+        toolResource: EToolResources.context,
+        mimeType: xlsx,
+        endpoint: 'openAI',
+        codeInterpreterEnabled: true,
+      }),
+    ).toBe('text');
+    expect(
+      resolveUploadLLMDeliveryPath({
+        mimeType: xlsx,
+        endpoint: 'openAI',
+        endpointConfig: { legacyFileUploadUX: true },
+        codeInterpreterEnabled: true,
+      }),
+    ).toBe('provider');
+    expect(
+      resolveUploadLLMDeliveryPath({
+        mimeType: 'text/csv',
+        endpoint: 'openAI',
+        endpointConfig: { defaultLLMDeliveryPath: { overrides: { 'text/csv': 'text' } } },
+        codeInterpreterEnabled: true,
+      }),
+    ).toBe('text');
+  });
+
+  it('prefers execute_code over file_search when filing a spreadsheet destination', () => {
+    const xlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    expect(
+      resolveUploadDestination({
+        deliveryPath: 'none',
+        mimeType: xlsx,
+        agentTools: [EToolResources.file_search, EToolResources.execute_code],
+        hasAgent: true,
+        isMessageAttachment: false,
+      }).toolResource,
+    ).toBe(EToolResources.execute_code);
+    expect(
+      resolveUploadDestination({
+        deliveryPath: 'none',
+        mimeType: xlsx,
+        agentTools: [EToolResources.file_search],
+        hasAgent: true,
+        isMessageAttachment: false,
+      }).toolResource,
+    ).toBe(EToolResources.file_search);
+  });
+
+  it('routes an inferred spreadsheet off prompt text on turns with Code Interpreter enabled', () => {
+    const sheet: TurnDeliveryFile = {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      source: FileSources.local,
+      text: 'a,b\n1,2',
+      llmDeliveryPath: 'text',
+      metadata: { destinationChosen: false },
+    };
+
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: sheet,
+        consumers: { executeCode: true, fileSearch: false },
+      }),
+    ).toBe('none');
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: sheet,
+        consumers: { executeCode: false, fileSearch: false },
+      }),
+    ).toBe('text');
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: { ...sheet, source: FileSources.text },
+        consumers: { executeCode: true, fileSearch: false },
+      }),
+    ).toBe('text');
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: { ...sheet, metadata: { destinationChosen: true } },
+        consumers: { executeCode: true, fileSearch: false },
+      }),
+    ).toBe('text');
   });
 });

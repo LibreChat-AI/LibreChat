@@ -16,7 +16,6 @@ const {
   getEndpointFileConfig,
   resolveUploadLLMDeliveryPath,
   isNativelyReadableText,
-  resolveUploadDestination,
   resolveSandboxFilename,
   canToolResourceConsume,
   isMessageFileUpload,
@@ -57,6 +56,7 @@ const {
   shouldConvertAgentUploadImage,
   startFileSweeps,
   resolveToolRoleGrants,
+  resolveAgentUploadRouting,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
   createOCRAuthLoader,
@@ -580,43 +580,6 @@ const TOOL_RESOURCE_LABELS = {
   [EToolResources.ocr]: 'OCR',
 };
 
-/** Capability gate for each tool that can consume a file kept off the model path. */
-const CONSUMER_CAPABILITIES = [
-  [EToolResources.execute_code, AgentCapabilities.execute_code],
-  [EToolResources.file_search, AgentCapabilities.file_search],
-];
-
-/**
- * Narrows an agent's tools to those this deployment will actually honor. Filing a file
- * under a disabled capability fails the upload on a rule the agent's tool order picked.
- */
-const filterEnabledConsumers = async (req, agentTools, roleGrants) => {
-  if (!agentTools?.length) {
-    return agentTools;
-  }
-  const candidates = CONSUMER_CAPABILITIES.filter(([resource]) => agentTools.includes(resource));
-  if (candidates.length === 0) {
-    return agentTools;
-  }
-  const enabled = await Promise.all(
-    candidates.map(([, capability]) => checkCapability(req, capability)),
-  );
-  const disabled = new Set(
-    candidates
-      .filter(([resource], index) => {
-        if (!enabled[index]) {
-          return true;
-        }
-        if (resource === EToolResources.execute_code) {
-          return roleGrants?.runCode === false;
-        }
-        return resource === EToolResources.file_search && roleGrants?.fileSearch === false;
-      })
-      .map(([resource]) => resource),
-  );
-  return disabled.size > 0 ? agentTools.filter((tool) => !disabled.has(tool)) : agentTools;
-};
-
 const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   const { file } = req;
   const appConfig = req.config;
@@ -646,52 +609,24 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     }
   }
 
-  const llmDeliveryPath = resolveUploadLLMDeliveryPath({
-    toolResource: tool_resource,
+  const { llmDeliveryPath, destination, toolRoleGrants } = await resolveAgentUploadRouting({
+    req,
+    metadata,
     mimeType: file.mimetype,
+    endpoint,
     endpointConfig,
     fileConfig,
-    endpoint,
-    endpointProvider: getCustomEndpointProvider(appConfig?.endpoints?.custom, endpoint),
-    useResponsesApi: isResponsesApiUpload(metadata.useResponsesApi ?? req.body?.useResponsesApi),
-    sttConfigured: isSpeechProviderConfigured(appConfig?.speech?.stt),
-  });
-
-  /* Destination and acceptability are one decision, made by shared policy rather than
-   * rebuilt here. `agentTools` is undefined when no agent record backs the upload. */
-  /* Only a permanent agent upload can land on a context resource, so the capability is
-   * looked up only there and the common attachment path pays nothing for it. */
-  const contextEnabled =
-    messageAttachment || agent_id == null
-      ? undefined
-      : await checkCapability(req, AgentCapabilities.context);
-  const hasRoleGatedConsumer =
-    tool_resource === EToolResources.execute_code ||
-    tool_resource === EToolResources.file_search ||
-    metadata.agentTools?.some(
-      (tool) => tool === EToolResources.execute_code || tool === EToolResources.file_search,
-    );
-  const toolRoleGrants = hasRoleGatedConsumer
-    ? await resolveToolRoleGrants({
+    customEndpoints: appConfig?.endpoints?.custom,
+    sttConfig: appConfig?.speech?.stt,
+    isMessageAttachment: messageAttachment,
+    hasAgent: agent_id != null,
+    checkCapability,
+    resolveRoleGrants: () =>
+      resolveToolRoleGrants({
         req,
         getRoleByName: db.getRoleByName,
         context: 'fileUpload',
-      })
-    : undefined;
-  const destination = resolveUploadDestination({
-    toolResource: tool_resource,
-    deliveryPath: llmDeliveryPath,
-    mimeType: file.mimetype,
-    agentTools: await filterEnabledConsumers(req, metadata.agentTools, toolRoleGrants),
-    hasAgent: agent_id != null,
-    isMessageAttachment: messageAttachment,
-    /* A message attachment can acquire a file-tool consumer later in the same draft or
-     * on a later turn. This deliberately includes saved agents whose persisted tools are
-     * empty: skills and per-turn tool selection are not represented by agent.tools.
-     * Audio has no deferred file-tool contract and still requires STT. Permanent agent
-     * uploads must be filed under a durable resource before returning. */
-    allowUnknownMessageConsumer: messageAttachment && !file.mimetype.startsWith('audio/'),
-    contextEnabled,
+      }),
   });
 
   if (destination.rejection === 'no-consumer') {

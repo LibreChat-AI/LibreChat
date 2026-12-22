@@ -2,7 +2,11 @@ import { Readable } from 'node:stream';
 import { Constants, EModelEndpoint, EToolResources, Providers } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
-import { resolveUploadEndpoint, resolveEffectiveToolResource } from './routing';
+import {
+  resolveUploadEndpoint,
+  resolveEffectiveToolResource,
+  resolveUploadCodeInterpreterEnabled,
+} from './routing';
 import { encodeAndFormatAudios } from '~/files/encode/audio';
 import { UnsupportedProviderAudioError } from './errors';
 
@@ -243,4 +247,101 @@ describe('direct provider audio preflight', () => {
       ]);
     },
   );
+});
+
+describe('spreadsheet Code Interpreter upload routing', () => {
+  const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const makeReq = (mimetype = xlsxMime, body?: Record<string, unknown>) =>
+    ({
+      user: { id: 'user-1' },
+      file: { mimetype, originalname: 'sales.xlsx' },
+      body: body ?? {},
+      config: { fileConfig: undefined },
+    }) as unknown as ServerRequest;
+
+  it('routes a spreadsheet off text context for a saved agent with execute_code when authorized', async () => {
+    const getAgent = jest.fn().mockResolvedValue({
+      provider: EModelEndpoint.openAI,
+      tools: [EToolResources.execute_code],
+    });
+    const allowed = await resolveEffectiveToolResource({
+      req: makeReq(),
+      metadata: { endpoint: EModelEndpoint.agents, agent_id: 'agent_code' },
+      getAgent,
+      checkCodeCapability: jest.fn().mockResolvedValue(true),
+      getRunCodeGrant: jest.fn().mockResolvedValue(true),
+    });
+    const capDisabled = await resolveEffectiveToolResource({
+      req: makeReq(),
+      metadata: { endpoint: EModelEndpoint.agents, agent_id: 'agent_code' },
+      getAgent,
+      checkCodeCapability: jest.fn().mockResolvedValue(false),
+      getRunCodeGrant: jest.fn().mockResolvedValue(true),
+    });
+    const roleDenied = await resolveEffectiveToolResource({
+      req: makeReq(),
+      metadata: { endpoint: EModelEndpoint.agents, agent_id: 'agent_code' },
+      getAgent,
+      checkCodeCapability: jest.fn().mockResolvedValue(true),
+      getRunCodeGrant: jest.fn().mockResolvedValue(false),
+    });
+
+    expect(allowed).toBeUndefined();
+    expect(capDisabled).toBe(EToolResources.context);
+    expect(roleDenied).toBe(EToolResources.context);
+  });
+
+  it('ignores client execute_code flag on a saved agent that lacks execute_code', async () => {
+    const getAgent = jest.fn().mockResolvedValue({
+      provider: EModelEndpoint.openAI,
+      tools: [],
+    });
+    const resource = await resolveEffectiveToolResource({
+      req: makeReq(xlsxMime, { execute_code: 'true' }),
+      metadata: { endpoint: EModelEndpoint.agents, agent_id: 'agent_plain', execute_code: 'true' },
+      getAgent,
+      checkCodeCapability: jest.fn().mockResolvedValue(true),
+      getRunCodeGrant: jest.fn().mockResolvedValue(true),
+    });
+
+    expect(resource).toBe(EToolResources.context);
+  });
+
+  it('routes an ephemeral spreadsheet upload off text context only when execute_code is enabled and authorized', async () => {
+    const enabled = await resolveEffectiveToolResource({
+      req: makeReq(),
+      metadata: { endpoint: EModelEndpoint.openAI, execute_code: 'true' },
+      getAgent: jest.fn(),
+      checkCodeCapability: jest.fn().mockResolvedValue(true),
+      getRunCodeGrant: jest.fn().mockResolvedValue(true),
+    });
+    const off = await resolveEffectiveToolResource({
+      req: makeReq(),
+      metadata: { endpoint: EModelEndpoint.openAI },
+      getAgent: jest.fn(),
+      checkCodeCapability: jest.fn().mockResolvedValue(true),
+      getRunCodeGrant: jest.fn().mockResolvedValue(true),
+    });
+    const viaRoleLookup = await resolveEffectiveToolResource({
+      req: { ...makeReq(), user: { id: 'user-1', role: 'USER' } } as unknown as ServerRequest,
+      metadata: { endpoint: EModelEndpoint.openAI, execute_code: 'true' },
+      getAgent: jest.fn(),
+      checkCapability: jest.fn().mockResolvedValue(true),
+      getRoleByName: jest.fn().mockResolvedValue({
+        permissions: { RUN_CODE: { USE: true } },
+      }),
+    });
+    const nonSpreadsheet = await resolveUploadCodeInterpreterEnabled({
+      req: makeReq('text/plain'),
+      metadata: { execute_code: 'true' },
+      mimeType: 'text/plain',
+      checkCodeCapability: jest.fn().mockResolvedValue(true),
+      getRunCodeGrant: jest.fn().mockResolvedValue(true),
+    });
+
+    expect(enabled).toBeUndefined();
+    expect(off).toBe(EToolResources.context);
+    expect(viaRoleLookup).toBeUndefined();
+    expect(nonSpreadsheet).toBe(false);
+  });
 });

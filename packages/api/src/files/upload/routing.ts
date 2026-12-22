@@ -6,17 +6,27 @@ import {
   isRetiredEndpoint,
   isExplicitMimeConfig,
   isOpenAILikeProvider,
-  isKnownProviderIdentifier,
   isResponsesApiUpload,
   getEndpointFileConfig,
-  resolveUploadLLMDeliveryPath,
-  isSpeechProviderConfigured,
+  isKnownProviderIdentifier,
   getCustomEndpointProvider,
+  isSpeechProviderConfigured,
+  resolveUploadLLMDeliveryPath,
 } from 'librechat-data-provider';
 import type { Response } from 'express';
+import type { CheckAccessParams } from '~/middleware/access';
+import type { CheckUploadCapability } from './code';
 import type { ServerRequest } from '~/types';
+import { resolveUploadCodeInterpreterEnabled } from './code';
 import { UnsupportedProviderAudioError } from './errors';
 import { getAudioFormat } from '~/files/encode/utils';
+
+export { resolveAgentUploadRouting, resolveUploadCodeInterpreterEnabled } from './code';
+export type {
+  AgentUploadRoutingResult,
+  ResolveAgentUploadRoutingParams,
+  ResolveUploadCodeInterpreterParams,
+} from './code';
 
 /** Returns true after replying to a retired upload request. */
 export function rejectRetiredUpload(
@@ -37,16 +47,20 @@ export function rejectRetiredUpload(
 /** The subset of an agent record this module reads. */
 export interface UploadAgent {
   provider?: string;
+  tools?: string[];
 }
 
 /** The subset of upload metadata that determines where a file is routed. */
 export interface UploadMetadata {
   endpoint?: string;
   agent_id?: string;
+  agentTools?: string[];
   tool_resource?: string | null;
   /** Azure carries native documents only through the Responses API. Multipart form data
    *  carries it as a string, so it arrives as "true" rather than a boolean. */
   useResponsesApi?: boolean | string;
+  /** Ephemeral chat Code Interpreter toggle. Multipart form data carries it as "true". */
+  execute_code?: boolean | string;
 }
 
 /** The uploaded file fields routing depends on. */
@@ -118,10 +132,18 @@ export async function resolveEffectiveToolResource({
   req,
   metadata,
   getAgent,
+  checkCapability,
+  getRoleByName,
+  checkCodeCapability,
+  getRunCodeGrant,
 }: {
   req: ServerRequest;
   metadata: UploadMetadata;
   getAgent: GetUploadAgent;
+  checkCapability?: CheckUploadCapability;
+  getRoleByName?: CheckAccessParams['getRoleByName'];
+  checkCodeCapability?: () => Promise<boolean>;
+  getRunCodeGrant?: () => Promise<boolean | undefined>;
 }): Promise<string | undefined> {
   if (metadata.tool_resource === EToolResources.ocr) {
     return EToolResources.context;
@@ -135,6 +157,17 @@ export async function resolveEffectiveToolResource({
   const endpointConfig = getEndpointFileConfig({ fileConfig, endpoint });
   const endpointProvider = getCustomEndpointProvider(req.config?.endpoints?.custom, endpoint);
   const file = req.file as UploadFile;
+  const codeInterpreterEnabled = await resolveUploadCodeInterpreterEnabled({
+    req,
+    metadata,
+    mimeType: file.mimetype,
+    legacyUploadUX: endpointConfig?.legacyFileUploadUX === true,
+    resolveAgent: () => resolveUploadAgent(req, metadata.agent_id, getAgent),
+    checkCapability,
+    getRoleByName,
+    checkCodeCapability,
+    getRunCodeGrant,
+  });
   const path = resolveUploadLLMDeliveryPath({
     toolResource: metadata.tool_resource,
     mimeType: file.mimetype,
@@ -144,6 +177,7 @@ export async function resolveEffectiveToolResource({
     endpointProvider,
     useResponsesApi: isResponsesApiUpload(metadata.useResponsesApi),
     sttConfigured: isSpeechProviderConfigured(req.config?.speech?.stt),
+    codeInterpreterEnabled,
   });
   const provider =
     endpointProvider ?? (isKnownProviderIdentifier(endpoint) ? endpoint : EModelEndpoint.openAI);

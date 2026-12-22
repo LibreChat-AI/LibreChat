@@ -11,6 +11,8 @@ import {
   paramEndpoints,
   isAgentsEndpoint,
   AgentCapabilities,
+  isSpreadsheetMimeType,
+  hasInferredLLMDeliveryPath,
   resolveAllowedStatefulCodeEnvironments,
   hasActivePiiFields,
   hasActivePiiPatterns,
@@ -140,6 +142,10 @@ import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
+import {
+  CodeInterpreterSpreadsheetUnavailableError,
+  isFatalAgentInitializationError,
+} from './errors';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
@@ -173,7 +179,6 @@ import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getCodeFileLocation } from '~/files/code/priming';
-import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
@@ -2088,6 +2093,17 @@ export async function initializeAgent(
   } else if (sentRequestFiles.length > 0 || toolFileIds.length > 0) {
     currentFiles = requestUsageFiles.concat(toolUsageFiles);
   }
+  const unextractedCodeSpreadsheets = new Set<string>(
+    (currentFiles ?? [])
+      .filter(
+        (file) =>
+          file.llmDeliveryPath === 'none' &&
+          !(typeof file.text === 'string' && file.text.length > 0) &&
+          hasInferredLLMDeliveryPath(file) &&
+          isSpreadsheetMimeType(file.metadata?.routingMimeType ?? file.type ?? ''),
+      )
+      .map((file) => file.file_id),
+  );
   if (currentFiles?.length) {
     currentFiles = applyTurnDelivery(currentFiles, {
       routing: deliveryRouting,
@@ -3261,6 +3277,21 @@ export async function initializeAgent(
       filters: appConfig?.filters,
       files: [...finalAttachments, ...requestAttachments, ...agentContextAttachments],
     });
+  }
+  const currentTurnFileIds = new Set(
+    (authorizedRunFiles ?? sentRequestFiles).map((file) => file.file_id),
+  );
+  if (
+    unextractedCodeSpreadsheets.size > 0 &&
+    requestAttachments.some(
+      (file) =>
+        currentTurnFileIds.has(file.file_id) &&
+        unextractedCodeSpreadsheets.has(file.file_id) &&
+        file.llmDeliveryPath === 'text' &&
+        !(typeof file.text === 'string' && file.text.length > 0),
+    )
+  ) {
+    throw new CodeInterpreterSpreadsheetUnavailableError();
   }
   const currentRequestFileIds = new Set(requestFileIds);
   const currentRequestAttachments: TFile[] = (finalRequestAttachments ?? [])

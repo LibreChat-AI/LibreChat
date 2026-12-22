@@ -211,6 +211,13 @@ export const isResponsesApiUpload = (value?: boolean | string | null): boolean =
   value === true || value === 'true';
 
 /**
+ * Whether an ephemeral upload request has Code Interpreter enabled. Multipart form data
+ * has no booleans, so it arrives as the string "true".
+ */
+export const isCodeInterpreterUpload = (value?: boolean | string | null): boolean =>
+  value === true || value === 'true';
+
+/**
  * The name a file carries inside the code sandbox.
  *
  * Image uploads are converted to the configured output type while the record keeps the

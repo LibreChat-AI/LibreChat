@@ -145,6 +145,23 @@ describe('classifyErrorText', () => {
     );
   });
 
+  it('reads an unextracted Code Interpreter spreadsheet refusal as its own sentence', () => {
+    const body = {
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+      error:
+        'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+    };
+    const failure = classifyErrorText(getStreamStartFailureText(body));
+    expect(failure).toMatchObject({
+      kind: 'payload',
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
+    expect(failure.kind === 'payload' && errorCopyKey(failure.code ?? '')).toBe(
+      'com_error_code_interpreter_spreadsheet_unavailable',
+    );
+  });
+
   it('has no sentence for the MCP status a refused run used to be stored under', () => {
     for (const code of [
       'mcp_reauth_required',
