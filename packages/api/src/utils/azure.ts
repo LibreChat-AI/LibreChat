@@ -1,4 +1,4 @@
-import type { AzureOptions } from '~/types';
+import type { AzureOptions } from '~/types/azure';
 
 /**
  * Sanitizes the model name to be used in the URL by removing or replacing disallowed characters.

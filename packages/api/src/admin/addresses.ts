@@ -2,10 +2,13 @@ import { getAtPath } from '@librechat/data-schemas';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { ConfigOverrideIssue } from '@librechat/data-schemas';
 import type { TCustomConfig } from 'librechat-data-provider';
+import type { RefusedReference } from '~/app/destinations';
 import { getDestinationValues, getEndpointIdentity } from '~/app/rebinding';
+import { ENV_DESTINATION_NOT_ALLOWED } from '~/app/destinations';
 import { isConfiguredCodeAddress } from '~/code/address';
 import { getInternalAddress } from '~/endpoints/address';
 import { isCodeApiJwtAuthEnabled } from '~/auth/codeapi';
+import { locateRebinding } from '~/app/overrides';
 
 /** The `params.reason` of the `custom` issue a write gets for a private endpoint address. */
 export const PRIVATE_ADDRESS = 'private_address';
@@ -130,4 +133,29 @@ export function getStoredAddressIssues({
       return address == null ? [] : [toIssue(field, { reason: PRIVATE_ADDRESS, address })];
     }),
   ];
+}
+
+/**
+ * The `${NAME}` references a write would leave without an address they are paired with
+ * (`~/app/destinations`). One the stored document already holds is left alone, so it does not
+ * block a write to the rest of the document.
+ */
+export function getDestinationIssues({
+  candidate,
+  refused,
+  known,
+}: {
+  candidate: ConfigDocument;
+  refused: RefusedReference[];
+  known: RefusedReference[];
+}): ConfigOverrideIssue[] {
+  const toKey = (reference: RefusedReference) => JSON.stringify(reference);
+  const held = new Set(known.map(toKey));
+  return refused
+    .filter((reference) => !held.has(toKey(reference)))
+    .map(({ name, segments: at }) => {
+      const segments = locateRebinding(candidate, at, 'resolved') ?? at;
+      const params = { reason: ENV_DESTINATION_NOT_ALLOWED, variable: name };
+      return { path: segments.join('.'), segments, code: 'custom', params };
+    });
 }
