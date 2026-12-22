@@ -75,7 +75,7 @@ const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { checkCapability } = require('~/server/services/Config');
 const { LB_QueueAsyncCall } = require('~/server/utils/queue');
 const { getRetentionExpiry, getAgentFileRetentionExpiry } = require('./retention');
-const { getStrategyFunctions } = require('./strategies');
+const { getStrategyFunctions, readRemoteFileBuffer } = require('./strategies');
 const { uploadRegistry } = require('./Code/uploads');
 const { STTService } = require('./Audio/STTService');
 const db = require('~/models');
@@ -1404,6 +1404,7 @@ module.exports = {
   saveBase64Image,
   processImageFile,
   uploadImageBuffer,
+  readRemoteFileBuffer,
   sweepExpiredFiles,
   startExpiredFileSweep,
   processDeleteRequest,
