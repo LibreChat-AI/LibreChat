@@ -1,14 +1,12 @@
 import React, { useMemo, useEffect, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { Bot } from 'lucide-react';
-import { EmptyState, Spinner } from '@librechat/client';
 import { PermissionBits } from 'librechat-data-provider';
+import { EmptyState, SectionIcons, Spinner } from '@librechat/client';
 import type t from 'librechat-data-provider';
 import type { ApiError } from './ErrorDisplay';
 import { useMarketplaceAgentsInfiniteQuery } from '~/data-provider/Agents';
 import { useAgentCategories, useLocalize, TranslationKeys } from '~/hooks';
 import VirtualizedAgentGrid from './VirtualizedAgentGrid';
 import { DEFAULT_SORT_OPTION } from './SortDropdown';
-import { NoMatches } from '~/components/ui';
 import GridSkeleton from './GridSkeleton';
 import ErrorDisplay from './ErrorDisplay';
 import { cn } from '~/utils';
@@ -23,7 +21,6 @@ interface AgentGridProps {
   /** When 1, restrict the list to agents authored by the current user. */
   mine?: 0 | 1;
   /** Clears the search, offered when it is what left the grid empty. */
-  onClearSearch?: () => void;
   /** Inside a page that has other content, so an empty grid does not claim the viewport. */
   compact?: boolean;
   /** Shares a scroller with other content, so the grid never moves it on its own. */
@@ -40,7 +37,6 @@ const AgentGrid: React.FC<AgentGridProps> = ({
   scrollElementRef,
   sort,
   mine,
-  onClearSearch,
   compact,
   embedded,
 }) => {
@@ -402,13 +398,16 @@ const AgentGrid: React.FC<AgentGridProps> = ({
         }
       >
         {searchQuery ? (
-          <NoMatches
-            icon={Bot}
-            message={localize('com_agents_search_no_results', { query: searchQuery })}
-            onClear={onClearSearch}
+          <EmptyState
+            icon={SectionIcons.agents}
+            title={localize('com_ui_no_results_found')}
+            description={localize('com_agents_search_no_results', { query: searchQuery })}
           />
         ) : (
-          <EmptyState icon={Bot} title={localize(emptyState.key, emptyState.values)} />
+          <EmptyState
+            icon={SectionIcons.agents}
+            title={localize(emptyState.key, emptyState.values)}
+          />
         )}
       </div>
     );

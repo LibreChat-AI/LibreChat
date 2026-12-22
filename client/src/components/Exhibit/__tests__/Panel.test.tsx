@@ -6,6 +6,7 @@ import { PermissionBits, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
+  TArtifactError,
   TArtifact,
   TArtifactView,
   TArtifactAddress,
@@ -29,6 +30,7 @@ jest.mock('copy-to-clipboard', () => ({
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   const replaced = {
+    copyArtifact: jest.fn(),
     getArtifact: jest.fn(),
     getArtifactFile: jest.fn(),
     getArtifactVersion: jest.fn(),
@@ -52,6 +54,8 @@ jest.mock('~/components/Sharing', () => ({
     <button type="button">{`Share ${resourceDbId}`}</button>
   ),
 }));
+let mockMayCreate: boolean;
+jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => mockMayCreate }));
 const mockToast = jest.fn();
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -94,6 +98,7 @@ function failure(status: number, code?: TArtifactErrorCode): AxiosError {
 const view = jest.mocked(dataService.getArtifactAddress);
 const list = jest.mocked(dataService.listArtifactVersions);
 const publish = jest.mocked(dataService.publishArtifact);
+const copied = jest.mocked(dataService.copyArtifact);
 const get = jest.mocked(dataService.getArtifact);
 const report = jest.mocked(dataService.reportArtifact);
 const onClose = jest.fn();
@@ -141,6 +146,7 @@ const button = (name: string | RegExp) => screen.queryByRole('button', { name })
 beforeEach(() => {
   jest.clearAllMocks();
   permissions = ALL;
+  mockMayCreate = false;
   newest = 3;
   view.mockImplementation(async (_id, number) => ({
     artifact: artifact(),
@@ -168,6 +174,31 @@ it('shows the title it was given, then the artifact with its own title', async (
   expect(screen.getByRole('heading')).toHaveTextContent('Garden report');
   expect(button('Show the newest version')).toBeNull();
   expect(list).not.toHaveBeenCalled();
+});
+
+it('offers a copy of the version on screen, also to a person who may only view it', async () => {
+  mockMayCreate = true;
+  const { unmount } = open(2);
+  await frame(2);
+  expect(button('Make a copy')).toBeInTheDocument();
+  unmount();
+
+  permissions = PermissionBits.VIEW;
+  copied.mockResolvedValue({
+    artifact: { ...artifact(), title: 'Copy of Garden report' },
+    version: version(1),
+  });
+  open(2);
+  await frame(2);
+  await userEvent.click(screen.getByRole('button', { name: 'Make a copy' }));
+  expect(copied.mock.calls).toEqual([
+    ['one', { version: 2, title: 'Copy of Garden report', key: expect.any(String) }],
+  ]);
+  expect(mockToast).toHaveBeenCalledWith({
+    status: 'success',
+    message: 'Copy of Garden report is now in your artifacts.',
+  });
+  expect(screen.getByText('https://view.example/2')).toBeInTheDocument();
 });
 
 it('shows what it was previewed from until it has an address', async () => {
@@ -900,6 +931,79 @@ describe('editing the text', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText(/too large to send at once/)).toBeInTheDocument();
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  const refusal = (status: number, error: TArtifactError['error']): AxiosError => {
+    const config = { headers: new AxiosHeaders() };
+    const response: AxiosResponse = {
+      status,
+      data: { error },
+      config,
+      headers: {},
+      statusText: '',
+    };
+    return new AxiosError('failed', undefined, config, undefined, response);
+  };
+
+  it('leads to the lines that do not build, until the text there is changed', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>\n  <p>\n</h1>');
+    publish.mockRejectedValueOnce(
+      refusal(422, {
+        code: 'build_failed',
+        errors: [
+          { code: 'syntax', message: 'Expected </p>', path: 'index.html', line: 2, column: 3 },
+          { code: 'missing_file', message: 'No such file', path: 'gone.ts' },
+          { code: 'too_large', message: 'The result is too large' },
+          { code: 'failed', message: 'Far away', path: 'index.html', line: 2 ** 32 + 1 },
+        ],
+      }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Not saved, because these files do not build.');
+    expect(
+      within(alert)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual([
+      'index.html, line 2 · Expected </p>',
+      'gone.ts · No such file',
+      'The result is too large',
+      'index.html, line 4294967297 · Far away',
+    ]);
+    expect(within(alert).getAllByRole('button')).toHaveLength(2);
+    const marks = () => Array.from(document.querySelectorAll('mark'), (one) => one.textContent);
+    expect(marks()).toEqual(['2\n']);
+
+    /** There is no layout here, and so nothing of the kind. */
+    const scroll = jest.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scroll,
+    });
+    await userEvent.click(within(alert).getByRole('button', { name: 'index.html, line 2' }));
+    expect(scroll.mock.contexts).toEqual([document.querySelector('mark')]);
+    const field = screen.getByLabelText<HTMLTextAreaElement>('Text of index.html');
+    expect(field).toHaveFocus();
+    expect(field.selectionStart).toBe('<h1>\n  '.length);
+    expect(field).toHaveValue('<h1>\n  <p>\n</h1>');
+
+    fireEvent.change(field, { target: { value: '<h1>\n</h1>' } });
+    expect(marks()).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await frame(4)).toBeInTheDocument();
+  });
+
+  it('keeps the text when it cannot be built at the moment', async () => {
+    start(3);
+    await frame(3);
+    await edit('<p>new</p>');
+    publish.mockRejectedValueOnce(refusal(503, { code: 'build_unavailable' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('cannot be built at the moment');
+    expect(screen.getByLabelText('Text of index.html')).toHaveValue('<p>new</p>');
   });
 
   it('waits while an agent changes the artifact', async () => {

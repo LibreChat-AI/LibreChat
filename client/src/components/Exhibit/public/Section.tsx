@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { Button, Dropdown, Input, Radio, Spinner } from '@librechat/client';
-import type { TArtifactLink } from 'librechat-data-provider';
+import type { TArtifactKind, TArtifactLink } from 'librechat-data-provider';
 import {
   artifactError,
   useArtifactLinkQuery,
@@ -46,7 +46,15 @@ const NOTICES = {
  * The public link of an artifact, inside its share dialog: anyone with the address can view one
  * version, without an account. Each action applies at once, apart from the dialog's Save.
  */
-export default function Section({ artifactId, shown }: { artifactId: string; shown: number }) {
+export default function Section({
+  kind,
+  shown,
+  artifactId,
+}: {
+  kind: TArtifactKind;
+  shown: number;
+  artifactId: string;
+}) {
   const localize = useLocalize();
   const id = useId();
   const isOffered = usePublicLinksOffered();
@@ -216,7 +224,11 @@ export default function Section({ artifactId, shown }: { artifactId: string; sho
               {localize('com_ui_exhibit_public_withdraw_only')}
             </p>
           )}
-          <p className="text-text-secondary text-xs">{localize('com_ui_exhibit_public_files')}</p>
+          <p className="text-text-secondary text-xs">
+            {localize(
+              kind === 'react' ? 'com_ui_exhibit_public_built' : 'com_ui_exhibit_public_files',
+            )}
+          </p>
           {link && (
             <p className="text-text-secondary text-xs">
               {localize('com_ui_exhibit_public_old_versions')}

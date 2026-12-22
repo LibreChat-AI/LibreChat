@@ -1,9 +1,16 @@
-import { CHANNEL_RUN_MAX_JSON_BYTES } from 'librechat-data-provider';
+import {
+  CHANNEL_RUN_REFUSALS,
+  CHANNEL_SIGN_IN_REQUIRED,
+  CHANNEL_RUN_MAX_JSON_BYTES,
+} from 'librechat-data-provider';
+import type { ChannelRunRefusal } from 'librechat-data-provider';
 
 export class ServiceError extends Error {
   constructor(
     readonly status: number,
     readonly code = '',
+    /** Where the user can fix the failure. Untrusted: check it before showing it. */
+    readonly url?: string,
   ) {
     super(`Channel service returned HTTP ${status}`);
   }
@@ -41,8 +48,21 @@ export async function boundedBody(response: Response, limit: number): Promise<Bu
   }
 }
 
+/**
+ * Why LibreChat will not start this run, however often it is asked; nothing when a later try may
+ * succeed. Outages, conflicts and limits pass, and the next claim settles a run that lost its key.
+ */
+export function lastingRefusal(error: unknown): ChannelRunRefusal | undefined {
+  if (!(error instanceof ServiceError) || error.status >= 500) return;
+  const known = CHANNEL_RUN_REFUSALS.find((code) => code === error.code);
+  if (known) return known;
+  if (error.code !== keyChanged && [400, 402, 403].includes(error.status)) return 'start_refused';
+}
+
+const keyChanged = 'api_key_authority_changed';
 /** Refusals a caller may act on; any other code stays hidden. */
 const namedLimits = new Set(['token_balance', 'concurrent_runs_exceeded', 'rate_limit_exceeded']);
+const namedRefusals = new Set<string>([keyChanged, ...CHANNEL_RUN_REFUSALS]);
 
 export class ServiceClient {
   private readonly base: string;
@@ -77,24 +97,58 @@ export class ServiceClient {
     });
   }
 
+  protected async rawBinary(
+    path: string,
+    body: Uint8Array,
+    extraHeaders: Record<string, string>,
+    signal?: AbortSignal,
+    timeout = Math.max(this.connection.API_CALL_TIMEOUT_MS, 30_000),
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.connection.CHANNEL_SERVICE_TOKEN}`,
+      'Content-Type': 'application/octet-stream',
+      ...extraHeaders,
+    };
+    if (this.connection.CHANNEL_TENANT_ID && this.connection.CHANNEL_TENANT_ID !== '_')
+      headers['X-Tenant-Id'] = this.connection.CHANNEL_TENANT_ID;
+    return this.transport(this.base + path, {
+      method: 'POST',
+      headers,
+      body: Buffer.from(body),
+      redirect: 'error',
+      signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
+    });
+  }
+
   protected async decode<T>(response: Response, empty?: T): Promise<T> {
     if (response.status === 204 && empty !== undefined) return empty;
     const bytes = await boundedBody(response, response.ok ? CHANNEL_RUN_MAX_JSON_BYTES : 64 * 1024);
     if (!response.ok) {
       let code = '';
+      let url: string | undefined;
       try {
-        const { error }: { error?: string | { code?: string } } = JSON.parse(bytes.toString());
+        const { error, url: link }: { error?: string | { code?: string }; url?: unknown } =
+          JSON.parse(bytes.toString());
         const name = (typeof error === 'object' ? error.code : error) ?? '';
         if (
           (response.status === 403 && name === 'channel_link_required') ||
           (response.status === 409 && name === 'trace_unavailable') ||
-          (response.status === 429 && namedLimits.has(name))
+          (response.status === 429 && namedLimits.has(name)) ||
+          (response.status < 500 && namedRefusals.has(name))
         )
           code = name;
+        if (
+          response.status === 403 &&
+          name === CHANNEL_SIGN_IN_REQUIRED &&
+          typeof link === 'string'
+        ) {
+          code = name;
+          url = link;
+        }
       } catch {
         /* Untrusted error bodies are never exposed. */
       }
-      throw new ServiceError(response.status, code);
+      throw new ServiceError(response.status, code, url);
     }
     try {
       const value: T = JSON.parse(bytes.toString());

@@ -1,12 +1,11 @@
 import { memo, useId } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import type { TChatProject } from 'librechat-data-provider';
 import type { FormattedActivity } from './format';
-import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import ActivityDate from '~/components/Conversations/ActivityDate';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
-import useRevealChat from '~/hooks/Nav/useRevealChat';
+import { isPlainClick, projectPath } from './links';
 import { OverflowTooltip } from '~/components/ui';
-import { projectPath } from './links';
 import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
 
@@ -39,36 +38,26 @@ export const ProjectListRow = memo(function ProjectListRow({
           >
             {project.name}
           </span>
-          {activity ? (
-            <time
-              dateTime={activity.raw}
-              className="text-text-secondary shrink-0 text-xs whitespace-nowrap tabular-nums"
-            >
-              {activity.label}
-            </time>
+          {project.owner ? (
+            <span dir="auto" className="text-text-secondary max-w-[40%] shrink-0 truncate text-xs">
+              {project.owner}
+            </span>
           ) : null}
+          {activity && <ActivityDate date={activity} />}
         </GuardedLink>
       }
     />
   );
 });
 
-type ProjectRowProps = {
-  project: TChatProject;
-  /** Compact formatted count displayed in the trailing slot, e.g. "14". */
-  compactCount: string;
-  /** Full localized chat count for assistive technology, e.g. "14 chats". */
-  count: string;
+type ProjectRowProps = ProjectListRowProps & {
+  sharedBy?: string;
   active: boolean;
+  onSelect: (id: string) => void;
 };
 
-/** One project in the side panel: its mark, name, and trailing chat count.
- *  The whole row opens the project; on a phone the drawer closes first, as picking a chat does. */
-function ProjectRow({ project, compactCount, count, active }: ProjectRowProps) {
-  const navigate = useNavigate();
-  const askBeforeLeaving = useAskBeforeLeaving();
-  const reveal = useRevealChat();
-  const countId = useId();
+function ProjectRow({ project, activity, sharedBy, active, onSelect }: ProjectRowProps) {
+  const descriptionId = useId();
   const path = projectPath(project._id);
 
   return (
@@ -79,24 +68,18 @@ function ProjectRow({ project, compactCount, count, active }: ProjectRowProps) {
         <Link
           to={path}
           aria-label={project.name}
-          aria-describedby={countId}
+          aria-describedby={descriptionId}
           aria-current={active ? 'page' : undefined}
           className={cn(
             'focus-visible:ring-text-primary duration-theme-fast flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
             active ? 'bg-surface-nav-selected' : 'hover:bg-surface-nav-hover',
           )}
           onClick={(event) => {
-            if (
-              event.button !== 0 ||
-              event.metaKey ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey
-            ) {
+            if (!isPlainClick(event)) {
               return;
             }
             event.preventDefault();
-            askBeforeLeaving(() => reveal(() => navigate(path)));
+            onSelect(project._id);
           }}
         >
           <ProjectIcon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
@@ -110,11 +93,18 @@ function ProjectRow({ project, compactCount, count, active }: ProjectRowProps) {
           >
             {project.name}
           </span>
-          <span className="text-text-tertiary shrink-0 text-xs tabular-nums" aria-hidden="true">
-            {compactCount}
-          </span>
-          <span id={countId} className="sr-only">
-            {count}
+          <span
+            id={descriptionId}
+            className="text-text-tertiary max-w-[40%] shrink-0 truncate text-xs"
+          >
+            {sharedBy ? (
+              <>
+                <span aria-hidden="true">{project.owner}</span>
+                <span className="sr-only">{sharedBy}</span>
+              </>
+            ) : (
+              activity && <ActivityDate date={activity} />
+            )}
           </span>
         </Link>
       }

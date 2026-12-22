@@ -16,16 +16,17 @@ import {
   SlackIcon,
   TooltipAnchor,
 } from '@librechat/client';
-import type { AgentChannel } from 'librechat-data-provider';
+import type { AgentChannel, ChannelThreadContext } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
+import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import { useOpenEventConnections } from '~/components/Events/state';
-import ChannelStatus, { statusColors } from './ChannelStatus';
 import Binding from '~/components/Channels/discord/Binding';
+import ChannelStatus, { statusDot } from './ChannelStatus';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import DeleteChannelDialog from './DeleteChannelDialog';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
@@ -390,6 +391,14 @@ function Channel({
                     </div>
                   </div>
                 )}
+                {(channel.status === 'active' || channel.status === 'disabled') && (
+                  <ThreadContextSetting
+                    channel={channel}
+                    userId={userId}
+                    tenantId={tenantId}
+                    disabled={busy}
+                  />
+                )}
                 <div className="empty:hidden">
                   <ManifestView
                     id={id}
@@ -548,6 +557,7 @@ function OwnedChannels({
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
+  const [threadContext, setThreadContext] = useState<ChannelThreadContext>('everyone');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
   const workspaces = useSlackWorkspaces(
@@ -625,9 +635,9 @@ function OwnedChannels({
       if (useWorkspace) {
         if (!availableWorkspaces.some((workspace) => workspace.workspaceId === workspaceId))
           throw new Error('Workspace unavailable');
-        return dataService.createWorkspaceAgentChannel(agentId, workspaceId);
+        return dataService.createWorkspaceAgentChannel(agentId, workspaceId, threadContext);
       }
-      return dataService.createAgentChannel(agentId, credentialMode);
+      return dataService.createAgentChannel(agentId, credentialMode, threadContext);
     },
     onSuccess: async (channel) => {
       queryClient.setQueryData<AgentChannel[]>(
@@ -700,11 +710,6 @@ function OwnedChannels({
           {localize('com_ui_discord_manage_channels')}
         </Button>
       )}
-      {!agentId && (
-        <p className="text-text-secondary text-2xs leading-snug">
-          {localize('com_ui_channels_save_first')}
-        </p>
-      )}
       {agentId && channels.isLoading && (
         <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_channels_loading')}
@@ -729,12 +734,7 @@ function OwnedChannels({
                   <span className="border-border-light bg-surface-secondary text-text-primary flex size-7 items-center justify-center rounded-md border">
                     <SlackIcon className="size-4" />
                   </span>
-                  <span
-                    className={cn(
-                      'ring-surface-primary absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full ring-2',
-                      statusColors[channel.status],
-                    )}
-                  />
+                  <span className={statusDot(channel.status)} />
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="text-text-primary truncate text-sm font-medium">{title}</span>
@@ -784,6 +784,7 @@ function OwnedChannels({
           create.reset();
           setCredentialMode('per_user');
           setWorkspaceId('');
+          setThreadContext('everyone');
           setDialog('add');
         }}
       />
@@ -925,6 +926,13 @@ function OwnedChannels({
                       }
                       disabled={create.isLoading}
                       aria-labelledby={`${id}-mode`}
+                    />
+                  )}
+                  {workspaces.isSuccess && (
+                    <ThreadContextField
+                      value={threadContext}
+                      onChange={setThreadContext}
+                      disabled={create.isLoading}
                     />
                   )}
                   {create.isError && (

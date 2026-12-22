@@ -100,4 +100,3 @@ export type {
 export { floatingLabel } from './floating';
 
 export { IconMotion } from './IconMotion';
-export { ActionIcon } from './IconMotion/ActionIcon';

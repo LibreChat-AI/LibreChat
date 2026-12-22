@@ -4,6 +4,7 @@ import {
   FileSources,
   EModelEndpoint,
   mergeFileConfig,
+  hasModelReadableText,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { FileRecord, IMongoFile } from '@librechat/data-schemas';
@@ -26,6 +27,7 @@ type AttachmentTelemetryFile = FileWithId & {
   source?: string | null;
   type?: string | null;
   text?: string | null;
+  textFormat?: IMongoFile['textFormat'] | null;
   context?: string | null;
   embedded?: boolean | null;
   llmDeliveryPath?: string | null;
@@ -66,10 +68,10 @@ export function isModelBoundAttachmentFile(
   }
   const source = file.source ?? FileSources.local;
   if (source === FileSources.text) {
-    return typeof file.text === 'string' && file.text.length > 0;
+    return hasModelReadableText(file);
   }
   if (file.llmDeliveryPath === 'text') {
-    return typeof file.text === 'string' && file.text.length > 0;
+    return hasModelReadableText(file);
   }
   if (file.llmDeliveryPath === 'none') {
     return false;
@@ -262,7 +264,8 @@ export function collectAgentAttachmentStats(
     if (!file) {
       continue;
     }
-    const extractedTextChars = typeof file.text === 'string' ? file.text.length : 0;
+    const extractedTextChars =
+      hasModelReadableText(file) && typeof file.text === 'string' ? file.text.length : 0;
     if (file.file_id && seenFileIds.has(file.file_id)) {
       if (options.countRepeatedExtractedText === true) {
         stats.extractedTextChars += extractedTextChars;
@@ -299,6 +302,42 @@ export function collectAgentAttachmentStats(
   return stats;
 }
 
+export function resolveAgentAttachmentLimits({
+  fileConfig: dynamicFileConfig,
+  endpoint = EModelEndpoint.agents,
+  endpointType,
+  useGlobalContextSizeLimit = false,
+}: {
+  fileConfig?: DynamicFileConfig;
+  endpoint?: string | null;
+  endpointType?: string | null;
+  useGlobalContextSizeLimit?: boolean;
+}): {
+  fileLimit?: number;
+  totalSizeLimit?: number;
+  contextCharLimit?: number;
+} {
+  const fileConfig = mergeFileConfig(dynamicFileConfig);
+  const endpointConfig = getEndpointFileConfig({ fileConfig, endpoint, endpointType });
+  const fileLimit =
+    getExplicitEndpointFileLimit(
+      dynamicFileConfig,
+      endpoint,
+      endpointType,
+      endpointConfig.fileLimit,
+    ) ??
+    dynamicFileConfig?.endpoints?.[EModelEndpoint.agents]?.fileLimit ??
+    endpointConfig.fileLimit;
+  const totalSizeLimit =
+    (useGlobalContextSizeLimit
+      ? undefined
+      : getExplicitEndpointAggregateLimit(dynamicFileConfig, endpoint, endpointType)) ??
+    fileConfig.fileContextSizeLimit;
+  const contextCharLimit =
+    dynamicFileConfig?.fileContextCharLimit ?? fileConfig.fileContextCharLimit;
+  return { fileLimit, totalSizeLimit, contextCharLimit };
+}
+
 export function assertAgentAttachmentLimits({
   attachments,
   req,
@@ -329,31 +368,20 @@ export function assertAgentAttachmentLimits({
     historicalFileIds,
   });
   const dynamicFileConfig = providedFileConfig ?? req?.config?.fileConfig;
-  const fileConfig = mergeFileConfig(dynamicFileConfig);
-  const endpointConfig = getEndpointFileConfig({ fileConfig, endpoint, endpointType });
-  const configuredFileLimit =
-    getExplicitEndpointFileLimit(
-      dynamicFileConfig,
-      endpoint,
-      endpointType,
-      endpointConfig.fileLimit,
-    ) ??
-    dynamicFileConfig?.endpoints?.[EModelEndpoint.agents]?.fileLimit ??
-    endpointConfig.fileLimit;
-  const configuredContextSizeLimit =
-    (useGlobalContextSizeLimit
-      ? undefined
-      : getExplicitEndpointAggregateLimit(dynamicFileConfig, endpoint, endpointType)) ??
-    fileConfig.fileContextSizeLimit;
-  const configuredContextCharLimit = dynamicFileConfig?.fileContextCharLimit;
+  const {
+    fileLimit: configuredFileLimit,
+    totalSizeLimit: configuredContextSizeLimit,
+    contextCharLimit: configuredContextCharLimit,
+  } = resolveAgentAttachmentLimits({
+    fileConfig: dynamicFileConfig,
+    endpoint,
+    endpointType,
+    useGlobalContextSizeLimit,
+  });
   const limits: Array<[AgentAttachmentLimit, number, number | undefined]> = [
     ['count', stats.attachmentCount, enforceAttachmentCount ? configuredFileLimit : undefined],
     ['bytes', stats.totalKnownBytes, configuredContextSizeLimit],
-    [
-      'extracted_text',
-      stats.extractedTextChars,
-      configuredContextCharLimit ?? fileConfig.fileContextCharLimit,
-    ],
+    ['extracted_text', stats.extractedTextChars, configuredContextCharLimit],
   ];
 
   for (const [limitType, observed, limit] of limits) {
@@ -996,4 +1024,44 @@ export async function buildAgentScopedContext({
   );
 
   return new Map(entries.filter(([, context]) => Boolean(context)));
+}
+
+type FileAgent = AgentContextAttachmentCarrier<IMongoFile> & { endpoint?: string | null };
+
+/**
+ * The text of the files each agent carries itself, by agent ID, for every entry point. A chat turn
+ * also passes the files sent with it, so that an agent's own copy of one is not read twice.
+ */
+export function readAgentFiles(
+  agents: readonly FileAgent[],
+  {
+    scope,
+    turn,
+    attachmentsByAgentId = buildAgentContextAttachmentsByAgentId(agents),
+    endpointsByAgentId = new Map(
+      agents.flatMap<[string, { endpoint?: string }]>(({ id, endpoint }) =>
+        id ? [[id, { endpoint: endpoint ?? undefined }]] : [],
+      ),
+    ),
+    read = buildAgentScopedContext,
+  }: {
+    scope: AgentTurnScope;
+    turn?: Pick<
+      Parameters<typeof buildAgentScopedContext>[0],
+      'sharedRunAttachmentIds' | 'sharedAttachments' | 'historicalFileIds'
+    >;
+    attachmentsByAgentId?: AgentContextAttachmentsByAgentId<IMongoFile>;
+    endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
+    read?: typeof buildAgentScopedContext;
+  },
+): Promise<Map<string, string>> {
+  return read({
+    ...turn,
+    agentIds: agents.flatMap(({ id }) => (id ? [id] : [])),
+    attachmentsByAgentId,
+    req: scope.req,
+    endpoint: getTurnScopeEndpoint(scope),
+    endpointType: scope.endpointType,
+    endpointsByAgentId,
+  });
 }

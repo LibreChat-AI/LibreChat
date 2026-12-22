@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { golden as record } from './harness.mts';
 import type { Case, Harness, Options, Seen } from './harness.mts';
+import type { Client } from './client.mts';
 import { arrived, received } from './remote.mts';
 import type { Forged, Started } from './chat.mts';
+import type { Json } from './json.mts';
 import { Chat, ROOT } from './chat.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
@@ -12,6 +14,8 @@ interface Pick {
   names: string[];
   settle?: Options['settle'];
   forged?: Forged;
+  /** The servers that get the decisions of a paused run, in turns. */
+  deciders?: Client[];
 }
 
 /**
@@ -19,7 +23,7 @@ interface Pick {
  * `pick` takes some of them, for a server that is set up in another way and must do the same.
  */
 export function chatCases(harness: Harness, pick?: Pick): void {
-  const chat = new Chat(harness, harness.client, pick?.forged);
+  const chat = new Chat(harness, harness.client, pick?.forged, pick?.deciders);
 
   function golden(
     name: string,
@@ -193,6 +197,25 @@ export function chatCases(harness: Harness, pick?: Pick): void {
     return { paused: at(paused.body, 'pendingAction'), resumed };
   }
 
+  function approval(agent: string, started: Started, paused: unknown): Json {
+    const call = text(paused, 'payload', 'action_requests', 0, 'tool_call_id');
+    return {
+      endpoint: 'agents',
+      agent_id: agent,
+      conversationId: started.conversation,
+      generationCreatedAt: started.createdAt,
+      actionId: text(paused, 'actionId'),
+      decisions: [{ tool_call_id: call, decision: 'approve' }],
+    };
+  }
+
+  /** Approves what the run asks for, when that is not `last`. */
+  async function approve(agent: string, started: Started, last?: unknown) {
+    const { body } = await chat.paused(started, last);
+    const paused = at(body, 'pendingAction');
+    return { paused, resumed: await chat.resume(approval(agent, started, paused)) };
+  }
+
   for (const decision of ['approve', 'reject']) {
     golden(`approval-${decision}`, async (run) => {
       const agent = await run.agent('main', { tools: ['guarded_mcp_plain', 'echo_mcp_bound'] });
@@ -210,6 +233,43 @@ export function chatCases(harness: Harness, pick?: Pick): void {
       return { ...decided, ...received(stream) };
     });
   }
+
+  /** The run stops for an approval, goes on, and stops for the next one. */
+  golden('approval-again', async (run) => {
+    const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] },
+      { tools: [{ name: 'guarded_mcp_plain', args: { value: 'two' } }] },
+      { text: ['Done'] },
+    );
+    const started = await chat.start(chat.turn(agent, 'Use the tool twice'));
+    const stream = await chat.follow(started);
+    const first = await approve(agent, started);
+    const second = await approve(agent, started, first.paused);
+    await stream.ended;
+    return { first, second, ...received(stream) };
+  });
+
+  /** Two people, or two tabs, approve the same call at the same time. */
+  golden('approval-race', async (run) => {
+    const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] },
+      { text: ['Done'] },
+    );
+    const started = await chat.start(chat.turn(agent, 'Use the tool'));
+    const stream = await chat.follow(started);
+    const { body } = await chat.paused(started);
+    const paused = at(body, 'pendingAction');
+    const answer = approval(agent, started, paused);
+    const replies = await Promise.all([chat.resume(answer), chat.resume(answer)]);
+    await stream.ended;
+    /* How the late one is refused depends on how late it is, so only that it is refused counts. */
+    const [resumed, refused] = replies.sort((a, b) => a.status - b.status);
+    return { paused, resumed, refused: refused.status, ...received(stream) };
+  });
 
   golden('question', async (run) => {
     const agent = await run.agent('main', { tools: ['ask_user_question'] });

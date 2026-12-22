@@ -275,10 +275,20 @@ export function createSSRFSafeProxyAgent(
   });
 }
 
-/** Node HTTP agent for streaming clients which use the configured HTTP(S) proxy. */
+const dnsFailures = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_FAIL',
+  'ENODATA',
+  'ETIMEOUT',
+  'ETIMEDOUT',
+]);
+
+/** Hostname fallback delegates DNS and destination filtering to the configured proxy. */
 export function createSSRFSafeNodeProxyAgent(
   proxy: string,
   allowedAddresses?: string[] | null,
+  { allowProxyDns = false }: { allowProxyDns?: boolean } = {},
 ): HttpsProxyAgent<string> {
   return new (class extends HttpsProxyAgent<string> {
     override async connect(...[request, options]: Parameters<HttpsProxyAgent<string>['connect']>) {
@@ -287,8 +297,16 @@ export function createSSRFSafeNodeProxyAgent(
       const lookup = buildSSRFSafeLookup(allowedAddresses, options.port);
       const addresses = await new Promise<LookupResult>((resolve, reject) => {
         lookup(hostname, { all: true }, (error, result) => {
-          if (error) reject(error);
-          else resolve(result);
+          if (!error) {
+            resolve(result);
+            return;
+          }
+          // Only a resolver failure can delegate DNS. A blocked answer (ESSRF) is final.
+          if (allowProxyDns && !isIP(hostname) && dnsFailures.has(error.code ?? '')) {
+            resolve(hostname);
+            return;
+          }
+          reject(error);
         });
       });
       const targets = Array.isArray(addresses)

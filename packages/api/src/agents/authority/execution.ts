@@ -63,6 +63,8 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   /** Trusted admission provenance retained through credential/session preparation. */
   readonly manual?: boolean;
   readonly enrolled: boolean;
+  /** Why the grant, as read when this run was admitted, no longer covers a server. */
+  readonly lapsed?: (serverName: string) => 'consent_revoked' | 'consent_expired' | undefined;
   /** The grant snapshot fenced at admission, when the caller requires a live revision. */
   readonly admission?: { grant: string; expiresAtMs: number };
   /**
@@ -570,6 +572,14 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       stage,
       ...(manual && { manual: true }),
       enrolled,
+      lapsed: (serverName: string) => {
+        const grant = snapshot.enrollment;
+        if (!grant) return undefined;
+        const consent = grant.consents.find(({ resource }) => resource.serverName === serverName);
+        if (grant.revokedAtMs != null || consent?.revokedAtMs != null) return 'consent_revoked';
+        const endsAt = consent?.absoluteExpiresAtMs ?? grant.absoluteExpiresAtMs;
+        return endsAt != null && endsAt <= now() ? 'consent_expired' : undefined;
+      },
       ...(revision != null &&
         snapshot.enrollment && {
           admission: { grant: snapshot.enrollment.revision, expiresAtMs: liveUntil },

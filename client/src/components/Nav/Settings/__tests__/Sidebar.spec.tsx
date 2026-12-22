@@ -64,18 +64,9 @@ describe('Sidebar', () => {
     expect(screen.getByText('About')).toBeInTheDocument();
   });
 
-  it('shows the Langfuse tab when Langfuse is available to the user', () => {
+  it('keeps Integrations as the only tab for Langfuse', () => {
     setup({ langfuseConnectionAccess: true });
-    expect(screen.getByText('Langfuse')).toBeInTheDocument();
-  });
-
-  it('shows the Langfuse tab with prompt access and no connection access', () => {
-    setup({ langfuseConnectionAccess: false, langfusePromptSyncAccess: true });
-    expect(screen.getByText('Langfuse')).toBeInTheDocument();
-  });
-
-  it('hides the Langfuse tab without Langfuse connection access', () => {
-    setup({ langfuseConnectionAccess: false });
+    expect(screen.getByText('Integrations')).toBeInTheDocument();
     expect(screen.queryByText('Langfuse')).not.toBeInTheDocument();
   });
 

@@ -30,6 +30,7 @@ import { createResponseExecutionRuntime, retireWorkerResponse } from '../respons
 import { toAttachmentData, writeAttachmentEvent, writeDone } from '../responses/handlers';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
+import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
@@ -45,7 +46,6 @@ import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
 import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
-import { discoverRemoteRunAgents } from './discovery';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
@@ -118,7 +118,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   /** The proxy that model calls go through. Its host is never told to a caller. */
   proxy?: string;
   keyRuns: Pick<KeyRunRecorder, 'open'>;
-  balance: Pick<AgentRunBalance, 'admit'>;
+  balance: Pick<AgentRunBalance, 'admit' | 'takeDecision'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
   skillLearningDeps?: ResponseRuntimeOptions['skillLearningDeps'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
@@ -161,7 +161,8 @@ export interface RemoteAgentHelpers {
   resolveToolRoleGrants: typeof resolveToolRoleGrants;
   setupStreamingResponse: typeof setupStreamingResponse;
   buildAgentScopedContext: typeof buildAgentScopedContext;
-  discoverRemoteRunAgents: typeof discoverRemoteRunAgents;
+  discoverRemoteHandoffs: typeof discoverRemoteHandoffs;
+  resolveRemoteSubagents: typeof resolveRemoteSubagents;
   buildInlineMemoryContext: typeof buildInlineMemoryContext;
   sendResponsesErrorResponse: typeof sendResponsesErrorResponse;
   primeInvokedSkillsForProfiles: typeof primeInvokedSkillsForProfiles;
@@ -242,7 +243,10 @@ function bindServices(
     },
 
     openRecord: (run) => wiring.keyRuns.open(req, run),
-    balance: { admit: (params) => wiring.balance.admit({ ...params, req, res }) },
+    balance: {
+      admit: (params) => wiring.balance.admit({ ...params, req, res }),
+      takeDecision: () => wiring.balance.takeDecision(req),
+    },
 
     prepareGrant: (params) => wiring.prepareGrant({ ...params, req, res }),
     isGranted: () => helpers.isGranted(req),
@@ -262,7 +266,10 @@ function bindServices(
     enrichTools: (params) => wiring.enrichTools({ ...params, req }),
     provisionFiles: (params) => wiring.provisionFiles({ ...params, req }),
 
-    discover: (params, deps) => helpers.discoverRemoteRunAgents({ ...params, req, res }, deps),
+    discoverConnectedAgents: (params, deps) =>
+      helpers.discoverRemoteHandoffs({ ...params, req, res }, deps),
+    resolveSubagents: (params, deps) =>
+      helpers.resolveRemoteSubagents({ ...params, req, res }, deps),
     buildScopedContext: (params) => helpers.buildAgentScopedContext({ ...params, req }),
     buildMemory: (params) => helpers.buildInlineMemoryContext({ ...params, req }),
     applyContext: (apply, params, deps) => apply({ ...params, req }, deps),
@@ -487,7 +494,8 @@ export function createRemoteAgentPorts(
     resolveToolRoleGrants,
     setupStreamingResponse,
     buildAgentScopedContext,
-    discoverRemoteRunAgents,
+    discoverRemoteHandoffs,
+    resolveRemoteSubagents,
     buildInlineMemoryContext,
     sendResponsesErrorResponse,
     primeInvokedSkillsForProfiles,

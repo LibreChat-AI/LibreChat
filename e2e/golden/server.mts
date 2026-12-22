@@ -66,11 +66,15 @@ export interface Setup {
   shown?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
+  /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
+  drainMs?: number;
   /**
    * Agents may use memories. Instructions with the word `BLOCKED` and memories with the word
    * `UNWANTED` may not reach a model.
    */
   filtered?: boolean;
+  /** Decisions on tool calls are recorded in the audit log. */
+  audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
   root?: string;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
@@ -141,6 +145,7 @@ export class Server {
       }),
       ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
       ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
+      ...(this.setup.drainMs && { GOLDEN_DRAIN_MS: String(this.setup.drainMs) }),
       ...(this.setup.limited && {
         AGENT_RUN_KEY_MAX: '20',
         AGENT_RUN_CONCURRENT_MAX: '1',

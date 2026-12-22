@@ -4,6 +4,8 @@ import type { Setup } from './server.mts';
 export const PROVIDER = 'Golden';
 /** The same provider behind Anthropic's protocol. */
 export const NATIVE = 'Golden Messages';
+/** The same provider again, which wants the reasoning of earlier tool calls back. */
+export const THINKING = 'Golden Thinking';
 
 /** A word that the content filter keeps from the model, where a setup has one. */
 export const BLOCKED = 'BLOCKED';
@@ -20,6 +22,7 @@ export const MODELS = {
   native: 'golden-native',
   /** What an agent on the native protocol is changed to. */
   successor: 'golden-native-successor',
+  thinker: 'golden-thinker',
 } as const;
 
 /**
@@ -36,7 +39,7 @@ export const COUNTED = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
+  { approvalSeconds, audited, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -50,6 +53,7 @@ export function createConfig(
     version: '1.3.11',
     cache: true,
     ...(counted && COUNTED.config),
+    ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
     ...(exhibits && {
       exhibits: {
@@ -152,6 +156,15 @@ export function createConfig(
           models: { default: [MODELS.native, MODELS.successor], fetch: false },
           titleConvo: false,
           modelDisplayLabel: NATIVE,
+        },
+        {
+          name: THINKING,
+          apiKey: 'golden-provider-key',
+          baseURL: urls.provider,
+          models: { default: [MODELS.thinker], fetch: false },
+          titleConvo: false,
+          modelDisplayLabel: THINKING,
+          customParams: { includeReasoningHistory: true },
         },
       ],
     },

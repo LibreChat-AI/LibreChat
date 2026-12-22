@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import { ContentTypes, EModelEndpoint, ResourceType } from 'librechat-data-provider';
 import {
   Callback,
   StepTypes,
@@ -15,7 +15,12 @@ import type {
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ChannelRunActivity } from 'librechat-data-provider';
-import type { RemoteAgentDeps, RemoteAgentServices, RemoteRunFiles } from './ports';
+import type {
+  RemoteRunFiles,
+  RemoteAgentDeps,
+  RemoteToolContext,
+  RemoteAgentServices,
+} from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
@@ -35,6 +40,7 @@ import { countFormattedMessageTokens, createCachedTokenCounter } from '../client
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
+import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
 import { createRunLoop } from '../loop';
 import { createRun } from '../run';
@@ -98,43 +104,23 @@ export function createRemoteToolOptions(
     backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
     runFiles: runFiles?.session,
     provisionFiles: runFiles?.wrapProvision(provisionFiles) ?? provisionFiles,
-    loadTools: async (
-      toolNames,
-      agentId,
-      _configurable,
-      callerCapabilityProjection,
-      runSignal,
-      childExecution,
-    ) => {
-      const ctx = getContext(agentId, childExecution);
-      const result = await services.loadTools({
-        ...job,
-        unattended: executionContext.unattended,
-        agentResourceType: ResourceType.REMOTE_AGENT,
-        conversationId,
-        requestBody,
-        toolNames,
-        agent: ctx.agent ?? agent,
-        signal: runSignal,
-        toolRegistry: ctx.toolRegistry,
-        callerCapabilityProjection,
-        backgroundToolNames: ctx.backgroundToolNames,
-        intentToolNames: ctx.intentToolNames,
-        mcpAvailableTools: ctx.mcpAvailableTools,
-        requestScopedConnections: ctx.requestScopedConnections,
-        userMCPAuthMap: ctx.userMCPAuthMap,
-        tool_resources: ctx.tool_resources,
-        provisionContext: ctx,
-        provisionContexts: agentToolContexts,
-        actionsEnabled: ctx.actionsEnabled,
-        accessibleMcpServerNames: ctx.accessibleMcpServerNames,
-        runFileCodeExecutionContext: runFiles?.getCodeExecutionContext(
-          agentId ?? primaryConfig.id,
-          childExecution,
-        ),
-      });
-      return services.enrichTools({ result, ctx });
-    },
+    loadTools: createBatchLoader<RemoteToolContext>({
+      getContext,
+      contexts: agentToolContexts,
+      getFileSession: (agentId, childExecution) =>
+        runFiles?.getCodeExecutionContext(agentId ?? primaryConfig.id, childExecution),
+      load: (batch) =>
+        services.loadTools({
+          ...job,
+          ...batch,
+          requestBody,
+          conversationId,
+          agent: batch.agent ?? agent,
+          unattended: executionContext.unattended,
+          agentResourceType: ResourceType.REMOTE_AGENT,
+        }),
+      enrich: services.enrichTools,
+    }),
     toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
     ...deps.getSkillToolDeps(),
   };
@@ -280,7 +266,7 @@ const ANSWER_EVENTS = [
 /** Keeps what a run answers beside the handlers that send it, with the web chat's aggregator, so
  *  that both count the same, and hands it to the preview when the run has one. */
 function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPreview) {
-  const { contentParts, aggregateContent } = createContentAggregator();
+  const { contentParts, stepMap, aggregateContent } = createContentAggregator();
   const collecting: RunParams['customHandlers'] = { ...handlers };
   for (const event of ANSWER_EVENTS) {
     collecting[event] = {
@@ -295,6 +281,57 @@ function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPr
       },
     };
   }
+  const closedHandler = handlers?.[GraphEvents.ON_RUN_STEP_CLOSED];
+  collecting[GraphEvents.ON_RUN_STEP_CLOSED] = {
+    handle: (name, data, ...rest) => {
+      const closed = data as { id?: string; status?: string } | undefined;
+      if (closed?.id && closed.status) {
+        const step = stepMap.get(closed.id);
+        if (step != null) {
+          step.status = closed.status as typeof step.status;
+          const stepCallIds = new Set(
+            step.stepDetails?.type === StepTypes.TOOL_CALLS
+              ? (step.stepDetails.tool_calls ?? [])
+                  .map((call) => call.id)
+                  .filter((callId): callId is string => Boolean(callId))
+              : [],
+          );
+          let updated = false;
+          const stamp = (part: (typeof contentParts)[number]) => {
+            if (part?.type === ContentTypes.TOOL_CALL && part.tool_call != null) {
+              const tc = part.tool_call as {
+                output?: unknown;
+                progress?: unknown;
+                runStepStatus?: string;
+              };
+              if (
+                (closed.status === 'failed' || closed.status === 'cancelled') &&
+                (tc.output != null || tc.progress === 1)
+              )
+                return;
+              tc.runStepStatus = closed.status;
+              updated = true;
+            }
+          };
+          stamp(contentParts[step.index]);
+          if (stepCallIds.size > 0) {
+            for (let i = 0; i < contentParts.length; i++) {
+              if (i === step.index) continue;
+              const part = contentParts[i];
+              if (
+                part?.type === ContentTypes.TOOL_CALL &&
+                part.tool_call?.id &&
+                stepCallIds.has(part.tool_call.id)
+              )
+                stamp(part);
+            }
+          }
+          if (updated) preview?.update(contentParts);
+        }
+      }
+      return closedHandler?.handle(name, data, ...rest);
+    },
+  };
   /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
   if (preview) {
     const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];

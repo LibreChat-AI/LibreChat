@@ -1,23 +1,33 @@
 import { z } from 'zod';
-import { ChannelRunConflict } from '@librechat/data-schemas';
+import { basename } from 'node:path';
+import { ChannelRunConflict, buildChannelResponseInput } from '@librechat/data-schemas';
 import {
   slackRunActorSchema,
   sameChannelRunActor,
   channelActorMatchesChannel,
   responseReviewDecisionSchema,
+  BACKGROUND_SIGN_IN_PATH,
+  CHANNEL_SIGN_IN_REQUIRED,
+  CHANNEL_RUN_REFUSALS,
+  CHANNEL_INBOUND_MAX_FILES,
+  CHANNEL_INBOUND_MAX_FILE_BYTES,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
   CHANNEL_DELIVERY_TEXT_MAX_CHARS,
+  CHANNEL_THREAD_CONTEXT_MAX_CHARS,
   CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES,
 } from 'librechat-data-provider';
 import type {
   ChannelRunLease,
   ChannelRunLeaseRenewal,
   ChannelResponsePreparation,
+  ChannelRunFailureCode,
   ChannelRunPrincipal,
   ChannelRunAdmission,
   ChannelRunView,
   ChannelRunSnapshot,
   ChannelRunSummary,
+  ChannelIngestedFile,
+  ChannelIngestedFileView,
   ResponseReviewView,
 } from 'librechat-data-provider';
 import type {
@@ -25,12 +35,16 @@ import type {
   ChannelRunRecord,
   ChannelRunStorage,
   ResponseOwner,
+  SlackAssistantContextStorage,
 } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { ResponseDecisionSubmission } from '~/agents/responses/decision';
 import type { createChannelArtifactService } from './artifacts';
+import type { ChannelInboundFileService } from './inboundFiles';
 import type { ChannelResponseProjection } from './responses';
 import type { ChannelServiceGuard } from './types';
+import { allowsEvent, allowsThreadText, retryEventId } from './threadText';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
 
@@ -53,7 +67,18 @@ export interface ChannelRunDependencies {
   resolvePrincipal: (
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
+    options?: { slide?: boolean },
   ) => Promise<ChannelRunPrincipal | null>;
+  /**
+   * Throws `BackgroundSignInRequiredError` when the linked user must sign in before a run may act
+   * for them, so the run is refused here instead of failing after it started. Asks nothing of a
+   * run that would not carry the sign-in, as in a shared channel.
+   */
+  requireSignIn?: (
+    channel: AgentChannelRecord,
+    externalUserId: string,
+    userId: string,
+  ) => Promise<void>;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
   advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
@@ -64,6 +89,14 @@ export interface ChannelRunDependencies {
   artifacts?: ReturnType<typeof createChannelArtifactService>;
   /** Optional final metadata only; the caller checks live authority on both sides. */
   summarize?: (run: ChannelRunRecord, snapshot: ChannelRunSnapshot) => Promise<ChannelRunSummary>;
+  /** Optional Slack Assistant split-view context store for safe channel-ID metadata cues. */
+  assistantContext?: SlackAssistantContextStorage;
+  /** Optional inbound Slack attachment validator and owned-file persistence service. */
+  inboundFiles?: ChannelInboundFileService;
+  /** Test-only flag permitting loopback http file URLs alongside Slack's HTTPS file hosts. */
+  allowLoopbackFileUrls?: boolean;
+  /** Marks a completed run's conversation with its Slack thread; never throws. */
+  stampProvenance?: (run: ChannelRunRecord) => Promise<void>;
 }
 
 const id = z
@@ -73,6 +106,39 @@ const id = z
   .regex(/^[\w:.-]+$/);
 const actorSchema = slackRunActorSchema;
 const fenceSchema = z.object({ runId: id, owner: id, epoch: z.number().int().positive() }).strict();
+const ALLOWED_SLACK_FILE_HOSTS = new Set(['files.slack.com', 'files-origin.slack.com']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+function validInboundDownloadUrl(raw: string, allowLoopback: boolean): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password || parsed.hash) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol === 'https:' && parsed.port === '' && ALLOWED_SLACK_FILE_HOSTS.has(host)) {
+    return true;
+  }
+  return allowLoopback && parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(host);
+}
+
+const inboundFileRefSchema = z
+  .object({
+    externalFileId: id,
+    filename: z.string().min(1).max(255),
+    mediaType: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i),
+    bytes: z.number().int().nonnegative().max(1_000_000_000),
+    downloadUrl: z.string().min(1).max(2048),
+    mode: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+
 const admissionSchema = z
   .object({
     eventId: id,
@@ -80,10 +146,46 @@ const admissionSchema = z
     externalThreadKey: id,
     externalMessageKey: id,
     actor: actorSchema,
-    input: z.string().min(1).max(100_000),
+    input: z.string().max(100_000),
+    files: z
+      .array(inboundFileRefSchema)
+      .min(1)
+      .max(CHANNEL_INBOUND_MAX_FILES)
+      .refine((files) => new Set(files.map((item) => item.externalFileId)).size === files.length)
+      .optional(),
+    overflowFiles: z.number().int().positive().max(100).optional(),
+    unreadableFiles: z.number().int().positive().max(100).optional(),
+  })
+  .strict()
+  .refine((data) => data.input.length > 0 || (data.files?.length ?? 0) > 0);
+
+const skipInboundFileBody = z
+  .object({
+    fence: fenceSchema,
+    externalFileId: id,
+    reason: z.enum([
+      'missing_scope',
+      'too_large',
+      'total_limit',
+      'unsupported_type',
+      'vision_disabled',
+      'files_disabled',
+      'document_unsupported',
+      'invalid_content',
+      'download_failed',
+    ]),
   })
   .strict();
 const fenceBody = z.object({ fence: fenceSchema }).strict();
+const prepareResponseBody = z
+  .object({
+    fence: fenceSchema,
+    threadContext: z.string().min(1).max(CHANNEL_THREAD_CONTEXT_MAX_CHARS).optional(),
+    /** States that `threadContext` holds only what the asking person wrote. */
+    ownThreadText: z.literal(true).optional(),
+    refused: z.enum(CHANNEL_RUN_REFUSALS).optional(),
+  })
+  .strict();
 /** Fixed wire safety bound, not a provider's rendering limit. Content remains opaque to Agents. */
 const presentationSchema = z
   .object({
@@ -237,6 +339,17 @@ class ChannelDisclosureError extends Error {
   }
 }
 
+function toIngestedFileView(file: ChannelIngestedFile): ChannelIngestedFileView {
+  return {
+    externalFileId: file.externalFileId,
+    filename: file.filename,
+    mediaType: file.mediaType,
+    bytes: file.bytes,
+    kind: file.kind,
+    ...(file.fileId ? { fileId: file.fileId } : {}),
+  };
+}
+
 /** Service projection deliberately omits execution credentials and internal principal identifiers. */
 export function channelRunView(run: ChannelRunRecord): ChannelRunView {
   return {
@@ -262,7 +375,119 @@ export function channelRunView(run: ChannelRunRecord): ChannelRunView {
         !run.plan?.parts.find((part) => part.operationId === receipt.operationId)?.traceUrl,
     ),
     cancellationRequested: run.cancellationRequested,
+    ...(run.previousExternalMessageKey
+      ? { previousExternalMessageKey: run.previousExternalMessageKey }
+      : {}),
+    ...(run.previousDeliveredMessageKeys?.length
+      ? { previousDeliveredMessageKeys: run.previousDeliveredMessageKeys }
+      : {}),
+    ...(run.inboundFiles
+      ? {
+          inboundFiles: {
+            ingested: run.inboundFiles.ingested.map(toIngestedFileView),
+            skipped: run.inboundFiles.skipped,
+          },
+        }
+      : {}),
   };
+}
+
+function sanitizeInlineLabel(value: string): string {
+  return value
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
+function sanitizeSkippedFilename(raw: string): string {
+  return sanitizeInlineLabel(basename(raw.replace(/\\/g, '/'))) || 'attachment';
+}
+
+function unreadableFilesFailureCode(run: ChannelRunRecord): ChannelRunFailureCode {
+  const skipped = run.inboundFiles?.skipped ?? [];
+  if (skipped.some((item) => item.reason === 'missing_scope')) {
+    return 'inbound_files_missing_scope';
+  }
+  if (skipped.length > 0 && skipped.every((item) => item.reason === 'vision_disabled')) {
+    return 'inbound_files_vision_disabled';
+  }
+  if (skipped.length > 0 && skipped.every((item) => item.reason === 'files_disabled')) {
+    return 'inbound_files_disabled';
+  }
+  if (skipped.length > 0 && skipped.every((item) => item.reason === 'document_unsupported')) {
+    return 'inbound_files_document_unsupported';
+  }
+  if (
+    skipped.length > 0 &&
+    skipped.every((item) => item.reason === 'too_large' || item.reason === 'total_limit')
+  ) {
+    return 'inbound_files_too_large';
+  }
+  if (skipped.length > 0 && skipped.every((item) => item.reason === 'unsupported_type')) {
+    return 'inbound_files_unsupported_type';
+  }
+  return 'inbound_files_unreadable';
+}
+
+async function readBoundedRawBody(
+  req: Request,
+  maxBytes: number,
+): Promise<{ buffer: Buffer } | { tooLarge: true }> {
+  if (Buffer.isBuffer(req.body)) {
+    return req.body.length > maxBytes ? { tooLarge: true } : { buffer: req.body };
+  }
+  if (req.readableEnded) {
+    return { buffer: Buffer.alloc(0) };
+  }
+  if (req.destroyed) {
+    throw new Error('Inbound file upload aborted');
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const cleanup = () => {
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      req.removeListener('aborted', onAborted);
+      req.removeListener('close', onClose);
+    };
+    const done = (result: { buffer: Buffer } | { tooLarge: true }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        req.pause();
+        done({ tooLarge: true });
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => done({ buffer: Buffer.concat(chunks, total) });
+    const onError = (error: Error) => fail(error);
+    const onAborted = () => fail(new Error('Inbound file upload aborted'));
+    const onClose = () => {
+      if (!req.complete) fail(new Error('Inbound file upload aborted'));
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
+  });
 }
 
 export type ChannelRunHandlers = Record<
@@ -276,6 +501,8 @@ export type ChannelRunHandlers = Record<
   | 'renew'
   | 'yieldLease'
   | 'advance'
+  | 'uploadInboundFile'
+  | 'skipInboundFile'
   | 'prepareResponse'
   | 'bindResponse'
   | 'plan'
@@ -317,6 +544,21 @@ export async function hasChannelRunAuthority(
 
 export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelRunHandlers {
   const now = deps.now ?? Date.now;
+  const signInPage = `${(deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '')}${BACKGROUND_SIGN_IN_PATH}`;
+  /** Where the linked user signs in when a run may not act for them yet. Throws on an outage. */
+  const missingSignIn = async (
+    channel: AgentChannelRecord,
+    { externalUserId }: ChannelRunAdmission['actor'],
+    userId: string,
+  ): Promise<string | null> => {
+    try {
+      await deps.requireSignIn?.(channel, externalUserId, userId);
+      return null;
+    } catch (error) {
+      if (!(error instanceof BackgroundSignInRequiredError)) throw error;
+      return signInPage;
+    }
+  };
   const getLeaseMs = deps.getLeaseMs ?? (async () => deps.leaseMs ?? 60_000);
   async function hasAuthority(channel: AgentChannelRecord, run: ChannelRunRecord) {
     return hasChannelRunAuthority(channel, run, deps.resolvePrincipal);
@@ -451,7 +693,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       res.status(403).json({ error: 'channel_action_forbidden' });
       return;
     }
-    const principal = await deps.resolvePrincipal(channel, actor);
+    const principal = await deps.resolvePrincipal(channel, actor, { slide: true });
     if (
       !principal ||
       principal.userId !== run.principal.userId ||
@@ -489,7 +731,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(403).json({ error: 'channel_action_forbidden' });
         return;
       }
-      const principal = await deps.resolvePrincipal(channel, actor);
+      const principal = await deps.resolvePrincipal(channel, actor, { slide: true });
       if (!principal) {
         res.status(403).json({ error: 'channel_authority_changed' });
         return;
@@ -604,7 +846,8 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         run.agentId !== channel.agentId ||
         run.state !== 'failed' ||
         run.snapshot?.status !== 'failed' ||
-        !run.snapshot.retryable
+        !run.snapshot.retryable ||
+        !allowsEvent(channel, run.admission.eventId)
       ) {
         res.status(409).json({ error: 'run_not_retryable' });
         return;
@@ -618,7 +861,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           principal: run.principal,
           admission: {
             ...run.admission,
-            eventId: `retry:${run.runId}`,
+            eventId: retryEventId({ eventId: run.admission.eventId, runId: run.runId }),
           },
         },
         now(),
@@ -634,13 +877,30 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       const admission = parsed.data;
+      if (
+        admission.files?.some(
+          (item) => !validInboundDownloadUrl(item.downloadUrl, deps.allowLoopbackFileUrls === true),
+        )
+      ) {
+        res.status(400).json({ error: 'invalid_channel_event' });
+        return;
+      }
       if (!channelActorMatchesChannel(channel, admission.actor)) {
         res.status(403).json({ error: 'channel_actor_mismatch' });
         return;
       }
-      const principal = await deps.resolvePrincipal(channel, admission.actor);
+      if (!allowsEvent(channel, admission.eventId)) {
+        res.status(403).json({ error: 'channel_thread_context_disabled' });
+        return;
+      }
+      const principal = await deps.resolvePrincipal(channel, admission.actor, { slide: true });
       if (!principal) {
         res.status(403).json({ error: 'channel_link_required' });
+        return;
+      }
+      const signInUrl = await missingSignIn(channel, admission.actor, principal.userId);
+      if (signInUrl) {
+        res.status(403).json({ error: CHANNEL_SIGN_IN_REQUIRED, url: signInUrl });
         return;
       }
       const result = await deps.storage.admit(
@@ -722,17 +982,339 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       }
       res.status(204).end();
     }),
-    prepareResponse: guarded(async (req, res, channel) => {
-      const parsed = fenceBody.safeParse(req.body);
-      const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
+    uploadInboundFile: guarded(async (req, res, channel) => {
+      if (!req.is('application/octet-stream')) {
+        res.status(415).json({ error: 'unsupported_media_type' });
+        return;
+      }
+      const externalFileId = id.safeParse(req.get('x-channel-external-file-id'));
+      const epochRaw = req.get('x-channel-fence-epoch');
+      const epoch = epochRaw && /^\d+$/.test(epochRaw) ? Number(epochRaw) : NaN;
+      const binding = await bound(req, res, channel, {
+        runId: req.params.runId,
+        owner: req.get('x-channel-fence-owner'),
+        epoch,
+      });
       if (!binding) return;
-      let run = await deps.storage.prepareExecution(channel.tenantId ?? '_', binding.fence, now());
+      if (!externalFileId.success) {
+        res.status(400).json({ error: 'invalid_inbound_file' });
+        return;
+      }
+      const leased =
+        binding.run.leaseOwner === binding.fence.owner &&
+        binding.run.leaseEpoch === binding.fence.epoch &&
+        binding.run.leaseExpiresAt > now();
+      if (!leased) {
+        res.status(409).json({ error: 'stale_fence' });
+        return;
+      }
+      if (binding.run.state !== 'queued' || binding.run.execution || binding.run.plan) {
+        res.status(409).json({ error: 'invalid_transition' });
+        return;
+      }
+      const ref = binding.run.admission.files?.find(
+        (item) => item.externalFileId === externalFileId.data,
+      );
+      if (!ref) {
+        res.status(404).json({ error: 'inbound_file_not_found' });
+        return;
+      }
+      const existingIngested = binding.run.inboundFiles?.ingested.find(
+        (item) => item.externalFileId === ref.externalFileId,
+      );
+      if (existingIngested) {
+        res.json({
+          status: 'ingested',
+          file: toIngestedFileView(existingIngested),
+          run: await presentRun(channel, binding.run),
+        });
+        return;
+      }
+      const existingSkipped = binding.run.inboundFiles?.skipped.find(
+        (item) => item.externalFileId === ref.externalFileId,
+      );
+      if (existingSkipped) {
+        res.json({
+          status: 'skipped',
+          skipped: existingSkipped,
+          run: await presentRun(channel, binding.run),
+        });
+        return;
+      }
+      const recordSkip = async (
+        reason: 'files_disabled' | 'too_large' | 'invalid_content',
+      ): Promise<void> => {
+        const skipped = {
+          externalFileId: ref.externalFileId,
+          filename: sanitizeSkippedFilename(ref.filename),
+          reason,
+        };
+        const updated = await deps.storage.recordInboundFile(
+          channel.tenantId ?? '_',
+          binding.fence,
+          { kind: 'skipped', skipped },
+          now(),
+        );
+        const recordedIngested = updated.inboundFiles?.ingested.find(
+          (item) => item.externalFileId === ref.externalFileId,
+        );
+        if (recordedIngested) {
+          res.json({
+            status: 'ingested',
+            file: toIngestedFileView(recordedIngested),
+            run: await presentRun(channel, updated),
+          });
+          return;
+        }
+        res.json({
+          status: 'skipped',
+          skipped:
+            updated.inboundFiles?.skipped.find(
+              (item) => item.externalFileId === ref.externalFileId,
+            ) ?? skipped,
+          run: await presentRun(channel, updated),
+        });
+      };
+      if (!deps.inboundFiles) {
+        await recordSkip('files_disabled');
+        return;
+      }
+      const contentLengthHeader = req.get('content-length');
+      if (contentLengthHeader != null) {
+        const declaredLength = Number(contentLengthHeader);
+        if (Number.isFinite(declaredLength) && declaredLength > CHANNEL_INBOUND_MAX_FILE_BYTES) {
+          await recordSkip('too_large');
+          return;
+        }
+      }
+      const body = await readBoundedRawBody(req, CHANNEL_INBOUND_MAX_FILE_BYTES);
+      if ('tooLarge' in body) {
+        await recordSkip('too_large');
+        return;
+      }
+      const outcome = await deps.inboundFiles.ingest(binding.run, ref, body.buffer);
+      let cleanupDecision: 'keep' | 'delete' | 'verify' = 'delete';
+      try {
+        if (!(await hasAuthority(channel, binding.run))) {
+          await retireAuthorityLost(binding.run, binding.fence);
+          res.status(403).json({ error: 'channel_authority_changed' });
+          return;
+        }
+        cleanupDecision = 'verify';
+        let updated: ChannelRunRecord;
+        try {
+          updated = await deps.storage.recordInboundFile(
+            channel.tenantId ?? '_',
+            binding.fence,
+            outcome.status === 'ingested'
+              ? {
+                  kind: 'ingested',
+                  file: outcome.file,
+                  ...(outcome.limits ? { limits: outcome.limits } : {}),
+                }
+              : { kind: 'skipped', skipped: outcome.skipped },
+            now(),
+          );
+        } catch (error) {
+          if (error instanceof ChannelRunConflict) {
+            cleanupDecision = 'delete';
+          }
+          throw error;
+        }
+        const recordedIngested = updated.inboundFiles?.ingested.find(
+          (item) => item.externalFileId === ref.externalFileId,
+        );
+        if (recordedIngested) {
+          cleanupDecision =
+            outcome.status === 'ingested' &&
+            (!outcome.file.fileId || recordedIngested.fileId === outcome.file.fileId)
+              ? 'keep'
+              : 'delete';
+          res.json({
+            status: 'ingested',
+            file: toIngestedFileView(recordedIngested),
+            run: await presentRun(channel, updated),
+          });
+          return;
+        }
+        cleanupDecision = 'delete';
+        const recordedSkipped = updated.inboundFiles?.skipped.find(
+          (item) => item.externalFileId === ref.externalFileId,
+        ) ?? {
+          externalFileId: ref.externalFileId,
+          filename: sanitizeSkippedFilename(ref.filename),
+          reason: 'total_limit' as const,
+        };
+        res.json({
+          status: 'skipped',
+          skipped: recordedSkipped,
+          run: await presentRun(channel, updated),
+        });
+      } finally {
+        if (outcome.status === 'ingested' && outcome.cleanup && cleanupDecision !== 'keep') {
+          let shouldDelete = cleanupDecision === 'delete';
+          if (cleanupDecision === 'verify') {
+            try {
+              const latest = await deps.storage.read(
+                channel.tenantId ?? '_',
+                channel.channelId,
+                binding.run.runId,
+              );
+              shouldDelete = !latest?.inboundFiles?.ingested.some(
+                (item) =>
+                  item.externalFileId === ref.externalFileId && item.fileId === outcome.file.fileId,
+              );
+            } catch {
+              // Preserve the uploaded file when the post-failure read is also ambiguous.
+              shouldDelete = false;
+            }
+          }
+          if (shouldDelete) {
+            await outcome.cleanup().catch(() => {});
+          }
+        }
+      }
+    }),
+    skipInboundFile: guarded(async (req, res, channel) => {
+      const parsed = skipInboundFileBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_inbound_file' });
+        return;
+      }
+      const binding = await bound(req, res, channel, parsed.data.fence);
+      if (!binding) return;
+      if (binding.run.state !== 'queued' || binding.run.execution || binding.run.plan) {
+        res.status(409).json({ error: 'invalid_transition' });
+        return;
+      }
+      const ref = binding.run.admission.files?.find(
+        (item) => item.externalFileId === parsed.data.externalFileId,
+      );
+      if (!ref) {
+        res.status(404).json({ error: 'inbound_file_not_found' });
+        return;
+      }
+      const skipped = {
+        externalFileId: ref.externalFileId,
+        filename: sanitizeSkippedFilename(ref.filename),
+        reason: parsed.data.reason,
+      };
+      const updated = await deps.storage.recordInboundFile(
+        channel.tenantId ?? '_',
+        binding.fence,
+        { kind: 'skipped', skipped },
+        now(),
+      );
+      const recordedIngested = updated.inboundFiles?.ingested.find(
+        (item) => item.externalFileId === ref.externalFileId,
+      );
+      if (recordedIngested) {
+        res.json({
+          status: 'ingested',
+          file: toIngestedFileView(recordedIngested),
+          run: await presentRun(channel, updated),
+        });
+        return;
+      }
+      res.json({
+        status: 'skipped',
+        skipped:
+          updated.inboundFiles?.skipped.find(
+            (item) => item.externalFileId === ref.externalFileId,
+          ) ?? skipped,
+        run: await presentRun(channel, updated),
+      });
+    }),
+    prepareResponse: guarded(async (req, res, channel) => {
+      const parsed = prepareResponseBody.safeParse(req.body);
+      const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
+      if (!binding || !parsed.success) return;
+      let viewedChannelId: string | null | undefined;
+      if (
+        !binding.run.execution &&
+        binding.run.admission.externalChannelId.startsWith('D') &&
+        deps.assistantContext
+      ) {
+        try {
+          const contextRecord = await deps.assistantContext.read(
+            {
+              tenantId: channel.tenantId ?? '_',
+              channelId: channel.channelId,
+              teamId: binding.run.admission.actor.teamId,
+              externalUserId: binding.run.admission.actor.externalUserId,
+              externalThreadKey: binding.run.admission.externalThreadKey,
+            },
+            now(),
+          );
+          if (
+            contextRecord &&
+            contextRecord.userId === binding.run.principal.userId &&
+            contextRecord.viewedChannelId &&
+            contextRecord.viewedChannelId !== binding.run.admission.externalChannelId &&
+            (!contextRecord.viewedTeamId ||
+              contextRecord.viewedTeamId === binding.run.admission.actor.teamId)
+          ) {
+            viewedChannelId = contextRecord.viewedChannelId;
+          } else {
+            viewedChannelId = null;
+          }
+        } catch {
+          // Optional split-view metadata must not block a user run.
+        }
+      }
+      const threadContext = allowsThreadText(channel, parsed.data.ownThreadText)
+        ? parsed.data.threadContext
+        : undefined;
+      const executionContext =
+        threadContext || viewedChannelId !== undefined
+          ? {
+              ...(threadContext ? { threadContext } : {}),
+              ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
+            }
+          : undefined;
+      let run = await deps.storage.prepareExecution(
+        channel.tenantId ?? '_',
+        binding.fence,
+        now(),
+        executionContext,
+      );
       if (!run.execution || run.execution.deliveryKey || run.execution.enqueueAttemptedAt) {
         res.status(409).json({ error: 'execution_protocol_conflict' });
         return;
       }
-      let unstarted = run.cancellationRequested && !run.execution.apiKeyId;
-      if (run.cancellationRequested && run.execution.apiKeyId && !run.execution.responseId) {
+      if (
+        !run.cancellationRequested &&
+        !run.execution.apiKeyId &&
+        !run.execution.responseId &&
+        !run.admission.input.trim() &&
+        (run.admission.files?.length ?? 0) > 0 &&
+        (run.inboundFiles?.ingested.length ?? 0) === 0
+      ) {
+        const settled = await deps.storage.finishUnreadableInboundFiles(
+          channel.tenantId ?? '_',
+          binding.fence,
+          unreadableFilesFailureCode(run),
+          now(),
+        );
+        res.json({
+          settled: await presentRun(channel, settled),
+        } satisfies ChannelResponsePreparation);
+        return;
+      }
+      // Already closed without a Response, but its reply was not planned yet.
+      if (
+        !run.cancellationRequested &&
+        !run.execution.responseId &&
+        run.state === 'delivering' &&
+        run.snapshot?.failureCode
+      ) {
+        res.json({ settled: await presentRun(channel, run) } satisfies ChannelResponsePreparation);
+        return;
+      }
+      const { refused } = parsed.data;
+      const ending = run.cancellationRequested || refused != null;
+      let unstarted = ending && !run.execution.apiKeyId;
+      if (ending && run.execution.apiKeyId && !run.execution.responseId) {
         const recovered = await deps.storage.recoverResponse(
           channel.tenantId ?? '_',
           binding.fence,
@@ -745,13 +1327,37 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         }
       }
       if (unstarted) {
-        const settled = await deps.storage.finishUnstartedResponseCancellation(
+        const settled = await deps.storage.finishUnstartedResponse(
+          channel.tenantId ?? '_',
+          binding.fence,
+          now(),
+          refused,
+        );
+        res.json({
+          settled: await presentRun(channel, settled),
+          ...(settled.snapshot?.failureCode === 'background_sign_in_required' && {
+            signInUrl: signInPage,
+          }),
+        } satisfies ChannelResponsePreparation);
+        return;
+      }
+      /** It ended after the message was admitted. Nothing has run, so the message ends here. */
+      const signInUrl = run.execution?.apiKeyId
+        ? null
+        : await missingSignIn(channel, run.admission.actor, run.principal.userId);
+      if (signInUrl) {
+        if (!(await deps.storage.requestCancel(run, run.runId))) {
+          res.status(409).json({ error: 'run_not_cancellable' });
+          return;
+        }
+        const settled = await deps.storage.finishUnstartedResponse(
           channel.tenantId ?? '_',
           binding.fence,
           now(),
         );
         res.json({
           settled: await presentRun(channel, settled),
+          signInUrl,
         } satisfies ChannelResponsePreparation);
         return;
       }
@@ -770,7 +1376,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         responseId: run.execution!.responseId,
         request: {
           model: run.agentId,
-          input: run.admission.input,
+          input: buildChannelResponseInput(run),
           background: true,
           store: true,
           ...(run.execution!.parentMessageId === '00000000-0000-0000-0000-000000000000'
@@ -834,6 +1440,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           return;
         }
       }
+      /* A cancelled reply that left text also opens the conversation, and the lane continues from
+       * it, so the next turn is no longer the root and could not stamp the mark. */
+      const { status, text } = result.snapshot;
+      const answered = status === 'completed' || (status === 'cancelled' && Boolean(text));
+      if (answered && run.snapshot?.status !== status) await deps.stampProvenance?.(run);
       run = await deps.storage.saveSnapshot(
         channel.tenantId ?? '_',
         fence,
@@ -843,6 +1454,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       );
       const view = await presentRun(channel, run);
       if (result.live && run.state === 'executing' && !run.plan) view.live = result.live;
+      if (result.tasks?.length && !run.plan) view.tasks = result.tasks;
       res.json(view);
     }),
     plan: guarded(async (req, res, channel) => {

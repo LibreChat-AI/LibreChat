@@ -100,7 +100,7 @@ export type RowActions = {
   /** Saves new text for a prompt; rejects when the server refused it. */
   save?: (message: TMessage, text: string) => Promise<void>;
   /** Rates a reply, or clears its rating. Absent where the deployment turned ratings off. */
-  rate?: (message: TMessage, feedback: TFeedback | undefined) => void;
+  rate?: (message: TMessage, feedback: TFeedback | undefined) => Promise<boolean>;
   /** The ratings the server stored since the rows loaded, by message id. */
   ratings: ReadonlyMap<string, { feedback: TFeedback | undefined }>;
   /** Tells the host what the reader did with a message. */

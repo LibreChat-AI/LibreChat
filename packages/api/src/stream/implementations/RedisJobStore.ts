@@ -78,13 +78,14 @@ import {
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
 import { encodeLoggedChunk, readChunkFrontier } from '~/stream/internal/chunkPublication';
+import { parsePreviewTasks, parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
 import { recordPayload, isMemoryTelemetryActive } from '~/telemetry/memory';
 import { readLoggedAttachment } from '~/stream/internal/attachments';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
-import { parseTerminalPersistenceOwner } from '~/stream/metadata';
+import { parseResolvedToolApprovals } from '~/agents/hitl/resume';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
@@ -1155,12 +1156,12 @@ const CHUNK_APPEND_LUA =
 
 /**
  * The liveness half of CHUNK_APPEND_LUA with no event: an owner whose run is alive but
- * silent refreshes the idle clock and every lifetime an append would have extended. Same
- * generation and retained-epoch fence; running jobs only, since a paused job keeps its
- * own approval window.
+ * silent refreshes the idle clock, every lifetime an append would have extended, and that of
+ * the run steps. Same generation and retained-epoch fence; running jobs only, since a paused
+ * job keeps its own approval window.
  *
  *   KEYS: [chunks, job, steerReceipts, steerReceiptOrder, claimedSteers, steers,
- *          parkedSteers, generationEpoch]
+ *          parkedSteers, generationEpoch, runSteps]
  *   ARGV: [runningTtl, expectCreatedAt, nowMs, parkedSteersTtl, generationEpochGraceTtl]
  */
 const JOB_TOUCH_LUA =
@@ -1188,7 +1189,7 @@ const JOB_TOUCH_LUA =
   'if cur >= 0 and cur < target then redis.call("EXPIRE", KEYS[1], target) end ' +
   'for i = 3, 4 do local rt = redis.call("TTL", KEYS[i]) ' +
   'if rt >= 0 and rt < recoveryTarget then redis.call("EXPIRE", KEYS[i], recoveryTarget) end end ' +
-  'for i = 5, 6 do local qt = redis.call("TTL", KEYS[i]) ' +
+  'for _, i in ipairs({5, 6, 9}) do local qt = redis.call("TTL", KEYS[i]) ' +
   'if qt >= 0 and qt < target then redis.call("EXPIRE", KEYS[i], target) end end ' +
   'return 1';
 
@@ -2162,6 +2163,8 @@ export interface RedisJobStoreOptions {
 
 interface LocalCacheEntry<T> {
   createdAt?: number;
+  /** The action this server paused the run for, while the entry dates from before that pause. */
+  pausedAction?: string;
   value: T;
 }
 
@@ -2331,6 +2334,28 @@ export class RedisJobStore implements IJobStoreV2 {
       return;
     }
     cache.delete(streamId);
+  }
+
+  private markPaused(streamId: string, actionId: string, expectedCreatedAt?: number): void {
+    for (const cache of [this.localGraphCache, this.localContentParts]) {
+      const entry = cache.get(streamId);
+      if (entry && (expectedCreatedAt == null || entry.createdAt === expectedCreatedAt)) {
+        entry.pausedAction = actionId;
+      }
+    }
+  }
+
+  /**
+   * Any server can go on with a paused run, and only the shared log has what it adds. So a copy
+   * from before a pause holds only as long as the run still waits for that pause's action.
+   */
+  private dropOutdatedCopies(streamId: string, job: SerializableJobData): void {
+    for (const cache of [this.localGraphCache, this.localContentParts]) {
+      const action = cache.get(streamId)?.pausedAction;
+      if (action != null && action !== job.pendingAction?.actionId) {
+        cache.delete(streamId);
+      }
+    }
   }
 
   private clearLocalState(streamId: string, expectedCreatedAt?: number): void {
@@ -2735,6 +2760,7 @@ export class RedisJobStore implements IJobStoreV2 {
     if (!job) {
       return null;
     }
+    this.dropOutdatedCopies(streamId, job);
     if (
       job.preserveForScheduleReconcile === true &&
       data.__scheduleMembershipEpoch !== data.createdAt
@@ -3589,6 +3615,9 @@ export class RedisJobStore implements IJobStoreV2 {
     }
     if (returnDrainedSteers ? typeof result !== 'string' : result !== 1) {
       return null;
+    }
+    if (to === 'requires_action' && patch?.pendingAction != null) {
+      this.markPaused(streamId, patch.pendingAction.actionId, expectCreatedAt);
     }
 
     if (reconcileEpoch != null) {
@@ -5142,15 +5171,18 @@ export class RedisJobStore implements IJobStoreV2 {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       aggregateContent({ event: event.event as any, data: event.data as any });
 
-      // The SDK aggregator rebuilds tool calls from known fields only, so the
-      // server-stamped executor is copied back from the stored completion.
+      // The SDK aggregator rebuilds tool calls from known fields only, so the step
+      // and the server-stamped executor are copied back from the stored completion.
       if (event.event === 'on_run_step_completed') {
         const completed = (event.data as { result?: Agents.ToolEndEvent }).result;
         const executor = completed?.tool_call?.executor;
         const index = completed?.id != null ? replayedStepIndices.get(completed.id) : undefined;
         const part = index != null ? contentParts[index] : undefined;
-        if (executor != null && part?.type === ContentTypes.TOOL_CALL && part.tool_call) {
-          part.tool_call.executor = executor;
+        if (part?.type === ContentTypes.TOOL_CALL && part.tool_call) {
+          part.tool_call.stepId = completed?.id;
+          if (executor != null) {
+            part.tool_call.executor = executor;
+          }
         }
       }
     }
@@ -5223,9 +5255,15 @@ export class RedisJobStore implements IJobStoreV2 {
    * @param streamId - The stream identifier
    * @returns Run steps array
    */
-  async getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]> {
+  async getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]> {
     // 1. Try local graph cache first (fast path for same-instance reconnect)
-    const graphEntry = this.getLocalEntry(this.localGraphCache, streamId, expectedCreatedAt);
+    const graphEntry = options?.durableOnly
+      ? undefined
+      : this.getLocalEntry(this.localGraphCache, streamId, expectedCreatedAt);
     if (graphEntry) {
       const graph = graphEntry.value.deref();
       if (graph) {
@@ -5794,7 +5832,7 @@ export class RedisJobStore implements IJobStoreV2 {
   async touchJob(streamId: string, expectedCreatedAt: number): Promise<boolean> {
     const touched = await this.redis.eval(
       JOB_TOUCH_LUA,
-      8,
+      9,
       KEYS.chunks(streamId),
       KEYS.job(streamId),
       KEYS.steerReceipts(streamId),
@@ -5803,6 +5841,7 @@ export class RedisJobStore implements IJobStoreV2 {
       KEYS.steers(streamId),
       KEYS.parkedSteers(streamId),
       KEYS.generationEpoch(streamId),
+      KEYS.runSteps(streamId),
       String(this.runningStorageTtlSeconds()),
       String(expectedCreatedAt),
       String(Date.now()),
@@ -6302,6 +6341,7 @@ export class RedisJobStore implements IJobStoreV2 {
       preview: data.preview ?? undefined,
       previewLength: parseJobEpoch(data.previewLength) ?? undefined,
       previewActivity: CHANNEL_RUN_ACTIVITIES.find((value) => value === data.previewActivity),
+      previewTasks: data.previewTasks ? parsePreviewTasks(data.previewTasks) : undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt
@@ -6380,6 +6420,7 @@ export class RedisJobStore implements IJobStoreV2 {
       compactionSemanticIndex: data.compactionSemanticIndex
         ? JSON.parse(data.compactionSemanticIndex)
         : undefined,
+      turnContextPin: data.turnContextPin ? JSON.parse(data.turnContextPin) : undefined,
       /** Calibration and fading state captured at a HITL pause; without this line
        *  every Redis deployment would resume with no tier to seed. */
       contextMeta: data.contextMeta ? JSON.parse(data.contextMeta) : undefined,
@@ -6428,6 +6469,7 @@ export class RedisJobStore implements IJobStoreV2 {
       tokenUsage: data.tokenUsage || undefined,
       pendingAction: this.parsePendingAction(data.pendingAction),
       resolvedAskUserQuestions: this.parseResolvedAskUserQuestions(data.resolvedAskUserQuestions),
+      resolvedToolApprovals: parseResolvedToolApprovals(data.resolvedToolApprovals),
       pendingActionId: data.pendingActionId || undefined,
       lastActiveAt: data.lastActiveAt ? parseInt(data.lastActiveAt, 10) : undefined,
       /** `markActivityLabels` persists this, so it has to be read back:

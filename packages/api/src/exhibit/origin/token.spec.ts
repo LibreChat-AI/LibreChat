@@ -1,4 +1,4 @@
-import type { ViewTokens, PersonGrant, LinkGrant } from './token';
+import type { ChatGrant, ViewTokens, PersonGrant, LinkGrant } from './token';
 import { createViewTokens } from './token';
 
 const HOUR = 3_600_000;
@@ -21,6 +21,14 @@ const linkGrant: LinkGrant = {
   tenantId: 'acme',
 };
 
+const chatGrant: ChatGrant = {
+  shareId: 'share_'.repeat(3),
+  artifactId: 'artifact_1',
+  version: 3,
+  tenantId: 'acme',
+  reader: { userId: 'viewer_1', credentials: 5, tenantId: 'other' },
+};
+
 const create = (current?: string, previous?: string): ViewTokens => {
   const tokens = createViewTokens({ current, previous });
   if (!tokens) {
@@ -30,6 +38,27 @@ const create = (current?: string, previous?: string): ViewTokens => {
 };
 
 describe('createViewTokens', () => {
+  it('gives back what was signed for a shared chat, with and without an account', () => {
+    const tokens = create(key);
+    const { reader: _reader, tenantId: _tenant, ...visitor } = chatGrant;
+    const noTenant = { ...visitor, reader: { userId: 'viewer_1', credentials: 0 } };
+    for (const one of [chatGrant, visitor, noTenant]) {
+      const { token } = tokens.sign(one);
+      expect(tokens.verify(token)).toEqual(one);
+      expect(token.length).toBeLessThan(1024);
+    }
+  });
+
+  it('takes no form of address for another, whatever the ids in it are', () => {
+    const tokens = create(key);
+    const asPerson = { userId: 'viewer_1', credentials: 5, artifactId: 'chat', version: 1 };
+    const asLink = { ...linkGrant, linkId: 'chat', artifactId: 'chat' };
+    const asChat = { ...chatGrant, shareId: 'link', artifactId: 'link' };
+    for (const one of [asPerson, asLink, asChat]) {
+      expect(tokens.verify(tokens.sign(one).token)).toEqual(one);
+    }
+  });
+
   it('gives back what was signed, with and without a tenant', () => {
     const tokens = create(key);
     expect(tokens.verify(tokens.sign(grant).token)).toEqual(grant);

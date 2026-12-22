@@ -1,8 +1,15 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Search, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { Search, Sparkles, LayoutGrid, ClipboardCheck } from 'lucide-react';
-import { Radio, Button, Skeleton, EmptyState, InfoHoverCard } from '@librechat/client';
+import {
+  Radio,
+  Button,
+  Skeleton,
+  EmptyState,
+  SectionIcons,
+  InfoHoverCard,
+} from '@librechat/client';
 import {
   QueryKeys,
   Permissions,
@@ -19,6 +26,7 @@ import {
   useListingsInfiniteQuery,
   usePromotedListingsQuery,
 } from '~/data-provider';
+import { useReportedListingsQuery, useReviewQueueQuery } from '~/data-provider/Marketplace/review';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
 import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
@@ -32,6 +40,36 @@ import Listings, { Featured } from './Listings';
 import Filters, { ALL } from './Filters';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
+
+function ReviewDot() {
+  const localize = useLocalize();
+  const pending = useReviewQueueQuery(true);
+  const reported = useReportedListingsQuery(true);
+  const waiting = [pending, reported].some(
+    (query) =>
+      query.isSuccess &&
+      query.fetchStatus === 'idle' &&
+      query.data.pages.some((page) => page.items.length > 0),
+  );
+
+  // Clearing already completed approvals can leave an empty page before pending items.
+  const { data, fetchNextPage, fetchStatus, isSuccess, hasNextPage } = pending;
+  useEffect(() => {
+    if (!waiting && isSuccess && fetchStatus === 'idle' && hasNextPage) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [waiting, isSuccess, fetchStatus, hasNextPage, data, fetchNextPage]);
+
+  return waiting ? (
+    <>
+      <span
+        className="bg-text-primary absolute top-0 right-0 size-1.5 translate-x-1/2 -translate-y-1/2 rounded-full"
+        aria-hidden="true"
+      />
+      <span className="sr-only">{localize('com_marketplace_review_waiting')}</span>
+    </>
+  ) : null;
+}
 
 /** Synthetic entries of the legacy list: they are views, not categories a listing can carry. */
 const SYSTEM_CATEGORIES = new Set(['all', 'promoted']);
@@ -170,17 +208,9 @@ export default function Marketplace() {
       rail.length > 0 ? null : (
         <div className="flex min-h-64 flex-1 items-center justify-center">
           {filtered ? (
-            <EmptyState
-              icon={Search}
-              title={localize('com_marketplace_empty_filtered')}
-              action={
-                <Button variant="outline" onClick={() => setParams(new URLSearchParams())}>
-                  {localize('com_marketplace_clear_all')}
-                </Button>
-              }
-            />
+            <EmptyState icon={Search} title={localize('com_marketplace_empty_filtered')} />
           ) : (
-            <EmptyState icon={LayoutGrid} title={localize('com_marketplace_empty')} />
+            <EmptyState icon={SectionIcons.marketplace} title={localize('com_marketplace_empty')} />
           )}
         </div>
       );
@@ -229,9 +259,10 @@ export default function Marketplace() {
             <MarketplaceAdminSettings />
             {moderator && (
               <Button asChild variant="outline">
-                <Link to={MARKETPLACE_REVIEW_PATH}>
+                <Link to={MARKETPLACE_REVIEW_PATH} className="relative">
                   <ClipboardCheck className="size-4 shrink-0" aria-hidden="true" />
                   {localize('com_marketplace_review')}
+                  <ReviewDot />
                 </Link>
               </Button>
             )}

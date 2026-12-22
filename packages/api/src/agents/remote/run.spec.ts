@@ -1,6 +1,7 @@
 import { createServer } from 'http';
+import { GraphEvents, StepTypes } from '@librechat/agents';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
-import type { SubagentExecutionContext } from '@librechat/agents';
+import type { MessageContentComplex, SubagentExecutionContext } from '@librechat/agents';
 import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
@@ -10,9 +11,12 @@ import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement }
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { createSubagentUsageSink, recordFallbackTokenUsage } from '../usage';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
+import { createRemoteExecutionContext } from '../authority/context';
+import { captureTrigger } from '../authority/trigger';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
+import { answerTasks } from './preview';
 
 type RunInput = { customHandlers: RemoteRunParams['handlers'] };
 
@@ -387,6 +391,72 @@ describe('createRemoteRun', () => {
       server.close();
     }
   });
+
+  it('stamps failed ON_RUN_STEP_CLOSED status onto collected tool parts and updates preview tasks', async () => {
+    let customHandlers: RemoteRunParams['handlers'] | undefined;
+    const snapshots: Array<ReturnType<typeof answerTasks>> = [];
+    const preview = {
+      update: (parts: ReadonlyArray<MessageContentComplex | undefined>) => {
+        snapshots.push(answerTasks(parts));
+      },
+      report: jest.fn(),
+      close: jest.fn(),
+    };
+    const run = await createRemoteRun(
+      {
+        ...createStep(),
+        messages: [new HumanMessage('Check logs')],
+        handlers: {},
+        collectedUsage: [],
+        settleUsage: jest.fn(async () => undefined),
+        preview,
+      },
+      createServices(),
+      {
+        createRun: async (input) => {
+          customHandlers = input.customHandlers;
+          return { processStream: async () => undefined } as unknown as RemoteRun['run'];
+        },
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: async () => () => 1,
+      },
+    );
+    await run.execute();
+    customHandlers?.[GraphEvents.ON_RUN_STEP]?.handle(GraphEvents.ON_RUN_STEP, {
+      id: 'step-tool-1',
+      index: 0,
+      stepDetails: {
+        type: StepTypes.TOOL_CALLS,
+        tool_calls: [
+          { id: 'tc-1', name: 'query_logs', args: '{}' },
+          { id: 'tc-2', name: 'fetch_metrics', args: '{}' },
+        ],
+      },
+    } as never);
+    expect(snapshots[snapshots.length - 1]).toEqual([
+      { id: 'tc-1', name: 'query_logs', status: 'in_progress' },
+      { id: 'tc-2', name: 'fetch_metrics', status: 'in_progress' },
+    ]);
+    customHandlers?.[GraphEvents.ON_RUN_STEP_COMPLETED]?.handle(GraphEvents.ON_RUN_STEP_COMPLETED, {
+      result: {
+        id: 'step-tool-1',
+        index: 0,
+        type: 'tool_call',
+        tool_call: { id: 'tc-1', name: 'query_logs', args: '{}', output: 'ok', progress: 1 },
+      },
+    } as never);
+    customHandlers?.[GraphEvents.ON_RUN_STEP_CLOSED]?.handle(GraphEvents.ON_RUN_STEP_CLOSED, {
+      id: 'step-tool-1',
+      status: 'failed',
+    } as never);
+    expect(snapshots[snapshots.length - 1]).toEqual([
+      { id: 'tc-1', name: 'query_logs', status: 'complete' },
+      { id: 'tc-2', name: 'fetch_metrics', status: 'error' },
+    ]);
+  });
 });
 
 describe('createRemoteUsageSettlement', () => {
@@ -465,9 +535,47 @@ describe('createRemoteUsageSettlement', () => {
 });
 
 describe('createRemoteToolOptions', () => {
+  /**
+   * A channel message runs through this path with a key, and whether it may carry its user's
+   * stored sign-in is checked from that key. Work that came back as a turn of its own would have
+   * no key, so it would count as the user's automation and skip that check.
+   */
+  it('lets no work of a run come back later as a turn of its own', async () => {
+    const executionContext = createRemoteExecutionContext({
+      principal: { userId: 'user-1' },
+      agentId: 'agent-1',
+      protocol: 'responses',
+      background: true,
+    });
+    const step = {
+      ...createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } }),
+      executionContext,
+    };
+    const options = createRemoteToolOptions(step, jest.fn(), createServices(), {
+      getSkillToolDeps: () => ({}),
+    });
+    const wakeUps: Array<keyof typeof options> = [
+      'backgroundToolCompletion',
+      'eventActorDetachedAction',
+      'subagentTasks',
+    ];
+    for (const wakeUp of wakeUps) expect(options).not.toHaveProperty(wakeUp);
+    expect(captureTrigger(executionContext)).toBeUndefined();
+
+    const { createRun } = await startRun(step, async () => undefined, jest.fn());
+    expect(createRun).toHaveBeenCalledTimes(1);
+    expect(createRun).toHaveBeenCalledWith(
+      expect.not.objectContaining({ subagentTasks: expect.anything() }),
+    );
+  });
+
   it('loads the tools of the agent that called them, for the job of the run', async () => {
     const services = createServices();
-    const child = { agent: { ...agent, id: 'agent-2' }, actionsEnabled: true } as RemoteToolContext;
+    const child = {
+      agent: { ...agent, id: 'agent-2' },
+      actionsEnabled: true,
+      toolRegistry: new Map([['search', { name: 'search' }]]),
+    } as RemoteToolContext;
     const step = createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } });
     const getToolContext = jest.spyOn(step.setup, 'getToolContext').mockReturnValue(child);
     const signal = new AbortController().signal;

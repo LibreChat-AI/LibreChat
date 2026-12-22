@@ -162,6 +162,8 @@ const MARKDOWN_REPLY_MARKER = 'E2E_MARKDOWN_REPLY';
 /** Display and inline math, so a spec can tell KaTeX rendered (it loads on first need). */
 const MATH_REPLY_MARKER = 'E2E_MATH_REPLY';
 const STREAMING_MARKDOWN_REPLY_MARKER = 'E2E_STREAMING_MARKDOWN_REPLY';
+/** Two code blocks whose lines, one of them a single unbroken token, run past a phone's width. */
+const LONG_CODE_REPLY_MARKER = 'E2E_LONG_CODE_REPLY';
 const HIGHLIGHT_CODE_MARKER = 'E2E_HIGHLIGHT_CODE:';
 const STATEFUL_CODE_MARKER = 'E2E_STATEFUL_CODE:';
 /** Two prose paragraphs, so a spec can select the message's *closing* block. */
@@ -915,6 +917,27 @@ function replyResponses(text) {
         ].join('\n'),
       ],
       sleep: SLOW_CHUNK_DELAY_MS,
+    };
+  }
+
+  if (text.includes(LONG_CODE_REPLY_MARKER)) {
+    return {
+      responses: [
+        [
+          'Here are two long lines.',
+          '',
+          '```python',
+          'def greet(name):',
+          '    message = f"Hello, {name}! This line is deliberately long so it runs well past the right edge of the code block."',
+          '    token = "3f9a1c0e7b2d4a6f8c1e3b5d7f9a0c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a5c7e9b2d4f6a8c0e1b3d5f7a9c2e4"',
+          '    return message',
+          '```',
+          '',
+          '```bash',
+          'docker run --rm --env-file .env --publish 3080:3080 --volume "$PWD/librechat.yaml:/app/librechat.yaml" example/librechat:latest',
+          '```',
+        ].join('\n'),
+      ],
     };
   }
 

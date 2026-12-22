@@ -21,6 +21,7 @@ export * from './runSteps';
 export * from './parts';
 export * from './reasoning';
 export * from './toolTiming';
+export * from './toolDispatch';
 export * from './tracking';
 /* artifacts  */
 export * from './artifacts';
@@ -78,6 +79,7 @@ export type {
 export * from './types/subagents';
 export * from './types/background';
 export * from './types/pullRequest';
+export * from './types/backgroundSignIn';
 export * from './types/eventTypes';
 export * from './events/fields';
 export type { ProviderDescriptor } from './descriptor';
@@ -94,6 +96,8 @@ export {
   loginPage,
   registerPage,
   apiBaseUrl,
+  resolveAppUrl,
+  isAppPagePath,
   chatResume,
   fixedScheduleStream,
   fixedScheduleRunStream,
@@ -144,6 +148,7 @@ export * from './channelLink';
 export * from './types/channelFeedback';
 export * from './types/channelRuns';
 export * from './types/connections';
+export * from './types/integrations';
 export * from './types/subscriptions';
 export * from './types/watches';
 

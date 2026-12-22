@@ -21,11 +21,11 @@ test.describe('password recovery without email delivery', () => {
     await page.goto('/forgot-password');
 
     await expect(page.getByRole('main').getByRole('alert')).toContainText(
-      'Email delivery is not configured. Contact your administrator to reset your password.',
+      'Password reset is off on this server.',
     );
     await expect(page.getByRole('form', { name: 'Password reset form' })).toHaveCount(0);
     await expect(page.getByRole('textbox')).toHaveCount(0);
-    await expect(page.getByRole('link', { name: 'Back to Login' })).toHaveAttribute(
+    await expect(page.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute(
       'href',
       '/login',
     );

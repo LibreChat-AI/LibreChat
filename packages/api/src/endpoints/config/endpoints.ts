@@ -10,6 +10,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   TConfig,
+  TAzureConfig,
   TAzureGroupMap,
   TEndpointsConfig,
   AgentCapabilities,
@@ -54,6 +55,42 @@ function getAzureModelReasoningEfforts(
   return declared.length > 0 ? { modelReasoningEfforts: Object.fromEntries(declared) } : {};
 }
 
+/** Only the model names and booleans reach the client; raw `addParams` stay server-side. */
+function getAzureNativeWebSearch(
+  azure?: Partial<Pick<TAzureConfig, 'groupMap' | 'modelGroupMap'>>,
+): Pick<TConfig, 'nativeWebSearch'> {
+  const groupMap = azure?.groupMap ?? {};
+  const resolveGroup = (group?: TAzureGroupMap[string]): boolean | undefined => {
+    if (group?.dropParams?.includes('web_search')) {
+      return false;
+    }
+    return typeof group?.addParams?.web_search === 'boolean'
+      ? group.addParams.web_search
+      : undefined;
+  };
+  const entries: Array<[string, boolean]> = [];
+  const modelGroupMap = azure?.modelGroupMap;
+  if (modelGroupMap && Object.keys(modelGroupMap).length > 0) {
+    for (const [model, mapping] of Object.entries(modelGroupMap)) {
+      const resolved = resolveGroup(mapping?.group ? groupMap[mapping.group] : undefined);
+      if (resolved !== undefined) {
+        entries.push([model, resolved]);
+      }
+    }
+  } else {
+    for (const group of Object.values(groupMap)) {
+      const resolved = resolveGroup(group);
+      if (resolved === undefined) {
+        continue;
+      }
+      for (const model of Object.keys(group?.models ?? {})) {
+        entries.push([model, resolved]);
+      }
+    }
+  }
+  return entries.length > 0 ? { nativeWebSearch: Object.fromEntries(entries) } : {};
+}
+
 /** A capability check also reads which endpoint the body names. */
 type CapabilityCaller = TurnCaller & { body?: Pick<RequestBody, 'endpoint' | 'endpointType'> };
 
@@ -85,6 +122,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
       mergedConfig[EModelEndpoint.azureOpenAI] = {
         userProvide: false,
         ...getAzureModelReasoningEfforts(appConfig.endpoints[EModelEndpoint.azureOpenAI].groupMap),
+        ...getAzureNativeWebSearch(appConfig.endpoints[EModelEndpoint.azureOpenAI]),
       };
     }
 

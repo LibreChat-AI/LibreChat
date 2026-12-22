@@ -5,15 +5,8 @@ import { EmptyState, Skeleton } from '@librechat/client';
 import type { TArtifact, TArtifactEntry } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { Dialog } from './Menu';
-import {
-  ErrorCard,
-  NoMatches,
-  PanelContent,
-  Refresh,
-  VirtualGrid,
-  useRefresh,
-} from '~/components/ui';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from '~/components/Projects/format';
+import { ErrorCard, PanelContent, Refresh, VirtualGrid, useRefresh } from '~/components/ui';
 import { useRelativeClock } from '~/components/Projects/clock';
 import { useArtifactsQuery } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
@@ -47,15 +40,7 @@ const skeleton = (
 );
 
 /** The artifacts of one tab. Mounted anew for each, so that none shows the entries of another. */
-export default function List({
-  tab,
-  query,
-  onClear,
-}: {
-  tab: LibraryTab;
-  query: string;
-  onClear: () => void;
-}) {
+export default function List({ tab, query }: { tab: LibraryTab; query: string }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const locale = i18n?.language || undefined;
@@ -155,7 +140,11 @@ export default function List({
     />
   );
   const nothing = query ? (
-    <NoMatches icon={Shapes} message={localize('com_ui_exhibits_no_match')} onClear={onClear} />
+    <EmptyState
+      icon={Shapes}
+      title={localize('com_ui_no_results_found')}
+      description={localize('com_ui_exhibits_no_match')}
+    />
   ) : (
     <EmptyState
       icon={Shapes}

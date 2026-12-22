@@ -10,7 +10,7 @@ import {
 } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
-import { createArtifactAccess } from './access';
+import { createArtifactAccess, createArtifactFilter } from './access';
 
 let server: MongoMemoryServer;
 let db: AllMethods;
@@ -136,6 +136,27 @@ describe('createArtifactAccess', () => {
       withdraw: 'ok',
     });
     expect(await check(user, artifact, 'metadata')).toEqual({ ok: true, permissions: 0 });
+  });
+
+  it('gives the same answers for many artifacts at once, and asks no capability', async () => {
+    hasCapability.mockResolvedValue(true);
+    const filter = createArtifactFilter({ db });
+    const other = new mongoose.Types.ObjectId().toString();
+    const roles = [
+      AccessRoleIds.ARTIFACT_VIEWER,
+      AccessRoleIds.ARTIFACT_EDITOR,
+      AccessRoleIds.ARTIFACT_OWNER,
+    ];
+    for (const role of roles) {
+      await grant(role);
+      for (const operation of ['content', 'edit', 'share'] as const) {
+        const { ok } = await check(user, artifact, operation);
+        const found = await filter(user, [other, artifact], operation);
+        expect(Array.from(found)).toEqual(ok ? [artifact] : []);
+      }
+      await db.deleteAclEntries({});
+    }
+    expect(await filter(user, [], 'share')).toEqual(new Set());
   });
 
   it('throws when grants cannot be read instead of reporting none', async () => {

@@ -98,6 +98,25 @@ it('draws an SVG file without scripts as well', () => {
   expect(frames()[0].srcdoc).not.toContain('run()');
 });
 
+it('shows the code of a React artifact, and follows the file that is being written', () => {
+  const files = [
+    { path: 'data.ts', content: 'export const rows = [];' },
+    { path: 'App.tsx', content: 'export default () => <p>Hi' },
+  ];
+  const writeFiles = (count: number) => {
+    const args = { title: 'Garden', kind: 'react', files: files.slice(0, count) };
+    act(() => store.set(draftArgsAtom, JSON.stringify(args).slice(0, -4)));
+  };
+  writeFiles(1);
+  draw();
+  expect(screen.getByText('data.ts. The artifact is shown once it is saved.')).toBeInTheDocument();
+  expect(screen.getByLabelText('Content of data.ts')).toHaveTextContent('export const rows = []');
+  writeFiles(2);
+  pass(500);
+  expect(screen.getByLabelText('Content of App.tsx')).toHaveTextContent('() => <p>Hi');
+  expect(frames()).toHaveLength(0);
+});
+
 it('says that it waits, and can be closed', () => {
   write('html', '<html><head><style>p {', 'index.html');
   draw();

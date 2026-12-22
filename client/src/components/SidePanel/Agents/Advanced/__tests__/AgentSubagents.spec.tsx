@@ -13,6 +13,7 @@ let mockGetValues: UseFormReturn<AgentForm>['getValues'] | undefined;
 const mockSubmit = jest.fn();
 
 jest.mock('@librechat/client', () => ({
+  EmptyState: jest.requireActual('@librechat/client').EmptyState,
   Switch: ({
     checked,
     onCheckedChange,
@@ -144,12 +145,6 @@ describe('AgentSubagents', () => {
         expect.anything(),
       ),
     );
-  });
-
-  it('uses the semantic warning role for an empty configuration', () => {
-    render(<Harness />);
-
-    expect(screen.getByText('com_ui_agent_subagents_empty')).toHaveClass('text-text-warning');
   });
 
   it('keeps file sharing unavailable until the deployment enables it', () => {

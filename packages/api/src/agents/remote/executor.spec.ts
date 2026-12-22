@@ -41,7 +41,7 @@ function createHost({ id, role, tenantId }: Caller, config: object = {}) {
     tenantId,
     appConfig: config,
     openRecord: jest.fn(),
-    balance: { admit: jest.fn() },
+    balance: { admit: jest.fn(), takeDecision: jest.fn() },
   };
   const output = { error: jest.fn(), executionError: jest.fn(), connection: {} };
   return {
@@ -461,6 +461,7 @@ describe('createRemoteAgentExecutor', () => {
       buildScopedContext: async () => new Map(),
       primeSkills: async () => ({ initialSessions: skillSessions }),
       getConfigServers: async () => undefined,
+      applyContext: async () => undefined,
       buildMemory: async () => '',
       checkMCPLoad: () => undefined,
       openSdkFiles: () => sdkFiles,

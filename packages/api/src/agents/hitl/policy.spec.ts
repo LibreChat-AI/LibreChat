@@ -616,6 +616,7 @@ describe('toClientPendingAction', () => {
         targets: [{ agentId: 'agent-1', targetHash: 'a'.repeat(64) }],
       },
       toolApprovalAliases: [{ name: 'shell', aliasName: 'legacy_shell' }],
+      heldCredits: 1500,
     });
 
     const clientSafe = toClientPendingAction(full);
@@ -627,6 +628,8 @@ describe('toClientPendingAction', () => {
     expect(clientSafe?.codeExecutionBinding).toBeUndefined();
     expect(clientSafe?.toolApprovalAliases).toBeUndefined();
     expect(clientSafe?.projectContextKey).toBeUndefined();
+    expect(clientSafe).not.toHaveProperty('heldCredits');
+    expect(full.heldCredits).toBe(1500);
     expect(clientSafe?.actionId).toBe(full.actionId);
     expect(clientSafe?.streamId).toBe('stream-1');
     expect(clientSafe?.payload).toBe(full.payload);

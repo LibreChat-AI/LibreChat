@@ -140,6 +140,8 @@ export type ToolCallChrome = {
   mcpServerNames: readonly string[];
   /** Icon URL for an MCP server, when the catalog has one. */
   mcpIconUrl: (serverName: string) => string | undefined;
+  /** Display name (title) for an MCP server, when the catalog has one. */
+  mcpServerTitle?: (serverName: string) => string | undefined;
   bindMCPOAuth: (serverName: string) => Promise<unknown>;
   bindActionOAuth: (actionId: string) => Promise<unknown>;
   /** Opens a URL in a new tab. Called synchronously inside the sign-in click. */
@@ -378,8 +380,8 @@ export interface MessagePartsHost {
   ) => [string | null, Dispatch<SetStateAction<string | null>>];
   /**
    * A hook: the panel that shows artifacts of the library, or `null` where none can be opened,
-   * such as a share link. Its functions are stable across renders. Without it a published artifact
-   * is named in the reply and cannot be opened.
+   * such as a page that only prints a chat. Its functions are stable across renders. Without it
+   * a published artifact is named in the reply and cannot be opened.
    */
   useExhibitPanel?: () => ExhibitPanel | null;
   /** Whether a steer in a conversation is being escalated to an interrupt. */

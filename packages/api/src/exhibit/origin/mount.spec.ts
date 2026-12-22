@@ -117,6 +117,7 @@ async function start(
     isBanned: (id) =>
       checkStoredAccountBan(id, () => ({ get: async (key) => bans.get(key) }), true),
     openPublicLink: async () => null,
+    openChatArtifact: async () => null,
     env,
     store,
     logger: { error: errors },
@@ -220,6 +221,24 @@ describe('createArtifactMount', () => {
     expect((await get(app, made, 'files/index.html', { version: 2 })).status).toBe(404);
     await inTenant(async () => db.tombstoneArtifact(made.artifact.artifactId));
     expect((await get(app, made, 'files/index.html')).status).toBe(404);
+  });
+
+  it('serves an artifact of a shared chat only in the tenant its address was made for', async () => {
+    const made = await create('acme');
+    const { artifactId } = made.artifact;
+    const asked = { shareId: 'share_0123456789', artifactId, version: 1 };
+    const signed = tokens?.sign({ ...asked, tenantId: 'acme' });
+    const statusIn = async (tenantId?: string) => {
+      const openChatArtifact = async () => ({ tenantId, title: 'Report', kind: 'html' as const });
+      const app = await start(undefined, { openChatArtifact });
+      const answer = await request(app)
+        .get(`/exhibit/${signed?.token}/files/index.html`)
+        .set({ Host: HOST, 'Sec-Fetch-Dest': 'iframe' });
+      return answer.status;
+    };
+    expect(await statusIn('acme')).toBe(200);
+    expect(await statusIn('other')).toBe(404);
+    expect(await statusIn()).toBe(404);
   });
 
   describe('for the person an address was made for', () => {

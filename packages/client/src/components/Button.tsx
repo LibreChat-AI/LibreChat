@@ -17,6 +17,7 @@ type ButtonVariantOptions =
         | 'outline'
         | 'outline-toggle'
         | 'outline-tray'
+        | 'provider'
         | 'floating'
         | 'choice'
         | 'subtle'
@@ -104,7 +105,7 @@ type ButtonVariantOptions =
  * `hover-button` is the marker the app's narrow-screen stylesheet keeps visible.
  */
 const messageHoverClasses =
-  'hover-button size-auto rounded-lg p-1.5 transition-none text-text-secondary-alt hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary focus-visible:ring-text-primary grouped-hover-active:opacity-100 data-[hover-active]:bg-surface-hover data-[hover-active]:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent';
+  'hover-button size-auto rounded-lg p-1.5 transition-none text-text-secondary-alt hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary focus-visible:ring-text-primary grouped-hover-active:opacity-100 data-[hover-active]:bg-surface-hover data-[hover-active]:text-text-primary popup-open:bg-surface-hover popup-open:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent';
 
 const buttonVariantRecipe = cva(
   [
@@ -115,18 +116,22 @@ const buttonVariantRecipe = cva(
     variants: {
       variant: {
         default:
-          'bg-button-primary text-text-inverted hover:bg-button-primary-hover hover:active:bg-surface-inverted-pressed',
+          'bg-button-primary text-text-inverted hover:bg-button-primary-hover hover:active:bg-surface-inverted-pressed popup-open:bg-button-primary-hover',
         destructive:
-          'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover',
+          'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover popup-open:bg-surface-destructive-hover',
         /**
          * A destructive action offered inline, such as a row's delete or a revoke beside its
          * label. A theme whose `destructiveStyle` is `soft` tints it; the confirming button of a
          * destructive dialog stays `destructive`, the strongest action on screen.
          */
         'destructive-soft':
-          'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover theme-destructive-soft:bg-surface-destructive/10 theme-destructive-soft:text-text-destructive theme-destructive-soft:hover:bg-surface-destructive/14 theme-destructive-soft:hover:active:bg-surface-destructive/17',
+          'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover popup-open:bg-surface-destructive-hover theme-destructive-soft:bg-surface-destructive/10 theme-destructive-soft:text-text-destructive theme-destructive-soft:hover:bg-surface-destructive/14 theme-destructive-soft:popup-open:bg-surface-destructive/14 theme-destructive-soft:hover:active:bg-surface-destructive/17',
         outline:
-          'text-text-primary border border-border-light bg-transparent hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary',
+          'text-text-primary border border-border-light bg-transparent hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary popup-open:bg-surface-hover popup-open:text-text-primary',
+        /** A way into the sign-in flow (a passkey, an identity provider): an outlined row with the
+         *  control border and a larger label than `outline`, so it matches the auth fields. */
+        provider:
+          'text-text-primary border border-border-control bg-transparent text-1sm font-medium hover:bg-surface-hover hover:active:bg-surface-pressed',
         /**
          * A control floating over scrolling content, such as the scroll-to-bottom chip. A theme that
          * draws no chrome outline gives it an opaque fill and a lift instead, so it never reads as a
@@ -134,16 +139,16 @@ const buttonVariantRecipe = cva(
          * disabled only while that runs, so being disabled never dims it on top of the fade.
          */
         floating:
-          'disabled:opacity-100 border border-border-chrome bg-surface-chat/90 text-text-primary hover:bg-surface-hover hover:active:bg-surface-pressed theme-chrome-quiet:bg-surface-chat theme-chrome-quiet:shadow-md theme-chrome-quiet:hover:bg-surface-hover theme-chrome-quiet:hover:active:bg-surface-pressed',
+          'disabled:opacity-100 border border-border-chrome bg-surface-chat/90 text-text-primary hover:bg-surface-hover hover:active:bg-surface-pressed popup-open:bg-surface-hover theme-chrome-quiet:bg-surface-chat theme-chrome-quiet:shadow-md theme-chrome-quiet:hover:bg-surface-hover theme-chrome-quiet:popup-open:bg-surface-hover theme-chrome-quiet:hover:active:bg-surface-pressed',
         /** An outlined filter whose pressed state stays visible between activations.
          *  When disabled in a `dim` theme, only the label and icon dim so the border stays
          *  consistent with neighboring toolbar controls (`FilterInput`, sibling buttons). */
         'outline-toggle':
-          'text-text-primary border border-border-control bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
+          'text-text-primary border border-border-control bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary popup-open:bg-surface-hover popup-open:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt aria-pressed:popup-open:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
         /** `outline-toggle` set on a tray's secondary fill, such as an approval decision: the
          *  control outline matches that fill in dark themes, so this one takes the medium border. */
         'outline-tray':
-          'text-text-primary border border-border-medium bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
+          'text-text-primary border border-border-medium bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary popup-open:bg-surface-hover popup-open:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt aria-pressed:popup-open:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
         /**
          * A selectable answer inside a question card. `outline` is wrong here:
          * its `border-light` edge measures ~1.2:1 against the panel these sit
@@ -155,18 +160,20 @@ const buttonVariantRecipe = cva(
         choice:
           'border border-border-xheavy bg-surface-tertiary font-normal text-text-primary hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary',
         subtle:
-          'border border-border-light bg-transparent text-text-primary hover:bg-surface-secondary focus-visible:ring-focus-control focus-visible:ring-offset-0',
+          'border border-border-light bg-transparent text-text-primary hover:bg-surface-secondary popup-open:bg-surface-secondary focus-visible:ring-focus-control focus-visible:ring-offset-0',
         secondary:
-          'bg-surface-secondary text-text-primary hover:bg-surface-hover hover:active:bg-surface-pressed',
+          'bg-surface-secondary text-text-primary hover:bg-surface-hover hover:active:bg-surface-pressed popup-open:bg-surface-hover',
         ghost:
-          'hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
+          'hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary popup-open:bg-surface-hover popup-open:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
         /** A ghost that rests in the secondary ink and rises to the primary one under the pointer,
-         *  for a control that should not compete with the content it sits beside. */
+         *  for a control that should not compete with the content it sits beside. `data-active`
+         *  applies the same hover fill for keyboard-driven active states (such as a virtualized
+         *  list's active cell). */
         quiet:
-          'text-text-secondary hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
+          'text-text-secondary hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary data-[active]:bg-surface-hover data-[active]:text-text-primary popup-open:bg-surface-hover popup-open:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
         /** An icon action under a message: a small padded square that rests in the alt secondary ink. */
         'message-action':
-          'size-auto rounded-lg p-1.5 text-text-secondary-alt hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
+          'size-auto rounded-lg p-1.5 text-text-secondary-alt hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary popup-open:bg-surface-hover popup-open:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
         /** A message toolbar action that stays visible, such as the latest message's. */
         'message-hover': messageHoverClasses,
         /** A message toolbar action that fades in with its row; see `revealOnRowHoverClasses`. */
@@ -193,17 +200,19 @@ const buttonVariantRecipe = cva(
           'animate-starter-in cursor-pointer whitespace-normal motion-reduce:animate-none rounded-2xl bg-surface-secondary text-center font-normal text-text-secondary duration-200 hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary focus-visible:ring-offset-0',
         /** A compact text action in a toolbar, quiet until hovered. */
         toolbar:
-          'rounded-sm bg-transparent px-2 py-1 text-xs font-normal text-text-secondary hover:bg-surface-hover',
+          'rounded-sm bg-transparent px-2 py-1 text-xs font-normal text-text-secondary hover:bg-surface-hover popup-open:bg-surface-hover',
         /** A destination in a navigation rail. The fills are the theme's navigation roles, and the
-         *  current destination is marked with `aria-pressed`, or `aria-current="page"` on a link, so a
-         *  caller sets no class for it. */
-        nav: 'text-text-secondary hover:bg-surface-nav-hover hover:text-text-primary hover:active:bg-surface-pressed aria-pressed:bg-surface-nav-selected aria-pressed:text-text-primary aria-pressed:hover:bg-surface-nav-selected aria-[current=page]:bg-surface-nav-selected aria-[current=page]:text-text-primary aria-[current=page]:hover:bg-surface-nav-selected',
+         *  current destination is marked with `aria-pressed`, `aria-current="page"` on a link, or
+         *  `popup-open` (`aria-haspopup` with `aria-expanded="true"` / `data-state="open"`), so a
+         *  caller sets no class for it. Sidebar collapse toggles carry `aria-expanded` without
+         *  `aria-haspopup` and stay unhighlighted. */
+        nav: 'text-text-secondary hover:bg-surface-nav-hover hover:text-text-primary hover:active:bg-surface-pressed aria-pressed:bg-surface-nav-selected aria-pressed:text-text-primary aria-pressed:hover:bg-surface-nav-selected aria-[current=page]:bg-surface-nav-selected aria-[current=page]:text-text-primary aria-[current=page]:hover:bg-surface-nav-selected popup-open:bg-surface-nav-selected popup-open:text-text-primary popup-open:hover:bg-surface-nav-selected',
         /**
          * A control drawn over the user's own media (a lightbox toolbar, an image preview's close):
          * ghost-shaped, with the media ink and a tint of it on hover, so it stays legible on the
          * black media scrim whatever the page theme paints.
          */
-        media: 'text-text-on-media hover:bg-text-on-media/10',
+        media: 'text-text-on-media hover:bg-text-on-media/10 popup-open:bg-text-on-media/10',
         /**
          * A compact action living inside a list row — a pinned row's unpin
          * badge, a conversation's overflow trigger, a table row's controls. The
@@ -216,7 +225,7 @@ const buttonVariantRecipe = cva(
          * while its dialog or menu is open. Any touchscreen, including the one on
          * a 2-in-1 whose trackpad reports hover, always sees it. */
         'row-action-reveal':
-          'shrink-0 rounded-md text-text-secondary transition-opacity hover:bg-surface-hover-alt hover:text-text-primary data-[open]:bg-surface-active data-[open]:text-text-primary data-[open]:opacity-100 no-touch:opacity-0 no-touch:focus-visible:opacity-100 no-touch:group-focus-within:opacity-100 no-touch:group-hover:opacity-100',
+          'shrink-0 rounded-md text-text-secondary transition-opacity hover:bg-surface-hover-alt hover:text-text-primary data-[open]:bg-surface-active data-[open]:text-text-primary data-[open]:opacity-100 popup-open:bg-surface-active popup-open:text-text-primary popup-open:opacity-100 no-touch:opacity-0 no-touch:focus-visible:opacity-100 no-touch:group-focus-within:opacity-100 no-touch:group-hover:opacity-100',
         link: 'text-text-primary underline-offset-4 hover:underline',
         /** Underlined recovery action inside an alert, using its current text color. */
         'alert-action':
@@ -248,9 +257,9 @@ const buttonVariantRecipe = cva(
         /** The "Add" action in a panel section's header, beside its label: quiet ink that rises to
          *  primary on a hover fill. */
         'section-add':
-          'gap-1.5 rounded-lg text-xs font-medium text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary disabled:hover:bg-transparent disabled:hover:text-text-secondary',
+          'gap-1.5 rounded-lg text-xs font-medium text-text-secondary hover:bg-surface-secondary hover:text-text-primary popup-open:bg-surface-secondary popup-open:text-text-primary focus-visible:ring-ring-primary disabled:hover:bg-transparent disabled:hover:text-text-secondary',
         'section-action':
-          'rounded-md text-text-secondary hover:bg-surface-active-alt hover:text-text-primary focus-visible:ring-inset focus-visible:ring-offset-0',
+          'rounded-md text-text-secondary hover:bg-surface-active-alt hover:text-text-primary popup-open:bg-surface-active-alt popup-open:text-text-primary focus-visible:ring-inset focus-visible:ring-offset-0',
         /**
          * A control floating on the presentation surface — the sidebar
          * toggle in the chat header and its mirror in the mobile drawer
@@ -269,7 +278,7 @@ const buttonVariantRecipe = cva(
         'panel-back':
           'shrink-0 rounded-theme-control border border-border-light text-text-secondary hover:bg-surface-secondary hover:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent',
         'header-action':
-          'rounded-theme-control border border-border-light bg-presentation text-text-primary duration-0 hover:bg-surface-active-alt hover:text-text-primary',
+          'rounded-theme-control border border-border-light bg-presentation text-text-primary duration-0 hover:bg-surface-active-alt hover:text-text-primary popup-open:bg-surface-active-alt popup-open:text-text-primary',
         /**
          * Text that turns into its own editor when activated, such as a workspace
          * title or description. It reads as the text it stands for, so the caller
@@ -392,9 +401,10 @@ const buttonVariantRecipe = cva(
         wide: 'h-theme-button px-8',
         /** Default height with a snug pad, for a text action that sits close to its neighbors. */
         snug: 'h-theme-button p-1',
-        /** The `xs` height and text with a snug pad, for a text action set among a list's icon
-         *  columns, such as a section's Show all, so its fill stays clear of the column before them. */
-        'snug-xs': 'h-theme-button-xs rounded-md px-1 text-xs',
+        /** The target-floor height and `xs` text with a snug pad, for a compact text action set
+         *  among a list's icon columns, such as a section's Show all, so its fill stays clear of
+         *  the column before them. */
+        'snug-xs': 'h-theme-target rounded-md px-1 text-xs',
         /** Sized by its own text with no pad, for an action set inside a sentence. */
         bare: 'h-auto p-0',
         /** `bare` at the small text size with a tight gap, for an inline toggle beside its glyph

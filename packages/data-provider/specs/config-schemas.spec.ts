@@ -2486,6 +2486,14 @@ describe('configSchema langfuse', () => {
     expect(result.success).toBe(true);
   });
 
+  it('preserves supported trace scopes and rejects unknown values', () => {
+    const config = (scope: string) => ({ version: '1.3.7', langfuse: { trace: { scope } } });
+    for (const scope of ['all', 'agents']) {
+      expect(configSchema.parse(config(scope)).langfuse?.trace?.scope).toBe(scope);
+    }
+    expect(configSchema.safeParse(config('approved')).success).toBe(false);
+  });
+
   it('accepts trace identity and metadata allowlists', () => {
     const result = configSchema.safeParse({
       version: '1.3.7',

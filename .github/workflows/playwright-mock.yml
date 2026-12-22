@@ -943,6 +943,7 @@ jobs:
               - 'packages/data-provider/src/theme.ts'
               - 'packages/data-provider/src/themes/**'
               - 'config/jest.workers.cjs'
+              - 'config/jest.swc.cjs'
               - 'client/vite.config.ts'
               - 'client/sw/**'
               - 'client/src/lib/sandpack.ts'
@@ -970,6 +971,7 @@ jobs:
               - 'client/babel.config.cjs'
               - 'client/package.json'
               - 'config/jest.workers.cjs'
+              - 'config/jest.swc.cjs'
               # The YAML config loader and what it imports: the schema it validates with, the
               # normalization it returns, the theme check and the other load-time checks.
               - 'packages/api/src/app/loader.ts'

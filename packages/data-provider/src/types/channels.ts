@@ -9,28 +9,45 @@ import type {
 export const SLACK_CHANNEL_BOT_SCOPES = [
   'app_mentions:read',
   'chat:write',
+  'commands',
   'reactions:read',
   'reactions:write',
+  'files:read',
   'files:write',
   'im:write',
   'im:history',
+  'channels:history',
+  'groups:history',
+  'users:read',
 ] as const;
+/** A shared workspace's routing picker lists public channels and the private ones the bot is in. */
+export const SLACK_WORKSPACE_PICKER_SCOPES = ['channels:read', 'groups:read'] as const;
 /** Slack's agent view needs this scope; it is requested only with native sessions. */
 export const SLACK_CHANNEL_SESSION_SCOPES = ['assistant:write'] as const;
 export const SLACK_CHANNEL_BOT_EVENTS = [
+  'app_home_opened',
   'app_mention',
   'message.im',
   'reaction_added',
   'reaction_removed',
 ] as const;
 /** Slack sends these only for agent sessions, which only an app declared as an agent can open. */
-export const SLACK_CHANNEL_SESSION_EVENTS = ['agent_session_stopped'] as const;
+export const SLACK_CHANNEL_SESSION_EVENTS = [
+  'agent_session_stopped',
+  'assistant_thread_started',
+  'assistant_thread_context_changed',
+] as const;
 
 /** The bot scopes a Slack app needs under the deployment's native-sessions setting. */
 export function slackBotScopes(nativeSessions: boolean): string[] {
   return nativeSessions
     ? [...SLACK_CHANNEL_BOT_SCOPES, ...SLACK_CHANNEL_SESSION_SCOPES]
     : [...SLACK_CHANNEL_BOT_SCOPES];
+}
+
+/** The bot scopes a shared workspace installation needs: a dedicated app's, plus the picker's. */
+export function slackWorkspaceBotScopes(nativeSessions: boolean): string[] {
+  return [...slackBotScopes(nativeSessions), ...SLACK_WORKSPACE_PICKER_SCOPES];
 }
 
 /** The bot events a Slack app subscribes to under the deployment's native-sessions setting. */
@@ -52,6 +69,8 @@ export interface SlackAppRegistration {
   clientId: string;
   name?: string;
   revision: string;
+  /** Install manifest with this app's webhook URLs, including `/agent` and the message shortcuts. */
+  manifest?: SlackWorkspaceManifest;
 }
 
 export const slackAppNameSchema = z.string().trim().max(100);
@@ -91,6 +110,7 @@ export interface SlackAppPage {
     redirectUri: string;
     eventsBaseUrl: string;
     interactionsBaseUrl: string;
+    commandsBaseUrl?: string;
     manifest?: SlackWorkspaceManifest;
   };
 }
@@ -128,6 +148,8 @@ export interface SlackWorkspace {
    * this installation was not granted. Reconnecting the workspace asks Slack for them.
    */
   missingScopes?: string[];
+  /** Only present in browser metadata: when the gateway last delivered an event from this team. */
+  lastEventAt?: string;
 }
 
 export interface SlackWorkspaceStatus {
@@ -141,6 +163,57 @@ export interface SlackWorkspaceDetail {
   configured: boolean;
   canManage: boolean;
   workspace: SlackWorkspace;
+  /** Whether a gateway checked in recently; only present for a configured deployment. */
+  gatewaySeen?: boolean;
+}
+
+/** A Slack channel the workspace bot can see, for the routing table's picker. */
+export interface SlackChannelOption {
+  id: string;
+  name: string;
+  private: boolean;
+  /** A route already sends this channel to an agent. */
+  routed: boolean;
+}
+export interface SlackChannelOptions {
+  channels: SlackChannelOption[];
+  /** Slack listed more channels than one request reads; a pasted channel link finds the rest. */
+  truncated?: boolean;
+}
+
+/** One row of a workspace's routing table; no externalChannelId is the workspace's default route. */
+export interface SlackWorkspaceRouteRow {
+  externalChannelId?: string;
+  /** Absent when the bot cannot read the channel, for example before a reconnect grants the scope. */
+  channelName?: string;
+  /** Known with the name: a private channel the bot is in. */
+  private?: boolean;
+  /** The agent connection that receives the channel. */
+  channelId: string;
+  agentId: string;
+  /** Only present when the requesting user has VIEW access to the agent. */
+  agentName?: string;
+  revision: string;
+}
+/** An agent connected to the workspace that the requesting user can view. */
+export interface SlackWorkspaceAgentOption {
+  channelId: string;
+  agentId: string;
+  name: string;
+}
+export interface SlackWorkspaceRoutes {
+  routes: SlackWorkspaceRouteRow[];
+  agents: SlackWorkspaceAgentOption[];
+  next?: string;
+}
+export interface AssignSlackWorkspaceRoute {
+  externalChannelId?: string;
+  channelId: string;
+  expectedRevision?: string;
+}
+export interface RemoveSlackWorkspaceRoute {
+  externalChannelId?: string;
+  expectedRevision: string;
 }
 
 export interface SlackWorkspaceRouteTarget {
@@ -224,6 +297,10 @@ export const sharedSlackRouteLookupSchema = z
   );
 export type SharedSlackRouteLookup = z.infer<typeof sharedSlackRouteLookupSchema>;
 
+/** Whose messages of a Slack thread a run may read besides the one that started it. */
+export const CHANNEL_THREAD_CONTEXTS = ['off', 'own', 'everyone'] as const;
+export type ChannelThreadContext = (typeof CHANNEL_THREAD_CONTEXTS)[number];
+
 interface AgentChannelBase {
   channelId: string;
   tenantId?: string;
@@ -231,6 +308,8 @@ interface AgentChannelBase {
   createdBy: string;
   status: 'pending_install' | 'active' | 'disabled' | 'deleting';
   credentialMode: 'shared' | 'per_user';
+  /** Absent means `everyone`. */
+  threadContext?: ChannelThreadContext;
   /** Changes whenever existing identity/execution consent must be re-established. */
   revision: string;
   /** When a gateway bound to this connection last finished starting, in epoch milliseconds. */
@@ -292,7 +371,23 @@ export interface SlackChannelManifest {
     bot_user: { display_name: string };
     /** Only with native sessions: it makes Slack present the bot as an agent. */
     agent_view?: { agent_description: string };
-    app_home: { messages_tab_enabled: true; messages_tab_read_only_enabled: false };
+    app_home: {
+      home_tab_enabled?: boolean;
+      messages_tab_enabled: true;
+      messages_tab_read_only_enabled: false;
+    };
+    slash_commands?: Array<{
+      command: string;
+      description: string;
+      usage_hint?: string;
+      url?: string;
+    }>;
+    shortcuts?: Array<{
+      name: string;
+      type: 'message';
+      callback_id: string;
+      description: string;
+    }>;
   };
   oauth_config: { scopes: { bot: string[] } };
   settings: {
@@ -310,7 +405,18 @@ export interface SlackWorkspaceManifest {
     bot_user: { display_name: string };
     /** Only with native sessions: it makes Slack present the bot as an agent. */
     agent_view?: { agent_description: string };
-    app_home: { messages_tab_enabled: true; messages_tab_read_only_enabled: false };
+    app_home: {
+      home_tab_enabled?: boolean;
+      messages_tab_enabled: true;
+      messages_tab_read_only_enabled: false;
+    };
+    slash_commands?: Array<{
+      command: string;
+      description: string;
+      usage_hint?: string;
+      url?: string;
+    }>;
+    shortcuts?: SlackChannelManifest['features']['shortcuts'];
   };
   oauth_config: {
     redirect_urls: string[];
@@ -342,3 +448,76 @@ export interface SlackChannelServiceBundle {
 }
 
 export type ChannelServiceBundle = SlackChannelServiceBundle;
+
+/** One clickable starter chip sent to Slack's `assistant.threads.setSuggestedPrompts`. */
+export interface SlackSuggestedPrompt {
+  title: string;
+  message: string;
+}
+
+/** Gateway-normalized assistant thread lifecycle event sent to the channel service. */
+export interface SlackAssistantThreadEvent {
+  kind: 'started' | 'context_changed';
+  actor: { teamId: string; appId: string; externalUserId: string };
+  externalChannelId: string;
+  externalThreadKey: string;
+  eventAtUs?: number;
+  context?: { channelId?: string; teamId?: string };
+}
+
+/** Authorized response for an assistant thread event; starters are returned only when ACL permits. */
+export interface SlackAssistantThreadResult {
+  authorized: boolean;
+  agentName?: string;
+  suggestedPrompts?: SlackSuggestedPrompt[];
+}
+
+/** One authorized agent channel exposed to a linked Slack user in App Home or `/agent`. */
+export interface SlackHomeAgent {
+  channelId: string;
+  agentId: string;
+  name: string;
+  description?: string;
+  linked: boolean;
+  selected: boolean;
+  isDefault?: boolean;
+}
+
+/** One recent Slack thread belonging strictly to the linked user on this workspace/channel. */
+export interface SlackHomeThread {
+  runId: string;
+  channelId: string;
+  agentName: string;
+  externalChannelId: string;
+  externalThreadKey: string;
+  state: string;
+  updatedAt: number;
+  url?: string;
+}
+
+/** Gateway projection for Slack App Home (`views.publish`) and Messages tab starter refresh. */
+export interface SlackHomeSnapshot {
+  linked: boolean;
+  accountLabel?: string;
+  /** Returned only by workspace-scoped home lookups so the gateway can call `views.publish`. */
+  botToken?: string;
+  nativeSessions: boolean;
+  activeChannelId?: string;
+  agents: SlackHomeAgent[];
+  recentThreads: SlackHomeThread[];
+  suggestedPrompts?: SlackSuggestedPrompt[];
+}
+
+/** Result of listing, selecting, or resetting the user's preferred Slack DM/Assistant agent. */
+export type SlackAgentSwitchResult =
+  | {
+      ok: true;
+      selected: SlackHomeAgent | null;
+      cleared?: boolean;
+      agents: SlackHomeAgent[];
+    }
+  | {
+      ok: false;
+      error: 'unlinked' | 'not_found' | 'ambiguous' | 'unauthorized' | 'single_agent';
+      agents?: SlackHomeAgent[];
+    };

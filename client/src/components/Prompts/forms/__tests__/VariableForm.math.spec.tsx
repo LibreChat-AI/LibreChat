@@ -1,4 +1,5 @@
 import React from 'react';
+import { RecoilRoot } from 'recoil';
 import '@testing-library/jest-dom/extend-expect';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TPromptGroup } from 'librechat-data-provider';
@@ -23,7 +24,9 @@ const group = {
 
 describe('VariableForm preview', () => {
   it('renders math typed into a variable of a template that has none', async () => {
-    const { container } = render(<VariableForm group={group} onClose={jest.fn()} />);
+    const { container } = render(<VariableForm group={group} onClose={jest.fn()} enterToSend />, {
+      wrapper: RecoilRoot,
+    });
     expect(container.querySelector('.katex')).toBeNull();
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '$$E=mc^2$$' } });
@@ -32,7 +35,7 @@ describe('VariableForm preview', () => {
   });
 
   it('submits the typed value literally, dollar signs included', async () => {
-    render(<VariableForm group={group} onClose={jest.fn()} />);
+    render(<VariableForm group={group} onClose={jest.fn()} enterToSend />, { wrapper: RecoilRoot });
     fireEvent.change(screen.getByRole('textbox'), {
       target: { value: "$$E=mc^2$$ and $& and $'" },
     });
@@ -44,7 +47,7 @@ describe('VariableForm preview', () => {
   });
 
   it('uses composited float-label transitions with RTL origin and reduced-motion guard', () => {
-    render(<VariableForm group={group} onClose={jest.fn()} />);
+    render(<VariableForm group={group} onClose={jest.fn()} enterToSend />, { wrapper: RecoilRoot });
 
     const label = screen.getByText('expression');
     expect(label.tagName).toBe('LABEL');

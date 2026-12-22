@@ -12,6 +12,9 @@ export interface IChatProject {
   name: string;
   description?: string;
   instructions?: string;
+  /** Who last changed the instructions, and when. */
+  instructionsBy?: string;
+  instructionsAt?: Date;
   contextRevision?: number;
   file_ids?: string[];
   /** Who added a file, for those that are not the owner's. An entry counts only while its id is in
@@ -23,6 +26,8 @@ export interface IChatProject {
   conversationCount: number;
   lastConversationAt?: Date | null;
   lastConversationId?: string | null;
+  /** Soonest `expiredAt` among the owner's visible chats, or `null` when none expire. */
+  nextConversationExpiryAt?: Date | null;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;

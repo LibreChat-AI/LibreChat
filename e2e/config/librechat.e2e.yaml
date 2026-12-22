@@ -63,6 +63,10 @@ rateLimits:
 # `localhost` to this machine. exhibit.spec.ts opens one in a chat.
 exhibits:
   enabled: true
+  react:
+    enabled: true
+  publicLinks:
+    enabled: true
   origin:
     url: http://artifacts.localhost:3180
 

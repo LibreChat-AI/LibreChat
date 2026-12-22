@@ -856,6 +856,7 @@ export function createResponsePersistence(
         initialAgentId: agent.id === agentId ? agentId : null,
         trace: await deps.traceFields(request.config, result.id, {
           isTemporary: isTemporaryTurn(request),
+          agentId: agent.id,
         }),
         visibleOutputTokens,
         ...(attachments && { attachments }),
@@ -903,6 +904,7 @@ export function createResponsePersistence(
       const attachments = await files?.();
       const traceFields = await deps.traceFields(request.config, result.id, {
         isTemporary: isTemporaryTurn(request),
+        agentId: agent.id,
       });
       return requireResponseStorageWrite(
         deps.saveMessage(

@@ -13,7 +13,11 @@ import type { FlowStateManager } from '~/flow/manager';
 import type { TurnUsage } from '~/insights/record';
 import type { MCPOAuthTokens } from './oauth';
 import type * as t from './types';
-import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from './errors';
+import {
+  toOpenIDReauthError,
+  MCPAuthenticationRefreshError,
+  MCPAuthenticationRejectedError,
+} from './errors';
 import { getServerCustomUserVars, getUserMCPAuthMap } from './auth';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { MCPAppBudgetError } from './apps/budget';
@@ -265,6 +269,7 @@ export async function validateAppServerBinding(
 /** A denied app request is an expected client error, not a host fault. */
 export function isDeniedAppRequest(error: unknown): boolean {
   return (
+    toOpenIDReauthError(error) != null ||
     error instanceof MCPAppBudgetError ||
     error instanceof OpenIDReauthRequiredError ||
     error instanceof MCPAuthenticationRejectedError ||
@@ -279,6 +284,10 @@ export function buildAppProxyErrorResponse(
   error: unknown,
   fallbackMessage: string,
 ): { status: number; body: Record<string, unknown> } {
+  const reauthError = toOpenIDReauthError(error);
+  if (reauthError) {
+    return buildAppProxyErrorResponse(reauthError, fallbackMessage);
+  }
   if (error instanceof MCPAppBudgetError) {
     return { status: error.status, body: { error: error.code, message: error.message } };
   }

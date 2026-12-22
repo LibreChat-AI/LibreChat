@@ -2,10 +2,11 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { ChannelRunSummary } from 'librechat-data-provider';
 import type { ChannelRunRecord } from '~/models/channelRun';
+import { createChannelRunStorage, buildChannelResponseInput } from './channelRun';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
-import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { waitForPause } from './test-helpers';
+import { digest } from './channelProtocol';
 import { createUserMethods } from './user';
 import { createModels } from '~/models';
 
@@ -747,17 +748,24 @@ it('refuses a channel event whose account is erased while it inserts', () =>
   }));
 
 async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') {
+  const latest = (await storage.read(run.tenantId, run.channelId, run.runId)) ?? run;
+  const previous =
+    latest.execution?.parentMessageId &&
+    latest.execution.parentMessageId !== '00000000-0000-0000-0000-000000000000'
+      ? latest.execution.parentMessageId
+      : undefined;
   await mongoose.models.StoredResponse.create({
-    tenantId: run.tenantId === '_' ? undefined : run.tenantId,
-    sourceKeyId: (await storage.read(run.tenantId, run.channelId, run.runId))?.execution?.apiKeyId,
-    userId: run.principal.userId,
+    tenantId: latest.tenantId === '_' ? undefined : latest.tenantId,
+    sourceKeyId: latest.execution?.apiKeyId,
+    userId: latest.principal.userId,
     responseId,
-    requestKey: `channel:${run.runId}`,
+    requestKey: `channel:${latest.runId}`,
     fingerprint: 'request',
-    agentId: run.agentId,
+    agentId: latest.agentId,
     requestJSON: JSON.stringify({
-      model: run.agentId,
-      input: run.admission.input,
+      model: latest.agentId,
+      input: buildChannelResponseInput(latest),
+      ...(previous ? { previous_response_id: previous } : {}),
       background: true,
       store: true,
     }),
@@ -766,7 +774,7 @@ async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') 
     status: 'queued',
     revision: 0,
   });
-  return storage.bindResponse(run.tenantId, fence(run), responseId, 102);
+  return storage.bindResponse(latest.tenantId, fence(latest), responseId, 102);
 }
 
 it('renews the same fence idempotently without shortening a lease on reordered heartbeats', () =>
@@ -1592,7 +1600,7 @@ it('persists cancellation as language-neutral status without presentation copy',
     const run = (await storage.claim(tenantId, 'channel', 'worker', 101, 1000))!;
     await storage.prepareExecution(tenantId, fence(run), 102);
     await storage.requestCancel(event(), run.runId);
-    const result = await storage.finishUnstartedResponseCancellation(tenantId, fence(run), 103);
+    const result = await storage.finishUnstartedResponse(tenantId, fence(run), 103);
     expect(result.snapshot).toMatchObject({ status: 'cancelled', text: '' });
   }));
 
@@ -1639,4 +1647,285 @@ it('returns one canonical conversation across racing preparation retries in the 
     expect(new Set(attempts.map((run) => run.execution!.requestId))).toEqual(
       new Set([claimed.runId]),
     );
+  }));
+
+it('pins and clears lastViewedChannelId across DM turns without repeating unchanged cues', () =>
+  scope(async () => {
+    const dm = (eventId: string) => ({
+      ...event(eventId),
+      admission: {
+        ...event(eventId).admission,
+        externalChannelId: 'D1',
+        externalThreadKey: 'D1:1',
+        externalMessageKey: `D1:${eventId}`,
+      },
+    });
+    const runTurn = async (eventId: string, now: number, viewedChannelId?: string | null) => {
+      const responseId = `resp-${eventId}`;
+      await storage.admit(dm(eventId), now);
+      const claimed = (await storage.claim(tenantId, 'channel', 'worker', now + 1, 1000))!;
+      const prepared = await storage.prepareExecution(
+        tenantId,
+        fence(claimed),
+        now + 2,
+        viewedChannelId !== undefined ? { viewedChannelId } : undefined,
+      );
+      await bindTestResponse(prepared, responseId);
+      await storage.saveSnapshot(
+        tenantId,
+        fence(claimed),
+        { status: 'completed', text: 'ok', responseId, elapsedMs: 1 },
+        now + 3,
+      );
+      const plan = {
+        revision: 'v1',
+        rendererVersion: 'test',
+        parts: [
+          {
+            operationId: `op-${eventId}`,
+            kind: 'message' as const,
+            required: true,
+            text: 'ok',
+          },
+        ],
+      };
+      await storage.savePlan(tenantId, fence(claimed), plan, now + 4);
+      await storage.beginDelivery(tenantId, fence(claimed), `op-${eventId}`, now + 5);
+      await storage.settleDelivery(
+        tenantId,
+        fence(claimed),
+        {
+          operationId: `op-${eventId}`,
+          outcome: 'confirmed',
+          attempts: 1,
+          externalMessageKey: `D1:bot-${eventId}`,
+        },
+        now + 6,
+      );
+      await storage.commitDelivery(tenantId, fence(claimed), now + 7);
+      return prepared;
+    };
+
+    const first = await runTurn('t1', 100, 'C100');
+    expect(first.execution?.viewedChannelId).toBe('C100');
+
+    const unchangedTurn = await runTurn('t2', 200, 'C100');
+    expect(unchangedTurn.execution?.viewedChannelId).toBeUndefined();
+
+    const cleared = await runTurn('t3', 300, null);
+    expect(cleared.execution?.viewedChannelId).toBeNull();
+    const lane = await mongoose.models.ChannelLane.findOne({
+      tenantId,
+      laneId: cleared.laneId,
+    }).lean();
+    expect(lane?.lastViewedChannelId).toBeUndefined();
+
+    const stillCleared = await runTurn('t4', 400, null);
+    expect(stillCleared.execution?.viewedChannelId).toBeUndefined();
+
+    // Binding rejects a stored response whose input drops the pinned thread context.
+    await storage.admit(dm('t5'), 500);
+    const claimed5 = (await storage.claim(tenantId, 'channel', 'worker', 501, 1000))!;
+    const prepared5 = await storage.prepareExecution(tenantId, fence(claimed5), 502, {
+      threadContext: '<slack_thread_context>\n[Alice]: Check logs\n</slack_thread_context>',
+    });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: prepared5.principal.userId,
+      responseId: 'resp-raw-mismatch',
+      requestKey: `channel:${prepared5.runId}`,
+      fingerprint: 'request',
+      agentId: prepared5.agentId,
+      requestJSON: JSON.stringify({
+        model: prepared5.agentId,
+        input: prepared5.admission.input,
+        previous_response_id: prepared5.execution?.parentMessageId,
+        background: true,
+        store: true,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimed5), 'resp-raw-mismatch', 503),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await mongoose.models.StoredResponse.deleteOne({ responseId: 'resp-raw-mismatch' });
+    await expect(bindTestResponse(prepared5, 'resp-hydrated-ok')).resolves.toMatchObject({
+      execution: { responseId: 'resp-hydrated-ok' },
+    });
+  }));
+
+it('preserves both outcomes when concurrent inbound file records race under the same fence', () =>
+  scope(async () => {
+    const input = {
+      ...event('inbound-race'),
+      admission: {
+        ...event('inbound-race').admission,
+        files: [
+          {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F1/a.png',
+          },
+          {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            mediaType: 'text/csv',
+            bytes: 200,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F2/b.csv',
+          },
+        ],
+      },
+    };
+    await storage.admit(input, 100);
+    const claimed = (await storage.claim(tenantId, 'channel', 'worker', 101, 1000))!;
+    await Promise.all([
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimed),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            kind: 'image',
+            fileId: 'file-1',
+          },
+        },
+        102,
+      ),
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimed),
+        {
+          kind: 'skipped',
+          skipped: {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            reason: 'too_large',
+          },
+        },
+        102,
+      ),
+    ]);
+    const saved = await storage.read(tenantId, 'channel', claimed.runId);
+    expect(saved?.inboundFiles?.ingested.map((item) => item.externalFileId)).toEqual(['F1']);
+    expect(saved?.inboundFiles?.skipped.map((item) => item.externalFileId)).toEqual(['F2']);
+
+    // Concurrent uploads under a tighter endpoint fileLimit accept one and skip the second.
+    const limitedBase = event('inbound-limit-race', 'actor-2');
+    const limited = {
+      ...limitedBase,
+      admission: {
+        ...limitedBase.admission,
+        files: input.admission.files,
+      },
+    };
+    await storage.admit(limited, 200);
+    const claimedLimited = (await storage.claim(tenantId, 'channel', 'worker-2', 201, 1000))!;
+    await Promise.all([
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimedLimited),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            kind: 'image',
+            fileId: 'file-lim-1',
+          },
+          limits: { maxFiles: 1, maxTotalBytes: 1000 },
+        },
+        202,
+      ),
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimedLimited),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            mediaType: 'text/csv',
+            bytes: 200,
+            kind: 'document',
+            fileId: 'file-lim-2',
+          },
+          limits: { maxFiles: 1, maxTotalBytes: 1000 },
+        },
+        202,
+      ),
+    ]);
+    const savedLimited = await storage.read(tenantId, 'channel', claimedLimited.runId);
+    expect(savedLimited?.inboundFiles?.ingested).toHaveLength(1);
+    expect(savedLimited?.inboundFiles?.skipped).toEqual([
+      expect.objectContaining({ reason: 'total_limit' }),
+    ]);
+
+    // Sealed background file requests bind when fingerprint matches canonical assembled input.
+    const preparedMedia = await storage.prepareExecution(tenantId, fence(claimedLimited), 203);
+    const expectedMediaInput = buildChannelResponseInput(preparedMedia);
+    const expectedFingerprint = digest({
+      model: preparedMedia.agentId,
+      input: expectedMediaInput,
+      background: true,
+      store: true,
+      stream: false,
+    });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: preparedMedia.principal.userId,
+      responseId: 'resp-sealed-bad',
+      requestKey: `channel:${preparedMedia.runId}`,
+      fingerprint: 'bad-fingerprint',
+      agentId: preparedMedia.agentId,
+      requestJSON: JSON.stringify({
+        model: preparedMedia.agentId,
+        input: { sealedFileInput: 'ciphertext' },
+        background: true,
+        store: true,
+        stream: false,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimedLimited), 'resp-sealed-bad', 204),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await mongoose.models.StoredResponse.deleteOne({ responseId: 'resp-sealed-bad' });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: preparedMedia.principal.userId,
+      responseId: 'resp-sealed-ok',
+      requestKey: `channel:${preparedMedia.runId}`,
+      fingerprint: expectedFingerprint,
+      agentId: preparedMedia.agentId,
+      requestJSON: JSON.stringify({
+        model: preparedMedia.agentId,
+        input: { sealedFileInput: 'ciphertext' },
+        background: true,
+        store: true,
+        stream: false,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimedLimited), 'resp-sealed-ok', 205),
+    ).resolves.toMatchObject({
+      execution: { responseId: 'resp-sealed-ok' },
+    });
   }));

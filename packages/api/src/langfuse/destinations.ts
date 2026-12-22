@@ -4,9 +4,9 @@ import {
   allowsCentralTrace,
   hasLangfuseEnvCredentials,
   isLangfuseFanoutEnabled,
+  isLangfuseRunAllowed,
   isLangfuseTenantExportEnabled,
   isLangfuseTracingEnabled,
-  isLangfuseTraceAllowed,
   isLangfuseTraceSampled,
   usesLangfuseMultiTenantRouting,
 } from './policy';
@@ -476,9 +476,12 @@ export async function getLangfuseTraceMessageFields(
     centralTraceExportEnabled = true,
     runId = messageId,
     isTemporary,
+    agentId,
   }: Pick<LangfuseScoreDestinationOptions, 'centralTraceExportEnabled'> & {
     runId?: string;
     isTemporary?: boolean;
+    /** The run's primary agent. A run outside `langfuse.trace.scope` has no trace to score. */
+    agentId?: string | null;
   } = {},
 ): Promise<{
   langfuseCentralTraceExportEnabled?: boolean;
@@ -488,7 +491,7 @@ export async function getLangfuseTraceMessageFields(
 }> {
   const traceId = traceIdForMessage(runId);
   const langfuseSampled =
-    isLangfuseTraceAllowed(appConfig, isTemporary) && isLangfuseTraceSampled(traceId);
+    isLangfuseRunAllowed(appConfig, isTemporary, agentId) && isLangfuseTraceSampled(traceId);
   // The record carries what the run did, so later feedback follows it even
   // after the deployment's protected-trace mode changes.
   centralTraceExportEnabled = allowsCentralTrace(appConfig, centralTraceExportEnabled);
@@ -518,13 +521,24 @@ export async function getFailedTurnTraceFields(
     runId,
     runCreated,
     isTemporary,
-  }: { messageId: string; runId?: string | null; runCreated: boolean; isTemporary?: boolean },
+    agentId,
+  }: {
+    messageId: string;
+    runId?: string | null;
+    runCreated: boolean;
+    isTemporary?: boolean;
+    agentId?: string | null;
+  },
 ): Promise<LangfuseTraceMessageFields> {
   if (!runCreated || typeof runId !== 'string' || runId.length === 0) {
     return {};
   }
   try {
-    return await getLangfuseTraceMessageFields(appConfig, messageId, { runId, isTemporary });
+    return await getLangfuseTraceMessageFields(appConfig, messageId, {
+      runId,
+      isTemporary,
+      agentId,
+    });
   } catch (error) {
     logger.warn('[langfuse] Could not record the failed run trace:', error);
     return {};

@@ -232,6 +232,7 @@ export function getOpenAIConfig(
       promptCacheRetention: options.promptCacheRetention,
       requestIdentity: options.requestIdentity,
       reasoningEfforts: options.reasoningEfforts,
+      silent: options.silent,
       reasoningFormat: getReasoningFormat({
         customFormat: options.customParams?.reasoningFormat,
         isVercel: Boolean(isVercel),

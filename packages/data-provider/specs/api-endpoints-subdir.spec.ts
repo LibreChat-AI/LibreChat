@@ -106,6 +106,100 @@ describe('buildLoginRedirectUrl — subdirectory deployment (BASE_URL = /chat)',
   });
 });
 
+describe('resolveAppUrl', () => {
+  describe('subdirectory deployment (BASE_URL = /chat)', () => {
+    let resolveAppUrl: typeof import('../src/api-endpoints').resolveAppUrl;
+
+    beforeAll(() => {
+      resolveAppUrl = loadModuleWithBase('/chat/').resolveAppUrl;
+    });
+
+    it.each([
+      ['/images/u1/a.png', '/chat/images/u1/a.png'],
+      ['/api/files/download/u1/f1', '/chat/api/files/download/u1/f1'],
+      ['/images/u1/avatar.png?manual=true', '/chat/images/u1/avatar.png?manual=true'],
+      ['/c/new', '/chat/c/new'],
+      ['/', '/chat/'],
+      ['/chatroom/x', '/chat/chatroom/x'],
+    ])('prefixes root-relative %s', (input, expected) => {
+      expect(resolveAppUrl(input)).toBe(expected);
+    });
+
+    it.each([
+      '/chat',
+      '/chat/images/u1/a.png',
+      '/chat?x=1',
+      '/chat#top',
+      'https://cdn.example.com/a.png',
+      '//cdn.example.com/a.png',
+      '/\\evil.example.com',
+      'data:image/png;base64,AAAA',
+      'blob:http://localhost/1234',
+      'assets/logo.svg',
+      '',
+    ])('leaves %s unchanged', (input) => {
+      expect(resolveAppUrl(input)).toBe(input);
+    });
+
+    it('is idempotent', () => {
+      const once = resolveAppUrl('/images/u1/a.png');
+      expect(resolveAppUrl(once)).toBe(once);
+    });
+
+    it('passes through null and undefined', () => {
+      expect(resolveAppUrl(null)).toBeNull();
+      expect(resolveAppUrl(undefined)).toBeUndefined();
+    });
+  });
+
+  it('is a no-op at a root deployment', () => {
+    const { resolveAppUrl } = loadModuleWithBase('/');
+    expect(resolveAppUrl('/images/u1/a.png')).toBe('/images/u1/a.png');
+    expect(resolveAppUrl('/c/new')).toBe('/c/new');
+  });
+
+  it('accepts an explicit base for document redirects and media URLs without double-prefixing', () => {
+    const { resolveAppUrl } = loadModuleWithBase('/chat/');
+    expect(resolveAppUrl('/c/new', '/sub/')).toBe('/sub/c/new');
+    expect(resolveAppUrl('/sub/c/new?q=1', '/sub/')).toBe('/sub/c/new?q=1');
+    expect(resolveAppUrl('/images/u1/a.png', 'https://example.com/sub/')).toBe(
+      'https://example.com/sub/images/u1/a.png',
+    );
+    expect(resolveAppUrl('/sub/images/u1/a.png', 'https://example.com/sub/')).toBe(
+      'https://example.com/sub/images/u1/a.png',
+    );
+    expect(resolveAppUrl('/images/u1/a.png', 'https://example.com/')).toBe(
+      'https://example.com/images/u1/a.png',
+    );
+    expect(resolveAppUrl('/c/new', '/')).toBe('/c/new');
+  });
+
+  it.each([
+    ['/images/u1/avatar.png', '/images', '/images/images/u1/avatar.png'],
+    ['/images/agents/logo.png', '/images', '/images/images/agents/logo.png'],
+    ['/c/new', '/c', '/c/c/new'],
+    ['/api/files/download/u1/f1', '/api', '/api/api/files/download/u1/f1'],
+    ['/api/agents', '/api', '/api/api/agents'],
+    ['/assets/icon.svg', '/assets', '/assets/assets/icon.svg'],
+    ['/images/u1/avatar.png', '/api/chat', '/api/chat/images/u1/avatar.png'],
+    ['/images/u1/avatar.png', '/images/chat', '/images/chat/images/u1/avatar.png'],
+  ])(
+    'resolves %s once when mounted under colliding deployment prefix %s',
+    (input, base, expected) => {
+      const { resolveAppUrl } = loadModuleWithBase('/');
+      expect(resolveAppUrl(input, base)).toBe(expected);
+      expect(resolveAppUrl(expected, base)).toBe(expected);
+    },
+  );
+
+  it('recognizes code output downloads when mounted under a colliding /api base', () => {
+    const { codeOutputDownload } = loadModuleWithBase('/api/');
+    const path = '/api/files/code/download/aaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbb';
+    expect(codeOutputDownload(path, '/api')).toBe(`/api${path}`);
+    expect(codeOutputDownload(`/api${path}`, '/api')).toBe(`/api${path}`);
+  });
+});
+
 describe('buildLoginRedirectUrl — deep subdirectory (BASE_URL = /app/chat)', () => {
   let buildLoginRedirectUrl: typeof import('../src/api-endpoints').buildLoginRedirectUrl;
   let apiBaseUrl: typeof import('../src/api-endpoints').apiBaseUrl;
@@ -136,5 +230,54 @@ describe('buildLoginRedirectUrl — deep subdirectory (BASE_URL = /app/chat)', (
     const result = buildLoginRedirectUrl('/app/chatroom/page', '', '');
     const redirectTo = decodeURIComponent(result.split('redirect_to=')[1]);
     expect(redirectTo).toBe('/app/chatroom/page');
+  });
+});
+
+describe('buildLoginRedirectUrl when deployment base collides with /login', () => {
+  it('composes /login/login when mounted at /login/', () => {
+    const { apiBaseUrl, buildLoginRedirectUrl } = loadModuleWithBase('/login/');
+    expect(apiBaseUrl() + buildLoginRedirectUrl('/login/c/abc123', '', '')).toBe('/login/login');
+    expect(`${apiBaseUrl()}/login/2fa/setup`).toBe('/login/login/2fa/setup');
+  });
+});
+
+describe('isAppPagePath', () => {
+  it.each([
+    '/a/art-1',
+    '/background-sign-in',
+    '/c/new',
+    '/c',
+    '/c?x=1',
+    '/channels/link',
+    '/login/2fa',
+    '/responses/r1/review',
+    '/share/abc',
+    '/forgot-password',
+    '/code/setup/1',
+    '/automations',
+    '/events/connect/slack',
+    '/settings/connections',
+    '/workspace/projects',
+  ])('recognizes %s as a client page', (path) => {
+    const { isAppPagePath } = loadModuleWithBase('/');
+    expect(isAppPagePath(path)).toBe(true);
+  });
+
+  it.each([
+    '/cookbook/c/new',
+    '/chat',
+    '/codex',
+    '/workspace-docs',
+    '/settings',
+    '/settings/profile',
+    '/api/files/x',
+    '/api/ping',
+    '/images/a.png',
+    'c/new',
+    '',
+    '//c/new',
+  ])('does not claim %s', (path) => {
+    const { isAppPagePath } = loadModuleWithBase('/');
+    expect(isAppPagePath(path)).toBe(false);
   });
 });

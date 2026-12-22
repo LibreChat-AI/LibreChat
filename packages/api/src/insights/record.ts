@@ -68,6 +68,24 @@ export function createTurnUsage({
   };
 }
 
+type UsageSettings = { usageStats?: boolean; usageStatsRetentionDays?: number };
+
+/** One recorder per turn, as the deployment's `interface` settings ask. Reads the key only when on. */
+export function createConfiguredTurnUsage(
+  settings: UsageSettings | undefined,
+  { user, isResume }: Pick<Options, 'user' | 'isResume'>,
+  { getSecret, write }: { getSecret: () => string | undefined; write?: UsageWriter },
+): TurnUsage | undefined {
+  return createTurnUsage({
+    enabled: settings?.usageStats,
+    retentionDays: settings?.usageStatsRetentionDays,
+    user,
+    isResume,
+    secret: settings?.usageStats ? getSecret() : undefined,
+    write,
+  });
+}
+
 /** Bind collection to the foreground turn, before any agents or tools are initialized. */
 export function withTurnUsage<T extends { req: ServerRequest; isResume?: boolean }, R>(
   initialize: (params: T & { turnUsage?: TurnUsage }) => R,
@@ -75,14 +93,11 @@ export function withTurnUsage<T extends { req: ServerRequest; isResume?: boolean
 ): (params: T) => R {
   return (params: T) => {
     const { req, isResume } = params;
-    const settings = req.config?.interfaceConfig;
-    const turnUsage = createTurnUsage({
-      ...storage,
-      enabled: settings?.usageStats,
-      retentionDays: settings?.usageStatsRetentionDays,
-      user: req.user,
-      isResume,
-    });
+    const turnUsage = createConfiguredTurnUsage(
+      req.config?.interfaceConfig,
+      { user: req.user, isResume },
+      { getSecret: () => storage.secret, write: storage.write },
+    );
     return initialize({ ...params, turnUsage });
   };
 }

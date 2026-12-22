@@ -6,6 +6,8 @@ export enum QueryKeys {
   discordBinding = 'discordBinding',
   discordGuilds = 'discordGuilds',
   slackWorkspaces = 'slackWorkspaces',
+  slackWorkspaceChannels = 'slackWorkspaceChannels',
+  slackWorkspaceRoutes = 'slackWorkspaceRoutes',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
   agentChannelWorkspaceTarget = 'agentChannelWorkspaceTarget',
   messages = 'messages',
@@ -18,6 +20,7 @@ export enum QueryKeys {
   sharedMessages = 'sharedMessages',
   sharedStartupConfig = 'sharedStartupConfig',
   sharedLinks = 'sharedLinks',
+  conversationImport = 'conversationImport',
   allConversations = 'allConversations',
   archivedConversations = 'archivedConversations',
   pinnedConversations = 'pinnedConversations',
@@ -92,6 +95,9 @@ export enum QueryKeys {
   projectFiles = 'projectFiles',
   projectAvailableFiles = 'projectAvailableFiles',
   projectConversations = 'projectConversations',
+  projectChats = 'projectChats',
+  projectChat = 'projectChat',
+  projectChatStatus = 'projectChatStatus',
   categories = 'categories',
   randomPrompts = 'randomPrompts',
   agentCategories = 'agentCategories',
@@ -151,6 +157,8 @@ export enum QueryKeys {
   artifactView = 'artifactView',
   artifactLink = 'artifactLink',
   publicArtifact = 'publicArtifact',
+  sharedArtifact = 'sharedArtifact',
+  chatArtifacts = 'chatArtifacts',
   /* Skill tree (phase 2 — filesystem-style node view) */
   skillTree = 'skillTree',
   skillNodeContent = 'skillNodeContent',
@@ -194,6 +202,8 @@ export enum QueryKeys {
   fileExclusion = 'fileExclusion',
   conversationPullRequest = 'conversationPullRequest',
   pullRequestConnection = 'pullRequestConnection',
+  integrations = 'integrations',
+  backgroundSignIn = 'backgroundSignIn',
   codeEnvironments = 'codeEnvironments',
   codeSetupAttempt = 'codeSetupAttempt',
   agentQueuedTurns = 'agentQueuedTurns',
@@ -213,6 +223,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  conversationImport = 'conversationImport',
   publishListing = 'publishListing',
   publishListingVersion = 'publishListingVersion',
   moderateListing = 'moderateListing',
@@ -233,6 +244,8 @@ export enum MutationKeys {
   purgeFile = 'purgeFile',
   slackApps = 'slackApps',
   slackWorkspaces = 'slackWorkspaces',
+  slackWorkspaceTest = 'slackWorkspaceTest',
+  slackWorkspaceRoutes = 'slackWorkspaceRoutes',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
   approveCodeSetup = 'approveCodeSetup',
   denyCodeSetup = 'denyCodeSetup',
@@ -335,6 +348,7 @@ export enum MutationKeys {
   labelArtifactVersion = 'labelArtifactVersion',
   /* Skill mutations from the original UI PR — tree/node operations are
    * phase 2 and currently stubbed in the data-service layer. */
+  importGitHubSkill = 'importGitHubSkill',
   createSkillNode = 'createSkillNode',
   updateSkillNode = 'updateSkillNode',
   deleteSkillNode = 'deleteSkillNode',
@@ -358,6 +372,9 @@ export enum MutationKeys {
   moveConversationCodeEnvironment = 'moveConversationCodeEnvironment',
   convoSeen = 'convoSeen',
   convoUnread = 'convoUnread',
+  connectIntegration = 'connectIntegration',
+  setIntegrationDefault = 'setIntegrationDefault',
+  disconnectIntegration = 'disconnectIntegration',
   connectPullRequestAccount = 'connectPullRequestAccount',
   disconnectPullRequestAccount = 'disconnectPullRequestAccount',
 }

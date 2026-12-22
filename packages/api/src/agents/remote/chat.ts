@@ -50,7 +50,6 @@ import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement }
 import { createOwnedToolEndHandler, createToolExecuteHandler } from '../handlers';
 import { createApiModelCallbacks, getMessageFilterPii } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
-import { buildAgentContextAttachmentsByAgentId } from '../attachments';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
 import { createRemoteExecutionContext } from '../authority/context';
 import { stripActivityLabelParts } from '../activityLabels/wiring';
@@ -108,7 +107,6 @@ export interface RemoteChatHelpers {
   isContentTraversalLimitError: typeof isContentTraversalLimitError;
   extractModelParameterContent: typeof extractModelParameterContent;
   contentFilterUninspectableResponse: typeof contentFilterUninspectableResponse;
-  buildAgentContextAttachmentsByAgentId: typeof buildAgentContextAttachmentsByAgentId;
 }
 
 interface ChatRefusal {
@@ -238,7 +236,6 @@ export async function runRemoteChat(
     isContentTraversalLimitError,
     extractModelParameterContent,
     contentFilterUninspectableResponse,
-    buildAgentContextAttachmentsByAgentId,
   },
 ): Promise<void> {
   const { appConfig } = services;
@@ -476,7 +473,6 @@ export async function runRemoteChat(
           logger,
         },
         {
-          buildAgentContextAttachmentsByAgentId: helpers.buildAgentContextAttachmentsByAgentId,
           buildAgentScopedContext: services.buildScopedContext,
           buildInlineMemoryContext: services.buildMemory,
           applyContextToAgent: helpers.applyContextToAgent,

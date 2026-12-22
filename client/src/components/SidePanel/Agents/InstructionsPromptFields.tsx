@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
-import { Label, ControlCombobox } from '@librechat/client';
+import { ScrollText } from 'lucide-react';
 import { Controller, useFormContext } from 'react-hook-form';
+import { EmptyState, ControlCombobox, labelVariants } from '@librechat/client';
 import type {
   TPromptGroup,
   PromptSelection,
@@ -27,6 +28,7 @@ import { PromptSourceBadge } from '~/components/Prompts/display';
 import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import Preview from './Preview';
+import { cn } from '~/utils';
 
 export const fieldWrapperClass =
   'flex h-9 items-center rounded-lg border border-border-light bg-surface-secondary px-3 text-sm text-text-secondary';
@@ -173,7 +175,7 @@ function VersionSelect({
     );
   } else if (revisionsData.revisions.length === 0) {
     content = (
-      <div className={fieldWrapperClass}>{localize('com_agents_instructions_prompt_empty')}</div>
+      <EmptyState icon={ScrollText} title={localize('com_agents_instructions_prompt_empty')} />
     );
   } else {
     content = (
@@ -200,9 +202,12 @@ function VersionSelect({
   return (
     <>
       <div className="flex min-w-0 flex-col">
-        <Label id="instructions-prompt-version-label" variant="section" className="mb-1 block">
+        <span
+          id="instructions-prompt-version-label"
+          className={cn(labelVariants({ variant: 'section' }), 'mb-1 block')}
+        >
           {localize('com_agents_instructions_prompt_version_label')}
-        </Label>
+        </span>
         {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
         <div role="group" aria-labelledby="instructions-prompt-version-label" className="min-w-0">
           {content}
@@ -310,9 +315,10 @@ export default function InstructionsPromptFields() {
           );
         } else if (visibleGroups.length === 0) {
           groupField = (
-            <div className={fieldWrapperClass}>
-              {localize('com_agents_instructions_prompt_empty')}
-            </div>
+            <EmptyState
+              icon={ScrollText}
+              title={localize('com_agents_instructions_prompt_empty')}
+            />
           );
         } else {
           // A missing link still gets the combobox, so the user can pick a replacement.
@@ -347,9 +353,12 @@ export default function InstructionsPromptFields() {
         return (
           <div className="flex flex-col gap-2">
             <div className="flex min-w-0 flex-col">
-              <Label id="instructions-prompt-group-label" variant="section" className="mb-1 block">
+              <span
+                id="instructions-prompt-group-label"
+                className={cn(labelVariants({ variant: 'section' }), 'mb-1 block')}
+              >
                 {localize('com_ui_prompt')}
-              </Label>
+              </span>
               {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
               <div role="group" aria-labelledby="instructions-prompt-group-label">
                 {groupField}

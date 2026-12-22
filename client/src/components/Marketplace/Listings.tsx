@@ -9,6 +9,7 @@ import {
   TableCell,
   TableHead,
   TableHeader,
+  SectionIcons,
 } from '@librechat/client';
 import type { ListingKind, TListingSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -28,7 +29,7 @@ export function Featured({ items, origin }: { items: TListingSummary[]; origin: 
       {items.map((listing) => (
         <div role="listitem" key={listing.id} className="min-w-0">
           <Tile
-            icon={KINDS[listing.kind].icon}
+            icon={SectionIcons[KINDS[listing.kind].section]}
             title={listing.card.name}
             /* A listing without a summary still says what it is. */
             description={listing.card.summary || localize(KINDS[listing.kind].one)}
@@ -64,7 +65,7 @@ export function Title({
   meta?: ReactNode;
   children: ReactNode;
 }) {
-  const { icon: Icon } = KINDS[kind];
+  const Icon = SectionIcons[KINDS[kind].section];
   return (
     <div className="flex min-w-0 items-center gap-3">
       <span className="border-border-light text-text-secondary flex size-9 shrink-0 items-center justify-center rounded-lg border">

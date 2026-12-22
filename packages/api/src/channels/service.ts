@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import {
   channelConfigSchema,
+  CHANNEL_THREAD_CONTEXTS,
   channelGatewayWirePolicySchema,
   CHANNEL_GATEWAY_POLICY_VERSION,
 } from 'librechat-data-provider';
@@ -52,6 +53,7 @@ const createInput = z
   .object({
     type: z.literal('slack'),
     credentialMode: z.enum(['shared', 'per_user']),
+    threadContext: z.enum(CHANNEL_THREAD_CONTEXTS).optional(),
   })
   .strict();
 const activateInput = z
@@ -66,6 +68,7 @@ const activateInput = z
   })
   .strict();
 const statusInput = z.object({ status: z.literal('disabled') }).strict();
+const threadContextInput = z.object({ threadContext: z.enum(CHANNEL_THREAD_CONTEXTS) }).strict();
 const modeInput = z
   .object({ credentialMode: z.enum(['shared', 'per_user']), revision: identifier })
   .strict();
@@ -81,6 +84,7 @@ export function publicChannel(
   | 'type'
   | 'status'
   | 'credentialMode'
+  | 'threadContext'
   | 'revision'
   | 'workspaceId'
   | 'slack'
@@ -95,6 +99,7 @@ export function publicChannel(
     type: channel.type,
     status: channel.status,
     credentialMode: channel.credentialMode,
+    threadContext: channel.threadContext,
     revision: channel.revision,
     workspaceId: channel.workspaceId,
     slack: channel.slack,
@@ -213,6 +218,7 @@ export function createChannelHandlers(deps: ChannelDependencies): {
       type: 'slack',
       status: 'pending_install',
       credentialMode: parsed.data.credentialMode,
+      threadContext: parsed.data.threadContext,
       revision: nanoid(),
     });
     res.status(201).json(publicChannel(channel));
@@ -244,6 +250,21 @@ export function createChannelHandlers(deps: ChannelDependencies): {
         return;
       }
       res.json(publicChannel(disabled));
+      return;
+    }
+    const context = threadContextInput.safeParse(req.body);
+    if (context.success) {
+      // The revision stays: it would end every account link, and whose account is used is the same.
+      const updated = await deps.db.updateAgentChannel(
+        channel.channelId,
+        channel.createdBy,
+        context.data,
+      );
+      if (!updated) {
+        res.status(409).json({ error: 'channel_changed' });
+        return;
+      }
+      res.json(publicChannel(updated));
       return;
     }
     if (channel.workspaceId) {

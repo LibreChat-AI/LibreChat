@@ -1,6 +1,7 @@
 import { useAtom } from 'jotai';
 import { Dropdown } from '@librechat/client';
 import { fontSizeAtom } from '~/store/fontSize';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 export default function FontSizeSelector() {
@@ -22,8 +23,7 @@ export default function FontSizeSelector() {
   const labelId = 'font-size-selector-label';
 
   return (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <div id={labelId}>{localize('com_nav_font_size')}</div>
+    <Row id={labelId} label={localize('com_nav_font_size')}>
       <Dropdown
         value={fontSize}
         options={options}
@@ -33,6 +33,6 @@ export default function FontSizeSelector() {
         className="z-50"
         aria-labelledby={labelId}
       />
-    </div>
+    </Row>
   );
 }

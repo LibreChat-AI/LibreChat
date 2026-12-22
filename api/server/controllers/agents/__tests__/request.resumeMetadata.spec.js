@@ -310,6 +310,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
+  withContextAnchorRead: jest.requireActual('@librechat/api').withContextAnchorRead,
   withInputModel: jest.requireActual('@librechat/api').withInputModel,
   inputForStream: jest.requireActual('@librechat/api').inputForStream,
   savePrivateTextErrorTurn: (...args) =>
@@ -1553,6 +1554,7 @@ describe('ResumableAgentController resume metadata', () => {
       if (source === 'database') {
         expect(mockGetConvo).toHaveBeenCalledWith('user-123', conversationId, {
           omitMessages: true,
+          contextAnchor: true,
         });
       } else {
         expect(mockGetConvo).not.toHaveBeenCalled();
@@ -5143,7 +5145,7 @@ describe('ResumableAgentController resume metadata', () => {
         isCreatedByUser: true,
       };
       const client = {
-        options: {},
+        options: { agent: { id: 'agent_saved' } },
         sendMessage: jest.fn(async (_text, options) => {
           options.onStart(serverUserMessage, 'server-response-uuid');
           client.run = {};
@@ -5167,6 +5169,7 @@ describe('ResumableAgentController resume metadata', () => {
         messageId: 'server-user_',
         runId: 'server-response-uuid',
         runCreated: true,
+        agentId: 'agent_saved',
         isTemporary: false,
       });
       expect(errorRow).toMatchObject({ error: true, isCreatedByUser: false, ...traceFields });
@@ -6810,6 +6813,53 @@ describe('ResumableAgentController resume metadata', () => {
       );
     },
   );
+
+  it.each([
+    [
+      'with stableContext on',
+      { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      { omitMessages: true, contextAnchor: true },
+    ],
+    ['with stableContext off', {}, { omitMessages: true }],
+  ])('reads the stored conversation %s', async (_label, config, expectedOptions) => {
+    mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
+    const storedConversation = {
+      conversationId: 'conversation-123',
+      user: 'user-123',
+      createdAt: '2026-06-07T00:00:00.000Z',
+      contextAnchor: [{ key: 'project', value: 'P' }],
+    };
+    mockGetConvo.mockResolvedValue(storedConversation);
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: 'Follow-up.',
+        messageId: 'user-msg',
+        clientRequestId: 'req-abc',
+        conversationId: 'conversation-123',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config,
+    };
+    const res = {
+      headersSent: true,
+      json: jest.fn(),
+      status: jest.fn(() => res),
+      set: jest.fn(),
+    };
+
+    await AgentController(
+      req,
+      res,
+      jest.fn(),
+      jest.fn().mockRejectedValue(new Error('stop before tool loading')),
+      null,
+    );
+
+    expect(mockGetConvo).toHaveBeenCalledWith('user-123', 'conversation-123', expectedOptions);
+    expect(req.resolvedConversation).toBe(storedConversation);
+    expect(req.conversationCreatedAt).toBe('2026-06-07T00:00:00.000Z');
+  });
 
   it('retains terminal metadata for the first event in an empty bound actor thread', async () => {
     const expiredAt = new Date(Date.now() + 60_000);

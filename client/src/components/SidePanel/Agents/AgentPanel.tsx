@@ -43,19 +43,20 @@ import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
+  createProviderOption,
+  getAvailableAgentSelection,
+  getDefaultAgentFormValues,
+  getInitialAgentSelection,
+  getApiErrorAgentIds,
+  getApiErrorMessage,
+} from '~/utils';
+import {
   useCreateAgentMutation,
   useUpdateAgentMutation,
   useGetAgentByIdQuery,
   useGetExpandedAgentByIdQuery,
   useUploadAgentAvatarMutation,
 } from '~/data-provider';
-import {
-  createProviderOption,
-  getAvailableAgentSelection,
-  getDefaultAgentFormValues,
-  getApiErrorAgentIds,
-  getApiErrorMessage,
-} from '~/utils';
 import {
   isRestrictedInstructionsPrompt,
   getInstructionsPromptErrorCode,
@@ -85,6 +86,7 @@ import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
+import { getSupportContactErrors } from './Advanced/SupportContact';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
@@ -680,6 +682,7 @@ export default function AgentPanel() {
     reset,
     getValues,
     setValue,
+    setError,
     resetField,
     formState: { dirtyFields, errors, isSubmitted },
   } = methods;
@@ -865,13 +868,14 @@ export default function AgentPanel() {
       return;
     }
 
+    const initialSelection = getInitialAgentSelection(storedSelection, providerEndpoints, models);
     const selectedModel = getValues('model') ?? '';
 
-    if (storedSelection.provider !== selectedProvider) {
-      setValue('provider', createProviderOption(storedSelection.provider));
+    if (initialSelection.provider !== selectedProvider) {
+      setValue('provider', createProviderOption(initialSelection.provider));
     }
-    if (storedSelection.model !== selectedModel) {
-      setValue('model', storedSelection.model);
+    if (initialSelection.model !== selectedModel) {
+      setValue('model', initialSelection.model);
     }
   }, [
     current_agent_id,
@@ -1012,6 +1016,25 @@ export default function AgentPanel() {
       if (!selectionReady) {
         return 'stopped';
       }
+      const supportContactErrors = getSupportContactErrors(data.support_contact, localize);
+      if (supportContactErrors.name != null || supportContactErrors.email != null) {
+        if (supportContactErrors.name != null) {
+          setError('support_contact.name', {
+            type: 'minLength',
+            message: supportContactErrors.name,
+          });
+        }
+        if (supportContactErrors.email != null) {
+          setError('support_contact.email', {
+            type: 'validate',
+            message: supportContactErrors.email,
+          });
+        }
+        if (!workspace) {
+          setActivePanel(Panel.advanced);
+        }
+        return 'stopped';
+      }
       const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
 
       /** A persisted agent whose expanded query hasn't resolved (or failed) carries no
@@ -1121,9 +1144,12 @@ export default function AgentPanel() {
       models,
       isProviderReady,
       selectionReady,
+      setActivePanel,
+      setError,
       update,
       showToast,
       startupConfig,
+      workspace,
       localize,
     ],
   );

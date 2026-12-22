@@ -29,7 +29,7 @@ spec:
     - host: {{ required "channelGateway.ingress.host is required when its ingress is enabled" $ingress.host | quote }}
       http:
         paths:
-          {{- range list "/slack/events" "/slack/interactions" }}
+          {{- range list "/slack/events" "/slack/interactions" "/slack/commands" }}
           - path: {{ . }}
             pathType: Prefix
             backend:

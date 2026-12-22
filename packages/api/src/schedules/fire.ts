@@ -325,6 +325,7 @@ export async function fireSchedule(
     // Re-check the owner's live schedule permission: a role that lost
     // SCHEDULES access after the schedule was created must stop firing.
     if (!(await deps.hasScheduleAccess(user))) {
+      await deps.onAccessLost?.(user);
       await methods.disableSchedule(schedule.id, 'permission_revoked', claimToken);
       await advance();
       return { fired: false, skipped: 'permission_revoked' as const };
@@ -344,6 +345,19 @@ export async function fireSchedule(
       );
       await advance();
       return { fired: false, skipped: 'terms_not_accepted' as const };
+    }
+
+    // The owner's stored sign-in is missing or ended. Only they can renew it, so the schedule is
+    // turned off and says why. A store or provider outage throws, and the occurrence is retried.
+    if (await deps.isSignInRequired?.(user)) {
+      if (options?.manual) {
+        // The owner is looking at the answer, so there is nothing to turn off.
+        await releaseManualLease();
+        return { fired: false, skipped: 'sign_in_required' as const };
+      }
+      await methods.disableSchedule(schedule.id, 'sign_in_required', claimToken);
+      await advance();
+      return { fired: false, skipped: 'sign_in_required' as const };
     }
 
     // The owner-config generation this occurrence was CLAIMED under, stamped onto every

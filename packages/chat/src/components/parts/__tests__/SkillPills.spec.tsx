@@ -45,7 +45,7 @@ describe('SkillPills', () => {
     expect(items[0]).toHaveAttribute('data-skill-source', 'always-apply');
   });
 
-  it('renders the pin-icon variant for always-apply (no ScrollText)', () => {
+  it('renders the pin-icon variant for always-apply (no skills icon)', () => {
     const { container: alwaysApply } = render(
       <SkillPills skills={['legal']} source="always-apply" />,
     );
@@ -57,7 +57,7 @@ describe('SkillPills', () => {
     const manualSvg = manual.querySelector('svg');
     expect(alwaysApplySvg).toBeTruthy();
     expect(manualSvg).toBeTruthy();
-    // Pin vs. ScrollText have distinct lucide class names, but both use the
+    // Pin vs. the skills icon have distinct lucide class names, but both use the
     // same semantic informational color.
     expect(alwaysApplySvg?.getAttribute('class')).toContain('lucide-pin');
     expect(manualSvg?.getAttribute('class')).not.toContain('lucide-pin');

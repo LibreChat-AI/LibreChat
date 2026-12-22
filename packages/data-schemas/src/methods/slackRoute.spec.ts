@@ -399,6 +399,20 @@ describe('workspace routing and live channel authority', () => {
       expect((await channels.getAgentChannelMetadata('binding-a'))?.status).toBe('active');
     }));
 
+  it('lists the workspace default first even when it was set after a page of channel routes', async () =>
+    scoped(async () => {
+      const workspaceId = await install();
+      await binding(workspaceId);
+      expect((await assign(workspaceId, 'binding-a', 'C1')).ok).toBe(true);
+      expect((await assign(workspaceId, 'binding-a', 'C2')).ok).toBe(true);
+      expect((await assign(workspaceId, 'binding-a')).ok).toBe(true);
+      const first = await routes.listForWorkspace(workspaceId, undefined, 1);
+      expect(first.routes.map((route) => route.externalChannelId)).toEqual([undefined, 'C1']);
+      const second = await routes.listForWorkspace(workspaceId, first.next, 1);
+      expect(second.routes.map((route) => route.externalChannelId)).toEqual(['C2']);
+      expect(second.next).toBeUndefined();
+    }));
+
   const adminId = '000000000000000000000001';
   const managerId = '000000000000000000000002';
   const otherId = '000000000000000000000003';

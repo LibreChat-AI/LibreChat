@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { CHANNEL_THREAD_CONTEXTS } from 'librechat-data-provider';
 import type { AgentChannel } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
@@ -27,6 +28,7 @@ export function createAgentChannelModel(
         required: true,
       },
       credentialMode: { type: String, enum: ['shared', 'per_user'], required: true },
+      threadContext: { type: String, enum: CHANNEL_THREAD_CONTEXTS },
       revision: { type: String, required: true },
       workspaceId: String,
       slack: { teamId: String, appId: String, botUserId: String },
@@ -40,6 +42,11 @@ export function createAgentChannelModel(
   schema.index({ channelId: 1 }, { unique: true });
   schema.index({ tenantId: 1, agentId: 1 });
   schema.index({ tenantId: 1, createdBy: 1 });
+  schema.index(
+    /* Serves status lookups and the paged workspace agent list (active, oldest first). */
+    { tenantId: 1, workspaceId: 1, status: 1, _id: 1 },
+    { partialFilterExpression: { workspaceId: { $type: 'string' } } },
+  );
   schema.index({ status: 1, _id: 1 });
   schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);

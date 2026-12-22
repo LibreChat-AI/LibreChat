@@ -697,3 +697,19 @@
     transition: none;
   }
 }
+
+/* Concentric inset from a Chip's outer border edge to its nested xs IconButton,
+   used by `rounded-theme-control-inset` (`max(0px, outerRadius - inset)`). */
+[data-chip-size='sm'] {
+  --theme-control-inset: calc(0.125rem + 1px);
+}
+
+[data-chip-size='md'] {
+  --theme-control-inset: calc(0.25rem + 1px);
+}
+
+[data-chip-size='theme'] {
+  --theme-control-inset: calc(
+    (var(--theme-control-height, 2.25rem) - max(calc(var(--spacing, 0.25rem) * 6), 24px)) / 2
+  );
+}

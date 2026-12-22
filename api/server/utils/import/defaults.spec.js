@@ -24,6 +24,7 @@ const {
   pickFirstConfiguredModel,
   resolveImportDefaultModel,
   resolveImportDefaultEndpoint,
+  resolveImportEndpoint,
   FALLBACK_MODEL_BY_ENDPOINT,
 } = require('./defaults');
 
@@ -233,6 +234,105 @@ describe('resolveImportDefaultEndpoint', () => {
     expect(result).toEqual({
       endpoint: EModelEndpoint.openAI,
       model: openAISettings.model.default,
+    });
+  });
+});
+
+describe('resolveImportEndpoint', () => {
+  it('keeps the preferred endpoint and its configured models when served', async () => {
+    mockGetEndpointsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.openAI]: {},
+      'my-custom': {},
+    });
+    mockGetModelsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.openAI]: ['gpt-5', 'gpt-4o'],
+    });
+
+    const result = await resolveImportEndpoint({
+      preferredEndpoint: EModelEndpoint.openAI,
+      requestUserId: 'user-1',
+    });
+
+    expect(result).toEqual({
+      endpoint: EModelEndpoint.openAI,
+      model: 'gpt-5',
+      configuredModels: ['gpt-5', 'gpt-4o'],
+    });
+  });
+
+  it('falls back to a served custom endpoint and skips agents and retired endpoints when preferred is unavailable', async () => {
+    mockGetEndpointsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.agents]: {},
+      assistants: {},
+      'my-custom': { type: 'custom' },
+    });
+    mockGetModelsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.openAI]: ['gpt-4o'],
+      'my-custom': ['custom-model-1'],
+    });
+
+    const result = await resolveImportEndpoint({
+      preferredEndpoint: EModelEndpoint.openAI,
+      requestUserId: 'user-1',
+    });
+
+    expect(result).toEqual({
+      endpoint: 'my-custom',
+      model: 'custom-model-1',
+      configuredModels: ['custom-model-1'],
+    });
+  });
+
+  it('still falls back to a served custom endpoint when modelsConfig lists no models for it', async () => {
+    mockGetEndpointsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.agents]: {},
+      'my-custom': { type: 'custom' },
+    });
+    mockGetModelsConfig.mockResolvedValueOnce({});
+
+    const result = await resolveImportEndpoint({
+      preferredEndpoint: EModelEndpoint.openAI,
+      requestUserId: 'user-1',
+    });
+
+    expect(result).toEqual({
+      endpoint: 'my-custom',
+      model: openAISettings.model.default,
+    });
+  });
+
+  it('falls back to agents only when it is the sole served endpoint', async () => {
+    mockGetEndpointsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.agents]: {},
+    });
+    mockGetModelsConfig.mockResolvedValueOnce({});
+
+    const result = await resolveImportEndpoint({
+      preferredEndpoint: EModelEndpoint.openAI,
+      requestUserId: 'user-1',
+    });
+
+    expect(result).toEqual({
+      endpoint: EModelEndpoint.agents,
+      model: openAISettings.model.default,
+    });
+  });
+
+  it('keeps the preferred endpoint when getEndpointsConfig fails', async () => {
+    mockGetEndpointsConfig.mockRejectedValueOnce(new Error('boom'));
+    mockGetModelsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.anthropic]: ['claude-sonnet-4'],
+    });
+
+    const result = await resolveImportEndpoint({
+      preferredEndpoint: EModelEndpoint.anthropic,
+      requestUserId: 'user-1',
+    });
+
+    expect(result).toEqual({
+      endpoint: EModelEndpoint.anthropic,
+      model: 'claude-sonnet-4',
+      configuredModels: ['claude-sonnet-4'],
     });
   });
 });

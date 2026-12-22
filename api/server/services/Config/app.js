@@ -8,6 +8,7 @@ const {
   applySlackWorkspaceEnvironment,
   applyLogoEnvironment,
   applyLoadedConfig,
+  stageToolApprovalHooks,
   clearMcpConfigCache,
   createCodeEnvironmentRegistry,
   createConfigCacheInvalidation,
@@ -50,12 +51,14 @@ const loadBaseConfig = async (mode) => {
     adminIncluded: config.includedTools,
     directory: paths.structuredTools,
   });
-  return AppService({
+  const appConfig = await AppService({
     config: applyLogoEnvironment(applySlackWorkspaceEnvironment(config, process.env), process.env),
     paths,
     systemTools,
     expandCustomEndpoint,
   });
+  await stageToolApprovalHooks(appConfig, { mode, basePath: paths.root });
+  return appConfig;
 };
 
 const appConfigService = createAppConfigService({

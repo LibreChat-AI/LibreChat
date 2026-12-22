@@ -69,6 +69,7 @@ import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
+import { readChatTurnState } from '../chat/state';
 import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
 import { withTimeout } from '~/utils/promise';
@@ -873,6 +874,7 @@ export function createResponseExecutionRuntime(
                   discoveredToolNames: getRunDiscoveredTools(input.run),
                   responseParentMessageId,
                 },
+                heldCredits: readChatTurnState(request).heldCredits,
               },
             });
           },
@@ -979,10 +981,10 @@ export function createResponseExecutionRuntime(
       return createAnswerPreview({
         intervalMs: settings.data.intervalMs,
         prefix: prior ? responseOutputText(prior) : '',
-        write: async (preview, previewLength, previewActivity) => {
+        write: async (preview, previewLength, previewActivity, previewTasks) => {
           await jobs.updateMetadata?.(
             responseId,
-            { preview, previewLength, previewActivity },
+            { preview, previewLength, previewActivity, previewTasks },
             execution.createdAt,
           );
         },

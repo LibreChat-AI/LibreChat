@@ -3,7 +3,12 @@ import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ConnectionError, PermissionBits } from 'librechat-data-provider';
-import { logger, tenantStorage, createConnections } from '@librechat/data-schemas';
+import {
+  logger,
+  tenantStorage,
+  createConnections,
+  createIntegrationAccounts,
+} from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { Connections } from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
@@ -138,6 +143,105 @@ describe('adding a GitHub token connection', () => {
     res = await request(build()).post('/tokens').send({ token: TOKEN });
     expect(res.status).toBe(503);
     expect(await mongoose.models.AgentEventConnection.countDocuments({})).toBe(0);
+  });
+});
+
+describe('a GitHub token connection backed by an integration account', () => {
+  it("asks GitHub with the account's current token, once per account, and ends with the account", async () => {
+    const saved = await tenantStorage.run({ tenantId: TENANT }, () =>
+      createIntegrationAccounts(mongoose).upsert({
+        user: OWNER,
+        provider: 'github',
+        account: { id: '42' },
+        client: 'oauth_app',
+        features: { events: true },
+      }),
+    );
+    if (!saved.ok) throw new Error('Account setup failed');
+    const integration = saved.value.id;
+    let current: string | null = 'account-token-1';
+    const handlers = createTokenHandlers({
+      connections,
+      integrationToken: async (_user, id) =>
+        id === integration
+          ? { ok: true, token: 'account-token-1' }
+          : { ok: false, error: { code: 'unusable' } },
+      getAppConfig: async () => config,
+      env: {},
+      providers: { get: () => ({ admit: () => null, tokens: hooks }) },
+      sharing,
+      nudge,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      (req as Request & { user: unknown }).user = { id: OWNER, role: 'USER', tenantId: TENANT };
+      tenantStorage.run({ tenantId: TENANT }, next);
+    });
+    app.post('/tokens', handlers.create as unknown as express.RequestHandler);
+
+    const refused = await request(app).post('/tokens').send({ integration: 'acct-other' });
+    expect(refused.status).toBe(400);
+    expect(refused.body.code).toBe(ConnectionError.integration);
+
+    const [made, again] = await Promise.all(
+      [1, 2].map(() => request(app).post('/tokens').send({ integration })),
+    );
+    expect(made.status).toBe(201);
+    expect(made.body).toMatchObject({ kind: 'github_token', integration });
+    expect(hooks.account).toHaveBeenCalledWith('account-token-1');
+    expect(again.body.id).toBe(made.body.id);
+
+    const store = createTokenStore({
+      connections,
+      subscriptions: { listening: async () => [] },
+      watches: { labels: async () => [] },
+      integration: async () => current,
+      env: {},
+    });
+    // The token is read from the account each time, so a refreshed one is used.
+    current = 'account-token-2';
+    await expect(store.held(made.body.id, 'github.com')).resolves.toMatchObject({
+      token: 'account-token-2',
+    });
+    current = null;
+    await connections.bump(made.body.id);
+    const other = await request(app).post('/tokens').send({ token: TOKEN });
+    await connections.bump(other.body.id);
+    await expect(store.held(made.body.id, 'github.com')).resolves.toBeNull();
+    expect(await connections.pending(1)).toEqual([other.body.id]);
+
+    // A legacy link keeps its original token in storage, but uses the account grant.
+    await tenantStorage.run({ tenantId: TENANT }, async () => {
+      await connections.remove(made.body.id);
+      await connections.linkIntegration(other.body.id, integration, OWNER);
+    });
+    current = 'account-token-3';
+    const reused = await request(app).post('/tokens').send({ integration });
+    expect(reused.body.id).toBe(other.body.id);
+    await expect(store.held(other.body.id, 'github.com')).resolves.toMatchObject({
+      token: current,
+    });
+    current = null;
+    // A transient failure keeps withdrawal retryable before the account is removed.
+    config = null;
+    hooks.reconcile.mockResolvedValueOnce(false);
+    await expect(
+      tenantStorage.run({ tenantId: TENANT }, () => handlers.release(OWNER, integration)),
+    ).rejects.toThrow('GitHub webhook removal is pending');
+    await expect(
+      tenantStorage.run({ tenantId: TENANT }, () => handlers.release(OWNER, integration)),
+    ).resolves.toBe(1);
+    config = allowing(['github_token']);
+    const raced = await request(app).post('/tokens').send({ integration });
+    expect(raced.status).toBe(400);
+    expect(
+      await mongoose.models.AgentEventConnection.countDocuments({ integration, status: 'active' }),
+    ).toBe(0);
+    await expect(store.held(other.body.id, 'github.com')).resolves.toMatchObject({
+      token: '',
+      connection: { removing: true },
+    });
   });
 });
 

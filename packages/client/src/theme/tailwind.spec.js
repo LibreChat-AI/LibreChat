@@ -231,6 +231,7 @@ describe('LibreChat Tailwind preset', () => {
       ['p-theme-normal', '--theme-space-normal', defaultAppearance.spaceNormal],
       ['p-theme-control-touch', '--theme-control-height', defaultAppearance.controlHeight],
       ['rounded-theme-control', '--theme-control-radius', defaultAppearance.controlRadius],
+      ['rounded-theme-control-inset', '--theme-control-radius', defaultAppearance.controlRadius],
       [
         'rounded-theme-control-round',
         '--theme-round-control-radius',
@@ -432,7 +433,7 @@ describe('LibreChat Tailwind preset', () => {
       menuPanelRadius: 'radiusXl',
       compactPanelRadius: 'radiusLg',
       composerActionRadius: 'roundControlRadius',
-      authControlRadius: 'radius2xl',
+      authControlRadius: 'radiusXl',
       authActionHeight: 'buttonHeight',
       authActionRadius: 'radiusLg',
       checkboxRadius: 'radiusSm',

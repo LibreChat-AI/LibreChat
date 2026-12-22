@@ -130,13 +130,19 @@ jest.mock('react-router-dom', () => ({
 }));
 
 test('renders login form', () => {
-  const { getByLabelText, getByRole } = setup();
+  const { getByLabelText, getByRole, getByText } = setup();
   expect(getByLabelText(/email/i)).toBeInTheDocument();
   expect(getByLabelText(/password/i)).toBeInTheDocument();
   expect(getByTestId(document.body, 'login-button')).toBeInTheDocument();
   expect(getByRole('link', { name: /Sign up/i })).toBeInTheDocument();
   expect(getByRole('link', { name: /Sign up/i })).toHaveAttribute('href', '/register');
-  expect(getByRole('link', { name: /Continue with Google/i })).toBeInTheDocument();
+  const divider = getByText(/^or$/i);
+  expect(getByTestId(document.body, 'login-button').compareDocumentPosition(divider)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  expect(
+    divider.compareDocumentPosition(getByRole('link', { name: /Continue with Google/i })),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(getByRole('link', { name: /Continue with Google/i })).toHaveAttribute(
     'href',
     'mock-server/oauth/google',
@@ -257,11 +263,8 @@ describe('OAuth rejection redirects', () => {
   });
 
   test.each([
-    [
-      'auth_rate_limited',
-      'Too many login attempts in a short amount of time. Please try again later.',
-    ],
-    ['auth_banned', 'Your account has been temporarily banned due to violations of our service.'],
+    ['auth_rate_limited', 'Too many attempts. Try again in a few minutes.'],
+    ['auth_banned', 'This account is suspended.'],
     ['auth_failed', 'Authentication failed. Please check your login method and try again.'],
   ])('surfaces a localized toast for %s and clears the query', async (code, message) => {
     enterAt(`?redirect=false&error=${code}`);
@@ -286,23 +289,22 @@ describe('OAuth rejection redirects', () => {
   );
 });
 
-test('renders login error alert below the login form so inputs stay stationary', () => {
+test('states wrong credentials above the sign-in options and marks the password invalid', () => {
   const spy = jest.spyOn(authContext, 'useAuthContext').mockReturnValue({
     error: 'com_auth_error_login',
     setError: jest.fn(),
     login: jest.fn(),
   } as unknown as ReturnType<typeof authContext.useAuthContext>);
 
-  const { getByRole, getByText } = setup();
+  const { getByRole, getByText, getByLabelText } = setup();
   const form = getByRole('form', { name: /Login form/i });
-  const alert = getByText(/Unable to login with the information provided/i).closest(
-    '[role="alert"]',
-  );
+  const alert = getByText('Wrong email or password.').closest('[role="alert"]');
 
   expect(alert).toBeInTheDocument();
   expect(
-    form.compareDocumentPosition(alert as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    form.compareDocumentPosition(alert as Node) & Node.DOCUMENT_POSITION_PRECEDING,
   ).toBeTruthy();
+  expect(getByLabelText(/^password$/i)).toHaveAttribute('aria-invalid', 'true');
 
   spy.mockRestore();
 });

@@ -5227,4 +5227,93 @@ describe('Code Process', () => {
       ]);
     });
   });
+
+  describe('generated file delivery-path resolution', () => {
+    it.each([
+      ['chart.png', 'image/png', 'provider', true, null],
+      ['report.pdf', 'application/pdf', 'provider', false, null],
+      ['bundle.zip', 'application/zip', 'none', false, null],
+      ['table.csv', 'text/csv', 'none', false, null],
+      ['notes.txt', 'text/plain', 'text', false, 'extracted plain text'],
+      ['large.txt', 'text/plain', 'none', false, null],
+      ['large.json', 'application/json', 'none', false, null],
+    ])(
+      'resolves %s (%s) to llmDeliveryPath "%s"',
+      async (name, mimeType, expectedPath, isImage, extractedText) => {
+        const buffer = Buffer.from('generated-content');
+        getStrategyFunctions.mockReturnValue({
+          saveBuffer: jest.fn().mockResolvedValue(`/uploads/${name}`),
+        });
+        convertImage.mockResolvedValue({
+          filepath: `/images/${name}`,
+          bytes: buffer.length,
+          width: 100,
+          height: 100,
+          sha256: 'img-sha',
+        });
+        determineFileType.mockResolvedValue({ mime: mimeType });
+        mockExtractCodeArtifactText.mockResolvedValue(extractedText);
+
+        const result = await processCodeOutput({
+          ...baseParams,
+          name,
+          preparedBuffer: buffer,
+        });
+
+        expect(result.file.llmDeliveryPath).toBe(expectedPath);
+        if (isImage) {
+          expect(result.file.type).toBe('image/webp');
+        } else {
+          expect(result.file.type).toBe(mimeType);
+        }
+      },
+    );
+
+    it('keeps deferred office-preview outputs on tool-only delivery rather than text', async () => {
+      const buffer = Buffer.from('docx-bytes');
+      getStrategyFunctions.mockReturnValue({
+        saveBuffer: jest.fn().mockResolvedValue('/uploads/report.docx'),
+      });
+      determineFileType.mockResolvedValue({
+        mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      });
+      mockHasOfficeHtmlPath.mockReturnValueOnce(true);
+
+      const result = await processCodeOutput({
+        ...baseParams,
+        name: 'report.docx',
+        preparedBuffer: buffer,
+      });
+
+      expect(result.file.llmDeliveryPath).toBe('none');
+      expect(result.file.status).toBe('pending');
+    });
+
+    it('honors endpoint defaultLLMDeliveryPath overrides on generated code outputs', async () => {
+      const buffer = Buffer.from('%PDF-1.4');
+      getStrategyFunctions.mockReturnValue({
+        saveBuffer: jest.fn().mockResolvedValue('/uploads/report.pdf'),
+      });
+      determineFileType.mockResolvedValue({ mime: 'application/pdf' });
+
+      const result = await processCodeOutput({
+        ...baseParams,
+        req: {
+          ...mockReq,
+          config: {
+            ...mockReq.config,
+            fileConfig: {
+              endpoints: {
+                agents: { defaultLLMDeliveryPath: { overrides: { 'application/pdf': 'none' } } },
+              },
+            },
+          },
+        },
+        name: 'report.pdf',
+        preparedBuffer: buffer,
+      });
+
+      expect(result.file.llmDeliveryPath).toBe('none');
+    });
+  });
 });

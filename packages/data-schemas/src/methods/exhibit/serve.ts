@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import type { ArtifactStorage, ArtifactKind } from '~/types/exhibit';
 import type { ExhibitReadMethods } from './read';
+import { ARTIFACT_BUNDLE_ENTRY } from '~/schema/exhibit';
 
 /** What a request without a session may read: one version, in the tenant it was issued for. */
 export interface ServedArtifactKey {
@@ -29,7 +30,8 @@ export type ServedArtifactContent = { content: string } | { storage: ArtifactSto
 export interface ExhibitServeMethods {
   /**
    * A published version of an artifact that still exists. The tenant is compared here as well:
-   * a read outside any tenant finds the artifacts of all of them.
+   * a read outside any tenant finds the artifacts of all of them. Of a kind that is built it has
+   * the built files only: the sources are for people who may open the artifact in LibreChat.
    */
   getServedArtifact: (key: ServedArtifactKey) => Promise<ServedArtifact | null>;
   /** Content of a file that `getServedArtifact` returned. */
@@ -48,15 +50,14 @@ export function createExhibitServeMethods(
       return null;
     }
     const { artifact, version } = found;
+    const isBuilt = artifact.kind === 'react';
     return {
       id: artifact._id.toString(),
       kind: artifact.kind,
-      entry: version.entry,
-      files: version.files.map(({ path, sha256, blobId }) => ({
-        path,
-        sha256,
-        contentId: blobId.toString(),
-      })),
+      entry: isBuilt ? ARTIFACT_BUNDLE_ENTRY : version.entry,
+      files: version.files
+        .filter(({ built = false }) => built === isBuilt)
+        .map(({ path, sha256, blobId }) => ({ path, sha256, contentId: blobId.toString() })),
     };
   }
 

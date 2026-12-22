@@ -1,4 +1,5 @@
 import type {
+  AllMethods,
   AppConfig,
   FixedScheduleClaim,
   GenerationFenceStorage,
@@ -11,10 +12,12 @@ import type { StreamServices } from './createStreamServices';
 import { createConversationClaims, conversationClaimsEnabled } from '~/schedules/claim';
 import { createFixedDrainRecorder } from '~/schedules/occurrence';
 import { createCompactionRetirement } from '~/agents/compaction';
+import { createDecisionAuditor } from '~/agents/hitl/audit';
 import { isEnabled } from '~/utils/common';
 
 type Storage = LeaseDeps &
   Pick<MessageMethods, 'settleCompactionSnapshot'> &
+  Pick<AllMethods, 'getUserById' | 'recordAuditEntry'> &
   Pick<ScheduleMethods, 'recordFixedScheduleDrain' | 'recordFixedSchedulePause'> & {
     fixedScheduleWrites: { claimFixedScheduleWrite: FixedScheduleClaim };
   };
@@ -45,6 +48,11 @@ export function createApiGenerationStorage(deps: {
     recordFixedDrain: createFixedDrainRecorder(methods.recordFixedScheduleDrain, {
       getJob: (id) => streams.jobStore.getJob(id),
       recordPause: methods.recordFixedSchedulePause,
+    }),
+    auditDecision: createDecisionAuditor({
+      config: deps.config,
+      getUserById: methods.getUserById,
+      recordAuditEntry: methods.recordAuditEntry,
     }),
     cleanupOnComplete: !isEnabled(deps.keepCompleted),
     maxRuntimeReconcileAttempts: deps.appConfig.config.server?.streams?.maxRuntimeReconcileAttempts,

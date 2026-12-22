@@ -521,4 +521,36 @@ describe('ControlCombobox search input accessible label', () => {
     const customSearch = screen.getByLabelText('Filter agent categories');
     expect(customSearch).toHaveAttribute('placeholder', 'Search categories...');
   });
+
+  it('uses ariaLabelledBy and ariaRequired on the trigger while preserving the popover dialog name', () => {
+    render(
+      <div>
+        <label id="category-label" htmlFor="category-selector">
+          Category <span aria-hidden="true">*</span>
+        </label>
+        <ControlCombobox
+          selectId="category-selector"
+          selectedValue="a"
+          displayValue="Option A"
+          items={items}
+          setValue={() => undefined}
+          ariaLabel="Agent's category selector"
+          ariaLabelledBy="category-label"
+          ariaRequired={true}
+          isCollapsed={false}
+        />
+      </div>,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: 'Category' });
+    expect(trigger).toHaveAttribute('id', 'category-selector');
+    expect(trigger).toHaveAttribute('aria-required', 'true');
+    const label = document.querySelector('label[for="category-selector"]') as HTMLLabelElement;
+    expect(label.control).toBe(trigger);
+
+    act(() => {
+      trigger.click();
+    });
+    expect(screen.getByRole('dialog', { name: "Agent's category selector" })).toBeInTheDocument();
+  });
 });

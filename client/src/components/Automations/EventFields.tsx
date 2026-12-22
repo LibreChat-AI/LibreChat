@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
+import { History } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  EmptyState,
   Button,
   Checkbox,
   ControlCombobox,
@@ -463,7 +465,7 @@ export function EventRecentRuns({
         </p>
       )}
       {!runs.isLoading && !runs.isError && items.length === 0 && (
-        <p className="text-text-secondary text-xs">{localize('com_ui_events_run_none')}</p>
+        <EmptyState icon={History} title={localize('com_ui_events_run_none')} />
       )}
       {items.length > 0 && (
         <ul className="flex flex-col gap-1.5">

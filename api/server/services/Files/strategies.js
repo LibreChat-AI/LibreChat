@@ -354,6 +354,9 @@ const getStrategyFunctions = (fileSource) => {
   }
 };
 
+const readRemoteFileBuffer = (url) => getRemoteFiles().readRemoteFileBuffer(url);
+
 module.exports = {
   getStrategyFunctions,
+  readRemoteFileBuffer,
 };

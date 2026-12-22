@@ -6,7 +6,7 @@ import type { Json } from './json.mts';
 import type { Turn } from './provider.mts';
 import type { Setup } from './server.mts';
 import { auditUsage, byAttempt, Store } from './store.mts';
-import { MODELS, NATIVE, PROVIDER } from './config.mts';
+import { MODELS, NATIVE, PROVIDER, THINKING } from './config.mts';
 import { Normalizer, settleOrder } from './normalize.mts';
 import { Provider } from './provider.mts';
 import { Timeline } from './timeline.mts';
@@ -20,6 +20,9 @@ const RECORDINGS = path.join(import.meta.dirname, 'recordings');
 export const UPDATE = process.env.GOLDEN_UPDATE === 'true';
 
 export type Model = keyof typeof MODELS;
+
+/** The endpoints of the models that the usual one does not serve. */
+const ENDPOINTS: Partial<Record<Model, string>> = { native: NATIVE, thinker: THINKING };
 
 /** One account, its session and its API key, shared by the cases of a file. */
 interface Owner {
@@ -130,7 +133,7 @@ export class Case {
       token: this.harness.owner.token,
       body: {
         name: `Golden ${label}`,
-        provider: model === 'native' ? NATIVE : PROVIDER,
+        provider: ENDPOINTS[model] ?? PROVIDER,
         model: MODELS[model],
         model_parameters: {},
         ...rest,
@@ -243,4 +246,29 @@ export function setup(options: Setup = {}): Harness {
   before(() => harness.start(), { timeout: 240_000 });
   after(() => harness.stop(), { timeout: 60_000 });
   return harness;
+}
+
+/** As `setup`, with a second server of the same installation; `second` talks to that one. */
+export function pair(options: Setup): { harness: Harness; second: Client } {
+  const harness = new Harness(options);
+  let other: Server | undefined;
+  before(
+    async () => {
+      await harness.start();
+      ({ server: other } = await harness.beside(options));
+    },
+    { timeout: 400_000 },
+  );
+  after(
+    async () => {
+      await other?.stop();
+      await harness.stop();
+    },
+    { timeout: 60_000 },
+  );
+  const origin = () => {
+    if (!other) throw new Error('The second server has not started');
+    return other.origin;
+  };
+  return { harness, second: new Client(origin, harness.timeline) };
 }

@@ -2,6 +2,9 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   FileContext,
+  ResourceType,
+  PrincipalType,
+  PermissionBits,
   MAX_CHAT_PROJECT_FILES,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
 } from 'librechat-data-provider';
@@ -558,6 +561,185 @@ describe('ChatProject methods', () => {
   });
 });
 
+describe('a shared project that goes away', () => {
+  const id = () => new mongoose.Types.ObjectId().toString();
+  const [owner, member, third] = [id(), id(), id()];
+  const grants = () => mongoose.models.AclEntry.find({}).lean();
+
+  async function shared(name: string) {
+    const projectId = String((await methods.createChatProject(owner, { name }))._id);
+    await mongoose.models.AclEntry.create({
+      principalType: PrincipalType.USER,
+      principalModel: 'User',
+      principalId: new mongoose.Types.ObjectId(member),
+      resourceType: ResourceType.PROJECT,
+      resourceId: new mongoose.Types.ObjectId(projectId),
+      permBits: PermissionBits.VIEW,
+    });
+    return projectId;
+  }
+  async function file(user: string, conversationId: string, projectId: string) {
+    await createConversation(user, conversationId, conversationId);
+    await Conversation.updateOne({ conversationId }, { chatProjectId: projectId });
+  }
+  const pointerOf = async (conversationId: string) =>
+    (await Conversation.findOne({ conversationId }).lean<IConversation>())?.chatProjectId;
+
+  afterEach(() => mongoose.models.AclEntry.deleteMany({}));
+
+  it('takes its grants and lets go of the chats of every member, uncounted', async () => {
+    const [gone, kept] = [await shared('Gone'), await shared('Kept')];
+    await file(owner, 'own', gone);
+    await file(member, 'theirs', gone);
+    await file(member, 'other', kept);
+    const before = await Conversation.findOne({ conversationId: 'theirs' }).lean<IConversation>();
+
+    expect(await methods.deleteChatProject(owner, gone)).toEqual({
+      deletedCount: 1,
+      modifiedCount: 1,
+    });
+
+    expect(await pointerOf('own')).toBeUndefined();
+    const after = await Conversation.findOne({ conversationId: 'theirs' }).lean<IConversation>();
+    expect(after?.chatProjectId).toBeUndefined();
+    expect(after?.updatedAt).toEqual(before?.updatedAt);
+    expect(await pointerOf('other')).toBe(kept);
+    expect((await grants()).map((grant) => String(grant.resourceId))).toEqual([kept]);
+  });
+
+  it('does nothing for somebody who does not own it', async () => {
+    const projectId = await shared('Mine');
+    await file(member, 'theirs', projectId);
+    expect((await methods.deleteChatProject(member, projectId)).deletedCount).toBe(0);
+    expect(await pointerOf('theirs')).toBe(projectId);
+    expect(await grants()).toHaveLength(1);
+  });
+
+  it('ends access first and finishes when repeated after a failure', async () => {
+    const projectId = await shared('Halfway');
+    await file(member, 'theirs', projectId);
+    const spy = jest.spyOn(Conversation, 'updateMany').mockRejectedValueOnce(new Error('boom'));
+    await expect(methods.deleteChatProject(owner, projectId)).rejects.toThrow('boom');
+    spy.mockRestore();
+    expect(await grants()).toEqual([]);
+
+    expect((await methods.deleteChatProject(owner, projectId)).deletedCount).toBe(1);
+    expect(await pointerOf('theirs')).toBeUndefined();
+  });
+
+  it('clears a share and a chat that landed while it was being deleted', async () => {
+    const projectId = await shared('Busy');
+    const deleteMany = ChatProject.deleteMany.bind(ChatProject);
+    const spy = jest.spyOn(ChatProject, 'deleteMany').mockImplementationOnce(((
+      ...args: Parameters<typeof deleteMany>
+    ) =>
+      file(member, 'late', projectId)
+        .then(() =>
+          mongoose.models.AclEntry.create({
+            principalType: PrincipalType.PUBLIC,
+            resourceType: ResourceType.PROJECT,
+            resourceId: new mongoose.Types.ObjectId(projectId),
+            permBits: PermissionBits.VIEW,
+          }),
+        )
+        .then(() => deleteMany(...args))) as never);
+    expect((await methods.deleteChatProject(owner, projectId)).deletedCount).toBe(1);
+    spy.mockRestore();
+    expect(await pointerOf('late')).toBeUndefined();
+    expect(await grants()).toEqual([]);
+  });
+
+  it('goes the same way with the account of its owner, every project at once', async () => {
+    const [first, second] = [await shared('First'), await shared('Second')];
+    const foreign = String((await methods.createChatProject(third, { name: 'Foreign' }))._id);
+    await file(member, 'one', first);
+    await file(member, 'two', second);
+    await file(member, 'three', foreign);
+
+    expect(await methods.deleteUserChatProjects(owner)).toBe(2);
+
+    expect(await pointerOf('one')).toBeUndefined();
+    expect(await pointerOf('two')).toBeUndefined();
+    expect(await pointerOf('three')).toBe(foreign);
+    expect(await grants()).toEqual([]);
+    expect(await methods.deleteUserChatProjects(owner)).toBe(0);
+  });
+
+  it('names who has chats in it', async () => {
+    const projectId = await shared('Team');
+    await file(owner, 'own', projectId);
+    await file(member, 'theirs', projectId);
+    await file(member, 'theirs-too', projectId);
+    expect((await methods.getChatProjectUsers(projectId)).sort()).toEqual([owner, member].sort());
+  });
+
+  describe('chats that stayed behind in a lost project', () => {
+    beforeEach(() =>
+      mongoose.models.User.create({
+        _id: member,
+        email: 'member@test.dev',
+        provider: 'local',
+        role: 'USER',
+      }),
+    );
+    afterEach(() => mongoose.models.User.deleteMany({}));
+
+    it('lets go of those, and only those', async () => {
+      const own = String((await methods.createChatProject(member, { name: 'Own' }))._id);
+      const open = await shared('Open');
+      const lost = String((await methods.createChatProject(owner, { name: 'Lost' }))._id);
+      const gone = new mongoose.Types.ObjectId().toString();
+      for (const [id, projectId] of Object.entries({ own, open, lost, gone })) {
+        await file(member, id, projectId);
+      }
+      await file(owner, 'owners', lost);
+      const before = await Conversation.findOne({ conversationId: 'lost' }).lean<IConversation>();
+
+      expect(await methods.releaseLostChats(member)).toBe(2);
+
+      expect(await pointerOf('own')).toBe(own);
+      expect(await pointerOf('open')).toBe(open);
+      expect(await pointerOf('lost')).toBeUndefined();
+      expect(await pointerOf('gone')).toBeUndefined();
+      expect(await pointerOf('owners')).toBe(lost);
+      const after = await Conversation.findOne({ conversationId: 'lost' }).lean<IConversation>();
+      expect(after?.updatedAt).toEqual(before?.updatedAt);
+      expect(await methods.releaseLostChats(member)).toBe(0);
+    });
+
+    it('checks nothing when every project is known to be open', async () => {
+      const projectId = await shared('Open');
+      await file(member, 'theirs', projectId);
+      const find = jest.spyOn(ChatProject, 'find');
+      expect(await methods.releaseLostChats(member, { open: [projectId] })).toBe(0);
+      expect(find).not.toHaveBeenCalled();
+      find.mockRestore();
+    });
+
+    it('lets go of one project when it is named, and only once it is lost', async () => {
+      const [projectId, other] = [await shared('Team'), new mongoose.Types.ObjectId().toString()];
+      await file(member, 'theirs', projectId);
+      await file(member, 'other', other);
+      expect(await methods.releaseLostChats(member, { projectId })).toBe(0);
+
+      await mongoose.models.AclEntry.deleteMany({});
+      expect(await methods.releaseLostChats(member, { projectId })).toBe(1);
+      expect(await pointerOf('theirs')).toBeUndefined();
+      expect(await pointerOf('other')).toBe(other);
+    });
+
+    it('moves nothing when the check fails', async () => {
+      await file(member, 'lost', new mongoose.Types.ObjectId().toString());
+      const find = jest.spyOn(ChatProject, 'find').mockImplementationOnce(() => {
+        throw new Error('down');
+      });
+      await expect(methods.releaseLostChats(member)).rejects.toThrow('down');
+      find.mockRestore();
+      expect(await pointerOf('lost')).toBeDefined();
+    });
+  });
+});
+
 describe('persistent Project context', () => {
   const owner = new mongoose.Types.ObjectId().toString();
   const otherOwner = new mongoose.Types.ObjectId().toString();
@@ -606,6 +788,19 @@ describe('persistent Project context', () => {
     expect(listed).not.toHaveProperty('file_ids');
     await methods.updateChatProject(owner, id, { instructions: '' });
     expect((await methods.listChatProjects(owner)).projects[0].hasInstructions).toBe(false);
+  });
+
+  it('remembers who last changed the instructions, and only them', async () => {
+    const project = await methods.createChatProject(owner, { name: 'Guide' });
+    const id = String(project._id);
+    const editor = new mongoose.Types.ObjectId().toString();
+    const edited = await methods.updateChatProject(owner, id, { instructions: 'New', editor });
+    expect(edited?.instructionsBy?.toString()).toBe(editor);
+    expect(edited?.instructionsAt).toBeInstanceOf(Date);
+
+    const renamed = await methods.updateChatProject(owner, id, { name: 'Renamed', editor: owner });
+    expect(renamed?.instructionsBy?.toString()).toBe(editor);
+    expect(renamed?.instructionsAt).toEqual(edited?.instructionsAt);
   });
 
   it('preserves newer instructions and revisions when a metadata fallback follows a lost conditional update', async () => {
@@ -1423,5 +1618,335 @@ describe('files an editor adds', () => {
     const project = await methods.addChatProjectFile(owner, projectId, 'same-id');
 
     expect(projectFileRefs(project!)).toEqual([{ file_id: 'same-id', user: owner }]);
+  });
+});
+
+describe('reconciling stale project stats after conversation TTL expiry', () => {
+  const owner = 'retention-owner';
+  const FAKE_DATE_ONLY: Parameters<typeof jest.useFakeTimers>[0] = {
+    doNotFake: [
+      'nextTick',
+      'setImmediate',
+      'setTimeout',
+      'clearTimeout',
+      'setInterval',
+      'clearInterval',
+      'queueMicrotask',
+    ],
+  };
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('reconciles counts on read after conversations expire or are removed by TTL without scanning before expiry', async () => {
+    const t0 = new Date('2026-06-01T00:00:00.000Z');
+    const t1 = new Date('2026-06-01T01:00:00.000Z');
+    const t2 = new Date('2026-06-01T02:00:00.000Z');
+    jest.useFakeTimers({ ...FAKE_DATE_ONLY, now: t0 });
+
+    const created = await methods.createChatProject(owner, { name: 'Retention Project' });
+    const projectId = created._id!.toString();
+    expect(created).not.toHaveProperty('nextConversationExpiryAt');
+
+    await Conversation.collection.insertMany([
+      {
+        conversationId: 'perm-1',
+        title: 'Permanent',
+        user: owner,
+        endpoint: 'openAI',
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: t0,
+        updatedAt: t0,
+      },
+      {
+        conversationId: 'exp-1',
+        title: 'Expiring First',
+        user: owner,
+        endpoint: 'openAI',
+        isTemporary: false,
+        expiredAt: t1,
+        createdAt: new Date(t0.getTime() + 60_000),
+        updatedAt: new Date(t0.getTime() + 60_000),
+      },
+      {
+        conversationId: 'exp-2',
+        title: 'Expiring Second',
+        user: owner,
+        endpoint: 'openAI',
+        isTemporary: false,
+        expiredAt: t2,
+        createdAt: new Date(t0.getTime() + 120_000),
+        updatedAt: new Date(t0.getTime() + 120_000),
+      },
+    ]);
+
+    for (const convoId of ['perm-1', 'exp-1', 'exp-2']) {
+      await methods.assignConversationToProject(owner, convoId, projectId);
+    }
+
+    const beforeExpiry = await ChatProject.findById(projectId).lean<IChatProject>();
+    const countSpy = jest.spyOn(Conversation, 'countDocuments');
+
+    // Before the first expiry: reads stay accurate and do not recount.
+    jest.setSystemTime(new Date(t0.getTime() + 30 * 60_000));
+    const readEarly = await methods.getOwnedChatProject(owner, projectId);
+    const listEarly = await methods.listChatProjects(owner);
+    expect(readEarly?.conversationCount).toBe(3);
+    expect(readEarly?.lastConversationId).toBe('exp-2');
+    expect(readEarly).not.toHaveProperty('nextConversationExpiryAt');
+    expect(listEarly.projects[0]?.conversationCount).toBe(3);
+    expect(listEarly.projects[0]).not.toHaveProperty('nextConversationExpiryAt');
+    expect(countSpy).not.toHaveBeenCalled();
+
+    // Past t1 (exp-1 expired but not yet deleted by MongoDB TTL): reconciles once and preserves updatedAt.
+    jest.setSystemTime(new Date(t1.getTime() + 60_000));
+    const afterFirstExpiry = await methods.getOwnedChatProject(owner, projectId);
+    expect(afterFirstExpiry?.conversationCount).toBe(2);
+    expect(afterFirstExpiry?.lastConversationId).toBe('exp-2');
+    expect(afterFirstExpiry?.updatedAt).toEqual(beforeExpiry?.updatedAt);
+
+    // Steady state between t1 and t2: watermark moved to t2, so no recount happens.
+    countSpy.mockClear();
+    jest.setSystemTime(new Date(t1.getTime() + 30 * 60_000));
+    const steadyRead = await methods.getOwnedChatProject(owner, projectId);
+    expect(steadyRead?.conversationCount).toBe(2);
+    expect(countSpy).not.toHaveBeenCalled();
+
+    // Past t2 and MongoDB TTL removes expired rows directly: listChatProjects reconciles to the remaining chat.
+    jest.setSystemTime(new Date(t2.getTime() + 60_000));
+    await Conversation.deleteMany({ conversationId: { $in: ['exp-1', 'exp-2'] } });
+
+    const listAfterTtl = await methods.listChatProjects(owner);
+    expect(listAfterTtl.projects[0]).toMatchObject({
+      conversationCount: 1,
+      lastConversationId: 'perm-1',
+      lastConversationAt: t0,
+    });
+    expect(listAfterTtl.projects[0]).not.toHaveProperty('nextConversationExpiryAt');
+
+    // No expiring chats remain: watermark is null, so later reads do not recount.
+    countSpy.mockClear();
+    const afterReconcile = await methods.getOwnedChatProject(owner, projectId);
+    expect(afterReconcile?.conversationCount).toBe(1);
+    expect(afterReconcile?.updatedAt).toEqual(beforeExpiry?.updatedAt);
+    expect(countSpy).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a legacy project without an expiry watermark once on read', async () => {
+    const keptAt = new Date('2026-09-25T08:33:28.000Z');
+    const staleAt = new Date('2026-12-10T10:00:00.000Z');
+    const { insertedId } = await ChatProject.collection.insertOne({
+      name: 'PESSOAL IA',
+      user: owner,
+      conversationCount: 16,
+      lastConversationAt: staleAt,
+      lastConversationId: 'ttl-deleted-chat-16',
+      createdAt: keptAt,
+      updatedAt: staleAt,
+    });
+    const projectId = insertedId.toString();
+
+    await Conversation.collection.insertMany([
+      {
+        conversationId: 'kept-1',
+        title: 'Bom Dia Greeting',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: projectId,
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: new Date('2026-09-25T08:32:13.000Z'),
+        updatedAt: new Date('2026-09-25T08:32:13.000Z'),
+      },
+      {
+        conversationId: 'kept-2',
+        title: 'Fluxo de Caixa Pessoal',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: projectId,
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: keptAt,
+        updatedAt: keptAt,
+      },
+    ]);
+
+    const reconciled = await methods.getOwnedChatProject(owner, projectId);
+    expect(reconciled).toMatchObject({
+      conversationCount: 2,
+      lastConversationId: 'kept-2',
+      lastConversationAt: keptAt,
+      updatedAt: staleAt,
+    });
+
+    const countSpy = jest.spyOn(Conversation, 'countDocuments');
+    const secondRead = await methods.getOwnedChatProject(owner, projectId);
+    expect(secondRead?.conversationCount).toBe(2);
+    expect(countSpy).not.toHaveBeenCalled();
+  });
+
+  it('maintains global lastConversationAt order and pagination across more than three pages of stale projects', async () => {
+    const activeOld = new Date('2026-05-01T00:00:00.000Z');
+    const activeNew = new Date('2026-05-02T00:00:00.000Z');
+    const expiredAt = new Date('2026-05-10T00:00:00.000Z');
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    jest.useFakeTimers({ ...FAKE_DATE_ONLY, now });
+
+    const freshA = await methods.createChatProject(owner, { name: 'Active Newer' });
+    const freshB = await methods.createChatProject(owner, { name: 'Active Older' });
+    await Conversation.collection.insertMany([
+      {
+        conversationId: 'active-a',
+        title: 'A',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: freshA._id!.toString(),
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: activeNew,
+        updatedAt: activeNew,
+      },
+      {
+        conversationId: 'active-b',
+        title: 'B',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: freshB._id!.toString(),
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: activeOld,
+        updatedAt: activeOld,
+      },
+    ]);
+    await refreshChatProjectStatsForUser(mongoose, owner, freshA._id!.toString());
+    await refreshChatProjectStatsForUser(mongoose, owner, freshB._id!.toString());
+
+    // Seven projects whose chats were deleted by TTL, with newer stale timestamps than the active pair.
+    for (let i = 1; i <= 7; i++) {
+      const stale = await methods.createChatProject(owner, { name: `Expired ${i}` });
+      await ChatProject.updateOne(
+        { _id: stale._id },
+        {
+          $set: {
+            conversationCount: 1,
+            lastConversationAt: new Date(`2026-05-2${i}T00:00:00.000Z`),
+            lastConversationId: `gone-${i}`,
+            nextConversationExpiryAt: expiredAt,
+          },
+        },
+      );
+    }
+
+    const collected: IChatProject[] = [];
+    let cursor: string | null | undefined = null;
+    do {
+      const page = await methods.listChatProjects(owner, {
+        sortBy: 'lastConversationAt',
+        sortDirection: 'desc',
+        limit: 2,
+        cursor,
+      });
+      collected.push(...page.projects);
+      cursor = page.nextCursor;
+    } while (cursor);
+
+    expect(collected).toHaveLength(9);
+    expect(new Set(collected.map((project) => project._id!.toString())).size).toBe(9);
+    expect(collected.slice(0, 2).map((project) => project.name)).toEqual([
+      'Active Newer',
+      'Active Older',
+    ]);
+    expect(collected.slice(2).every((project) => project.conversationCount === 0)).toBe(true);
+    expect(collected.slice(2).every((project) => project.lastConversationAt == null)).toBe(true);
+  });
+
+  it('reconciles later stale projects before ascending lastConversationAt pagination so none are skipped', async () => {
+    const activeOld = new Date('2026-05-01T00:00:00.000Z');
+    const activeMid = new Date('2026-05-02T00:00:00.000Z');
+    const expiredAt = new Date('2026-05-10T00:00:00.000Z');
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    jest.useFakeTimers({ ...FAKE_DATE_ONLY, now });
+
+    const freshA = await methods.createChatProject(owner, { name: 'Active First' });
+    const freshB = await methods.createChatProject(owner, { name: 'Active Second' });
+    const staleLate = await methods.createChatProject(owner, { name: 'Expired Later' });
+    await Conversation.collection.insertMany([
+      {
+        conversationId: 'asc-a',
+        title: 'A',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: freshA._id!.toString(),
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: activeOld,
+        updatedAt: activeOld,
+      },
+      {
+        conversationId: 'asc-b',
+        title: 'B',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: freshB._id!.toString(),
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: activeMid,
+        updatedAt: activeMid,
+      },
+    ]);
+    await refreshChatProjectStatsForUser(mongoose, owner, freshA._id!.toString());
+    await refreshChatProjectStatsForUser(mongoose, owner, freshB._id!.toString());
+    await ChatProject.updateOne(
+      { _id: staleLate._id },
+      {
+        $set: {
+          conversationCount: 1,
+          lastConversationAt: new Date('2026-05-20T00:00:00.000Z'),
+          lastConversationId: 'gone-asc',
+          nextConversationExpiryAt: expiredAt,
+        },
+      },
+    );
+
+    const collected: IChatProject[] = [];
+    let cursor: string | null | undefined = null;
+    do {
+      const page = await methods.listChatProjects(owner, {
+        sortBy: 'lastConversationAt',
+        sortDirection: 'asc',
+        limit: 1,
+        cursor,
+      });
+      collected.push(...page.projects);
+      cursor = page.nextCursor;
+    } while (cursor);
+
+    expect(collected.map((project) => project.name)).toEqual([
+      'Expired Later',
+      'Active First',
+      'Active Second',
+    ]);
+    expect(collected[0]).toMatchObject({ conversationCount: 0, lastConversationAt: null });
+  });
+
+  it('propagates database errors during read reconciliation instead of returning stale counts', async () => {
+    const project = await methods.createChatProject(owner, { name: 'DB Down' });
+    const projectId = project._id!.toString();
+    await ChatProject.updateOne(
+      { _id: project._id },
+      {
+        $set: {
+          conversationCount: 5,
+          nextConversationExpiryAt: new Date(Date.now() - 60_000),
+        },
+      },
+    );
+
+    jest.spyOn(Conversation, 'countDocuments').mockRejectedValueOnce(new Error('db unavailable'));
+
+    await expect(methods.getOwnedChatProject(owner, projectId)).rejects.toThrow('db unavailable');
   });
 });

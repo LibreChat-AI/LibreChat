@@ -4,9 +4,10 @@ import * as Ariakit from '@ariakit/react';
 import { Check, ChevronDown, Download, Pencil } from 'lucide-react';
 import { CopyButton, langFromPath, useLazyHighlight } from '@librechat/chat/components';
 import { Button, Spinner, DropdownPopup, RetryableError, useToastContext } from '@librechat/client';
-import type { TArtifactVersion } from 'librechat-data-provider';
+import type { TArtifactBuildError, TArtifactVersion } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
 import type { Edit } from './edit/useEdit';
+import type { Cursor } from './edit/Field';
 import { useArtifactFileQuery, useSaveArtifactFileMutation } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
 import { toEditable } from './edit/text';
@@ -100,6 +101,11 @@ function Text({ path, text }: { path: string; text: string }) {
   );
 }
 
+const linesOf = (errors: TArtifactBuildError[], path: string): number[] =>
+  Array.from(
+    new Set(errors.flatMap((error) => (error.path === path && error.line ? [error.line] : []))),
+  ).sort((a, b) => a - b);
+
 interface CodeProps {
   artifactId: string;
   version: TArtifactVersion;
@@ -127,6 +133,7 @@ export default function Code({
   const localize = useLocalize();
   const menuId = useId();
   const [isOpen, setOpen] = useState(false);
+  const [jump, setJump] = useState<(Cursor & { path: string }) | null>(null);
   const { files, entry, number } = version;
   const file =
     files.find((one) => one.path === path) ?? files.find((one) => one.path === entry) ?? files[0];
@@ -151,8 +158,24 @@ export default function Code({
     ariaChecked: one === file,
     icon: one === file ? <Check /> : <span />,
     label: one.path,
-    onClick: () => onChoose(one.path),
+    onClick: () => {
+      setJump(null);
+      onChoose(one.path);
+    },
   }));
+
+  /** The lines of the file with an error, while its text is still the one that did not build. */
+  const failure = edit?.failure?.kind === 'build' ? edit.failure : null;
+  const marked =
+    failure && failure.texts[file.path] === draft?.files[file.path]?.text
+      ? linesOf(failure.errors, file.path)
+      : undefined;
+  const openAt = ({ path: target, line = 1, column }: TArtifactBuildError) => {
+    if (target !== undefined) {
+      onChoose(target);
+      setJump({ path: target, line, column });
+    }
+  };
 
   const draw = () => {
     if (isLarge || data?.text === null) {
@@ -173,6 +196,8 @@ export default function Code({
           key={file.path}
           path={file.path}
           text={draft.files[file.path]?.text ?? original}
+          marked={marked}
+          cursor={jump?.path === file.path ? jump : undefined}
           onChange={(text) => edit.write(file.path, text, { original, crlf, bom })}
         />
       );
@@ -243,7 +268,15 @@ export default function Code({
           {data?.text && <Copy key={file.path} text={draft?.files[file.path]?.text ?? data.text} />}
         </span>
       </div>
-      {draft && edit && <Bar edit={edit} artifactId={artifactId} isChanging={isChanging} />}
+      {draft && edit && (
+        <Bar
+          edit={edit}
+          files={files}
+          onOpen={openAt}
+          artifactId={artifactId}
+          isChanging={isChanging}
+        />
+      )}
       {draw()}
     </>
   );

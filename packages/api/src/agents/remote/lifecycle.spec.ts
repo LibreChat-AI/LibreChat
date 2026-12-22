@@ -866,4 +866,130 @@ describe('Agent execution enrollment', () => {
       expect(await execution.confirmTerminalIdentity()).toMatchObject({ outcome: 'error' });
     },
   );
+
+  describe('liveness heartbeat', () => {
+    afterEach(async () => {
+      await manager.destroy();
+      jest.useRealTimers();
+    });
+
+    it('keeps a running execution alive past the stale-job timeout and settles cleanly', async () => {
+      jest.useFakeTimers();
+      await manager.destroy();
+      manager = createManager();
+
+      const execution = await enrollAgentExecution(enrollmentParams('long-running-remote'), {
+        manager,
+      });
+      await execution.beginProviderExecution();
+
+      const store = manager.getJobStore();
+      const touchStore = store.touchJob!.bind(store);
+      jest
+        .spyOn(store, 'touchJob')
+        .mockRejectedValueOnce(new Error('transient store error'))
+        .mockImplementation(touchStore);
+
+      await jest.advanceTimersByTimeAsync(25 * 60_000);
+
+      expect(execution.signal.aborted).toBe(false);
+      expect(await manager.getJob(execution.runId)).toMatchObject({ status: 'running' });
+
+      await expect(execution.settle()).resolves.toEqual({});
+      expect(await manager.getJob(execution.runId)).toMatchObject({
+        status: 'complete',
+        metadata: { providerDrained: true },
+      });
+    });
+
+    it('cleans up a run that nothing keeps alive once the stale-job timeout has passed', async () => {
+      jest.useFakeTimers();
+      await manager.destroy();
+      manager = createManager();
+
+      const execution = await enrollAgentExecution(enrollmentParams('silent-remote'), { manager });
+      await execution.beginProviderExecution();
+      jest.spyOn(manager, 'touchJob').mockResolvedValue(false);
+
+      await jest.advanceTimersByTimeAsync(15 * 60_000);
+      expect(await manager.getJob(execution.runId)).toMatchObject({ status: 'running' });
+
+      await jest.advanceTimersByTimeAsync(10 * 60_000);
+      expect(await manager.getJob(execution.runId)).toBeUndefined();
+      expect(execution.signal.aborted).toBe(true);
+    });
+
+    it.each(['settle', 'abort', 'external-abort', 'pause'] as const)(
+      'stops refreshing liveness after %s',
+      async (transition) => {
+        jest.useFakeTimers();
+        await manager.destroy();
+        manager = createManager();
+
+        const execution = await enrollAgentExecution(
+          enrollmentParams(`heartbeat-stop-${transition}`),
+          { manager },
+        );
+        await execution.beginProviderExecution();
+
+        const touch = jest.spyOn(manager, 'touchJob');
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(touch).toHaveBeenCalledWith(execution.runId, execution.createdAt);
+
+        if (transition === 'settle') {
+          await execution.settle();
+        } else if (transition === 'abort') {
+          execution.abort(new Error('client disconnected'));
+        } else if (transition === 'external-abort') {
+          await manager.abortJob(execution.runId);
+        } else {
+          await execution.pauseForReview(action(execution.runId), async () => {});
+        }
+
+        touch.mockClear();
+        await jest.advanceTimersByTimeAsync(3 * 60_000);
+        expect(touch).not.toHaveBeenCalled();
+
+        if (transition === 'abort') {
+          await execution.settle();
+        }
+      },
+    );
+
+    it('keeps a resumed execution alive without letting a rejected duplicate touch the job', async () => {
+      jest.useFakeTimers();
+      await manager.destroy();
+      manager = createManager();
+
+      const winner = await resumed('resumed-long-running');
+      const job = (await manager.getJob(winner.runId))!;
+      const loser = await enrollResumedAgentExecution(
+        {
+          ...enrollmentParams(winner.runId),
+          generationCreatedAt: winner.createdAt,
+          providerExecutionId: job.metadata.providerExecutionId!,
+        },
+        { manager },
+      );
+
+      await winner.beginProviderExecution();
+      await expect(loser.beginProviderExecution()).rejects.toMatchObject({ code: 'RUN_REPLACED' });
+
+      await jest.advanceTimersByTimeAsync(25 * 60_000);
+
+      expect(winner.signal.aborted).toBe(false);
+      expect(await manager.getJob(winner.runId)).toMatchObject({ status: 'running' });
+
+      await expect(winner.settle()).resolves.toEqual({});
+      expect(await manager.getJob(winner.runId)).toMatchObject({
+        status: 'complete',
+        metadata: { providerDrained: true },
+      });
+
+      const touch = jest.spyOn(manager, 'touchJob');
+      await jest.advanceTimersByTimeAsync(3 * 60_000);
+      expect(touch).not.toHaveBeenCalled();
+      await loser.settle();
+    });
+  });
 });

@@ -15,7 +15,7 @@ import {
   PermissionTypes,
   PrincipalType,
   channelConfigSchema,
-  SLACK_CHANNEL_BOT_SCOPES,
+  slackWorkspaceBotScopes,
 } from 'librechat-data-provider';
 import type { AppConfig, SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { SlackWorkspaceApp, SlackWorkspaceService } from './workspaces';
@@ -46,7 +46,7 @@ describe('Slack workspace installation', () => {
     access_token: 'xoxb-test-only-token',
     bot_user_id: 'U123',
     team: { id: 'T123', name: 'Test workspace' },
-    scope: SLACK_CHANNEL_BOT_SCOPES.join(','),
+    scope: slackWorkspaceBotScopes(false).join(','),
   };
   const reply = (body = grant) => new Response(JSON.stringify(body), { status: 200 });
   const browserCookie = (response: supertest.Response, name: string): string => {
@@ -243,33 +243,69 @@ describe('Slack workspace installation', () => {
     });
   });
 
-  it('rejects another workspace installation early while allowing explicit reconnect', async () => {
+  it('allows multiple workspaces for the same app within one tenant while blocking another tenant', async () => {
     const { flow } = await start();
     const installed = await scoped(() => service.finish(flow, 'first-code'));
     if (!installed.ok) throw new Error('Test setup failed');
-    expect(await scoped(() => service.start(principal))).toEqual({
+    const second = await start();
+    request.mockImplementationOnce(async () =>
+      reply({ ...grant, team: { id: 'TSECOND', name: 'Second workspace' } }),
+    );
+    const installedSecond = await scoped(() => service.finish(second.flow, 'second-code'));
+    expect(installedSecond).toMatchObject({
+      ok: true,
+      value: { tenantId: 'org-a', teamId: 'TSECOND', teamName: 'Second workspace' },
+    });
+    expect((await scoped(() => storage.list())).workspaces).toHaveLength(2);
+    const otherPrincipal = { id: '000000000000000000000002', tenantId: 'org-b' };
+    expect(
+      await tenantStorage.run({ tenantId: 'org-b' }, () => service.start(otherPrincipal)),
+    ).toEqual({
       ok: false,
       error: { code: 'workspace_in_use' },
     });
-    expect(await scoped(() => service.start(principal, installed.value.workspaceId))).toMatchObject(
-      { ok: true },
-    );
     await scoped(() => storage.disconnect(installed.value.workspaceId));
-    expect(await scoped(() => service.start(principal))).toMatchObject({ ok: true });
+    expect(
+      await tenantStorage.run({ tenantId: 'org-b' }, () => service.start(otherPrincipal)),
+    ).toEqual({
+      ok: false,
+      error: { code: 'workspace_in_use' },
+    });
+    if (installedSecond.ok)
+      await scoped(() => storage.disconnect(installedSecond.value.workspaceId));
+    expect(
+      await tenantStorage.run({ tenantId: 'org-b' }, () => service.start(otherPrincipal)),
+    ).toMatchObject({ ok: true });
   });
 
-  it('rejects a second-team callback even when both attempts started before installation', async () => {
+  it('rejects a cross-tenant callback even when both attempts started before installation', async () => {
     const first = await start();
-    const second = await start();
+    const otherPrincipal = { id: '000000000000000000000002', tenantId: 'org-b' };
+    const secondResult = await tenantStorage.run({ tenantId: 'org-b' }, () =>
+      service.start(otherPrincipal),
+    );
+    if (!secondResult.ok) throw new Error(secondResult.error.code);
+    const state = new URL(secondResult.value.url).searchParams.get('state')!;
+    const pending = await service.flow(state);
+    const secondFlow = await tenantStorage.run({ tenantId: 'org-b' }, () =>
+      service.claim(pending!),
+    );
     expect((await scoped(() => service.finish(first.flow, 'first-code'))).ok).toBe(true);
     request.mockImplementationOnce(async () =>
       reply({ ...grant, team: { id: 'TSECOND', name: 'Another workspace' } }),
     );
-    expect(await scoped(() => service.finish(second.flow, 'second-code'))).toEqual({
+    expect(
+      await tenantStorage.run({ tenantId: 'org-b' }, () =>
+        service.finish(secondFlow!, 'second-code'),
+      ),
+    ).toEqual({
       ok: false,
       error: { code: 'workspace_in_use' },
     });
     expect((await scoped(() => storage.list())).workspaces).toHaveLength(1);
+    expect(
+      (await tenantStorage.run({ tenantId: 'org-b' }, () => storage.list())).workspaces,
+    ).toEqual([]);
   });
 
   it('rejects missing scopes and never stores the returned credential', async () => {
@@ -283,7 +319,7 @@ describe('Slack workspace installation', () => {
   });
 
   describe('with native sessions', () => {
-    const sessionScopes = [...SLACK_CHANNEL_BOT_SCOPES, 'assistant:write'];
+    const sessionScopes = slackWorkspaceBotScopes(true);
     const requested = (url: string) => new URL(url).searchParams.get('scope')?.split(',');
     const installWithout = async () => {
       const { flow } = await start();
@@ -307,7 +343,7 @@ describe('Slack workspace installation', () => {
     };
 
     it('asks Slack for the agent scope only while they are on', async () => {
-      expect(requested((await start()).url)).toEqual([...SLACK_CHANNEL_BOT_SCOPES]);
+      expect(requested((await start()).url)).toEqual(slackWorkspaceBotScopes(false));
       app = { ...app!, nativeSessions: true };
       expect(requested((await start()).url)).toEqual(sessionScopes);
     });
@@ -331,7 +367,7 @@ describe('Slack workspace installation', () => {
     it('keeps an earlier installation without the agent scope working while they are off', async () => {
       const workspaceId = await installWithout();
       const workspace = await read(workspaceId);
-      expect(workspace).toMatchObject({ status: 'active', scopes: [...SLACK_CHANNEL_BOT_SCOPES] });
+      expect(workspace).toMatchObject({ status: 'active', scopes: slackWorkspaceBotScopes(false) });
       expect(workspace).not.toHaveProperty('missingScopes');
     });
 
@@ -451,6 +487,12 @@ describe('Slack workspace installation', () => {
           appId: app?.appId,
           pageSize: 50,
           maxBotManagers: 50,
+          setup: {
+            redirectUri: 'https://gateway.example/oauth/slack/workspaces/callback',
+            eventsBaseUrl: 'https://gateway.example/slack/events',
+            interactionsBaseUrl: 'https://gateway.example/slack/interactions',
+            commandsBaseUrl: 'https://gateway.example/slack/commands',
+          },
         }),
         logError: jest.fn(),
       });
@@ -641,7 +683,20 @@ describe('Slack workspace installation', () => {
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
       .expect(200);
-    expect(listed.body.apps).toEqual([saved.body]);
+    expect(listed.body.apps).toEqual([{ ...saved.body, manifest: expect.any(Object) }]);
+    const { manifest } = listed.body.apps[0];
+    expect(manifest.features.slash_commands).toEqual([
+      expect.objectContaining({
+        command: '/agent',
+        url: 'https://gateway.example/slack/commands/org-a/A123',
+      }),
+    ]);
+    expect(
+      manifest.features.shortcuts.map((item: { callback_id: string }) => item.callback_id),
+    ).toEqual(['librechat_ask', 'librechat_summarize_thread']);
+    expect(manifest.settings.interactivity.request_url).toBe(
+      'https://gateway.example/slack/interactions/org-a/A123',
+    );
     expect(JSON.stringify(listed.body)).not.toContain('private-');
     await http()
       .put('/workspaces/apps')
@@ -956,7 +1011,10 @@ describe('Slack workspace installation', () => {
         .expect(200);
       request.mockImplementationOnce(async () => {
         revoked = true;
-        return reply();
+        return reply({
+          ...grant,
+          scope: [...slackWorkspaceBotScopes(false), 'assistant:write'].join(','),
+        });
       });
       const result = await http(runtime)
         .get('/api/channels/workspaces/oauth/callback')

@@ -150,6 +150,17 @@ describe('automatic memory tracing policy', () => {
     expect(stream.configurable.user_id).toBe('user-1');
   });
 
+  it.each([
+    { id: 'ephemeral_abc', traced: false },
+    { id: 'agent_saved', traced: true },
+  ])('uses the primary agent $id for memory trace scope', async ({ id, traced }) => {
+    const { run } = await runMemory({
+      primaryAgent: { id },
+      appConfig: { langfuse: { trace: { scope: 'agents' } } } as AppConfig,
+    });
+    expect(run.langfuse?.enabled === false).toBe(!traced);
+  });
+
   it('explicitly disables every trace destination under forced ephemeral retention', async () => {
     const { run } = await runMemory({
       appConfig: { interfaceConfig: { retentionMode: 'ephemeral' } } as AppConfig,

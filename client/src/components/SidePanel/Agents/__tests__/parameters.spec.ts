@@ -423,8 +423,11 @@ describe('Hydrogen saved Agent controls', () => {
         settings.visibleParameters.find((param) => param.key === 'thinkingLevel')?.options,
       ).toEqual(['', 'low', 'medium', 'high', 'xhigh']);
       expect(
-        settings.visibleParameters.find((param) => param.key === 'maxOutputTokens')?.range?.max,
-      ).toBe(65536);
+        settings.visibleParameters.find((param) => param.key === 'maxOutputTokens'),
+      ).toMatchObject({
+        default: 65536,
+        range: { max: 524288 },
+      });
       expect(settings.visibleParameters.map((param) => param.key)).not.toEqual(
         expect.arrayContaining(['temperature', 'thinkingBudget']),
       );

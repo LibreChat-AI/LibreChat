@@ -3,7 +3,7 @@ import copy from 'copy-to-clipboard';
 import { Copy, Check } from 'lucide';
 import { Link } from 'react-router-dom';
 import { X, MessageSquare } from 'lucide-react';
-import { Button, Spinner, MorphIcon, buttonVariants } from '@librechat/client';
+import { EmptyState, Button, Spinner, MorphIcon, buttonVariants } from '@librechat/client';
 import type { TTraceContent, TTraceRecordDetail } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { RecordPresentation, ToolCallView } from './present';
@@ -117,7 +117,7 @@ function RecordContent({
     return <p className="text-text-secondary text-sm">{localize('com_ui_trace_content_hidden')}</p>;
   }
   if (!data.input && !data.output && !data.metadata) {
-    return <p className="text-text-secondary text-sm">{localize('com_ui_trace_content_empty')}</p>;
+    return <EmptyState icon={MessageSquare} title={localize('com_ui_trace_content_empty')} />;
   }
   const readable = data.prompt != null || data.reply != null;
   return (

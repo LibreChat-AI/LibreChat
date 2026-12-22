@@ -78,6 +78,30 @@ describe('validateConvoAccess', () => {
     expect(req.resolvedConversation).not.toHaveProperty('messages');
   });
 
+  it('reads the turn context anchor with the conversation only for chat with stableContext on', async () => {
+    await Conversation.updateOne(
+      { conversationId: CONVERSATION_ID },
+      { $set: { contextAnchor: [{ key: 'project', value: 'Anchored.' }] } },
+      { strict: false },
+    );
+    const off = createRequest(OWNER_ID, CONVERSATION_ID);
+    await validateConvoAccess.validateChatConvoAccess(off, res, next);
+    expect(off.resolvedConversation).not.toHaveProperty('contextAnchor');
+
+    const config = { endpoints: { agents: { promptCache: { stableContext: true } } } };
+    const other = createRequest(OWNER_ID, CONVERSATION_ID);
+    other.config = config;
+    await validateConvoAccess(other, res, next);
+    expect(other.resolvedConversation).not.toHaveProperty('contextAnchor');
+
+    const on = createRequest(OWNER_ID, CONVERSATION_ID);
+    on.config = config;
+    await validateConvoAccess.validateChatConvoAccess(on, res, next);
+    expect(on.resolvedConversation.contextAnchor).toEqual([
+      expect.objectContaining({ key: 'project', value: 'Anchored.' }),
+    ]);
+  });
+
   it('stashes null when the conversation does not exist so later readers skip their own lookup', async () => {
     const req = createRequest(OWNER_ID, 'never-created');
 

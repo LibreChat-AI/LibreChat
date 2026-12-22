@@ -18,6 +18,7 @@ import {
   SUBAGENT_TRANSCRIPT_PAGE_LIMIT,
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
 } from './message';
+import { thinkReplayHash, MAX_PROVIDER_ITEMS_CHARS } from '~/utils/providerItems';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatPublicationMethods } from './chatPublication';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
@@ -51,6 +52,7 @@ let updateMessage: ReturnType<typeof createMessageMethods>['updateMessage'];
 let updateToolCallResult: ReturnType<typeof createMessageMethods>['updateToolCallResult'];
 let deleteMessages: ReturnType<typeof createMessageMethods>['deleteMessages'];
 let bulkSaveMessages: ReturnType<typeof createMessageMethods>['bulkSaveMessages'];
+let setMessageContextAnchor: ReturnType<typeof createMessageMethods>['setMessageContextAnchor'];
 let claimSubagentTaskResult: ReturnType<typeof createMessageMethods>['claimSubagentTaskResult'];
 let recordSubagentTaskControlReceipt: ReturnType<
   typeof createMessageMethods
@@ -99,6 +101,7 @@ beforeAll(async () => {
   updateToolCallResult = methods.updateToolCallResult;
   deleteMessages = methods.deleteMessages;
   bulkSaveMessages = methods.bulkSaveMessages;
+  setMessageContextAnchor = methods.setMessageContextAnchor;
   claimSubagentTaskResult = methods.claimSubagentTaskResult;
   recordSubagentTaskControlReceipt = methods.recordSubagentTaskControlReceipt;
   getSubagentTaskControlReceipt = methods.getSubagentTaskControlReceipt;
@@ -1171,6 +1174,121 @@ describe('Message Operations', () => {
   });
 
   describe('saveMessage', () => {
+    describe('context updates and anchors', () => {
+      const updates = [
+        { key: 'artifacts', value: 'default' },
+        { key: 'project', value: null },
+      ];
+      const anchor = [{ key: 'memory', value: 'Likes tea.' }];
+      const readStored = async (messageId = 'msg123') =>
+        Message.findOne({ messageId }).select('+contextUpdates +contextAnchor').lean();
+
+      it('stores the entries passed as metadata on a user message, out of ordinary reads', async () => {
+        await saveMessage(
+          mockCtx,
+          { ...mockMessageData, isCreatedByUser: true },
+          { contextUpdates: updates },
+        );
+        expect((await readStored())?.contextUpdates).toEqual(updates);
+        expect(await Message.findOne({ messageId: 'msg123' }).lean()).not.toHaveProperty(
+          'contextUpdates',
+        );
+        const [plain] = await getMessages({ messageId: 'msg123' });
+        expect(plain).not.toHaveProperty('contextUpdates');
+        const [client] = await getMessages({ messageId: 'msg123' }, CLIENT_MESSAGE_SELECT);
+        expect(client).not.toHaveProperty('contextUpdates');
+        const [history] = await getMessages(
+          { messageId: 'msg123' },
+          '+contextUpdates +contextAnchor',
+        );
+        expect(history.contextUpdates).toEqual(updates);
+        /** The regenerate read names the hidden field in an inclusive projection. */
+        const [regenerated] = await getMessages(
+          { messageId: 'msg123' },
+          'messageId isCreatedByUser createdAt contextUpdates',
+        );
+        expect(regenerated.contextUpdates).toEqual(updates);
+        expect(regenerated).not.toHaveProperty('text');
+      });
+
+      it('ignores entries and anchors submitted as message fields', async () => {
+        const forged = { contextUpdates: updates, contextAnchor: anchor };
+        await saveMessage(mockCtx, {
+          ...mockMessageData,
+          isCreatedByUser: true,
+          ...forged,
+        } as never);
+        await updateMessage('user123', { messageId: 'msg123', ...forged });
+        await bulkSaveMessages([{ ...mockMessageData, messageId: 'bulk-1', ...forged }]);
+        for (const messageId of ['msg123', 'bulk-1']) {
+          const stored = await readStored(messageId);
+          expect(stored).toBeTruthy();
+          expect(stored).not.toHaveProperty('contextUpdates');
+          expect(stored).not.toHaveProperty('contextAnchor');
+        }
+      });
+
+      it('ignores dotted paths under contextUpdates and contextAnchor on saves, updates and imports', async () => {
+        await saveMessage(
+          mockCtx,
+          { ...mockMessageData, isCreatedByUser: true },
+          { contextUpdates: updates },
+        );
+        await setMessageContextAnchor({ user: 'user123', messageId: 'msg123', anchor });
+
+        const dotted = {
+          'contextUpdates.0.value': 'forged',
+          'contextAnchor.0.value': 'forged',
+        };
+        await saveMessage(mockCtx, {
+          ...mockMessageData,
+          isCreatedByUser: true,
+          ...dotted,
+        } as never);
+        await updateMessage('user123', { messageId: 'msg123', ...dotted });
+        await bulkSaveMessages([
+          { ...mockMessageData, messageId: 'bulk-dotted', ...dotted } as never,
+        ]);
+
+        const stored = await readStored('msg123');
+        expect(stored?.contextUpdates).toEqual(updates);
+        expect(stored?.contextAnchor).toEqual(anchor);
+        const imported = await readStored('bulk-dotted');
+        expect(imported).toBeTruthy();
+        expect(imported).not.toHaveProperty('contextUpdates');
+        expect(imported).not.toHaveProperty('contextAnchor');
+      });
+
+      it("stores a segment anchor once, on the owner's message only", async () => {
+        await saveMessage(mockCtx, { ...mockMessageData, isCreatedByUser: false });
+        await expect(
+          setMessageContextAnchor({ user: 'someone-else', messageId: 'msg123', anchor }),
+        ).resolves.toBe(false);
+        await expect(
+          setMessageContextAnchor({ user: 'user123', messageId: 'missing', anchor }),
+        ).resolves.toBe(false);
+        await expect(
+          setMessageContextAnchor({ user: 'user123', messageId: 'msg123', anchor }),
+        ).resolves.toBe(true);
+        await expect(
+          setMessageContextAnchor({
+            user: 'user123',
+            messageId: 'msg123',
+            anchor: [{ key: 'memory', value: 'Likes coffee.' }],
+          }),
+        ).resolves.toBe(true);
+        expect((await readStored())?.contextAnchor).toEqual(anchor);
+        const [plain] = await getMessages({ messageId: 'msg123' });
+        expect(plain).not.toHaveProperty('contextAnchor');
+        const [pinned] = await getMessages({ messageId: 'msg123' }, 'messageId contextAnchor');
+        expect(pinned).toEqual({
+          _id: expect.anything(),
+          messageId: 'msg123',
+          contextAnchor: anchor,
+        });
+      });
+    });
+
     describe('createdAtOnInsert', () => {
       const turnStartedAt = new Date('2026-01-02T03:04:05.678Z');
 
@@ -3921,6 +4039,118 @@ describe('Message Operations', () => {
       const saved = await Message.findOne({ messageId: 'msg123', user: 'user123' }).lean();
       const content = saved?.content as Array<{ tool_call?: { output?: string } }>;
       expect(content[1].tool_call?.output).toBe('{"background_task_id":"task-1"}');
+    });
+  });
+
+  describe('saveMessage provider items', () => {
+    const providerItems = {
+      origin: 'digest',
+      items: [{ id: 'rs_1', encrypted_content: 'opaque' }],
+    };
+    const replay = {
+      anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+    };
+    const toolCall = { id: 'call_1', name: 'lookup', args: '{}' };
+    const response = (withItems = true) => ({
+      ...mockMessageData,
+      isCreatedByUser: false,
+      content: [
+        { type: 'think', think: 'plan', ...(withItems && { provider_replay: replay }) },
+        { type: 'tool_call', tool_call: withItems ? { ...toolCall, providerItems } : toolCall },
+      ],
+    });
+    const readStored = async () =>
+      Message.findOne({ messageId: 'msg123' }).select('+providerItems').lean();
+
+    it('moves provider items and signed reasoning out of content into a select:false field', async () => {
+      const returned = await saveMessage(mockCtx, response() as never);
+      expect(JSON.stringify(returned)).not.toContain('opaque');
+      expect(JSON.stringify(returned)).not.toContain('SIG_1');
+
+      const stored = await readStored();
+      expect(stored?.providerItems).toEqual({
+        'tool:1:call_1': providerItems,
+        'think:0': { hash: thinkReplayHash('plan'), replay },
+      });
+      expect(JSON.stringify(stored?.content)).not.toContain('opaque');
+      expect(JSON.stringify(stored?.content)).not.toContain('SIG_1');
+
+      for (const read of [
+        await Message.findOne({ messageId: 'msg123' }).lean(),
+        (await getMessages({ messageId: 'msg123' }))[0],
+        (await getMessages({ messageId: 'msg123' }, CLIENT_MESSAGE_SELECT))[0],
+      ]) {
+        expect(read).not.toHaveProperty('providerItems');
+        expect(JSON.stringify(read)).not.toContain('SIG_1');
+      }
+
+      const [history] = await getMessages({ messageId: 'msg123' }, '+providerItems');
+      expect(history.providerItems).toEqual(stored?.providerItems);
+
+      // Paused-then-resumed save preserves earlier keys when rebuilt content omits them,
+      // merges new keys within budget, and drops providerItems if accumulated size exceeds 2 MB.
+      await saveMessage(mockCtx, response(false) as never);
+      expect((await readStored())?.providerItems).toEqual(stored?.providerItems);
+
+      const next = { origin: 'digest', items: [{ id: 'rs_2', encrypted_content: 'opaque-2' }] };
+      await saveMessage(mockCtx, {
+        ...response(false),
+        content: [
+          ...response(false).content,
+          { type: 'tool_call', tool_call: { id: 'call_2', name: 'lookup', providerItems: next } },
+        ],
+      } as never);
+      expect((await readStored())?.providerItems).toEqual({
+        ...stored?.providerItems,
+        'tool:2:call_2': next,
+      });
+
+      const halfCap = 'x'.repeat(Math.floor(MAX_PROVIDER_ITEMS_CHARS * 0.6));
+      await saveMessage(mockCtx, {
+        ...response(false),
+        messageId: 'cap-merge',
+        content: [
+          { type: 'tool_call', tool_call: { id: 'call_a', providerItems: { d: halfCap } } },
+        ],
+      } as never);
+      await saveMessage(mockCtx, {
+        ...response(false),
+        messageId: 'cap-merge',
+        content: [
+          { type: 'tool_call', tool_call: { id: 'call_b', providerItems: { d: halfCap } } },
+        ],
+      } as never);
+      const capped = await Message.findOne({ messageId: 'cap-merge' })
+        .select('+providerItems')
+        .lean();
+      expect(capped).not.toHaveProperty('providerItems');
+    });
+
+    it('rejects provider items on user messages, user-submitted rows, updates, and bulk saves', async () => {
+      const forged = {
+        providerItems: { call_1: providerItems },
+        'providerItems.call_2': providerItems,
+      };
+      await saveMessage(mockCtx, { ...response(), isCreatedByUser: true, ...forged } as never);
+      await saveMessage(mockCtx, {
+        ...response(),
+        messageId: 'submitted-1',
+        isUserSubmitted: true,
+        ...forged,
+      } as never);
+      await updateMessage('user123', {
+        messageId: 'msg123',
+        content: response().content,
+        ...forged,
+      });
+      await bulkSaveMessages([{ ...response(), messageId: 'bulk-1', ...forged }]);
+      for (const messageId of ['msg123', 'submitted-1', 'bulk-1']) {
+        const stored = await Message.findOne({ messageId }).select('+providerItems').lean();
+        expect(stored).toBeTruthy();
+        expect(stored).not.toHaveProperty('providerItems');
+        expect(JSON.stringify(stored?.content)).not.toContain('SIG_1');
+        expect(JSON.stringify(stored?.content)).not.toContain('opaque');
+      }
     });
   });
 

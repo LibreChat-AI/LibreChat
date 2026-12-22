@@ -167,13 +167,13 @@ const SplitText: React.FC<SplitTextProps> = ({
         dir="auto"
         /* Balanced: the heading is sized by its length, not the width it lands in, so an
            unbalanced wrap on a narrow screen can leave its last word alone on a line. */
-        className={`split-parent inline overflow-hidden text-balance break-words whitespace-normal ${TEXT_ALIGN[textAlign]} ${className}`}
+        className={`split-parent inline-block max-w-full min-w-0 overflow-hidden text-balance break-words whitespace-normal ${TEXT_ALIGN[textAlign]} ${className}`}
       >
         {/* The container's auto direction ignores word boxes with their own dir. */}
         <span className="sr-only">{text}</span>
         {words.map((word, wordIndex) => (
           <Fragment key={wordIndex}>
-            <span dir="auto" aria-hidden="true" className="inline-block whitespace-nowrap">
+            <span dir="auto" aria-hidden="true" className="inline-block max-w-full">
               {word.map((letter, letterIndex) => {
                 const index = offsets[wordIndex] + letterIndex;
 

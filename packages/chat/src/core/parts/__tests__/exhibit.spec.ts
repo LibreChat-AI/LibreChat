@@ -1,9 +1,11 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, TOOL_DISPATCHER_NAME } from 'librechat-data-provider';
 import type { StoredContentPart } from 'librechat-data-provider';
 import {
   parseDraft,
   parseRefusal,
   parsePublished,
+  hasArtifactCall,
+  lockedArtifacts,
   parseFileChanges,
   writingArtifacts,
   openableArtifacts,
@@ -111,6 +113,81 @@ describe('openableArtifacts', () => {
         call('create_artifact_mcp_server', result('artifact_b', 1)),
       ]),
     ).toEqual([]);
+  });
+
+  it('unwraps dispatched call_tool artifact calls across openable, locked, and writing helpers', () => {
+    const dispatchedCreate: StoredContentPart = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'disp-create',
+        name: TOOL_DISPATCHER_NAME,
+        args: JSON.stringify({ name: 'create_artifact', arguments: {} }),
+        dispatched: { name: 'create_artifact', args: {} },
+        output: result('artifact_disp', 1, 'Dispatched'),
+        type: 'tool_call',
+      },
+    };
+    const dispatchedRead: StoredContentPart = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'disp-read',
+        name: TOOL_DISPATCHER_NAME,
+        args: JSON.stringify({ name: 'read_artifact', arguments: { artifact_id: 'artifact_r' } }),
+        dispatched: { name: 'read_artifact', args: { artifact_id: 'artifact_r' } },
+        output: result('artifact_r', 2, 'Read Dispatched'),
+        type: 'tool_call',
+      },
+    };
+    const dispatchedLocked: StoredContentPart = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'disp-locked',
+        name: TOOL_DISPATCHER_NAME,
+        args: JSON.stringify({ name: 'read_artifact', arguments: {} }),
+        dispatched: { name: 'read_artifact', args: {} },
+        output: JSON.stringify({
+          shared: false,
+          version: 1,
+          kind: 'html',
+          title: 'Private Report',
+        }),
+        type: 'tool_call',
+      },
+    };
+    const streamingUpdate: StoredContentPart = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'disp-writing',
+        name: TOOL_DISPATCHER_NAME,
+        args: JSON.stringify({
+          name: 'update_artifact',
+          arguments: { artifact_id: 'artifact_live', base_version: 1 },
+        }),
+        type: 'tool_call',
+      },
+    };
+
+    expect(hasArtifactCall([dispatchedCreate])).toBe(true);
+    expect(openableArtifacts([dispatchedCreate, dispatchedRead])).toEqual([
+      { artifactId: 'artifact_disp', version: 1, kind: 'html', title: 'Dispatched' },
+      {
+        artifactId: 'artifact_r',
+        version: 2,
+        kind: 'html',
+        title: 'Read Dispatched',
+        isRead: true,
+      },
+    ]);
+    expect(lockedArtifacts([dispatchedLocked])).toEqual([
+      { version: 1, kind: 'html', title: 'Private Report' },
+    ]);
+    expect(writingArtifacts([streamingUpdate])).toEqual([
+      {
+        callId: 'disp-writing',
+        args: JSON.stringify({ artifact_id: 'artifact_live', base_version: 1 }),
+        artifactId: 'artifact_live',
+      },
+    ]);
   });
 });
 
@@ -232,6 +309,19 @@ describe('parseDraft', () => {
     expect(draft({ kind: 'html', files: [{ ...html, path: 'about.html' }, html] })).toMatchObject(
       html,
     );
+  });
+
+  it('shows the file of a React artifact that is being written, whatever its entry is', () => {
+    const files = [
+      { path: 'App.tsx', content: 'one' },
+      { path: 'Chart.tsx', content: 'two' },
+    ];
+    expect(draft({ title: 'Sales', kind: 'react', entry: 'App.tsx', files })).toEqual({
+      ...files[1],
+      title: 'Sales',
+      kind: 'react',
+    });
+    expect(parseDraft('{"kind":"react","files":[')).toEqual({ kind: 'react', content: '' });
   });
 
   it('shows the entry that the call names', () => {

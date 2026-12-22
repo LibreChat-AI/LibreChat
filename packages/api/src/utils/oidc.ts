@@ -326,12 +326,30 @@ export function selectReusableOpenIDBearer(
  * guard cannot capture it ahead of the explicit mapping.
  */
 export class OpenIDReauthRequiredError extends Error {
-  readonly statusCode = 401;
+  readonly statusCode: 401 | 403 = 401;
 
   constructor(message: string) {
     super(message);
     this.name = 'OpenIDReauthRequiredError';
   }
+}
+
+/**
+ * Sends a 401 `invalid_token` response when `error` is an `OpenIDReauthRequiredError`.
+ * Returns `true` when the error was recognized as an OpenID reauthentication failure.
+ */
+export function sendOpenIDReauthResponse(
+  error: unknown,
+  res: { headersSent: boolean; status: (code: number) => { json: (body: unknown) => unknown } },
+): boolean {
+  if (!(error instanceof OpenIDReauthRequiredError)) {
+    return false;
+  }
+  logger.warn('OpenID re-authentication required: ' + error.message);
+  if (!res.headersSent) {
+    res.status(401).json({ error: 'invalid_token', message: error.message });
+  }
+  return true;
 }
 
 export function extractOpenIDTokenInfo(
@@ -395,8 +413,8 @@ export function extractOpenIDTokenInfo(
 }
 
 /** Advisory freshness check, not a security boundary: the ID token signature is not verified here. `exp` is REQUIRED in an ID token, so a missing value means the token is malformed or unparseable and fails closed. */
-function isIdTokenCurrent(tokenInfo: OpenIDTokenInfo): boolean {
-  if (tokenInfo.idTokenExpiresAt == null) {
+export function isIdTokenCurrent(tokenInfo: OpenIDTokenInfo | null): boolean {
+  if (tokenInfo?.idTokenExpiresAt == null) {
     return false;
   }
   return Math.floor(Date.now() / 1000) < tokenInfo.idTokenExpiresAt - OPENID_EXPIRY_BUFFER_SECONDS;

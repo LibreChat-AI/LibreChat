@@ -14,6 +14,8 @@ export interface DraftJob {
   binary?: ReadonlySet<string>;
   /** Bytes one edited file may have. */
   fileSize: number;
+  /** The files are built before they are saved, which finds every mistake in them. */
+  isBuilt?: boolean;
   limits?: Partial<EditLimits & ScriptLimits>;
 }
 
@@ -27,7 +29,7 @@ export type DraftResult =
 export type DraftAnswer = 'ready' | DraftResult;
 
 /** Applies the edits, then checks every file the call would write. Pure. */
-export function prepareDraft({ files, edits, ...input }: DraftJob): DraftResult {
+export function prepareDraft({ files, edits, isBuilt, ...input }: DraftJob): DraftResult {
   const edited = applyEdits({ ...input, edits });
   if (!edited.ok) {
     return edited;
@@ -36,6 +38,9 @@ export function prepareDraft({ files, edits, ...input }: DraftJob): DraftResult 
     ...files,
     ...Array.from(edited.files, ([path, content]): DraftFile => ({ path, content })),
   ];
+  if (isBuilt) {
+    return { ok: true, files: written, unchecked: [] };
+  }
   const { errors, unchecked } = checkSyntax(written, input.limits);
   return errors.length > 0
     ? { ok: false, error: { code: 'syntax_error', errors } }

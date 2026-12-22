@@ -55,6 +55,8 @@ jest.mock('~/models', () => ({
   getConvoTitle: jest.fn(),
   getConvo: jest.fn(),
   saveConvo: jest.fn(),
+  setConvoContextAnchor: jest.fn(),
+  setMessageContextAnchor: jest.fn(),
   stampConvoLastResponse: jest.fn(),
   deleteConvos: jest.fn(),
   getPresets: jest.fn(),
@@ -494,7 +496,7 @@ describe('BaseClient', () => {
         });
       const wholeConversationQuery = [
         { conversationId, user: 'user-1' },
-        '+privateTextTokens +trigger',
+        '+privateTextTokens +trigger +providerItems',
       ];
       const messageIds = (messages) => messages.map((message) => message.messageId);
 
@@ -509,7 +511,7 @@ describe('BaseClient', () => {
         const [filter, select] = getMessages.mock.calls[0];
         expect(filter).toMatchObject({ conversationId, user: 'user-1' });
         expect([...filter.messageId.$in].sort()).toEqual(['a1', 'a2b', 'u1', 'u2b']);
-        expect(select).toBe('+privateTextTokens +trigger');
+        expect(select).toBe('+privateTextTokens +trigger +providerItems');
         expect(messageIds(result)).toEqual(['u1', 'a1', 'u2b', 'a2b']);
         expect(messageIds(client.onHistoryLoaded.mock.calls[0][0])).toEqual([
           'u1',
@@ -1848,10 +1850,20 @@ describe('BaseClient', () => {
 
       expect(getMessages).toHaveBeenCalledWith(
         { conversationId, user },
-        '+privateTextTokens +trigger',
+        '+privateTextTokens +trigger +providerItems',
       );
       expect(chatMessages).toHaveLength(1);
       expect(chatMessages[0].text).toBe('Hello');
+
+      getMessages.mockResolvedValueOnce([]);
+      TestClient.options.req = {
+        config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      };
+      await TestClient.loadHistory(conversationId, '1');
+      expect(getMessages).toHaveBeenLastCalledWith(
+        { conversationId, user },
+        expect.stringMatching(/ \+contextUpdates \+contextAnchor$/),
+      );
     });
 
     /* Most of the new sendMessage logic revolving around edited/continued AI messages
@@ -2920,6 +2932,62 @@ describe('BaseClient', () => {
         user,
       );
       expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('createdAtOnInsert');
+      saveMessage.mockReset();
+      saveConvo.mockReset();
+    });
+
+    test('saveMessageToDatabase stores the turn context with its user message and the anchor once', async () => {
+      const { setConvoContextAnchor, setMessageContextAnchor } = require('~/models');
+      const user = { id: 'user-id' };
+      const entries = [{ key: 'artifacts', value: 'default' }];
+      const anchor = [{ key: 'project', value: 'Quote prices in EUR.' }];
+      const req = { user, body: {}, turnContextUpdates: { messageId: 'msg-2', entries } };
+      saveMessage.mockReset().mockResolvedValue({ messageId: 'msg-2' });
+      saveConvo.mockReset().mockResolvedValue({ conversationId: 'convo-id' });
+      setConvoContextAnchor.mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
+      setMessageContextAnchor.mockReset().mockResolvedValue(true);
+
+      TestClient = initializeFakeClient(apiKey, { ...options, endpoint: 'openai', req }, []);
+      TestClient.pendingContextAnchor = { messageId: null, conversationId: 'convo-id', anchor };
+
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'msg-2', conversationId: 'convo-id', isCreatedByUser: true, text: 'hi' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).toEqual(
+        expect.objectContaining({ contextUpdates: entries }),
+      );
+      expect(setConvoContextAnchor).toHaveBeenLastCalledWith({
+        user: 'user-id',
+        conversationId: 'convo-id',
+        anchor,
+      });
+      /** Not stored yet: kept for the next save. */
+      expect(TestClient.pendingContextAnchor).toBeDefined();
+
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'msg-1', conversationId: 'convo-id', isCreatedByUser: true, text: 'old' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('contextUpdates');
+      expect(TestClient.pendingContextAnchor).toBeUndefined();
+
+      TestClient.pendingContextAnchor = { messageId: 'summary-1', anchor };
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'response-1', conversationId: 'convo-id', text: 'reply' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('contextUpdates');
+      expect(setMessageContextAnchor).toHaveBeenCalledWith({
+        user: 'user-id',
+        messageId: 'summary-1',
+        anchor,
+      });
+      expect(setConvoContextAnchor).toHaveBeenCalledTimes(2);
+      expect(TestClient.pendingContextAnchor).toBeUndefined();
       saveMessage.mockReset();
       saveConvo.mockReset();
     });
@@ -5200,6 +5268,56 @@ describe('BaseClient', () => {
       expect(result).toEqual([file]);
       expect(message.documents).toEqual([{ type: 'file' }]);
       expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [file], undefined);
+    });
+
+    test('routes generated files through normal delivery-path resolution', async () => {
+      const png = {
+        user: 'user1',
+        file_id: 'gen-png',
+        filename: 'chart.png',
+        filepath: '/uploads/chart.png',
+        type: 'image/png',
+        bytes: 100,
+        source: 'local',
+        context: 'execute_code_snapshot',
+        llmDeliveryPath: 'provider',
+      };
+      const zip = {
+        user: 'user1',
+        file_id: 'gen-zip',
+        filename: 'bundle.zip',
+        filepath: '/uploads/bundle.zip',
+        type: 'application/zip',
+        bytes: 100,
+        source: 'local',
+        context: 'execute_code_snapshot',
+        llmDeliveryPath: 'none',
+      };
+      const pdf = {
+        user: 'user1',
+        file_id: 'gen-pdf',
+        filename: 'report.pdf',
+        filepath: '/uploads/report.pdf',
+        type: 'application/pdf',
+        bytes: 100,
+        source: 'local',
+        context: 'execute_code_snapshot',
+        llmDeliveryPath: 'provider',
+      };
+      const message = {};
+
+      await TestClient.processAttachments(message, [png, zip, pdf]);
+
+      expect(TestClient.addImageURLs).toHaveBeenCalledWith(message, [png], undefined);
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf], undefined);
+      expect(message.image_urls).toEqual(['encoded-image']);
+      expect(message.documents).toEqual([{ type: 'file' }]);
+
+      routeTo('none', ['application/pdf']);
+      TestClient.addDocuments.mockClear();
+      const overriddenMessage = {};
+      await TestClient.processAttachments(overriddenMessage, [pdf]);
+      expect(TestClient.addDocuments).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,7 +1,12 @@
 import { logger } from '@librechat/data-schemas';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
-import { SkillsScope, isEphemeralAgentId, resolveAgentSkillsScope } from 'librechat-data-provider';
 import { formatSkillCatalog, SkillToolDefinition, ReadFileToolDefinition } from '@librechat/agents';
+import {
+  SkillsScope,
+  isEphemeralAgentId,
+  resolveAgentSkillsScope,
+  SKILL_DESCRIPTION_MAX_LENGTH,
+} from 'librechat-data-provider';
 import type {
   Agent,
   SkillSource,
@@ -17,7 +22,8 @@ import type { CodeFileLocation } from '~/files/code/priming';
 import type { CodeExecutionContext } from './execution';
 import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
-import { appendAgentInstructionTail } from './instructionTail';
+import { ContextPartKeys, contributeContext } from './systemParts';
+import { recordConfiguredInstructions } from './instructionTail';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
@@ -112,15 +118,8 @@ const MIN_SKILL_CATALOG_LIMIT = 1;
 const MAX_CATALOG_PAGES = 10;
 /** Page size used when paginating to fill the active-skill quota. */
 const CATALOG_PAGE_SIZE = 100;
-/**
- * Per-entry description cap requested of `formatSkillCatalog`, mirroring the
- * SDK default. It is a ceiling, not a guarantee: `@librechat/agents` applies
- * it first, then truncates further — proportionally against its own context
- * budget, and finally to names-only — so a description well under this cap
- * can still be cut. Delivered length is measured from the emitted catalog
- * rather than assumed from this value.
- */
-const SKILL_CATALOG_MAX_ENTRY_CHARS = 250;
+/** The SDK can shorten descriptions further to fit the overall context budget. */
+const DEFAULT_CATALOG_DESCRIPTION_CHARS = 250;
 /** Hard ceiling on skill names a model spec can request by config. */
 const MAX_MODEL_SPEC_SKILLS = SKILL_CATALOG_LIMIT;
 /**
@@ -250,11 +249,15 @@ export function scopeSkillIds(
   return accessibleSkillIds.filter((oid) => agentSet.has(oid.toString()));
 }
 
-function normalizeSkillCatalogLimit(limit: number | undefined): number {
+function normalizeSkillCatalogLimit(
+  limit: number | undefined,
+  max: number,
+  fallback = max,
+): number {
   if (typeof limit !== 'number' || !Number.isFinite(limit)) {
-    return SKILL_CATALOG_LIMIT;
+    return fallback;
   }
-  return Math.min(SKILL_CATALOG_LIMIT, Math.max(MIN_SKILL_CATALOG_LIMIT, Math.floor(limit)));
+  return Math.min(max, Math.max(MIN_SKILL_CATALOG_LIMIT, Math.floor(limit)));
 }
 
 export interface ResolveModelSpecSkillIdsParams {
@@ -549,6 +552,7 @@ export interface InjectSkillCatalogParams {
   defaultActiveOnShare?: boolean;
   /** Admin-configured cap on the model-visible catalog. Defaults to 100. */
   maxCatalogSkills?: number;
+  maxCatalogDescriptionChars?: number;
   /**
    * When true, the model may author skills this run, so the `skill` tool
    * registers even with an empty catalog and its guidance accepts a name the
@@ -629,7 +633,7 @@ export async function resolveSkillCatalog(
     defaultActiveOnShare = false,
     maxCatalogSkills,
   } = params;
-  const catalogLimit = normalizeSkillCatalogLimit(maxCatalogSkills);
+  const catalogLimit = normalizeSkillCatalogLimit(maxCatalogSkills, SKILL_CATALOG_LIMIT);
 
   if (!listSkillsByAccess || accessibleSkillIds.length === 0) {
     return {
@@ -882,7 +886,11 @@ export async function injectSkillCatalog(
   if (catalogVisibleSkills.length > 0) {
     const catalogOptions = {
       contextWindowTokens: contextWindowTokens || 200_000,
-      maxEntryChars: SKILL_CATALOG_MAX_ENTRY_CHARS,
+      maxEntryChars: normalizeSkillCatalogLimit(
+        params.maxCatalogDescriptionChars,
+        SKILL_DESCRIPTION_MAX_LENGTH,
+        DEFAULT_CATALOG_DESCRIPTION_CHARS,
+      ),
     };
     const catalog = formatSkillCatalog(
       catalogVisibleSkills.map((s) => ({ name: s.name, description: s.description })),
@@ -907,10 +915,11 @@ export async function injectSkillCatalog(
        * catalog is model-visible system text, so editing it has to retire the
        * prompt cache identity.
        */
-      appendAgentInstructionTail(
+      recordConfiguredInstructions(
         agent as typeof agent & { configuredAdditionalInstructions?: string },
         catalog,
       );
+      contributeContext(agent, ContextPartKeys.skills, catalog);
     }
   }
 

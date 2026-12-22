@@ -23,6 +23,27 @@ export function isMCPInitializationError(error: unknown, signal?: AbortSignal): 
   );
 }
 
+const OPENID_REAUTH_MESSAGE =
+  'Your sign-in session expired and could not be refreshed. Please sign in again.';
+
+/**
+ * A browser bearer can outlive the session that supplies OBO's upstream token. When that session
+ * cannot be refreshed, a 401 lets the client refresh it and retry instead of a 500 that leaves the
+ * server disconnected until a reload. A temporary refresh failure stays a server error.
+ */
+export function toOpenIDReauthError(error: unknown): OpenIDReauthRequiredError | undefined {
+  if (
+    !(error instanceof OboTokenResolutionError) ||
+    error.reason !== 'session_refresh_failed' ||
+    error.retryable
+  ) {
+    return undefined;
+  }
+  const reauthError = new OpenIDReauthRequiredError(OPENID_REAUTH_MESSAGE);
+  reauthError.cause = error;
+  return reauthError;
+}
+
 export const MCPErrorCodes = {
   DOMAIN_NOT_ALLOWED: 'MCP_DOMAIN_NOT_ALLOWED',
   INSPECTION_FAILED: 'MCP_INSPECTION_FAILED',

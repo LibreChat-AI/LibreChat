@@ -8,7 +8,7 @@ const {
   enrichRemoteAgentPrincipals,
   createPrincipalSearch,
   backfillRemoteAgentPermissions,
-  permissionErrorCode,
+  permissionErrorBody,
   getInsightsPrincipalState,
   maskAgentInsightsBit,
   sanitizeInsightsPermissionPrincipals,
@@ -27,6 +27,7 @@ const {
   entraIdPrincipalFeatureEnabled,
   searchEntraIdPrincipals,
 } = require('~/server/services/GraphApiService');
+const projectSharing = require('~/server/services/Projects/sharing');
 const db = require('~/models');
 const { invalidateCodeEnvironmentConfigCache } = require('~/server/services/Config');
 
@@ -169,6 +170,8 @@ const updateResourcePermissions = async (req, res) => {
       });
     }
 
+    await projectSharing.withdraw({ resourceType, resourceId, revoked: results.revoked });
+
     const isAgentResource =
       resourceType === ResourceType.AGENT || resourceType === ResourceType.REMOTE_AGENT;
     const revokedUserIds = results.revoked
@@ -201,8 +204,7 @@ const updateResourcePermissions = async (req, res) => {
     logger.error('Error updating resource permissions:', error);
     res.status(error.statusCode ?? 400).json({
       error: 'Failed to update permissions',
-      details: error.message,
-      ...permissionErrorCode(error),
+      ...permissionErrorBody(error),
     });
   }
 };
@@ -302,6 +304,11 @@ const getResourcePermissions = async (req, res) => {
       backfillRemoteAgentPermissions(enricherDeps, resourceId, enrichResult.entriesToBackfill);
     }
 
+    principals = await projectSharing.withOwner(
+      { resourceType, resourceId, viewer: req.user },
+      principals,
+    );
+
     // Return response in format expected by frontend
     const response = {
       resourceType,
@@ -318,7 +325,6 @@ const getResourcePermissions = async (req, res) => {
     logger.error('Error getting resource permissions principals:', error);
     res.status(500).json({
       error: 'Failed to get permissions principals',
-      details: error.message,
     });
   }
 };
@@ -346,7 +352,6 @@ const getResourceRoles = async (req, res) => {
     logger.error('Error getting resource roles:', error);
     res.status(500).json({
       error: 'Failed to get roles',
-      details: error.message,
     });
   }
 };
@@ -362,12 +367,10 @@ const getUserEffectivePermissions = async (req, res) => {
 
     const { id: userId } = req.user;
 
-    const permissionBits = await getEffectivePermissions({
-      userId,
-      role: req.user.role,
-      resourceType,
-      resourceId,
-    });
+    const permissionBits = await projectSharing.permissions(
+      { resourceType, resourceId, viewer: req.user },
+      () => getEffectivePermissions({ userId, role: req.user.role, resourceType, resourceId }),
+    );
 
     res.status(200).json({
       permissionBits: maskAgentInsightsBit({
@@ -380,7 +383,6 @@ const getUserEffectivePermissions = async (req, res) => {
     logger.error('Error getting user effective permissions:', error);
     res.status(500).json({
       error: 'Failed to get effective permissions',
-      details: error.message,
     });
   }
 };
@@ -444,7 +446,6 @@ const getAllEffectivePermissions = async (req, res) => {
     logger.error('Error getting all effective permissions:', error);
     res.status(500).json({
       error: 'Failed to get all effective permissions',
-      details: error.message,
     });
   }
 };

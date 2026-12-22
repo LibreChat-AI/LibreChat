@@ -1,4 +1,4 @@
-import { TooltipAnchor, NewChatIcon, Button } from '@librechat/client';
+import { TooltipAnchor, SectionIcons, Button } from '@librechat/client';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { withBasePath } from '~/utils/redirect';
@@ -33,7 +33,7 @@ export default function NewChat({ className }: { className?: string }) {
             aria-keyshortcuts={ariaKey}
             onClick={handleNewChatClick}
           >
-            <NewChatIcon className="icon-md" aria-hidden="true" />
+            <SectionIcons.newChat className="icon-md" aria-hidden="true" />
           </a>
         </Button>
       }

@@ -411,7 +411,8 @@ export interface Replying {
  */
 export interface TokenStore {
   /** A token connection with its token, secret, webhooks and wanted revision; `null` when gone. */
-  held(id: string): Promise<HeldToken | null>;
+  held(id: string, host?: string): Promise<HeldToken | null>;
+  canChangeHooks?(id: string): Promise<boolean>;
   /**
    * Saves a token connection's webhooks as a pass left them, and marks `revision` applied when it
    * is still the one wanted: `false` when a change arrived meanwhile, for the next pass.
@@ -472,11 +473,11 @@ export interface TokenHooks {
   check(connection: string, targets: readonly string[]): Promise<HookCheck>;
   /**
    * Brings one connection's webhooks in line with what is wanted now, or removes a connection
-   * being removed. For the leader's reconcile job only, one connection at a time. `guard` is
+   * being removed. Direct disconnects and the leader both honor the persisted removal time plus graceMs. `guard` is
    * asked before each change at the provider; once it answers `false` (leadership lost, or the
    * job stopping) the pass ends there with `ReconcileStopped`, recording nothing.
    */
-  reconcile(connection: string, guard?: () => Promise<boolean>): Promise<boolean>;
+  reconcile(connection: string, guard?: () => Promise<boolean>, graceMs?: number): Promise<boolean>;
 }
 
 /** What a provider's own client is built with. */

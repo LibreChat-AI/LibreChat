@@ -20,6 +20,7 @@ const {
 const {
   sendEvent,
   getModelEndUsage,
+  buildModelEndUsageEvent,
   collectGoogleThoughtSignatures,
   computeUsageCostUSD,
   captureResponseAccountingUsage,
@@ -47,8 +48,10 @@ const {
   collectToolCallIds,
   createToolTimingAdapter,
   stampCommandExecutor,
+  omitReasoningReplayFromDelta,
   stampSkillId,
   writeGuarded,
+  getReplacer,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -185,41 +188,15 @@ class ModelEndHandler {
       this.collectedUsage.push(taggedUsage);
 
       if (this.emitUsage) {
-        /** Normalize Anthropic/Bedrock top-level and OpenAI GPT-5.6
-         *  `cache_write_tokens` cache fields into details so the emitted/persisted
-         *  usage cost matches what billing charges (getCacheCreationTokens). */
-        const cache_creation =
-          taggedUsage.input_token_details?.cache_creation ??
-          taggedUsage.input_token_details?.cache_write_tokens ??
-          taggedUsage.cache_creation_input_tokens ??
-          taggedUsage.cache_write_tokens;
-        const cache_read =
-          taggedUsage.input_token_details?.cache_read ?? taggedUsage.cache_read_input_tokens;
         try {
-          await this.emitUsage({
-            input_tokens: taggedUsage.input_tokens,
-            output_tokens: taggedUsage.output_tokens,
-            total_tokens: taggedUsage.total_tokens,
-            input_token_details:
-              cache_creation != null || cache_read != null
-                ? {
-                    cache_creation,
-                    cache_creation_1h: taggedUsage.input_token_details?.cache_creation_1h,
-                    cache_creation_12h: taggedUsage.input_token_details?.cache_creation_12h,
-                    cache_read,
-                  }
-                : undefined,
-            model: taggedUsage.model,
-            provider: taggedUsage.provider,
-            usage_type: taggedUsage.usage_type,
-            /** Producing agent for per-endpoint pricing; consumed by the emit
-             *  cost resolver and not included in the emitted/persisted payload. */
-            agentId: taggedUsage.agentId,
-            runId: metadata?.run_id,
-            /** Per-run sequence so identical payloads from distinct calls
-             *  stay distinguishable during resume dedupe */
-            seq: this.collectedUsage.length,
-          });
+          await this.emitUsage(
+            buildModelEndUsageEvent({
+              usage: taggedUsage,
+              output: data?.output,
+              runId: metadata?.run_id,
+              seq: this.collectedUsage.length,
+            }),
+          );
         } catch (err) {
           /** Best-effort telemetry: a failed emit (closed SSE, Redis publish
            *  error) must not abort the handler */
@@ -624,6 +601,16 @@ function getDefaultHandlers({
         }
       },
     },
+    [GraphEvents.ON_PROVIDER_OUTPUT_ITEMS]: {
+      /**
+       * Registry-only: the provider output items of a finished tool round (OpenAI Responses
+       * ids, status, reasoning). Stored on the tool call parts so the next turn replays the
+       * round as it was sent; they carry encrypted reasoning and are never forwarded.
+       * @param {string} event - The event name.
+       * @param {import('@librechat/agents').ProviderOutputItemsEvent} data - The event data.
+       */
+      handle: (event, data) => aggregateContent({ event, data }),
+    },
     [GraphEvents.ON_MESSAGE_DELTA]: {
       /**
        * Handle ON_MESSAGE_DELTA event.
@@ -649,10 +636,11 @@ function getDefaultHandlers({
        */
       handle: async (event, data, metadata) => {
         aggregateContent({ event, data });
+        const forwarded = omitReasoningReplayFromDelta(data);
         if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: forwarded });
         } else if (!metadata?.hide_sequential_outputs) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: forwarded });
         }
       },
     },
@@ -842,7 +830,10 @@ function writeAttachment(res, streamId, attachment, expectedCreatedAt) {
       { expectedCreatedAt },
     );
   } else {
-    writeGuarded(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
+    writeGuarded(
+      res,
+      `event: attachment\ndata: ${JSON.stringify(attachment, getReplacer(res))}\n\n`,
+    );
   }
 }
 
@@ -1061,6 +1052,7 @@ function createToolEndCallback({
               filename,
               endpoint: metadata.provider,
               context: FileContext.image_generation,
+              toolName: output.name,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;
@@ -1456,6 +1448,7 @@ function createResponsesToolEndCallback({
               filename,
               endpoint: metadata.provider,
               context: FileContext.image_generation,
+              toolName: output.name,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;

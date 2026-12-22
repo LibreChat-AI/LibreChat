@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ResourceType } from 'librechat-data-provider';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { useGetResourcePermissionsQuery } from 'librechat-data-provider/react-query';
 import {
   cn,
   Button,
@@ -114,6 +116,12 @@ export default function ProjectDeleteDialog({
     });
   };
 
+  const { data: access } = useGetResourcePermissionsQuery(ResourceType.PROJECT, project._id, {
+    enabled: open,
+    refetchOnMount: true,
+  });
+  /** The owner is always the first of them. */
+  const isShared = access != null && (access.public === true || access.principals.length > 1);
   const chatCount = project.conversationCount ?? 0;
   let description: string;
   if (chatCount === 1) {
@@ -158,7 +166,12 @@ export default function ProjectDeleteDialog({
           <OGDialogTitle className="wrap-anywhere">
             {localize('com_ui_project_delete_title', { name: project.name })}
           </OGDialogTitle>
-          <OGDialogDescription>{description}</OGDialogDescription>
+          <OGDialogDescription>
+            {description}
+            {isShared && (
+              <span className="mt-2 block">{localize('com_ui_project_delete_shared')}</span>
+            )}
+          </OGDialogDescription>
         </OGDialogHeader>
         <OGDialogFooter>
           <OGDialogClose asChild>

@@ -3,18 +3,18 @@ import type {
   InternalMessage,
   InternalToolCallPart,
 } from '../responses/service';
-import type { InputFileContent, InputItem } from '../responses/types';
+import type { InputFileContent, InputImageContent, InputItem } from '../responses/types';
+import type { FileInputHost, ResolvedInputMediaBlock } from './documents';
 import type { ResponseFileCipherFactory } from './fileCipher';
-import type { FileInputHost } from './documents';
-import type { DocumentBlock } from '~/types';
 import { FileInputError, hasNonPersistableDocumentUrl } from './documentUrl';
 import { assertInspectableFileInput } from '~/middleware/modelBoundContent';
 import { convertInputToMessages, toToolOutput } from '../responses/service';
 import { requireResponseFileCipher } from './fileCipher';
 import { resolveRemoteInputFiles } from './documents';
 
+type StoredMediaPart = InputFileContent | (InputImageContent & { file_id: string });
 /** `output` is the place inside the tool output that the part carries. */
-type Position = { part: number; output?: number; file: InputFileContent; digest?: string };
+type Position = { part: number; output?: number; file: StoredMediaPart; digest?: string };
 type Row = InternalMessage & { messageId: string; responseFileReplay?: string };
 type Principal = FileInputHost['principal'];
 
@@ -36,25 +36,34 @@ function toolOutput(
   return Array.isArray(output) ? output : undefined;
 }
 
+function isStoredMediaPart(part: unknown): part is StoredMediaPart {
+  if (!part || typeof part !== 'object') return false;
+  const candidate = part as { type?: unknown; file_id?: unknown };
+  return (
+    candidate.type === 'input_file' ||
+    (candidate.type === 'input_image' && typeof candidate.file_id === 'string')
+  );
+}
+
 /** The converter can group several function calls on one assistant row. Track exact object identity
  * through that conversion instead of interpreting a user-authored filename or placeholder. */
 function filePositions(
   input: string | InputItem[],
-  resolved: ReadonlyMap<object, DocumentBlock>,
+  resolved: ReadonlyMap<object, ResolvedInputMediaBlock>,
   digests: ReadonlyMap<object, string>,
   leftOut: ReadonlySet<object>,
 ): Position[][] | undefined {
   if (!Array.isArray(input)) return;
-  const markers = new Map<object, DocumentBlock>();
-  const sources = new Map<object, InputFileContent>();
+  const markers = new Map<object, ResolvedInputMediaBlock>();
+  const sources = new Map<object, StoredMediaPart>();
   for (const item of input) {
     let content;
     if (item.type === 'function_call_output') content = item.output;
     else if ('content' in item) content = item.content;
     if (!Array.isArray(content)) continue;
     for (const file of content) {
-      if (file.type !== 'input_file' || !resolved.has(file)) continue;
-      const marker: DocumentBlock = { type: 'text', text: '' };
+      if (!isStoredMediaPart(file) || !resolved.has(file)) continue;
+      const marker: ResolvedInputMediaBlock = { type: 'text', text: '' };
       markers.set(file, marker);
       sources.set(marker, file);
     }
@@ -65,6 +74,18 @@ function filePositions(
     const remember = (block: object, part: number, output?: number) => {
       const submitted = sources.get(block);
       if (!submitted || leftOut.has(submitted)) return;
+      if (submitted.type === 'input_image') {
+        positions.push({
+          part,
+          output,
+          file: {
+            type: 'input_image',
+            file_id: submitted.file_id,
+            ...(submitted.detail ? { detail: submitted.detail } : {}),
+          },
+        });
+        return;
+      }
       // A signed URL in a function result is read for this turn only. Later turns get the filename.
       if (output !== undefined && hasNonPersistableDocumentUrl([{ content: [submitted] }])) return;
       const { file_id, file_data, file_url, filename, detail } = submitted;
@@ -105,17 +126,21 @@ function readPositions(
     for (const entry of decoded) {
       if (
         !entry?.file ||
-        entry.file.type !== 'input_file' ||
+        !isStoredMediaPart(entry.file) ||
         !Number.isSafeInteger(entry.part) ||
         entry.part < 0
       )
         throw Error();
       const part = row.content[entry.part];
       const placeholder = entry.output === undefined ? part : toolOutput(part)?.[entry.output];
+      const expectedText =
+        entry.file.type === 'input_image'
+          ? '[Image]'
+          : `[File: ${entry.file.filename ?? 'unknown'}]`;
       if (
         placeholder?.type !== 'text' ||
         !('text' in placeholder) ||
-        placeholder.text !== `[File: ${entry.file.filename ?? 'unknown'}]`
+        placeholder.text !== expectedText
       )
         throw Error();
     }
@@ -128,7 +153,7 @@ function readPositions(
 function restoredContent(
   row: Row,
   entries: Position[],
-  resolved: ReadonlyMap<object, DocumentBlock> | undefined,
+  resolved: ReadonlyMap<object, ResolvedInputMediaBlock> | undefined,
   digests: ReadonlyMap<object, string>,
   leftOut: ReadonlySet<object>,
 ) {
@@ -138,8 +163,9 @@ function restoredContent(
     const replacement = resolved?.get(file);
     // An agent that cannot read a file in a tool result gets its stored placeholder.
     if (!replacement && output !== undefined) continue;
-    const verified = !file.file_url || leftOut.has(file) || digests.get(file) === digest;
-    if (!replacement || !verified || (file.file_url && !digest))
+    const fileUrl = file.type === 'input_file' ? file.file_url : undefined;
+    const verified = !fileUrl || leftOut.has(file) || digests.get(file) === digest;
+    if (!replacement || !verified || (fileUrl && !digest))
       throw new FileInputError('Stored document has changed or is unavailable.', 409);
     if (output === undefined) {
       content[part] = replacement;
@@ -156,7 +182,7 @@ function restoredContent(
   return content;
 }
 
-function filesOf(positions: Position[], nested: boolean): InputFileContent[] {
+function filesOf(positions: Position[], nested: boolean): StoredMediaPart[] {
   return positions.flatMap(({ file, output }) => ((output !== undefined) === nested ? [file] : []));
 }
 

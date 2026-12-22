@@ -938,6 +938,7 @@ describe('Chat Projects config', () => {
       maxFiles: 50,
       maxInstructionsLength: 16000,
       maxDescriptionLength: 1000,
+      maxSharedProjects: 100,
     });
 
     const configured = configSchema.parse({
@@ -946,12 +947,14 @@ describe('Chat Projects config', () => {
         maxFiles: 75,
         maxInstructionsLength: 24000,
         maxDescriptionLength: 2000,
+        maxSharedProjects: 200,
       },
     });
     expect(configured.projects).toEqual({
       maxFiles: 75,
       maxInstructionsLength: 24000,
       maxDescriptionLength: 2000,
+      maxSharedProjects: 200,
     });
   });
 });
@@ -3740,7 +3743,12 @@ describe('interface theme config', () => {
   });
 
   it('accepts the ceilings and rejects values above them', () => {
-    const atCeiling = { maxFiles: 500, maxInstructionsLength: 200000, maxDescriptionLength: 10000 };
+    const atCeiling = {
+      maxFiles: 500,
+      maxInstructionsLength: 200000,
+      maxDescriptionLength: 10000,
+      maxSharedProjects: 1000,
+    };
     expect(chatProjectsConfigSchema.parse(atCeiling)).toEqual(atCeiling);
     expect(chatProjectsConfigSchema.safeParse({ maxFiles: 501 }).success).toBe(false);
     expect(chatProjectsConfigSchema.safeParse({ maxInstructionsLength: 200001 }).success).toBe(
@@ -3782,6 +3790,13 @@ describe('interface theme config', () => {
     expect(projectFilesEnabled({ maxFiles: 50 })).toBe(true);
     expect(projectFilesEnabled({ maxFiles: 0 })).toBe(false);
     expect(projectFilesEnabled({ files: { enabled: false } })).toBe(false);
+  });
+
+  it('lists 100 shared projects by default and bounds the setting', () => {
+    expect(chatProjectsConfigSchema.parse({}).maxSharedProjects).toBe(100);
+    expect(chatProjectsConfigSchema.parse({ maxSharedProjects: 300 }).maxSharedProjects).toBe(300);
+    expect(chatProjectsConfigSchema.safeParse({ maxSharedProjects: 0 }).success).toBe(false);
+    expect(chatProjectsConfigSchema.safeParse({ maxSharedProjects: 1001 }).success).toBe(false);
   });
 
   it('leaves maxProjectsPerUser unset by default and bounds it when set', () => {
@@ -4436,7 +4451,7 @@ describe('complete channel operator configuration', () => {
   it('owns gateway feature and signature policy with behavior-preserving defaults', () => {
     expect(agentsEndpointSchema.parse({ channels: {} }).channels).toMatchObject({
       transport: 'socket_mode',
-      nativeSessions: false,
+      nativeSessions: true,
       lifecycleReactions: false,
       signatureToleranceSeconds: 300,
       socketReconnectDelayMs: 5000,
@@ -4450,7 +4465,7 @@ describe('complete channel operator configuration', () => {
             channels: {
               enabled: true,
               transport: 'webhook',
-              nativeSessions: true,
+              nativeSessions: false,
               lifecycleReactions: true,
               signatureToleranceSeconds: 60,
               socketReconnectDelayMs: 100,
@@ -4461,7 +4476,7 @@ describe('complete channel operator configuration', () => {
       }).endpoints?.agents?.channels,
     ).toMatchObject({
       transport: 'webhook',
-      nativeSessions: true,
+      nativeSessions: false,
       lifecycleReactions: true,
       signatureToleranceSeconds: 60,
       socketReconnectDelayMs: 100,
@@ -4832,6 +4847,62 @@ describe('speech.stt.openai language and extraParams schema', () => {
       expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('language');
       expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('extraParams');
     }
+  });
+});
+
+describe('speech openai headers schema', () => {
+  const baseTTS = {
+    apiKey: 'sk-test',
+    model: 'tts-1',
+    voices: ['alloy'],
+  };
+  const baseSTT = {
+    apiKey: 'sk-test',
+    model: 'whisper-1',
+  };
+
+  it('accepts optional string headers on speech.tts.openai and speech.stt.openai', () => {
+    const headers = { 'x-litellm-end-user-id': '{{LIBRECHAT_USER_EMAIL}}' };
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: { ...baseTTS, headers } },
+        stt: { openai: { ...baseSTT, headers } },
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.tts?.openai?.headers).toEqual(headers);
+      expect(result.data.speech?.stt?.openai?.headers).toEqual(headers);
+    }
+  });
+
+  it('leaves headers undefined when omitted and rejects non-string header values', () => {
+    const omitted = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: baseTTS },
+        stt: { openai: baseSTT },
+      },
+    });
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.speech?.tts?.openai?.headers).toBeUndefined();
+      expect(omitted.data.speech?.stt?.openai?.headers).toBeUndefined();
+    }
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { tts: { openai: { ...baseTTS, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { stt: { openai: { ...baseSTT, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
   });
 });
 

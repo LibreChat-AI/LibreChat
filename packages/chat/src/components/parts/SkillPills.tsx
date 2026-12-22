@@ -1,6 +1,6 @@
 import { memo } from 'react';
-import { Pin, ScrollText } from 'lucide-react';
-import { useLocalize } from '@librechat/client';
+import { Pin } from 'lucide-react';
+import { SectionIcons, useLocalize } from '@librechat/client';
 import type { ReactNode, NamedExoticComponent } from 'react';
 
 /**
@@ -55,7 +55,7 @@ function SkillPills({ skills, source = 'manual' }: SkillPillsProps): ReactNode {
           {source === 'always-apply' ? (
             <Pin className="text-status-info h-3 w-3" aria-hidden="true" />
           ) : (
-            <ScrollText className="text-status-info h-3 w-3" aria-hidden="true" />
+            <SectionIcons.skills className="text-status-info h-3 w-3" aria-hidden="true" />
           )}
           <span className="max-w-[12rem] truncate">{name}</span>
         </span>

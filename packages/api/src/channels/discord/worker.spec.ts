@@ -304,6 +304,43 @@ describe.each(['standalone', 'replica set'])(
       );
     });
 
+    it.each([false, true])(
+      'tells only the member where to sign in when the run needs it (public %s)',
+      async (visible) => {
+        ask.generation.start.mockRejectedValueOnce(
+          new AgentTriggerExecutionError('private reason', {
+            mode: 'fire',
+            certainty: 'definite',
+            retryable: false,
+            code: 'background_sign_in_required',
+          }),
+        );
+        ask.authorize.mockResolvedValue(owner);
+        const eventId = visible ? '39' : '38';
+        request.mockImplementation(async (_url, init) =>
+          init?.method === 'DELETE'
+            ? new Response(null, { status: 204 })
+            : Response.json({ id: '55' }),
+        );
+        await submit(eventId, 'ask', new Date(), 60000, visible);
+        await scoped(() => mark(applicationId, eventId));
+        /** Jobs of earlier tests may be due too, so only the calls of this one are read. */
+        for (let round = 0; round < 4; round++) await work();
+        const calls = request.mock.calls
+          .filter(([url]) => String(url).includes(`private-${eventId}`))
+          .map(([, init]) => init);
+        expect(calls.map((init) => init?.method)).toEqual(
+          visible ? ['GET', 'DELETE', 'POST'] : ['GET', 'PATCH'],
+        );
+        const reply = JSON.parse(String(calls[calls.length - 1]?.body));
+        expect(reply.content).toContain('Then run /ask again.');
+        expect(reply.components[0].components).toEqual([
+          { type: 2, style: 5, label: 'Sign in', url: 'https://chat.test/background-sign-in' },
+        ]);
+        if (visible) expect(reply.flags).toBe(64);
+      },
+    );
+
     it.each([-60_000, 60_000])(
       'honors a fresh Mongo lease with a worker clock offset of %i ms',
       async (offset) => {

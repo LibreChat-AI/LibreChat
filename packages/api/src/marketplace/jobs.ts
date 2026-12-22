@@ -1,10 +1,11 @@
 import { getMarketplaceConfig } from 'librechat-data-provider';
 import type { TMarketplaceConfigInput } from 'librechat-data-provider';
+import type { ListingJobRunner, ListingJobRunnerDeps } from './moderation/jobs';
 import type { LinkedInstructionsCache } from '~/agents/instructions/linked';
-import type { ListingJobRunnerDeps } from './moderation/jobs';
-import type { InstallRepairDeps } from './install/repair';
+import type { InstallRepair, InstallRepairDeps } from './install/repair';
 import type { DistributedLock } from '~/cache/lock';
 import type { TakedownDb } from './install/db';
+import type { BlobSweep } from './blobs';
 import {
   startInstallRepair,
   createInstallBanCheck,
@@ -37,21 +38,43 @@ export interface MarketplaceJobsDeps {
   steps?: ListingJobRunnerDeps['steps'];
   /** Applies an MCP listing's approved config after a failed commit; see `ListingMCP.activate`. */
   materialize?: ListingJobRunnerDeps['materialize'];
+  /** Returns true once process shutdown has started, refusing new starts. */
+  isShuttingDown?: () => boolean;
 }
 
+export interface MarketplaceJobs {
+  listingJobs: ListingJobRunner | null;
+  blobSweep: BlobSweep | null;
+  installRepair: InstallRepair | null;
+  stop: () => Promise<void>;
+}
+
+const stopJob = (job: { stop: () => Promise<void> } | null): Promise<void> =>
+  job ? Promise.resolve().then(() => job.stop()) : Promise.resolve();
+
 /**
- * Starts the Marketplace v2 takedown and install repair sweeps. Both are no-ops while
- * `marketplace.enabled` is off, so a deployment without the marketplace runs no timer or query.
+ * Starts the Marketplace v2 takedown, blob sweep, and install repair jobs. All are no-ops while
+ * `marketplace.enabled` is off or shutdown is in progress, so a deployment without the marketplace
+ * runs no timer or query.
  */
 export function startMarketplaceJobs(
   config: { marketplace?: TMarketplaceConfigInput } | undefined,
   deps: MarketplaceJobsDeps,
-): void {
-  const { db, installers, lock } = deps;
+): MarketplaceJobs {
+  if (deps.isShuttingDown?.()) {
+    return {
+      listingJobs: null,
+      blobSweep: null,
+      installRepair: null,
+      stop: async () => undefined,
+    };
+  }
+  const { db, installers, lock, isShuttingDown } = deps;
   const { batchSize } = getMarketplaceConfig(config?.marketplace).takedown;
-  startListingJobs(config, {
+  const listingDeps: ListingJobRunnerDeps = {
     db,
     lock,
+    isShuttingDown,
     steps: {
       ...createCopyTakedownSteps(
         db,
@@ -61,17 +84,51 @@ export function startMarketplaceJobs(
       ...deps.steps,
     },
     materialize: deps.materialize,
-  } satisfies ListingJobRunnerDeps);
-  startBlobSweep(config, { db, lock });
-  startInstallRepair(config, {
+  };
+  const repairDeps: InstallRepairDeps = {
     db,
     installers,
     lock,
+    isShuttingDown,
     checkPermission: deps.checkPermission,
     getRoleByName: deps.getRoleByName,
     getUserPrincipals: deps.getUserPrincipals,
     isBanned: createInstallBanCheck(deps.checkBan),
     buildRequest: createInstallRequestBuilder(deps),
     canInstall: createInstallAccessCheck(deps.getRoleByName),
-  });
+  };
+
+  let blobSweep: BlobSweep | null = null;
+  let listingJobs: ListingJobRunner | null = null;
+  let installRepair: InstallRepair | null = null;
+  try {
+    blobSweep = startBlobSweep(config, { db, lock, isShuttingDown });
+    listingJobs = startListingJobs(config, listingDeps);
+    installRepair = startInstallRepair(config, repairDeps);
+  } catch (error) {
+    void Promise.allSettled([stopJob(blobSweep), stopJob(listingJobs), stopJob(installRepair)]);
+    throw error;
+  }
+
+  let stopping: Promise<void> | undefined;
+  const stop = (): Promise<void> => {
+    if (stopping != null) {
+      return stopping;
+    }
+    stopping = Promise.allSettled([
+      stopJob(listingJobs),
+      stopJob(blobSweep),
+      stopJob(installRepair),
+    ]).then((results) => {
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      if (rejected) {
+        throw rejected.reason;
+      }
+    });
+    return stopping;
+  };
+
+  return { listingJobs, blobSweep, installRepair, stop };
 }

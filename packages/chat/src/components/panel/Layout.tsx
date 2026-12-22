@@ -1,4 +1,4 @@
-import { Button, NewChatIcon, TooltipAnchor, useLocalize } from '@librechat/client';
+import { Button, SectionIcons, TooltipAnchor, useLocalize } from '@librechat/client';
 import type { ReactElement, ReactNode } from 'react';
 import { usePanel } from './context';
 
@@ -44,7 +44,7 @@ export function ChatPanelNew(): ReactElement {
           aria-label={localize('com_ui_new_chat')}
           onClick={() => link.open(null)}
         >
-          <NewChatIcon className="icon-md" aria-hidden="true" />
+          <SectionIcons.newChat className="icon-md" aria-hidden="true" />
         </Button>
       }
     />

@@ -279,7 +279,8 @@ background cases to the recordings made on a replica set.
 For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
 `files.test.mts` has no recordings. It checks which files of earlier turns an agent's code gets, with
-`setup/fake-code-server.js` as the code service.
+`setup/fake-code-server.js` as the code service. `scope.test.mts` has none either: it checks that an
+agent runs only the tools it was given, MCP and built-in alike, at each way of starting it.
 
 - what the caller got: the status and the body, or every event in order;
 - what the provider was asked, and which headers each MCP tool call carried;

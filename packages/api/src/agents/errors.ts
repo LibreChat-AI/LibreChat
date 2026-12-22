@@ -51,6 +51,24 @@ export class AgentNotFoundError extends Error {
   }
 }
 
+/**
+ * A current-turn spreadsheet was uploaded for Code Interpreter without extracted text,
+ * and Run Code is disabled so its contents cannot be sent to the model.
+ */
+export class CodeInterpreterSpreadsheetUnavailableError extends Error {
+  readonly status = 400;
+  readonly statusCode = 400;
+  readonly code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE =
+    ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE;
+
+  constructor() {
+    super(
+      'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+    );
+    this.name = 'CodeInterpreterSpreadsheetUnavailableError';
+  }
+}
+
 const FATAL_AGENT_INITIALIZATION_CODES = new Set(
   [
     AGENT_ATTACHMENT_LIMIT_EXCEEDED,
@@ -58,6 +76,7 @@ const FATAL_AGENT_INITIALIZATION_CODES = new Set(
     ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
     ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
     ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+    ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
   ].filter((code): code is string => typeof code === 'string'),
 );
 
@@ -426,6 +445,10 @@ export function getAgentErrorMetadata(
   }
   if (error instanceof AgentRunBalanceError) {
     return { status: error.status, code: error.code, type: error.type };
+  }
+  // Fixed host refusal code; names no submitted content so a content policy keeps it.
+  if (error instanceof CodeInterpreterSpreadsheetUnavailableError) {
+    return { status: error.status, code: error.code };
   }
   // The code names the servers' state, never anything submitted, so a content policy keeps it.
   if (error instanceof PreflightError) {

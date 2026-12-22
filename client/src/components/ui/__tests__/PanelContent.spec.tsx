@@ -79,13 +79,15 @@ describe('PanelContent', () => {
     expect(ref.current).toHaveClass('overflow-y-auto', 'px-4');
   });
 
-  test('keeps both edge fades decorative so they never take a click from the rows', () => {
+  test('masks the scroll container edges for content and scrollbar while keeping edge markers decorative', () => {
     const { container } = render(
       <PanelContent isLoading={false} skeleton={skeleton}>
         <span data-testid="rows" />
       </PanelContent>,
     );
 
+    const scroller = container.querySelector('.overflow-y-auto');
+    expect(scroller).toHaveClass('scroll-edge-fade');
     for (const edge of ['top-0', 'bottom-0']) {
       const fade = container.querySelector(`.pointer-events-none.absolute.${edge}`);
       expect(fade).toBeInTheDocument();

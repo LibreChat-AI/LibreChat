@@ -69,10 +69,17 @@ describe.each([true, false])('BookmarkList (workspace: %s)', (workspace) => {
     expect(items[1]).toHaveAttribute('aria-setsize', '3');
   });
 
-  it('moves a bookmark later from its button and saves the position of its new place', async () => {
+  it('moves a bookmark later and saves the position of its new place', async () => {
     const moveRow = renderList(workspace);
-    const later = screen.getAllByRole('button', { name: 'com_ui_bookmarks_move_later' });
-    fireEvent.click(later[0]);
+    if (workspace) {
+      fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_bookmarks_move_later' })[0]);
+    } else {
+      expect(screen.queryByRole('button', { name: /bookmarks_move/ })).toBeNull();
+      const edit = screen.getAllByRole('button', { name: 'com_ui_bookmarks_edit' })[0];
+      fireEvent.keyDown(edit, { key: 'ArrowUp', altKey: true });
+      expect(moveRow).not.toHaveBeenCalled();
+      fireEvent.keyDown(edit, { key: 'ArrowDown', altKey: true });
+    }
     expect(moveRow).toHaveBeenCalledWith(0, 1);
     await waitFor(() =>
       expect(mockUpdate).toHaveBeenCalledWith(
@@ -81,18 +88,17 @@ describe.each([true, false])('BookmarkList (workspace: %s)', (workspace) => {
       ),
     );
   });
+});
 
+describe('BookmarkList tiles', () => {
   it('offers no move that is not possible instead of a disabled one', () => {
-    renderList(workspace);
+    renderList(true);
     const earlier = screen.getAllByRole('button', { name: 'com_ui_bookmarks_move_earlier' });
     const later = screen.getAllByRole('button', { name: 'com_ui_bookmarks_move_later' });
     expect(earlier).toHaveLength(2);
     expect(later).toHaveLength(2);
     earlier.concat(later).forEach((button) => expect(button).toBeEnabled());
   });
-});
-
-describe('BookmarkList tiles', () => {
   it('shows the description and chat count on the page', () => {
     renderList(true);
     expect(screen.getByText('alpha description')).toBeInTheDocument();
