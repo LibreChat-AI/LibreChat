@@ -319,6 +319,17 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
       return next();
     }
 
+    function requireSignIn(cause?: unknown): void {
+      // The trigger host retries a 401 with a fresh worker JWT, which cannot restore a session.
+      if (queued) {
+        res.status(403).json({ code: 'OPENID_REAUTH_REQUIRED', message: REAUTH_MESSAGE });
+        return;
+      }
+      const error = new OpenIDReauthRequiredError(REAUTH_MESSAGE);
+      error.cause = cause;
+      next(error);
+    }
+
     let tokens;
     try {
       const provide =
@@ -338,9 +349,7 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
       if (queued && isRetryableOboExchangeError(error)) {
         return next(new MCPAuthenticationRefreshError(error));
       }
-      const reauthError = new OpenIDReauthRequiredError(REAUTH_MESSAGE);
-      reauthError.cause = error;
-      return next(reauthError);
+      return requireSignIn(error);
     }
 
     if (queued && tokens?.access_token) {
@@ -358,7 +367,7 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
       };
     }
     if (!isOpenIDTokenValid(extractOpenIDTokenInfo(user))) {
-      return next(new OpenIDReauthRequiredError(REAUTH_MESSAGE));
+      return requireSignIn();
     }
     next();
   };

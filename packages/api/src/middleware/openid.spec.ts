@@ -1,8 +1,10 @@
 import fs from 'node:fs';
+import express from 'express';
+import request from 'supertest';
 import { logger } from '@librechat/data-schemas';
 import type { AppConfig, IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Agent, TConversation } from 'librechat-data-provider';
-import type { Response } from 'express';
+import type { ErrorRequestHandler, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
 import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
@@ -14,6 +16,7 @@ import {
 } from './openid';
 import { loadAddedAgent } from '~/agents/added';
 import { resolveHeaders } from '~/utils/env';
+import { ErrorController } from './error';
 
 const now = () => Math.floor(Date.now() / 1000);
 const BEARER = { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' };
@@ -115,7 +118,7 @@ function setup(
     expect(next).toHaveBeenCalledTimes(1);
     return next.mock.calls[0][0] as unknown;
   };
-  return { provider, createOpenIDSessionTokenProvider, res, run };
+  return { provider, createOpenIDSessionTokenProvider, res, run, middleware };
 }
 
 describe('createOpenIDTokenRefresh', () => {
@@ -129,6 +132,38 @@ describe('createOpenIDTokenRefresh', () => {
     warn.mockRestore();
     delete process.env.GATEWAY_AUTHORIZATION;
   });
+
+  it.each([
+    ['lost', 403, 'OPENID_REAUTH_REQUIRED'],
+    ['empty', 403, 'OPENID_REAUTH_REQUIRED'],
+    ['timeout', 503, 'MCP_AUTHENTICATION_REFRESH_FAILED'],
+  ] as const)(
+    'reports queued session failure (%s) to the trigger host',
+    async (failure, status, code) => {
+      const { middleware } = setup(async () => null);
+      const user = makeUser({});
+      const req = makeReq({ user, authStrategy: 'jwt' });
+      captureChatTurnOrigin(req, {
+        triggered: true,
+        body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
+      });
+      bindUpstreamTokens(req, user.id, async () => {
+        if (failure === 'empty') return null;
+        throw Object.assign(new Error('private details'), {
+          code: failure === 'timeout' ? 'ETIMEDOUT' : 'OPENID_REFRESH_OWNERSHIP_LOST',
+        });
+      });
+      const app = express();
+      app.post('/', (_req, res, next) => middleware(req, res, next));
+      const onError: ErrorRequestHandler = (error, request, response, next) => {
+        ErrorController(error, request, response, next);
+      };
+      app.use(onError);
+      const response = await request(app).post('/').expect(status);
+      expect(response.body.code).toBe(code);
+      expect(response.text).not.toContain('private details');
+    },
+  );
 
   it.each([true, false])(
     'supplies queued ID headers with an access header set to %s',
