@@ -10,8 +10,9 @@ export type OpenAIParameters = z.infer<typeof openAISchema>;
 export type OpenAIModelOptions = Partial<OpenAIParameters>;
 
 /**
- * `prompt_cache_retention`. `'in-memory'` is the provider default lifetime;
- * `'24h'` opts into extended retention, which is billed differently.
+ * `prompt_cache_retention`. Omit to use the provider's default.
+ * `24h` requests up to 24 hours of retention on supported models
+ * without an additional cache-write charge.
  */
 export type OpenAIPromptCacheRetention = 'in-memory' | '24h';
 

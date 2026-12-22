@@ -34,6 +34,12 @@ const publishSchema = z.object({
   title: z.string().optional(),
 });
 
+const copySchema = z.object({
+  version: number,
+  title: z.string().optional(),
+  key: z.string().min(1).max(100).optional(),
+});
+
 const updateSchema = z
   .object({
     expectedRevision: number,
@@ -78,6 +84,13 @@ export interface PublishInput {
   entry?: string;
   label?: string;
   title?: string;
+}
+
+export interface CopyInput {
+  version: number;
+  title?: string;
+  /** Names this one copy, for a request that may be repeated. */
+  key?: string;
 }
 
 export interface UpdateInput {
@@ -148,6 +161,8 @@ export function parsePublish(body: unknown): Parsed<PublishInput> {
   const files = decode(input.value.files ?? []);
   return files.ok ? { ok: true, value: { ...input.value, files: files.value } } : files;
 }
+
+export const parseCopy = (body: unknown): Parsed<CopyInput> => parse(copySchema, body);
 
 export const parseUpdate = (body: unknown): Parsed<UpdateInput> => parse(updateSchema, body);
 

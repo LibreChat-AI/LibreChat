@@ -1,10 +1,12 @@
 export * from './access';
+export * from './builder';
 export * from './checker';
 export * from './handlers';
 export * from './service';
 export * from './origin';
 export * from './origin/mount';
 export * from './public';
+export * from './chat';
 export * from './links';
 export { createArtifactReportLimiter } from './report';
 export * from './store';

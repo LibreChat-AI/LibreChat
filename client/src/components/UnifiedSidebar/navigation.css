@@ -1,26 +1,65 @@
-/* Keep label layout independent of the rail's changing width. The content stays
- * mounted so reversing the preference also reverses the fade without snapping. */
+/* Keep the chat edge and the panel reveal on the same timeline. The panel retains
+ * its open width so its contents never rewrap during a toggle. */
 [data-sidebar-shell] {
-  transition:
-    width var(--sidebar-navigation-duration, 300ms)
-      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1)),
-    min-width var(--sidebar-navigation-duration, 300ms)
-      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1)),
-    max-width var(--sidebar-navigation-duration, 300ms)
-      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1));
+  /* Sampled from a 300ms spring with 0.1 bounce, clamped at the first full reveal. */
+  --sidebar-reveal: linear(
+    0,
+    0.034,
+    0.114,
+    0.218,
+    0.329,
+    0.437,
+    0.537,
+    0.626,
+    0.703,
+    0.768,
+    0.821,
+    0.864,
+    0.899,
+    0.926,
+    0.947,
+    0.962,
+    0.974,
+    0.983,
+    0.989,
+    0.994,
+    0.997,
+    0.999,
+    1 73.33%,
+    1
+  );
+  transition: width var(--sidebar-navigation-duration) var(--sidebar-reveal);
 }
 
-[data-sidebar-panel-fade='open'] {
-  transition: opacity 200ms ease 80ms;
+[data-sidebar-panel-fade] {
+  width: var(--sidebar-drag-width, var(--sidebar-panel-width));
+  clip-path: inset(0);
+  transition: clip-path var(--sidebar-navigation-duration) var(--sidebar-reveal);
+}
+
+[data-sidebar-panel-fade] > div {
+  transition: opacity var(--sidebar-navigation-duration) var(--sidebar-reveal);
 }
 
 [data-sidebar-panel-fade='closed'] {
-  transition: opacity 150ms ease;
+  /* Hold the last drag width through the exit before restoring the saved width. */
+  transition:
+    clip-path var(--sidebar-navigation-duration) var(--sidebar-reveal),
+    width 0s var(--sidebar-navigation-duration);
+  clip-path: inset(0 100% 0 0);
+}
+
+[data-sidebar-panel-fade='closed']:dir(rtl) {
+  clip-path: inset(0 0 0 100%);
+}
+
+[data-sidebar-panel-fade='closed'] > div {
+  opacity: 0;
 }
 
 [data-sidebar-labels] {
   overflow: hidden;
-  transition: width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
+  transition: width var(--sidebar-navigation-duration) var(--sidebar-reveal);
 }
 
 [data-sidebar-labels] [data-testid^='nav-panel-'],
@@ -149,7 +188,9 @@
 }
 
 [data-sidebar-shell][data-sidebar-transition='none'],
-[data-sidebar-shell][data-sidebar-transition='none'] [data-sidebar-panel-fade],
+[data-sidebar-shell][data-sidebar-resizing],
+[data-sidebar-shell][data-sidebar-resizing] [data-sidebar-panel-fade],
+[data-sidebar-panel-fade][data-sidebar-transition='none'] > div,
 [data-sidebar-panel-fade][data-sidebar-transition='none'],
 [data-sidebar-labels][data-sidebar-transition='none'],
 [data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage],
@@ -162,6 +203,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   [data-sidebar-shell],
+  [data-sidebar-panel-fade] > div,
   [data-sidebar-panel-fade],
   [data-sidebar-labels],
   [data-sidebar-usage],

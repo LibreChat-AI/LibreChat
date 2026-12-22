@@ -35,10 +35,9 @@ function useDisplayStrings(item: AgentItem): { name: string; description: string
   return { name: item.name, description: item.description ?? '' };
 }
 
-const KIND_LABEL_KEYS: Record<AgentItem['kind'], TranslationKeys> = {
+const KIND_LABEL_KEYS: Record<Exclude<AgentItem['kind'], 'skill'>, TranslationKeys> = {
   builtin: 'com_ui_tools_kind_official',
   tool: 'com_ui_tools_kind_tools',
-  skill: 'com_ui_tools_kind_skills',
   mcp: 'com_ui_tools_kind_mcp',
   action: 'com_ui_tools_kind_actions',
 };
@@ -100,7 +99,8 @@ function ToolCardImpl({
   const { user } = useAuthContext();
   const mcpServerContactEnabled = useMCPServerContactEnabled();
   const isNative = item.kind === 'builtin';
-  const kindLabel = localize(KIND_LABEL_KEYS[item.kind]);
+  const isSkill = item.kind === 'skill';
+  const kindLabel = isSkill ? null : localize(KIND_LABEL_KEYS[item.kind]);
   const canFavorite = onToggleFavorite !== undefined && item.kind !== 'action';
   const canConfigure = hasConfigurableSettings(item) && onConfigure !== undefined;
   const skill = item.kind === 'skill' ? item.skill : undefined;
@@ -134,12 +134,14 @@ function ToolCardImpl({
         aria-pressed={selected}
         className={cn(
           'touch:pb-9 flex h-full w-full cursor-pointer flex-col gap-2 rounded-2xl p-4 text-start',
+          isSkill && 'touch:pb-2.5 gap-1 py-2.5',
+          isSkill && canFavorite && !isSharedSkill && !isPublicSkill && 'touch:pb-8 pb-8',
           showMcpContact && 'pb-9',
           'focus-visible:ring-ring-primary focus:outline-hidden focus-visible:ring-2',
         )}
       >
         <div className="flex w-full items-start gap-3">
-          <ItemIconView item={item} size="md" />
+          {!isSkill && <ItemIconView item={item} size="md" />}
           <div className="min-w-0 flex-1">
             <div className="flex items-start gap-1.5">
               <p className="text-text-primary flex min-w-0 flex-1 items-center gap-1 text-sm font-semibold">
@@ -171,21 +173,37 @@ function ToolCardImpl({
                 {status.label && <span className="truncate">{status.label}</span>}
               </p>
             ) : (
-              <p className="text-text-secondary text-2xs truncate tracking-wide uppercase">
-                {kindLabel}
-              </p>
+              kindLabel && (
+                <p className="text-text-secondary text-2xs truncate tracking-wide uppercase">
+                  {kindLabel}
+                </p>
+              )
             )}
           </div>
         </div>
         {description ? (
-          <p className="text-text-secondary line-clamp-3 text-xs leading-snug">{description}</p>
-        ) : (
-          <p className="text-text-tertiary line-clamp-3 text-xs leading-snug italic">
-            {isNative ? localize('com_ui_tools_native_short') : kindLabel}
+          <p
+            className={cn(
+              'text-text-secondary text-xs',
+              isSkill ? 'line-clamp-4 leading-tight wrap-anywhere' : 'line-clamp-3 leading-snug',
+            )}
+          >
+            {description}
           </p>
+        ) : (
+          kindLabel && (
+            <p className="text-text-tertiary line-clamp-3 text-xs leading-snug italic">
+              {isNative ? localize('com_ui_tools_native_short') : kindLabel}
+            </p>
+          )
         )}
         {(item.kind === 'action' && item.endpointCount > 0) || isPublicSkill || isSharedSkill ? (
-          <div className="mt-auto flex w-full flex-wrap items-center gap-1.5">
+          <div
+            className={cn(
+              'mt-auto flex w-full flex-wrap items-center gap-1.5',
+              isSkill && canFavorite && 'pe-8',
+            )}
+          >
             {item.kind === 'action' && item.endpointCount > 0 && (
               <span className="bg-surface-tertiary text-text-tertiary text-3xs inline-flex items-center gap-1 rounded-full px-2 py-0.5">
                 {localize(
@@ -235,7 +253,12 @@ function ToolCardImpl({
         />
       )}
       {(canFavorite || canConfigure || showInfoOnly) && (
-        <div className="absolute inset-e-2 bottom-2 flex items-center gap-1">
+        <div
+          className={cn(
+            'absolute inset-e-2 flex items-center gap-1',
+            isSkill ? 'bottom-1' : 'bottom-2',
+          )}
+        >
           {(canConfigure || showInfoOnly) && (
             <TooltipAnchor
               description={

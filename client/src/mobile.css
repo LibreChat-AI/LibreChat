@@ -155,9 +155,14 @@ p.whitespace-pre-wrap a {
     text-decoration: underline;
     font-weight: bold;
   }
+
+  /* Layered for the same reason as the rule above, so a list link's own color utility wins in
+   * dark mode too. */
+  .dark li a {
+    color: rgb(var(--link-inline));
+  }
 }
 
-.dark p.whitespace-pre-wrap a,
-.dark li a {
+.dark p.whitespace-pre-wrap a {
   color: rgb(var(--link-inline));
 }

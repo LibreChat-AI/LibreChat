@@ -3,6 +3,7 @@ import { GraphNodeKeys } from '@librechat/agents';
 import { normalizeServerName } from 'librechat-data-provider';
 import type { LCTool, SubagentExecutionContext, SubagentUpdateEvent } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { Agent } from 'librechat-data-provider';
 import type {
   ToolEndCallback,
   ToolExecuteOptions,
@@ -16,6 +17,7 @@ import type {
 } from '~/code/attachments';
 import type { ProvisionCallbackDeps } from '~/files/provision/callback';
 import type { ChatRunFileBindings } from '~/agents/files/binding';
+import type { AgentToolContext, ToolBatch } from '~/agents/batch';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunFileToolContext } from '~/agents/files/host';
 import type { InitializedAgent } from '~/agents/initialize';
@@ -26,28 +28,26 @@ import { createGeneratedFileQueue } from '~/files/provision/callback';
 import { createWorkspaceAttachmentPrimer } from '~/code/attachments';
 import { isStableContextEnabled } from '~/agents/promptCache';
 import { getMCPRequestContext } from '~/mcp/request';
+import { createBatchLoader } from '~/agents/batch';
 import { readEventBinding } from './origin';
 import { readChatTurnState } from './state';
 
 /** What a run keeps per agent for its tools: the run-file context plus the MCP lookup fields. */
-export interface ChatToolContext extends RunFileToolContext, WorkspaceAttachmentToolContext {
-  userMCPAuthMap?: Record<string, Record<string, string>>;
-  toolRegistry?: ReadonlyMap<string, LCTool & { mcpRawServerName?: string }>;
-  mcpAvailableTools?: Record<string, Record<string, { function?: unknown } | undefined>>;
+export interface ChatToolContext
+  extends AgentToolContext,
+    RunFileToolContext,
+    WorkspaceAttachmentToolContext {
+  agent?: Agent;
+  toolRegistry?: Map<string, LCTool & { mcpRawServerName?: string }>;
 }
 
 type GeneratedFileQueue = ReturnType<typeof createGeneratedFileQueue>;
 type BackgroundCompletion = NonNullable<ToolExecuteOptions['backgroundToolCompletion']>;
 
-/** One tool batch the SDK asks the host to load, with the context resolved for it. */
-export interface ChatToolLoad {
-  ctx: Partial<ChatToolContext>;
-  toolNames: string[];
-  agentId?: string;
+/** One batch of tools for the host to load, with the request body as it is at that time. */
+export interface ChatToolLoad extends ToolBatch<ChatToolContext> {
   signal: AbortSignal;
   requestBody: unknown;
-  callerCapabilityProjection?: Parameters<ToolBatchLoader>[3];
-  runFileCodeExecutionContext: ReturnType<ChatRunFileBindings['getCodeExecutionContext']>;
 }
 
 /**
@@ -60,6 +60,7 @@ export interface ChatToolsRun<TToolContext extends ChatToolContext> {
   streamId?: string | null;
   conversationId?: string;
   appConfig?: AppConfig;
+  turnUsage?: ToolExecuteOptions['turnUsage'];
   runContext?: ToolExecuteOptions['runContext'];
   foregroundRunId?: string;
   ordinaryToolCancellation?: boolean;
@@ -80,7 +81,7 @@ export interface ChatToolsDeps<TToolContext extends ChatToolContext> {
   /** Narrows a loaded batch to what the executing agent may run (`skillDeps.js`). */
   enrichLoaded: (input: {
     result: Awaited<ReturnType<ToolBatchLoader>>;
-    ctx: Partial<ChatToolContext>;
+    ctx: ChatToolContext;
   }) => ReturnType<ToolBatchLoader> | Awaited<ReturnType<ToolBatchLoader>>;
   /** Read per tool end: the event actor's action recorder, bound after setup. */
   getActionObserver: () => ((data: ToolEndCallbackData) => void) | undefined;
@@ -266,6 +267,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
     resolveExecutionContext: getRoutedToolContext,
   });
   const toolExecuteOptions: ToolExecuteOptions = {
+    turnUsage: run.turnUsage,
     scheduledMCPExecution: scheduleExecution(getMCPRequestContext(req)),
     runContext,
     // Keep foreground cancellation owned by this request even when the agents
@@ -277,42 +279,30 @@ export function createChatTools<TToolContext extends ChatToolContext>(
     skillCalls: new Map(),
     ordinaryToolCancellation: run.ordinaryToolCancellation,
     backgroundCompletionResultMaxChars: run.backgroundCompletionResultMaxChars,
-    loadTools: async (
-      toolNames,
-      agentId,
-      _configurable,
-      callerCapabilityProjection,
-      runSignal,
-      executionContext,
-    ) => {
-      const ctx: Partial<ChatToolContext> =
+    loadTools: createBatchLoader<ChatToolContext>({
+      contexts: agentToolContexts,
+      getContext: (agentId, executionContext) =>
         getRoutedToolContext(agentId, executionContext) ??
         requireRunFiles().getContext(agentId ?? '', executionContext) ??
-        {};
-      logger.debug(`[ON_TOOL_EXECUTE] ctx found: ${!!ctx.userMCPAuthMap}, agent: ${ctx.agent?.id}`);
-      logger.debug(`[ON_TOOL_EXECUTE] toolRegistry size: ${ctx.toolRegistry?.size ?? 'undefined'}`);
-
-      const result = await deps.loadForExecution({
-        ctx,
-        toolNames,
-        agentId,
-        signal: runSignal ?? signal,
-        requestBody: run.requestBody(),
-        callerCapabilityProjection,
-        runFileCodeExecutionContext: requireRunFiles().getCodeExecutionContext(
-          agentId ?? '',
-          executionContext,
-        ),
-      });
-
-      logger.debug(`[ON_TOOL_EXECUTE] loaded ${result.loadedTools?.length ?? 0} tools`);
+        {},
+      getFileSession: (agentId, executionContext) =>
+        requireRunFiles().getCodeExecutionContext(agentId ?? '', executionContext),
+      load: async (batch) => {
+        const result = await deps.loadForExecution({
+          ...batch,
+          signal: batch.signal ?? signal,
+          requestBody: run.requestBody(),
+        });
+        logger.debug(`[ON_TOOL_EXECUTE] loaded ${result.loadedTools?.length ?? 0} tools`);
+        return result;
+      },
       /** Per-agent narrowed flag (admin capability AND agent.tools
        *  includes execute_code), captured in `agentToolContexts` when
        *  the agent initialized. Falls back to `false` on any stray
        *  ctx miss so a skills-only agent never gains sandbox access
        *  even if capability lookup somehow skips. */
-      return deps.enrichLoaded({ result, ctx });
-    },
+      enrich: deps.enrichLoaded,
+    }),
     toolEndCallback,
     /** Bound later by request.js once the authenticated Event Actor owner and
      * generation fence are known. Ordinary background calls remain unchanged. */

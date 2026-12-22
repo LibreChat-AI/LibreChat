@@ -33,7 +33,8 @@ export default function PublicSharingToggle({
           {label}
         </Label>
         <div className="flex shrink-0 items-center gap-3">
-          {isPublic && (
+          {/* Everyone can only view a project: editors write instructions for all its chats. */}
+          {isPublic && resourceType !== ResourceType.PROJECT && (
             <AccessRolesPicker
               id="permission-level"
               ariaLabel={localize('com_ui_everyone_permission_level')}

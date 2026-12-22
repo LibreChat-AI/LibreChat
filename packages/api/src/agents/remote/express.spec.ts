@@ -63,6 +63,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
     'enrichTools',
     'provisionFiles',
     'toolEnd',
+    'attachments',
     'streamToolEnd',
     'summarization',
   ];
@@ -72,17 +73,21 @@ function createPorts(helpers?: RemoteAgentHelpers) {
   );
   const getRoleByName = jest.fn(async () => null);
   const filterFilesByAgentAccess = jest.fn(async () => []);
+  const getRunFileCandidates = jest.fn(async () => []);
+  const createRunFiles = jest.fn();
   const wiring = {
     ...Object.fromEntries(names.map((name) => [name, note(name)])),
     keyRuns: { open: note('open') },
-    balance: { admit: note('admit') },
+    balance: { admit: note('admit'), takeDecision: note('takeDecision') },
     db: {
       getAgent,
       getAgentWithVersionCount,
       getRoleByName,
       getAgentApiKeyById: jest.fn(async () => null),
+      getRunFileCandidates,
     },
     filterFilesByAgentAccess,
+    createRunFiles,
     getSkillToolDeps: () => ({}),
   } as unknown as RemoteAgentWiring;
   return {
@@ -91,6 +96,8 @@ function createPorts(helpers?: RemoteAgentHelpers) {
     getAgentWithVersionCount,
     getRoleByName,
     filterFilesByAgentAccess,
+    getRunFileCandidates,
+    createRunFiles,
     names: [...names, 'open', 'admit'],
     ports: createRemoteAgentPorts(wiring, helpers),
   };
@@ -122,6 +129,7 @@ describe('createRemoteAgentPorts', () => {
     useServices(chat.services);
     chat.output.summarization(true);
     output.toolEnd(any);
+    output.attachments();
     output.streamToolEnd(any);
 
     expect([...seen.keys()].sort()).toEqual([...names].sort());
@@ -155,6 +163,68 @@ describe('createRemoteAgentPorts', () => {
     });
   });
 
+  it('shares a run’s files under the remote agent permission, in the tenant of the request', async () => {
+    const { ports, createRunFiles, getRunFileCandidates, filterFilesByAgentAccess } = createPorts();
+    const http = createHttp();
+    const agents = { capabilities: ['subagents'], fileSharing: { enabled: true } };
+    Object.assign(http.req, { tenantId: 'tenant-1', config: { endpoints: { agents } } });
+    const { services } = ports.chat(envelope, http);
+
+    expect(services.openRunFiles({ subagents: { enabled: true } })).toBeUndefined();
+    services.openRunFiles({ subagents: { enabled: true, shareFiles: true } })?.bind(any);
+
+    const [run] = createRunFiles.mock.calls[0];
+    expect(run.req).toBe(http.req);
+    await run.loadFiles(['report']);
+    expect(getRunFileCandidates).toHaveBeenCalledWith(['report'], 'tenant-1');
+    const params = { files: [], userId: 'user-1', role: 'USER', agentId: 'agent-2' };
+    await run.filterFiles({ ...params, resourceType: ResourceType.AGENT });
+    expect(filterFilesByAgentAccess).toHaveBeenCalledWith({
+      ...params,
+      resourceType: ResourceType.REMOTE_AGENT,
+    });
+  });
+
+  it('reports a published file on an open Responses stream only, in the order of its events', () => {
+    const { ports } = createPorts();
+    const http = createHttp();
+    const { output } = ports.responses({ ...envelope, protocol: 'responses' } as never, http);
+    const tracker = { nextSequence: jest.fn(() => 4) };
+    const report = output.streamAttachments({
+      tracker: tracker as never,
+      runId: 'resp_1',
+      conversationId: 'conversation-1',
+    });
+    const file = {
+      file_id: 'chart',
+      filename: 'chart.csv',
+      filepath: '/files/chart.csv',
+      type: 'text/csv',
+      toolCallId: 'call_1',
+    } as never;
+
+    report(file);
+    expect(tracker.nextSequence).not.toHaveBeenCalled();
+
+    Object.assign(http.res, { headersSent: true });
+    report(file);
+    Object.assign(http.res, { writableEnded: true });
+    report(file);
+
+    const write = http.res.write as unknown as jest.Mock;
+    expect(tracker.nextSequence).toHaveBeenCalledTimes(1);
+    const frames = write.mock.calls.map(([chunk]) => chunk).join('');
+    const events = [...frames.matchAll(/^data: (.*)$/gm)].map(([, data]) => JSON.parse(data));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'librechat:attachment',
+      sequence_number: 4,
+      message_id: 'resp_1',
+      conversation_id: 'conversation-1',
+      attachment: { file_id: 'chart', url: '/files/chart.csv', tool_call_id: 'call_1' },
+    });
+  });
+
   it('gives the helpers of this package the same request', async () => {
     const given: unknown[] = [];
     const note = jest.fn((params: { req?: unknown }) => {
@@ -163,7 +233,8 @@ describe('createRemoteAgentPorts', () => {
     const helpers = {
       isGranted: (req: unknown) => note({ req }),
       resolveToolRoleGrants: note,
-      discoverRemoteRunAgents: note,
+      discoverRemoteHandoffs: note,
+      resolveRemoteSubagents: note,
       buildAgentScopedContext: note,
       buildInlineMemoryContext: note,
       primeInvokedSkillsForProfiles: note,
@@ -173,14 +244,15 @@ describe('createRemoteAgentPorts', () => {
 
     services.isGranted();
     void services.resolveToolRoleGrants();
-    void services.discover(any, any);
+    void services.discoverConnectedAgents(any, any);
+    void services.resolveSubagents(any, any);
     void services.buildScopedContext(any);
     void services.buildMemory(any);
     void services.primeSkills(any);
     given.push(services.files(any).req, services.turn);
     await services.applyContext(async (params) => note(params), any);
 
-    expect(given).toHaveLength(9);
+    expect(given).toHaveLength(10);
     for (const req of given) expect(req).toBe(http.req);
   });
 
@@ -206,6 +278,7 @@ describe('createRemoteAgentPorts', () => {
       agent: { id: 'agent-1', memoryToolsRegistered: true },
       userId: 'user-1',
       memoryAvailable: true,
+      getUserMemories: jest.fn(),
       getFormattedMemories,
     });
     expect(memory).toContain('likes blue');

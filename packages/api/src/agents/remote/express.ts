@@ -5,6 +5,8 @@ import type { Agent } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type {
   RemoteRunDb,
+  RunFileInputs,
+  RemoteRunFiles,
   RemoteAgentDeps,
   RemoteAgentHost,
   RemoteChatOutput,
@@ -25,8 +27,10 @@ import type { AgentRunBalance } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { MCPStrictDeps } from './mcp';
 import { createResponseExecutionRuntime, retireWorkerResponse } from '../responses/runtime';
+import { toAttachmentData, writeAttachmentEvent, writeDone } from '../responses/handlers';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
+import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
@@ -42,13 +46,12 @@ import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
 import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
-import { discoverRemoteRunAgents } from './discovery';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
 import { getAgentErrorMetadata } from '../errors';
 import { hasEntityEmbeddings } from '~/files/rag';
-import { writeDone } from '../responses/handlers';
+import { createRemoteRunFileTurn } from './files';
 import { setupStreamingResponse } from '../sse';
 import { writeSSE } from '../openai/handlers';
 
@@ -115,8 +118,9 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   /** The proxy that model calls go through. Its host is never told to a caller. */
   proxy?: string;
   keyRuns: Pick<KeyRunRecorder, 'open'>;
-  balance: Pick<AgentRunBalance, 'admit'>;
+  balance: Pick<AgentRunBalance, 'admit' | 'takeDecision'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
+  skillLearningDeps?: ResponseRuntimeOptions['skillLearningDeps'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
   getSkillToolDeps(): ReturnType<RemoteAgentDeps['getSkillToolDeps']> & SkillPrimeDeps;
   getEndpointModels(
@@ -134,7 +138,11 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   provisionFiles(
     params: GeneratedFileQueueDeps & Pick<Http, 'req'>,
   ): ReturnType<RemoteAgentServices['provisionFiles']>;
+  createRunFiles(run: RunFileInputs): RemoteRunFiles;
   toolEnd(params: RemoteToolEndOptions & Http): ReturnType<RemoteChatOutput['toolEnd']>;
+  attachments(
+    params: Pick<RemoteToolEndOptions, 'streamId' | 'jobCreatedAt'> & Pick<Http, 'res'>,
+  ): ReturnType<RemoteChatOutput['attachments']>;
   streamToolEnd(
     params: Parameters<RemoteResponsesOutput['streamToolEnd']>[0] & Http,
   ): ReturnType<RemoteResponsesOutput['streamToolEnd']>;
@@ -153,7 +161,8 @@ export interface RemoteAgentHelpers {
   resolveToolRoleGrants: typeof resolveToolRoleGrants;
   setupStreamingResponse: typeof setupStreamingResponse;
   buildAgentScopedContext: typeof buildAgentScopedContext;
-  discoverRemoteRunAgents: typeof discoverRemoteRunAgents;
+  discoverRemoteHandoffs: typeof discoverRemoteHandoffs;
+  resolveRemoteSubagents: typeof resolveRemoteSubagents;
   buildInlineMemoryContext: typeof buildInlineMemoryContext;
   sendResponsesErrorResponse: typeof sendResponsesErrorResponse;
   primeInvokedSkillsForProfiles: typeof primeInvokedSkillsForProfiles;
@@ -206,6 +215,15 @@ function bindServices(
         getStrategyFunctions: wiring.getStrategyFunctions,
         audit: (event) => logger.warn('[agents:sdk-files]', event),
       }),
+    openRunFiles: (agent) =>
+      createRemoteRunFileTurn({
+        agent,
+        req,
+        loadFiles: (ids) => db.getRunFileCandidates(ids, resolveRequestTenantId(req)),
+        filterFiles: (params) =>
+          wiring.filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT }),
+        create: wiring.createRunFiles,
+      }),
     proxy: wiring.proxy,
     get conversationCreatedAt() {
       return req.conversationCreatedAt;
@@ -225,7 +243,10 @@ function bindServices(
     },
 
     openRecord: (run) => wiring.keyRuns.open(req, run),
-    balance: { admit: (params) => wiring.balance.admit({ ...params, req, res }) },
+    balance: {
+      admit: (params) => wiring.balance.admit({ ...params, req, res }),
+      takeDecision: () => wiring.balance.takeDecision(req),
+    },
 
     prepareGrant: (params) => wiring.prepareGrant({ ...params, req, res }),
     isGranted: () => helpers.isGranted(req),
@@ -245,7 +266,10 @@ function bindServices(
     enrichTools: (params) => wiring.enrichTools({ ...params, req }),
     provisionFiles: (params) => wiring.provisionFiles({ ...params, req }),
 
-    discover: (params, deps) => helpers.discoverRemoteRunAgents({ ...params, req, res }, deps),
+    discoverConnectedAgents: (params, deps) =>
+      helpers.discoverRemoteHandoffs({ ...params, req, res }, deps),
+    resolveSubagents: (params, deps) =>
+      helpers.resolveRemoteSubagents({ ...params, req, res }, deps),
     buildScopedContext: (params) => helpers.buildAgentScopedContext({ ...params, req }),
     buildMemory: (params) => helpers.buildInlineMemoryContext({ ...params, req }),
     applyContext: (apply, params, deps) => apply({ ...params, req }, deps),
@@ -317,6 +341,7 @@ function bindChatOutput(
     executionError: (failure, message) =>
       handleChatStorageError(failure, res, () => providerError(failure, message)),
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
+    attachments: (options) => wiring.attachments({ ...options, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
     createCompletion: (options) =>
       createChatCompletionOutput({ ...options, req, writer: res, storage: wiring.db }),
@@ -359,7 +384,17 @@ function bindResponsesOutput(
       else error(status, message, type, code, failure);
     },
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
+    attachments: (options) => wiring.attachments({ ...options, res }),
     streamToolEnd: (options) => wiring.streamToolEnd({ ...options, req, res }),
+    streamAttachments:
+      ({ tracker, runId, conversationId }) =>
+      (file) => {
+        if (!res.headersSent || res.writableEnded) return;
+        writeAttachmentEvent(res, tracker.nextSequence(), toAttachmentData(file), {
+          messageId: runId,
+          conversationId,
+        });
+      },
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
     retire: () => retireWorkerResponse(req, GenerationJobManager),
     createRuntime: (options) =>
@@ -370,6 +405,7 @@ function bindResponsesOutput(
         getMessage: wiring.db.getMessage,
         toolApprovalStorage: wiring.db,
         addConvoToolApprovalAllows: wiring.db.addConvoToolApprovalAllows,
+        skillLearningDeps: wiring.skillLearningDeps,
       }),
     transport: (stream) =>
       stream ? { type: 'stream', response: res, ...stream } : { type: 'json', response: res },
@@ -393,12 +429,14 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getOwnedFiles: db.getOwnedFiles,
       getProjectFiles: db.getProjectFiles,
       getChatProjectGrant: db.getChatProjectGrant,
+      getUserMemories: db.getUserMemories,
       getFormattedMemories: db.getFormattedMemories,
       spendTokens: db.spendTokens,
       spendStructuredTokens: db.spendStructuredTokens,
       getValueKey: db.getValueKey,
       getMultiplier: db.getMultiplier,
       getCacheMultiplier: db.getCacheMultiplier,
+      recordItemUsage: db.recordItemUsage,
       bulkInsertTransactions: db.bulkInsertTransactions,
       updateBalance: db.updateBalance,
       isSubagentOwnerAdmissible: db.isSubagentOwnerAdmissible,
@@ -456,7 +494,8 @@ export function createRemoteAgentPorts(
     resolveToolRoleGrants,
     setupStreamingResponse,
     buildAgentScopedContext,
-    discoverRemoteRunAgents,
+    discoverRemoteHandoffs,
+    resolveRemoteSubagents,
     buildInlineMemoryContext,
     sendResponsesErrorResponse,
     primeInvokedSkillsForProfiles,

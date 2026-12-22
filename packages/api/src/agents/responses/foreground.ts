@@ -439,7 +439,14 @@ interface ForegroundTerminalFrame<Saved> {
   fail: (failure: ForegroundResponseFailure) => void;
 }
 
+/** What saves a turn and announces its reply, known before the run has any output. */
+export type OpenResponseTurn = Required<
+  Pick<ForegroundTerminalFrame<unknown>, 'prepare' | 'afterCommit'>
+>;
+
 export interface ForegroundResponseTerminal<Saved> {
+  /** Names the turn of a run that starts now, so that its output is kept if it is stopped. */
+  open: (turn: OpenResponseTurn) => void;
   onSettlementError: (error: unknown) => void;
   beforeSettle: (
     execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'trackCompletionWrite'>,
@@ -455,6 +462,9 @@ export interface ForegroundResponseTerminal<Saved> {
 export interface ResponseTerminalCompletion<Execution = AgentExecutionEnrollment> {
   /** Required storage finished; persist a proposal while the provider still owns cleanup. */
   prepare: (response: Response, turnJSON?: string) => Promise<void>;
+  /** Keeps the output of a run that was stopped, while the provider still owns cleanup, and with
+   *  `prepareTurn` its turn in the conversation. */
+  prepareStopped: (prepareTurn?: OpenResponseTurn['prepare']) => Promise<void>;
   afterSettle: (execution: Execution, error: unknown) => Promise<Response | void>;
 }
 
@@ -497,6 +507,8 @@ export function createResponseTerminal<
   afterSettle: (execution: Execution, error: unknown) => Promise<void>;
 } {
   let staged: ForegroundTerminalFrame<Saved> | undefined;
+  let opened: OpenResponseTurn | undefined;
+  let stopped = false;
   let phase: 'open' | 'staged' | 'prepared' | 'done' = 'open';
   const fail = (cancelled = false): void => {
     const frame = staged;
@@ -550,6 +562,9 @@ export function createResponseTerminal<
     }
   };
   return {
+    open(turn: OpenResponseTurn): void {
+      opened = turn;
+    },
     onSettlementError(error: unknown): void {
       logger.error('[Responses API] Failed to settle execution', getSafeErrorMetadata(error));
       fail();
@@ -563,6 +578,20 @@ export function createResponseTerminal<
       execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'trackCompletionWrite'>,
       error: unknown,
     ): void {
+      if (completion && execution.signal.aborted) {
+        staged = undefined;
+        stopped = true;
+        phase = 'done';
+        execution.track(
+          completion.prepareStopped(opened?.prepare).catch((stopError) => {
+            logger.error(
+              '[Responses API] Error keeping stopped output',
+              getSafeErrorMetadata(stopError),
+            );
+          }),
+        );
+        return;
+      }
       if (!staged) return;
       if (phase !== 'staged') throw new Error('Response persistence was already prepared');
       phase = 'prepared';
@@ -580,9 +609,13 @@ export function createResponseTerminal<
     async afterSettle(execution: Execution, error: unknown): Promise<void> {
       if (completion) {
         const canonical = await completion.afterSettle(execution, error);
-        if (canonical && staged?.afterCommit) {
+        // A run that was stopped before it wrote anything has no reply to announce.
+        const afterCommit = stopped
+          ? canonical?.output.length && opened?.afterCommit
+          : staged?.afterCommit;
+        if (canonical && afterCommit) {
           try {
-            await staged.afterCommit(canonical);
+            await afterCommit(canonical);
           } catch (notificationError) {
             logger.error(
               '[Responses API] Error announcing stored response',
@@ -630,6 +663,7 @@ type OutputMessage = ReturnType<typeof projectStoredResponseMessage> & {
   model: string;
   finish_reason: string;
   tokenCount?: number;
+  attachments?: unknown[];
 };
 interface StoredReply extends PersistedReply {
   conversationId: string;
@@ -672,6 +706,8 @@ export interface ResponseStageInput {
   mcpIdentityRoots?: readonly (McpIdentityAgent | null | undefined)[];
   mcpServerNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   clientToolNames?: ReadonlySet<string>;
+  /** The files the run made, once they are saved; nothing when it made none. */
+  files?: () => Promise<unknown[] | undefined>;
   transport:
     | { type: 'json'; response: HttpResponse }
     | {
@@ -706,6 +742,7 @@ export interface ResponseTurnIntent {
     langfuseRunId?: string;
   };
   visibleOutputTokens?: number;
+  attachments?: unknown[];
 }
 
 export function createResponsePersistence(
@@ -721,6 +758,7 @@ export function createResponsePersistence(
     mcpIdentityRoots,
     mcpServerNames,
     clientToolNames,
+    files,
   }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport'>,
   deps: ResponsePersistenceDependencies,
 ) {
@@ -765,7 +803,8 @@ export function createResponsePersistence(
     };
   };
   return {
-    async prepare(result: Response): Promise<string> {
+    /** `saved`: the questions and files of the turn are stored already, as after a pause. */
+    async prepare(result: Response, { saved = false }: { saved?: boolean } = {}): Promise<string> {
       const interfaceConfig = context.interfaceConfig;
       const isTemporary =
         isForcedTemporaryRetention(interfaceConfig?.retentionMode) || context.isTemporary;
@@ -781,10 +820,12 @@ export function createResponsePersistence(
         }
       }
       const outputServerNames = resolveOutputServerNames(result);
+      const attachments = saved ? undefined : await files?.();
+      const inputs = saved ? [] : messages;
       const intent: ResponseTurnIntent = {
-        version: messages.some((m) => m.responseFileReplay) ? 3 : 2,
+        version: inputs.some((m) => m.responseFileReplay) ? 3 : 2,
         projectionState: captureResponseProjectionState(result),
-        inputs: messages.map((message, index) => {
+        inputs: inputs.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
           return {
             index,
@@ -815,8 +856,10 @@ export function createResponsePersistence(
         initialAgentId: agent.id === agentId ? agentId : null,
         trace: await deps.traceFields(request.config, result.id, {
           isTemporary: isTemporaryTurn(request),
+          agentId: agent.id,
         }),
         visibleOutputTokens,
+        ...(attachments && { attachments }),
       };
       return JSON.stringify(intent);
     },
@@ -858,8 +901,10 @@ export function createResponsePersistence(
       );
     },
     async saveOutput(result: Response): Promise<StoredReply> {
+      const attachments = await files?.();
       const traceFields = await deps.traceFields(request.config, result.id, {
         isTemporary: isTemporaryTurn(request),
+        agentId: agent.id,
       });
       return requireResponseStorageWrite(
         deps.saveMessage(
@@ -879,6 +924,7 @@ export function createResponsePersistence(
             model: agentId,
             finish_reason: result.status === 'completed' ? 'stop' : result.status,
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
+            ...(attachments && { attachments }),
           },
           { context: 'Responses API - save assistant response' },
         ),
@@ -911,7 +957,7 @@ export function stageResponseResult(
       await persistence.saveInput();
       return persistence.saveOutput(result);
     },
-    prepare: persistence.prepare,
+    prepare: (result) => persistence.prepare(result),
     afterCommit: persistence.announceCanonical,
     afterStore: persistence.announce,
     fail: (failure) => {

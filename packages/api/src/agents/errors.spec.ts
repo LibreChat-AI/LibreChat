@@ -7,16 +7,12 @@ import { GraphRecursionError } from '@langchain/langgraph';
 import type { AddressInfo } from 'node:net';
 import type { ModelErrorTrackerCallback } from './failures/tracker';
 import {
-  GENERIC_PROVIDER_ERROR,
-  TOOL_CALL_TRUNCATED_MESSAGE,
   getLangChainErrorCode,
   getProviderErrorMessage,
   resolveLangChainError,
-  getUserFacingProviderError,
   isFatalAgentInitializationError,
   getAgentErrorMetadata,
   AgentNotFoundError,
-  AgentFileSharingError,
   AgentModelPolicyError,
   AGENT_ATTACHMENT_LIMIT_EXCEEDED,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
@@ -187,69 +183,6 @@ describe('LangChain provider error text', () => {
     });
   });
 
-  describe('getUserFacingProviderError', () => {
-    it('keeps a model-policy rejection safe and actionable under content protection', () => {
-      const error = new AgentModelPolicyError();
-      expect(getUserFacingProviderError(error, true)).toBe(error.message);
-      expect(getAgentErrorMetadata(error, true)).toMatchObject({
-        status: 403,
-        code: 'model_not_allowed',
-      });
-    });
-    it('tells an API caller why an agent that shares files was refused', () => {
-      const error = new AgentFileSharingError();
-      expect(getUserFacingProviderError(error, true)).toBe(error.message);
-      expect(getAgentErrorMetadata(error, true)).toEqual({
-        status: 400,
-        code: 'file_sharing_unsupported',
-      });
-    });
-    it.each(['model_not_allowed', 'ERR_REMOTE'])(
-      'withholds provider code %s under protection',
-      (code) => {
-        const error = Object.assign(new Error('private provider text'), { status: 403, code });
-        expect(getAgentErrorMetadata(error, true)).toEqual({ status: 403 });
-        expect(getUserFacingProviderError(error, true)).toBe(GENERIC_PROVIDER_ERROR);
-      },
-    );
-
-    it('strips the docs URL from the forwarded provider message', () => {
-      const error = new Error(`429 budget exceeded${troubleshooting('MODEL_RATE_LIMIT')}`);
-      expect(getUserFacingProviderError(error, false)).toBe('429 budget exceeded');
-    });
-
-    it('withholds provider text when content protection is enabled', () => {
-      const error = new Error(`429 budget exceeded${troubleshooting('MODEL_RATE_LIMIT')}`);
-      expect(getUserFacingProviderError(error, true)).toBe(GENERIC_PROVIDER_ERROR);
-    });
-
-    it('falls back when stripping leaves nothing behind', () => {
-      const error = new Error(troubleshooting('MODEL_RATE_LIMIT').trim());
-      expect(getUserFacingProviderError(error, false)).toBe(GENERIC_PROVIDER_ERROR);
-    });
-
-    it('does not attempt to read a message off a non-Error rejection', () => {
-      expect(getUserFacingProviderError('boom', false)).toBe('An error occurred');
-    });
-
-    it('coerces an Error whose message was overwritten with an object', () => {
-      const error = Object.assign(new Error('replaced'), { message: { error: 'rate limited' } });
-      expect(getUserFacingProviderError(error, false)).toBe('[object Object]');
-    });
-
-    it('returns a safe fixed message for OutputTruncationError under content protection', () => {
-      const error = Object.assign(new Error('Raw truncation detail (tool call: bash_tool)'), {
-        name: 'OutputTruncationError',
-        stopReason: 'length',
-        toolCallNames: ['bash_tool'],
-      });
-      expect(getUserFacingProviderError(error, true)).toBe(TOOL_CALL_TRUNCATED_MESSAGE);
-      expect(getUserFacingProviderError(error, false)).toBe(
-        'Raw truncation detail (tool call: bash_tool)',
-      );
-    });
-  });
-
   describe('getProviderErrorMessage', () => {
     it('reports the provider wording without the docs URL', () => {
       const error = new Error(`400 masking unavailable${troubleshooting('MODEL_NOT_FOUND')}`);
@@ -376,6 +309,21 @@ describe('isStepLimitError', () => {
 });
 
 describe('getAgentErrorMetadata', () => {
+  it('keeps the code of a model-policy rejection under content protection', () => {
+    expect(getAgentErrorMetadata(new AgentModelPolicyError(), true)).toMatchObject({
+      status: 403,
+      code: 'model_not_allowed',
+    });
+  });
+
+  it.each(['model_not_allowed', 'ERR_REMOTE'])(
+    'withholds provider code %s under protection',
+    (code) => {
+      const error = Object.assign(new Error('private provider text'), { status: 403, code });
+      expect(getAgentErrorMetadata(error, true)).toEqual({ status: 403 });
+    },
+  );
+
   it.each([
     'binding_mismatch',
     'provider_missing',

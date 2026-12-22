@@ -8,6 +8,7 @@ import { usePublishEntry } from '~/components/Marketplace/Publish';
 import DeleteSkill from '~/components/Skills/dialogs/DeleteSkill';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { Actions } from '~/components/Workspace/Page/More';
+import Learned from '~/components/Skills/page/Learned';
 import { useLocalize } from '~/hooks';
 
 /** What can be done to a skill besides editing it. Delete and Share sit in the bar as
@@ -85,6 +86,7 @@ export default function Menu({
           resourceDbId={skill._id}
           resourceName={skill.name}
           resourceType={ResourceType.SKILL}
+          notice={<Learned skill={skill} />}
         />
       )}
     </>

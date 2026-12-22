@@ -988,7 +988,7 @@ describe('OpenID trust boundaries', () => {
     ).toBe(false);
   });
 
-  it('skips mismatched role claims without rejecting login or changing admin state', () => {
+  it('returns no trusted claims for a mismatched access token while keeping the required-role check active', () => {
     const previous = process.env.OPENID_ROLE_TOKEN_AUDIENCE;
     process.env.OPENID_ROLE_TOKEN_AUDIENCE = 'resource-b';
     try {
@@ -997,7 +997,11 @@ describe('OpenID trust boundaries', () => {
       ).toBeNull();
       expect(
         getOpenIDRequiredRoleSource('ADMIN', 'access', { access_token: 'other' }, {}, decode),
-      ).toBeUndefined();
+      ).toBeNull();
+      expect(getOpenIDRequiredRoleSource(undefined, undefined, {}, {}, decode)).toBeUndefined();
+      expect(
+        getOpenIDRequiredRoleSource('USER', 'access', { access_token: 'matched' }, {}, decode),
+      ).toMatchObject({ roles: ['USER'] });
       expect(
         getOpenIDRoleSource('access', 'admin role', { access_token: 'matched' }, {}, decode),
       ).toMatchObject({ roles: ['USER'] });

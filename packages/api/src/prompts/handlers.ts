@@ -16,6 +16,7 @@ import type {
   StoredId,
 } from './types';
 import type { PromptViaGroupResource } from './access';
+import type { UsageWriter } from '~/insights/record';
 import type { PromptService } from './service';
 import type { ServerRequest } from '~/types';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
@@ -23,6 +24,7 @@ import { toLangfusePromptErrorResponse } from '~/langfuse/promptSync';
 import { LangfusePromptRequestError } from '~/langfuse/prompts';
 import { runBounded } from '~/agents/instructions/linked';
 import { formatPromptGroupsResponse } from './format';
+import { createTurnUsage } from '~/insights/record';
 import { getSafeErrorMetadata } from '~/utils';
 import { isPromptStoreError } from './errors';
 
@@ -45,6 +47,8 @@ type PromptHandler = (req: PromptRequest, res: Response) => Promise<Response | v
 
 export interface PromptHandlersDeps {
   readonly service: PromptService;
+  recordItemUsage?: UsageWriter;
+  usageKey?: string;
   getPromptGroupAccessContext(params: { userId: string; role?: string }): Promise<{
     accessibleIds: readonly StoredId[];
     publiclyAccessibleIds: readonly StoredId[];
@@ -430,7 +434,15 @@ export function createPromptHandlers(deps: PromptHandlersDeps): PromptHandlers {
         if (!isValidObjectIdString(groupId)) {
           return res.status(400).send({ error: 'Invalid groupId' });
         }
-        return res.status(200).send(await service.incrementPromptGroupUsage(groupId));
+        const result = await service.incrementPromptGroupUsage(groupId);
+        createTurnUsage({
+          enabled: req.config?.interfaceConfig?.usageStats,
+          retentionDays: req.config?.interfaceConfig?.usageStatsRetentionDays,
+          user: req.user,
+          write: deps.recordItemUsage,
+          secret: deps.usageKey,
+        })?.prompt(groupId.toLowerCase());
+        return res.status(200).send(result);
       } catch (error) {
         logger.error('[recordPromptUsage]', error);
         const message = error instanceof Error ? error.message : undefined;

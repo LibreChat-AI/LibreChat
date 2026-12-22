@@ -30,6 +30,9 @@ jest.mock('@librechat/api', () => ({
   createRemoteModeration: () => (_req, _res, next) => next(),
 }));
 
+jest.mock('~/server/services/BackgroundSignIn', () => ({
+  attach: (_req, _res, next) => next(),
+}));
 jest.mock('~/models', () => ({
   getAgent: jest.fn(),
   getConvo: jest.fn(),

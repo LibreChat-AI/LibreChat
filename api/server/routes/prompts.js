@@ -30,6 +30,8 @@ const linkedInstructionsCache = getLogStores(CacheKeys.AGENT_LINKED_INSTRUCTIONS
 
 const handlers = createPromptHandlers({
   service: promptService,
+  recordItemUsage: db.recordItemUsage,
+  usageKey: process.env.CREDS_KEY,
   getPromptGroupAccessContext: db.getPromptGroupAccessContext,
   getEffectivePermissions,
   invalidateLinkedPrompt: (groupId, promptIds) =>
@@ -84,6 +86,7 @@ router.post(
   '/groups/:groupId/use',
   promptUsageLimiter,
   canAccessPromptGroupResource({ requiredPermission: PermissionBits.VIEW }),
+  configMiddleware,
   handlers.recordPromptUsage,
 );
 

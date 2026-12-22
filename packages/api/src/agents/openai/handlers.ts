@@ -651,8 +651,8 @@ export function createOpenAIToolCallStream(
   };
 }
 
-/** Success publishes validated calls; failure/abort never does. Both hosts
- * use this boundary so late provider events cannot mutate a settled response. */
+/** Success publishes validated calls; failure/abort never does, so late provider events cannot
+ * mutate a settled response. */
 export async function completeOpenAIToolCalls(
   lifecycle: Pick<OpenAIToolCallStream, 'finish' | 'abort'>,
   execute: () => Promise<void>,
@@ -826,7 +826,7 @@ type ChatCompletionToolProjectionConfig = {
     }
 );
 
-/** Both HTTP hosts share selection, execution policy, framing and terminal ownership. */
+/** Selection, execution policy, framing and terminal ownership of a response's tool calls. */
 export function createChatCompletionToolProjection(
   config: ChatCompletionToolProjectionConfig,
 ): ReturnType<typeof createAcceptedToolCallStream> & {

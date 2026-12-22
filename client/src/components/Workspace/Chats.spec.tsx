@@ -10,7 +10,6 @@ let mockHoldSearch = false;
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
   VirtualGrid: jest.requireActual('~/components/ui/VirtualGrid').default,
-  NoMatches: ({ message }) => <p>{message}</p>,
 }));
 
 jest.mock('~/components/Agents/ErrorDisplay', () => ({
@@ -130,9 +129,10 @@ describe('workspace chats page', () => {
     );
   });
 
-  it('starts a chat from a button named New chat', () => {
+  it('starts a chat from a button named New chat and omits New project', () => {
     mount();
     expect(screen.getByRole('button', { name: 'com_ui_new_chat' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
   });
 
   it('fetches the next page from the list and does not offer Load more', () => {

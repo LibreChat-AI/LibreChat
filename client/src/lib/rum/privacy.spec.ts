@@ -394,6 +394,8 @@ it.each([
   '/api/agents/actions/agent-123',
   '/api/actions/action-123/oauth/callback',
   '/api/pull-requests/oauth/connect',
+  '/api/integrations/github/connect',
+  '/api/integrations/oauth/callback',
   '/api/admin/login/local',
   '/api/admin/oauth/exchange',
   '/api/admin/oauth/refresh',
@@ -525,6 +527,7 @@ it.each([
   '/api/mcp/servers-list',
   '/api/agents/actions-report',
   '/api/pull-requests/oauth-status',
+  '/api/integrations',
   '/oauth-status',
   '/app/api/authors?next=/api/auth/refresh',
   '/app/api/messages#/api/auth/refresh',
@@ -630,6 +633,27 @@ it('removes the signed address a visitor of a public link is answered with', () 
     expect(sanitized).not.toContain(secret);
     expect(sanitized).not.toContain('Abc_def-0123456789abcdefGHIJKLMN');
   }
+});
+
+it('removes the signed address of an artifact that a shared chat opens', () => {
+  const url = 'https://artifacts.example/exhibit/content.signature/view';
+  for (const base of ['', '/base']) {
+    const sanitized = JSON.stringify(
+      sanitizeSpanAttributes({
+        'http.url': `https://librechat.example${base}/api/share/share_1/artifacts/one/versions/2`,
+        'http.method': 'GET',
+        'http.response.body': JSON.stringify({ title: 'Plan', kind: 'html', url }),
+      }),
+    );
+    expect(sanitized).not.toContain('content.signature');
+    expect(sanitized).not.toContain('Plan');
+  }
+  const chat = {
+    'http.url': 'https://librechat.example/api/share/share_1',
+    'http.method': 'GET',
+    'http.response.body': 'chat-marker',
+  };
+  expect(JSON.stringify(sanitizeSpanAttributes(chat))).toContain('chat-marker');
 });
 
 it('keeps the bodies of an artifact itself recordable', () => {

@@ -128,6 +128,8 @@ async function openChannels(page: Page, kinds: Kind[]) {
 
 const rowOf = (section: Locator, index: number) => section.locator('li').nth(index);
 const dialogNamed = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
+const alertDialogNamed = (page: Page, name: string) =>
+  page.getByRole('alertdialog', { name, exact: true });
 /** The wrapper that reveals a row's actions, whose paint is what a person sees. */
 const paintedOpacity = (button: Locator) =>
   button.evaluate((element) => getComputedStyle(element.parentElement as HTMLElement).opacity);
@@ -142,14 +144,14 @@ test('the Channels section lists each connection with a status and hover only ac
     await expect(rowOf(section, 1).getByText('Pending installation')).toBeAttached();
 
     const setup = rowOf(section, 1).getByRole('button', { name: 'Setup', exact: true });
-    const remove = rowOf(section, 1).getByRole('button', { name: 'Delete connection' });
+    await expect(rowOf(section, 1).getByRole('button', { name: 'Delete connection' })).toHaveCount(
+      0,
+    );
     await page.mouse.move(0, 0);
     await expect.poll(() => paintedOpacity(setup)).toBe('0');
-    await expect.poll(() => paintedOpacity(remove)).toBe('0');
 
     await rowOf(section, 1).hover();
     await expect.poll(() => paintedOpacity(setup)).toBe('1');
-    await expect.poll(() => paintedOpacity(remove)).toBe('1');
   } finally {
     await cleanup();
   }
@@ -238,7 +240,7 @@ test('changing who can use a connection needs it disabled first and then offers 
     const dialog = dialogNamed(page, 'Manage connection');
     await dialog.getByRole('button', { name: 'Change identity mode' }).click();
 
-    const confirm = dialogNamed(page, 'Disable to change who can use it?');
+    const confirm = alertDialogNamed(page, 'Disable to change who can use it?');
     await expect(confirm).toBeVisible();
     expect(calls).toHaveLength(0);
     await confirm.getByRole('button', { name: 'Disable and change' }).click();
@@ -269,26 +271,28 @@ test('disabling and deleting a connection each ask first @scenario:channel-disab
     await rowOf(section, 0).getByRole('button', { name: 'Manage connection' }).click();
     const dialog = dialogNamed(page, 'Manage connection');
     await dialog.getByRole('button', { name: 'Disable', exact: true }).click();
-    const disable = dialogNamed(page, 'Disable this connection?');
+    const disable = alertDialogNamed(page, 'Disable this connection?');
     await disable.getByRole('button', { name: 'Cancel' }).click();
     await expect(disable).not.toBeVisible();
     expect(calls).toHaveLength(0);
     await dialog.getByRole('button', { name: 'Disable', exact: true }).click();
-    await dialogNamed(page, 'Disable this connection?')
+    await alertDialogNamed(page, 'Disable this connection?')
       .getByRole('button', { name: 'Disable', exact: true })
       .click();
     await expect.poll(() => calls.length).toBe(1);
     expect(calls[0]).toMatchObject({ method: 'PATCH', body: { status: 'disabled' } });
-    await page.keyboard.press('Escape');
+    await expect(dialog).not.toBeVisible();
 
     await rowOf(section, 0).hover();
-    await rowOf(section, 0).getByRole('button', { name: 'Delete connection' }).click();
-    const remove = dialogNamed(page, 'Delete this connection?');
+    await rowOf(section, 0).getByRole('button', { name: 'Manage connection' }).click();
+    const disabledDialog = dialogNamed(page, 'Manage connection');
+    await disabledDialog.getByRole('button', { name: 'Delete connection' }).click();
+    const remove = alertDialogNamed(page, 'Delete this connection?');
     await remove.getByRole('button', { name: 'Cancel' }).click();
+    await expect(remove).not.toBeVisible();
     expect(calls.filter((call) => call.method === 'DELETE')).toHaveLength(0);
-    await rowOf(section, 0).hover();
-    await rowOf(section, 0).getByRole('button', { name: 'Delete connection' }).click();
-    await dialogNamed(page, 'Delete this connection?')
+    await disabledDialog.getByRole('button', { name: 'Delete connection' }).click();
+    await alertDialogNamed(page, 'Delete this connection?')
       .getByRole('button', { name: 'Delete', exact: true })
       .click();
     await expect.poll(() => calls.filter((call) => call.method === 'DELETE').length).toBe(1);

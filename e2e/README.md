@@ -234,6 +234,11 @@ every fixture server the mock profiles start as a `webServer` passes its server 
 `e2e/setup/keepalive.js`. A new fixture server that specs reach from Node does the same.
 `fixtures.spec.ts` checks that each harness server answers without an idle deadline.
 
+A spec that requests a TLS fixture server from Node uses its IP address, as `GIT_HOST_URL` in
+`e2e/specs/mock/git.helpers.ts` does for the fake git host. By host name, Node.js 24.24.0 fails the
+request with `socket hang up` when the worker stalls while it connects
+([nodejs/node#68144](https://github.com/nodejs/node/issues/68144)).
+
 ## Agent events
 
 The lane runs with agent events off, as a deployment does until an operator turns them on, so no
@@ -273,6 +278,10 @@ the server may send, and holds them to the same recordings. The `standalone*.tes
 background cases to the recordings made on a replica set.
 For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
+`files.test.mts` has no recordings. It checks which files of earlier turns an agent's code gets, with
+`setup/fake-code-server.js` as the code service. `scope.test.mts` has none either: it checks that an
+agent runs only the tools it was given, MCP and built-in alike, at each way of starting it.
+
 - what the caller got: the status and the body, or every event in order;
 - what the provider was asked, and which headers each MCP tool call carried;
 - the stored conversations, messages, usage records and API runs.
@@ -291,6 +300,56 @@ npm run e2e:golden:update
 `known.test.mts` lists where the entry points differ today: those marked D are to go, those marked K
 are meant. A fix fails there; delete its line and refresh the recordings. To look at a failed run, `GOLDEN_KEEP=true` keeps the
 server's home with its log.
+
+### Time to first token
+
+`first.mts` compares how long a chat run takes to start on two builds: until the model receives its
+request, and until the browser receives the first text. It runs both servers side by side on one
+database and alternates between them in blocks of 10 runs, so a slower moment slows both alike.
+One server process can be a few percent faster than another of the same build, so the runs are
+spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds.
+
+Where a build sits matters too. A server from the checkout that also runs the comparison is about
+1 ms slower than one from another folder, whichever code it has. So both builds are installed the
+same way in folders of their own, and they trade places and start order from round to round:
+
+```bash
+node e2e/golden/first.mts --calibrate --builds ../builds
+```
+
+That folder holds the built checkouts `before` and `after`, and `same`, a copy of `after`. They are
+renamed during the run, which breaks npm's links between the workspaces on Windows.
+
+It is not a test and needs a quiet machine: 1,000 runs per side for three scenes (a plain agent; an
+agent with an MCP tool, a subagent and an attached file; a later turn of a long conversation), once
+as they are and once with 5 ms added to each query. The rule a change must pass:
+
+| Check                                                   | Passes when                                                                                                                                                                  |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--calibrate`: `after` against its copy, 5 ms per query | Its 95% ranges include 0 and stay within ±2.5%. If not, run once more; a second miss means the result does not count                                                         |
+| The change, 5 ms per query                              | Every median is less than 2% slower, and its 95% range does not lie entirely above the calibration range of the same run. A range entirely below it passes, marked as faster |
+| The change, no delay                                    | Every median is at most 2 ms slower. These rows are reported only, and do not decide, when the calibration's medians differ by more than 1 ms                                |
+| `count.mts`                                             | No new database or Redis call: the counts are exact                                                                                                                          |
+
+The limits are in `golden/rule.mts`. They come from what two identical builds show, in CI, at 5 ms
+per query with the plain agent:
+
+| Run         | Rounds | Range, until the model | Range, until the first text |
+| ----------- | ------ | ---------------------- | --------------------------- |
+| 50203541079 | 20     | −1.95% to +1.21%       | −2.19% to +1.37%            |
+| 50204203910 | 20     | −0.43% to +2.73%       | +0.07% to +2.80%            |
+| 50304495065 | 20     | −2.12% to +0.53%       | −1.81% to +0.58%            |
+| 50356429464 | 20     | −1.49% to +1.03%       | −1.35% to +1.15%            |
+| 50355547112 | 20     | −1.58% to +1.04%       | −1.79% to +1.05%            |
+
+The last two ran with both builds trading places.
+
+At 20 rounds a range reaches 1.2 to 1.8 points to each side of its middle, so a limit of ±1.5%
+would turn away most runs of identical builds. With no delay, identical builds differed by up to
+1.06 ms, which is why that limit is 2 ms.
+
+In CI it is the manual workflow "Golden first token". Pushing a branch named `first-token/...` also
+starts it against `dev`. The table is in the run's summary.
 
 ## Count budgets for a long thread
 

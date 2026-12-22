@@ -3,6 +3,7 @@ import type {
   CodeEnvRef,
   CodeEnvRefMap,
   FileContext,
+  MCPFileTransferMetadata,
   RunFileProvenance,
   TFile,
   TFileWorkspaceImports,
@@ -172,6 +173,8 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   conversationId?: string;
   messageId?: string;
   file_id: string;
+  importDigest?: string;
+  importShared?: boolean;
   temp_file_id?: string;
   bytes: number;
   text?: string;
@@ -240,6 +243,8 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   height?: number;
   metadata?: {
     runFile?: RunFileProvenance;
+    /** Provenance for embedded MCP binary resources persisted for code execution. */
+    mcpFileTransfer?: MCPFileTransferMetadata;
     /**
      * Code-environment cache pointer for files re-uploadable to
      * codeapi (chat attachments, agent tool resources, code-output
@@ -294,3 +299,8 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   updatedAt?: Date;
   tenantId?: string;
 }
+
+/** A stored file as plain data: what a lean read returns, with no Mongoose type in its shape. */
+export type FileRecord = Omit<IMongoFile, keyof Omit<Document, 'model'> | 'user'> & {
+  user: { toString(): string };
+};

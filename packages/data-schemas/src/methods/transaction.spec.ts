@@ -30,6 +30,7 @@ let createStructuredTransaction: ReturnType<
 let getUserUsageSummary: ReturnType<typeof createTransactionMethods>['getUserUsageSummary'];
 let reserveBalance: ReturnType<typeof createTransactionMethods>['reserveBalance'];
 let renewBalanceReservation: ReturnType<typeof createTransactionMethods>['renewBalanceReservation'];
+let takeBalanceReservation: ReturnType<typeof createTransactionMethods>['takeBalanceReservation'];
 let releaseBalanceReservation: ReturnType<
   typeof createTransactionMethods
 >['releaseBalanceReservation'];
@@ -66,6 +67,7 @@ beforeAll(async () => {
   getUserUsageSummary = transactionMethods.getUserUsageSummary;
   reserveBalance = transactionMethods.reserveBalance;
   renewBalanceReservation = transactionMethods.renewBalanceReservation;
+  takeBalanceReservation = transactionMethods.takeBalanceReservation;
   releaseBalanceReservation = transactionMethods.releaseBalanceReservation;
   findBalanceByUser = transactionMethods.findBalanceByUser;
   upsertBalanceFields = transactionMethods.upsertBalanceFields;
@@ -1593,6 +1595,38 @@ describe('Balance Reservations', () => {
     const stored = await readState(user);
     expect(stored?.reservations).toEqual([{ id: liveId, amount: 300, expiresAt: renewedUntil }]);
     expect(stored?.reservedCredits).toBe(300);
+  });
+
+  test('gives a reservation to one of the holders that ask for it, and to none once released', async () => {
+    const user = new mongoose.Types.ObjectId();
+    await Balance.create({ user, tokenCredits: 1000 });
+    const other = newId();
+    const reservationId = newId();
+    await reserve(user.toString(), 100, other);
+    await reserve(user.toString(), 300, reservationId);
+    const expiresAt = new Date(Date.now() + 3_600_000);
+    const take = (nextId: string) =>
+      takeBalanceReservation({ user: user.toString(), reservationId, nextId, expiresAt });
+
+    const taken = await Promise.all(['a', 'b', 'c'].map(take));
+
+    expect(taken.filter(Boolean)).toHaveLength(1);
+    const nextId = ['a', 'b', 'c'][taken.indexOf(true)];
+    const stored = await readState(user);
+    expect(stored?.reservations?.[0]).toMatchObject({ id: other, amount: 100 });
+    expect(stored?.reservations?.[1]).toEqual({ id: nextId, amount: 300, expiresAt });
+    expect(stored?.reservedCredits).toBe(400);
+
+    // The holder before can no longer free it. The one after can.
+    await releaseBalanceReservation({ user: user.toString(), reservationId, amount: 300 });
+    expect((await readState(user))?.reservedCredits).toBe(400);
+    await releaseBalanceReservation({
+      user: user.toString(),
+      reservationId: nextId,
+      amount: 300,
+    });
+    expect((await readState(user))?.reservedCredits).toBe(100);
+    await expect(take('d')).resolves.toBe(false);
   });
 
   test('keeps a reservation that was renewed after a pruning read saw it expired', async () => {

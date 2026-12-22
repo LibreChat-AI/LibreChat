@@ -13,7 +13,9 @@ import type {
   SealedSecret,
   StoredHook,
 } from '~/models/connection';
+import type { IntegrationAccountRecord } from '~/models/integrationAccount';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { createIntegrationAccountModel } from '~/models/integrationAccount';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventConnectionModel } from '~/models/connection';
 import { createChannelIndexGate } from './channelIndexes';
@@ -76,12 +78,25 @@ export interface Held {
  */
 export interface TokenDraft {
   account: { id: string; name: string };
-  /** Stored encrypted, never read back but by the trusted caller that asks GitHub with it. */
-  token: string;
+  /**
+   * Stored encrypted, never read back but by the trusted caller that asks GitHub with it. Absent
+   * for one backed by an `IntegrationAccount` (`integration`), whose token is read from there.
+   */
+  token?: string;
+  /** The creator's GitHub `IntegrationAccount` whose token the connection asks GitHub with. */
+  integration?: string;
   /** The secret every webhook the connection's subscriptions need is signed with. */
   secret: string;
   name?: string;
   createdBy: string;
+}
+
+/**
+ * A token connection as stored: its own token in the clear, or none when an `IntegrationAccount`
+ * (`connection.integration`) holds it. For trusted callers only.
+ */
+export interface StoredToken extends Omit<HeldToken, 'token'> {
+  token?: string;
 }
 
 /** A token connection with its token in the clear and its webhooks. For trusted callers only. */
@@ -158,6 +173,11 @@ export interface Lapsing {
  */
 export type Renewed = { ok: true } | { ok: false; error: { code: 'missing' | 'spent' } };
 
+/** Outcome of linking a `github_token` connection to an `IntegrationAccount` in the same tenant. */
+export type LinkedIntegration =
+  | { ok: true; value: ConnectionView }
+  | { ok: false; error: { code: 'missing_connection' | 'missing_account' | 'invalid_provider' } };
+
 /**
  * Every method but `resolve` acts on one side only: the calling tenant's connections, or the
  * ones with no tenant when the caller has none. A caller with no tenant is never shown a
@@ -195,7 +215,7 @@ export type Connections = {
    * The token connection an id names, with its token and webhooks, whichever tenant holds it;
    * `null` when no token connection has that id. For the trusted callers that ask GitHub with it.
    */
-  held: (id: string) => Promise<HeldToken | null>;
+  held: (id: string) => Promise<StoredToken | null>;
   /**
    * Saves a token connection's webhooks as a reconcile left them, and marks `revision` applied
    * when it is still the wanted one: `false` when another change was asked for meanwhile, which
@@ -214,6 +234,17 @@ export type Connections = {
    * for an account being deleted. Answers how many; one already withdrawn is left as it is.
    */
   withdrawAdded: (userId: string) => Promise<number>;
+  /**
+   * Withdraws, as `withdraw` does, the caller's token connections a user backed with one of their
+   * `IntegrationAccount`s, for that account being disconnected. Includes prior withdrawals for retry.
+   */
+  withdrawIntegration: (userId: string, integrationId: string) => Promise<string[]>;
+  /** Move an unavailable grant behind other work without overwriting concurrent hook changes. */
+  deferHooks: (id: string) => Promise<void>;
+  /** A disconnect may start while GitHub is listing the target. */
+  canChangeHooks: (id: string) => Promise<boolean>;
+  /** Checks the owner and disconnect fence on the primary after inserting a connection. */
+  acceptsEvents: (userId: string, integrationId: string, accountId: string) => Promise<boolean>;
   /**
    * Every tenant's token connections whose webhooks are behind what is wanted, or which are being
    * removed, the ones reconciled longest ago first, at most `limit`.
@@ -334,6 +365,12 @@ export type Connections = {
    * process that restarts, or a replica that comes to lead, keeps the deadline.
    */
   recovering: (provider: Connection['provider']) => Promise<Date | null>;
+  /** Links a `github_token` connection to a GitHub `IntegrationAccount` in the same tenant. */
+  linkIntegration: (
+    id: string,
+    integrationId: string,
+    expectedUser?: string,
+  ) => Promise<LinkedIntegration>;
 };
 
 const digest = (token: string): string => createHash('sha256').update(token).digest('hex');
@@ -379,6 +416,7 @@ function view(row: ConnectionRecord): ConnectionView {
     resourceId: String((row as ConnectionRecord & { _id: unknown })._id),
     ...(row.kind != null && { kind: row.kind }),
     ...(row.removing === true && { removing: true }),
+    ...(row.integration != null && { integration: row.integration }),
   };
 }
 
@@ -399,10 +437,12 @@ const ADOPTION_LEASE_MS = 5 * 60 * 1000;
 
 export function createConnections(mongoose: typeof import('mongoose')): Connections {
   const Model = createAgentEventConnectionModel(mongoose);
+  const AccountModel = createIntegrationAccountModel(mongoose);
   // The install index decides who holds an install, with automatic indexing on or off.
   const indexed = createChannelIndexGate(() => [Model]);
   /** The caller's side, spelled out: the tenant plugin alone lets a caller with no tenant see all. */
   const mine = () => tenantPartitionFilter('Connection');
+  const accountMine = () => tenantPartitionFilter('IntegrationAccount');
 
   async function bind(binding: ConnectionBinding): Promise<ConnectionBound> {
     if (getTenantId() === SYSTEM_TENANT_ID) {
@@ -772,12 +812,33 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       throw new Error('Adding a token connection requires a tenant scope');
     }
     const name = draft.name == null ? undefined : connectionNameSchema.parse(draft.name);
-    if (draft.secret.length < 16 || draft.token.length === 0) {
-      throw new Error('A token connection needs its token and a secret of at least 16 characters');
+    const own = draft.token != null && draft.token.length > 0;
+    if (draft.secret.length < 16 || own === (draft.integration != null)) {
+      throw new Error(
+        'A token connection needs either its token or an integration account, and a secret of ' +
+          'at least 16 characters',
+      );
+    }
+    await indexed();
+    // Legacy links without a removal flag predate the partial unique index. Reuse
+    // them as well, leaving their webhook secrets and any pasted token intact.
+    const linked =
+      draft.integration == null
+        ? null
+        : {
+            kind: 'github_token' as const,
+            integration: draft.integration,
+            createdBy: draft.createdBy,
+            'account.id': draft.account.id,
+            removing: { $ne: true },
+            ...mine(),
+          };
+    if (linked != null) {
+      const existing = await Model.findOne(linked).read('primary').lean<ConnectionRecord>();
+      if (existing != null) return view(existing);
     }
     const id = `conn_${randomUUID()}`;
-    await indexed();
-    const doc = await Model.create({
+    const data = {
       id,
       provider: 'github',
       kind: 'github_token',
@@ -788,24 +849,34 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       createdBy: draft.createdBy,
       // GitHub signs with any secret string, not a `whsec_` one; it is sealed all the same.
       secrets: [{ value: encryptV3(draft.secret), createdAt: new Date() }],
-      token: encryptV3(draft.token),
-    });
-    return view(doc.toObject());
+      ...(draft.token != null && own ? { token: encryptV3(draft.token) } : {}),
+      ...(draft.integration != null && { integration: draft.integration, removing: false }),
+    } satisfies Partial<ConnectionRecord>;
+    try {
+      const doc = await Model.create(data);
+      return view(doc.toObject());
+    } catch (error) {
+      if (linked == null || (error as { code?: number }).code !== DUPLICATE_KEY) throw error;
+      const existing = await Model.findOne(linked).read('primary').lean<ConnectionRecord>();
+      if (existing == null) throw error;
+      return view(existing);
+    }
   }
 
-  async function held(id: string): Promise<HeldToken | null> {
+  async function held(id: string): Promise<StoredToken | null> {
     const row = await runAsSystem(async () =>
       Model.findOne({ id, kind: 'github_token' })
         .select('+token +secrets')
+        .read('primary')
         .lean<ConnectionRecord>(),
     );
     const latest = row?.secrets?.[row.secrets.length - 1];
-    if (row?.token == null || latest == null) {
+    if (row == null || (row.token == null && row.integration == null) || latest == null) {
       return null;
     }
     return {
       connection: view(row),
-      token: decryptV3(row.token),
+      ...(row.token != null && { token: decryptV3(row.token) }),
       secret: decryptV3(latest.value),
       hooks: row.hooks ?? [],
       revision: row.desired ?? 0,
@@ -859,6 +930,24 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       ),
     );
     return modifiedCount;
+  }
+
+  async function withdrawIntegration(userId: string, integrationId: string): Promise<string[]> {
+    await AccountModel.updateOne(
+      { id: integrationId, user: userId, provider: 'github', ...accountMine() },
+      { $set: { disconnecting: true } },
+    );
+    const filter = {
+      kind: 'github_token' as const,
+      integration: integrationId,
+      createdBy: userId,
+      ...mine(),
+    };
+    await Model.updateMany({ ...filter, removing: { $ne: true } }, WITHDRAWN);
+    const rows = await Model.find({ ...filter, removing: true }, { id: 1 }).lean<
+      Pick<ConnectionRecord, 'id'>[]
+    >();
+    return rows.map(({ id }) => id);
   }
 
   async function tombstone(id: string): Promise<void> {
@@ -1058,6 +1147,42 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return row?.credentials?.retryAt ?? null;
   }
 
+  async function linkIntegration(
+    id: string,
+    integrationId: string,
+    expectedUser?: string,
+  ): Promise<LinkedIntegration> {
+    if (getTenantId() === SYSTEM_TENANT_ID) {
+      throw new Error('Linking a connection to an integration account requires a tenant scope');
+    }
+    const [connection, account] = await Promise.all([
+      Model.findOne({ id, kind: 'github_token', ...mine() }, { id: 1, tenantId: 1 }).lean<
+        Pick<ConnectionRecord, 'id' | 'tenantId'>
+      >(),
+      AccountModel.findOne(
+        { id: integrationId, ...accountMine() },
+        { id: 1, tenantId: 1, provider: 1, user: 1 },
+      ).lean<Pick<IntegrationAccountRecord, 'id' | 'tenantId' | 'provider' | 'user'>>(),
+    ]);
+    if (connection == null) return { ok: false, error: { code: 'missing_connection' } };
+    if (
+      account == null ||
+      (connection.tenantId ?? null) !== (account.tenantId ?? null) ||
+      (expectedUser != null && account.user !== expectedUser.trim())
+    ) {
+      return { ok: false, error: { code: 'missing_account' } };
+    }
+    if (account.provider !== 'github') return { ok: false, error: { code: 'invalid_provider' } };
+    const updated = await Model.findOneAndUpdate(
+      { id, kind: 'github_token', ...mine() },
+      { $set: { integration: account.id } },
+      { returnDocument: 'after', runValidators: true },
+    ).lean<ConnectionRecord>();
+    return updated == null
+      ? { ok: false, error: { code: 'missing_connection' } }
+      : { ok: true, value: view(updated) };
+  }
+
   return {
     bind,
     get,
@@ -1083,6 +1208,36 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     bump,
     withdraw,
     withdrawAdded,
+    withdrawIntegration,
+    async deferHooks(id) {
+      await runAsSystem(async () => {
+        await Model.updateOne({ id, kind: 'github_token' }, { $set: { hooksAt: new Date() } });
+      });
+    },
+    async canChangeHooks(id) {
+      return runAsSystem(
+        async () =>
+          (await Model.exists({
+            id,
+            kind: 'github_token',
+            status: 'active',
+            removing: { $ne: true },
+          }).read('primary')) != null,
+      );
+    },
+    async acceptsEvents(userId, integrationId, accountId) {
+      return (
+        (await AccountModel.exists({
+          id: integrationId,
+          user: userId,
+          provider: 'github',
+          'account.id': accountId,
+          'features.events': true,
+          disconnecting: { $ne: true },
+          ...accountMine(),
+        }).read('primary')) != null
+      );
+    },
     pending,
     tombstone,
     withdrawn,
@@ -1093,5 +1248,6 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     lapsing,
     defer,
     recovering,
+    linkIntegration,
   };
 }

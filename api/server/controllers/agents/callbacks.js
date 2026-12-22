@@ -25,6 +25,7 @@ const {
   captureResponseAccountingUsage,
   GenerationJobManager,
   waitForGenerationSettled,
+  toAttachmentData,
   writeAttachmentEvent,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
@@ -40,9 +41,13 @@ const {
   feedSubagentAggregator,
   getAttachmentOwnership,
   getImageAttachmentContent,
+  enqueueMCPFileArtifacts,
+  createMCPStreamAttachmentEmitter,
+  createMCPResponsesAttachmentEmitter,
   collectToolCallIds,
   createToolTimingAdapter,
   stampCommandExecutor,
+  omitReasoningReplayFromDelta,
   stampSkillId,
   writeGuarded,
 } = require('@librechat/api');
@@ -620,6 +625,16 @@ function getDefaultHandlers({
         }
       },
     },
+    [GraphEvents.ON_PROVIDER_OUTPUT_ITEMS]: {
+      /**
+       * Registry-only: the provider output items of a finished tool round (OpenAI Responses
+       * ids, status, reasoning). Stored on the tool call parts so the next turn replays the
+       * round as it was sent; they carry encrypted reasoning and are never forwarded.
+       * @param {string} event - The event name.
+       * @param {import('@librechat/agents').ProviderOutputItemsEvent} data - The event data.
+       */
+      handle: (event, data) => aggregateContent({ event, data }),
+    },
     [GraphEvents.ON_MESSAGE_DELTA]: {
       /**
        * Handle ON_MESSAGE_DELTA event.
@@ -645,10 +660,11 @@ function getDefaultHandlers({
        */
       handle: async (event, data, metadata) => {
         aggregateContent({ event, data });
+        const forwarded = omitReasoningReplayFromDelta(data);
         if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: forwarded });
         } else if (!metadata?.hide_sequential_outputs) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: forwarded });
         }
       },
     },
@@ -1018,6 +1034,22 @@ function createToolEndCallback({
         }),
       );
     }
+
+    enqueueMCPFileArtifacts({
+      artifact: output.artifact,
+      metadata,
+      toolCallId: output.tool_call_id,
+      getOwnership: () => getAttachmentOwnership(metadata),
+      artifactPromises,
+      queueGeneratedFile,
+      emit: createMCPStreamAttachmentEmitter({
+        res,
+        streamId,
+        jobCreatedAt,
+        isStreamWritable,
+        writeAttachment,
+      }),
+    });
 
     if (output.artifact.content) {
       /** @type {FormattedContent[]} */
@@ -1396,6 +1428,24 @@ function createResponsesToolEndCallback({
       );
     }
 
+    enqueueMCPFileArtifacts({
+      artifact: output.artifact,
+      metadata,
+      toolCallId: output.tool_call_id,
+      getOwnership: () => getAttachmentOwnership(metadata),
+      artifactPromises,
+      queueGeneratedFile,
+      emit: createMCPResponsesAttachmentEmitter({
+        res,
+        tracker,
+        metadata,
+        toolCallId: output.tool_call_id,
+        isStreamWritable,
+        buildResponsesAttachment: toAttachmentData,
+        writeResponsesAttachment,
+      }),
+    });
+
     if (output.artifact.content) {
       /** @type {FormattedContent[]} */
       const content = getImageAttachmentContent(output.artifact);
@@ -1500,7 +1550,7 @@ function createResponsesToolEndCallback({
           writeResponsesAttachment(
             res,
             tracker,
-            buildResponsesAttachment(fileMetadata, toolCallId),
+            toAttachmentData(fileMetadata, toolCallId),
             metadata,
           );
         }
@@ -1521,7 +1571,7 @@ function createResponsesToolEndCallback({
             writeResponsesAttachment(
               res,
               tracker,
-              buildResponsesAttachment(
+              toAttachmentData(
                 fileMetadata.workspaceChange
                   ? { ...updated, workspaceChange: fileMetadata.workspaceChange }
                   : updated,
@@ -1535,29 +1585,6 @@ function createResponsesToolEndCallback({
         return fileMetadata;
       },
     });
-  };
-}
-
-/**
- * Project a file metadata record into the Open Responses attachment
- * shape. Mirrors the legacy inline projection but adds `status` and
- * `previewError` so deferred preview updates carry the lifecycle
- * signal the client uses to upsert by `file_id`.
- */
-function buildResponsesAttachment(fileMetadata, toolCallId) {
-  return {
-    file_id: fileMetadata.file_id,
-    filename: fileMetadata.filename,
-    type: fileMetadata.type,
-    url: fileMetadata.filepath,
-    width: fileMetadata.width,
-    height: fileMetadata.height,
-    tool_call_id: toolCallId,
-    text: fileMetadata.text ?? null,
-    textFormat: fileMetadata.textFormat ?? null,
-    status: fileMetadata.status,
-    previewError: fileMetadata.previewError,
-    workspaceChange: fileMetadata.workspaceChange,
   };
 }
 

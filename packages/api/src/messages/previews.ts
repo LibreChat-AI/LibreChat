@@ -910,7 +910,7 @@ export interface ToolCallPreviewDeps {
 type MessagesPreviewer = <T extends PreviewableMessage>(messages: T[]) => Promise<T[]>;
 
 /** A response carrying the messages a fork-style route returns. */
-type MessagesResult = { messages?: PreviewableMessage[] | null };
+export type MessagesResult = { messages?: PreviewableMessage[] | null };
 
 export type ResultPreviewer = <T extends MessagesResult>(result: T) => Promise<T>;
 

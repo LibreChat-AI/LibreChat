@@ -10,6 +10,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
   Button,
+  Chip,
   Input,
   Label,
   PasskeyIcon,
@@ -232,9 +233,9 @@ function PasskeyItem({
             </div>
 
             {passkey.backedUp && (
-              <span className="bg-status-success-subtle text-status-success shrink-0 rounded-full px-2 py-0.5 text-xs font-medium">
+              <Chip tone="success" className="shrink-0">
                 {localize('com_ui_passkey_synced')}
-              </span>
+              </Chip>
             )}
 
             <TooltipAnchor

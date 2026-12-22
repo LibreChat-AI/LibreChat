@@ -17,6 +17,7 @@ const pageKey = (principal: string, provider: ChannelLinkProvider) => [
 
 export function useLinksSummary(principal: string) {
   return useQuery<ChannelLinksSummary>(summaryKey(principal), dataService.getChannelLinksSummary, {
+    enabled: principal !== '',
     retry: false,
   });
 }
@@ -51,14 +52,19 @@ export function failureLabel(
  * A rate limit is the one failure that proves nothing changed and would refuse a reread too.
  * Both outcomes wait for the reread, so the mutation stays loading and no row is offered again
  * with a revision the reread is about to replace.
+ *
+ * Removing a link also removes the user's stored sign-in, so its status is read again too. No row
+ * depends on that, so nothing waits for it.
  */
 function useReconcile(principal: string, provider: ChannelLinkProvider) {
   const queryClient = useQueryClient();
-  return () =>
-    Promise.all([
+  return () => {
+    void queryClient.invalidateQueries([QueryKeys.backgroundSignIn]);
+    return Promise.all([
       queryClient.invalidateQueries(pageKey(principal, provider)),
       queryClient.invalidateQueries(summaryKey(principal)),
     ]);
+  };
 }
 
 export function useRevokeLink(principal: string, provider: ChannelLinkProvider) {

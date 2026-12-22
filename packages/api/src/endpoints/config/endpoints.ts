@@ -6,6 +6,7 @@ import {
   isAgentsEndpoint,
   orderEndpointsConfig,
   defaultAgentCapabilities,
+  resolveSkillLearningConfig,
 } from 'librechat-data-provider';
 import type {
   TConfig,
@@ -114,7 +115,9 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         fileSharing,
         linkedInstructions,
         promptCache,
+        skills,
       } = appConfig.endpoints[EModelEndpoint.agents];
+      const learning = resolveSkillLearningConfig(skills?.learning);
       const toolApproval = appConfig.endpoints[EModelEndpoint.agents].toolApproval;
       /** Only advertise Accept edits when the endpoint fallback cannot force every
        * unmatched tool back to Ask/Deny. Explicit rules and hooks remain free to
@@ -177,6 +180,8 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         linkedInstructions: {
           langfuse: { enabled: linkedInstructions?.langfuse?.enabled === true },
         },
+        /** Only the switch and ceiling reach the client; the limits stay server-side. */
+        skills: { learning: { enabled: learning.enabled, maxMode: learning.maxMode } },
         ...(promptCache?.stableContext === true && { stableContext: true }),
         toolApproval: {
           enabled: toolApproval?.enabled === true,

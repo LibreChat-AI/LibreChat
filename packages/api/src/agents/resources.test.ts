@@ -10,6 +10,7 @@ import type { TAgentsEndpoint, TFile } from 'librechat-data-provider';
 import type { IUser, AppConfig } from '@librechat/data-schemas';
 import type { Request as ServerRequest } from 'express';
 import type { TGetFiles, TFilterFilesByAgentAccess } from './resources';
+import { createCodeApiUploadRegistry, markCodeApiFileTooLarge } from '~/utils/code';
 import { createDeleteFileWithSecondaryStorage } from '../files/storage';
 import { createFileProvisionRecovery } from '../files/operations';
 import { primeResources } from './resources';
@@ -3960,5 +3961,65 @@ describe('primeResources: conversation image fallback for image-edit', () => {
 
     expect(screenConversationImageFiles).toHaveBeenCalledWith([blocked, imageFile]);
     expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([imageFile]);
+  });
+});
+
+describe('primeResources: Code API 413 oversized file cache', () => {
+  it('moves files previously rejected with HTTP 413 on the active route into tooLargeCodeFiles', async () => {
+    const registry = createCodeApiUploadRegistry();
+    const oversized: TFile = {
+      user: 'user1',
+      file_id: 'oversized-pdf',
+      filename: 'scan.pdf',
+      filepath: '/uploads/scan.pdf',
+      object: 'file',
+      type: 'application/pdf',
+      source: FileSources.local,
+      context: FileContext.message_attachment,
+      bytes: 60 * 1024 * 1024,
+      embedded: false,
+      usage: 0,
+      metadata: { destinationChosen: false },
+    };
+    markCodeApiFileTooLarge(registry, 'default', oversized);
+    const reqWithUser = {
+      user: { id: 'user1', role: 'USER' },
+    } as unknown as ServerRequest;
+
+    const sameRoute = await primeResources({
+      req: reqWithUser as never,
+      uploadRegistry: registry,
+      appConfig: {} as AppConfig,
+      getFiles: jest.fn().mockResolvedValue([]),
+      requestFileSet: new Set([oversized.file_id]),
+      attachments: Promise.resolve([oversized]),
+      tool_resources: {},
+      agentId: 'agent_1',
+      enabledToolResources: new Set([EToolResources.execute_code]),
+      codeRouteKey: 'default',
+    });
+
+    expect(sameRoute.provisionState?.codeEnvFiles).toEqual([]);
+    expect(sameRoute.provisionState?.tooLargeCodeFiles?.map((f) => f.file_id)).toEqual([
+      'oversized-pdf',
+    ]);
+
+    const otherRoute = await primeResources({
+      req: reqWithUser as never,
+      uploadRegistry: registry,
+      appConfig: {} as AppConfig,
+      getFiles: jest.fn().mockResolvedValue([]),
+      requestFileSet: new Set([oversized.file_id]),
+      attachments: Promise.resolve([oversized]),
+      tool_resources: {},
+      agentId: 'agent_1',
+      enabledToolResources: new Set([EToolResources.execute_code]),
+      codeRouteKey: 'stateful:env1',
+    });
+
+    expect(otherRoute.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual([
+      'oversized-pdf',
+    ]);
+    expect(otherRoute.provisionState?.tooLargeCodeFiles).toBeUndefined();
   });
 });

@@ -12,7 +12,9 @@ import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection
 import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from './tools';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
+import type { DispatchedToolCall } from '../toolDispatch';
 import type { SummaryContentPart } from './content';
+import type { TSkillLearningStamp } from './skills';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
 import { ArtifactModes } from '../artifacts';
@@ -117,6 +119,8 @@ export namespace Agents {
     stepId?: string;
     /** If provided, the output of the tool call */
     output?: string;
+    /** The tool that ran when `name` is the dispatcher tool. */
+    dispatched?: DispatchedToolCall;
     /** Host-owned durable receipt for a detached ordinary tool result.
      * It lives beside the original call so reload, manual collection, and
      * automatic continuation all arbitrate the same result identity. */
@@ -167,6 +171,9 @@ export namespace Agents {
      * output. Public share links leave it out.
      */
     skillId?: string;
+    /** Server stamp on a skill edit made under learning; see `TSkillLearningStamp`. Public share
+     *  links leave it out. */
+    skillLearning?: TSkillLearningStamp;
     /** Auth URL */
     auth?: string;
     /** Expiration time */
@@ -654,6 +661,11 @@ export namespace Agents {
      * no longer reconstruct the ephemeral config — still rebuilds the same agent/graph.
      */
     resumeContext?: Record<string, unknown>;
+    /**
+     * Credits the paused turn held against its owner's balance. The run that continues after the
+     * decision holds as much again. Server-only; absent when balances were off.
+     */
+    heldCredits?: number;
     /** Server-only identities of the initialized participants bound to this pause. */
     resumeAgentIds?: string[];
     /**

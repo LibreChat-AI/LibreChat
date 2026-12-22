@@ -85,6 +85,7 @@ import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
+import { getSupportContactErrors } from './Advanced/SupportContact';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
@@ -413,7 +414,7 @@ export async function persistAvatarChanges({
   }
 
   const formData = new FormData();
-  formData.append('file', avatarFile, avatarFile.name);
+  formData.append('file', avatarFile, encodeURIComponent(avatarFile.name));
 
   await uploadAvatar({
     agent_id: agentId,
@@ -680,6 +681,7 @@ export default function AgentPanel() {
     reset,
     getValues,
     setValue,
+    setError,
     resetField,
     formState: { dirtyFields, errors, isSubmitted },
   } = methods;
@@ -1012,6 +1014,25 @@ export default function AgentPanel() {
       if (!selectionReady) {
         return 'stopped';
       }
+      const supportContactErrors = getSupportContactErrors(data.support_contact, localize);
+      if (supportContactErrors.name != null || supportContactErrors.email != null) {
+        if (supportContactErrors.name != null) {
+          setError('support_contact.name', {
+            type: 'minLength',
+            message: supportContactErrors.name,
+          });
+        }
+        if (supportContactErrors.email != null) {
+          setError('support_contact.email', {
+            type: 'validate',
+            message: supportContactErrors.email,
+          });
+        }
+        if (!workspace) {
+          setActivePanel(Panel.advanced);
+        }
+        return 'stopped';
+      }
       const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
 
       /** A persisted agent whose expanded query hasn't resolved (or failed) carries no
@@ -1121,9 +1142,12 @@ export default function AgentPanel() {
       models,
       isProviderReady,
       selectionReady,
+      setActivePanel,
+      setError,
       update,
       showToast,
       startupConfig,
+      workspace,
       localize,
     ],
   );

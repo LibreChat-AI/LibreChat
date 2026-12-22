@@ -3,7 +3,6 @@ import { GraphRecursionError } from '@langchain/langgraph';
 import {
   AgentRunBalanceError,
   AgentModelPolicyError,
-  AgentFileSharingError,
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
 import { createRemoteRunFailure, getSafeErrorCode } from './remote';
@@ -155,7 +154,7 @@ describe('createRemoteRunFailure', () => {
       },
     );
 
-    it.each([new AgentModelPolicyError(), new AgentFileSharingError(), new AgentRunBalanceError()])(
+    it.each([new AgentModelPolicyError(), new AgentRunBalanceError()])(
       'keeps our own words: %s',
       (error) => {
         const { failure } = setup({ protectionEnabled: true });

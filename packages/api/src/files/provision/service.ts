@@ -27,6 +27,7 @@ import {
   codeServerHttpAgent,
   codeServerHttpsAgent,
   getCodeApiUploadOptions,
+  isCodeApiPayloadTooLargeError,
   withCodeApiUploadRecovery,
 } from '~/utils';
 import {
@@ -645,6 +646,22 @@ export function createProvisionService({
         );
       }
     } catch (error) {
+      /* A multi-file batch can exceed the Code API or proxy body limit even when smaller
+       * files in it fit on their own. Fall back to single-file streaming uploads so each
+       * file is judged individually instead of rejecting the entire batch with 413. */
+      if (
+        isCodeApiPayloadTooLargeError(error) &&
+        !signal?.aborted &&
+        prepared != null &&
+        prepared.length > 1
+      ) {
+        for (const item of prepared) {
+          if (!overflowed.includes(item.index)) {
+            overflowed.push(item.index);
+          }
+        }
+        prepared = undefined;
+      }
       for (let index = 0; index < files.length; index++) {
         if (settled[index] === undefined && !overflowed.includes(index)) {
           settled[index] = { status: 'rejected', reason: error };

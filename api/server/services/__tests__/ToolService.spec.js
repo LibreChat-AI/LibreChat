@@ -724,9 +724,10 @@ describe('ToolService - Action Capability Gating', () => {
       expect(callArgs.tools).not.toContain(actionToolName);
     });
 
-    it('dates the web search context by the turn start as upstream without stableContext', async () => {
+    it('puts the local turn date in the web search instructions by default', async () => {
       const capabilities = [AgentCapabilities.tools, AgentCapabilities.web_search];
       const req = createMockReq(capabilities);
+      req.body = { timezone: 'America/Los_Angeles' };
       req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
       req.turnStartedAt = Date.parse('2026-08-31T06:20:00.000Z');
       mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
@@ -738,12 +739,10 @@ describe('ToolService - Action Capability Gating', () => {
         definitionsOnly: true,
       });
 
-      expect(result.dynamicToolContextMap).toMatchInlineSnapshot(`
-        {
-          "web_search": "# \`web_search\` Runtime Context
-        Conversation Date & Time: 2026-08-31T06:20:00.000Z",
-        }
-      `);
+      expect(result.toolContextMap[Tools.web_search]).toContain(
+        'Current Date: 2026-08-30 (Sunday)',
+      );
+      expect(result.dynamicToolContextMap?.[Tools.web_search]).toBeUndefined();
     });
 
     it('dates the web search context by the conversation start with stableContext', async () => {
@@ -3071,6 +3070,27 @@ describe('ToolService - Action Capability Gating', () => {
       );
     });
 
+    it.each([
+      ['not in the registry', new Map([['note_mcp_alpha', { name: 'note_mcp_alpha' }]])],
+      ['requested without a registry', undefined],
+    ])('looks up no server for an MCP tool that is %s', async (_label, toolRegistry) => {
+      const capabilities = [AgentCapabilities.tools];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const result = await loadToolsForExecution({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_123', tools: ['note_mcp_beta'] },
+        toolNames: ['note_mcp_beta'],
+        toolRegistry,
+        actionsEnabled: false,
+      });
+
+      expect(result.loadedTools).toEqual([]);
+      expect([...result.mcpRefused]).toEqual(['note_mcp_beta']);
+      expect(mockLoadToolsUtil).not.toHaveBeenCalled();
+    });
+
     it('does not load code execution tools that were not registered for the agent', async () => {
       const capabilities = [
         AgentCapabilities.tools,
@@ -3767,6 +3787,7 @@ describe('ToolService - Action Capability Gating', () => {
             code_environment_id: 'personal-machine',
           },
           toolNames: [AgentConstants.SKILL_TOOL, 'lookup_mcp_example'],
+          toolRegistry: new Map([['lookup_mcp_example', { name: 'lookup_mcp_example' }]]),
         });
 
         expect(result.configurable.codeExecutionContext).toMatchObject({

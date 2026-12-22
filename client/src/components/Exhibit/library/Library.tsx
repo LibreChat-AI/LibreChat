@@ -64,12 +64,6 @@ export default function Library() {
     return () => clearTimeout(timer);
   }, [text, change]);
 
-  const clear = () => {
-    known.current = '';
-    setText('');
-    change('q', '');
-  };
-
   return (
     <section aria-labelledby={titleId} className="flex h-full min-h-0 flex-col">
       <PanelHeader
@@ -99,7 +93,7 @@ export default function Library() {
           { id: 'archived', label: localize('com_ui_archived') },
         ]}
       >
-        <List key={tab} tab={tab} query={query} onClear={clear} />
+        <List key={tab} tab={tab} query={query} />
       </WorkspaceTabs>
     </section>
   );

@@ -1,23 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import {
-  MAX_CHAT_PROJECT_NAME_LENGTH,
-  MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
-} from 'librechat-data-provider';
+import { MAX_CHAT_PROJECT_DESCRIPTION_LENGTH } from 'librechat-data-provider';
 import {
   cn,
   Button,
-  Input,
-  Label,
   OGDialog,
   OGDialogTemplate,
   Spinner,
-  Textarea,
   useToastContext,
 } from '@librechat/client';
 import type { FormEvent, MutableRefObject, ReactNode } from 'react';
 import type { TChatProject } from 'librechat-data-provider';
 import { useCreateProjectMutation, useGetStartupConfig } from '~/data-provider';
 import { getResponseErrorCode } from '~/utils/errors';
+import ProjectFields from './ProjectFields';
 import { useLocalize } from '~/hooks';
 
 type ProjectCreateDialogProps = {
@@ -99,7 +94,7 @@ export default function ProjectCreateDialog({
     }
   };
 
-  const createLabel = localize('com_ui_create');
+  const saveLabel = localize('com_ui_save');
 
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
@@ -126,39 +121,20 @@ export default function ProjectCreateDialog({
             aria-busy={isBusy}
             className="flex flex-col gap-4"
           >
-            <div className="grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-center gap-x-4">
-              <Label htmlFor={`${formId}-name`} className="text-sm font-normal">
-                {localize('com_ui_name')}
-              </Label>
-              <Input
-                id={`${formId}-name`}
-                ref={inputRef}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                readOnly={isBusy}
-                maxLength={MAX_CHAT_PROJECT_NAME_LENGTH}
-                className="w-full min-w-0"
-              />
-            </div>
-            <div
-              className="grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-start gap-x-4"
-              hidden={!hasDescription}
-            >
-              <Label htmlFor={`${formId}-description`} className="mt-2 text-sm font-normal">
-                {localize('com_ui_description')}
-              </Label>
-              <Textarea
-                id={`${formId}-description`}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder={localize('com_ui_optional_placeholder')}
-                rows={3}
-                readOnly={isBusy}
-                maxLength={descriptionLimit}
-                variant="transparent"
-                className="min-h-[5rem] w-full min-w-0 resize-none"
-              />
-            </div>
+            <ProjectFields
+              formId={formId}
+              busy={isBusy}
+              descriptionLimit={descriptionLimit}
+              name={{
+                ref: inputRef,
+                value: name,
+                onChange: (event) => setName(event.target.value),
+              }}
+              description={{
+                value: description,
+                onChange: (event) => setDescription(event.target.value),
+              }}
+            />
           </form>
         }
         buttons={
@@ -168,7 +144,7 @@ export default function ProjectCreateDialog({
             variant="submit"
             disabled={!name.trim() || isBusy}
             aria-busy={isBusy || undefined}
-            aria-label={createLabel}
+            aria-label={saveLabel}
             className="active:scale-[0.96]"
           >
             <span className="inline-grid place-items-center">
@@ -176,7 +152,7 @@ export default function ProjectCreateDialog({
                 aria-hidden={isBusy || undefined}
                 className={cn('col-start-1 row-start-1', isBusy && 'opacity-0')}
               >
-                {createLabel}
+                {saveLabel}
               </span>
               {isBusy && <Spinner size={16} className="col-start-1 row-start-1 size-4" />}
             </span>

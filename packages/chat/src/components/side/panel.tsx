@@ -1,7 +1,14 @@
 import { memo, useRef, useEffect, useCallback } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import { useAtom, useStore, useSetAtom, useAtomValue } from 'jotai';
-import { cn, Button, Composer, useLocalize, useFocusTrap } from '@librechat/client';
+import {
+  DIALOG_FRAME_CLASSES,
+  cn,
+  Button,
+  Composer,
+  useLocalize,
+  useFocusTrap,
+} from '@librechat/client';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } from 'react';
 import type { ComposerStopProps, ComposerKeyVerdict } from '@librechat/client';
 import type { Agents, TMessage } from 'librechat-data-provider';
@@ -205,7 +212,7 @@ const PanelHeader = memo(function PanelHeader({
 }): ReactElement {
   const localize = useLocalize();
   return (
-    <header className="from-surface-primary-alt via-surface-primary-alt/70 text-text-primary absolute top-0 z-10 flex h-[3.25rem] w-full items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
+    <header className="from-surface-primary-alt via-surface-primary-alt/70 text-text-primary absolute inset-x-0 top-0 z-10 flex h-[3.25rem] items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
       <h2 className="min-w-0 flex-1 truncate ps-2 text-sm font-semibold" title={title}>
         {title}
       </h2>
@@ -545,7 +552,10 @@ export default function SideChatPanel({
       data-side-chat={conversationId}
       /* Its own pane to the keyboard: a shortcut pressed here acts on this conversation. */
       data-chat-pane={SIDE_CHAT_PANE}
-      className="bg-surface-primary-alt text-text-primary relative flex h-full w-full flex-col overflow-hidden"
+      className={cn(
+        'text-text-primary relative flex h-full w-full flex-col overflow-hidden',
+        isSheet ? DIALOG_FRAME_CLASSES : 'bg-surface-primary-alt',
+      )}
     >
       <PanelHeader title={title} onOpenAsMain={pressOpenAsMain} onClose={pressClose} />
       {/* The gutter a list beside a chat needs; see `FollowedChildThread`. A size container, as

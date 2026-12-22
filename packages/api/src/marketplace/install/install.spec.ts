@@ -390,6 +390,8 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   createModels(mongoose);
+  /** The first ownership grant needs the lock index before its two-second deadline. */
+  await mongoose.models.ResourceLock.createIndexes();
   methods = createMethods(mongoose);
   await methods.seedDefaultRoles();
   const use = { [Permissions.USE]: true, [Permissions.CREATE]: true };
@@ -535,7 +537,7 @@ describe('marketplace install', () => {
     const ids = Array.from({ length: 200 }, () => new Types.ObjectId());
     const full = Object.fromEntries(ids.map((key) => [key.toString(), true]));
     await mongoose.models.Skill.collection.insertMany(
-      ids.map((_id) => ({ _id, name: 'held', tenantId: TENANT })),
+      ids.map((_id, index) => ({ _id, name: `held-${index}`, tenantId: TENANT })),
     );
     await mongoose.models.User.updateOne({ _id: VIEWER }, { $set: { skillStates: full } });
 
@@ -550,7 +552,7 @@ describe('marketplace install', () => {
     const skill = await seedSkill();
     const ids = Array.from({ length: 200 }, () => new Types.ObjectId());
     await mongoose.models.Skill.collection.insertMany(
-      ids.map((_id) => ({ _id, name: 'held', tenantId: TENANT })),
+      ids.map((_id, index) => ({ _id, name: `held-${index}`, tenantId: TENANT })),
     );
     await mongoose.models.User.updateOne(
       { _id: VIEWER },

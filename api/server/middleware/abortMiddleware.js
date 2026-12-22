@@ -10,6 +10,7 @@ const {
   sanitizeMessageForTransmit,
   buildAbortedResponseMetadata,
   announceReply,
+  omitProviderItemsFromEvent,
 } = require('@librechat/api');
 const { truncateText, smartTruncateText } = require('~/app/clients/prompts');
 const clearPendingReq = require('~/cache/clearPendingReq');
@@ -111,7 +112,8 @@ async function abortMessage(req, res) {
   // Get conversation for title
   const conversation = await db.getConvo(userId, conversationId);
 
-  const finalEvent = {
+  /** The live content still carries provider items; they are server state. */
+  const finalEvent = omitProviderItemsFromEvent({
     title: conversation && !conversation.title ? null : conversation?.title || 'New Chat',
     final: true,
     conversation,
@@ -127,7 +129,7 @@ async function abortMessage(req, res) {
         })
       : null,
     responseMessage,
-  };
+  });
 
   logger.debug(`[abortMessage] ID: ${userId} | Aborted request: ${conversationId}`);
 

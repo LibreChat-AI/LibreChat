@@ -489,6 +489,14 @@
         "event": "message"
       }
     ],
+    "refused": {
+      "body": {
+        "code": "token_balance",
+        "generationProtocolVersion": 2
+      },
+      "status": 429,
+      "type": "application/json"
+    },
     "resumed": {
       "body": {
         "conversationId": "<id:1>",

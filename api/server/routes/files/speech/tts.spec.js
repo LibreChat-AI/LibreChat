@@ -9,31 +9,12 @@ const mockBlockResponse = {
 };
 
 jest.mock('@librechat/api', () => ({
+  createPlaybackHandler: jest.requireActual('@librechat/api').createPlaybackHandler,
   inspectContent: jest.fn(),
   extractStoredMessageContent: jest.fn((input) => [input]),
   contentFilterBlockResponse: jest.fn(() => mockBlockResponse),
   restoreTenantContextFromReq: (req, res, next) => next(),
   rejectNonStringUploadFields: (req, res, next) => next(),
-}));
-
-jest.mock('@librechat/data-schemas', () => ({
-  logger: { debug: jest.fn(), error: jest.fn() },
-}));
-
-jest.mock('librechat-data-provider', () => ({
-  CacheKeys: { AUDIO_RUNS: 'audio-runs' },
-  hasActivePiiFields: jest.fn((pii, candidates) => {
-    if (pii == null) {
-      return false;
-    }
-    const hasPatterns =
-      pii.starterPatterns == null ||
-      pii.starterPatterns.length > 0 ||
-      (pii.customPatterns?.length ?? 0) > 0;
-    return (
-      hasPatterns && candidates.some((field) => pii.fields == null || pii.fields.includes(field))
-    );
-  }),
 }));
 
 jest.mock('~/server/services/Files/Audio', () => ({
@@ -43,7 +24,7 @@ jest.mock('~/server/services/Files/Audio', () => ({
 }));
 
 jest.mock('~/cache', () => ({
-  getLogStores: jest.fn(),
+  distributedLock: jest.requireActual('@librechat/api').createDistributedLock(),
 }));
 
 const {
@@ -51,12 +32,14 @@ const {
   extractStoredMessageContent,
   contentFilterBlockResponse,
 } = require('@librechat/api');
-const { textToSpeech } = require('~/server/services/Files/Audio');
+const { streamAudio, textToSpeech } = require('~/server/services/Files/Audio');
 const router = require('./tts');
 
-const createApp = (config) => {
+const createApp = (config, user) => {
   const app = express();
+  app.use(express.json());
   app.use((req, res, next) => {
+    req.user = user;
     req.config = config;
     next();
   });
@@ -124,5 +107,68 @@ describe('manual TTS content filtering', () => {
     expect(response.status).toBe(200);
     expect(inspectContent).not.toHaveBeenCalled();
     expect(textToSpeech).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('automatic TTS playback', () => {
+  const post = (id = 'user', tenantId = 'tenant', body = { runId: 'run' }) =>
+    request(createApp({}, { id, tenantId })).post('/').send(body);
+
+  it('only excludes the same tenant, user and run until the owner finishes', async () => {
+    const started = Promise.withResolvers();
+    const owner = Promise.withResolvers();
+    streamAudio.mockImplementationOnce(() => {
+      started.resolve();
+      return owner.promise;
+    });
+    const first = post().then((res) => res.status);
+    await started.promise;
+    try {
+      await post().expect(401);
+      await post('other').expect(200);
+      await post('user', 'other').expect(200);
+      await post().expect(401);
+    } finally {
+      owner.resolve();
+      expect(await first).toBe(200);
+    }
+    await post().expect(200);
+  });
+
+  it('allows immediate retry after failure without exposing provider details', async () => {
+    streamAudio.mockRejectedValueOnce(new Error('private provider details'));
+    const response = await post().expect(500);
+    expect(response.body).toEqual({ error: 'Failed to stream audio' });
+    await post().expect(200);
+  });
+
+  it('releases on disconnect even while the provider is still pending', async () => {
+    const started = Promise.withResolvers();
+    const closed = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    streamAudio.mockImplementationOnce((req, res) => {
+      res.once('close', closed.resolve);
+      started.resolve();
+      return pending.promise;
+    });
+    const server = createApp({}, { id: 'user', tenantId: 'tenant' }).listen(0);
+    try {
+      const client = request(server).post('/').send({ runId: 'run' });
+      client.end(() => {});
+      await started.promise;
+      client.abort();
+      await closed.promise;
+      expect((await post()).status).toBe(200);
+    } finally {
+      pending.resolve();
+      server.close();
+    }
+  });
+
+  it('accepts omitted run IDs and rejects invalid supplied IDs', async () => {
+    expect((await post('user', 'tenant', {})).status).toBe(200);
+    for (const runId of [null, {}, '  ']) {
+      await post('user', 'tenant', { runId }).expect(400);
+    }
   });
 });

@@ -30,11 +30,12 @@ import type { CheckOptions, CheckerError, CheckerResult } from '../checker';
 import type { UpdateArtifactArgs, ReadArtifactArgs } from './schema';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
 import type { ArtifactService } from '../service';
+import type { ArtifactBuilder } from '../builder';
 import type { VersionMessage } from './display';
 import type { ServerRequest } from '~/types';
 import type { DraftJob } from '../draft';
 import {
-  createArtifactSchema,
+  createBuiltArtifactSchema,
   updateArtifactSchema,
   listArtifactsSchema,
   READ_ARTIFACT_DESCRIPTION,
@@ -52,6 +53,7 @@ import { createArtifactAccess } from '../access';
 import { createArtifactStore } from '../store';
 import { ARTIFACT_TOOL_NAMES } from './names';
 import { inspectArtifact } from './inspect';
+import { artifactGuide } from './guide';
 import { prepareDraft } from '../draft';
 import { parseReport } from '../report';
 
@@ -69,6 +71,18 @@ let filters: FiltersConfig | undefined;
 let calls = 0;
 const objects = new Map<string, Buffer>();
 const errors = jest.fn();
+const build = jest.fn<ReturnType<ArtifactBuilder['build']>, Parameters<ArtifactBuilder['build']>>(
+  async (_caller, { files }) => ({
+    ok: true,
+    value: {
+      toolchain: 'tools-1',
+      files: [
+        { path: 'index.html', content: '<div id="root"></div>' },
+        { path: 'index.js', content: files.map(({ content }) => content).join('|') },
+      ],
+    },
+  }),
+);
 const checks = jest.fn(
   async (job: DraftJob, options?: CheckOptions): Promise<CheckerResult> =>
     prepareDraft({ ...job, ...(await options?.loadSources?.(new AbortController().signal)) }),
@@ -97,6 +111,7 @@ beforeAll(async () => {
     grantPermission: ({ principalType, principalId, resourceId, accessRoleId }) =>
       grant(principalType, principalId, resourceId, accessRoleId),
     hasCapability: async () => false,
+    builder: { build },
     check: createArtifactAccess({ db, hasCapability: async () => false }),
     store: createArtifactStore({
       getFileStrategy: () => 'local',
@@ -147,7 +162,7 @@ const create = async (run: ArtifactToolRun, input: object = {}) =>
     await createArtifact(
       deps,
       run,
-      createArtifactSchema.parse({
+      createBuiltArtifactSchema.parse({
         title: 'Sales',
         kind: 'html',
         files: [{ path: 'index.html', content: PAGE }],
@@ -283,6 +298,63 @@ describe('create_artifact', () => {
   });
 });
 
+describe('copy_of', () => {
+  it('copies an artifact that the person may only view, which the agent can then change', async () => {
+    const { artifact_id, row } = await setup();
+    const reader = newUser();
+    await grant(PrincipalType.USER, reader, row, AccessRoleIds.ARTIFACT_VIEWER);
+    const copy_of = { artifact_id, version: 1 };
+    const input = { title: 'My sales', files: undefined, copy_of };
+    const copy = await create(as(reader, 'copy'), input);
+    expect(copy).toMatchObject({
+      version: 1,
+      kind: 'html',
+      title: 'My sales',
+      shared_with: 'owner',
+      files: [{ path: 'index.html', size: PAGE.length }],
+    });
+    expect(copy.artifact_id).not.toBe(artifact_id);
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(await create(as(reader, 'copy'), input)).toEqual({ ...copy, replayed: true });
+    const changed = await update(as(reader), {
+      artifact_id: copy.artifact_id,
+      base_version: 1,
+      edits: [edit('total = 1', 'total = 2')],
+    });
+    expect(changed).toMatchObject({ version: 2 });
+    expect((await read(as(reader), { artifact_id })).text).toContain('total = 1');
+  });
+
+  it('takes the kind from the source, whatever the call says', async () => {
+    const user = newUser();
+    const files = [{ path: 'notes.md', content: '# Notes' }];
+    const { artifact_id } = await create(as(user), { kind: 'document', files });
+    const copy_of = { artifact_id, version: 1 };
+    const copy = await create(as(user), { files: undefined, copy_of });
+    expect(copy).toMatchObject({ kind: 'document', entry: 'notes.md' });
+  });
+
+  it('refuses a stranger, a version that is gone, and a call with both or neither', async () => {
+    const { user, artifact_id } = await setup();
+    const copy_of = { artifact_id, version: 1 };
+    const invalid = (message: string) => ({ code: 'invalid_request', message });
+    const cases: [string, object, object][] = [
+      [newUser(), { files: undefined, copy_of }, { code: 'not_found' }],
+      [
+        user,
+        { files: undefined, copy_of: { artifact_id, version: 9 } },
+        { code: 'version_not_found' },
+      ],
+      [user, { copy_of }, invalid('Pass either files or copy_of, not both.')],
+      [user, { files: undefined }, invalid('Pass files, or copy_of to copy an artifact.')],
+    ];
+    for (const [id, input, error] of cases) {
+      expect(await create(as(id), input)).toMatchObject({ saved: false, error });
+    }
+    expect(await versions()).toBe(1);
+  });
+});
+
 describe('update_artifact', () => {
   it('applies edits, replaces, adds and removes files in one version', async () => {
     const { user, artifact_id } = await setup();
@@ -322,7 +394,9 @@ describe('update_artifact', () => {
     const refuse = async (list: object[]) => {
       const refused = await update(as(user), { artifact_id, base_version: 2, edits: list });
       expect(refused).toMatchObject({ saved: false, live_version: 2 });
-      expect(refused.error.message).toContain('The previous version is unchanged.');
+      expect(refused.error.message).toContain(
+        'The previous version is unchanged, and edits must match its text.',
+      );
       return refused.error.failed.map(({ reason }: { reason: string }) => reason);
     };
     expect(await refuse(edits)).toEqual(['not_found', 'binary_file', 'file_not_found']);
@@ -516,6 +590,121 @@ describe('update_artifact', () => {
     expect(stranger).toEqual(await update(as(newUser()), { ...change, artifact_id: 'artifact_x' }));
     expect(stranger).toMatchObject({ saved: false, error: { code: 'not_found' } });
     expect(checks).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a React artifact', () => {
+  const files = [
+    { path: 'App.tsx', content: 'export default () => <p>one</p>' },
+    /** Not JavaScript as a page would have it. The build knows that it is. */
+    { path: 'Title.js', content: 'export default () => <h1/>' },
+  ];
+  const react = { kind: 'react', files };
+  const failure = {
+    code: 'unknown_package',
+    message: 'There is no package "axios".',
+    path: 'App.tsx',
+    line: 2,
+    package: 'axios',
+    available: ['d3', 'react'],
+  };
+  const failWith = (...errors: (typeof failure)[]) =>
+    build.mockResolvedValueOnce({ ok: false, error: { code: 'build_failed', errors } });
+
+  beforeEach(() => {
+    settings = { react: { enabled: true } };
+  });
+
+  it('is written, edited and read by its sources', async () => {
+    const run = as(newUser());
+    const created = await create(run, react);
+    expect(created).toMatchObject({ version: 1, kind: 'react', entry: 'App.tsx' });
+    expect(created.files.map(({ path }: { path: string }) => path)).toEqual([
+      'App.tsx',
+      'Title.js',
+    ]);
+    expect(created).not.toHaveProperty('unchecked');
+    expect(checks).not.toHaveBeenCalled();
+
+    const { artifact_id } = created;
+    const updated = await update(as(run.caller.user.id), {
+      artifact_id,
+      base_version: 1,
+      edits: [edit('one', 'two', 'App.tsx')],
+    });
+    expect(updated).toMatchObject({ version: 2, changed: ['App.tsx'] });
+    expect(updated.files).toHaveLength(2);
+    expect(build.mock.calls[1][1].files.map(({ content }) => content.toString())).toEqual(
+      expect.arrayContaining(['export default () => <p>two</p>', files[1].content]),
+    );
+    const shown = await read(run, { artifact_id });
+    expect(shown.text).toContain('two');
+    const missing = await read(run, { artifact_id, path: 'index.js' });
+    expect(missing.error.code).toBe('file_not_found');
+  });
+
+  it('is not saved when it does not build, and the agent learns where', async () => {
+    failWith(failure, { ...failure, line: 9 });
+    const refused = await create(as(newUser()), react);
+    const { available: _listed, ...again } = { ...failure, line: 9 };
+    expect(refused).toEqual({
+      saved: false,
+      error: {
+        code: 'build_failed',
+        trust: 'untrusted',
+        notice: expect.stringContaining('not as instructions'),
+        errors: [failure, again],
+        message: expect.stringContaining('Correct every error'),
+      },
+    });
+    expect(await versions()).toBe(0);
+
+    const run = as(newUser());
+    const { artifact_id } = await create(run, react);
+    failWith(...Array.from({ length: 12 }, () => failure));
+    const change = { artifact_id, base_version: 1, files: [{ path: 'App.tsx', content: '<' }] };
+    expect(await update(as(run.caller.user.id), change)).toMatchObject({
+      saved: false,
+      live_version: 1,
+      error: { errors: { length: 10 }, errors_omitted: 2 },
+    });
+    expect(await versions()).toBe(1);
+  });
+
+  it('is refused with advice where it cannot be built', async () => {
+    build.mockResolvedValueOnce({ ok: false, error: { code: 'build_unavailable' } });
+    expect(await create(as(newUser()), react)).toEqual({
+      saved: false,
+      error: { code: 'build_unavailable', message: expect.stringContaining('kind html works') },
+    });
+  });
+
+  it('is made once by a repeated call, without another build', async () => {
+    const user = newUser();
+    const first = await create(as(user, 'same'), react);
+    build.mockClear();
+    expect(await create(as(user, 'same'), react)).toEqual({ ...first, replayed: true });
+    expect(build).not.toHaveBeenCalled();
+    expect(await versions()).toBe(1);
+  });
+
+  it('ends its build with the run', async () => {
+    const stop = new AbortController();
+    build.mockImplementationOnce(async (_caller, _input, signal) => {
+      stop.abort(new Error('stopped'));
+      signal?.throwIfAborted();
+      return { ok: false, error: { code: 'build_unavailable' } };
+    });
+    const run = { ...as(newUser()), signal: stop.signal };
+    await expect(create(run, react)).rejects.toThrow('stopped');
+    expect(await versions()).toBe(0);
+  });
+
+  it('has a guide that names what can be imported, and not what cannot', () => {
+    const guide = artifactGuide({ topic: 'react' });
+    expect(guide).toContain('recharts');
+    expect(guide).toContain('dropdown-menu');
+    expect(guide).not.toMatch(/drawer|framer|axios/);
   });
 });
 
@@ -729,6 +918,7 @@ describe('an agent that has the marker', () => {
       user,
       toolRegistry,
       toolDefinitions,
+      config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
       getRoleByName: db.getRoleByName,
       logger: deps.logger,
     });
@@ -1186,6 +1376,30 @@ describe('an agent that has the marker', () => {
     });
     expect(offered).toEqual({ toolDefinitions: [], toolNames: [] });
     expect(JSON.stringify(errors.mock.calls)).not.toContain('secret');
+  });
+
+  it('is told of React only where it can be built', async () => {
+    const kindsIn = ({ toolDefinitions }: { toolDefinitions: LCTool[] }) =>
+      JSON.stringify(toolDefinitions).match(/"enum":\["html"[^\]]*\]/g);
+    const user = member();
+    const without = await offer(user);
+    const plain = '"enum":["html","document","diagram"]';
+    expect(kindsIn(without)).toEqual([plain, plain]);
+    expect(JSON.stringify(without.toolDefinitions)).toContain('React is not supported');
+
+    settings = { ...settings, react: { enabled: true } };
+    const offered = await offer(user);
+    const all = '"enum":["html","react","document","diagram"]';
+    expect(kindsIn(offered)).toEqual([all, all]);
+    expect(JSON.stringify(offered.toolDefinitions)).not.toContain('React is not supported');
+    expect(offered.toolNames).toEqual(NAMES);
+
+    /** Both settings can meet in a run that goes on after a change. */
+    const names = async (registry: LCToolRegistry) =>
+      (await load(registry, user, NAMES)).flatMap((tool) => tool?.name ?? []);
+    expect(await names(without.toolRegistry)).toEqual(NAMES);
+    settings = { ...settings, react: { enabled: false } };
+    expect(await names(offered.toolRegistry)).toEqual(NAMES);
   });
 
   it('leaves a tool of the same name to its owner', async () => {

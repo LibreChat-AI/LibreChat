@@ -1,4 +1,4 @@
-import { memo, useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import { memo, useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { Folder } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { flexRender, useReactTable, getCoreRowModel } from '@tanstack/react-table';
@@ -90,7 +90,6 @@ const FilesGrid = memo(function FilesGrid({
   isError,
   onFetchNextPage,
   onRetry,
-  onClearAllFilters,
   pagesLoaded,
   isSmallScreen,
   rowSelection,
@@ -115,7 +114,6 @@ const FilesGrid = memo(function FilesGrid({
   isError: boolean;
   onFetchNextPage: () => void;
   onRetry: () => void;
-  onClearAllFilters: () => void;
   pagesLoaded: number;
   isSmallScreen: boolean;
   rowSelection: RowSelectionState;
@@ -274,6 +272,29 @@ const FilesGrid = memo(function FilesGrid({
     }
   }
 
+  const headerRef = useRef<HTMLTableSectionElement>(null);
+  const [headerHeight, setHeaderHeight] = useState(0);
+  const showTableContent = !(isLoading && rows.length === 0) && !(isError && rows.length === 0);
+
+  useLayoutEffect(() => {
+    const node = showTableContent ? headerRef.current : null;
+    if (!node) {
+      setHeaderHeight(0);
+      return;
+    }
+    const update = () => {
+      const next = node.getBoundingClientRect().height;
+      setHeaderHeight((prev) => (prev === next ? prev : next));
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [showTableContent]);
+
   if (isError && rows.length === 0) {
     return (
       <Alert variant="error">
@@ -286,152 +307,158 @@ const FilesGrid = memo(function FilesGrid({
   }
 
   return (
-    <div
-      ref={scrollRef}
-      id="my-files-list"
-      tabIndex={-1}
-      role="region"
-      aria-label={localize('com_nav_my_files')}
-      className="border-border-light relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto rounded-md border"
-    >
-      {isLoading && rows.length === 0 ? (
-        <Loading />
-      ) : (
-        <>
-          {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
-              must not add its own scrolling wrapper inside it. */}
-          <Table
-            unwrapped
-            aria-rowcount={ariaRowCount}
-            className={cn('w-full table-fixed', rows.length === 0 && 'h-full')}
-          >
-            <TableHeader sticky>
-              {table.getHeaderGroups().map((headerGroup) => (
-                <TableRow key={headerGroup.id} aria-rowindex={1}>
-                  {headerGroup.headers.map((header) => (
-                    <TableHead
-                      key={header.id}
-                      aria-sort={sortLabels[header.column.getIsSorted() || 'none']}
-                      size="sm"
-                      className="whitespace-nowrap"
-                      style={{
-                        width: columnWidth(header.column.id, header.getSize(), isSmallScreen),
-                      }}
-                    >
-                      {header.isPlaceholder
-                        ? null
-                        : flexRender(header.column.columnDef.header, header.getContext())}
-                    </TableHead>
-                  ))}
-                </TableRow>
-              ))}
-            </TableHeader>
-            <TableBody
-              className="w-full"
-              onKeyDown={handleBodyKeyDown}
-              onMouseDown={() => {
-                pendingFocusRef.current = null;
-              }}
-            >
-              {rows.length > 0 ? (
-                <>
-                  {paddingTop > 0 && (
-                    <tr aria-hidden="true">
-                      <td colSpan={visibleColumnCount} style={{ height: paddingTop }} />
-                    </tr>
-                  )}
-                  {virtualRows.map((virtualRow) => {
-                    const row = rows[virtualRow.index];
-                    if (!row) {
-                      return null;
-                    }
-                    return (
-                      <TableRow
-                        selectable
-                        key={virtualRow.key}
-                        ref={rowVirtualizer.measureElement}
-                        data-index={virtualRow.index}
-                        aria-rowindex={virtualRow.index + 2}
-                        data-state={row.getIsSelected() && 'selected'}
-                      >
-                        {row.getVisibleCells().map((cell) => (
-                          <TableCell
-                            key={cell.id}
-                            data-col={cell.column.id}
-                            size="compact"
-                            className={cn(
-                              cell.column.id === 'select' ? 'overflow-visible' : 'overflow-hidden',
-                            )}
-                          >
-                            {cell.column.id === 'actions' ? (
-                              <Actions
-                                file={row.original}
-                                onDelete={onDelete}
-                                deleting={isDeleting}
-                              />
-                            ) : (
-                              flexRender(cell.column.columnDef.cell, cell.getContext())
-                            )}
-                          </TableCell>
-                        ))}
-                      </TableRow>
-                    );
-                  })}
-                  {paddingBottom > 0 && (
-                    <tr aria-hidden="true">
-                      <td colSpan={visibleColumnCount} style={{ height: paddingBottom }} />
-                    </tr>
-                  )}
-                </>
-              ) : (
-                <TableRow interactive={false}>
-                  <TableCell
-                    colSpan={visibleColumnCount}
-                    className="h-full text-center align-middle"
-                  >
-                    <EmptyState
-                      icon={Folder}
-                      title={
-                        hasActiveFilters
-                          ? localize('com_files_no_results')
-                          : localize('com_files_empty_library')
-                      }
-                      action={
-                        hasActiveFilters ? (
-                          <Button variant="link" onClick={onClearAllFilters}>
-                            {localize('com_ui_clear_filters')}
-                          </Button>
-                        ) : undefined
-                      }
-                    />
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-          <span role="status" aria-live="polite" className="sr-only">
-            {pagesLoaded > 1 && localize('com_files_loaded', { count: rows.length })}
-          </span>
-          {isError && rows.length > 0 && (
-            <div className="p-2">
-              <Alert variant="error">{localize('com_files_load_error')}</Alert>
-            </div>
-          )}
-          {(hasNextPage || (isError && rows.length > 0)) && (
-            <div className="flex justify-center py-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={isFetching}
-                onClick={isError ? onRetry : onFetchNextPage}
-              >
-                {isFetchingNextPage && <Spinner className="me-2 size-3.5" />}
-                {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
-              </Button>
-            </div>
-          )}
-        </>
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-md">
+      {showTableContent && headerHeight > 0 && (
+        <div
+          aria-hidden="true"
+          data-testid="files-table-header-backdrop"
+          className="bg-surface-secondary border-border-light pointer-events-none absolute inset-x-px top-px border-b-(length:--theme-table-row-stroke)"
+          style={{ height: headerHeight }}
+        />
       )}
+      <div
+        ref={scrollRef}
+        id="my-files-list"
+        tabIndex={-1}
+        role="region"
+        aria-label={localize('com_nav_my_files')}
+        className="border-border-light relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto rounded-md border"
+      >
+        {!showTableContent ? (
+          <Loading />
+        ) : (
+          <>
+            {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
+                must not add its own scrolling wrapper inside it. */}
+            <Table
+              unwrapped
+              separated
+              aria-rowcount={ariaRowCount}
+              className={cn('w-full table-fixed', rows.length === 0 && 'h-full')}
+            >
+              <TableHeader ref={headerRef} sticky>
+                {table.getHeaderGroups().map((headerGroup) => (
+                  <TableRow key={headerGroup.id} aria-rowindex={1} interactive={false}>
+                    {headerGroup.headers.map((header) => (
+                      <TableHead
+                        key={header.id}
+                        aria-sort={sortLabels[header.column.getIsSorted() || 'none']}
+                        size="sm"
+                        className="whitespace-nowrap"
+                        style={{
+                          width: columnWidth(header.column.id, header.getSize(), isSmallScreen),
+                        }}
+                      >
+                        {header.isPlaceholder
+                          ? null
+                          : flexRender(header.column.columnDef.header, header.getContext())}
+                      </TableHead>
+                    ))}
+                  </TableRow>
+                ))}
+              </TableHeader>
+              <TableBody
+                className="w-full"
+                onKeyDown={handleBodyKeyDown}
+                onMouseDown={() => {
+                  pendingFocusRef.current = null;
+                }}
+              >
+                {rows.length > 0 ? (
+                  <>
+                    {paddingTop > 0 && (
+                      <tr aria-hidden="true">
+                        <td colSpan={visibleColumnCount} style={{ height: paddingTop }} />
+                      </tr>
+                    )}
+                    {virtualRows.map((virtualRow) => {
+                      const row = rows[virtualRow.index];
+                      if (!row) {
+                        return null;
+                      }
+                      return (
+                        <TableRow
+                          selectable
+                          key={virtualRow.key}
+                          ref={rowVirtualizer.measureElement}
+                          data-index={virtualRow.index}
+                          aria-rowindex={virtualRow.index + 2}
+                          data-state={row.getIsSelected() && 'selected'}
+                        >
+                          {row.getVisibleCells().map((cell) => (
+                            <TableCell
+                              key={cell.id}
+                              data-col={cell.column.id}
+                              size="compact"
+                              className={cn(
+                                cell.column.id === 'select'
+                                  ? 'overflow-visible'
+                                  : 'overflow-hidden',
+                              )}
+                            >
+                              {cell.column.id === 'actions' ? (
+                                <Actions
+                                  file={row.original}
+                                  onDelete={onDelete}
+                                  deleting={isDeleting}
+                                />
+                              ) : (
+                                flexRender(cell.column.columnDef.cell, cell.getContext())
+                              )}
+                            </TableCell>
+                          ))}
+                        </TableRow>
+                      );
+                    })}
+                    {paddingBottom > 0 && (
+                      <tr aria-hidden="true">
+                        <td colSpan={visibleColumnCount} style={{ height: paddingBottom }} />
+                      </tr>
+                    )}
+                  </>
+                ) : (
+                  <TableRow interactive={false}>
+                    <TableCell
+                      colSpan={visibleColumnCount}
+                      className="h-full text-center align-middle"
+                    >
+                      <EmptyState
+                        icon={Folder}
+                        title={
+                          hasActiveFilters
+                            ? localize('com_files_no_results')
+                            : localize('com_files_empty_library')
+                        }
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+            <span role="status" aria-live="polite" className="sr-only">
+              {pagesLoaded > 1 && localize('com_files_loaded', { count: rows.length })}
+            </span>
+            {isError && rows.length > 0 && (
+              <div className="p-2">
+                <Alert variant="error">{localize('com_files_load_error')}</Alert>
+              </div>
+            )}
+            {(hasNextPage || (isError && rows.length > 0)) && (
+              <div className="flex justify-center py-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={isFetching}
+                  onClick={isError ? onRetry : onFetchNextPage}
+                >
+                  {isFetchingNextPage && <Spinner className="me-2 size-3.5" />}
+                  {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 });
@@ -447,7 +474,6 @@ export default function DataTable({
   context,
   onSourceChange,
   onContextChange,
-  onClearAllFilters,
   sortBy,
   sortOrder,
   onSortChange,
@@ -472,7 +498,6 @@ export default function DataTable({
   context?: string;
   onSourceChange: (value?: string) => void;
   onContextChange: (value?: string) => void;
-  onClearAllFilters: () => void;
   sortBy: FileListSortBy;
   sortOrder: FileListSortOrder;
   onSortChange: (sortBy: FileListSortBy, sortOrder: FileListSortOrder) => void;
@@ -701,7 +726,6 @@ export default function DataTable({
         isError={isError}
         onFetchNextPage={onFetchNextPage}
         onRetry={onRetry}
-        onClearAllFilters={onClearAllFilters}
         pagesLoaded={pagesLoaded}
         isSmallScreen={isSmallScreen}
         rowSelection={rowSelection}

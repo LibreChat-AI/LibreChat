@@ -42,6 +42,7 @@ jest.mock('~/server/middleware', () => ({
   messageIpLimiter: mockPass,
   messageUserLimiter: mockPass,
   validateConvoAccess: mockPass,
+  validateChatConvoAccess: mockPass,
   canAccessAgentFromBody: () => mockPass,
   buildEndpointOption: jest.fn((...args) => mockPass(...args)),
 }));
@@ -58,6 +59,9 @@ jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
 }));
 jest.mock('~/server/controllers/agents/request', () => jest.fn());
 jest.mock('~/server/controllers/agents/resume', () => jest.fn());
+jest.mock('~/server/services/Agents/balance', () => ({
+  admitResume: ({ resume }) => resume,
+}));
 jest.mock('~/server/controllers/agents/steer', () =>
   Object.assign(mockPass, {
     SteerDeliveryController: mockPass,

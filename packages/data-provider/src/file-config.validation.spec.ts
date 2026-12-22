@@ -77,3 +77,25 @@ describe('MIME pattern config validation', () => {
     expect(matchers[0].test('text/plain')).toBe(false);
   });
 });
+
+describe('imageGeneration config validation', () => {
+  it('accepts keepOriginal alone or alongside resize bounds', () => {
+    expect(fileConfigSchema.parse({ imageGeneration: { keepOriginal: true } })).toEqual({
+      imageGeneration: { keepOriginal: true },
+    });
+    expect(fileConfigSchema.parse({ imageGeneration: { keepOriginal: false } })).toEqual({
+      imageGeneration: { keepOriginal: false },
+    });
+    expect(
+      fileConfigSchema.parse({ imageGeneration: { keepOriginal: true, px: 512, percentage: 100 } }),
+    ).toEqual({
+      imageGeneration: { keepOriginal: true, px: 512, percentage: 100 },
+    });
+  });
+
+  it('rejects non-boolean keepOriginal values', () => {
+    expect(fileConfigSchema.safeParse({ imageGeneration: { keepOriginal: 'yes' } }).success).toBe(
+      false,
+    );
+  });
+});

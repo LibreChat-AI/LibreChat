@@ -25,6 +25,7 @@ const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationKeys> = 
   insufficient_balance: 'com_ui_schedule_disabled_insufficient_balance',
   project_deleted: 'com_ui_schedule_disabled_project_deleted',
   project_required: 'com_ui_schedule_disabled_project_required',
+  sign_in_required: 'com_ui_schedule_disabled_sign_in_required',
 };
 
 /** What can be done to a stored schedule without opening its editor: switch it on or off

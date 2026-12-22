@@ -1,3 +1,4 @@
+import { ContentTypes } from 'librechat-data-provider';
 import {
   getProtectedTelemetryScope,
   logger,
@@ -2226,6 +2227,7 @@ describe('RedisEventTransport', () => {
         isCreatedByUser: true,
       },
       streamId,
+      turn: { responseMessageId: 'reply-1' },
     };
     const publication = generatingManager.emitChunk(streamId, createdEvent);
     await publicationStarted;
@@ -2285,6 +2287,11 @@ describe('RedisEventTransport', () => {
         isCreatedByUser: true,
       },
       streamId,
+      turn: {
+        responseMessageId: 'reply-2',
+        sourceMessageId: 'reply-1',
+        editedContent: { index: 0, type: ContentTypes.TEXT as const, text: 'Edited' },
+      },
     };
     await generatingManager.emitChunk(streamId, createdEvent);
 

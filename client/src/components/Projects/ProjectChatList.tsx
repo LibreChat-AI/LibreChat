@@ -1,9 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import throttle from 'lodash/throttle';
-import { MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AutoSizer, CellMeasurer, CellMeasurerCache, List } from 'react-virtualized';
-import { Button, EmptyState, Skeleton, Spinner, useRemScale } from '@librechat/client';
+import {
+  Button,
+  Spinner,
+  Skeleton,
+  EmptyState,
+  useRemScale,
+  SectionIcons,
+} from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
 import type { CSSProperties, FC, ReactNode } from 'react';
 import type { MeasuredCellParent } from '~/components/Conversations/Conversations';
@@ -21,6 +27,7 @@ type ChatSortField = 'updatedAt' | 'createdAt';
 type FlattenedItem = { type: 'convo'; convo: TConversation } | { type: 'loading' };
 
 interface ProjectChatListProps {
+  openChat?: (start: () => void) => void;
   conversations: TConversation[];
   isLoading: boolean;
   isFetchingNextPage: boolean;
@@ -87,12 +94,14 @@ const ChatListSkeleton = () => (
 const ConversationRow = memo(
   ({
     conversation,
+    openChat,
     isGenerating,
     locale,
     sortBy,
     now,
   }: {
     conversation: TConversation;
+    openChat?: ProjectChatListProps['openChat'];
     isGenerating: boolean;
     locale?: string;
     sortBy: ChatSortField;
@@ -125,10 +134,17 @@ const ConversationRow = memo(
           type="button"
           variant="row-content"
           className="h-auto min-w-0 flex-1"
-          onClick={() => navigateToConvo(conversation)}
+          onClick={() => {
+            const start = () => navigateToConvo(conversation);
+            if (openChat) openChat(start);
+            else start();
+          }}
         >
           <span className="flex w-full min-w-0 items-center gap-2.5 py-2">
-            <MessagesSquare className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+            <SectionIcons.chats
+              className="text-text-secondary size-4 shrink-0"
+              aria-hidden="true"
+            />
             <OverflowTooltip
               description={title}
               side="top"
@@ -169,6 +185,7 @@ const ConversationRow = memo(
   },
   (prevProps, nextProps) =>
     areConversationListItemFieldsEqual(prevProps.conversation, nextProps.conversation) &&
+    prevProps.openChat === nextProps.openChat &&
     prevProps.isGenerating === nextProps.isGenerating &&
     prevProps.locale === nextProps.locale &&
     prevProps.sortBy === nextProps.sortBy &&
@@ -178,6 +195,7 @@ const ConversationRow = memo(
 ConversationRow.displayName = 'ProjectWorkspaceConversationRow';
 
 const ProjectChatList = ({
+  openChat,
   conversations,
   isLoading,
   isFetchingNextPage,
@@ -290,6 +308,7 @@ const ProjectChatList = ({
         <MeasuredRow key={convoKey} {...rowProps} rowKey={convoKey}>
           <ConversationRow
             conversation={item.convo}
+            openChat={openChat}
             isGenerating={activeJobIds.has(item.convo.conversationId ?? '')}
             locale={locale}
             sortBy={sortBy}
@@ -298,7 +317,7 @@ const ProjectChatList = ({
         </MeasuredRow>
       );
     },
-    [activeJobIds, cache, flattenedItems, locale, now, sortBy],
+    [activeJobIds, cache, flattenedItems, locale, now, openChat, sortBy],
   );
 
   const getRowHeight = useCallback(
@@ -353,8 +372,8 @@ const ProjectChatList = ({
    *  full-height viewport, and the panel is the thing that should center it. */
   if (!conversations.length) {
     return (
-      <div className="min-h-[280px] flex-1">
-        <EmptyState icon={MessagesSquare} title={emptyLabel} className="h-full" />
+      <div className="flex min-h-[280px] flex-1 flex-col">
+        <EmptyState icon={SectionIcons.chats} title={emptyLabel} />
       </div>
     );
   }

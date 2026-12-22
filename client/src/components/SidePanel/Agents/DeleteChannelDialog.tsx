@@ -1,13 +1,14 @@
 import {
   Alert,
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   Button,
   Spinner,
-  OGDialog,
-  OGDialogClose,
-  OGDialogTitle,
-  OGDialogHeader,
-  OGDialogContent,
-  OGDialogDescription,
 } from '@librechat/client';
 import type { ComponentProps, RefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
@@ -27,10 +28,10 @@ interface DeleteChannelDialogProps {
   description?: TranslationKeys;
   confirmLabel?: TranslationKeys;
   /** Where focus lands on close, for callers whose trigger can disappear with the action. */
-  onCloseAutoFocus?: ComponentProps<typeof OGDialogContent>['onCloseAutoFocus'];
+  onCloseAutoFocus?: ComponentProps<typeof AlertDialogContent>['onCloseAutoFocus'];
 }
 
-/** Confirms a destructive connection action, shaped like the dialog for deleting a chat. Deleting by default. */
+/** Confirms a destructive connection action with a solid destructive CTA inside an AlertDialog. */
 export default function DeleteChannelDialog({
   open,
   onOpenChange,
@@ -46,33 +47,48 @@ export default function DeleteChannelDialog({
 }: DeleteChannelDialogProps) {
   const localize = useLocalize();
   return (
-    <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
-      <OGDialogContent
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && loading) return;
+        onOpenChange(next);
+      }}
+    >
+      <AlertDialogContent
         className="w-11/12 max-w-md"
-        showCloseButton={false}
-        onCloseAutoFocus={onCloseAutoFocus}
+        onCloseAutoFocus={
+          onCloseAutoFocus ??
+          ((event) => {
+            if (triggerRef?.current?.isConnected) {
+              event.preventDefault();
+              triggerRef.current.focus();
+            }
+          })
+        }
       >
-        <OGDialogHeader>
-          <OGDialogTitle>{localize(title)}</OGDialogTitle>
-          <OGDialogDescription>{localize(description)}</OGDialogDescription>
-        </OGDialogHeader>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{localize(title)}</AlertDialogTitle>
+          <AlertDialogDescription>{localize(description)}</AlertDialogDescription>
+        </AlertDialogHeader>
         {error && <Alert variant="error">{error}</Alert>}
-        <div className="flex justify-end gap-4 pt-4">
-          <OGDialogClose asChild>
-            <Button variant="outline" disabled={loading}>
+        <AlertDialogFooter>
+          <AlertDialogCancel asChild className="mt-0">
+            <Button type="button" variant="outline" disabled={loading}>
               {localize('com_ui_cancel')}
             </Button>
-          </OGDialogClose>
+          </AlertDialogCancel>
           <Button
+            type="button"
             variant="destructive"
             disabled={disabled || loading}
             aria-busy={loading}
             onClick={onConfirm}
           >
-            {loading ? <Spinner /> : localize(confirmLabel)}
+            {loading && <Spinner className="size-4" aria-hidden="true" />}
+            {localize(confirmLabel)}
           </Button>
-        </div>
-      </OGDialogContent>
-    </OGDialog>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

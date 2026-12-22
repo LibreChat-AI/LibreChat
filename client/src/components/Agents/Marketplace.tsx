@@ -187,7 +187,6 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
               scrollElementRef={scrollContainerRef}
               sort={sort}
               mine={mine}
-              onClearSearch={() => handleSearch('')}
             />
           </div>
         </main>

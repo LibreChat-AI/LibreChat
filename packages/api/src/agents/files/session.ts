@@ -136,6 +136,11 @@ export interface RunFileSession {
     artifact: CapturedRunArtifact,
     codeExecutionContext?: RunArtifactDescriptor['codeExecutionContext'],
   ) => Promise<boolean>;
+  recordFiles?: (
+    agentId: string,
+    context: SubagentExecutionContext | undefined,
+    files: readonly TFile[],
+  ) => TFile[];
   withCodeExecution: <T>(
     agentId: string,
     context: SubagentExecutionContext | undefined,
@@ -427,6 +432,21 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
     return true;
   }
 
+  function recordFiles(
+    agentId: string,
+    context: SubagentExecutionContext | undefined,
+    incoming: readonly TFile[],
+  ): TFile[] {
+    if (!manifest || !context || incoming.length === 0) return [];
+    const actor = actorFor(agentId, context);
+    const recorded: TFile[] = [];
+    for (const file of incoming) {
+      const entry = manifest.recordFile(actor, file);
+      if (entry) recorded.push(entry);
+    }
+    return recorded;
+  }
+
   function withCodeExecution<T>(
     agentId: string,
     context: SubagentExecutionContext | undefined,
@@ -567,6 +587,7 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
     complete,
     list,
     capture,
+    recordFiles,
     withCodeExecution,
     publish,
     prepareTools,

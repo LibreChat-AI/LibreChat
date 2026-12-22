@@ -79,6 +79,8 @@ export function isArtifactCursor(cursor: string): boolean {
 
 export interface ExhibitReadMethods {
   getArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
+  /** Several artifacts in one query, in any order. One that cannot be seen is left out. */
+  getArtifacts: (artifactIds: string[]) => Promise<LeanArtifact[]>;
   /** Finds an artifact by the id its grants are stored under. */
   getArtifactByObjectId: (id: string) => Promise<LeanArtifact | null>;
   /** One published version of an artifact that is already loaded. */
@@ -105,6 +107,13 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
   async function getArtifact(artifactId: string): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     return Artifact.findOne({ ...visibleArtifact, artifactId }).lean<LeanArtifact>();
+  }
+
+  async function getArtifacts(artifactIds: string[]): Promise<LeanArtifact[]> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.find({ ...visibleArtifact, artifactId: { $in: artifactIds } }).lean<
+      LeanArtifact[]
+    >();
   }
 
   async function getArtifactByObjectId(id: string): Promise<LeanArtifact | null> {
@@ -288,6 +297,7 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
 
   return {
     getArtifact,
+    getArtifacts,
     getArtifactByObjectId,
     listArtifacts,
     countArtifacts,

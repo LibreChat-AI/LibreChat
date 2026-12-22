@@ -23,10 +23,12 @@ const {
   mergeDeploymentSkillIds,
   createDeploymentSkillMethods,
   createSkillFileSaver,
+  createSkillLearningDeps,
   createSkillManagementFileSaver,
   createSkillStorageResolver,
   isDeploymentSkillFileSource,
   getDeploymentSkillDownloadStream,
+  bindToolPlan,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -197,7 +199,7 @@ function buildSkillPrimedIdsByName(manualSkillPrimes, alwaysApplySkillPrimes) {
  * @returns {object}
  */
 function buildAgentToolContext({ agent, config }) {
-  return {
+  const context = {
     agent,
     fileEncodingAgent: {
       provider: config.provider,
@@ -213,7 +215,7 @@ function buildAgentToolContext({ agent, config }) {
      *  the producing agent's config in multi-endpoint graphs. */
     endpoint: config.endpoint,
     endpointTokenConfig: config.endpointTokenConfig,
-    toolRegistry: config.toolRegistry,
+    toolDefinitions: config.toolDefinitions,
     backgroundToolNames: config.backgroundToolNames,
     intentToolNames: config.intentToolNames,
     mcpAvailableTools: config.mcpAvailableTools,
@@ -232,6 +234,7 @@ function buildAgentToolContext({ agent, config }) {
       buildSkillPrimedIdsByName(config.manualSkillPrimes, config.alwaysApplySkillPrimes) ?? {},
     provisionState: config.provisionState,
   };
+  return bindToolPlan(context, config);
 }
 
 /** Resolves the full run-level gate used to expose inline memory tools. */
@@ -297,6 +300,15 @@ const skillToolDeps = {
   canCreateSkill,
   canEditSkill,
   grantSkillOwner,
+  skillRevisions: {
+    createPendingSkillRevision: db.createPendingSkillRevision,
+    commitSkillRevision: db.commitSkillRevision,
+    recoverSkillRevision: db.recoverSkillRevision,
+    discardSkillRevision: db.discardSkillRevision,
+    trimSkillRevisions: db.trimSkillRevisions,
+    countAutomaticSkillRevisions: db.countAutomaticSkillRevisions,
+    createSkillSuggestion: db.createSkillSuggestion,
+  },
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,
   getStrategyFunctions: getSkillStrategyFunctions,
@@ -335,8 +347,13 @@ function getSkillToolDeps() {
   return skillToolDeps;
 }
 
+function getSkillLearningDeps() {
+  return createSkillLearningDeps(db, canEditSkill);
+}
+
 module.exports = {
   getSkillToolDeps,
+  getSkillLearningDeps,
   getSkillManagementFileSaver,
   canAuthorSkillFiles,
   getSkillDbMethods,

@@ -109,6 +109,8 @@ jest.mock('../ItemDialog/ItemDialog', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  EmptyState: jest.requireActual('@librechat/client').EmptyState,
+  InfoHoverCard: jest.requireActual('@librechat/client').InfoHoverCard,
   useToastContext: () => ({ showToast: jest.fn() }),
   Button: ({
     children,
@@ -185,9 +187,10 @@ beforeEach(() => {
 });
 
 describe('ToolsSection', () => {
-  test('renders Tools header', () => {
-    render(<ToolsSection agentId="a" />);
-    expect(screen.getByText('com_ui_tools_section_title')).toBeInTheDocument();
+  test('renders Tools header as a semantic section heading without an unassociated label', () => {
+    const { container } = render(<ToolsSection agentId="a" />);
+    expect(screen.getByRole('heading', { name: 'com_ui_tools_section_title' })).toBeInTheDocument();
+    expect(container.querySelector('label')).toBeNull();
   });
 
   test('renders the SkillsSection component', () => {
@@ -233,9 +236,11 @@ describe('ToolsSection', () => {
     );
   });
 
-  test('renders the Tools empty state when nothing is selected', () => {
+  test('renders the Tools empty state without inline explanation and puts the hint in the heading info button', () => {
     render(<ToolsSection agentId="a" />);
     expect(screen.getByText('com_ui_tools_empty')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_tools_empty_hint')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_tools_empty_hint' })).toBeInTheDocument();
   });
 
   test.each([

@@ -22,6 +22,15 @@ import type { MessagesEditing } from './MessagesViewContext';
 import type { TranslationKeys } from '~/hooks';
 import type { Artifact } from '~/common';
 import {
+  useShareContext,
+  useMessageContext,
+  useFileMapContext,
+  useMessagesOperations,
+  useMessagesConversation,
+  useOptionalMessagesOperations,
+  useOptionalMessagesConversation,
+} from '~/Providers';
+import {
   getAppErrorSlots,
   getAppContentParts,
   getAppMarkdownSlots,
@@ -30,14 +39,6 @@ import {
   getAppMarkdownExtensions,
 } from '~/components/Chat/Messages/Content/Parts/slots';
 import {
-  useShareContext,
-  useMessageContext,
-  useFileMapContext,
-  useMessagesOperations,
-  useMessagesConversation,
-  useOptionalMessagesOperations,
-} from '~/Providers';
-import {
   draftAtom,
   savedAtom,
   exhibitAtom,
@@ -45,6 +46,7 @@ import {
   followExhibitAtom,
   settleExhibitAtom,
   ExhibitSlotContext,
+  ReaderPanelContext,
 } from '~/components/Exhibit/state';
 import {
   useAppErrorEnvironment,
@@ -64,6 +66,7 @@ import useLoadedSkill from '~/hooks/Skills/useLoadedSkill';
 import useBalanceDisplay from '~/hooks/useBalanceDisplay';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import { showThinkingAtom } from '~/store/showThinking';
+import useSkillUndo from '~/hooks/Skills/useSkillUndo';
 import { reportBoundaryError } from '~/lib/rum/logs';
 import { fontSizeAtom } from '~/store/fontSize';
 import { logger, openInNewTab } from '~/utils';
@@ -141,9 +144,10 @@ function useAppArtifactPanel(artifactId: string): MessagePartArtifactPanel {
   return { currentArtifactId, registered, register, open, close, consumeJustResolved };
 }
 
-/** Only a chat has a place for the panel. Elsewhere, such as on a share link, there is none. */
+/** Only a chat has a place for the panel. A shared chat brings a window of its own. */
 function useAppExhibitPanel(): ExhibitPanel | null {
   const hasSlot = useContext(ExhibitSlotContext);
+  const reader = useContext(ReaderPanelContext);
   const exhibit = useAtomValue(exhibitAtom);
   const isCovered = useAtomValue(draftAtom) !== null;
   const { messageId } = useMessageContext();
@@ -160,8 +164,8 @@ function useAppExhibitPanel(): ExhibitPanel | null {
   );
   const current = isCovered ? null : exhibit;
   return useMemo(
-    () => (hasSlot ? { current, saved, open, close, offer, follow, settle } : null),
-    [hasSlot, current, saved, open, close, offer, follow, settle],
+    () => (hasSlot ? { current, saved, open, close, offer, follow, settle } : reader),
+    [hasSlot, reader, current, saved, open, close, offer, follow, settle],
   );
 }
 
@@ -205,10 +209,12 @@ function useAppToolCallChrome(): ToolCallChrome {
   );
 }
 
-/** Fetches a file the signed-in user owns that a reply links to, as a URL the browser can save. */
+/** Fetches a file that a reply links to, the signed-in user's own or one of the chat's project, as a
+ *  URL the browser can save. */
 function useAppFileDownload(fileId: string): () => Promise<string | undefined> {
   const user = useRecoilValue(store.user);
-  const { refetch } = useFileDownload(user?.id ?? '', fileId, { direct: false });
+  const projectId = useOptionalMessagesConversation().conversation?.chatProjectId;
+  const { refetch } = useFileDownload(user?.id ?? '', fileId, { direct: false, projectId });
   return useCallback(async () => (await refetch()).data, [refetch]);
 }
 
@@ -257,6 +263,7 @@ export const appMessagePartsHost: MessagePartsHost = {
     return useMemo(() => ({ isSharedConvo, shareId }), [isSharedConvo, shareId]);
   },
   useLoadedSkill,
+  useSkillUndo,
   useToolCallChrome: useAppToolCallChrome,
   renderCodeBlock: (props) => getAppMarkdownSlots()?.renderCodeBlock(props) ?? null,
   renderMermaid: (props) => getAppMarkdownSlots()?.renderMermaid(props) ?? null,

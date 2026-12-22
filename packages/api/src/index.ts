@@ -14,8 +14,11 @@ export * from './admin';
 export * from './cdn';
 export * from './code';
 export * from './pulls';
+export * from './integrations';
 /* Auth */
 export * from './auth';
+/** Not part of './auth', which the modules it uses import. */
+export * from './auth/background';
 /* API Keys */
 export * from './apiKeys';
 /* MCP */
@@ -30,6 +33,7 @@ export * from './mcp/connection';
 export * from './mcp/toolsChanged';
 export * from './mcp/defer';
 export * from './mcp/signin';
+export * from './mcp/selection';
 export * from './mcp/oauth';
 export * from './mcp/oauth/routes';
 export * from './mcp/auth';
@@ -41,6 +45,7 @@ export * from './mcp/openid';
 export * from './mcp/cache';
 export * from './mcp/tools';
 export * from './mcp/apps';
+export * from './mcp/fileTransfer';
 export * from './mcp/imageInput';
 export * from './mcp/apps/controller';
 export * from './mcp/apps/binding';
@@ -98,6 +103,8 @@ export type { SearchKey } from './search/replacement';
 export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
+export * from './import/importers';
+export * from './import/routes';
 /* Memory */
 export * from './memory';
 /* Model Specs */
@@ -206,11 +213,16 @@ export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
 export * from './channels/workspaceRuntime';
 export * from './channels/workspaceBindings';
+export * from './channels/workspaceAdmin';
 export { applySlackWorkspaceEnvironment } from './channels/deployment';
 export * from './channels/slackDispatch';
+export * from './channels/assistant';
+export * from './channels/home';
 export * from './channels/applicationPolicy';
 export * from './channels/applicationAuthority';
+export * from './channels/slackProfile';
 export * from './channels/runs';
+export * from './channels/provenance';
 export * from './channels/authority';
 export * from './channels/execution';
 export * from './channels/responses';
@@ -227,6 +239,7 @@ export * from './channels/feedbackWorker';
 export * from './channels/feedbackRuntime';
 export * from './channels/artifacts';
 export * from './channels/artifactStorage';
+export * from './channels/inboundFiles';
 export * from './channels/cleanup';
 export * from './channels/summary';
 export * from './tracking/request';

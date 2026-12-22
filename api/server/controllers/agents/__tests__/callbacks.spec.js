@@ -19,6 +19,7 @@ jest.mock('@librechat/api', () => ({
   },
   sendEvent: jest.fn(),
   writeAttachmentEvent: jest.fn(),
+  toAttachmentData: jest.requireActual('@librechat/api').toAttachmentData,
   createOwnedToolEndHandler: jest.fn((callback) => ({ handle: callback })),
   getAttachmentOwnership: jest.fn((metadata) => {
     const agentId = metadata?.executingAgentId ?? metadata?.agentId ?? metadata?.agent_id;
@@ -43,9 +44,16 @@ jest.mock('@librechat/api', () => ({
       : null,
   ),
   isCodeArtifactToolOutput: jest.requireActual('@librechat/api').isCodeArtifactToolOutput,
+  omitReasoningReplayFromDelta: jest.requireActual('@librechat/api').omitReasoningReplayFromDelta,
   isCodeSessionToolName: jest.requireActual('@librechat/api').isCodeSessionToolName,
   collectToolCallIds: jest.requireActual('@librechat/api').collectToolCallIds,
   getImageAttachmentContent: jest.requireActual('@librechat/api').getImageAttachmentContent,
+  enqueueMCPFileArtifacts: (...args) =>
+    jest.requireActual('@librechat/api').enqueueMCPFileArtifacts(...args),
+  createMCPStreamAttachmentEmitter: (...args) =>
+    jest.requireActual('@librechat/api').createMCPStreamAttachmentEmitter(...args),
+  createMCPResponsesAttachmentEmitter: (...args) =>
+    jest.requireActual('@librechat/api').createMCPResponsesAttachmentEmitter(...args),
   captureSubagentIdentity: jest.requireActual('@librechat/api').captureSubagentIdentity,
   feedSubagentAggregator: jest.requireActual('@librechat/api').feedSubagentAggregator,
   createToolTimingAdapter: jest.requireActual('@librechat/api').createToolTimingAdapter,
@@ -869,6 +877,64 @@ describe('createToolEndCallback', () => {
       await expect(saved).rejects.toBe(outage);
       /* The chat still treats it as an attachment that did not arrive. */
       await expect(artifactPromises[0]).resolves.toBeNull();
+    },
+  );
+
+  it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+    '%s queues persisted MCP binary files for code execution alongside image artifacts',
+    async (factoryName) => {
+      const { saveBase64Image } = require('~/server/services/Files/process');
+      saveBase64Image.mockResolvedValue({ file_id: 'img-1', type: 'image/png' });
+      const queueGeneratedFile = jest.fn();
+      const tracker = { nextSequence: jest.fn(() => 1) };
+      const callback = require('../callbacks')[factoryName]({
+        req,
+        res,
+        tracker,
+        artifactPromises,
+        queueGeneratedFile,
+      });
+      const metadata = {
+        run_id: 'run-mcp',
+        thread_id: 'thread-mcp',
+        executingAgentId: 'agent-a',
+      };
+      await callback(
+        {
+          output: {
+            name: 'download_mcp_docs',
+            tool_call_id: 'mcp-call-1',
+            artifact: {
+              mcp_files: [
+                {
+                  file_id: 'mcp-pdf-1',
+                  filename: 'report.pdf',
+                  type: 'application/pdf',
+                  filepath: '/uploads/user-1/mcp-pdf-1__report.pdf',
+                },
+              ],
+              content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,image' } }],
+            },
+          },
+        },
+        metadata,
+      );
+
+      expect(queueGeneratedFile).toHaveBeenCalledTimes(2);
+      await expect(queueGeneratedFile.mock.calls[0][0]).resolves.toMatchObject({
+        file_id: 'mcp-pdf-1',
+        filename: 'report.pdf',
+      });
+      expect(queueGeneratedFile.mock.calls[0][1]).toBe(metadata);
+      const settled = await Promise.all(artifactPromises);
+      expect(settled[0]).toMatchObject({
+        file_id: 'mcp-pdf-1',
+        filename: 'report.pdf',
+        toolCallId: 'mcp-call-1',
+        messageId: 'run-mcp',
+        conversationId: 'thread-mcp',
+      });
+      expect(settled[1]).toMatchObject({ file_id: 'img-1' });
     },
   );
 
@@ -2238,5 +2304,63 @@ describe('isStreamWritable', () => {
 
   it('returns true on the happy path: headers sent, not ended, no streamId', () => {
     expect(isStreamWritable({ headersSent: true, writableEnded: false }, null)).toBe(true);
+  });
+});
+
+describe('provider items and signed reasoning callbacks', () => {
+  it('aggregates provider output items and signed reasoning without emitting them to clients', async () => {
+    const { GenerationJobManager, sendEvent } = require('@librechat/api');
+    const { GraphEvents, createContentAggregator } = jest.requireActual('@librechat/agents');
+    const { getDefaultHandlers } = require('../callbacks');
+    const { contentParts, stepMap, aggregateContent } = createContentAggregator();
+    const handlers = getDefaultHandlers({
+      res: { write: jest.fn() },
+      aggregateContent,
+      contentParts,
+      stepMap,
+      toolEndCallback: jest.fn(),
+      collectedUsage: [],
+      streamId: 'conversation-1',
+      jobCreatedAt: 1234,
+    });
+    await handlers[GraphEvents.ON_RUN_STEP].handle(GraphEvents.ON_RUN_STEP, {
+      id: 'step-tool',
+      index: 0,
+      stepDetails: {
+        type: 'tool_calls',
+        tool_calls: [{ id: 'call-1', name: 'lookup', args: '{}' }],
+      },
+    });
+    await handlers[GraphEvents.ON_RUN_STEP].handle(GraphEvents.ON_RUN_STEP, {
+      id: 'step-msg',
+      index: 1,
+      stepDetails: { type: 'message_creation', message_creation: { message_id: 'm1' } },
+    });
+    jest.clearAllMocks();
+
+    const providerItems = {
+      origin: 'origin-digest',
+      items: [{ id: 'rs_1', type: 'reasoning', encrypted_content: 'opaque' }],
+    };
+    const replay = {
+      anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+    };
+
+    await handlers[GraphEvents.ON_PROVIDER_OUTPUT_ITEMS].handle(
+      GraphEvents.ON_PROVIDER_OUTPUT_ITEMS,
+      { tool_calls: [{ id: 'call-1', providerItems }] },
+    );
+    expect(contentParts[0].tool_call.providerItems).toEqual(providerItems);
+    expect(GenerationJobManager.emitChunk).not.toHaveBeenCalled();
+    expect(sendEvent).not.toHaveBeenCalled();
+
+    await handlers[GraphEvents.ON_REASONING_DELTA].handle(GraphEvents.ON_REASONING_DELTA, {
+      id: 'step-msg',
+      delta: { content: [{ type: 'think', think: 'plan', provider_replay: replay }] },
+    });
+    const emitted = JSON.stringify(GenerationJobManager.emitChunk.mock.calls);
+    expect(contentParts[1].provider_replay).toEqual(replay);
+    expect(emitted).toContain('plan');
+    expect(emitted).not.toContain('SIG_1');
   });
 });

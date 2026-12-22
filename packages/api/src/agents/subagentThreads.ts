@@ -64,6 +64,7 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { HostSubagentTaskConfig } from './subagentDelivery';
 import type { ActivitySnapshot, ActivityTree } from './digest';
 import type { AppliedSubagentSteer } from './activity';
+import type { AgentUsage } from '~/insights/runs';
 import {
   SubagentPublicRecorder,
   SUBAGENT_ACTIVITY_LIMITS,
@@ -221,6 +222,7 @@ interface PreparedThread {
 }
 
 interface HostSubagentTaskStartRequest extends SubagentTaskStartRequest {
+  agentUsage?: AgentUsage;
   requestScopedConnections?: RequestScopedMCPConnectionStore;
   scheduleMCPIdentity?: ScheduledMCPIdentity | null;
   trigger?: RunTrigger;
@@ -1727,6 +1729,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     }
 
     let started: SubagentTaskStartResult;
+    const releaseUsage = (request as HostSubagentTaskStartRequest).agentUsage?.hold();
     let executionStarted = false;
     let releaseContext: (() => void) | undefined;
     try {
@@ -2156,14 +2159,16 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
             () => undefined,
           );
           lease.execution = settlement;
-          if (!releaseContext) return execution;
+          if (!releaseContext && !releaseUsage) return execution;
           return execution.finally(() => {
+            releaseUsage?.();
             if (releaseContext) runtime.signal.removeEventListener('abort', releaseContext);
             releaseContext?.();
           });
         }, 'subagent'),
       });
     } catch (error) {
+      releaseUsage?.();
       releaseContext?.();
       if (ownsLease && this.activeThreads.get(lockKey) === lease) {
         this.activeThreads.delete(lockKey);
@@ -2173,13 +2178,17 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
 
     if (started.accepted && started.isNew) {
       lease.taskId = started.task.taskId;
-      if (releaseContext) {
+      if (releaseContext || releaseUsage) {
         // The SDK skips run() if cancellation wins before its launch microtask.
         queueMicrotask(() => {
-          if (!executionStarted) releaseContext?.();
+          if (!executionStarted) {
+            releaseUsage?.();
+            releaseContext?.();
+          }
         });
       }
     } else {
+      releaseUsage?.();
       releaseContext?.();
       if (ownsLease && this.activeThreads.get(lockKey) === lease) {
         this.activeThreads.delete(lockKey);
@@ -4430,9 +4439,11 @@ function completionWakeupStore(
   requestScopedConnections?: RequestScopedMCPConnectionStore,
   completionWakeups = true,
   trigger?: RunTrigger,
+  agentUsage?: AgentUsage,
 ): CompletionWakeupStore {
   const captured = identity && Object.freeze(structuredClone(identity));
-  const cacheable = !captured && !trigger && !requestScopedConnections && completionWakeups;
+  const cacheable =
+    !agentUsage && !captured && !trigger && !requestScopedConnections && completionWakeups;
   const existing = cacheable ? completionWakeupStores.get(store) : undefined;
   if (existing != null) {
     return existing;
@@ -4442,6 +4453,7 @@ function completionWakeupStore(
     start: (request) => {
       const hostRequest: HostSubagentTaskStartRequest = {
         ...request,
+        agentUsage,
         completionDelivery: completionWakeups ? SUBAGENT_COMPLETION_DELIVERY : undefined,
         requestScopedConnections,
         scheduleMCPIdentity: captured ?? null,
@@ -4471,6 +4483,7 @@ export function buildSubagentThreadTaskConfig(
   scope: Omit<SubagentThreadScope, 'version'>,
   options: {
     completionWakeups?: boolean;
+    agentUsage?: AgentUsage;
     scheduleMCPIdentity?: ScheduledMCPIdentity;
     requestScopedConnections?: RequestScopedMCPConnectionStore;
     /** The context the host built for this run. Its tasks keep the run's trigger from it. */
@@ -4478,13 +4491,14 @@ export function buildSubagentThreadTaskConfig(
   } = {},
 ): HostSubagentTaskConfig {
   const taskStore =
-    options.completionWakeups === true || options.requestScopedConnections
+    options.completionWakeups === true || options.requestScopedConnections || options.agentUsage
       ? completionWakeupStore(
           store,
           options.scheduleMCPIdentity,
           options.requestScopedConnections,
           options.completionWakeups === true,
           captureTrigger(options.runContext),
+          options.agentUsage,
         )
       : store;
   return {

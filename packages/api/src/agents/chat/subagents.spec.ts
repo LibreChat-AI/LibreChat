@@ -1,34 +1,14 @@
-import { AgentCapabilities } from 'librechat-data-provider';
-import type { AgentSubagentsConfig } from 'librechat-data-provider';
+import { AgentCapabilities, MAX_SUBAGENT_GRAPH_NODES } from 'librechat-data-provider';
+import type { AgentSubagentGraph, AgentSubagentsConfig } from 'librechat-data-provider';
 import type { SubagentResolveContext } from '@librechat/agents';
 import type { WorkspaceAttachmentToolContext } from '~/code/attachments';
 import type { GraphSubagentHostConfig } from '~/agents/discovery';
-import type { SubagentRun, SubagentDeps } from './subagents';
+import type { ChatSubagentRun, SubagentDeps } from './subagents';
 import type { TurnScope } from '~/agents/scope';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
-import { SubagentThreadTaskStore } from '~/agents/subagentThreads';
 import { createSubagentCodeRouting } from '~/code/targets';
+import { makeStore } from './__tests__/helpers/host';
 import { prepareSubagents } from './subagents';
-
-function makeStore(): SubagentThreadTaskStore {
-  return new SubagentThreadTaskStore({
-    acquireSubagentThreadLease: jest.fn(),
-    claimSubagentTaskResult: jest.fn(),
-    countActiveSubagentThreadLeases: jest.fn(),
-    deleteConvos: jest.fn(),
-    deleteMessages: jest.fn(),
-    getConvo: jest.fn(),
-    getSubagentTaskControlReplay: jest.fn(),
-    getMessages: jest.fn(),
-    listActiveSubagentThreadLeases: jest.fn(),
-    recordSubagentTaskControlReceipt: jest.fn(),
-    releaseSubagentThreadLease: jest.fn(),
-    reserveSubagentThread: jest.fn(),
-    renewSubagentThreadLease: jest.fn(),
-    saveConvo: jest.fn(),
-    saveMessage: jest.fn(),
-  });
-}
 
 const CHILD_ID = 'agent_child';
 const enabled: AgentSubagentsConfig = { enabled: true, allowSelf: false, agent_ids: [CHILD_ID] };
@@ -37,38 +17,63 @@ function setup({
   capabilities = [AgentCapabilities.subagents, AgentCapabilities.tools],
   depth,
   canView = true,
-}: { capabilities?: string[]; depth?: number; canView?: boolean } = {}) {
+  root = enabled,
+  saved = {},
+  handoffs = [],
+  denied = new Set(),
+  backgroundToolsAvailable = false,
+}: {
+  capabilities?: string[];
+  depth?: number;
+  canView?: boolean;
+  root?: AgentSubagentsConfig;
+  /** The subagents of each saved agent that has any. */
+  saved?: Record<string, AgentSubagentsConfig>;
+  handoffs?: string[];
+  denied?: Set<string>;
+  backgroundToolsAvailable?: boolean;
+} = {}) {
   const req: TurnScope = { user, config, body: {} };
   const signal = new AbortController().signal;
-  const primaryConfig: GraphSubagentHostConfig = makeConfig(makeAgent('agent_primary', enabled));
-  const child = makeAgent(CHILD_ID);
+  const primaryConfig: GraphSubagentHostConfig = makeConfig(makeAgent('agent_primary', root));
   const calls: string[] = [];
   const getAppConfig = async () => config;
-  const run: SubagentRun<WorkspaceAttachmentToolContext> = {
+  const run: ChatSubagentRun<WorkspaceAttachmentToolContext> = {
     req,
     signal,
     appConfig: config,
-    enabledCapabilities: new Set(capabilities),
-    runtimeRequestBody: {},
+    capabilities: new Set(capabilities),
+    requestBody: {},
     requestConversation: depth == null ? null : { subagentThread: { depth } },
-    conversationId: 'convo-1',
-    allowedProviders: new Set(['openAI']),
-    memoryAvailable: false,
-    backgroundToolsAvailable: false,
-    accessibleSkillIds: [],
-    editableSkillIds: [],
-    skillCreateAllowed: false,
-    skillsCapabilityEnabled: false,
-    ephemeralSkillsToggle: false,
-    deferredToolsAvailable: false,
-    programmaticToolsAvailable: false,
+    connected: {
+      signal,
+      primaryConfig,
+      loadTools: undefined,
+      conversationId: 'convo-1',
+      allowedProviders: new Set(['openAI']),
+    },
+    access: {
+      skillStates: {},
+      memoryAvailable: false,
+      codeEnvAvailable: false,
+      fileSearchAvailable: false,
+      defaultActiveOnShare: false,
+      toolIntentsAvailable: false,
+      backgroundToolsAvailable,
+      accessibleSkillIds: [],
+      editableSkillIds: [],
+      skillCreateAllowed: false,
+      ephemeralSkillsToggle: false,
+      skillsCapabilityEnabled: false,
+      statefulSessionsAvailable: false,
+    },
     primaryConfig,
-    agentConfigs: new Map(),
+    agentConfigs: new Map(handoffs.map((id) => [id, makeConfig(makeAgent(id))])),
     agentToolContexts: new Map(),
     endpointTokenConfigByAgentId: new Map(),
     userMCPAuthMap: {},
     toolExecuteOptions: {},
-    subagentCodeRouting: createSubagentCodeRouting<WorkspaceAttachmentToolContext>({
+    routing: createSubagentCodeRouting<WorkspaceAttachmentToolContext>({
       getAppConfig,
       getInheritedEnvironments: () => undefined,
       sharedRunFiles: false,
@@ -82,10 +87,10 @@ function setup({
     }),
     validateAgentModel: jest.fn(async () => ({ isValid: true })),
     loadTools: jest.fn(() => undefined),
-    loadAgentCopy: jest.fn(async ({ id }) => (id === CHILD_ID ? child : null)),
+    loadAgentCopy: jest.fn(async ({ id }) => makeAgent(id, saved[id])),
     checkPermission: jest.fn(async ({ resourceId }) => {
       calls.push(`view:${resourceId}`);
-      return canView;
+      return canView && !denied.has(String(resourceId).replace('-doc', ''));
     }),
     getAppConfig,
     getAccessibleMcpServerNames: async () => [],
@@ -95,6 +100,32 @@ function setup({
   };
   return { run, deps, primaryConfig, calls, signal };
 }
+
+const call = (
+  { id, configId }: { id: string; configId: string },
+  executionId = 'execution-1',
+): SubagentResolveContext => ({
+  descriptor: { type: id, name: id, description: '', configId },
+  executionId,
+  parentRunId: 'run-1',
+  signal: new AbortController().signal,
+});
+
+const team = (ids: string[]): AgentSubagentGraph => ({
+  type: 'team',
+  name: 'Team',
+  description: 'Work',
+  agent_ids: ids,
+  edges: [],
+  entry_agent_id: ids[0],
+  result_agent_id: ids[ids.length - 1],
+});
+
+const withTeam = (ids: string[]) => ({
+  saved: { [CHILD_ID]: { enabled: true, allowSelf: false, graphs: [team(ids)] } },
+});
+
+const numbered = (count: number) => Array.from({ length: count }, (_, index) => `agent_${index}`);
 
 describe('prepareSubagents', () => {
   it('leaves an agent without subagents when the capability is off', async () => {
@@ -166,4 +197,175 @@ describe('prepareSubagents', () => {
     expect(primaryConfig.subagentAgentConfigs).toEqual([]);
     expect(deps.initializeAgent).not.toHaveBeenCalled();
   });
+
+  it('names the author and the ACL record of a listed child', async () => {
+    const { run, deps, primaryConfig } = setup();
+
+    await prepareSubagents(run, deps);
+
+    expect(primaryConfig.lazySubagentConfigs?.[0]).toMatchObject({
+      learningAclId: `${CHILD_ID}-doc`,
+    });
+    expect(primaryConfig.lazySubagentConfigs?.[0]).toHaveProperty('author');
+  });
+
+  it('fails the run when the team of a child has too many agents', async () => {
+    const { run, deps } = setup(withTeam(numbered(MAX_SUBAGENT_GRAPH_NODES)));
+
+    await expect(prepareSubagents(run, deps)).rejects.toThrow('unique agents');
+  });
+
+  it('counts a handoff agent that is also a child towards the limit', async () => {
+    const ids = ['agent_handoff', ...numbered(MAX_SUBAGENT_GRAPH_NODES)];
+    const { run, deps } = setup({
+      handoffs: ['agent_handoff'],
+      root: { enabled: true, allowSelf: false, agent_ids: ids },
+    });
+
+    await expect(prepareSubagents(run, deps)).rejects.toThrow('unique agents');
+  });
+
+  it('lists a child whose team has an unreadable member, and runs it without the team', async () => {
+    const { run, deps, primaryConfig } = setup({
+      ...withTeam(['agent_member', 'agent_denied']),
+      denied: new Set(['agent_denied']),
+    });
+
+    await prepareSubagents(run, deps);
+
+    const [child] = primaryConfig.lazySubagentConfigs ?? [];
+    expect(child.subagentGraphMemberMetadata?.map(({ id }) => id)).toEqual(['agent_member']);
+    const resolved = await child.resolve(call(child));
+    expect(resolved.subagentGraphConfigs).toEqual([]);
+  });
+
+  it.each(['fails to load', 'changed', 'is no longer shared'])(
+    'runs a child without its team when a member %s',
+    async (reason) => {
+      const denied = new Set<string>();
+      const { run, deps, primaryConfig } = setup({ ...withTeam(['agent_member']), denied });
+      await prepareSubagents(run, deps);
+      if (reason === 'fails to load') {
+        jest.mocked(deps.initializeAgent).mockImplementation(async ({ agent }) => {
+          if (agent.id === 'agent_member') throw new Error('The member did not load');
+          return makeConfig(agent);
+        });
+      }
+      if (reason === 'changed') {
+        const load = jest.mocked(deps.loadAgentCopy).getMockImplementation();
+        jest.mocked(deps.loadAgentCopy).mockImplementation(async (query) => {
+          const agent = (await load?.(query)) ?? null;
+          return agent && query.id === 'agent_member' ? { ...agent, instructions: 'New' } : agent;
+        });
+      }
+      if (reason === 'is no longer shared') denied.add('agent_member');
+
+      const [child] = primaryConfig.lazySubagentConfigs ?? [];
+      const resolved = await child.resolve(call(child));
+
+      expect(resolved.id).toBe(CHILD_ID);
+      expect(resolved.subagentGraphConfigs).toEqual([]);
+    },
+  );
+
+  it('says whether a selected child changed or is no longer shared', async () => {
+    const denied = new Set<string>();
+    const { run, deps, primaryConfig } = setup({ denied });
+    await prepareSubagents(run, deps);
+    const [child] = primaryConfig.lazySubagentConfigs ?? [];
+
+    denied.add(CHILD_ID);
+    await expect(child.resolve(call(child))).rejects.toThrow(
+      `You no longer have access to subagent ${CHILD_ID}.`,
+    );
+    jest
+      .mocked(deps.loadAgentCopy)
+      .mockResolvedValue({ ...makeAgent(CHILD_ID), instructions: 'New' });
+    await expect(child.resolve(call(child))).rejects.toThrow(
+      `Subagent ${CHILD_ID} changed before it could be initialized.`,
+    );
+  });
+
+  it('sets up the team of a child once for all of its calls', async () => {
+    const { run, deps, primaryConfig, calls } = setup(withTeam(['agent_member']));
+    await prepareSubagents(run, deps);
+    const [child] = primaryConfig.lazySubagentConfigs ?? [];
+
+    for (const id of ['execution-1', 'execution-2']) {
+      const context = call(child, id);
+      const resolved = await child.settle?.(context, () => child.resolve(context));
+      expect(resolved?.subagentGraphConfigs?.[0].memberConfigs.map((member) => member.id)).toEqual([
+        'agent_member',
+      ]);
+    }
+
+    expect(calls.filter((step) => step.startsWith('initialize'))).toEqual([
+      `initialize:${CHILD_ID}`,
+      'initialize:agent_member',
+      `initialize:${CHILD_ID}`,
+    ]);
+  });
+
+  it('chooses where the code of the main agent team runs, member by member', async () => {
+    const { run, deps, primaryConfig } = setup({
+      root: { enabled: true, allowSelf: false, graphs: [team(['agent_member'])] },
+    });
+    const place = jest.spyOn(run.routing, 'place');
+
+    await prepareSubagents(run, deps);
+
+    expect(primaryConfig.subagentGraphConfigs).toHaveLength(1);
+    expect(place.mock.calls.map(([{ agent }]) => agent.id)).toEqual(['agent_member']);
+  });
+
+  it('puts the files of a selected child in place and adds its MCP sign-in to the run', async () => {
+    const { run, deps, primaryConfig } = setup();
+    jest.mocked(deps.initializeAgent).mockImplementation(async ({ agent }) => ({
+      ...makeConfig(agent),
+      userMCPAuthMap: { warehouse: { token: 'child' } },
+    }));
+    await prepareSubagents(run, deps);
+    expect(run.userMCPAuthMap).toEqual({});
+
+    const [child] = primaryConfig.lazySubagentConfigs ?? [];
+    const resolved = await child.resolve(call(child));
+
+    expect(run.primeAttachments).toHaveBeenCalledWith([resolved], expect.anything());
+    expect(run.userMCPAuthMap).toEqual({ warehouse: { token: 'child' } });
+    expect(run.agentToolContexts.has(CHILD_ID)).toBe(true);
+  });
+
+  it('reads four children at a time, whatever the configuration says', async () => {
+    const { run, deps } = setup({
+      root: { enabled: true, allowSelf: false, agent_ids: numbered(6) },
+    });
+    run.appConfig = { ...config, concurrency: { connectedAgentLoads: 2 } };
+    const waiting: Array<() => void> = [];
+    jest.mocked(deps.checkPermission).mockImplementation(async () => {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return true;
+    });
+
+    const preparing = prepareSubagents(run, deps);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(waiting).toHaveLength(4);
+    while (waiting.length) {
+      waiting.splice(0).forEach((release) => release());
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await preparing;
+    expect(deps.checkPermission).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([true, false])(
+    'offers background subagent tasks when background tools are %s',
+    async (backgroundToolsAvailable) => {
+      const { run, deps } = setup({ backgroundToolsAvailable });
+
+      const { subagentTasks } = await prepareSubagents(run, deps);
+
+      expect(subagentTasks != null).toBe(backgroundToolsAvailable);
+      expect(run.toolExecuteOptions.subagentTasks).toBe(subagentTasks);
+    },
+  );
 });

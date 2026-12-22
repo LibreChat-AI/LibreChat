@@ -25,6 +25,12 @@ const chatProjectSchema: Schema<IChatProjectDocument> = new Schema<IChatProjectD
       default: '',
       maxlength: MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH_CEILING,
     },
+    instructionsBy: {
+      type: String,
+    },
+    instructionsAt: {
+      type: Date,
+    },
     contextRevision: {
       type: Number,
       default: 0,
@@ -62,6 +68,12 @@ const chatProjectSchema: Schema<IChatProjectDocument> = new Schema<IChatProjectD
     lastConversationId: {
       type: String,
       default: null,
+    },
+    /** Soonest `expiredAt` among the owner's visible chats in this project, or `null` when none
+     *  expire. Absent on documents predating this field so they reconcile once on read. */
+    nextConversationExpiryAt: {
+      type: Date,
+      select: false,
     },
     tenantId: {
       type: String,

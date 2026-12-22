@@ -1,4 +1,4 @@
-const { startMarketplaceJobs } = require('@librechat/api');
+const { startMarketplaceJobs, isShutdownInProgress } = require('@librechat/api');
 const { CacheKeys } = require('librechat-data-provider');
 const { getLogStores } = require('~/cache');
 const { distributedLock } = require('~/cache/distributedLock');
@@ -24,5 +24,6 @@ module.exports = {
       steps: { mcpServer: listingMCP.takedown },
       materialize: listingMCP.activate,
       checkPermission,
+      isShuttingDown: isShutdownInProgress,
     }),
 };

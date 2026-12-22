@@ -11,6 +11,7 @@ import {
   SelectProvider,
   useSelectStore,
 } from '@ariakit/react';
+import EmptyState from './EmptyState';
 import './AnimatePopover.css';
 import { JSX } from 'react/jsx-runtime';
 import useHeldEscape from '~/hooks/useHeldEscape';
@@ -155,7 +156,7 @@ export default function MultiSelect<T extends string>({
           data-state={isPopoverOpen ? 'open' : 'closed'}
           className={cn(
             'flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm',
-            'bg-surface-tertiary text-text-primary hover:bg-surface-hover shadow-xs hover:cursor-pointer',
+            'bg-surface-tertiary text-text-primary hover:bg-surface-hover popup-open:bg-surface-hover shadow-xs hover:cursor-pointer',
             'disabled:hover:bg-surface-tertiary disabled:cursor-not-allowed disabled:opacity-60',
             disabledFillClasses,
             'focus-visible:ring-focus-control outline-hidden focus-visible:ring-2 focus-visible:outline-hidden',
@@ -258,8 +259,8 @@ export default function MultiSelect<T extends string>({
             })}
           </SelectList>
           {visibleItems.length === 0 && searchEmptyText && (
-            <div role="status" className="text-text-secondary px-4 py-3 text-sm">
-              {searchEmptyText}
+            <div role="status">
+              <EmptyState icon={Search} title={searchEmptyText} />
             </div>
           )}
         </SelectPopover>

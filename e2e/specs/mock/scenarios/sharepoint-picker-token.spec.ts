@@ -54,6 +54,7 @@ async function enableSharePoint(page: Page, tokens: Tokens): Promise<Received> {
       json: {
         ...config,
         sharePointFilePickerEnabled: true,
+        openidReuseTokens: true,
         sharePointBaseUrl: SHAREPOINT_ORIGIN,
         sharePointPickerGraphScope: 'Files.Read.All',
         sharePointPickerSharePointScope: `${SHAREPOINT_ORIGIN}/.default`,
@@ -134,10 +135,12 @@ test('the SharePoint picker says so when no new Graph token can be issued, rathe
 
   await chooseSharePoint(page);
 
-  await expect(
-    page.getByText('Unable to access SharePoint. Please ensure you are logged in with Microsoft.', {
-      exact: true,
-    }),
-  ).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'SharePoint' });
+  await expect(dialog.getByRole('alert')).toContainText("Couldn't open SharePoint");
   expect(received.opened).toEqual([]);
+
+  tokens.failing = false;
+  await dialog.getByRole('button', { name: 'Retry' }).click();
+
+  await expect.poll(() => received.opened.length).toBe(1);
 });

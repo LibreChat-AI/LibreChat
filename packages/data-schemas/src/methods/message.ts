@@ -26,13 +26,18 @@ import type {
   PublicationView,
   RowWitness,
 } from './playgroundHistory';
+import type { AppConfig, IContextEntry, IConversation, IMessage } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
-import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
 import type { GenerationTarget } from './generationFence';
 import type { FileReferences } from './fileReferences';
+import {
+  splitProviderItems,
+  deleteProviderItemsFields,
+  mergeProviderItemsWithinBudget,
+} from '~/utils/providerItems';
 import {
   getGenerationWrites,
   clearGenerationFences,
@@ -55,8 +60,10 @@ import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
+import { dropSharedMessage } from './projectChatRows';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
+import { missingDefaults } from '~/utils/defaults';
 import { createAclEntryMethods } from './aclEntry';
 import { durableWrite } from '~/utils/durability';
 import { historyLeaseKey } from '~/utils/lease';
@@ -76,6 +83,17 @@ const MAX_SUBAGENT_CONTROL_MESSAGE_LENGTH = 4 * 1024;
  * writer therefore has enough rounds for every admitted receipt to converge. */
 const MAX_SUBAGENT_CONTROL_RECEIPT_CAS_ATTEMPTS = 64;
 const HITL_MESSAGE_FILTER_FIELD_SET = new Set<string>(HITL_MESSAGE_FILTER_FIELDS);
+
+const CONTEXT_PRIVATE_FIELDS = ['contextUpdates', 'contextAnchor'] as const;
+
+/** Written only through `saveMessage` metadata and `setMessageContextAnchor`, never from input. */
+function stripContextFields(record: Record<string, unknown>): void {
+  for (const key of Object.keys(record)) {
+    if (CONTEXT_PRIVATE_FIELDS.some((field) => key === field || key.startsWith(`${field}.`))) {
+      delete record[key];
+    }
+  }
+}
 
 function normalizeUserSubmittedPaths(paths: unknown): string[] {
   if (!Array.isArray(paths)) {
@@ -449,6 +467,8 @@ async function findOneAndMergeMessageProvenance(
     timestamps?: boolean;
     materializing?: boolean;
     privateMessagePaths?: string;
+    incomingProviderItems?: Record<string, unknown>;
+    unsetProviderItems?: boolean;
     onWrite?: (inserted: boolean, id: unknown) => void;
     claimWrite?: () => Promise<void>;
   },
@@ -458,6 +478,7 @@ async function findOneAndMergeMessageProvenance(
     safeUpdate,
     'isUserSubmitted',
   );
+  const hasIncomingProviderItems = options.incomingProviderItems != null;
 
   /** A small optimistic loop keeps the merge atomic while using only classic update operators. */
   for (let attempt = 0; attempt < MAX_PROVENANCE_CAS_ATTEMPTS; attempt += 1) {
@@ -470,6 +491,7 @@ async function findOneAndMergeMessageProvenance(
               isUserSubmitted: 1,
               userSubmittedPaths: 1,
               userSubmittedMessageFieldPaths: 1,
+              ...(hasIncomingProviderItems && { providerItems: 1, __v: 1 }),
               _id: 0,
             },
       )
@@ -478,6 +500,7 @@ async function findOneAndMergeMessageProvenance(
             _id?: Types.ObjectId;
             attachments?: unknown[];
             content?: unknown[];
+            providerItems?: Record<string, unknown>;
             __v?: number;
           })
         | null
@@ -494,9 +517,16 @@ async function findOneAndMergeMessageProvenance(
       typeof safeUpdate.isUserSubmitted === 'boolean' ? safeUpdate.isUserSubmitted : undefined,
       preservesStoredIsUserSubmitted,
     );
+    const mergedProviderItems = hasIncomingProviderItems
+      ? mergeProviderItemsWithinBudget(current?.providerItems, options.incomingProviderItems!)
+      : undefined;
+    const unsetProviderItems =
+      options.unsetProviderItems === true ||
+      (hasIncomingProviderItems && mergedProviderItems == null);
     const filter = {
       ...identity,
       ...(current == null ? getMissingProvenanceFilter() : getProvenanceSnapshotFilter(current)),
+      ...(hasIncomingProviderItems && current != null && { __v: current.__v ?? null }),
       ...(options.prepareAppUpdate &&
         (current != null
           ? {
@@ -505,9 +535,14 @@ async function findOneAndMergeMessageProvenance(
             }
           : { _id: new Message.base.Types.ObjectId() })),
     };
+    const nextUpdate = {
+      ...safeUpdate,
+      ...provenance,
+      ...(mergedProviderItems != null && { providerItems: mergedProviderItems }),
+    };
     const admittedUpdate = options.prepareAppUpdate
-      ? await options.prepareAppUpdate(current, { ...safeUpdate, ...provenance })
-      : { ...safeUpdate, ...provenance };
+      ? await options.prepareAppUpdate(current, nextUpdate)
+      : nextUpdate;
 
     try {
       if (options.claimWrite) await options.claimWrite();
@@ -523,10 +558,14 @@ async function findOneAndMergeMessageProvenance(
                 ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
               },
             }),
-          ...((options.unsetContextMeta || options.unsetPrivateText || options.unsetExpiry) && {
+          ...((options.unsetContextMeta ||
+            options.unsetPrivateText ||
+            options.unsetExpiry ||
+            unsetProviderItems) && {
             $unset: {
               ...(options.unsetExpiry && { expiredAt: 1 }),
               ...(options.unsetContextMeta && { contextMeta: 1 }),
+              ...(unsetProviderItems && { providerItems: 1 }),
               ...(options.unsetPrivateText && {
                 privateText: 1,
                 privacyRevision: 1,
@@ -883,6 +922,8 @@ interface MessageSaveMetadata {
   requireParent?: boolean;
   /** Creation time to store when this save inserts the row; an existing row keeps its own. */
   createdAtOnInsert?: Date;
+  /** Context changes announced with this user message; the only way to write them. */
+  contextUpdates?: IContextEntry[];
 }
 
 export interface MessageMethods {
@@ -994,6 +1035,16 @@ export interface MessageMethods {
     overrideTimestamp?: boolean,
     provenance?: { privateTextTokens: ReadonlyMap<string, readonly string[]> },
   ): Promise<unknown>;
+  /**
+   * Stores the anchor of the context segment a summary opens, on the user's message carrying it.
+   * A stored anchor is never replaced: concurrent turns cannot move one in use.
+   * @returns whether the message now holds an anchor
+   */
+  setMessageContextAnchor(input: {
+    user: string;
+    messageId: string;
+    anchor: IContextEntry[];
+  }): Promise<boolean>;
   updateToolCallResult(params: {
     userId: string;
     messageId: string;
@@ -1341,6 +1392,8 @@ export function createMessageMethods(
       createdAtOnInsert?: Date;
       unsetPrivateText?: boolean;
       unsetExpiry?: boolean;
+      incomingProviderItems?: Record<string, unknown>;
+      unsetProviderItems?: boolean;
       timestamps?: boolean;
       materializing?: boolean;
       onWrite?: (inserted: boolean, id: unknown) => void;
@@ -1361,6 +1414,8 @@ export function createMessageMethods(
     if (
       !hasBoundAppSnapshots(update.attachments) &&
       !hasBoundAppSnapshots(existingApps?.attachments) &&
+      options.incomingProviderItems == null &&
+      options.unsetProviderItems !== true &&
       paths.length === 0 &&
       fields.length === 0
     ) {
@@ -1516,6 +1571,8 @@ export function createMessageMethods(
         user: userId,
         messageId: params.newMessageId || params.messageId,
       };
+      /** Written only from the provider items `saveMessage` splits off a response's content. */
+      deleteProviderItemsFields(update);
       delete update.artifactRevisions;
       delete update.checkpointReservation;
       delete update.playgroundEdge;
@@ -1538,6 +1595,10 @@ export function createMessageMethods(
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
+      stripContextFields(update);
+      if (metadata?.contextUpdates != null && params.isCreatedByUser === true) {
+        update.contextUpdates = metadata.contextUpdates;
+      }
       if (metadata?.privateText != null) {
         if (params.isCreatedByUser !== true || typeof params.text !== 'string') {
           throw new Error('Private text requires a user message.');
@@ -1547,6 +1608,19 @@ export function createMessageMethods(
       }
       delete update.isTemporary;
       delete update.expiredAt;
+      let incomingProviderItems: Record<string, unknown> | undefined;
+      let unsetProviderItems = false;
+      const split = splitProviderItems(update.content);
+      if (split != null) {
+        update.content = split.content;
+        if (params.isCreatedByUser !== true && params.isUserSubmitted !== true) {
+          if (split.providerItems != null) {
+            incomingProviderItems = split.providerItems;
+          } else if (split.overflowed === true) {
+            unsetProviderItems = true;
+          }
+        }
+      }
       let retentionOnInsert: { expiredAt: Date; isTemporary: false } | undefined;
 
       const forcedTemporary = isForcedTemporaryRetention(interfaceConfig?.retentionMode);
@@ -1740,6 +1814,7 @@ export function createMessageMethods(
           {
             $setOnInsert: {
               ...update,
+              ...(incomingProviderItems != null && { providerItems: incomingProviderItems }),
               ...(snapshot && stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
               ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
@@ -1777,6 +1852,7 @@ export function createMessageMethods(
           filter,
           {
             ...(fresh && {
+              ...(target && missingDefaults(Message, { $set: update })),
               createdAt: createdAtOnInsert ?? new Date(),
               // The placeholder's own expiry must not outlive it into the stored message.
               ...(!unsetExpiry && { expiredAt: null }),
@@ -1797,6 +1873,8 @@ export function createMessageMethods(
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
             // Fresh placeholders receive createdAt in $set above.
             createdAtOnInsert: target || fresh ? undefined : createdAtOnInsert,
+            incomingProviderItems,
+            unsetProviderItems,
             unsetPrivateText:
               metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
           },
@@ -1979,12 +2057,18 @@ export function createMessageMethods(
         }
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.playgroundOrigin;
+        deleteProviderItemsFields(normalizedMessage);
+        const splitBulkContent = splitProviderItems(normalizedMessage.content);
+        if (splitBulkContent != null) {
+          normalizedMessage.content = splitBulkContent.content;
+        }
         delete normalizedMessage.snapshotOwner;
         delete normalizedMessage.responseFileReplay;
         stripChatReceipt(normalizedMessage);
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
+        stripContextFields(normalizedMessage);
         const tokens = provenance?.privateTextTokens.get(String(message.messageId));
         const text = message.text;
         if (
@@ -3177,6 +3261,28 @@ export function createMessageMethods(
       : !remaining.some((result) => taskIds.includes(result.taskId));
   }
 
+  async function setMessageContextAnchor({
+    user,
+    messageId,
+    anchor,
+  }: {
+    user: string;
+    messageId: string;
+    anchor: IContextEntry[];
+  }): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    /** Server-written once per segment, not a turn write: no schedule claim or generation fence. */
+    const result = await Message.updateOne(
+      { messageId, user, contextAnchor: { $exists: false } },
+      { $set: { contextAnchor: anchor } },
+      { timestamps: false },
+    );
+    if (result.modifiedCount === 1) {
+      return true;
+    }
+    return (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;
+  }
+
   /**
    * Updates a message and returns sanitized fields.
    */
@@ -3188,6 +3294,11 @@ export function createMessageMethods(
     const claim = fixedScheduleClaim(deps);
     try {
       const { messageId, ...update } = message;
+      deleteProviderItemsFields(update);
+      const splitUpdateContent = splitProviderItems(update.content);
+      if (splitUpdateContent != null) {
+        update.content = splitUpdateContent.content;
+      }
       stripChatReceipt(update);
       delete update.checkpointReservation;
       delete update.playgroundEdge;
@@ -3198,6 +3309,7 @@ export function createMessageMethods(
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
+      stripContextFields(update);
       const protectedFields = [
         'text',
         'content',
@@ -5244,6 +5356,7 @@ export function createMessageMethods(
         throw new Error('Shared link changed during deletion');
       }
     }
+    await dropSharedMessage(mongoose, user, conversationId, row._id);
     const fileIds = stored ? [...sharedFileIds([stored])] : [];
     if (fileIds.length) {
       const refs = await Message.find({
@@ -5600,6 +5713,7 @@ export function createMessageMethods(
     saveMessage: createCheckpointWriter(mongoose, saveMessage, deps.saveSession),
     settleCompactionSnapshot,
     bulkSaveMessages,
+    setMessageContextAnchor,
     updateToolCallResult,
     claimBackgroundToolResults,
     confirmBackgroundToolResultClaim,

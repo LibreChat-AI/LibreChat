@@ -3,6 +3,7 @@ import type { Reply, Stream } from './client.mts';
 import type { Json } from './json.mts';
 import { joinText } from './normalize.mts';
 import { at, text } from './json.mts';
+import { pdf } from './pdf.mts';
 
 export type Route = 'completions' | 'responses';
 export type Mode = 'json' | 'stream';
@@ -63,6 +64,15 @@ export function askAboutFile(route: Route, agent: string, content: string, extra
         ],
         ...extra,
       };
+}
+
+/** A user message that holds only PDFs, put the way each protocol puts it. */
+export function pdfs(route: Route, pages: Record<string, number>): Json {
+  const content = Object.entries(pages).map(([name, count]): Json => {
+    const file = { filename: `${name}.pdf`, file_data: pdf(count) };
+    return route === 'completions' ? { type: 'file', file } : { type: 'input_file', ...file };
+  });
+  return { role: 'user', content };
 }
 
 /** Calls the two API routes with the owner's key. */

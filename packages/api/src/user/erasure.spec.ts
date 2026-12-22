@@ -13,6 +13,7 @@ import {
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
   createConnections,
+  createIntegrationAccounts,
   createSubscriptions,
   logger,
 } from '@librechat/data-schemas';
@@ -82,6 +83,14 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
       actors: 'write',
       bots: false,
       enabled: true,
+    }),
+  );
+  await tenantStorage.run({ tenantId: 'tenant-1' }, () =>
+    createIntegrationAccounts(mongoose).upsert({
+      user,
+      provider: 'github',
+      account: { id: `gh-${user}`, login: `user-${user}` },
+      client: 'oauth_app',
     }),
   );
   const skillId = new mongoose.Types.ObjectId();
@@ -231,6 +240,24 @@ describe('eraseUserData', () => {
     const user = userId.toString();
     const { skillId, artifact } = await seedUser(userId);
     const other = await seedUser(otherId);
+    const revision = (
+      skill: mongoose.Types.ObjectId,
+      toVersion: number,
+      by: mongoose.Types.ObjectId,
+    ) => ({
+      skillId: skill,
+      attemptId: randomUUID(),
+      author: skill.equals(skillId) ? userId : otherId,
+      userId: by,
+      status: 'committed',
+      fromVersion: toVersion - 1,
+      toVersion,
+    });
+    await model('SkillRevision').insertMany([
+      revision(skillId, 2, userId),
+      revision(other.skillId, 2, userId),
+      revision(other.skillId, 3, otherId),
+    ]);
     for (const owner of [userId, otherId]) {
       await model('Balance').insertOne({ user: owner, tokenCredits: 1 });
       await model('AgentApiKey').insertOne({ userId: owner, keyHash: owner.toString() });
@@ -287,6 +314,10 @@ describe('eraseUserData', () => {
     expect(await count('SharedLink', { user })).toBe(0);
     expect(await count('AclEntry', { principalId: userId })).toBe(0);
     await finishSkillCleanup(skillId);
+    expect(await count('SkillRevision', { skillId })).toBe(0);
+    expect(await count('SkillRevision', { skillId: other.skillId, userId })).toBe(0);
+    expect(await count('SkillRevision', { skillId: other.skillId })).toBe(2);
+    expect(await count('SkillRevision', { userId: otherId })).toBe(1);
     expect(await count('Transaction', { user: userId })).toBe(0);
     expect(await count('ToolFavorite', { user: userId })).toBe(0);
     expect(await count('ChatProject', { user })).toBe(0);
@@ -294,6 +325,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentQueuedTurnSequence', { user: userId })).toBe(0);
     expect(await count('RefreshTokenBridge', { userId: user })).toBe(0);
     expect(await count('AgentEventSubscription', { user: userId })).toBe(0);
+    expect(await count('IntegrationAccount', { user })).toBe(0);
 
     expect(await count('Skill', { _id: other.skillId })).toBe(1);
     expect(await methods.getArtifactSnapshot(other.artifact)).not.toBeNull();
@@ -308,6 +340,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentQueuedTurnSequence', { user: otherId })).toBe(1);
     expect(await count('RefreshTokenBridge', { userId: otherId.toString() })).toBe(1);
     expect(await count('AgentEventSubscription', { user: otherId })).toBe(1);
+    expect(await count('IntegrationAccount', { user: otherId.toString() })).toBe(1);
   });
 
   it('keeps new file retry anchors and provider credentials after concurrent provisioning', async () => {

@@ -1,9 +1,16 @@
-import { BarList, Donut, MeterSwatch, SegmentedMeter } from '@librechat/client';
+import {
+  SectionIcons,
+  EmptyState,
+  BarList,
+  Donut,
+  MeterSwatch,
+  SegmentedMeter,
+} from '@librechat/client';
 import type { TInsightsResponse } from 'librechat-data-provider';
 import { currency, exact, percent } from './format';
 import { agentAvatar } from './avatar';
 import { useLocalize } from '~/hooks';
-import Card, { Quiet } from './Card';
+import Card from './Card';
 
 /** Known endpoints keep one hue wherever they appear. */
 const endpointSlots: Record<string, number> = {
@@ -56,7 +63,7 @@ export function Models({ data, locale }: { data: TInsightsResponse; locale: stri
       title={localize(priced ? 'com_insights_spend_by_model' : 'com_insights_responses_by_model')}
     >
       {total === 0 ? (
-        <Quiet>{localize('com_insights_empty_period')}</Quiet>
+        <EmptyState icon={SectionIcons.insights} title={localize('com_insights_empty_period')} />
       ) : (
         <Donut
           striped
@@ -89,7 +96,10 @@ export function Agents({
   return (
     <Card title={localize('com_insights_top_agents')}>
       {rows.length === 0 ? (
-        <Quiet>{localize('com_insights_no_agent_activity')}</Quiet>
+        <EmptyState
+          icon={SectionIcons.insights}
+          title={localize('com_insights_no_agent_activity')}
+        />
       ) : (
         <BarList
           striped
@@ -141,7 +151,7 @@ export function Endpoints({ data, locale }: { data: TInsightsResponse; locale: s
   return (
     <Card title={localize('com_insights_endpoints')}>
       {total === 0 ? (
-        <Quiet>{localize('com_insights_empty_period')}</Quiet>
+        <EmptyState icon={SectionIcons.insights} title={localize('com_insights_empty_period')} />
       ) : (
         <>
           <SegmentedMeter striped max={total} segments={segments} />

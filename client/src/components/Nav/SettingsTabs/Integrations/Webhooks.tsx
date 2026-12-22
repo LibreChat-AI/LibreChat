@@ -1,25 +1,29 @@
 import { useId, useRef, useState, useEffect } from 'react';
-import { Plus, RefreshCw } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Webhook, Plus, RefreshCw } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { CONNECTION_NAME_MAX_LENGTH, MutationKeys } from 'librechat-data-provider';
 import {
+  EmptyState,
   Chip,
   Alert,
   Input,
   Label,
   Button,
   Spinner,
+  Skeleton,
   OGDialog,
   FilterInput,
   OGDialogTemplate,
 } from '@librechat/client';
 import type { EventSetupAccess, EventSource, EventSourceSecret } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useEventSources, useEventSourceMutations } from '~/data-provider/Events';
 import { setupErrorLabel } from '~/components/Events/errors';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import Share, { Owner } from '~/components/Events/Share';
+import { ErrorCard } from '~/components/ui';
 import Confirm from './Confirm';
 import { cn } from '~/utils';
 
@@ -32,11 +36,13 @@ const ROTATE_HOLD_MS = 1000;
  */
 export default function Webhooks({
   open,
+  viewerId,
   access,
   onOpenChange,
   triggerRef,
 }: {
   open: boolean;
+  viewerId?: string;
   access: EventSetupAccess;
   onOpenChange: (open: boolean) => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
@@ -96,34 +102,30 @@ export default function Webhooks({
               <FilterInput
                 inputId={`${id}-search`}
                 label={localize('com_ui_search')}
-                surface="filled"
+                surface="transparent"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
             )}
             {list.isLoading && (
-              <p role="status" className="text-text-secondary text-sm">
-                {localize('com_ui_events_sources_loading')}
-              </p>
-            )}
-            {list.isError && (
-              <div className="flex flex-col items-start gap-2">
-                <Alert variant="error">{localize('com_ui_events_sources_error')}</Alert>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={list.isFetching}
-                  onClick={() => void list.refetch()}
-                >
-                  {localize('com_ui_retry')}
-                </Button>
+              <div role="status" className="space-y-2">
+                <span className="sr-only">{localize('com_ui_events_sources_loading')}</span>
+                <Skeleton className="h-9 w-full rounded-lg" />
+                <Skeleton className="h-11 w-full rounded-lg" />
               </div>
             )}
+            {list.isError && (
+              <ErrorCard
+                message={localize('com_ui_events_sources_error')}
+                action={{
+                  label: localize('com_ui_retry'),
+                  disabled: list.isFetching,
+                  onClick: () => void list.refetch(),
+                }}
+              />
+            )}
             {list.data != null && sources.length === 0 && (
-              <p className="text-text-secondary py-6 text-center text-sm">
-                {localize('com_ui_events_sources_empty')}
-              </p>
+              <EmptyState icon={Webhook} title={localize('com_ui_events_sources_empty')} />
             )}
             {shown.length > 0 && (
               <ul className="flex max-h-[50vh] flex-col overflow-y-auto">
@@ -158,6 +160,7 @@ export default function Webhooks({
           open={editing}
           triggerRef={opener}
           source={source}
+          viewerId={viewerId}
           canManage={access.manage}
           mutations={mutations}
           secret={source != null ? secrets[source.id] : undefined}
@@ -208,7 +211,7 @@ function Row({
 }) {
   const localize = useLocalize();
   return (
-    <li className="hover:bg-surface-hover flex items-center gap-2 rounded-lg pe-2 transition-colors motion-reduce:transition-none">
+    <li className="flex items-center gap-2 rounded-lg pe-2">
       <Button
         type="button"
         variant="ghost"
@@ -236,17 +239,34 @@ function Copy({ value, label }: { value: string; label: string }) {
 }
 
 /** A read-only value with a way to copy it. */
-function Field({ label, value }: { label: string; value: string }) {
+function Field({
+  label,
+  value,
+  focusOnCreate,
+}: {
+  label: string;
+  value: string;
+  focusOnCreate?: boolean;
+}) {
   const id = useId();
+  const localize = useLocalize();
+  const input = useRef<HTMLInputElement>(null);
+  // Creation replaces the form inside the same open dialog, so Radix does not autofocus again.
+  useEffect(() => {
+    if (focusOnCreate) input.current?.focus();
+  }, [focusOnCreate]);
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id} className="text-sm font-medium">
         {label}
       </Label>
-      <div className="flex items-center gap-2">
-        <Input id={id} readOnly value={value} onFocus={(event) => event.target.select()} />
-        <Copy value={value} label={label} />
-      </div>
+      <SharedLinkCopyButton
+        id={id}
+        inputRef={input}
+        sharedLink={value}
+        copyLabel={label}
+        copiedMessage={localize('com_ui_copied')}
+      />
     </div>
   );
 }
@@ -259,6 +279,7 @@ function Endpoint({
   open,
   triggerRef,
   source,
+  viewerId,
   canManage,
   mutations,
   secret,
@@ -270,6 +291,7 @@ function Endpoint({
   open: boolean;
   triggerRef: RefObject<HTMLButtonElement | null>;
   source?: EventSource;
+  viewerId?: string;
   canManage: boolean;
   mutations: ReturnType<typeof useEventSourceMutations>;
   /** This endpoint's secret, while it has not been shown and closed yet. */
@@ -360,10 +382,17 @@ function Endpoint({
               type="submit"
               form={`${id}-form`}
               variant="submit"
+              aria-busy={create.isLoading && sentHere}
               disabled={name.trim() === '' || create.isLoading}
             >
-              {create.isLoading && sentHere && <Spinner className="size-4" aria-hidden="true" />}
-              {localize('com_ui_add')}
+              <span className="inline-grid place-items-center">
+                <span className={create.isLoading && sentHere ? 'opacity-0' : undefined}>
+                  {localize('com_ui_add')}
+                </span>
+                {create.isLoading && sentHere && (
+                  <Spinner className="absolute size-4" aria-hidden="true" />
+                )}
+              </span>
             </Button>
           }
         />
@@ -380,8 +409,14 @@ function Endpoint({
         showCloseButton={true}
         main={
           <div className="flex flex-col gap-4">
-            <Owner access={source.access} />
-            <Field label={localize('com_ui_events_source_url')} value={source.url} />
+            {viewerId != null && source.access?.owner?.id !== viewerId && (
+              <Owner access={source.access} />
+            )}
+            <Field
+              label={localize('com_ui_events_source_url')}
+              value={source.url}
+              focusOnCreate={open && sentHere}
+            />
             {secret != null && (
               <>
                 <Field label={localize('com_ui_events_source_secret')} value={secret} />

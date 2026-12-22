@@ -2,14 +2,9 @@ import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
 import type { GraphSubagentHostConfig } from '../discovery';
 import type { initializeAgent } from '../initialize';
 import type { RemoteSetupParams } from './setup';
-import { resolveAgentScopedSkillIds, canAuthorSkillFiles } from '../skills';
 import { createRemoteExecutionContext } from '../authority/context';
-import { isContentFilterError } from '~/middleware/contentFilter';
-import { isFatalAgentInitializationError } from '../errors';
 import { createAgentTokenConfigResolver } from '../usage';
-import { loadSkillStates } from '~/skills/skillStates';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { loadSkillAccess } from '~/skills/access';
 import { setUpRemoteAgentRun } from './setup';
 
 type Initialize = typeof initializeAgent;
@@ -42,12 +37,14 @@ function createRun({
     resolveToolRoleGrants: step('roles', { runCode: false, fileSearch: true, webSearch: true }),
     canCreateSkill: step('skills', true),
     loadToolDefinitions: step('tools', { tools: [] }),
-    discover: step('discover', { runAgents, agentToolContexts: new Map() }),
+    discoverConnectedAgents: step('handoffs', { agentConfigs: new Map(), edges: [] }),
+    resolveSubagents: step('subagents', { runAgents, agentToolContexts: new Map() }),
   } as unknown as jest.Mocked<RemoteAgentServices>;
   const deps = {
     db: {},
     initializerDb: {},
     getSkillMethods: () => ({}),
+    buildAgentToolContext: () => ({}),
     resolveMemoryAvailability: step('memory', true),
     getLinkedInstructionsResolver: () => async () => '',
     findAccessibleResources: step('skills', []),
@@ -85,14 +82,8 @@ function createRun({
     services,
     deps,
     {
-      loadSkillAccess,
-      loadSkillStates,
-      canAuthorSkillFiles,
-      isContentFilterError,
       getSafeErrorMetadata,
-      resolveAgentScopedSkillIds,
       createAgentTokenConfigResolver,
-      isFatalAgentInitializationError,
       initializeAgent: initialize as unknown as Initialize,
     },
   );
@@ -108,7 +99,7 @@ describe('setUpRemoteAgentRun', () => {
   it('holds a run to its key’s grant and strict choice before anything loads', async () => {
     const { run, steps } = createRun();
     await run;
-    expect(steps).toEqual(['grant', 'strict', 'memory', 'initialize', 'discover']);
+    expect(steps).toEqual(['grant', 'strict', 'memory', 'initialize', 'handoffs', 'subagents']);
   });
 
   it('starts nothing when the key has no grant', async () => {

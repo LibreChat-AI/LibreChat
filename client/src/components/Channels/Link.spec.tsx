@@ -6,7 +6,10 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { ChannelIdentityClient, ChannelLinkView } from 'librechat-data-provider';
 import Link from './Link';
 
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: Record<string, string>) =>
+    /slack_(identity|name)$/.test(key) ? `${key}:${Object.values(values ?? {})}` : key,
+}));
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: { appTitle: 'LibreChat' }, isError: false }),
 }));
@@ -78,6 +81,41 @@ test('preview is read-only, clears the fragment, and requires explicit acceptanc
   expect(
     screen.queryByRole('button', { name: 'com_ui_channel_link_accept' }),
   ).not.toBeInTheDocument();
+});
+
+test('identifies the Slack account by its ids, and a name it chose only beside them', async () => {
+  api.preview.mockResolvedValue({ ok: true, value: { ...pending, actorName: 'Account A' } });
+  const props = { api, accountLabel: 'Account A', principalKey: 'tenant:user-a', ticket: 'ticket' };
+  const { unmount } = renderPage(<Link {...props} />);
+  expect(await screen.findByText('com_ui_channel_link_slack_identity:U1,T1')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_channel_link_slack_name:Account A')).toBeInTheDocument();
+  expect(screen.queryByText(/com_ui_channel_link_slack_email/)).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_channel_link_slack_caution')).toBeInTheDocument();
+  unmount();
+
+  api.preview.mockResolvedValue({ ok: true, value: pending });
+  renderPage(<Link {...props} />);
+  expect(await screen.findByText('com_ui_channel_link_slack_identity:U1,T1')).toBeInTheDocument();
+  expect(screen.queryByText(/com_ui_channel_link_slack_name/)).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_channel_link_slack_caution')).toBeInTheDocument();
+});
+
+test('leaves the chosen name out where Slack’s handle is shown, and keeps the email hint', async () => {
+  const value = { ...pending, actorName: 'Account A', actorHandle: 'ada', emailMatches: false };
+  api.preview.mockResolvedValue({ ok: true, value });
+  renderPage(<Link api={api} accountLabel="Account A" principalKey="a" ticket="ticket" />);
+  expect(await screen.findByText('@ada')).toBeInTheDocument();
+  expect(screen.queryByText(/com_ui_channel_link_slack_name/)).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_channel_link_slack_email_differs')).toBeInTheDocument();
+});
+
+test.each([
+  [true, 'com_ui_channel_link_slack_email_matches'],
+  [false, 'com_ui_channel_link_slack_email_differs'],
+])('says whether the emails of both accounts match: %s', async (emailMatches, text) => {
+  api.preview.mockResolvedValue({ ok: true, value: { ...pending, emailMatches } });
+  renderPage(<Link api={api} accountLabel="Account A" principalKey="a" ticket="ticket" />);
+  expect(await screen.findByText(text)).toBeInTheDocument();
 });
 
 test('expired or failed tickets cannot activate a link or expose server error text', async () => {
@@ -396,4 +434,91 @@ test('directs an invalid Discord ticket back to Discord', async () => {
   );
   expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
   expect(screen.queryByText('com_ui_channel_link_invalid')).not.toBeInTheDocument();
+});
+
+test('shows replay confirmation instructions when a Slack ticket holds a first prompt', async () => {
+  const user = userEvent.setup();
+  const queued = { ...pending, hasPendingPrompt: true };
+  api.preview.mockResolvedValue({ ok: true, value: queued });
+  api.accept.mockImplementationOnce(async () => {
+    const result = { ok: true as const, value: { ...queued, state: 'accepted' as const } };
+    api.preview.mockResolvedValue(result);
+    return result;
+  });
+  renderPage(
+    <Link api={api} accountLabel="Account A" principalKey="tenant:user-a" ticket="ticket" />,
+  );
+  await user.click(await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }));
+  expect(await screen.findByRole('status')).toHaveTextContent(
+    'com_ui_channel_link_confirm_slack_replay',
+  );
+});
+
+test('workspace-scoped Slack link shows workspace, @handle, queued-replay copy, and channel deep link', async () => {
+  const user = userEvent.setup();
+  const workspacePending: ChannelLinkView = {
+    ...pending,
+    scope: 'workspace',
+    workspaceName: 'Acme Corp',
+    actorHandle: 'alice',
+    originExternalChannelId: 'C04ABC123',
+    hasPendingPrompt: true,
+    identity: { ...pending.identity, appId: 'A1', channelId: 'workspace:A1:T1' },
+  };
+  api.preview.mockResolvedValue({ ok: true, value: workspacePending });
+  api.accept.mockImplementationOnce(async () => {
+    const result = {
+      ok: true as const,
+      value: { ...workspacePending, state: 'accepted' as const },
+    };
+    api.preview.mockResolvedValue(result);
+    return result;
+  });
+
+  renderPage(
+    <Link
+      api={api}
+      accountLabel="alice@example.com"
+      principalKey="tenant:user-a"
+      ticket="ticket"
+    />,
+  );
+  expect(await screen.findByText('Acme Corp')).toBeVisible();
+  expect(screen.getByText('@alice')).toBeVisible();
+  expect(screen.getByText('com_ui_channel_link_workspace_description_replay')).toBeVisible();
+  expect(screen.queryByText('com_ui_channel_link_agent')).not.toBeInTheDocument();
+  expect(screen.queryByText('agent')).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: 'com_ui_channel_link_accept' }));
+  expect(await screen.findByRole('status')).toHaveTextContent(
+    'com_ui_channel_link_confirm_slack_replay',
+  );
+  expect(screen.getByRole('link', { name: 'com_ui_channel_link_open_slack' })).toHaveAttribute(
+    'href',
+    'slack://channel?team=T1&id=C04ABC123',
+  );
+});
+
+test('workspace-scoped Slack link falls back to workspace open URL when origin channel ID is invalid', async () => {
+  api.preview.mockResolvedValue({
+    ok: true,
+    value: {
+      ...pending,
+      scope: 'workspace',
+      state: 'accepted',
+      originExternalChannelId: 'not/a/channel',
+      identity: { ...pending.identity, appId: 'A1', channelId: 'workspace:A1:T1' },
+    },
+  });
+  renderPage(
+    <Link
+      api={api}
+      accountLabel="alice@example.com"
+      principalKey="tenant:user-a"
+      ticket="ticket"
+    />,
+  );
+  expect(
+    await screen.findByRole('link', { name: 'com_ui_channel_link_open_slack' }),
+  ).toHaveAttribute('href', 'slack://open?team=T1');
 });

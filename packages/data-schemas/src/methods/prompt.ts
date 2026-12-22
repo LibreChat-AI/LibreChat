@@ -22,6 +22,7 @@ import { markPromptCleanup, untrackInstalls } from './installs';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
+import { purgeByTenant } from './usageScope';
 import logger from '~/config/winston';
 
 export interface PromptDeps {
@@ -197,9 +198,13 @@ export function createPromptMethods(
   const { detachListingSources } = createListingMethods(mongoose);
 
   /** Detach sources while the group is still reachable and queue cleanup for installed copies. */
-  async function prepareGroupDeletion(ids: Array<string | Types.ObjectId>): Promise<void> {
+  async function prepareGroupDeletion(ids: Array<string | Types.ObjectId>) {
     await detachListingSources(ResourceType.PROMPTGROUP, ids);
     await markPromptCleanup(mongoose, ids);
+    const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
+    return PromptGroup.find({ _id: { $in: ids } })
+      .select('tenantId')
+      .lean();
   }
 
   /**
@@ -370,9 +375,10 @@ export function createPromptMethods(
     const query: Record<string, unknown> = { _id };
     const groupQuery: Record<string, unknown> = { groupId: new ObjectId(_id) };
 
-    await prepareGroupDeletion([_id]);
+    const sources = await prepareGroupDeletion([_id]);
     const response = await PromptGroup.deleteOne(query);
     const deleted = (response?.deletedCount ?? 0) > 0;
+    if (deleted) await purgeByTenant(mongoose, 'prompt', sources);
 
     await Prompt.deleteMany(groupQuery);
     await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [_id]);
@@ -1026,8 +1032,9 @@ export function createPromptMethods(
     }
 
     if (remainingPrompts.length === 0) {
-      await prepareGroupDeletion([groupId]);
+      const sources = await prepareGroupDeletion([groupId]);
       await PromptGroup.deleteOne({ _id: groupId });
+      await purgeByTenant(mongoose, 'prompt', sources);
       await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [groupId]);
       try {
         await deps.removeAllPermissions({
@@ -1104,9 +1111,10 @@ export function createPromptMethods(
       }
 
       /** ACL entries are the retry discovery key for sole-owned groups, so they go last. */
-      await prepareGroupDeletion(allGroupIdsToDelete);
+      const sources = await prepareGroupDeletion(allGroupIdsToDelete);
       await Prompt.deleteMany({ groupId: { $in: allGroupIdsToDelete } });
       await PromptGroup.deleteMany({ _id: { $in: allGroupIdsToDelete } });
+      await purgeByTenant(mongoose, 'prompt', sources);
       await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, allGroupIdsToDelete);
       await AclEntry.deleteMany({
         resourceType: ResourceType.PROMPTGROUP,

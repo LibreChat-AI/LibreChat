@@ -385,6 +385,223 @@ test('a shared chat names an artifact and gives away nothing of it', async ({ pa
   });
 });
 
+test('a shared chat opens the artifacts that were shared with it, for as long as they are', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const title = 'Shared report';
+  await withAuthor(page, async (token) => {
+    const files = [{ path: 'index.html', content: heading('For everyone') }];
+    await sendMessageAndWaitForCompletion(
+      page,
+      callPrompt('create_artifact', { title, kind: 'html', files }),
+    );
+    const { artifactId } = await published(page, token, title);
+    const conversationId = new URL(page.url()).pathname.split('/').pop();
+
+    await page.getByRole('button', { name: 'Chat options' }).click();
+    await page.getByTestId('share-conversation-menu-item').click();
+    const dialog = page.getByRole('dialog', { name: 'Share chat' });
+    const choice = dialog.getByRole('switch', { name: 'Include artifacts (1)' });
+    await expect(choice).not.toBeChecked();
+    await choice.click();
+    const [created] = await Promise.all([
+      page.waitForResponse(
+        (one) =>
+          one.request().method() === 'POST' && one.url().endsWith(`/api/share/${conversationId}`),
+      ),
+      dialog.getByRole('button', { name: 'Create a shared link' }).click(),
+    ]);
+    const { shareId }: { shareId: string } = await created.json();
+
+    /** Whoever continues the chat gets a copy of it, and no artifact. */
+    const copy = await requestJson<{ messages: { isCreatedByUser: boolean }[] }>(page, {
+      path: `/api/share/${shareId}/fork`,
+      token,
+      method: 'POST',
+      body: {},
+    });
+    const answers = copy.messages.filter(({ isCreatedByUser }) => !isCreatedByUser);
+    expect(JSON.stringify(answers)).not.toContain(artifactId);
+
+    const visitor = await browser.newContext({ storageState: undefined });
+    try {
+      const visit = await visitor.newPage();
+      await visit.goto(new URL(`/share/${shareId}`, page.url()).href);
+      const opens = visit.getByRole('button', { name: new RegExp(`${title}.*Version 1`) });
+      await opens.click();
+      const shown = visit.getByRole('dialog', { name: title });
+      const inside = shown.frameLocator('iframe[src]').frameLocator('iframe');
+      await expect(inside.locator('h1')).toHaveText('For everyone');
+      const { violations } = await new AxeBuilder({ page: visit })
+        .include('[role="dialog"]')
+        .exclude('iframe')
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+        .analyze();
+      expect(violations.map(({ id }) => id)).toEqual([]);
+      await shown.getByRole('button', { name: 'Close' }).click();
+      await expect(shown).toHaveCount(0);
+      await expect(opens).toBeFocused();
+
+      /** An update that does not ask for them takes them back, also from a page that is open. */
+      await requestJson(page, {
+        path: `/api/share/${shareId}`,
+        token,
+        method: 'PATCH',
+        body: {},
+      });
+      await opens.click();
+      await expect(shown.getByText('No longer available.')).toBeVisible();
+      await visit.reload();
+      await expect(visit.getByText('Not shared with this chat.')).toBeVisible();
+      await expect(opens).toHaveCount(0);
+    } finally {
+      await visitor.close();
+    }
+  });
+});
+
+test('a visitor opens a public link without an account, until it is withdrawn', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const title = 'Public report';
+  await withAuthor(page, async () => {
+    const files = [{ path: 'index.html', content: heading('In public') }];
+    await sendMessageAndWaitForCompletion(
+      page,
+      callPrompt('create_artifact', { title, kind: 'html', files }),
+    );
+    await panel(page, title)
+      .getByRole('button', { name: /^Share/ })
+      .click();
+    const section = page.getByRole('region', { name: 'Anyone with the link' });
+    await section.getByRole('button', { name: 'Make public link' }).click();
+    const address = await section.getByRole('textbox', { name: 'Public address' }).inputValue();
+
+    const visitor = await browser.newContext({ storageState: undefined });
+    try {
+      const visit = await visitor.newPage();
+      await visit.goto(address);
+      await expect(visit.getByRole('heading', { name: title })).toBeVisible();
+      const inside = visit.frameLocator('iframe[src]').frameLocator('iframe');
+      await expect(inside.locator('h1')).toHaveText('In public');
+
+      await section.getByRole('button', { name: 'Withdraw link' }).click();
+      await section
+        .getByRole('group', { name: 'Withdraw link' })
+        .getByRole('button', { name: 'Withdraw', exact: true })
+        .click();
+      await expect(section.getByRole('button', { name: 'Make public link' })).toBeVisible();
+      /** A server remembers what a link answered for up to 30 seconds, so that is the promise. */
+      await expect(async () => {
+        await visit.reload();
+        await expect(visit.getByText('This link does not work any more.')).toBeVisible({
+          timeout: 3_000,
+        });
+      }).toPass({ timeout: 40_000 });
+    } finally {
+      await visitor.close();
+    }
+  });
+});
+
+test('a person changes a file of an artifact, and that is its next version', async ({ page }) => {
+  test.setTimeout(120_000);
+  const title = 'Edited report';
+  await withAuthor(page, async () => {
+    const files = [{ path: 'index.html', content: heading('By the agent') }];
+    await sendMessageAndWaitForCompletion(
+      page,
+      callPrompt('create_artifact', { title, kind: 'html', files }),
+    );
+    const shown = panel(page, title);
+    await shown.getByRole('button', { name: 'Show Code' }).click();
+    await shown.getByRole('button', { name: 'Edit index.html' }).click();
+    await shown.getByRole('textbox', { name: 'Text of index.html' }).fill(heading('By a person'));
+    await expect(shown.getByText('1 file changed')).toBeVisible();
+    await shown.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(shown.getByRole('button', { name: 'Version 2' })).toBeVisible();
+    await expect(content(page, title).locator('h1')).toHaveText('By a person');
+  });
+});
+
+test('a React artifact is built from its sources, and only they are shown as its code', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const title = 'Stock board';
+  const app = (text: string) => `export default function App() {\n  return <h1>${text}</h1>;\n}\n`;
+  const heading = content(page, title).locator('h1');
+  await withAuthor(page, async () => {
+    const write = (source: string) =>
+      callPrompt('create_artifact', {
+        title,
+        kind: 'react',
+        files: [{ path: 'App.tsx', content: source }],
+      });
+    /** The agent hears that nothing was saved, and the person sees it. */
+    const faulty = `import axios from 'axios';\n${app('Stock')}`;
+    await sendMessageAndWaitForCompletion(page, write(faulty));
+    const chat = messagesView(page);
+    await expect(chat.getByText('E2E create_artifact refused: build_failed')).toBeVisible();
+    await expect(chat.getByText('not saved, it does not build')).toBeVisible();
+
+    await sendMessageAndWaitForCompletion(page, write(app('Stock')));
+    await expect(heading).toHaveText('Stock');
+    await expect(heading).toHaveCSS('color', 'rgb(1, 2, 3)');
+
+    /** A person's change goes through the same build, which leads them to the line it refuses. */
+    const shown = panel(page, title);
+    await shown.getByRole('button', { name: 'Show Code' }).click();
+    await shown.getByRole('button', { name: 'Edit App.tsx' }).click();
+    const field = shown.getByRole('textbox', { name: 'Text of App.tsx' });
+    await field.fill(faulty);
+    await shown.getByRole('button', { name: 'Save', exact: true }).click();
+    const place = shown.getByRole('alert').getByRole('button', { name: 'App.tsx, line 1' });
+    await place.click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(faulty);
+    await field.fill(app('Full stock'));
+    await shown.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(shown.getByRole('button', { name: 'Version 2' })).toBeVisible();
+    await expect(heading).toHaveText('Full stock');
+
+    /** Someone with the public link gets the page and cannot load its source code. */
+    await shown.getByRole('button', { name: /^Share/ }).click();
+    const section = page.getByRole('region', { name: 'Anyone with the link' });
+    await expect(section.getByText('not its source code')).toBeVisible();
+    await section.getByRole('button', { name: 'Make public link' }).click();
+    const address = await section.getByRole('textbox', { name: 'Public address' }).inputValue();
+    const visitor = await browser.newContext({ storageState: undefined });
+    try {
+      const visit = await visitor.newPage();
+      const loaded: string[] = [];
+      visit.on('response', (response) => {
+        if (/\/index\.js$/.test(response.url())) loaded.push(response.url());
+      });
+      await visit.goto(address);
+      const inside = visit.frameLocator('iframe[src]').frameLocator('iframe');
+      await expect(inside.locator('h1')).toHaveText('Full stock');
+      expect(loaded).toHaveLength(1);
+      /** Only a browser resolves every name below `localhost`, so the name is sent along. */
+      const statusOf = async (file: string) => {
+        const url = new URL(loaded[0].replace(/index\.js$/, file));
+        const { host } = url;
+        url.hostname = 'localhost';
+        return (await visitor.request.get(url.href, { headers: { host } })).status();
+      };
+      expect(await statusOf('index.js')).toBe(200);
+      expect(await statusOf('App.tsx')).toBe(404);
+    } finally {
+      await visitor.close();
+    }
+  });
+});
+
 test('another person has an artifact only for as long as it is shared', async ({
   page,
   baseURL,
@@ -552,6 +769,29 @@ test('the address of an artifact leads through the sign-in to the version it nam
     await expect(visitor).toHaveURL(`/a/${artifact.artifactId}?v=2`);
     await expect(main.getByRole('button', { name: 'Ask for a change' })).toHaveCount(0);
 
+    /** Whoever may only look can go on with a copy, which is theirs and leaves the source alone. */
+    await main.getByRole('button', { name: `Options for ${title}` }).press('Enter');
+    await visitor.getByRole('menuitem', { name: 'Make a copy' }).press('Enter');
+    const copy = visitor.getByRole('main', { name: `Copy of ${title}` });
+    await expect(copy).toBeVisible();
+    await expect(copy.frameLocator('iframe[src]').frameLocator('iframe').locator('h1')).toHaveText(
+      'Full year',
+    );
+    await expect(copy.getByRole('button', { name: 'Ask for a change' })).toBeVisible();
+    await expect(visitor).not.toHaveURL(new RegExp(artifact.artifactId));
+    await copy.getByRole('button', { name: `Options for Copy of ${title}` }).press('Enter');
+    /** The menu is visible before it focuses its first item, which would take the key instead. */
+    await expect(visitor.getByRole('menuitem').first()).toBeFocused();
+    await visitor.getByRole('menuitem', { name: 'Edit details' }).press('Enter');
+    await expect(
+      visitor.getByRole('dialog').getByRole('link', { name: `Copied from ${title}` }),
+    ).toHaveAttribute('href', `/a/${artifact.artifactId}`);
+    const source = await requestJson<{ artifact: { currentVersion: number } }>(page, {
+      path,
+      token,
+    });
+    expect(source.artifact.currentVersion).toBe(2);
+
     await page.goto(`/a/${artifact.artifactId}?v=2`);
     const own = page.getByRole('main', { name: title });
     await own.getByRole('button', { name: 'Ask for a change' }).press('Enter');
@@ -625,7 +865,8 @@ test('a person finds, renames, archives and deletes artifacts with the keyboard'
     const choose = async (name: string, action: string) => {
       await options(name).press('Enter');
       const item = page.getByRole('menuitem', { name: action });
-      await expect(page.getByRole('menu')).toBeVisible();
+      /** The menu is visible before it focuses its first item, which would take the key instead. */
+      await expect(page.getByRole('menuitem').first()).toBeFocused();
       await item.press('Enter');
     };
     await choose(title, 'Edit details');

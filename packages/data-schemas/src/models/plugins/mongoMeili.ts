@@ -35,6 +35,7 @@ interface MongoMeiliOptions {
   mongoose: typeof import('mongoose');
   syncBatchSize?: number;
   syncDelayMs?: number;
+  taskWaitTimeoutMs?: number;
   /** Documents carrying this path remain in MongoDB but are excluded from search. */
   excludeFromIndexPath?: string;
 }
@@ -146,6 +147,9 @@ const explicitTemporaryFlagKey = 'meiliExplicitTemporaryFlag';
 const previouslyIndexedFlagKey = 'meiliPreviouslyIndexed';
 const meiliCleanupVersion = 1;
 const meiliRequestTimeoutMs = 10_000;
+const meiliDefaultTaskWaitTimeoutMs = 60_000;
+const meiliTaskWaitIntervalMs = 100;
+const meiliTaskWaitMaxIntervalMs = 1_000;
 const meiliWriteMaxAttempts = 3;
 const meiliRetryBaseDelayMs = 250;
 const meiliVersionReconcileMaxAttempts = 3;
@@ -155,16 +159,117 @@ const expiryField = '_retentionExpiresAt';
 const ownerlessFilter = 'user NOT EXISTS OR user IS NULL OR user IS EMPTY';
 const completeDetachedOperation: CallbackWithoutResultAndOptionalError = () => undefined;
 
+class MeiliTaskFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MeiliTaskFailedError';
+  }
+}
+
+const isMeiliTimeoutError = (error: unknown): boolean =>
+  (typeof MeiliSearchTimeOutError === 'function' && error instanceof MeiliSearchTimeOutError) ||
+  (error instanceof Error && error.name === 'MeiliSearchTimeOutError');
+
+const parsePositiveInt = (value: unknown): number | undefined => {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return undefined;
+  }
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+};
+
+const getTaskWaitTimeoutMs = (overrideMs?: number): number =>
+  parsePositiveInt(overrideMs) ??
+  parsePositiveInt(process.env.MEILI_TASK_WAIT_TIMEOUT_MS) ??
+  meiliDefaultTaskWaitTimeoutMs;
+
+const createTaskTimeoutError = (timeoutMs: number, taskUid: number): Error => {
+  const message = `timeout of ${timeoutMs}ms has exceeded on process ${taskUid} when waiting a task to be resolved.`;
+  if (typeof MeiliSearchTimeOutError === 'function') {
+    return new MeiliSearchTimeOutError(message);
+  }
+  const error = new Error(message);
+  error.name = 'MeiliSearchTimeOutError';
+  return error;
+};
+
+const waitForMeiliTask = async (
+  client: MeiliSearch,
+  taskUid: number,
+  timeoutMs: number,
+): Promise<Awaited<ReturnType<MeiliSearch['waitForTask']>>> => {
+  const startedAt = Date.now();
+  let accountedMs = 0;
+  let intervalMs = meiliTaskWaitIntervalMs;
+  let chunks = 0;
+
+  while (true) {
+    const elapsedMs = Math.max(Date.now() - startedAt, accountedMs);
+    const remainingMs = timeoutMs - elapsedMs;
+    if (remainingMs <= 0) {
+      throw createTaskTimeoutError(timeoutMs, taskUid);
+    }
+
+    const chunkTimeoutMs = Math.min(remainingMs, meiliRequestTimeoutMs);
+    chunks += 1;
+    try {
+      return await client.waitForTask(taskUid, {
+        timeOutMs: chunkTimeoutMs,
+        intervalMs: Math.min(intervalMs, chunkTimeoutMs),
+      });
+    } catch (error) {
+      if (!isMeiliTimeoutError(error)) {
+        throw error;
+      }
+      accountedMs = Math.max(Date.now() - startedAt, accountedMs + chunkTimeoutMs);
+      if (accountedMs >= timeoutMs) {
+        throw chunks === 1 ? error : createTaskTimeoutError(timeoutMs, taskUid);
+      }
+      intervalMs = Math.min(intervalMs * 2, meiliTaskWaitMaxIntervalMs);
+    }
+  }
+};
+
 const retryDetachedMeiliWrite = async (
-  operation: () => Promise<unknown>,
+  submit: () => Promise<{ taskUid: number } | null>,
+  wait: (taskUid: number) => Promise<void>,
   context: string,
 ): Promise<void> => {
   let lastError: unknown;
   for (let attempt = 0; attempt < meiliWriteMaxAttempts; attempt++) {
+    let enqueued: { taskUid: number } | null;
     try {
-      await operation();
+      enqueued = await submit();
+    } catch (error) {
+      lastError = error;
+      if (attempt + 1 < meiliWriteMaxAttempts) {
+        logger.warn(`${context} Retrying detached Meili write`, error);
+        await new Promise((resolve) =>
+          setTimeout(resolve, meiliRetryBaseDelayMs * Math.pow(2, attempt)),
+        );
+        continue;
+      }
+      throw lastError;
+    }
+
+    if (enqueued == null) {
+      return;
+    }
+
+    try {
+      await wait(enqueued.taskUid);
       return;
     } catch (error) {
+      if (!(error instanceof MeiliTaskFailedError)) {
+        throw error;
+      }
       lastError = error;
       if (attempt + 1 < meiliWriteMaxAttempts) {
         logger.warn(`${context} Retrying detached Meili write`, error);
@@ -354,6 +459,7 @@ const createMeiliMongooseModel = ({
   attributesToIndex,
   primaryKey,
   syncOptions,
+  taskWaitTimeoutMs,
   runDetachedMeiliOperation,
   getOperationKey,
 }: {
@@ -367,6 +473,7 @@ const createMeiliMongooseModel = ({
   attributesToIndex: string[];
   primaryKey: string;
   syncOptions: { batchSize: number; delayMs: number };
+  taskWaitTimeoutMs?: number;
   runDetachedMeiliOperation: ReturnType<typeof createDetachedMeiliRunner>;
   getOperationKey: (doc: DocumentWithMeiliIndex) => string;
 }) => {
@@ -386,13 +493,33 @@ const createMeiliMongooseModel = ({
   ].join(' ');
   let expiryReady = false;
 
-  const waitForTask = async (taskUid: number): Promise<void> => {
-    const task = await client.waitForTask(taskUid, {
-      timeOutMs: meiliRequestTimeoutMs,
-      intervalMs: 100,
-    });
-    if (task.status !== 'succeeded') {
-      throw new Error(`Meili cleanup task ${taskUid} ended with ${task.status}`);
+  const waitForTask = async (
+    taskUid: number,
+    options: {
+      label?: string;
+      timeoutMs?: number;
+      ignoreIndexNotFound?: boolean;
+    } = {},
+  ): Promise<void> => {
+    const {
+      label = 'Meili cleanup task',
+      timeoutMs = getTaskWaitTimeoutMs(taskWaitTimeoutMs),
+      ignoreIndexNotFound = false,
+    } = options;
+    try {
+      const task = await waitForMeiliTask(client, taskUid, timeoutMs);
+      const taskError = task.error as MeiliSearchErrorInfo | null | undefined;
+      if (
+        task.status !== 'succeeded' &&
+        !(ignoreIndexNotFound && taskError?.code === 'index_not_found')
+      ) {
+        throw new MeiliTaskFailedError(`${label} ${taskUid} ended with ${task.status}`);
+      }
+    } catch (error) {
+      if (ignoreIndexNotFound && (error as { code?: string })?.code === 'index_not_found') {
+        return;
+      }
+      throw error;
     }
   };
 
@@ -449,10 +576,12 @@ const createMeiliMongooseModel = ({
     return primaryKey === 'conversationId' && raw.includes('|') ? raw.replace(/\|/g, '--') : raw;
   };
 
-  const deleteDocumentAndWait = async (doc: DocumentWithMeiliIndex): Promise<void> => {
-    const deletion = await index.deleteDocument(getMeiliDocumentId(doc));
-    await waitForTask(deletion.taskUid);
-  };
+  const retryDeleteDocument = (doc: DocumentWithMeiliIndex, context: string): Promise<void> =>
+    retryDetachedMeiliWrite(
+      () => index.deleteDocument(getMeiliDocumentId(doc)),
+      (taskUid) => waitForTask(taskUid),
+      context,
+    );
 
   /**
    * Submit a versioned snapshot and acknowledge only the MongoDB write that
@@ -473,10 +602,7 @@ const createMeiliMongooseModel = ({
       }
 
       if (isNonIndexable(doc)) {
-        await retryDetachedMeiliWrite(
-          () => deleteDocumentAndWait(doc),
-          '[mongoMeili] Failed to remove a non-indexable document.',
-        );
+        await retryDeleteDocument(doc, '[mongoMeili] Failed to remove a non-indexable document.');
         // eslint-disable-next-line no-restricted-syntax -- versioned internal bookkeeping must not re-enter document middleware
         const cleanup = await doc.collection.updateOne(
           { _id: doc._id as Types.ObjectId, _meiliIndexVersion: version },
@@ -494,20 +620,14 @@ const createMeiliMongooseModel = ({
           // A merge must clear the old deadline when the row becomes permanent.
           object[expiryField] = null;
         }
-        await retryDetachedMeiliWrite(async () => {
-          const enqueued =
+        await retryDetachedMeiliWrite(
+          () =>
             mode === 'update'
               ? index.updateDocuments([object], { primaryKey })
-              : index.addDocuments([object], { primaryKey });
-          const task = await enqueued;
-          const completedTask = await client.waitForTask(task.taskUid, {
-            timeOutMs: meiliRequestTimeoutMs,
-            intervalMs: 100,
-          });
-          if (completedTask.status !== 'succeeded') {
-            throw new Error(`Meili write task ${task.taskUid} ended with ${completedTask.status}`);
-          }
-        }, '[mongoMeili] Failed to submit a document to Meili.');
+              : index.addDocuments([object], { primaryKey }),
+          (taskUid) => waitForTask(taskUid, { label: 'Meili write task' }),
+          '[mongoMeili] Failed to submit a document to Meili.',
+        );
         // eslint-disable-next-line no-restricted-syntax -- versioned internal bookkeeping must not re-enter document middleware
         const acknowledgement = await doc.collection.updateOne(
           { _id: doc._id as Types.ObjectId, _meiliIndexVersion: version },
@@ -526,8 +646,8 @@ const createMeiliMongooseModel = ({
 
       const latestDoc = await loadLatestDocument(doc);
       if (!latestDoc) {
-        await retryDetachedMeiliWrite(
-          () => deleteDocumentAndWait(doc),
+        await retryDeleteDocument(
+          doc,
           '[mongoMeili] Failed to remove a concurrently deleted document.',
         );
         return;
@@ -565,8 +685,8 @@ const createMeiliMongooseModel = ({
         async () => {
           const latestDoc = await loadLatestDocument(doc);
           if (!latestDoc) {
-            await retryDetachedMeiliWrite(
-              () => deleteDocumentAndWait(doc),
+            await retryDeleteDocument(
+              doc,
               '[mongoMeili] Failed to remove a concurrently deleted document.',
             );
             return;
@@ -632,25 +752,20 @@ const createMeiliMongooseModel = ({
 
             if (nonIndexableDocs.length > 0) {
               const deleteIds = nonIndexableDocs.map((doc) => getMeiliDocumentId(doc));
-              await retryDetachedMeiliWrite(async () => {
-                try {
-                  const deletion = await index.deleteDocuments(deleteIds);
-                  const task = await client.waitForTask(deletion.taskUid, {
-                    timeOutMs: meiliRequestTimeoutMs,
-                    intervalMs: 100,
-                  });
-                  const taskError = task.error as MeiliSearchErrorInfo | null;
-                  if (task.status !== 'succeeded' && taskError?.code !== 'index_not_found') {
-                    throw new Error(
-                      `Meili cleanup task ${deletion.taskUid} ended with ${task.status}`,
-                    );
-                  }
-                } catch (error) {
-                  if ((error as { code?: string })?.code !== 'index_not_found') {
+              await retryDetachedMeiliWrite(
+                async () => {
+                  try {
+                    return await index.deleteDocuments(deleteIds);
+                  } catch (error) {
+                    if ((error as { code?: string })?.code === 'index_not_found') {
+                      return null;
+                    }
                     throw error;
                   }
-                }
-              }, '[mongoMeili] Failed to remove non-indexable bulk documents.');
+                },
+                (taskUid) => waitForTask(taskUid, { ignoreIndexNotFound: true }),
+                '[mongoMeili] Failed to remove non-indexable bulk documents.',
+              );
               const nonIndexableIds = nonIndexableDocs.map((doc) => doc._id as Types.ObjectId);
               // eslint-disable-next-line no-restricted-syntax -- versioned internal bookkeeping must not re-enter document middleware
               const cleanup = await this.collection.updateMany(
@@ -667,18 +782,11 @@ const createMeiliMongooseModel = ({
 
             if (indexableDocs.length > 0) {
               const objects = indexableDocs.map((doc) => doc.preprocessObjectForIndex!());
-              await retryDetachedMeiliWrite(async () => {
-                const task = await index.addDocuments(objects, { primaryKey });
-                const completedTask = await client.waitForTask(task.taskUid, {
-                  timeOutMs: meiliRequestTimeoutMs,
-                  intervalMs: 100,
-                });
-                if (completedTask.status !== 'succeeded') {
-                  throw new Error(
-                    `Meili write task ${task.taskUid} ended with ${completedTask.status}`,
-                  );
-                }
-              }, '[mongoMeili] Failed to submit bulk documents to Meili.');
+              await retryDetachedMeiliWrite(
+                () => index.addDocuments(objects, { primaryKey }),
+                (taskUid) => waitForTask(taskUid, { label: 'Meili write task' }),
+                '[mongoMeili] Failed to submit bulk documents to Meili.',
+              );
               const indexableIds = indexableDocs.map((doc) => doc._id as Types.ObjectId);
               // eslint-disable-next-line no-restricted-syntax -- versioned internal bookkeeping must not re-enter document middleware
               const acknowledgement = await this.collection.updateMany(
@@ -953,15 +1061,7 @@ const createMeiliMongooseModel = ({
           (doc: Record<string, unknown>) => doc[primaryKey],
         );
         const deletion = await index.deleteDocuments(pendingIds.map(String));
-        const deletionTask = await client.waitForTask(deletion.taskUid, {
-          timeOutMs: 10000,
-          intervalMs: 100,
-        });
-        if (deletionTask.status !== 'succeeded') {
-          throw new Error(
-            `Meili cleanup task ${deletion.taskUid} ended with ${deletionTask.status}`,
-          );
-        }
+        await waitForTask(deletion.taskUid);
         await this.updateMany(
           { ...excludedIndexedQuery, [primaryKey]: { $in: pendingIds } },
           {
@@ -1019,15 +1119,7 @@ const createMeiliMongooseModel = ({
           const toDelete = meiliIds.filter((id) => !existingIds.has(id));
           if (toDelete.length > 0) {
             const deletion = await index.deleteDocuments(toDelete.map(String));
-            const deletionTask = await client.waitForTask(deletion.taskUid, {
-              timeOutMs: 10000,
-              intervalMs: 100,
-            });
-            if (deletionTask.status !== 'succeeded') {
-              throw new Error(
-                `Meili cleanup task ${deletion.taskUid} ended with ${deletionTask.status}`,
-              );
-            }
+            await waitForTask(deletion.taskUid);
             await this.updateMany(
               { [primaryKey]: { $in: toDelete } },
               {
@@ -1073,7 +1165,7 @@ const createMeiliMongooseModel = ({
             const update = await index.updateSettings({
               filterableAttributes: [...fields, ...missing],
             });
-            await waitForTask(update.taskUid);
+            await waitForTask(update.taskUid, { timeoutMs: meiliRequestTimeoutMs });
           }
           expiryReady = true;
         }
@@ -1090,7 +1182,7 @@ const createMeiliMongooseModel = ({
         const deletion = await index.deleteDocuments({
           filter: `${due} AND ${primaryKey} IN [${ids.map((id) => JSON.stringify(id)).join(',')}]`,
         });
-        await waitForTask(deletion.taskUid);
+        await waitForTask(deletion.taskUid, { timeoutMs: meiliRequestTimeoutMs });
       } catch (error) {
         expiryReady = false;
         if ((error as { code?: string }).code !== 'index_not_found') throw error;
@@ -1183,15 +1275,7 @@ const createMeiliMongooseModel = ({
         const orphans = ids.filter((id) => !owned.has(id));
         if (orphans.length > 0) {
           const deletion = await index.deleteDocuments(orphans);
-          const deletionTask = await client.waitForTask(deletion.taskUid, {
-            timeOutMs: meiliRequestTimeoutMs,
-            intervalMs: 100,
-          });
-          if (deletionTask.status !== 'succeeded') {
-            throw new Error(
-              `Meili cleanup task ${deletion.taskUid} ended with ${deletionTask.status}`,
-            );
-          }
+          await waitForTask(deletion.taskUid);
           deleted += orphans.length;
           expectedTotal -= orphans.length;
           /** A record that became indexable meanwhile may have lost a fresh document. */
@@ -1525,7 +1609,7 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
             logger.info(`[mongoMeili] Successfully created index: ${indexName}`);
           }
         } catch (createError) {
-          if (createError instanceof MeiliSearchTimeOutError) {
+          if (isMeiliTimeoutError(createError)) {
             logger.warn(`[mongoMeili] Timed out waiting for index ${indexName} creation`);
           } else {
             logger.warn(`[mongoMeili] Error creating index ${indexName}:`, createError);
@@ -1602,6 +1686,7 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
       attributesToIndex,
       primaryKey,
       syncOptions,
+      taskWaitTimeoutMs: options.taskWaitTimeoutMs,
       runDetachedMeiliOperation,
       getOperationKey,
     }),

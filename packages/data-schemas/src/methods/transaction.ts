@@ -4,6 +4,7 @@ import type { TCustomConfig } from 'librechat-data-provider';
 import type {
   BalanceReservationRequest,
   BalanceReservationRenewal,
+  BalanceReservationTransfer,
   BalanceReservationRelease,
   BalanceReservationResult,
   IBalancePendingRefill,
@@ -165,6 +166,7 @@ export function createTransactionMethods(
   createTransaction: (_txData: TxData) => Promise<TransactionResult | undefined>;
   reserveBalance: (request: BalanceReservationRequest) => Promise<BalanceReservationResult | null>;
   renewBalanceReservation: (params: BalanceReservationRenewal) => Promise<void>;
+  takeBalanceReservation: (params: BalanceReservationTransfer) => Promise<boolean>;
   releaseBalanceReservation: (params: BalanceReservationRelease) => Promise<void>;
   createStructuredTransaction: (_txData: TxData) => Promise<TransactionResult | undefined>;
   getUserUsageSummary: (params: {
@@ -689,6 +691,25 @@ export function createTransactionMethods(
     );
   }
 
+  /**
+   * Gives an in-flight reservation to another holder, under a new id and expiry. Resolves to
+   * `false` when it was released, pruned or taken over before.
+   */
+  async function takeBalanceReservation({
+    user,
+    reservationId,
+    nextId,
+    expiresAt,
+  }: BalanceReservationTransfer): Promise<boolean> {
+    const Balance = mongoose.models.Balance as Model<IBalance>;
+    const { matchedCount } = await Balance.updateOne(
+      { user, 'reservations.id': reservationId },
+      { $set: { 'reservations.$[held].id': nextId, 'reservations.$[held].expiresAt': expiresAt } },
+      { arrayFilters: [{ 'held.id': reservationId }] },
+    );
+    return matchedCount === 1;
+  }
+
   /** Releases an in-flight reservation; releasing an unknown or already pruned id is a no-op. */
   async function releaseBalanceReservation({
     user,
@@ -989,6 +1010,7 @@ export function createTransactionMethods(
     createTransaction,
     reserveBalance,
     renewBalanceReservation,
+    takeBalanceReservation,
     releaseBalanceReservation,
     createStructuredTransaction,
     getUserUsageSummary,

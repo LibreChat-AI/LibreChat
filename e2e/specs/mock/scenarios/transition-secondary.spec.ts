@@ -19,6 +19,7 @@ const PNG_1X1 = Buffer.from(
 const SVG_IMG = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#2563eb"/><circle cx="60" cy="60" r="34" fill="#f8fafc"/></svg>`;
 
 const SHAREPOINT_ORIGIN = 'https://contoso.sharepoint.example';
+/** SharePoint's picker page: it reports its page loaded, then picks two files, when the test says. */
 const SHAREPOINT_PICKER_HTML = `<!doctype html><html><body><script>
   const options = JSON.parse(new URLSearchParams(location.search).get('filePicker'));
   const channel = new MessageChannel();
@@ -27,23 +28,23 @@ const SHAREPOINT_PICKER_HTML = `<!doctype html><html><body><script>
     options.messaging.origin,
     [channel.port2],
   );
-  channel.port1.onmessage = (event) => {
-    const message = event.data;
-    if (message.type === 'activate') {
-      channel.port1.postMessage({
-        type: 'command',
-        id: 'pick-1',
-        data: {
-          command: 'pick',
-          items: [
-            { id: 'sp-1', name: 'Quarterly-Report.pdf', size: 1200, driveId: 'drv-1', downloadUrl: 'https://graph.microsoft.com/v1.0/drives/drv-1/items/sp-1/content' },
-            { id: 'sp-2', name: 'Architecture-Notes.pdf', size: 2400, driveId: 'drv-1', downloadUrl: 'https://graph.microsoft.com/v1.0/drives/drv-1/items/sp-2/content' },
-          ],
-        },
-      });
-    }
-  };
+  window.reportLoaded = () =>
+    channel.port1.postMessage({ type: 'notification', data: { notification: 'page-loaded' } });
+  window.pick = () =>
+    channel.port1.postMessage({
+      type: 'command',
+      id: 'pick-1',
+      data: {
+        command: 'pick',
+        items: [
+          { id: 'sp-1', name: 'Quarterly-Report.pdf', size: 1200, driveId: 'drv-1', downloadUrl: 'https://graph.microsoft.com/v1.0/drives/drv-1/items/sp-1/content' },
+          { id: 'sp-2', name: 'Architecture-Notes.pdf', size: 2400, driveId: 'drv-1', downloadUrl: 'https://graph.microsoft.com/v1.0/drives/drv-1/items/sp-2/content' },
+        ],
+      },
+    });
 </script></body></html>`;
+
+type SharePointPage = Window & { reportLoaded: () => void; pick: () => void };
 
 test('Web Sources, Account Settings, and Bookmark delete confirmation avoid transition-all and honor reduced motion @scenario:secondary-web-sources-and-controls-motion', async ({
   page,
@@ -454,7 +455,7 @@ test('VariableForm floating label and CopyLink use composited/narrow transitions
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
-test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geometry, bidi, and accessibility @scenario:secondary-mcp-oauth-and-sharepoint-progress-motion', async ({
+test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve geometry and accessibility @scenario:secondary-mcp-oauth-and-sharepoint-picker-motion', async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -515,7 +516,8 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
   const serverCard = page.getByRole('listitem').filter({ hasText: 'QA OAuth Server' }).first();
   await expect(serverCard).toBeVisible({ timeout: 10000 });
   await serverCard.hover();
-  await serverCard.getByRole('button', { name: 'Connect', exact: true }).click();
+  await serverCard.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('menuitem', { name: 'Connect', exact: true }).click();
 
   const oauthDialog = page.getByRole('dialog', { name: `Connect ${serverName}`, exact: true });
   await expect(oauthDialog).toBeVisible({ timeout: 10000 });
@@ -559,7 +561,7 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
   expect((await readQrGrid())?.tp).toBe('none');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-  // 2. SharePointPickerDialog download progress bar in LTR, RTL, and reduced motion
+  // 2. SharePointPickerDialog fades from its outline to the picker, then adds the picked files
   let releaseSecond!: () => void;
   const secondFileGate = new Promise<void>((resolve) => {
     releaseSecond = resolve;
@@ -573,6 +575,7 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
       json: {
         ...config,
         sharePointFilePickerEnabled: true,
+        openidReuseTokens: true,
         sharePointBaseUrl: SHAREPOINT_ORIGIN,
         sharePointPickerGraphScope: 'Files.Read.All',
         sharePointPickerSharePointScope: `${SHAREPOINT_ORIGIN}/.default`,
@@ -599,24 +602,16 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
   );
   await page.route('**/api/auth/sharepoint-download*', async (route) => {
     const url = new URL(route.request().url());
-    if (url.searchParams.get('itemId') === 'sp-1') {
-      return route.fulfill({
-        status: 200,
-        headers: {
-          'content-disposition': 'attachment',
-          'x-sharepoint-content-type': 'application/pdf',
-        },
-        body: Buffer.from('%PDF-1.4\n1'),
-      });
+    if (url.searchParams.get('itemId') !== 'sp-1') {
+      await secondFileGate;
     }
-    await secondFileGate;
     return route.fulfill({
       status: 200,
       headers: {
         'content-disposition': 'attachment',
         'x-sharepoint-content-type': 'application/pdf',
       },
-      body: Buffer.from('%PDF-1.4\n2'),
+      body: Buffer.from('%PDF-1.4\n1'),
     });
   });
 
@@ -633,70 +628,66 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
       .first()
       .click();
 
-    const progressbar = page.getByRole('progressbar', { name: /Downloading Files/i });
-    await expect(progressbar).toBeVisible({ timeout: 15000 });
-    await expect(progressbar).toHaveAttribute('aria-valuemin', '0');
-    await expect(progressbar).toHaveAttribute('aria-valuemax', '100');
-    await expect(progressbar).toHaveAttribute('aria-valuenow', '50');
-    await expect(page.getByText('50% complete', { exact: true })).toBeVisible();
+    const pickerDialog = page.getByRole('dialog', { name: 'SharePoint', exact: true });
+    const pickerFrame = pickerDialog.locator('iframe[title="SharePoint file picker"]');
+    await expect(pickerFrame).toBeAttached({ timeout: 15000 });
 
-    const readProgress = () =>
-      progressbar.evaluate((track) => {
-        const fill = track.firstElementChild as HTMLElement;
-        const cs = getComputedStyle(fill);
-        const fr = fill.getBoundingClientRect();
-        const tr = track.getBoundingClientRect();
-        const spinner = track.closest('.text-center')?.querySelector('.animate-spin');
+    /** The picker's layer and the outline stacked over it until the picker reports it loaded. */
+    const readLayers = () =>
+      pickerDialog.evaluate((dlg) => {
+        const layer = dlg.querySelector('iframe')?.parentElement;
+        const outline = layer?.nextElementSibling;
+        if (!layer || !outline) {
+          return null;
+        }
+        const read = (el: Element) => {
+          const cs = getComputedStyle(el);
+          return { tp: cs.transitionProperty, visibility: cs.visibility, opacity: cs.opacity };
+        };
         return {
-          tp: cs.transitionProperty,
-          inlineTransform: fill.style.transform,
-          inlineWidth: fill.style.width,
-          fillWidth: Math.round(fr.width),
-          trackWidth: Math.round(tr.width),
-          leftDelta: Math.round(fr.left - tr.left),
-          rightDelta: Math.round(tr.right - fr.right),
-          spinnerAnim: spinner ? getComputedStyle(spinner).animationName : null,
+          picker: read(layer),
+          outline: {
+            ...read(outline),
+            hidden: outline.getAttribute('aria-hidden'),
+            busy: outline.querySelector('[aria-busy="true"]') != null,
+          },
         };
       });
 
-    await expect
-      .poll(async () => {
-        const metrics = await readProgress();
-        return (
-          metrics.trackWidth > 0 &&
-          Math.abs(metrics.fillWidth - metrics.trackWidth / 2) <= 2 &&
-          Math.abs(metrics.leftDelta) <= 1
-        );
-      })
-      .toBe(true);
-    const ltr = await readProgress();
-    expect(ltr.tp).toContain('transform');
-    expect(ltr.tp).not.toBe('all');
-    expect(ltr.inlineTransform).toBe('scaleX(0.5)');
-    expect(ltr.inlineWidth).toBe('');
-    expect(Math.abs(ltr.fillWidth - ltr.trackWidth / 2)).toBeLessThanOrEqual(2);
-    expect(Math.abs(ltr.leftDelta)).toBeLessThanOrEqual(1);
+    const loading = await readLayers();
+    expect(loading?.picker.visibility).toBe('hidden');
+    expect(loading?.outline.busy).toBe(true);
+    expect(loading?.outline.hidden).toBeNull();
+    for (const layer of [loading?.picker, loading?.outline]) {
+      expect(layer?.tp).toContain('opacity');
+      expect(layer?.tp).not.toBe('all');
+    }
 
-    await page.evaluate(() => document.documentElement.setAttribute('dir', 'rtl'));
     await expect
-      .poll(async () => {
-        const metrics = await readProgress();
-        return (
-          Math.abs(metrics.fillWidth - metrics.trackWidth / 2) <= 2 &&
-          Math.abs(metrics.rightDelta) <= 1
-        );
-      })
+      .poll(() => page.frames().some((frame) => frame.url().startsWith(SHAREPOINT_ORIGIN)))
       .toBe(true);
-    const rtl = await readProgress();
-    expect(Math.abs(rtl.fillWidth - rtl.trackWidth / 2)).toBeLessThanOrEqual(2);
-    expect(Math.abs(rtl.rightDelta)).toBeLessThanOrEqual(1);
-    await page.evaluate(() => document.documentElement.removeAttribute('dir'));
+    const sharePoint = page.frames().find((frame) => frame.url().startsWith(SHAREPOINT_ORIGIN));
+    await sharePoint?.waitForFunction(() => 'reportLoaded' in window);
+    await sharePoint?.evaluate(() => (window as unknown as SharePointPage).reportLoaded());
+
+    await expect.poll(async () => (await readLayers())?.outline.visibility).toBe('hidden');
+    const ready = await readLayers();
+    expect(ready?.picker.visibility).toBe('visible');
+    expect(ready?.picker.opacity).toBe('1');
+    expect(ready?.outline.hidden).toBe('true');
+    /** The picker's layer turns visible as the fade starts, so the hand-off lands in the frame. */
+    await expect(pickerFrame).toBeFocused();
 
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    const reduced = await readProgress();
-    expect(reduced.tp).toBe('none');
-    expect(reduced.spinnerAnim).toBe('none');
+    const reduced = await readLayers();
+    expect(reduced?.picker.tp).toBe('none');
+    expect(reduced?.outline.tp).toBe('none');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // Select closes the dialog at once; a file still downloading already has its chip
+    await sharePoint?.evaluate(() => (window as unknown as SharePointPage).pick());
+    await expect(pickerDialog).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Architecture-Notes.pdf' })).toBeVisible();
   } finally {
     releaseSecond();
   }

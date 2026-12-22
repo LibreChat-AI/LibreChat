@@ -3,7 +3,7 @@ import Authz.Model
 /-!
 # Shared-link gate
 
-`decideView` is `createSharedLinkAccessMiddleware` (`packages/api/src/shared-links/access.ts`).
+`decideView` is `createSharedLinkRules` (`packages/api/src/shared-links/access.ts`).
 The share is looked up by its globally unique id under the request's tenant, then system-wide
 when that misses, so a link resolves from any tenant and answers 404 only when it is missing or
 expired. A public grant then admits every signed-in viewer, whatever their tenant ("Share with

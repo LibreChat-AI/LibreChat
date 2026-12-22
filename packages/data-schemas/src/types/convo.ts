@@ -2,11 +2,13 @@ import type {
   CodeApprovalMode,
   CodeEnvironmentMode,
   CodeWorkspaceSelection,
+  TConversationChannel,
   TSubagentThreadLineage,
 } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 import type { ICompactionSemanticIndexProjection } from './compaction';
 import type { ManagedLane } from '~/methods/restoreAdmission';
+import type { IContextEntry } from './context';
 
 export const MAX_AGENT_EVENT_ACTOR_SKILLS = 64;
 export const MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS = 128;
@@ -277,6 +279,8 @@ export interface PlaygroundPublication {
 // @ts-ignore
 export interface IConversation extends Document {
   sessionStarted?: boolean;
+  importState?: 'pending' | 'cleaning';
+  importDigest?: string;
   chatWriteReservations?: string[];
   chatPublishedTickets?: string[];
   chatMembershipRevision?: number;
@@ -341,6 +345,8 @@ export interface IConversation extends Document {
   toolApprovalAllows?: string[];
   /** Last lane branch and head a command reported; server-written only and excluded from reads. */
   laneGit?: IConversationLaneGit;
+  /** Server-written anchor of the conversation's first context segment; excluded from reads. */
+  contextAnchor?: IContextEntry[];
   /** Counter behind `laneGit.seq`; server-written only and excluded from reads. */
   laneGitSeq?: number;
   /** Moves and detaches of the workspace; fences lane reports from an earlier attachment. */
@@ -355,6 +361,8 @@ export interface IConversation extends Document {
   subagentThread?: TSubagentThreadLineage;
   /** Internal execution fence. Excluded from ordinary conversation reads. */
   subagentThreadLease?: ISubagentThreadLease;
+  /** Where a channel run started the conversation. Only the channel service writes it. */
+  channel?: TConversationChannel;
   /** Internal event-source identity. Excluded from ordinary conversation reads. */
   agentEventBinding?: IAgentEventBinding;
   /** Internal event-actor checkpoint head. Excluded from ordinary conversation reads. */

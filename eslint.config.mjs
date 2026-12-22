@@ -25,6 +25,69 @@ const compat = new FlatCompat({
   allConfig: js.configs.all,
 });
 
+/** The agents, tools, skills and subagents of a run are set up by `prepareAgentRun` in packages/api
+ *  for every entry point. An agent set up elsewhere would miss what is added or fixed there. */
+const agentSetupMessage =
+  'Set up the agents of a run with prepareAgentRun() from packages/api instead of initializeAgent().';
+const agentSetupName = {
+  selector: 'Identifier[name="initializeAgent"]',
+  message: agentSetupMessage,
+};
+const runLoopOnly = {
+  selector: 'Identifier[name="createRun"]',
+  message: 'Run an agent with createRunLoop() from @librechat/api instead of createRun().',
+};
+const agentSetupImport = {
+  selector: 'ImportSpecifier[imported.name="initializeAgent"]',
+  message: agentSetupMessage,
+};
+
+/** What completes an agent's instructions, tools and skills is built in packages/api for every
+ *  entry point: `prepareAgentRun`, `completeInstructions`, `readAgentFiles` and `formatTranscript`.
+ *  An API adapter that ran a builder itself would do so for the API alone. */
+const sharedBuilders = [
+  // context and files
+  'applyContextToAgent',
+  'buildAgentInstructions',
+  'buildAgentScopedContext',
+  'buildAgentScopedAttachmentMap',
+  'buildAgentContextAttachmentsByAgentId',
+  'buildTurnScopedAttachmentMap',
+  'extractFileContext',
+  'buildScopedContext',
+  // memories
+  'buildInlineMemoryContext',
+  'buildMemory',
+  'createMemoryReader',
+  'getRequestMemories',
+  'formatMemoryContext',
+  // tools
+  'buildToolSet',
+  'buildRunToolSet',
+  'buildAgentToolContext',
+  'registerMemoryTools',
+  'registerCodeExecutionTools',
+  'registerFileAuthoringTools',
+  // skills
+  'injectSkillPrimes',
+  'injectManualSkillPrimes',
+  'injectSkillCatalog',
+  'resolveSkillCatalog',
+  'resolveManualSkills',
+  'resolveAlwaysApplySkills',
+  'buildSkillPrimeMessage',
+  // MCP
+  'getMCPInstructionsForServers',
+  'createMCPConfigResolver',
+  'prefetchMCPConfig',
+  'resolveMCPServerContext',
+].join('|');
+const sharedBuilderCall = {
+  selector: `CallExpression[callee.name=/^(${sharedBuilders})$/], CallExpression[callee.property.name=/^(${sharedBuilders})$/]`,
+  message:
+    'An API adapter runs only what the API alone does. Add shared context, tool, skill or MCP logic to prepareAgentRun(), completeInstructions(), readAgentFiles() or formatTranscript() in packages/api, which web chat uses too.',
+};
+
 /** Mongoose 9 warns on every query that passes these; `returnDocument` says the same thing. */
 const deprecatedQueryOptions = [
   {
@@ -274,6 +337,9 @@ export default [
               pattern: '^(DialogContent|DialogHeader|DialogFooter|PanelContent)(\\$\\d+)?$',
               allow: ['layout', 'icon-*', 'spacing'],
             },
+            // A section glyph is a bare Lucide icon drawn in `currentColor`, so the caller sets its
+            // color and any loading pulse, as with the Lucide icon it replaced.
+            { pattern: '^SectionIcons', allow: ['layout', 'icon-*', 'color', 'motion'] },
           ],
         },
       ],
@@ -674,6 +740,100 @@ export default [
     },
   },
   {
+    // **Agent runs — one run loop**
+    // `createRunLoop` in packages/api builds, starts and settles every run of the server. A run
+    // built here would be a second path, with its own steps to keep in step.
+    files: ['api/**/*.{ts,js}'],
+    ignores: ['**/*.spec.{ts,js}', '**/*.test.{ts,js}', 'api/test/**'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        agentSetupName,
+        runLoopOnly,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **Agent runs — who may set up an agent**
+    // `initialize.js` hands the function to `prepareAgentRun`. The other two set up an agent that is
+    // not part of the run's own team: the second agent of a chat, and the one that writes memories.
+    files: [
+      'api/server/services/Endpoints/agents/{initialize,addedConvo}.js',
+      'api/server/controllers/agents/client.js',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        runLoopOnly,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **Agent runs — one setup, inside packages/api**
+    // `discovery.ts` sets up the agents a run hands over to, `remote/setup.ts` hands the function to
+    // `prepareAgentRun`. Anything else gets it from its caller.
+    files: ['packages/api/src/**/*.ts'],
+    ignores: [
+      '**/*.spec.ts',
+      '**/*.test.ts',
+      'packages/api/src/agents/discovery.ts',
+      'packages/api/src/agents/remote/setup.ts',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        agentSetupImport,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **Agent runs — the API adapters hold only what the API alone does**
+    // They hand the shared builders to the shared entry points; they do not run one themselves.
+    files: ['packages/api/src/agents/remote/{prompt,chat,responses,discovery}.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        agentSetupImport,
+        sharedBuilderCall,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    files: ['packages/api/src/agents/remote/setup.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        sharedBuilderCall,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **The run loop — no HTTP**
+    files: ['packages/api/src/agents/loop.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Identifier[name=/^(req|res|Request|Response|ServerRequest|ServerResponse)$/]',
+          message: 'The run loop also runs without an HTTP request. Pass it the values it needs.',
+        },
+        agentSetupImport,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
     // **Remote agent APIs — one executor**
     // Their routes check the request and hand it to the executor in packages/api, which builds the
     // run. A run built here would be a second path, with its own checks to keep in step.
@@ -686,6 +846,7 @@ export default [
           message:
             'Run an envelope with createRemoteAgentExecutor() instead of building a run in the controller.',
         },
+        agentSetupName,
         ...tenantModelRestrictions,
         ...deprecatedQueryOptions,
       ],

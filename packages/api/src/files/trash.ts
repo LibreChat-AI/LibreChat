@@ -8,6 +8,7 @@ import {
 import type { AppConfig, ListTrashedFilesOptions } from '@librechat/data-schemas';
 import type { FileListSortOrder, TrashPage } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
+import type { FileSweepHandle } from './sweep';
 import {
   createExpiredFileSweepRequest,
   resolveExpiredFileSweepConfig,
@@ -244,55 +245,83 @@ export function createTrashHandlers(
 export function startFileSweeps(
   options: Parameters<typeof startExpiredFileSweep>[0] = {},
   deps: Parameters<typeof startExpiredFileSweep>[1] & PurgeDependencies,
-): NodeJS.Timeout | null {
-  startTrashPurge(options, deps);
-  return startExpiredFileSweep(options, deps);
+): FileSweepHandle {
+  const trash = startTrashPurge(options, deps);
+  const expired = startExpiredFileSweep(options, deps);
+  let stopPromise: Promise<void> | undefined;
+  return {
+    stop: () => {
+      if (stopPromise == null) {
+        stopPromise = Promise.all([trash.stop(), expired.stop()]).then(() => undefined);
+      }
+      return stopPromise;
+    },
+  };
 }
 
 export function startTrashPurge(
   options: { appConfig?: AppConfig; loadAppConfig?: () => Promise<AppConfig | undefined> },
   deps: PurgeDependencies & {
     runAsSystem: (work: () => Promise<void>) => Promise<void>;
+    isShuttingDown?: () => boolean;
   },
-): NodeJS.Timeout {
-  let running = false;
-  async function run() {
-    if (running) return;
-    running = true;
-    try {
-      await deps.runAsSystem(async () => {
-        const now = new Date();
-        for (;;) {
-          const file = await deps.claimTrashedFile(
-            now,
-            undefined,
-            options.appConfig?.fileTrashPurgeLeaseHours,
-          );
-          if (!file) return;
-          try {
-            const removed = await tenantStorage.run(
-              { userId: file.user, tenantId: file.tenantId },
-              () => removeClaimedFile(deps, file, options.appConfig, options.loadAppConfig),
-            );
-            if (!removed) {
-              logger.warn('[files/trash] Provider cleanup incomplete; retry on next purge');
-            }
-          } catch {
-            logger.error('[files/trash] Provider cleanup failed; retry on next purge');
-          }
-        }
-      });
-    } catch {
-      logger.error('[files/trash] Scheduled purge failed');
-    } finally {
-      running = false;
-    }
+): FileSweepHandle {
+  const isShuttingDown = deps.isShuttingDown ?? (() => false);
+  if (isShuttingDown()) {
+    return { stop: async () => {} };
   }
-  void run();
+  let stopped = false;
+  let active: Promise<void> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  function run() {
+    if (stopped || isShuttingDown() || active != null) return;
+    const pass = (async () => {
+      try {
+        await deps.runAsSystem(async () => {
+          const now = new Date();
+          for (;;) {
+            if (stopped || isShuttingDown()) return;
+            const file = await deps.claimTrashedFile(
+              now,
+              undefined,
+              options.appConfig?.fileTrashPurgeLeaseHours,
+            );
+            if (!file) return;
+            try {
+              const removed = await tenantStorage.run(
+                { userId: file.user, tenantId: file.tenantId },
+                () => removeClaimedFile(deps, file, options.appConfig, options.loadAppConfig),
+              );
+              if (!removed) {
+                logger.warn('[files/trash] Provider cleanup incomplete; retry on next purge');
+              }
+            } catch {
+              logger.error('[files/trash] Provider cleanup failed; retry on next purge');
+            }
+          }
+        });
+      } catch {
+        logger.error('[files/trash] Scheduled purge failed');
+      } finally {
+        active = undefined;
+      }
+    })();
+    active = pass;
+  }
+  run();
   const hours = options.appConfig?.fileTrashPurgeIntervalHours ?? 24;
-  const timer = setInterval(run, hours * 60 * 60 * 1000);
+  timer = setInterval(run, hours * 60 * 60 * 1000);
   timer.unref();
-  return timer;
+  return {
+    stop: async () => {
+      stopped = true;
+      if (timer != null) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+      await active;
+    },
+  };
 }
 
 /** Legacy code downloads can be served without a File record. Check the actual storage

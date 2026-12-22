@@ -5,3 +5,4 @@ export * from './bridge';
 export * from './recovery';
 export * from './session';
 export * from './retry';
+export * from './upstream';

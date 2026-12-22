@@ -1,5 +1,7 @@
+import tls from 'node:tls';
 import type { Page, Route } from '@playwright/test';
 import { closeContext, expect, test, unroute } from './fixtures';
+import { GIT_HOST_URL } from './git.helpers';
 
 const CONFIG_PATH = '/api/config';
 
@@ -116,7 +118,7 @@ const HARNESS_SERVERS = [
   `http://127.0.0.1:${port('E2E_RAG_API_PORT', '8791')}/health`,
   `http://127.0.0.1:${port('E2E_MCP_HTTP_PORT', '8765')}/`,
   `http://127.0.0.1:${port('E2E_MCP_OAUTH_PORT', '8767')}/`,
-  `https://localhost:${port('E2E_GIT_HOST_PORT', '8793')}/`,
+  `${GIT_HOST_URL}/`,
 ];
 
 test.describe('harness connections', () => {
@@ -134,5 +136,32 @@ test.describe('harness connections', () => {
       expect(headers.connection, url).toBe('keep-alive');
       expect(headers['keep-alive'], url).toBeUndefined();
     }
+  });
+
+  /** A loaded machine can hold the worker up between its first TLS message and the request taking
+   *  the socket, long enough for the server's reply to arrive (see `GIT_HOST_URL`). */
+  test('the fake git host answers a worker that stalls while it connects', async ({ request }) => {
+    const { connect } = tls;
+    let stalls = 0;
+    const stalling = new Proxy(connect, {
+      apply(target, self, args) {
+        const socket: tls.TLSSocket = Reflect.apply(target, self, args);
+        return socket.once('connect', () => {
+          stalls += 1;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+        });
+      },
+    });
+    Reflect.set(tls, 'connect', stalling);
+    try {
+      /** An earlier request may have left one idle connection to reuse; the others open their own. */
+      const responses = await Promise.all(
+        Array.from({ length: 4 }, () => request.get(`${GIT_HOST_URL}/`)),
+      );
+      expect(responses.map((response) => response.status())).toEqual([200, 200, 200, 200]);
+    } finally {
+      Reflect.set(tls, 'connect', connect);
+    }
+    expect(stalls).toBeGreaterThan(0);
   });
 });

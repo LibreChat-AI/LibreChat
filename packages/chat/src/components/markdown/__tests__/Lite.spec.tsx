@@ -41,16 +41,24 @@ describe('MarkdownLite', () => {
     expect(container).toHaveTextContent('about ∼50% of ∼200 rows');
   });
 
+  it('renders bare line breaks without doubling a following newline', () => {
+    const { container } = render(under({}, <MarkdownLite content={'line1<br />\nline2'} />));
+    expect(container.querySelector('p')?.innerHTML).toBe('line1<br>line2');
+  });
+
   it('hands its fences to the host as executable, unless the card turns execution off', () => {
     const renderCodeBlock = jest.fn(() => <div data-testid="block" />);
     const text = '```python\nprint(1)\n```\n';
-    const { rerender } = render(under({ renderCodeBlock }, <MarkdownLite content={text} />));
+    const { rerender, unmount } = render(
+      under({ renderCodeBlock }, <MarkdownLite content={text} />),
+    );
     expect(renderCodeBlock).toHaveBeenLastCalledWith(expect.objectContaining({ executable: true }));
 
     rerender(under({ renderCodeBlock }, <MarkdownLite content={text} codeExecution={false} />));
     expect(renderCodeBlock).toHaveBeenLastCalledWith(
       expect.objectContaining({ executable: false }),
     );
+    unmount();
   });
 
   it('draws nothing for empty content', () => {
@@ -89,6 +97,19 @@ describe('MarkdownErrorBoundary', () => {
       'markdown',
       expect.objectContaining({ message: 'a plugin threw' }),
     );
+  });
+
+  it('recovers without running the break plugin again', () => {
+    const { container } = render(
+      under(
+        {},
+        <MarkdownErrorBoundary content="first<br>second">
+          <Throws fail={true} />
+        </MarkdownErrorBoundary>,
+      ),
+    );
+    expect(container.querySelector('br')).toBeNull();
+    expect(container).toHaveTextContent('first<br>second');
   });
 
   it('needs no host callback to recover', () => {

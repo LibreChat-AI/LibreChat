@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react';
+import { MessageSquare } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import { Alert, Button, ControlCombobox, Input, Label } from '@librechat/client';
+import { EmptyState, Alert, Button, ControlCombobox, Input, Label } from '@librechat/client';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DiscordBindingChange } from 'librechat-data-provider';
 import { failureCode, failureMessage } from './failure';
@@ -159,7 +160,7 @@ export default function Binding({
   const retryGuilds = useRefresh(guilds);
   const retryStatus = useRefresh(status, stable);
   return (
-    <section className="flex flex-col gap-3 overflow-y-auto px-6 pb-6">
+    <section className="flex flex-col gap-3 overflow-y-auto">
       {existing.isSuccess && (
         <section aria-label={localize('com_ui_discord_existing')}>
           <h3 className="font-medium">{localize('com_ui_discord_existing')}</h3>
@@ -193,9 +194,7 @@ export default function Binding({
               ))}
             </ul>
           ) : (
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_discord_existing_empty')}
-            </p>
+            <EmptyState icon={MessageSquare} title={localize('com_ui_discord_existing_empty')} />
           )}
           {existing.hasNextPage && (
             <Button

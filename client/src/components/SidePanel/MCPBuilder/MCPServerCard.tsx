@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { PermissionBits, hasPermissions } from 'librechat-data-provider';
-import { Button, MCPIcon, CustomIcon, TooltipAnchor } from '@librechat/client';
+import { Button, CustomIcon, SectionIcons, TooltipAnchor } from '@librechat/client';
 import type { MCPServerStatusIconProps } from '~/components/MCP/MCPServerStatusIcon';
 import type { MCPServerDefinition } from '~/hooks';
 import {
@@ -42,7 +42,7 @@ export default function MCPServerCard({
 }: MCPServerCardProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const triggerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const descriptionRef = useRef<HTMLParagraphElement>(null);
   const { initializeServer, revokeOAuthForServer, getOAuthUrl } = useMCPServerManager();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -167,7 +167,7 @@ export default function MCPServerCard({
         />
       ) : (
         <div className="bg-surface-tertiary text-text-secondary flex size-8 items-center justify-center rounded-lg">
-          <MCPIcon className="size-5" aria-hidden="true" />
+          <SectionIcons.mcp className="size-5" aria-hidden="true" />
         </div>
       )}
       {/* The dot's color is the connection state; pointing at it names the state. The
