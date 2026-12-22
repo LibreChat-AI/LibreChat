@@ -70,6 +70,8 @@ export interface ErasureResolverDeps {
     files: ErasureFile[];
   }) => Promise<Required<FileDeletionOutcome>>;
   invalidateCachedTools: (params: { userId: string; serverName: string }) => Promise<unknown>;
+  /** The storage strategy when the config names none, usually `CDN_PROVIDER`. */
+  fallbackFileStrategy?: string;
   /** The delete operation of a storage strategy, by source. */
   getFileDeleter: Parameters<typeof deleteStoredAvatar>[0]['getDeleter'];
   getMCPManager: () =>
@@ -160,7 +162,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
               previous: profile?.avatar,
               user: { id, tenantId },
               config: appConfig as AppConfig | undefined,
-              strategy: getAvatarFileStrategy(appConfig, process.env.CDN_PROVIDER),
+              strategy: getAvatarFileStrategy(appConfig, deps.fallbackFileStrategy),
               getDeleter: deps.getFileDeleter,
             }),
           ),

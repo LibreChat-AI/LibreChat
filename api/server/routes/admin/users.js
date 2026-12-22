@@ -51,6 +51,7 @@ const resolveErasure = createErasureResolver({
   getAppConfig,
   getMCPManager,
   processDeleteRequest,
+  fallbackFileStrategy: process.env.CDN_PROVIDER,
   getFileDeleter: (source) => getStrategyFunctions(source).deleteFile,
   isRagEnabled: () => isRagEnabled(process.env.RAG_API_URL),
   invalidateCachedTools,
