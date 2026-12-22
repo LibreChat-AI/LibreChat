@@ -1,7 +1,7 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useSetAtom } from 'jotai';
-import type { TShowToast } from '~/common';
 import type { ToastOwner, ToastState } from '~/store';
+import type { TShowToast } from '~/common';
 import { NotificationSeverity } from '~/common';
 import { toastsAtom } from '~/store';
 
