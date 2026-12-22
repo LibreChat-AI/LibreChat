@@ -3480,7 +3480,16 @@ export async function createRun({
      */
     const conversationBlock =
       stableContext && !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
-    const assembled = assembleSystemPrompt(agent, { stableContext, conversationBlock });
+    /** Azure's wire model can be a deployment alias. Match the configured model there. */
+    const cacheModel = agent.endpoint === EModelEndpoint.azureOpenAI ? agent.model : selfModel;
+    const assembled = assembleSystemPrompt(agent, {
+      stableContext,
+      conversationBlock,
+      staticFirst:
+        cacheOptions.firstPartyEndpoint === true &&
+        cacheOptions.promptCacheKeyEnabled === true &&
+        /^gpt-5\.6(?:-(?:sol|terra|luna|cyber))?(?:-\d{4}-\d{2}-\d{2})?$/.test(cacheModel ?? ''),
+    });
     const conversationInstructions = assembled.conversation_instructions;
     let systemContent = assembled.instructions;
     if (!isSubagent && grantExecution?.instructions != null) {
