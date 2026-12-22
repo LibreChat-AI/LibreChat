@@ -569,9 +569,9 @@ it('recovers only its refused claim when release acknowledgement is lost', async
 const httpError = (status: number) =>
   Object.assign(new Error('private upstream payload'), { response: { status } });
 
-it('releases the claim on HTTP 400 so File Search can try again', async () => {
+it.each([400, 401, 403])('releases the claim on HTTP %i so a retry works', async (status) => {
   const { options, post } = ragProvision({ status: true, known_type: true, file_id: file.file_id });
-  post.mockRejectedValueOnce(httpError(400));
+  post.mockRejectedValueOnce(httpError(status));
   await expect(withFileProvisioning(options)).rejects.toMatchObject({
     code: 'RAG_EMBEDDING_REFUSED',
   });
@@ -586,9 +586,9 @@ it('releases the claim on HTTP 400 so File Search can try again', async () => {
   expect(stored?.embedded).toBe(true);
 });
 
-it('allows deletion after HTTP 400', async () => {
+it.each([400, 401, 403])('allows deletion after HTTP %i', async (status) => {
   const { options, storage, post } = ragProvision(null);
-  post.mockRejectedValueOnce(httpError(400));
+  post.mockRejectedValueOnce(httpError(status));
   await expect(withFileProvisioning(options)).rejects.toMatchObject({
     code: 'RAG_EMBEDDING_REFUSED',
   });

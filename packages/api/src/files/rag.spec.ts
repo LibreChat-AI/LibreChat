@@ -7,7 +7,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/crypto/jwt', () => ({
-  generateShortLivedToken: jest.fn().mockReturnValue('mock-jwt-token'),
+  generateRagToken: jest.fn().mockReturnValue('mock-jwt-token'),
 }));
 
 jest.mock('axios', () => ({
@@ -23,13 +23,11 @@ jest.mock('axios', () => ({
 import axios from 'axios';
 import { deleteRagFile, hasEntityEmbeddings, createVectorFileDeleter } from './rag';
 import { logger } from '@librechat/data-schemas';
-import { generateShortLivedToken } from '~/crypto/jwt';
+import { generateRagToken } from '~/crypto/jwt';
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 const mockedLogger = logger as jest.Mocked<typeof logger>;
-const mockedGenerateShortLivedToken = generateShortLivedToken as jest.MockedFunction<
-  typeof generateShortLivedToken
->;
+const mockedGenerateRagToken = generateRagToken as jest.MockedFunction<typeof generateRagToken>;
 
 describe('deleteRagFile', () => {
   const originalEnv = process.env;
@@ -102,7 +100,7 @@ describe('deleteRagFile', () => {
       });
 
       expect(result).toBe(true);
-      expect(mockedGenerateShortLivedToken).toHaveBeenCalledWith('user123');
+      expect(mockedGenerateRagToken).toHaveBeenCalledWith('user123', undefined);
       expect(mockedAxios.delete).toHaveBeenCalledWith('http://localhost:8000/documents', {
         headers: {
           Authorization: 'Bearer mock-jwt-token',
@@ -175,7 +173,7 @@ describe('deleteRagFile', () => {
 
       expect(result).toBe(true);
       expect(mockedAxios.delete).not.toHaveBeenCalled();
-      expect(mockedGenerateShortLivedToken).not.toHaveBeenCalled();
+      expect(mockedGenerateRagToken).not.toHaveBeenCalled();
     });
 
     it('should skip RAG deletion when embedded is undefined', async () => {
@@ -282,6 +280,7 @@ describe('hasEntityEmbeddings', () => {
         },
       },
     );
+    expect(mockedGenerateRagToken.mock.calls).toEqual([['user1', 'agent1']]);
   });
 
   it("ignores chunks RAG returns because they are the requesting user's own", async () => {
@@ -344,6 +343,7 @@ describe('createVectorFileDeleter receipts', () => {
     embeddingOwnersTrackedAt: '2026-10-20T00:00:00.000Z',
   };
   const req = { user: { id: 'owner' } };
+  type RequestConfig = { headers: { Authorization: string }; params?: { entity_id: string } };
   const setup = (baseUrl: string | undefined = 'https://rag.example') => {
     const remove = createVectorFileDeleter({
       baseUrl,
@@ -563,6 +563,38 @@ describe('createVectorFileDeleter receipts', () => {
     });
     await expect(erase(req, file)).resolves.toEqual({ deleted: true });
     expect(generateToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('names in each token only the namespace that request deletes or lists', async () => {
+    const respond = (status: number) => async (_url: string, config: RequestConfig) => {
+      expect(config.headers.Authorization).toBe(
+        `Bearer owner for ${config.params?.entity_id ?? 'nobody'}`,
+      );
+      if (status === 404) throw Object.assign(new Error('absent'), { response: { status } });
+      return { data: [] };
+    };
+    const httpClient = {
+      delete: jest.fn().mockImplementation(respond(404)),
+      get: jest.fn().mockImplementation(respond(200)),
+    };
+    const erase = createVectorFileDeleter({
+      baseUrl: 'https://rag.example',
+      httpClient,
+      generateToken: (userId, entityId) => `${userId} for ${entityId ?? 'nobody'}`,
+      ownershipTrackingStart: '2026-10-19T00:00:00.000Z',
+    });
+    const scoped = { ...file, metadata: { embeddedEntities: ['agent-a', 'agent-b'] } };
+    await expect(erase(req, scoped)).resolves.toEqual({ deleted: true });
+    expect(httpClient.delete).toHaveBeenCalledTimes(3);
+    expect(httpClient.get).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([401, 403])('never counts HTTP %i as deleted, or as already absent', async (status) => {
+    mockedAxios.delete.mockResolvedValue({ status: 200 });
+    mockedAxios.delete.mockRejectedValueOnce({ response: { status } });
+    const scoped = { ...file, metadata: { embeddedEntities: ['agent-a'] } };
+    await expect(setup()(req, scoped)).rejects.toThrow('Vector deletion was not confirmed');
+    expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 
   it('does not mistake a wrong-namespace 404 for erasure', async () => {
