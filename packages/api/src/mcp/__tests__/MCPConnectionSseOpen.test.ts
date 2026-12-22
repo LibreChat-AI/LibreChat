@@ -15,32 +15,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Socket } from 'net';
 import { MCPConnection } from '~/mcp/connection';
-
-jest.mock('@librechat/data-schemas', () => ({
-  logger: {
-    info: jest.fn(),
-    warn: jest.fn(),
-    error: jest.fn(),
-    debug: jest.fn(),
-  },
-}));
-
-jest.mock('~/auth', () => ({
-  createSSRFSafeUndiciConnect: jest.fn(() => undefined),
-  isOAuthUrlAllowed: jest.fn(() => false),
-  isSSRFTarget: jest.fn(() => false),
-  resolveHostnameSSRF: jest.fn(async () => false),
-}));
-
-jest.mock('~/mcp/mcpConfig', () => ({
-  mcpConfig: {
-    CONNECTION_CHECK_TTL: 0,
-    TOOLS_LIST_MAX_PAGES: 50,
-    TOOLS_LIST_MAX_TOOLS: 1000,
-    TOOLS_LIST_MAX_BYTES: 5 * 1024 * 1024,
-    TOOLS_LIST_TIMEOUT_MS: 30000,
-  },
-}));
+import { mcpConfig } from '~/mcp/mcpConfig';
 
 /** How the server treats a `GET` on the MCP endpoint. */
 type StreamBehavior =
@@ -181,7 +156,7 @@ async function waitForCondition(
   }
 }
 
-function countMatching(mock: jest.Mock, needle: string): number {
+function countMatching(mock: jest.SpyInstance, needle: string): number {
   return mock.mock.calls.filter((call) => String(call[0]).includes(needle)).length;
 }
 
@@ -212,13 +187,16 @@ describe('MCPConnection SSE stream that cannot be opened', () => {
   let server: StreamTestServer | null;
   let conn: MCPConnection | null;
 
-  const warnMock = logger.warn as jest.Mock;
-  const errorMock = logger.error as jest.Mock;
+  let warnMock: jest.SpyInstance;
+  let errorMock: jest.SpyInstance;
+  const connectionCheckTtl = mcpConfig.CONNECTION_CHECK_TTL;
 
   beforeEach(() => {
     server = null;
     conn = null;
-    jest.clearAllMocks();
+    mcpConfig.CONNECTION_CHECK_TTL = 0;
+    warnMock = jest.spyOn(logger, 'warn');
+    errorMock = jest.spyOn(logger, 'error');
   });
 
   afterEach(async () => {
@@ -226,6 +204,8 @@ describe('MCPConnection SSE stream that cannot be opened', () => {
     await safeDisconnect(conn);
     conn = null;
     await server?.close();
+    mcpConfig.CONNECTION_CHECK_TTL = connectionCheckTtl;
+    jest.restoreAllMocks();
   });
 
   it('finishes a tool call in flight when the stream is refused', async () => {
