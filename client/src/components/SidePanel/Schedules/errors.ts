@@ -41,9 +41,19 @@ function needsUnattendedProvider(outcome: ScheduleMCPOutcome): boolean {
   );
 }
 
+/**
+ * A server that exchanges the owner's sign-in had none to use, which background sign-in gives it.
+ * A server that takes the user's token as its bearer is refused with a `recovery`, and stays
+ * refused with a stored sign-in, so it must not be sent there.
+ */
+function needsBackgroundSignIn(outcome: ScheduleMCPOutcome): boolean {
+  return needsUnattendedProvider(outcome) && outcome.recovery == null;
+}
+
 export function scheduleMCPStatusLabel(outcome: ScheduleMCPOutcome): TranslationKeys {
   // The way out comes first, skipped or not: authorizing the schedule and asking an
   // administrator are not what reconnecting the server does.
+  if (needsBackgroundSignIn(outcome)) return 'com_ui_schedule_mcp_background_sign_in';
   if (needsUnattendedProvider(outcome)) return 'com_ui_schedule_mcp_unattended_auth';
   if (needsScheduleAuthorization(outcome)) return 'com_ui_schedule_mcp_authorization';
   if (outcome.skipped === true && outcome.status !== 'ready')

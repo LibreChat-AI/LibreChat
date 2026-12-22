@@ -87,6 +87,8 @@ export interface SchedulesHandlersDeps {
   deleteSchedule: (id: string, userId: string) => Promise<ScheduleDeleteResult>;
   /** Whether this user's account deletion has begun. Fail-closed (unknown == true). */
   isUserDeleting: (userId: string) => Promise<boolean>;
+  /** Whether this owner's runs need a stored sign-in they do not have, as each fire checks. */
+  isSignInRequired?: (userId: string) => Promise<boolean>;
 }
 
 /**
@@ -464,6 +466,18 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     return controller.signal;
   }
 
+  /**
+   * Whether a server turned the check down for want of the owner's stored sign-in. A failure
+   * with a reason has its own way out, and an unanswered lookup keeps the servers' own.
+   */
+  async function needsSignIn({ outcomes }: PreflightError, userId: string): Promise<boolean> {
+    const signedOut = outcomes.some(
+      ({ status, reason }) => status === 'mcp_reauth_required' && reason == null,
+    );
+    if (!signedOut || !deps.isSignInRequired) return false;
+    return deps.isSignInRequired(userId).catch(() => false);
+  }
+
   async function validateMCP(
     agentId: string,
     req: ServerRequest,
@@ -494,10 +508,13 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       // With no outcome there is no server to leave out: the owner could not be resolved.
       if (error instanceof PreflightError && !strict && error.outcomes.length > 0) return true;
       if (error instanceof PreflightError) {
+        const signIn = await needsSignIn(error, requestUser(req).id);
+        if (signal.aborted) return false;
         res.status(mcpRefusalStatus(error.code)).json({
           code: error.code,
           error: error.message,
-          mcp: error.outcomes,
+          // As Run Now answers it: reconnecting the servers would not give the run a sign-in.
+          ...(signIn ? { skipped: 'sign_in_required' } : { mcp: error.outcomes }),
         });
       } else {
         res.status(503).json({ code: 'mcp_unavailable', error: 'MCP preflight unavailable' });
