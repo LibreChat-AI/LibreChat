@@ -169,6 +169,24 @@ jest.mock('@librechat/api', () => {
       res.status(200).json(payload);
     }),
     getStorageMetadata: jest.fn(() => ({})),
+    getGeneratedFileDeliveryFields: jest.fn(({ context, mimeType, config, endpoint }) => {
+      if (context !== actualDataProvider.FileContext.image_generation) {
+        return {};
+      }
+      const fileConfig = actualDataProvider.mergeFileConfig(config?.fileConfig);
+      const resolvedEndpoint = endpoint || actualDataProvider.EModelEndpoint.agents;
+      return {
+        llmDeliveryPath: actualDataProvider.resolveDefaultUploadLLMDeliveryPath({
+          mimeType,
+          endpointConfig: actualDataProvider.getEndpointFileConfig({
+            fileConfig,
+            endpoint: resolvedEndpoint,
+          }),
+          fileConfig,
+          endpoint: resolvedEndpoint,
+        }),
+      };
+    }),
     getRetentionExpiry,
     createCodeApiRateLimitBudget,
     getCodeApiUploadOptions,
