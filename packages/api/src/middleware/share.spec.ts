@@ -19,7 +19,7 @@ import type { ServerRequest } from '~/types/http';
 import type { SharePolicyDeps } from './share';
 import type { FixedOwner } from '~/acl/owner';
 import { createSharePolicyMiddleware } from './share';
-import { findOwnerRefusal } from '~/acl/owner';
+import { refuseOwnerChange } from '~/acl/owner';
 
 type ShareTestRequest = ServerRequest & {
   params: {
@@ -634,14 +634,15 @@ describe('listing share policy', () => {
     const req = listingRequest({ updated: [{ type: PrincipalType.USER }] });
     await checkShareAccess(req, createResponse(), next);
 
-    const resolved = (accessRoleId: AccessRoleIds) =>
-      findOwnerRefusal((req as { fixedOwner?: FixedOwner }).fixedOwner, [
+    const resolved = (accessRoleId: AccessRoleIds) => {
+      const res = createResponse();
+      refuseOwnerChange(res, (req as { fixedOwner?: FixedOwner }).fixedOwner, [
         { type: PrincipalType.USER, id: ownerId, accessRoleId },
       ]);
-    expect(resolved(AccessRoleIds.LISTING_VIEWER)?.message).toBe(
-      'The listing owner permissions cannot be changed',
-    );
-    expect(resolved(AccessRoleIds.LISTING_OWNER)).toBeNull();
+      return res.status as jest.Mock;
+    };
+    expect(resolved(AccessRoleIds.LISTING_VIEWER)).toHaveBeenCalledWith(400);
+    expect(resolved(AccessRoleIds.LISTING_OWNER)).not.toHaveBeenCalled();
   });
 
   it('answers 404 for a listing that does not exist', async () => {

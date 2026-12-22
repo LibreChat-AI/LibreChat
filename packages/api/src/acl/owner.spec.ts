@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { AccessRoleIds, PrincipalType, ResourceType } from 'librechat-data-provider';
 import type { FixedOwner } from './owner';
-import { createSharedLinkOwnerGuard, findOwnerRefusal } from './owner';
+import { createSharedLinkOwnerGuard, refuseOwnerChange } from './owner';
 
 const owner = '64b7f0c2a1b2c3d4e5f60abc';
 const other = '64b7f0c2a1b2c3d4e5f60def';
@@ -19,8 +19,9 @@ function app() {
       ...entry,
       id: entry.id ?? owner,
     }));
-    const refusal = findOwnerRefusal((req as { fixedOwner?: FixedOwner }).fixedOwner, updated);
-    res.status(refusal ? 400 : 200).json(refusal ?? {});
+    if (!refuseOwnerChange(res, (req as { fixedOwner?: FixedOwner }).fixedOwner, updated)) {
+      res.status(200).json({});
+    }
   });
   return server;
 }

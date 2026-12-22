@@ -14,7 +14,7 @@ const {
   sanitizeInsightsPermissionPrincipals,
   validateInsightsPermissionUpdates,
   runPermissionUpdate,
-  findOwnerRefusal,
+  refuseOwnerChange,
 } = require('@librechat/api');
 const {
   bulkUpdateResourcePermissions,
@@ -123,9 +123,8 @@ const updateResourcePermissions = async (req, res) => {
       req.config,
     );
 
-    const ownerRefusal = findOwnerRefusal(req.fixedOwner, validatedPrincipals);
-    if (ownerRefusal) {
-      return res.status(400).json(ownerRefusal);
+    if (refuseOwnerChange(res, req.fixedOwner, validatedPrincipals)) {
+      return;
     }
 
     // Add removed principals

@@ -42,14 +42,19 @@ export function changesOwner(
 }
 
 /**
- * The owner check on resolved principals. An entry can arrive without an id, so the check on the
- * request body cannot tell whom it names until the principals are resolved.
+ * The owner check on resolved principals, which answers the request when it refuses. An entry can
+ * arrive without an id, so the check on the request body cannot tell whom it names.
  */
-export function findOwnerRefusal(
+export function refuseOwnerChange(
+  res: Response,
   owner: FixedOwner | undefined,
   updated: ReadonlyArray<PrincipalEntry>,
-): OwnerRefusal | null {
-  return owner && changesOwner(updated, owner.id, owner.keepRole) ? owner.refusal : null;
+): boolean {
+  if (!owner || !changesOwner(updated, owner.id, owner.keepRole)) {
+    return false;
+  }
+  res.status(400).json(owner.refusal);
+  return true;
 }
 
 type OwnerGuardRequest = Request & { fixedOwner?: FixedOwner };
