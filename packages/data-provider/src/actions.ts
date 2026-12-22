@@ -244,6 +244,23 @@ export class FunctionSignature {
   }
 }
 
+/** Path segments of a URL path, without any query or fragment. */
+const pathSegments = (path: string) => path.split(/[?#]/, 1)[0].split('/');
+
+/**
+ * Throws when substituted values turn a segment of `template` into `.` or `..`, which URL parsing
+ * resolves away. Values are encoded, so both paths always have the same number of segments.
+ */
+function assertPathSegments(template: string, path: string): void {
+  const declared = pathSegments(template);
+  const invalid = pathSegments(path).some(
+    (segment, index) => (segment === '.' || segment === '..') && segment !== declared[index],
+  );
+  if (invalid) {
+    throw new Error('Invalid path parameter: a path segment cannot be "." or ".."');
+  }
+}
+
 type Location = 'query' | 'path' | 'header' | 'body';
 
 class RequestConfig {
@@ -340,6 +357,7 @@ class RequestExecutor {
         }
       }
     }
+    assertPathSegments(this.config.basePath, this.path);
     return this;
   }
 
