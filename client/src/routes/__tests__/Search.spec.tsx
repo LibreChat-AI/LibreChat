@@ -1,6 +1,6 @@
 import React from 'react';
 import { useRecoilValue } from 'recoil';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { useMessagesInfiniteQuery } from '~/data-provider';
 import Search from '../Search';
 
@@ -62,6 +62,20 @@ jest.mock('@librechat/client', () => ({
       {description != null && <p>{description}</p>}
     </div>
   ),
+  RetryableError: ({
+    title,
+    labels,
+    onRetry,
+  }: {
+    title: string;
+    labels: { retry: string };
+    onRetry: () => void;
+  }) => (
+    <div role="alert">
+      <p>{title}</p>
+      <button onClick={onRetry}>{labels.retry}</button>
+    </div>
+  ),
   useToastContext: () => ({ showToast: jest.fn() }),
   useRemScale: () => 1,
 }));
@@ -111,6 +125,32 @@ const queryResult = (over: Record<string, unknown> = {}) => ({
 
 describe('Search route', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it('says a failed search failed and runs it again on Retry', () => {
+    const refetch = jest.fn().mockResolvedValue(undefined);
+    mockUseRecoilValue.mockReturnValue(searchState());
+    mockUseQuery.mockReturnValue(queryResult({ data: undefined, isError: true, refetch }));
+    render(<Search />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_search_error');
+    expect(screen.queryByText('com_ui_nothing_found')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the earlier results when the next search fails', () => {
+    mockUseRecoilValue.mockReturnValue(searchState());
+    mockUseQuery.mockReturnValue(queryResult());
+    const { rerender } = render(<Search />);
+
+    mockUseRecoilValue.mockReturnValue(searchState({ debouncedQuery: 'zephyrine two' }));
+    mockUseQuery.mockReturnValue(queryResult({ data: undefined, isError: true }));
+    rerender(<Search />);
+
+    expect(screen.getByText('row one')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_search_error')).not.toBeInTheDocument();
+  });
 
   it('renders result rows when data is present', () => {
     mockUseRecoilValue.mockReturnValue(searchState());
