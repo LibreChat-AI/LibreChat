@@ -37,7 +37,6 @@ concurrency:
 env:
   NODE_OPTIONS: '--max-old-space-size=6144'
   MONGOMS_DISABLE_POSTINSTALL: '1'
-  LIBRECHAT_TEST_BASH: 'C:\Program Files\Git\bin\bash.exe'
 
 jobs:
   test:
