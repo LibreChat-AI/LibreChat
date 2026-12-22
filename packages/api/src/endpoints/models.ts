@@ -24,6 +24,7 @@ import {
   getSafeErrorMetadata,
   inputSchema,
   applyAxiosProxyConfig,
+  detachOnAbort,
 } from '~/utils';
 import { assertStoredAddress, guardStoredRequest, isOpenAIHost } from '~/endpoints/address';
 import { getModelCacheTokenConfigKey, isScopedTokenConfigKey } from '~/endpoints/keys';
@@ -105,6 +106,8 @@ export interface FetchModelsParams extends CatalogDiscoveryOptions {
   skipCache?: boolean;
   /** Optional request timeout in milliseconds (defaults to 5000, max 300000) */
   timeout?: number;
+  /** Stops this caller waiting; a request shared with other callers keeps running. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -260,6 +263,7 @@ export async function fetchModels({
   skipCache = false,
   strictDiscovery = false,
   timeout,
+  signal,
 }: FetchModelsParams): Promise<string[]> {
   let models: string[] = [];
   const isCustomAnthropic = provider === EModelEndpoint.anthropic;
@@ -423,9 +427,10 @@ export async function fetchModels({
     applyUserProvidedBaseURLProtection(options, ssrfAgents);
     guard?.(options, url.toString());
     /** Only the request is shared: each caller still derives and stores its own token config. */
-    const res = await shareInFlight(modelsRequests, inFlightKey, async () =>
+    const request = shareInFlight(modelsRequests, inFlightKey, async () =>
       axios.get(url.toString(), options),
     );
+    const res = await detachOnAbort(request, signal);
 
     const input = res.data;
 
@@ -447,7 +452,7 @@ export async function fetchModels({
       throw new Error('Invalid model discovery response');
     }
   } catch (error) {
-    if (strictDiscovery) {
+    if (strictDiscovery || signal?.aborted) {
       throw error;
     }
     const logMessage = `Failed to fetch models from ${azure ? 'Azure ' : ''}${name} API`;
