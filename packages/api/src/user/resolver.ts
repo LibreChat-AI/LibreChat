@@ -148,6 +148,8 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
         deleteUserInstalls: (userId) =>
           inTargetTenant(async () => deps.db.deleteUserInstalls?.(userId)),
         deleteUserAgents: (userId) => inTargetTenant(async () => deps.db.deleteUserAgents(userId)),
+        deleteUserSkillUploadIntents: (userId) =>
+          inTargetTenant(async () => deps.db.deleteUserSkillUploadIntents(userId)),
         findMCPServerOAuthTokenUserIds: (serverName) =>
           inTargetTenant(async () => deps.db.findMCPServerOAuthTokenUserIds(serverName)),
         findMCPServerViewerEntries: (serverId) =>

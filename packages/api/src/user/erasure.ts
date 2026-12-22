@@ -59,6 +59,8 @@ type ErasureMethods = Pick<
   | 'cancelUserToolFavoriteDeletion'
   | 'deleteRefreshTokenBridges'
   | 'deleteAllAgentQueuedTurnsForUser'
+  | 'deleteGrantsForPrincipal'
+  | 'deleteUserSkillUploadIntents'
 >;
 
 type OpenCheckpointDeletion = (
@@ -175,6 +177,14 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
+  /** Removes the author's upload records, without orphaning a blob that only a record names. */
+  deleteUserSkillUploadIntents: DeleteUserRecords;
+  /** Removes the grants of one principal in one tenant scope; other principals' grants stay. */
+  deleteGrantsForPrincipal(
+    principalType: PrincipalType,
+    principalId: string,
+    options: { tenantId?: string },
+  ): Promise<unknown>;
   /** Unsets the user on skill revisions of skills that outlive them; the rest go with their skill. */
   scrubSkillRevisionUser: DeleteUserRecords;
   deleteUserArtifacts: DeleteUserRecords;
@@ -599,6 +609,7 @@ async function runErasure<File extends ErasureSnapshot>(
     deps.deleteHandoffs(userId),
     deps.deleteAllAgentKeyRuns(userId),
     deps.deleteConfig(PrincipalType.USER, userId),
+    deps.deleteGrantsForPrincipal(PrincipalType.USER, userId, { tenantId }),
   ]);
   await deps.deleteSharedLinks(userId);
   await deps.eraseOwnerListings?.(userId, params.reportRecountAttempts);
@@ -607,6 +618,7 @@ async function runErasure<File extends ErasureSnapshot>(
   await ownership.deleteAllAgentApiKeys(userId);
   await deps.deleteUserPrompts(userId);
   await deps.deleteUserSkills(userId);
+  await deps.deleteUserSkillUploadIntents(userId);
   await deps.scrubSkillRevisionUser(userId);
   await deps.deleteUserArtifacts(userId);
   await deleteUserMCPServers(userId, deps, tenantId);
