@@ -22,18 +22,33 @@ import {
 import type { ResumableRun, ResumablePane, ResumableQueue, RunEnd } from '@librechat/chat';
 import type { EventHandlerParams } from '@librechat/chat/react';
 import { clearComposerDrafts, resolveRunEndTarget } from '~/utils';
-import { withBasePath } from '~/utils/redirect';
 import { activeRunFamily } from './atoms';
 
+const basePathname = () => {
+  if (typeof document === 'undefined') {
+    return '';
+  }
+  const href = document.querySelector('base')?.getAttribute('href');
+  if (!href) {
+    return '';
+  }
+  try {
+    return new URL(href, window.location.origin).pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+};
+
 export const replaceNewConversationUrl = (conversationId: string) => {
-  if (window.location.pathname !== withBasePath(`/c/${Constants.NEW_CONVO}`)) {
+  const base = basePathname();
+  if (window.location.pathname !== `${base}/c/${Constants.NEW_CONVO}`) {
     return;
   }
 
   window.history.replaceState(
     window.history.state,
     '',
-    `${withBasePath(`/c/${conversationId}`)}${window.location.search}`,
+    `${base}/c/${conversationId}${window.location.search}`,
   );
 };
 

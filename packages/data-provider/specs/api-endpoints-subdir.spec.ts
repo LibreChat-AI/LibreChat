@@ -173,6 +173,22 @@ describe('resolveAppUrl', () => {
     );
     expect(resolveAppUrl('/c/new', '/')).toBe('/c/new');
   });
+
+  it.each([
+    ['/images/u1/avatar.png', '/images', '/images/images/u1/avatar.png'],
+    ['/c/new', '/c', '/c/c/new'],
+    ['/api/files/download/u1/f1', '/api', '/api/api/files/download/u1/f1'],
+    ['/assets/icon.svg', '/assets', '/assets/assets/icon.svg'],
+    ['/images/u1/avatar.png', '/api/chat', '/api/chat/images/u1/avatar.png'],
+    ['/images/u1/avatar.png', '/images/chat', '/images/chat/images/u1/avatar.png'],
+  ])(
+    'resolves %s once when mounted under colliding deployment prefix %s',
+    (input, base, expected) => {
+      const { resolveAppUrl } = loadModuleWithBase('/');
+      expect(resolveAppUrl(input, base)).toBe(expected);
+      expect(resolveAppUrl(expected, base)).toBe(expected);
+    },
+  );
 });
 
 describe('buildLoginRedirectUrl — deep subdirectory (BASE_URL = /app/chat)', () => {
@@ -205,6 +221,14 @@ describe('buildLoginRedirectUrl — deep subdirectory (BASE_URL = /app/chat)', (
     const result = buildLoginRedirectUrl('/app/chatroom/page', '', '');
     const redirectTo = decodeURIComponent(result.split('redirect_to=')[1]);
     expect(redirectTo).toBe('/app/chatroom/page');
+  });
+});
+
+describe('buildLoginRedirectUrl when deployment base collides with /login', () => {
+  it('composes /login/login when mounted at /login/', () => {
+    const { apiBaseUrl, buildLoginRedirectUrl } = loadModuleWithBase('/login/');
+    expect(apiBaseUrl() + buildLoginRedirectUrl('/login/c/abc123', '', '')).toBe('/login/login');
+    expect(`${apiBaseUrl()}/login/2fa/setup`).toBe('/login/login/2fa/setup');
   });
 });
 

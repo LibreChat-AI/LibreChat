@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { resolveAppUrl } from 'librechat-data-provider';
+import { apiBaseUrl } from 'librechat-data-provider';
 import {
   Button,
   CustomIcon,
@@ -100,7 +100,7 @@ export function LangfuseTile({
       label={announce && state ? localize(getConnectionStatusLabelKey(state)) : undefined}
     >
       <CustomIcon
-        src={resolveAppUrl('/assets/langfuse-icon-monochrome.svg')}
+        src={`${apiBaseUrl()}/assets/langfuse-icon-monochrome.svg`}
         monochrome={true}
         className="size-7 shrink-0"
       />

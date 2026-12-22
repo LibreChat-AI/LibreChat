@@ -28,6 +28,47 @@ if (BASE_URL && BASE_URL.endsWith('/')) {
 
 export const apiBaseUrl = () => BASE_URL;
 
+/** Page paths owned by the router. Only the connections page lives under `/settings`. */
+const APP_PAGE_PATHS = [
+  'a',
+  'agents',
+  'automations',
+  'background-sign-in',
+  'c',
+  'channels',
+  'code',
+  'd',
+  'events',
+  'forgot-password',
+  'insights',
+  'login',
+  'oauth',
+  'projects',
+  'prompts',
+  'register',
+  'reset-password',
+  'responses',
+  'search',
+  'settings/connections',
+  'share',
+  'skills',
+  'verify',
+  'workspace',
+];
+
+const APP_PAGE_PATH_PATTERN = new RegExp(`^/(?:${APP_PAGE_PATHS.join('|')})(?:[/?#]|$)`, 'i');
+
+/** Whether a root-relative path is one of the client router's pages (`/c/new`, `/login`, ...). */
+export function isAppPagePath(path: string): boolean {
+  return APP_PAGE_PATH_PATTERN.test(path);
+}
+
+const APP_SERVED_ROOT_PATTERN =
+  /^\/(?:api|images|assets|fonts|oauth|health|livez|metrics)(?:[/?#]|$)/i;
+
+const isAppOwnedPath = (path: string): boolean =>
+  APP_SERVED_ROOT_PATTERN.test(path) || APP_PAGE_PATH_PATTERN.test(path);
+
 /**
  * Makes a URL the app serves itself loadable under a subdirectory deployment.
  *
@@ -64,44 +105,19 @@ export function resolveAppUrl(
   }
   const rest = url.slice(prefix.length);
   if (url.startsWith(prefix) && (rest === '' || '/?#'.includes(rest[0]))) {
-    return origin ? `${origin}${url}` : url;
+    const collides = isAppOwnedPath(prefix);
+    const alreadyPrefixed =
+      !collides ||
+      rest === '' ||
+      rest === '/' ||
+      rest[0] === '?' ||
+      rest[0] === '#' ||
+      isAppOwnedPath(rest);
+    if (alreadyPrefixed) {
+      return origin ? `${origin}${url}` : url;
+    }
   }
   return `${origin}${prefix}${url}`;
-}
-
-/** Page paths owned by the router. Only the connections page lives under `/settings`. */
-const APP_PAGE_PATHS = [
-  'a',
-  'agents',
-  'automations',
-  'background-sign-in',
-  'c',
-  'channels',
-  'code',
-  'd',
-  'events',
-  'forgot-password',
-  'insights',
-  'login',
-  'oauth',
-  'projects',
-  'prompts',
-  'register',
-  'reset-password',
-  'responses',
-  'search',
-  'settings/connections',
-  'share',
-  'skills',
-  'verify',
-  'workspace',
-];
-
-const APP_PAGE_PATH_PATTERN = new RegExp(`^/(?:${APP_PAGE_PATHS.join('|')})(?:[/?#]|$)`, 'i');
-
-/** Whether a root-relative path is one of the client router's pages (`/c/new`, `/login`, ...). */
-export function isAppPagePath(path: string): boolean {
-  return APP_PAGE_PATH_PATTERN.test(path);
 }
 const handoff = () => `${BASE_URL}/api/agents/session-handoff`;
 export const handoffProposals = () => `${handoff()}/proposals`;

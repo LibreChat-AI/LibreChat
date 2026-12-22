@@ -21,13 +21,17 @@ describe('replaceNewConversationUrl under subdirectory deployment (/sub)', () =>
     window.history.replaceState(null, '', '/');
   });
 
-  it.each(['/sub/', `${window.location.origin}/sub/`])(
+  it.each([
+    ['/sub/', '/sub'],
+    [`${window.location.origin}/sub/`, '/sub'],
+    ['/c/', '/c'],
+  ])(
     'replaces the base-prefixed new-conversation URL when <base href="%s"> is set',
-    (href) => {
+    (href, prefix) => {
       setBaseHref(href);
-      window.history.replaceState(null, '', '/sub/c/new?agent_id=a1');
+      window.history.replaceState(null, '', `${prefix}/c/new?agent_id=a1`);
       replaceNewConversationUrl('convo-1');
-      expect(window.location.pathname).toBe('/sub/c/convo-1');
+      expect(window.location.pathname).toBe(`${prefix}/c/convo-1`);
       expect(window.location.search).toBe('?agent_id=a1');
     },
   );

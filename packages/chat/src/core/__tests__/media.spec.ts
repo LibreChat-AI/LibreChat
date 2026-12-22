@@ -255,6 +255,8 @@ describe('toAbsoluteFilePath', () => {
   it.each([
     ['a code-execution download', '/api/files/code/download/sess/abc/5_dti.png'],
     ['a share route', '/api/share/abc/img.png'],
+    ['a project-shared chat file', '/api/projects/proj-1/chats/chat-1/files/file-1'],
+    ['an artifact file', '/api/artifacts/art-1/versions/1/files/chart.png'],
     ['a skill file', '/api/skills/abc/files/img.png'],
     ['an uploaded image', '/images/user/pic.png'],
   ])('prefixes the API base onto %s', (_label, path) => {
@@ -274,12 +276,13 @@ describe('toAbsoluteFilePath', () => {
     expect(toAbsoluteFilePath(path, base)).toBe(path);
   });
 
-  it.each(['/librechat/images/chart.png', '/librechat/api/files/code/download/a/b?route=x'])(
-    'uses the backend origin for %s without duplicating the prefix',
-    (path) => {
-      expect(toAbsoluteFilePath(path, base)).toBe(`https://chat.example.com${path}`);
-    },
-  );
+  it.each([
+    '/librechat/images/chart.png',
+    '/librechat/api/files/code/download/a/b?route=x',
+    '/librechat/api/projects/proj-1/chats/chat-1/files/file-1',
+  ])('uses the backend origin for %s without duplicating the prefix', (path) => {
+    expect(toAbsoluteFilePath(path, base)).toBe(`https://chat.example.com${path}`);
+  });
 
   it.each(['/api/chat', '/images/chat'])('resolves a stored path just once under %s', (prefix) => {
     const path = '/images/user/pic.png?v=2';

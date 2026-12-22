@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useFormContext } from 'react-hook-form';
 import { Input, Label } from '@librechat/client';
 import { CopyButton } from '@librechat/chat/components';
-import { AuthTypeEnum, resolveAppUrl } from 'librechat-data-provider';
+import { AuthTypeEnum, apiBaseUrl } from 'librechat-data-provider';
 import { useLocalize, useCopyToClipboard } from '~/hooks';
 
 export default function ActionCallback({ action_id }: { action_id?: string }) {
@@ -11,7 +11,7 @@ export default function ActionCallback({ action_id }: { action_id?: string }) {
   const [isCopied, setIsCopied] = useState(false);
 
   const callbackURL = new URL(
-    resolveAppUrl(`/api/actions/${action_id}/oauth/callback`),
+    `${apiBaseUrl()}/api/actions/${action_id}/oauth/callback`,
     window.location.origin,
   ).href;
   const copyCallbackURL = useCopyToClipboard({ text: callbackURL });

@@ -7,7 +7,7 @@ import { addResources } from './apps';
 const ABSOLUTE_SOURCE_PATTERN = /^(?:[a-z][a-z\d+\-.]*:|\/\/)/i;
 
 /** Other `/api/` paths can belong to a different app, but still name an explicit address. */
-const FILE_PATH_PATTERN = /^\/(?:images|api\/(?:files|share|skills))\//i;
+const FILE_PATH_PATTERN = /^\/(?:images|api\/(?:files|share|skills|projects|artifacts))\//i;
 const ADDRESSED_PATH_PATTERN = /^\/(?:images|api)\//i;
 
 /** Only owner-scoped local image paths may carry host authentication headers. */

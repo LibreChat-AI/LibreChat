@@ -5,7 +5,7 @@ import {
   Permissions,
   PermissionTypes,
   TokenExchangeMethodEnum,
-  resolveAppUrl,
+  apiBaseUrl,
 } from 'librechat-data-provider';
 import {
   Input,
@@ -68,7 +68,7 @@ export default function AuthSection({ isEditMode, serverName }: AuthSectionProps
   });
 
   const redirectUri = serverName
-    ? new URL(resolveAppUrl(`/api/mcp/${serverName}/oauth/callback`), window.location.origin).href
+    ? new URL(`${apiBaseUrl()}/api/mcp/${serverName}/oauth/callback`, window.location.origin).href
     : '';
 
   const copyLink = useCopyToClipboard({ text: redirectUri });

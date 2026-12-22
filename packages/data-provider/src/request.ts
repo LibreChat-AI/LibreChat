@@ -352,7 +352,7 @@ const redirectToTwoFactorSetupOnce = (tempToken: string) => {
   }
   const query = searchParams.toString();
 
-  const href = endpoints.resolveAppUrl(`/login/2fa/setup${query ? `?${query}` : ''}`);
+  const href = `${endpoints.apiBaseUrl()}/login/2fa/setup${query ? `?${query}` : ''}`;
   setAuthRedirectStartedAt();
   window.dispatchEvent(
     new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href, inDocument: !isDurable } }),
@@ -440,7 +440,7 @@ const redirectToLoginOnce = () => {
     return;
   }
 
-  const href = endpoints.resolveAppUrl(endpoints.buildLoginRedirectUrl());
+  const href = endpoints.apiBaseUrl() + endpoints.buildLoginRedirectUrl();
   setAuthRedirectStartedAt();
   window.dispatchEvent(
     new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href, inDocument: false } }),
