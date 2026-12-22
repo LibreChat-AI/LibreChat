@@ -8,6 +8,14 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
+let mockConfig: { interface?: { skills?: { githubImport: boolean } } } | undefined;
+
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: mockConfig }),
+}));
+
+jest.mock('../../dialogs/GitHubSkillDialog', () => () => null);
+
 jest.mock('../../dialogs', () => ({
   UploadSkillDialog: () => null,
 }));
@@ -38,5 +46,21 @@ describe('CreateSkillMenu', () => {
 
     fireEvent.keyDown(menu, { key: 'Escape' });
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it.each([
+    ['offers GitHub installs when left unconfigured', {}, true],
+    ['hides them when turned off', { interface: { skills: { githubImport: false } } }, false],
+    ['hides them until the config arrives', undefined, false],
+  ])('%s', async (_name, config, offered) => {
+    mockConfig = config;
+    render(
+      <MemoryRouter>
+        <CreateSkillMenu />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_create_skill' }));
+    await screen.findByRole('menu');
+    expect(screen.queryByRole('menuitem', { name: 'com_ui_skill_github' }) != null).toBe(offered);
   });
 });

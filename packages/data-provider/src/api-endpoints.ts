@@ -752,6 +752,7 @@ export const agentEventDeadLetterRequeue = (id: string) => `${agentEventDeadLett
 
 /* Skills */
 export const skills = () => `${BASE_URL}/api/skills`;
+export const importGitHubSkill = () => `${skills()}/import/github`;
 export const importSkill = () => `${skills()}/import`;
 
 export const getSkill = (id: string) => `${skills()}/${encodeURIComponent(id)}`;

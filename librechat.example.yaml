@@ -461,6 +461,13 @@ interface:
   # Ask each viewer before loading Google Tag Manager (ANALYTICS_GTM_ID).
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
+  # Skill creators can install from public GitHub repositories. Set githubImport false to
+  # turn that off. githubImportConcurrency caps installs running at once on each server
+  # process; each user runs one at a time.
+  # skills:
+  #   githubImport: true
+  #   githubImportTimeoutMs: 30000
+  #   githubImportConcurrency: 4
   # Sharing has three scopes, each turned on per resource (agents, prompts, mcpServers,
   # remoteAgents, skills, projects): `share` (specific people), `shareGroups` (groups and roles;
   # follows `share` when left out) and `public` (everyone in the org). A scope needs the
