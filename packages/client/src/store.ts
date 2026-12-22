@@ -9,6 +9,8 @@ export type ToastOwner = {
   call: number;
   /** The caller's name for the toast, which lets a later call update it in place. */
   id?: string;
+  /** How long this call wants it up. The toast stays for the longest one still asking. */
+  duration: number;
 };
 
 export type ToastState = {

@@ -12,6 +12,13 @@ const DEFAULT_DURATION = 3000;
 /** Counts every call in the page, so toasts from different callers still have one order. */
 let calls = 0;
 
+function own(toast: ToastState, owners: ToastState['owners']): ToastState {
+  if (owners.length === 0) {
+    return { ...toast, owners, open: false };
+  }
+  return { ...toast, owners, duration: Math.max(...owners.map(({ duration }) => duration)) };
+}
+
 /**
  * Puts a toast in the list. It updates the open toast with the same id, or else the one that
  * already says the same thing, so a message is never on screen twice. Work under different ids can
@@ -21,31 +28,32 @@ function present(
   toasts: Toasts,
   { id, ...next }: Omit<ToastState, 'key' | 'open' | 'owners'> & { id?: string },
 ): Toasts {
-  const owner: ToastOwner = { call: next.shown, id };
+  const owner: ToastOwner = { call: next.shown, id, duration: next.duration };
   const others = ({ owners }: ToastState) =>
     id == null ? owners : owners.filter((entry) => entry.id !== id);
   const repeats = (toast: ToastState) =>
     toast.open && toast.message === next.message && toast.severity === next.severity;
 
   const named = toasts.find((toast) => toast.open && others(toast).length < toast.owners.length);
+  /** A caller with a longer delay can arrive after the update that replaced it. */
+  if (named?.owners.some((entry) => entry.id === id && entry.call > next.shown)) {
+    return toasts;
+  }
   const renamed = named != null && others(named).length === 0 ? named : undefined;
   const current = renamed ?? toasts.find(repeats);
   const merged = toasts.filter((toast) => repeats(toast) && toast !== renamed);
 
-  const shown: ToastState = {
-    ...next,
-    key: current?.key ?? next.shown,
-    open: true,
-    duration: Math.max(next.duration, ...merged.map(({ duration }) => duration)),
-    owners: [...merged.flatMap(others), owner],
-  };
+  const shown = own({ ...next, key: current?.key ?? next.shown, open: true, owners: [] }, [
+    ...merged.flatMap(others),
+    owner,
+  ]);
   const rest = toasts
     .filter((toast) => toast === current || !merged.includes(toast))
     .map((toast) => {
       if (toast === current) {
         return shown;
       }
-      return toast === named ? { ...toast, owners: others(toast) } : toast;
+      return toast === named ? own(toast, others(toast)) : toast;
     });
   return current == null ? [...rest, shown] : rest;
 }
@@ -53,10 +61,7 @@ function present(
 function dismiss(toasts: Toasts, call: number): Toasts {
   return toasts.map((toast) => {
     const owners = toast.owners.filter((owner) => owner.call !== call);
-    if (owners.length === toast.owners.length) {
-      return toast;
-    }
-    return { ...toast, owners, open: toast.open && owners.length > 0 };
+    return owners.length === toast.owners.length ? toast : own(toast, owners);
   });
 }
 

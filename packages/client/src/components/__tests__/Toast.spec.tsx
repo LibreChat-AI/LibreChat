@@ -140,6 +140,19 @@ describe('Repeated and updated toasts', () => {
     expect(messages()).toEqual([]);
   });
 
+  test('runs out again once the caller that wanted it to stay lets go', () => {
+    setup();
+    const dismiss = request({ message: 'Too large', status: 'error', duration: Infinity });
+    request({ message: 'Too large', status: 'error', duration: 3000 });
+    advance(10000);
+    expect(messages()).toEqual(['Too large']);
+
+    act(() => dismiss?.());
+    expect(messages()).toEqual(['Too large']);
+    advance(3100);
+    expect(messages()).toEqual([]);
+  });
+
   test('keeps a shared message up until every caller has dismissed it', () => {
     setup();
     const first = request({ message: 'Still uploading', duration: 10000 });
