@@ -20,6 +20,7 @@ const {
   getBlockedUninspectableFileField,
   getBlockedUninspectableSTTErrorField,
   handleSTTServiceError,
+  removeStagedUpload,
 } = require('@librechat/api');
 const {
   STTProviders,
@@ -381,7 +382,7 @@ class STTService {
       handleSTTServiceError(error, res);
     } finally {
       try {
-        await fs.unlink(req.file.path);
+        await removeStagedUpload(req.file.path);
         logger.debug('[/speech/stt] Temp. audio upload file deleted');
       } catch {
         logger.debug('[/speech/stt] Temp. audio upload file already deleted');

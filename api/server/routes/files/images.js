@@ -8,6 +8,7 @@ const {
   startUploadSseStream,
   sendUploadPolicyError,
   resolveUploadErrorMessage,
+  removeStagedUpload,
   rejectRetiredUpload,
   verifyAgentUploadPermission,
   assertUploadContentAllowed,
@@ -210,7 +211,7 @@ router.post('/', async (req, res) => {
     }
   } finally {
     try {
-      await fs.unlink(req.file.path);
+      await removeStagedUpload(req.file.path);
       logger.debug('[/files/images] Temp. image upload file deleted');
     } catch {
       logger.debug('[/files/images] Temp. image upload file already deleted');

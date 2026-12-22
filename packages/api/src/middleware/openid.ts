@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
@@ -41,6 +40,7 @@ import { MCPAuthenticationRefreshError } from '~/mcp/errors';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
+import { removeStagedUpload } from '~/files/staging';
 import { readTurnKind } from '~/agents/chat/origin';
 import { getOpenIDCredential } from '~/mcp/utils';
 import { isUserProvided } from '~/utils/common';
@@ -505,7 +505,7 @@ export function createSpeechOpenIDTokenRefresh({
     });
     if (reauthError) {
       if (req.file?.path) {
-        await fs.promises.unlink(req.file.path).catch(() => undefined);
+        await removeStagedUpload(req.file.path).catch(() => undefined);
       }
       return next(reauthError);
     }

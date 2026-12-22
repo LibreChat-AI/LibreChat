@@ -35,6 +35,7 @@ const {
   sanitizeFilename,
   checkToolResourceUploadPermission,
   resolveDownloadPath,
+  removeStagedUpload,
   pipeToResponse,
 } = require('@librechat/api');
 const {
@@ -780,7 +781,7 @@ const handleFileUpload = async (req, res) => {
     logger.error('[/files] Error processing file:', getSafeErrorMetadata(error));
 
     try {
-      await fs.unlink(req.file.path);
+      await removeStagedUpload(req.file.path);
       cleanup = false;
     } catch (cleanupError) {
       logger.error('[/files] Error deleting file:', getSafeErrorMetadata(cleanupError));
@@ -790,7 +791,7 @@ const handleFileUpload = async (req, res) => {
   } finally {
     if (cleanup) {
       try {
-        await fs.unlink(req.file.path);
+        await removeStagedUpload(req.file.path);
       } catch (error) {
         logger.error(
           '[/files] Error deleting file after file processing:',
