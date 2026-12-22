@@ -24,8 +24,9 @@ export interface CodeUploadRecoveryOptions {
   /** Preview stuck records without mutating MongoDB. Defaults to true. */
   dryRun?: boolean;
   /**
-   * Required when `dryRun` is false. Acknowledges that LibreChat writers are stopped or drained
-   * and that already-submitted external uploads have finished or timed out before claims release.
+   * Required when `dryRun` is false. Acknowledges that LibreChat writer processes are stopped
+   * (or drained and restarted before resuming service so process-local in-memory ambiguous entries
+   * are cleared) and that already-submitted external uploads have finished or timed out.
    */
   writersPaused?: boolean;
   /**

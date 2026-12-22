@@ -39,6 +39,7 @@ describe('runCodeUploadRecoveryCommand', () => {
     const deps = createDeps();
     expect(await runCodeUploadRecoveryCommand(['--help'], deps)).toBe(0);
     expect(deps.write).toHaveBeenCalledWith(CODE_UPLOAD_RECOVERY_USAGE);
+    expect(CODE_UPLOAD_RECOVERY_USAGE).toContain('restart every writer process');
     expect(deps.connect).not.toHaveBeenCalled();
 
     for (const badArgs of [
