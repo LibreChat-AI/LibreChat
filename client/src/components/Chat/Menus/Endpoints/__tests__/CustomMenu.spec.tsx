@@ -92,3 +92,27 @@ it.each([
     expect(screen.getByRole('combobox', { name: 'Search models...' })).toBe(search);
   },
 );
+
+/** An option can neither expand nor open a submenu, so a list whose rows do is a tree. */
+it('exposes rows that open a submenu as expandable tree items', async () => {
+  render(
+    <CustomMenu
+      trigger={<button>{labels.trigger}</button>}
+      onSearch={jest.fn()}
+      listRole="tree"
+      combobox={<input />}
+    >
+      <CustomMenu label="Provider" onSearch={jest.fn()} combobox={<input />}>
+        <CustomMenuItem>{labels.model}</CustomMenuItem>
+      </CustomMenu>
+    </CustomMenu>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Choices' }));
+
+  const row = await screen.findByRole('treeitem', { name: 'Provider' });
+  expect(row).toHaveAttribute('aria-expanded', 'false');
+  await userEvent.click(row);
+
+  expect(await screen.findByRole('option', { name: 'Model' })).toBeInTheDocument();
+  expect(row).toHaveAttribute('aria-expanded', 'true');
+});

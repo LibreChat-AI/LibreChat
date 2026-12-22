@@ -12,6 +12,9 @@ export interface CustomMenuProps extends Ariakit.MenuButtonProps<'div'> {
   onSearch?: (value: string) => void;
   combobox?: Ariakit.ComboboxProps['render'];
   comboboxLabel?: string;
+  /** What the searchable list is. An option cannot expand, so a list with rows that open a
+   *  submenu is a `tree`; Ariakit gives the rows and the search field the matching roles. */
+  listRole?: 'listbox' | 'tree';
   trigger?: Ariakit.MenuButtonProps['render'];
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -32,6 +35,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     onSearch,
     combobox,
     comboboxLabel,
+    listRole = 'listbox',
     trigger,
     defaultOpen,
     onOpenChange,
@@ -122,7 +126,9 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
                     )}
                   </div>
                 </div>
-                <Ariakit.ComboboxList className="p-0.5 pt-0">{children}</Ariakit.ComboboxList>
+                <Ariakit.ComboboxList role={listRole} className="p-0.5 pt-0">
+                  {children}
+                </Ariakit.ComboboxList>
               </>
             ) : (
               children

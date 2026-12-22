@@ -16,7 +16,7 @@ const UNLABELLED_ID = 'mock-unlabelled-sonnet';
 
 async function openEndpointModels(page: Page, endpoint: string) {
   await modelSelectorTrigger(page).click();
-  await page.getByRole('option', { name: endpoint }).click();
+  await page.getByRole('treeitem', { name: endpoint }).click();
 }
 
 test.describe('custom endpoint model display labels', () => {
@@ -106,7 +106,7 @@ test.describe('custom endpoint model display labels', () => {
     await expect(modelButton).toBeVisible({ timeout: 10_000 });
     await modelButton.click();
 
-    await page.getByRole('option', { name: ENDPOINT }).click();
+    await page.getByRole('treeitem', { name: ENDPOINT }).click();
     const labelledOption = page.getByRole('option', {
       name: new RegExp(`^${escapeRegExp(LABELLED_NAME)}( Pin)?$`),
     });

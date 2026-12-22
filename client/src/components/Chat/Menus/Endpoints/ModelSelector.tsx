@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useIsFetching } from '@tanstack/react-query';
 import { Skeleton, TooltipAnchor } from '@librechat/client';
@@ -117,13 +117,21 @@ export function ModelSelectorContent({
     }
   }, [field, resolving, hasSelection, selectedDisplayValue, selectedIcon]);
 
+  /** The open popover takes its name from the trigger, which it finds by id. */
+  const triggerId = useId();
   /** Label first, then the value shown in the trigger, so it reads "Model, gpt-4o". */
   const valueId = field ? `${field.id}-value` : undefined;
   const labelledBy = field?.labelledBy ? `${field.labelledBy} ${valueId}` : undefined;
+  /** Starts with the text on the button, so it can be found by voice and says what is active. */
+  const selectLabel = localize('com_ui_select_model');
+  const label =
+    showSkeleton || !selectedDisplayValue || selectedDisplayValue === selectLabel
+      ? selectLabel
+      : `${selectedDisplayValue}, ${selectLabel}`;
   const button = (
     <button
       ref={buttonRef}
-      id={field?.id}
+      id={field?.id ?? triggerId}
       type={field ? 'button' : undefined}
       data-testid={field ? 'model-field-button' : 'model-selector-button'}
       aria-busy={showSkeleton || undefined}
@@ -134,7 +142,7 @@ export function ModelSelectorContent({
         !field && 'justify-start',
       )}
       aria-labelledby={labelledBy}
-      aria-label={labelledBy ? undefined : localize('com_ui_select_model')}
+      aria-label={labelledBy ? undefined : label}
     >
       {showSkeleton ? (
         <>
@@ -149,7 +157,10 @@ export function ModelSelectorContent({
       ) : (
         <>
           {selectedIcon && React.isValidElement(selectedIcon) && (
-            <div className="flex size-5 shrink-0 items-center justify-center overflow-hidden">
+            <div
+              aria-hidden="true"
+              className="flex size-5 shrink-0 items-center justify-center overflow-hidden"
+            >
               {selectedIcon}
             </div>
           )}
@@ -165,11 +176,7 @@ export function ModelSelectorContent({
   const trigger = field ? (
     button
   ) : (
-    <TooltipAnchor
-      aria-label={localize('com_ui_select_model')}
-      description={modelSelectorHint}
-      render={button}
-    />
+    <TooltipAnchor aria-label={label} description={modelSelectorHint} render={button} />
   );
 
   return (
@@ -194,6 +201,7 @@ export function ModelSelectorContent({
           });
         }}
         onSearch={(value) => setSearchValue(value)}
+        listRole={searchResults ? 'listbox' : 'tree'}
         combobox={<input id={field ? `${field.id}-search` : 'model-search'} placeholder=" " />}
         comboboxLabel={localize('com_endpoint_search_models')}
         trigger={trigger}

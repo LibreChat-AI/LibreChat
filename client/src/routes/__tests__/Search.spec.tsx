@@ -68,6 +68,7 @@ jest.mock('@librechat/client', () => ({
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAuthContext: () => ({ isAuthenticated: true }),
+  usePageTitle: jest.fn(),
   useElementSize: () => ({ ref: () => {}, width: 800, height: 600 }),
 }));
 jest.mock('~/store', () => ({ __esModule: true, default: { search: 'search-atom' } }));

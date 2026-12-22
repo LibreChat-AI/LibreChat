@@ -29,7 +29,10 @@ jest.mock('./Host', () => ({
 }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => mockMobile }));
 jest.mock('./Toggle', () => ({ __esModule: true, default: () => null }));
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  usePageTitle: jest.fn(),
+}));
 
 function mount(section = 'skills', preference: 'workspace' | 'panel' = 'panel') {
   const store = createStore();

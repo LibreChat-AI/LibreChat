@@ -214,7 +214,7 @@ for (const interaction of ['pointer', 'keyboard']) {
       await trigger(page).click();
     }
     await expect.poll(() => [...catalogs].sort()).toEqual(['agents', 'models']);
-    await page.getByRole('option', { name: 'Mock Provider C', exact: true }).click();
+    await page.getByRole('treeitem', { name: 'Mock Provider C', exact: true }).click();
     await page.getByRole('option', { name: 'mock-model-c', exact: true }).click();
     await expect(trigger(page)).toContainText('mock-model-c');
     await expect(trigger(page)).toHaveAttribute('aria-expanded', 'false');

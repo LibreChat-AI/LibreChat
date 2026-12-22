@@ -12,6 +12,8 @@ interface ConvoLinkProps {
   isUnseen: boolean;
   /** The avatar's ring is decorative, so the label carries the running state. */
   isGenerating?: boolean;
+  /** The chat's own address, so the row can be opened in a new tab. */
+  href: string;
   title: string | null;
   subtitle?: string;
   /** Short context shown on the title's line, after it, such as where the chat came from. */
@@ -56,6 +58,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
   isSharedBadgeVisible,
   isUnseen,
   isGenerating = false,
+  href,
   title,
   subtitle,
   caption,
@@ -202,8 +205,10 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
         }
       }}
       render={
-        <button
-          type="button"
+        <a
+          href={href}
+          /* The row is the drag source; a link would otherwise start its own drag. */
+          draggable={false}
           data-conversation-link=""
           className={cn(
             'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
@@ -211,6 +216,15 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
             spacingClass,
             !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
           )}
+          /* A plain click is left to the row, which navigates in place. A modified one is the
+             browser's: it opens a tab or window, and the row must not act on it as well. */
+          onClick={(event) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey) {
+              event.stopPropagation();
+              return;
+            }
+            event.preventDefault();
+          }}
           aria-current={isActiveConvo ? 'page' : undefined}
           aria-keyshortcuts={keyShortcuts}
           aria-describedby={describedBy}
@@ -265,7 +279,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
               </span>
             )}
           </span>
-        </button>
+        </a>
       }
     />
   );

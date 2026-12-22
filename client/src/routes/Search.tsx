@@ -9,7 +9,7 @@ import { List, CellMeasurer, CellMeasurerCache } from 'react-virtualized';
 import { EmptyState, Spinner, useRemScale, useToastContext } from '@librechat/client';
 import type { Index, ListRowProps } from 'react-virtualized';
 import type { TMessage } from 'librechat-data-provider';
-import { useElementSize, useLocalize, useAuthContext } from '~/hooks';
+import { useElementSize, useLocalize, useAuthContext, usePageTitle } from '~/hooks';
 import SearchMessage from '~/components/Chat/Messages/SearchMessage';
 import { useMessagesInfiniteQuery } from '~/data-provider';
 import { useFileMapContext } from '~/Providers';
@@ -85,6 +85,7 @@ MeasuredRow.displayName = 'SearchMeasuredRow';
 
 export default function Search() {
   const localize = useLocalize();
+  usePageTitle(localize('com_nav_search_placeholder'));
   const fileMap = useFileMapContext();
   const { showToast } = useToastContext();
   const { isAuthenticated } = useAuthContext();

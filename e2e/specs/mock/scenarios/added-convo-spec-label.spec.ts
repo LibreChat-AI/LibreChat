@@ -73,7 +73,7 @@ test.describe('added conversation model spec label', () => {
     await expect(trigger).toBeVisible({ timeout: 15_000 });
 
     await trigger.click();
-    const everydayOption = page.getByRole('option', { name: /Everyday Spec/ }).first();
+    const everydayOption = page.getByRole('treeitem', { name: /Everyday Spec/ }).first();
     await expect(everydayOption).toBeVisible();
     await everydayOption.click();
     await expect(trigger).toContainText('Everyday Spec');
@@ -81,7 +81,7 @@ test.describe('added conversation model spec label', () => {
     await addMultiConversation(page, /Add multi-conversation/i);
 
     await trigger.click();
-    const fastOption = page.getByRole('option', { name: /Fast Spec/ }).first();
+    const fastOption = page.getByRole('treeitem', { name: /Fast Spec/ }).first();
     await expect(fastOption).toBeVisible();
     await fastOption.click();
     await expect(trigger).toContainText('Fast Spec');
@@ -112,7 +112,7 @@ test.describe('added conversation model spec label', () => {
     await expect(trigger).toBeVisible({ timeout: 15_000 });
 
     await trigger.click();
-    const localizedOption = page.getByRole('option', { name: /Alltag-Spezifikation/ }).first();
+    const localizedOption = page.getByRole('treeitem', { name: /Alltag-Spezifikation/ }).first();
     await expect(localizedOption).toBeVisible();
     await localizedOption.click();
     await expect(trigger).toContainText('Alltag-Spezifikation');

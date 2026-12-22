@@ -12,7 +12,7 @@ import {
 async function selectModel(page: Page, endpoint: string, model: string) {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await modelSelectorTrigger(page).click();
-  await page.getByRole('option', { name: endpoint }).click();
+  await page.getByRole('treeitem', { name: endpoint }).click();
   /** On mobile the option's accessible name also carries its pin button. */
   const option = page.getByRole('option', { name: new RegExp(`^${escapeRegExp(model)}( Pin)?$`) });
   await expect(option).toBeVisible({ timeout: 10000 });
@@ -53,7 +53,7 @@ test('A model with no known maker keeps the endpoint icon @scenario:a-model-with
 async function openModelList(page: Page, endpoint: string) {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await modelSelectorTrigger(page).click();
-  await page.getByRole('option', { name: endpoint }).click();
+  await page.getByRole('treeitem', { name: endpoint }).click();
 }
 
 test('Each row of a gateway model list shows its own maker @scenario:model-list-rows-show-each-model-maker', async ({
