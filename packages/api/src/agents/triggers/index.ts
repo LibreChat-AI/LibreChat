@@ -13,5 +13,6 @@ export * from './lease';
 export * from './limiter';
 export * from './outcome';
 export * from './service';
+export * from './suspension';
 export * from './engine';
 export * from './turn';

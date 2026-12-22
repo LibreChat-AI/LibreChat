@@ -52,6 +52,7 @@ const {
   logGenerationResumeFailure,
   isAgentEventRetentionActive,
   resumeAgentEventActor,
+  readCurrentAgentEventSuspension,
   settleAgentEventActorHistoryTurn,
   createAgentEventActionRecorder,
   createAgentEventActorDetachedActionLifecycle,
@@ -1446,44 +1447,19 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
        * protocol; malformed or stale markers never downgrade to legacy. */
       const suspensionProjection = job.metadata?.agentEventSuspension;
       if (suspensionProjection != null) {
-        const projectionValid =
-          suspensionProjection.version === 1 &&
-          typeof suspensionProjection.suspensionId === 'string' &&
-          suspensionProjection.suspensionId.length > 0 &&
-          Number.isSafeInteger(suspensionProjection.attempt) &&
-          suspensionProjection.attempt >= 0;
-        let suspensionRejection = {
-          code: 'EVENT_ACTOR_SUSPENSION_STALE',
-          error: 'This event actor action is no longer current',
-        };
-        let actorSnapshot;
-        try {
-          actorSnapshot = projectionValid
-            ? await getAgentEventActorSnapshot({
-                user: userId,
-                conversationId,
-                ...(eventBinding?.tenantId == null ? {} : { tenantId: eventBinding.tenantId }),
-              })
-            : undefined;
-        } catch (error) {
-          logger.warn(
-            '[ResumeAgentController] Event actor snapshot is unavailable',
-            getSafeErrorMetadata(error),
-          );
-          suspensionRejection = {
-            code: 'EVENT_ACTOR_NOT_READY',
-            error: 'The event actor is temporarily unavailable',
-          };
-        }
-        const suspensionRecord = actorSnapshot?.suspension;
-        if (
-          projectionValid &&
-          suspensionRecord?.status === 'pending' &&
-          suspensionRecord.actionId === pendingAction.actionId &&
-          suspensionRecord.jobCreatedAt === job.createdAt &&
-          suspensionRecord.suspension.suspensionId === suspensionProjection.suspensionId &&
-          suspensionRecord.suspension.attempt === suspensionProjection.attempt
-        ) {
+        const current = await readCurrentAgentEventSuspension(
+          {
+            user: userId,
+            conversationId,
+            ...(eventBinding?.tenantId == null ? {} : { tenantId: eventBinding.tenantId }),
+            projection: suspensionProjection,
+            actionId: pendingAction.actionId,
+            jobCreatedAt: job.createdAt,
+          },
+          getAgentEventActorSnapshot,
+        );
+        if (current.ok) {
+          const suspensionRecord = current.value;
           durableEventActorSuspension = suspensionRecord.suspension;
           durableEventActorHandlingGenerationCreatedAt =
             suspensionRecord.handlingGenerationCreatedAt;
@@ -1519,7 +1495,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           await rollbackUnconsumedScheduleClaim(currentJob);
           await releaseScheduleFence();
           await decrementPendingRequest(req);
-          return sendGenerationJson(res, 409, suspensionRejection, generationProtocolVersion);
+          const { code, message } = current.error;
+          return sendGenerationJson(res, 409, { code, error: message }, generationProtocolVersion);
         }
       }
       if (
