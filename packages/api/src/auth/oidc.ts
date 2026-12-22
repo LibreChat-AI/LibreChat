@@ -3,8 +3,8 @@ import jwksRsa from 'jwks-rsa';
 import { isRemoteOidcUrlAllowed } from 'librechat-data-provider';
 import type { Algorithm, JwtPayload, VerifyOptions } from 'jsonwebtoken';
 import type { RemoteFileDownloader } from '~/storage/url';
-import { createRemoteFileDownloader, trustOrigin } from '~/storage/url';
 import { getHttpsProxyAgent, getProxyUrlForUrl } from '~/utils/proxy';
+import { createRemoteFileDownloader } from '~/storage/url';
 import { normalizeOpenIdIssuer } from './openid';
 import { isEnabled, math } from '~/utils';
 
@@ -131,7 +131,7 @@ async function discoverJwksUri(
 
   const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`;
   const res = await downloader.fetchRemoteFile(discoveryUrl, {
-    resolveDispatcher: trusted ? trustOrigin(discoveryUrl) : undefined,
+    trustedUrl: trusted ? discoveryUrl : undefined,
   });
   if (!res.ok) {
     await res.body?.cancel();

@@ -1,5 +1,4 @@
 import type { RemoteFileDownloader } from '~/storage/url';
-import { trustOrigin } from '~/storage/url';
 
 export interface FluxResultRequest {
   url: string;
@@ -61,5 +60,5 @@ export function readFluxImage(
   imageUrl: string,
   baseUrl: string,
 ): Promise<Buffer> {
-  return read(imageUrl, { resolveDispatcher: trustOrigin(baseUrl) });
+  return read(imageUrl, { trustedUrl: baseUrl });
 }

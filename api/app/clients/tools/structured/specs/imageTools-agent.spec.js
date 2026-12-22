@@ -331,7 +331,7 @@ describe('image tools - agent mode ToolMessage format', () => {
         const result = await invokePromise;
 
         expect(readRemoteFileBuffer).toHaveBeenCalledWith('https://example.com/image.png', {
-          resolveDispatcher: expect.any(Function),
+          trustedUrl: 'https://api.bfl.ai',
         });
         expect(result.artifact?.content?.[0]?.type).toBe(ContentTypes.IMAGE_URL);
         expect(axios.get).toHaveBeenCalledWith(

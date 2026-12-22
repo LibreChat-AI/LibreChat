@@ -91,20 +91,16 @@ export interface RemoteFileDownloadDeps {
   transport?: typeof fetch;
   directDispatcher?: Dispatcher;
   createProxyDispatcher?: (url: string, signal: AbortSignal) => Dispatcher;
+  /** The route to an origin the operator configured. */
+  getTrustedDispatcher?: () => Dispatcher;
   getTimeoutMs?: () => number;
   getMaxBytes?: () => number;
 }
 
 export interface RemoteFileFetchOptions {
-  /** A caller-owned dispatcher for one hop; without it the hop uses the guarded ones. */
-  resolveDispatcher?: (url: string) => Dispatcher | undefined;
+  /** A URL the operator configured. Its origin keeps its route; every other host is checked. */
+  trustedUrl?: string;
   maxRedirects?: number;
-}
-
-/** Lets requests to one configured origin keep their route. Any other host, a redirect target too, is checked. */
-export function trustOrigin(base: string): (url: string) => Dispatcher | undefined {
-  const { origin } = new URL(base);
-  return (url) => (new URL(url).origin === origin ? getOutboundDispatcher() : undefined);
 }
 
 export interface RemoteFileDownloader {
@@ -117,21 +113,23 @@ export function createRemoteFileDownloader({
   transport = fetch,
   directDispatcher = createRemoteFileDispatcher(),
   createProxyDispatcher = (url, signal) => createSSRFSafeProxyAgent(url, undefined, {}, signal),
+  getTrustedDispatcher = getOutboundDispatcher,
   getTimeoutMs = getRemoteFileFetchTimeoutMs,
   getMaxBytes = getRemoteFileFetchMaxBytes,
 }: RemoteFileDownloadDeps = {}): RemoteFileDownloader {
   async function fetchRemoteFile(
     input: string,
-    { resolveDispatcher, maxRedirects = MAX_REMOTE_FILE_REDIRECTS }: RemoteFileFetchOptions = {},
+    { trustedUrl, maxRedirects = MAX_REMOTE_FILE_REDIRECTS }: RemoteFileFetchOptions = {},
   ): Promise<Response> {
     const signal = AbortSignal.timeout(getTimeoutMs());
+    const trustedOrigin = trustedUrl ? new URL(trustedUrl).origin : undefined;
     let url = assertRemoteFileURL(input);
     for (let redirects = 0; redirects <= maxRedirects; redirects++) {
-      const owned = resolveDispatcher?.(url);
-      const proxyUrl = owned ? undefined : resolveProxy?.(url);
+      const trusted = new URL(url).origin === trustedOrigin ? getTrustedDispatcher() : undefined;
+      const proxyUrl = trusted ? undefined : resolveProxy?.(url);
       const proxy = proxyUrl ? createProxyDispatcher(proxyUrl, signal) : undefined;
       const options: Parameters<typeof fetch>[1] = {
-        dispatcher: owned ?? proxy ?? directDispatcher,
+        dispatcher: trusted ?? proxy ?? directDispatcher,
         signal,
         redirect: 'manual',
       };
