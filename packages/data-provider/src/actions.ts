@@ -263,7 +263,7 @@ function assertPathSegments(template: string, path: string, emptyAllowed?: Set<s
     if (segment === '.' || segment === '..') {
       throw new Error('Invalid path parameter: a path segment cannot be "." or ".."');
     }
-    const names = source.match(/[^{}]+(?=})/g) ?? [];
+    const names = Array.from(source.matchAll(/\{([^{}]+)\}/g), (match) => match[1]);
     if (segment === '' && !names.every((name) => emptyAllowed?.has(name))) {
       throw new Error('Invalid path parameter: a path segment cannot be empty');
     }

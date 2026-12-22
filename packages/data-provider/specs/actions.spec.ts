@@ -274,6 +274,13 @@ describe('ActionRequest', () => {
         );
       });
 
+      it('checks a long path segment without stalling', () => {
+        const path = `/files/${'a'.repeat(50_000)}{group}`;
+        const start = performance.now();
+        build(path).setParams({ group: 'b' });
+        expect(performance.now() - start).toBeLessThan(1_000);
+      });
+
       it('sends an empty value the spec allows', async () => {
         const { requestBuilders } = openapiToFunction({
           openapi: '3.0.0',
