@@ -1397,7 +1397,7 @@
   "com_error_invalid_api_key": "{{0}} rejected the API key in use.",
   "com_error_invalid_api_key_admin": "{{0}} rejected the configured API key. Ask an administrator to check it.",
   "com_error_invalid_api_key_generic": "The API key in use was rejected.",
-  "com_error_invalid_base_url": "The base URL you provided targets a restricted address. Please use a valid external URL and try again.",
+  "com_error_invalid_base_url": "The base URL you provided cannot be used. Update it to a valid external HTTP or HTTPS address.",
   "com_error_invalid_base_url_provider": "The {{0}} API URL you saved cannot be used. Update it to a valid external HTTP or HTTPS address.",
   "com_error_invalid_request_error": "{{0}} rejected this request as invalid. Check the conversation's model and parameters, then try again.",
   "com_error_invalid_request_error_unknown": "The provider rejected this request as invalid. Check the conversation's model and parameters, then try again.",
