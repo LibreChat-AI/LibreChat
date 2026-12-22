@@ -3,10 +3,13 @@ import { logger } from '@librechat/data-schemas';
 import {
   googleSettings,
   isGeminiHelium,
-  supportsGoogleThinkingLevel,
   removeNullishValues,
+  isGeminiLongDecodeModel,
   getGeminiForegroundLimits,
+  supportsGoogleThinkingLevel,
   supportsGeminiXHighThinking,
+  GEMINI_LONG_DECODE_MAX_CONTEXT_TOKENS,
+  GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS,
 } from 'librechat-data-provider';
 import type { GoogleClientOptions, VertexAIClientOptions } from '@librechat/agents';
 import type { GoogleAIToolType } from '@librechat/agents/langchain/google-common';
@@ -280,11 +283,24 @@ function matchesGeminiModelId(model: string, id: string): boolean {
   return modelId === id || modelId.startsWith(`${id}-`);
 }
 
-/** Reserve the foreground response (including thinking) inside the model's shared window. */
+/** Reserve the first long-decode segment, shared by every provider using the model. */
+export function getGoogleOutputReserve(model: string, maxOutputTokens?: number): number {
+  if (!isGeminiLongDecodeModel(model)) {
+    return maxOutputTokens ?? 0;
+  }
+  return maxOutputTokens != null && maxOutputTokens > 0
+    ? Math.min(maxOutputTokens, GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS)
+    : GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS;
+}
+
+/** Reserve input space for the foreground response within the shared context window. */
 export function getGoogleInputTokenLimit(
   model: string,
   maxOutputTokens?: number,
 ): number | undefined {
+  if (isGeminiLongDecodeModel(model)) {
+    return GEMINI_LONG_DECODE_MAX_CONTEXT_TOKENS - getGoogleOutputReserve(model, maxOutputTokens);
+  }
   const limits = getGeminiForegroundLimits(model);
   if (!limits) {
     return undefined;
@@ -319,12 +335,12 @@ function resolveVertexModelLocation(model: string, location: string): string {
 /**
  * Caps a numeric `maxOutputTokens` at the model's output limit so Google/Vertex AI
  * does not reject requests with HTTP 400 (e.g. a Claude-sized 128000 kept when a
- * conversation switches models). Legacy and unrecognized names (aliases like
- * `gemini-flash-latest`) both resolve to the 8K legacy default, so cap those only
- * at the API-wide maximum.
+ * conversation switches models). Gemini 4 long-decode models use their multi-segment
+ * limit. Legacy and unrecognized names (aliases like `gemini-flash-latest`) both
+ * resolve to the 8K legacy default, so cap those only at the API-wide maximum.
  */
 export function capGoogleMaxOutputTokens(maxOutputTokens: number, model: string): number {
-  const modelLimit = googleSettings.maxOutputTokens.reset(model);
+  const modelLimit = googleSettings.maxOutputTokens.limit(model);
   const limit =
     modelLimit > googleSettings.maxOutputTokens.default
       ? modelLimit
