@@ -124,6 +124,7 @@ export interface SkillLifecycleMethods {
     expectedOwner: string,
   ) => Promise<StoppedSkillUploadCleanupHoldRecovery>;
   listAbandonedSkillUploadIntents: (limit?: number) => Promise<ISkillUploadIntent[]>;
+  deleteUserSkillUploadIntents: (userId: string) => Promise<void>;
   claimAbandonedSkillUploadIntent: (
     fileId: string,
     owner: string,
@@ -701,6 +702,40 @@ export function createSkillLifecycleMethods(
     }
   }
 
+  /**
+   * Account clean-up for an author's finished uploads. A record goes when its file is gone or a
+   * live file row names the blob. A blob with no row is handed to the sweeper, which keeps the
+   * record until it has removed the blob. Uploads still in flight, held or claimed are left to
+   * the writer or sweeper that owns them.
+   */
+  async function deleteUserSkillUploadIntents(userId: string): Promise<void> {
+    const settled = {
+      author: userId,
+      state: 'committed' as const,
+      cleanupHoldOwner: { $exists: false },
+      $or: [{ claimExpiresAt: { $exists: false } }, { claimExpiresAt: { $lte: new Date() } }],
+    };
+    await intentModel().deleteMany({ ...settled, cleanedAt: { $exists: true } });
+
+    /** A replacement queues the old blob on its record before it changes the file row. */
+    const unqueued = {
+      ...settled,
+      cleanedAt: { $exists: false },
+      cleanupRequestedAt: { $exists: false },
+    };
+    const cursor = intentModel().find(unqueued).select('skillId fileId').lean().cursor();
+    for await (const { skillId, fileId } of cursor) {
+      if (await skillFileExistsForIntent(skillId.toString(), fileId)) {
+        await intentModel().deleteOne({ ...unqueued, fileId });
+      } else {
+        await intentModel().updateOne(
+          { ...unqueued, fileId },
+          { $set: { state: 'abandoned' }, $unset: { nextCheckAt: '' } },
+        );
+      }
+    }
+  }
+
   async function scheduleAbandonedSkillUploadIntentRecheck(
     fileId: string,
     owner: string,
@@ -751,6 +786,7 @@ export function createSkillLifecycleMethods(
     finishSkillUploadCleanupHold,
     recoverStoppedSkillUploadCleanupHold,
     listAbandonedSkillUploadIntents,
+    deleteUserSkillUploadIntents,
     claimAbandonedSkillUploadIntent,
     refreshAbandonedSkillUploadIntentClaim,
     noteAbandonedSkillUploadIntentAttempt,

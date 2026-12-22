@@ -25,6 +25,28 @@ function createDeps(keyRuns: Set<string>, configs: Set<string>): AccountErasureD
 }
 
 describe('eraseAccountData records', () => {
+  it("removes the user's own grants in the account's tenant and the author's upload records", async () => {
+    const grants = new Set(['user:user-1:t1', 'user:user-2:t1', 'role:user-1:t1']);
+    const intents = new Set(['user-1', 'user-2']);
+    const deps = new Proxy(createDeps(new Set(), new Set()), {
+      get: (target, key) => {
+        if (key === 'deleteGrantsForPrincipal') {
+          return async (type: PrincipalType, id: string, { tenantId }: { tenantId?: string }) =>
+            grants.delete(`${type}:${id}:${tenantId}`);
+        }
+        if (key === 'deleteUserSkillUploadIntents') {
+          return async (userId: string) => intents.delete(userId);
+        }
+        return Reflect.get(target, key);
+      },
+    });
+
+    await eraseAccountData({ userId: 'user-1', tenantId: 't1' }, deps);
+
+    expect([...grants]).toEqual(['user:user-2:t1', 'role:user-1:t1']);
+    expect([...intents]).toEqual(['user-2']);
+  });
+
   it("removes the account's stored avatar", async () => {
     const avatars = new Set(['user-1', 'user-2']);
     const deps = createDeps(new Set(), new Set());

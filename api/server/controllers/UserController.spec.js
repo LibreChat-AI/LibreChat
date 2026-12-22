@@ -64,6 +64,8 @@ jest.mock('~/models', () => {
     deleteLegacyAssistants: jest.fn().mockResolvedValue(undefined),
     deleteHandoffs: jest.fn().mockResolvedValue(undefined),
     deleteAllAgentKeyRuns: jest.fn().mockResolvedValue(undefined),
+    deleteGrantsForPrincipal: jest.fn().mockResolvedValue([]),
+    deleteUserSkillUploadIntents: jest.fn().mockResolvedValue(undefined),
     deleteConfig: jest.fn().mockResolvedValue(null),
     deleteUserById: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     deleteAllUserPluginAuths: jest.fn().mockResolvedValue(undefined),
