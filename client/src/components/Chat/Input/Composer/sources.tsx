@@ -97,6 +97,7 @@ export function usePaletteSources(input: PaletteSourcesInput): PaletteSources {
           onOpenChange={attach.setIsSharePointDialogOpen}
           onFilesSelected={attach.onSharePointFilesSelected}
           maxSelectionCount={attach.maxSelectionCount}
+          returnFocusRef={input.catalogReturnRef}
         />
         <Catalog
           section={input.catalog}

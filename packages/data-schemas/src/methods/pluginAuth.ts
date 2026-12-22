@@ -126,11 +126,10 @@ export function createPluginAuthMethods(mongoose: typeof import('mongoose')): {
       }
 
       /** A pluginKey limits the delete to that plugin: MCP servers can share a variable name. */
-      const filter: DeletePluginAuthParams = { userId, authField };
       if (pluginKey) {
-        filter.pluginKey = pluginKey;
+        return await PluginAuth.deleteMany({ userId, authField, pluginKey });
       }
-      return await PluginAuth.deleteOne(filter);
+      return await PluginAuth.deleteOne({ userId, authField });
     } catch (error) {
       throw new Error(
         `Failed to delete plugin auth: ${error instanceof Error ? error.message : 'Unknown error'}`,

@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
-import { NEW_CHAT_PATH } from '../helpers';
+import { cleanupAgent, createAgent, openAgentBuilder } from '../agents.helpers';
+import { getAccessToken, NEW_CHAT_PATH } from '../helpers';
 import { expect, test } from '../fixtures';
 
 const SHAREPOINT_ORIGIN = 'https://contoso.sharepoint.example';
@@ -143,4 +144,36 @@ test('the SharePoint picker says so when no new Graph token can be issued, rathe
   await dialog.getByRole('button', { name: 'Retry' }).click();
 
   await expect.poll(() => received.opened.length).toBe(1);
+});
+
+test('closing the SharePoint picker puts focus back where it was opened from @scenario:sharepoint-picker-returns-focus', async ({
+  page,
+}) => {
+  test.setTimeout(60000);
+  const tokens: Tokens = { issued: 0, failing: false };
+  await enableSharePoint(page, tokens);
+  await loadChat(page, tokens);
+  const dialog = page.getByRole('dialog', { name: 'SharePoint' });
+
+  await chooseSharePoint(page);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('text-input')).toBeFocused();
+
+  const token = await getAccessToken(page);
+  const name = `SharePoint focus ${Date.now()}`;
+  const agent = await createAgent(page, token, name);
+  try {
+    const form = await openAgentBuilder(page);
+    await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
+    await page.getByRole('option', { name }).click();
+    const add = form.getByRole('button', { name: 'Upload File Context' });
+    await add.click();
+    await page.getByRole('menuitem', { name: 'From SharePoint' }).click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(add).toBeFocused();
+  } finally {
+    await cleanupAgent(page, agent.id);
+  }
 });

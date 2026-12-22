@@ -25,10 +25,13 @@ export default function ItemDialog({ item, agentId, onClose }: Props) {
   }, []);
 
   /** Without this, Radix focuses the first focusable element, which for orchestration items is
-   *  the info hover card trigger, so the card opens on focus as soon as the dialog does. */
+   *  the info hover card trigger, so the card opens on focus as soon as the dialog does. A body
+   *  that opens to be filled in marks the field to start from: its own `autoFocus` runs while the
+   *  dialog underneath still holds focus, and is undone. */
   const handleOpenAutoFocus = (event: Event) => {
     event.preventDefault();
-    contentRef.current?.focus();
+    const content = contentRef.current;
+    (content?.querySelector<HTMLElement>('[data-autofocus]') ?? content)?.focus();
   };
   return (
     <OGDialog open={item !== null} onOpenChange={(next) => !next && onClose()}>

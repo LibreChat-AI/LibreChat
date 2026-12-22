@@ -24,8 +24,9 @@ jest.mock('~/utils', () => ({
 }));
 
 jest.mock('~/utils/proxy', () => ({
-  getEnvProxyDispatcher: jest.fn(),
   getHttpsProxyAgent: jest.fn(),
+  getOutboundDispatcher: jest.fn(),
+  getProxyUrlForUrl: jest.fn(),
 }));
 
 const mockGetSigningKey = jest.fn();
@@ -36,6 +37,7 @@ jest.mock('jwks-rsa', () =>
 );
 
 jest.mock('undici', () => ({
+  ...jest.requireActual('undici'),
   fetch: jest.fn(),
 }));
 
@@ -57,12 +59,12 @@ import { getTenantId, logger, tenantStorage } from '@librechat/data-schemas';
 import { clearRemoteAgentAuthCache, createRemoteAgentAuth } from './remoteAgentAuth';
 import { findOpenIDUser } from '../auth/openid';
 import { isEnabled, math } from '~/utils';
-import { getEnvProxyDispatcher, getHttpsProxyAgent } from '~/utils/proxy';
+import { getHttpsProxyAgent, getOutboundDispatcher } from '~/utils/proxy';
 
 const mockFetch = undiciFetch as jest.Mock;
 const mockMath = math as jest.Mock;
 const mockIsEnabled = isEnabled as jest.Mock;
-const mockGetEnvProxyDispatcher = getEnvProxyDispatcher as jest.Mock;
+const mockGetOutboundDispatcher = getOutboundDispatcher as jest.Mock;
 const mockGetHttpsProxyAgent = getHttpsProxyAgent as jest.Mock;
 const realFindOpenIDUser =
   jest.requireActual<typeof import('../auth/openid')>('../auth/openid').findOpenIDUser;
@@ -259,7 +261,7 @@ describe('createRemoteAgentAuth', () => {
     mockFetch.mockReset();
     mockMath.mockReturnValue(60000);
     mockIsEnabled.mockImplementation((value?: string) => value === 'true');
-    mockGetEnvProxyDispatcher.mockReturnValue(undefined);
+    mockGetOutboundDispatcher.mockReturnValue(undefined);
     mockGetHttpsProxyAgent.mockReturnValue(undefined);
     mockFindOpenIDUser.mockImplementation(realFindOpenIDUser);
     mockNext = jest.fn();
@@ -1212,9 +1214,9 @@ describe('createRemoteAgentAuth', () => {
       expect(mockNext).not.toHaveBeenCalled();
     });
 
-    it('uses a proxy dispatcher for discovery when configured', async () => {
+    it('keeps the configured outbound route for the issuer librechat.yaml names', async () => {
       const proxyDispatcher = { dispatch: jest.fn() };
-      mockGetEnvProxyDispatcher.mockReturnValue(proxyDispatcher);
+      mockGetOutboundDispatcher.mockReturnValue(proxyDispatcher);
       const issuer = 'https://issuer-proxy.example.com';
 
       mockFetch.mockResolvedValue({
@@ -1222,7 +1224,11 @@ describe('createRemoteAgentAuth', () => {
         json: async () => ({ jwks_uri: `${issuer}/protocol/openid-connect/certs` }),
       });
 
-      const deps = makeDeps(makeConfig({ jwksUri: undefined, issuer }));
+      const config = makeConfig({ jwksUri: undefined, issuer });
+      const deps = makeDeps({
+        ...config,
+        config: { endpoints: config.endpoints } as AppConfig['config'],
+      });
 
       await createRemoteAgentAuth(asDeps(deps))(
         makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,

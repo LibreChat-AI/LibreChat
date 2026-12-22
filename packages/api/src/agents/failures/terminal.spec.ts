@@ -8,6 +8,9 @@ import {
   createTerminalRunErrorObserver,
 } from './terminal';
 import { ContentFilterError } from '../../middleware/contentFilter';
+import { validateEndpointURL } from '~/auth/domain';
+import { getHostErrorMessage } from './host';
+import { A2ARunError } from '../a2a/errors';
 
 describe('terminal agent-run error logging', () => {
   it('logs stable upstream metadata and deterministic trace correlation', () => {
@@ -601,6 +604,21 @@ describe('getUserFacingGenerationError', () => {
     expect(text).not.toBe('Generation failed');
   });
 
+  it('answers every refused base URL of a user alike, in the chat and the agents API', async () => {
+    const urls = ['http://10.0.0.5:11434/v1', 'https://unknown.invalid/v1', 'not-a-url'];
+    const errors = await Promise.all(
+      urls.map((url) => validateEndpointURL(url, 'Mine').catch((error: unknown) => error)),
+    );
+    const type = ErrorTypes.INVALID_BASE_URL;
+    for (const error of errors) {
+      expect(JSON.parse(getUserFacingGenerationError(error, {}, 'x'))).toEqual({
+        type,
+        message: 'The base URL for Mine cannot be used.',
+      });
+      expect(getHostErrorMessage(error)).toBe(JSON.stringify({ type }));
+    }
+  });
+
   it('keeps a typed payload the client maps to localized copy under protection', () => {
     const typed = JSON.stringify({ type: ErrorTypes.NO_USER_KEY });
     const violation = JSON.stringify({ type: ViolationTypes.TOKEN_BALANCE, balance: 0 });
@@ -761,4 +779,16 @@ it('maps OutputTruncationError to the tool_call_truncated code across request an
       'Generation failed',
     ),
   ).toBe(expected);
+});
+
+it('names the failure of a remote A2A agent by its code, wrapped or not', () => {
+  const error = new A2ARunError(ErrorTypes.A2A_TASK_FAILED);
+  const expected = JSON.stringify({ type: ErrorTypes.A2A_TASK_FAILED });
+  const observer = createTerminalRunErrorObserver({
+    logger: { error: jest.fn() },
+    source: 'test',
+    protectionEnabled: false,
+  });
+  expect(observer.getUserFacingError(error, () => 'fallback')).toBe(expected);
+  expect(getUserFacingRequestError('An error occurred', error, {})).toBe(expected);
 });

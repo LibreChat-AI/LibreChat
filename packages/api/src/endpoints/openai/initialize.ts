@@ -7,6 +7,15 @@ import type {
   UserKeyValues,
 } from '~/types';
 import {
+  isStoredAzureGroup,
+  getAzureGroupURLs,
+  getAzureGroupLabel,
+  assertStoredAddress,
+  AZURE_INSTANCE_NAME,
+  createBlockedAddressError,
+  withoutConfiguredHeaders,
+} from '~/endpoints/address';
+import {
   isEnabled,
   mergeHeaders,
   isUserProvided,
@@ -15,20 +24,15 @@ import {
   getAzureCredentials,
   sanitizeModelName,
 } from '~/utils';
+import { getAzureModelConfig, getOpenAIEndpointParameters } from './parameters';
 import { resolveModelTransportTimeouts } from '~/agents/config';
-import { getOpenAIEndpointParameters } from './parameters';
 import { resolveEndpointRuntime } from '~/types';
 import { validateEndpointURL } from '~/auth';
 import { getOpenAIConfig } from './config';
 
 const userAzureCredentials = z.object({
   azureOpenAIApiKey: z.string().min(1),
-  azureOpenAIApiInstanceName: z
-    .string()
-    .regex(
-      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.(?:openai|cognitiveservices|services\.ai)\.azure\.(?:com|us|cn))?$/i,
-    )
-    .optional(),
+  azureOpenAIApiInstanceName: z.string().regex(AZURE_INSTANCE_NAME).optional(),
   azureOpenAIApiDeploymentName: z.preprocess(
     (value) => (value === '' ? undefined : value),
     z
@@ -179,8 +183,26 @@ export async function initializeOpenAI(
     /** Keep group and global templates unresolved until the request-time pass,
      *  before user fields are substituted. Azure-managed headers win. */
     clientOptions.headers = { ...headers, ...(clientOptions.headers ?? {}) };
-    if (globalHeaders) {
-      clientOptions.headers = mergeHeaders(globalHeaders, clientOptions.headers);
+    const { name, group } = getAzureModelConfig(appConfig, endpoint, modelName);
+    /** A group without a base URL of its own stays on the environment's when that fixes the host. */
+    const isStored =
+      group != null &&
+      (configBaseURL || !hasFixedAzureOrigin(clientOptions.reverseProxyUrl ?? undefined)) &&
+      isStoredAzureGroup(appConfig, name ?? '', group);
+    if (isStored && !clientOptions.baseURLIsUserProvided) {
+      const urls = getAzureGroupURLs(clientOptions.reverseProxyUrl, azureOptions);
+      if (urls == null) {
+        throw createBlockedAddressError();
+      }
+      const label = getAzureGroupLabel(name ?? '');
+      await assertStoredAddress(label, urls, appConfig?.endpoints?.allowedAddresses);
+      clientOptions.storedEndpoint = label;
+    }
+    const sharedHeaders = isStored
+      ? withoutConfiguredHeaders(globalHeaders, appConfig?.config?.endpoints?.all?.headers)
+      : globalHeaders;
+    if (sharedHeaders) {
+      clientOptions.headers = mergeHeaders(sharedHeaders, clientOptions.headers);
     }
 
     apiKey = azureOptions.azureOpenAIApiKey;

@@ -3,6 +3,7 @@ import { Run, Providers, GraphEvents } from '@librechat/agents';
 import { AIMessage, ToolMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   Tools,
+  ErrorTypes,
   MemoryScope,
   RetentionMode,
   EModelEndpoint,
@@ -24,6 +25,7 @@ import {
   createMemoryTool,
   getMemoryAgentId,
   getRequestMemories,
+  resolveMemoryAgent,
   buildInlineMemoryTool,
   createDeleteMemoryTool,
   invalidateRequestMemories,
@@ -1422,6 +1424,34 @@ describe('createMemoryProcessor read failure', () => {
     ).resolves.toMatchObject({ readFailed: true, withKeys: undefined, withoutKeys: undefined });
     expect(getFormattedMemories).toHaveBeenCalledTimes(1);
     expect(Run.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveMemoryAgent', () => {
+  const memories = { withKeys: 'k', withoutKeys: 'tea: yes', totalTokens: 3 };
+  const refused = () =>
+    Promise.reject(new Error(JSON.stringify({ type: ErrorTypes.ENDPOINT_ADDRESS_BLOCKED })));
+
+  it('reads what is stored when the endpoint of the memory agent is refused', async () => {
+    const getFormattedMemories = jest.fn().mockResolvedValue(memories);
+    const params = { req: {}, userId: 'user-1', getFormattedMemories };
+
+    await expect(resolveMemoryAgent(Promise.resolve({ id: 'a' }), params)).resolves.toEqual({
+      agent: { id: 'a' },
+    });
+    expect(getFormattedMemories).not.toHaveBeenCalled();
+    await expect(resolveMemoryAgent(refused(), params)).resolves.toEqual({
+      memories: { withKeys: 'k', withoutKeys: 'tea: yes' },
+    });
+    await expect(resolveMemoryAgent(Promise.reject(new Error('other')), params)).rejects.toThrow(
+      'other',
+    );
+  });
+
+  it('leaves the turn without memories when they cannot be loaded', async () => {
+    const getFormattedMemories = jest.fn().mockRejectedValue(new Error('down'));
+    const params = { req: {}, userId: 'user-1', getFormattedMemories };
+    await expect(resolveMemoryAgent(refused(), params)).resolves.toEqual({ memories: undefined });
   });
 });
 

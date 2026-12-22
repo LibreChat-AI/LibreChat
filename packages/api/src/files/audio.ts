@@ -29,12 +29,12 @@ export async function processAudioFile({
       size: file.size,
     };
 
-    const [provider, sttSchema, allowedAddresses] = await sttService.getProviderSchema(req);
+    const [provider, sttSchema, transport] = await sttService.getProviderSchema(req);
     text = await sttService.sttRequest(
       provider,
       sttSchema,
       { audioBuffer, audioFile, user: req.user },
-      allowedAddresses,
+      transport,
     );
   } catch (error) {
     if (error instanceof OpenIDReauthRequiredError) {

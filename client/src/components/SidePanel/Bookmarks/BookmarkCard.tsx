@@ -1,5 +1,7 @@
 import { GripVertical } from 'lucide-react';
 import type { TConversationTag } from 'librechat-data-provider';
+import type { MutableRefObject } from 'react';
+import type { PendingFocus } from './useBookmarkReorder';
 import BookmarkCardActions from './BookmarkCardActions';
 import useBookmarkReorder from './useBookmarkReorder';
 import { cn } from '~/utils';
@@ -8,13 +10,23 @@ interface BookmarkCardProps {
   bookmark: TConversationTag;
   rows: TConversationTag[];
   moveRow: (dragIndex: number, hoverIndex: number) => void;
+  pending: MutableRefObject<PendingFocus | null>;
+  /** The text that says which keys move the bookmark. */
+  hintId: string;
 }
 
-export default function BookmarkCard({ bookmark, rows, moveRow }: BookmarkCardProps) {
+export default function BookmarkCard({
+  bookmark,
+  rows,
+  moveRow,
+  pending,
+  hintId,
+}: BookmarkCardProps) {
   const { ref, isOver, isDragging, onMoveEarlier, onMoveLater } = useBookmarkReorder(
     bookmark,
     rows,
     moveRow,
+    pending,
   );
 
   return (
@@ -56,7 +68,7 @@ export default function BookmarkCard({ bookmark, rows, moveRow }: BookmarkCardPr
       </span>
 
       {/* Actions */}
-      <BookmarkCardActions bookmark={bookmark} />
+      <BookmarkCardActions bookmark={bookmark} hintId={hintId} />
     </div>
   );
 }

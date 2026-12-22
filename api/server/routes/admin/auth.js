@@ -29,6 +29,7 @@ const {
   AdminRefreshError,
   buildOpenIDRefreshParams,
   isEmailDomainAllowed,
+  runBanCheck,
 } = require('@librechat/api');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
@@ -734,7 +735,7 @@ router.post(
             clientSecret: process.env.GOOGLE_CLIENT_SECRET,
           });
           req.user = { id: result.user._id };
-          await middleware.checkBan(req, res, () => {});
+          await runBanCheck(middleware.checkBan, req, res);
           if (req.banned || res.headersSent) return;
           return res.json(result);
         } catch (err) {
@@ -805,7 +806,7 @@ router.post(
           },
         );
         req.user = { id: result.user._id };
-        await middleware.checkBan(req, res, () => {});
+        await runBanCheck(middleware.checkBan, req, res);
         if (req.banned || res.headersSent) return;
         return res.json(result);
       } catch (err) {

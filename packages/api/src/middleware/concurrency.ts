@@ -1,7 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { CacheKeys, Time, ViolationTypes } from 'librechat-data-provider';
-import { standardCache, cacheConfig, instrumentIORedisClient, ioredisClient } from '~/cache';
-import { isEnabled, math, withKeyLock } from '~/utils';
+import type { RunSlots } from '~/agents/limits/slots';
+import { cacheConfig, instrumentIORedisClient, ioredisClient } from '~/cache';
+import { getSafeErrorMetadata, isEnabled, math } from '~/utils';
+import { createRunSlots } from '~/agents/limits/slots';
+import { keepLease } from '~/agents/limits/lease';
 
 const { USE_REDIS } = cacheConfig;
 
@@ -10,70 +14,38 @@ const CONCURRENT_MESSAGE_MAX = math(process.env.CONCURRENT_MESSAGE_MAX, 2);
 const CONCURRENT_VIOLATION_SCORE = math(process.env.CONCURRENT_VIOLATION_SCORE, 1);
 
 /**
- * Lua script for atomic check-and-increment.
- * Increments the key, sets TTL, and if over limit decrements back.
- * Returns positive count if allowed, negative count if rejected.
- * Single round-trip, fully atomic — eliminates the INCR/check/DECR race window.
+ * How long a slot outlives its last renewal, which bounds how long a server that died keeps its
+ * users waiting. A live run renews its slot, so the limit holds however long the run lasts.
  */
-const CHECK_AND_INCREMENT_SCRIPT = `
-local key = KEYS[1]
-local limit = tonumber(ARGV[1])
-local ttl = tonumber(ARGV[2])
-local current = redis.call('INCR', key)
-redis.call('EXPIRE', key, ttl)
-if current > limit then
-  redis.call('DECR', key)
-  return -current
-end
-return current
-`;
+const LEASE_MS = Time.ONE_MINUTE;
 
-/**
- * Lua script for atomic decrement-and-cleanup.
- * Decrements the key and deletes it if the count reaches zero or below.
- * Eliminates the DECR-then-DEL race window.
- */
-const DECREMENT_SCRIPT = `
-local key = KEYS[1]
-local current = redis.call('DECR', key)
-if current <= 0 then
-  redis.call('DEL', key)
-  return 0
-end
-return current
-`;
+const onError = (error: unknown) =>
+  logger.error('[concurrency] Slot store failed', getSafeErrorMetadata(error));
 
-/** Lazily initialized cache for pending requests (used only for in-memory fallback) */
-let pendingReqCache: ReturnType<typeof standardCache> | null = null;
-
-/**
- * Get or create the pending requests cache for in-memory fallback.
- * Uses lazy initialization to avoid creating cache before app is ready.
- */
-function getPendingReqCache(): ReturnType<typeof standardCache> | null {
-  if (!isEnabled(LIMIT_CONCURRENT_MESSAGES)) {
-    return null;
-  }
-  if (!pendingReqCache) {
-    pendingReqCache = standardCache(CacheKeys.PENDING_REQ);
-  }
-  return pendingReqCache;
+/** The request whose run holds the slot. */
+export interface PendingRequest {
+  user?: { id?: string };
 }
 
-/**
- * Build the cache key for a user's pending requests.
- * Note: ioredisClient already has keyPrefix applied, so we only add namespace:userId
- */
-function buildKey(userId: string): string {
-  const namespace = CacheKeys.PENDING_REQ;
-  return `${namespace}:${userId}`;
+interface Hold {
+  owner: string;
+  id: string;
+  holder: string;
+  stop: () => Promise<boolean>;
 }
 
-/**
- * Build the cache key for in-memory fallback (Keyv).
- */
-function buildMemoryKey(userId: string): string {
-  return `:${userId}`;
+let slots: RunSlots | undefined;
+const holds = new WeakMap<PendingRequest, Hold>();
+
+/** Shared across replicas with Redis, otherwise kept in this process. */
+function getSlots(): RunSlots {
+  slots ??= createRunSlots({
+    redisClient:
+      USE_REDIS && ioredisClient
+        ? instrumentIORedisClient(ioredisClient, CacheKeys.PENDING_REQ)
+        : null,
+  });
+  return slots;
 }
 
 export interface PendingRequestResult {
@@ -90,149 +62,69 @@ export interface ViolationInfo {
 }
 
 /**
- * Check if a user can make a new concurrent request and increment the counter if allowed.
- * This is designed for resumable streams where the HTTP response lifecycle doesn't match
- * the actual request processing lifecycle.
- *
- * When Redis is available, uses atomic INCR to prevent race conditions.
- * Falls back to per-key serialized get/set for in-memory cache.
- *
- * @param userId - The user's ID
- * @returns Object with `allowed` (boolean), `pendingRequests` (current count), and `limit`
+ * Takes one of the user's concurrent-run slots for this request's run. The run outlives the HTTP
+ * response, so the slot is renewed until `decrementPendingRequest` frees it for the same request.
+ * A failing store lets the request proceed.
  */
 export async function checkAndIncrementPendingRequest(
-  userId: string,
+  req: PendingRequest,
 ): Promise<PendingRequestResult> {
   const limit = Math.max(CONCURRENT_MESSAGE_MAX, 1);
+  const unlimited = { allowed: true, pendingRequests: 0, limit };
 
   if (!isEnabled(LIMIT_CONCURRENT_MESSAGES)) {
-    return { allowed: true, pendingRequests: 0, limit };
+    return unlimited;
   }
 
+  const userId = req.user?.id;
   if (!userId) {
-    logger.warn('[concurrency] checkAndIncrementPendingRequest called without userId');
-    return { allowed: true, pendingRequests: 0, limit };
+    logger.warn('[concurrency] checkAndIncrementPendingRequest called without a user');
+    return unlimited;
   }
 
-  // Use atomic Lua script when Redis is available to prevent race conditions.
-  // A single EVAL round-trip atomically increments, checks, and decrements if over-limit.
-  if (USE_REDIS && ioredisClient) {
-    const key = buildKey(userId);
-    const redisClient = instrumentIORedisClient(ioredisClient, CacheKeys.PENDING_REQ);
-    try {
-      const result = (await redisClient.eval(
-        CHECK_AND_INCREMENT_SCRIPT,
-        1,
-        key,
-        limit,
-        60,
-      )) as number;
-
-      if (result < 0) {
-        // Negative return means over-limit (absolute value is the count before decrement)
-        const count = -result;
-        logger.debug(`[concurrency] User ${userId} exceeded concurrent limit: ${count}/${limit}`);
-        return { allowed: false, pendingRequests: count, limit };
-      }
-
-      logger.debug(`[concurrency] User ${userId} incremented pending requests: ${result}/${limit}`);
-      return { allowed: true, pendingRequests: result, limit };
-    } catch (error) {
-      logger.error('[concurrency] Redis atomic increment failed:', error);
-      // On Redis error, allow the request to proceed (fail-open)
-      return { allowed: true, pendingRequests: 0, limit };
-    }
-  }
-
-  // Fallback: non-atomic in-memory cache (race condition possible but acceptable for in-memory)
-  const cache = getPendingReqCache();
-  if (!cache) {
-    return { allowed: true, pendingRequests: 0, limit };
-  }
-
-  const key = buildMemoryKey(userId);
-  return withKeyLock(`pending:${key}`, async () => {
-    const pendingRequests = +((await cache.get(key)) ?? 0);
-
-    if (pendingRequests >= limit) {
+  /** Apart from the slots of API runs, which have their own limit. */
+  const owner = `${CacheKeys.PENDING_REQ}:${userId}`;
+  const id = randomUUID();
+  const holder = randomUUID();
+  try {
+    const result = await getSlots().acquire(owner, id, holder, limit, LEASE_MS);
+    if (!result.ok) {
+      /** With Redis the reported count includes the refused request. */
+      const pendingRequests = USE_REDIS && ioredisClient ? result.held + 1 : result.held;
       logger.debug(
         `[concurrency] User ${userId} exceeded concurrent limit: ${pendingRequests}/${limit}`,
       );
       return { allowed: false, pendingRequests, limit };
     }
-
-    await cache.set(key, pendingRequests + 1, Time.ONE_MINUTE);
-    logger.debug(
-      `[concurrency] User ${userId} incremented pending requests: ${pendingRequests + 1}/${limit}`,
-    );
-
-    return { allowed: true, pendingRequests: pendingRequests + 1, limit };
-  });
+    /** Weak, so a run that ended without freeing its slot stops renewing it. */
+    const run = new WeakRef(req);
+    const stop = keepLease({
+      slots: getSlots(),
+      owner,
+      id,
+      holder,
+      leaseMs: LEASE_MS,
+      onError,
+      alive: () => run.deref() !== undefined,
+    });
+    holds.set(req, { owner, id, holder, stop });
+    return { allowed: true, pendingRequests: result.held, limit };
+  } catch (error) {
+    onError(error);
+    return unlimited;
+  }
 }
 
 /**
- * Decrement the pending request counter for a user.
- * Should be called when a generation job completes, errors, or is aborted.
- *
- * This function handles errors internally and will never throw - it's a cleanup
- * operation that should not interrupt the main flow if cache operations fail.
- *
- * When Redis is available, uses atomic DECR to prevent race conditions.
- * Falls back to per-key serialized get/set for in-memory cache.
- *
- * @param userId - The user's ID
+ * Frees the slot this request's run holds, when the run completes, fails, is stopped or pauses.
+ * A request that holds none, or freed it before, changes nothing. Never throws.
  */
-export async function decrementPendingRequest(userId: string): Promise<void> {
-  try {
-    if (!isEnabled(LIMIT_CONCURRENT_MESSAGES)) {
-      return;
-    }
-
-    if (!userId) {
-      logger.warn('[concurrency] decrementPendingRequest called without userId');
-      return;
-    }
-
-    // Use atomic Lua script to decrement and clean up zero/negative keys in one round-trip
-    if (USE_REDIS && ioredisClient) {
-      const key = buildKey(userId);
-      const redisClient = instrumentIORedisClient(ioredisClient, CacheKeys.PENDING_REQ);
-      try {
-        const newCount = (await redisClient.eval(DECREMENT_SCRIPT, 1, key)) as number;
-        if (newCount === 0) {
-          logger.debug(`[concurrency] User ${userId} pending requests cleared`);
-        } else {
-          logger.debug(`[concurrency] User ${userId} decremented pending requests: ${newCount}`);
-        }
-      } catch (error) {
-        logger.error('[concurrency] Redis atomic decrement failed:', error);
-      }
-      return;
-    }
-
-    // Fallback: non-atomic in-memory cache
-    const cache = getPendingReqCache();
-    if (!cache) {
-      return;
-    }
-
-    const key = buildMemoryKey(userId);
-    await withKeyLock(`pending:${key}`, async () => {
-      const currentReq = +((await cache.get(key)) ?? 0);
-
-      if (currentReq >= 1) {
-        await cache.set(key, currentReq - 1, Time.ONE_MINUTE);
-        logger.debug(
-          `[concurrency] User ${userId} decremented pending requests: ${currentReq - 1}`,
-        );
-      } else {
-        await cache.delete(key);
-        logger.debug(`[concurrency] User ${userId} pending requests cleared (was ${currentReq})`);
-      }
-    });
-  } catch (error) {
-    logger.error('[concurrency] Error decrementing pending request:', error);
+export async function decrementPendingRequest(req?: PendingRequest): Promise<void> {
+  const held = req && holds.get(req);
+  if (!held || !(await held.stop())) {
+    return;
   }
+  await getSlots().release(held.owner, held.id, held.holder).catch(onError);
 }
 
 /**

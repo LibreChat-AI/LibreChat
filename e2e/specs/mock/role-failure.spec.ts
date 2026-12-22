@@ -21,11 +21,11 @@ test.describe('a chat whose role request failed', () => {
   test('a new chat says so and can be used once Retry succeeds', async ({ page }) => {
     const recover = await failRole(page);
     await page.goto(NEW_CHAT_PATH);
-    const alert = page.getByRole('alert').filter({ hasText: 'model or agent.' });
+    const alert = page.getByRole('alert').filter({ hasText: 'Could not load this chat' });
     await expect(alert).toBeVisible();
 
     recover();
-    await alert.getByRole('button', { name: 'Retry' }).click();
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(alert).toHaveCount(0);
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
     expect((await sendMessage(page, 'Sent after the role loaded')).ok()).toBeTruthy();
@@ -39,11 +39,11 @@ test.describe('a chat whose role request failed', () => {
 
     const recover = await failRole(page);
     await page.reload();
-    const alert = page.getByRole('alert').filter({ hasText: 'Could not load this chat.' });
+    const alert = page.getByRole('alert').filter({ hasText: 'Could not load this chat' });
     await expect(alert).toBeVisible();
 
     recover();
-    await alert.getByRole('button', { name: 'Retry' }).click();
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(alert).toHaveCount(0);
     await expect(
       page.locator('.message-render').getByText('Saved before the role failed'),

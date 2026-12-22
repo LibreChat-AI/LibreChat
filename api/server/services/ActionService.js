@@ -6,10 +6,10 @@ const { logger, decryptV2 } = require('@librechat/data-schemas');
 const {
   sendEvent,
   isAbortError,
-  logAxiosError,
   detachOnAbort,
   getTokenExpiresAt,
   getSafeErrorMetadata,
+  describeActionFailure,
   getOAuthCallbackUrl,
   refreshAccessToken,
   GenerationJobManager,
@@ -382,7 +382,7 @@ async function createActionTool({
           ) {
             throw error;
           }
-          throw new Error(`Authentication failed: ${error.message}`);
+          throw new Error(`Authentication failed: ${error.message}`, { cause: error });
         }
       }
 
@@ -398,7 +398,7 @@ async function createActionTool({
       }
       return response.data;
     } catch (error) {
-      /** Surface the cancellation as a cancellation: `logAxiosError` would log it
+      /** Surface the cancellation as a cancellation: `describeActionFailure` would log it
        *  at error level and return its text as the tool's result, presenting a
        *  stopped turn as a failed API call. */
       if (isAbortError(error)) {
@@ -406,7 +406,7 @@ async function createActionTool({
         throw error;
       }
       const message = `API call to ${action.metadata.domain} failed:`;
-      return logAxiosError({ message, error });
+      return describeActionFailure(message, error);
     }
   };
 

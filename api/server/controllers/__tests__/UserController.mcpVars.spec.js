@@ -182,4 +182,23 @@ describe('updateUserPluginsController MCP customUserVars', () => {
     expect(mockPersistMCPAuthorizationFenceRetry).not.toHaveBeenCalled();
     expect(mcpManager.disconnectUserConnection).not.toHaveBeenCalled();
   });
+
+  it('revokes the named variable of one server and keeps the same variable of another', async () => {
+    await save({ KEY_A: 'other-a' }, otherPluginKey);
+    await save({ KEY_A: 'synthetic-a' });
+
+    const res = createResponse();
+    await updateUserPluginsController(
+      {
+        config: {},
+        user: { id: userId, _id: userId, plugins: [], role: 'USER' },
+        body: { pluginKey, action: 'uninstall', auth: { KEY_A: '' } },
+      },
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(await read('KEY_A')).toBeNull();
+    expect(await read('KEY_A', otherPluginKey)).toBe('other-a');
+  });
 });

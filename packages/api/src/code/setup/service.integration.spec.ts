@@ -1,7 +1,12 @@
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { createMethods, createModels, createBrowserSetupStore } from '@librechat/data-schemas';
+import {
+  logger,
+  createMethods,
+  createModels,
+  createBrowserSetupStore,
+} from '@librechat/data-schemas';
 import {
   browserSetupRequestHash,
   signBrowserEnrollmentRedemption,
@@ -77,6 +82,7 @@ function codeApi() {
   let issueCount = 0;
   let redeemCount = 0;
   let revokeCount = 0;
+  let requestCount = 0;
   const credential = {
     protocolVersion: 1 as const,
     workerId: '',
@@ -84,6 +90,7 @@ function codeApi() {
     expiresAt: new Date(Date.now() + 3600_000).toISOString(),
   };
   const fetchImpl: CodeBridgeFetch = async (input, init) => {
+    requestCount++;
     if (unavailable) throw new Error('external outage');
     expect(init?.headers).toEqual(
       expect.objectContaining({ Authorization: 'Bearer administrator-only' }),
@@ -144,7 +151,15 @@ function codeApi() {
       revoked = true;
       revokeCount++;
     },
-    status: () => ({ approval, completed, revoked, issueCount, redeemCount, revokeCount }),
+    status: () => ({
+      approval,
+      completed,
+      revoked,
+      issueCount,
+      redeemCount,
+      revokeCount,
+      requestCount,
+    }),
   };
 }
 
@@ -221,6 +236,10 @@ async function fixture() {
     },
     disableBrowserSetup: () => {
       base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!.browserSetup!.enabled = false;
+    },
+    movePlane: () => {
+      base.endpoints!.agents!.statefulCodeSessions!.environments![0].baseURL =
+        'https://new.example.test/v1';
     },
     deleteAccount: async () => {
       await mongoose.models.User.deleteOne({ _id: ownerId });
@@ -685,6 +704,44 @@ describe('browser setup durable lifecycle', () => {
     expect((await f.make().service.advance(await f.latest())).session.status).toBe('failed');
     expect(f.external.status().revoked).toBe(true);
     expect(await mongoose.models.CodeEnvironment.countDocuments()).toBe(0);
+  });
+
+  test.each([false, true])(
+    'ends a setup here when librechat.yaml has another address, after completion=%s',
+    async (completed) => {
+      const f = await fixture();
+      await f.service.approve(await f.latest(), ownerId, 'code-api');
+      if (completed) await f.service.advance(await f.latest(), await f.signature());
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      f.movePlane();
+      f.external.outage(true);
+      const requests = f.external.status().requestCount;
+      try {
+        const { session } = await f.make().service.advance(await f.latest());
+        expect(session.status).toBe('failed');
+        expect(session.failureCode).toBe('POLICY_WITHDRAWN');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('The bridge was not told'));
+      } finally {
+        warn.mockRestore();
+      }
+      expect(f.external.status().requestCount).toBe(requests);
+      expect(f.external.status().revokeCount).toBe(0);
+      expect(await mongoose.models.CodeEnvironment.countDocuments()).toBe(0);
+    },
+  );
+
+  test('a cancelled setup stays cancelled when its control plane is gone', async () => {
+    const f = await fixture();
+    await f.service.approve(await f.latest(), ownerId, 'code-api');
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    f.movePlane();
+    try {
+      expect((await f.service.cancel(await f.latest())).session.status).toBe('cancelled');
+    } finally {
+      warn.mockRestore();
+    }
+    expect(f.external.status().revokeCount).toBe(0);
   });
 
   test('stale or far-future creation time cannot allocate or reopen an attempt', async () => {

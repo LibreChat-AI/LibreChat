@@ -303,7 +303,12 @@ describe('updateUserPluginsController', () => {
       mockRes,
     );
 
-    expect(deleteUserPluginAuth).toHaveBeenCalledWith('user-id', 'KEENABLE_API_URL');
+    expect(deleteUserPluginAuth).toHaveBeenCalledWith(
+      'user-id',
+      'KEENABLE_API_URL',
+      false,
+      'web_search',
+    );
     expect(updateUserPluginAuth).not.toHaveBeenCalled();
   });
 });

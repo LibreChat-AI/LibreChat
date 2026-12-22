@@ -1,6 +1,6 @@
 import mongoose, { Schema } from 'mongoose';
 import type { IMessage } from '~/types/message';
-import { agentFadingContextDefinition } from './fading';
+import { agentA2AContextDefinition, agentFadingContextDefinition } from './fading';
 import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
@@ -358,6 +358,7 @@ const messageSchema: Schema<IMessage> = new Schema(
         calibrationRatio: { type: Number },
         encoding: { type: String },
         ...agentFadingContextDefinition,
+        a2a: agentA2AContextDefinition,
       },
       _id: false,
       default: undefined,

@@ -1,5 +1,5 @@
 const fs = require('fs').promises;
-const { resolveImportMaxFileSize } = require('@librechat/api');
+const { readJsonExport, removeStagedUpload, resolveImportMaxFileSize } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { getImporter } = require('./importers');
 const { createImportBatchBuilder } = require('./importBatchBuilder');
@@ -8,11 +8,11 @@ const maxFileSize = resolveImportMaxFileSize();
 
 /**
  * Job definition for importing a conversation.
- * @param {{ filepath: string, requestUserId: string, userRole?: string, interfaceConfig?: object, filters?: object, legacyPii?: object }} job
+ * @param {{ filepath: string, requestUserId: string, userRole?: string, interfaceConfig?: object, filters?: object, legacyPii?: object, limits?: object }} job
  * @returns {Promise<{ imported: number, failed: number }>} Counts of imported and skipped conversations.
  */
 const importConversations = async (job) => {
-  const { filepath, requestUserId, userRole, interfaceConfig, filters, legacyPii } = job;
+  const { filepath, requestUserId, userRole, interfaceConfig, filters, legacyPii, limits } = job;
   try {
     logger.debug(`user: ${requestUserId} | Importing conversation(s) from file...`);
 
@@ -23,8 +23,7 @@ const importConversations = async (job) => {
       );
     }
 
-    const fileData = await fs.readFile(filepath, 'utf8');
-    const jsonData = JSON.parse(fileData);
+    const jsonData = await readJsonExport(filepath, limits);
     const importer = getImporter(jsonData);
     const summary = await importer(
       jsonData,
@@ -42,7 +41,7 @@ const importConversations = async (job) => {
     throw error; // throw error all the way up so request does not return success
   } finally {
     try {
-      await fs.unlink(filepath);
+      await removeStagedUpload(filepath);
     } catch (error) {
       logger.error(`user: ${requestUserId} | Failed to delete file: ${filepath}`, error);
     }

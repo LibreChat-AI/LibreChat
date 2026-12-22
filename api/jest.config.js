@@ -2,6 +2,7 @@ const { maxWorkers, workerIdleMemoryLimit } = require('../config/jest.workers.cj
 const swcTransformer = require.resolve('../config/jest.swc.cjs');
 
 const esModules = [
+  '@a2a-js/sdk',
   'mongodb',
   '@librechat/agents',
   'openid-client',

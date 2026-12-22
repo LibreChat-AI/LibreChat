@@ -11,6 +11,7 @@ import type {
 } from './provision';
 import { resolvePreAuthAppConfig, resolveAppConfigForUser } from '~/app/resolve';
 import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { createUserOnce } from './provision';
 
 export type SocialUserLookup = {
@@ -185,6 +186,36 @@ export async function authenticateSocialUser(
     emailVerified,
     lookup,
   });
+}
+
+/**
+ * Copies a provider's profile picture into file storage and returns its stored URL, after `save`
+ * wrote it to the account. A picture that cannot be downloaded or stored is logged and skipped:
+ * the sign-in does not depend on it.
+ */
+export async function importSocialAvatar({
+  userId,
+  avatarUrl,
+  resizeAvatar,
+  processAvatar,
+  save,
+}: {
+  userId: string;
+  avatarUrl: string;
+  resizeAvatar: (params: { userId: string; input: string }) => Promise<Buffer>;
+  processAvatar: (params: { buffer: Buffer; userId: string; manual: string }) => Promise<string>;
+  save?: (avatar: string) => Promise<unknown>;
+}): Promise<string | undefined> {
+  let avatar: string;
+  try {
+    const buffer = await resizeAvatar({ userId, input: avatarUrl });
+    avatar = await processAvatar({ buffer, userId, manual: 'false' });
+  } catch (error) {
+    logger.warn('[importSocialAvatar] Avatar was not updated', getSafeErrorMetadata(error));
+    return undefined;
+  }
+  if (avatar) await save?.(avatar);
+  return avatar;
 }
 
 /**

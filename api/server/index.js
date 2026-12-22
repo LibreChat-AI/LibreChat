@@ -307,6 +307,8 @@ const startServer = async () => {
   await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
   registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
   const appConfig = await getAppConfig({ baseOnly: true });
+  /** Merges the stored base config once, which reports the stored addresses that are refused. */
+  void getAppConfig().catch(() => undefined);
   const { checks: readinessChecks, openIdReadiness } = createServerReadinessSettings(
     appConfig?.config,
     {
@@ -358,7 +360,7 @@ const startServer = async () => {
     stopCodeEnvironmentLifecycleReconciler,
     { phase: 'pre-drain' },
   );
-  startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
+  startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });
   registerShutdownTask(
     'role cache invalidation',
     await startRoleCacheInvalidation({

@@ -13,6 +13,7 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   checkStoredAccountBan: jest.requireActual('@librechat/api').checkStoredAccountBan,
   findLdapUser: jest.requireActual('@librechat/api').findLdapUser,
+  createLdapVerify: jest.requireActual('@librechat/api').createLdapVerify,
   provisionLdapUser: jest.requireActual('@librechat/api').provisionLdapUser,
   isEnabled: jest.fn(() => false),
   isEmailDomainAllowed: jest.fn(() => true),
@@ -118,6 +119,28 @@ describe('ldapStrategy', () => {
       }),
       expect.any(Object),
     );
+  });
+
+  it('uses the first id when LDAP returns multiple values', async () => {
+    await callVerify({ uid: ['uid123', 'uid456'], mail: 'alice@example.com', cn: 'Alice' });
+
+    expect(findUser).toHaveBeenCalledWith({ ldapId: 'uid123' });
+  });
+
+  it.each([
+    ['no id attribute', {}],
+    ['an empty list', { uid: [] }],
+    ['an empty first value', { uid: ['', 'uid456'] }],
+  ])('refuses the login before any lookup when the entry has %s', async (_case, attributes) => {
+    findUser.mockResolvedValue({ _id: 'u1', provider: 'ldap', email: 'first@example.com' });
+
+    const { user, info } = await callVerify({ givenName: 'Alice', cn: 'Alice Doe', ...attributes });
+
+    expect(user).toBe(false);
+    expect(info).toEqual({ message: ErrorTypes.AUTH_FAILED });
+    expect(getAppConfig).not.toHaveBeenCalled();
+    expect(findUser).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalled();
   });
 
   it('blocks login if an existing user has a different provider', async () => {

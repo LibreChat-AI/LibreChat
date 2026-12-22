@@ -10,16 +10,17 @@ const {
   genAzureEndpoint,
   getSafeErrorMetadata,
   configuredRequestBudget,
-  applyAxiosProxyConfig,
   resolveConfigSecret,
   getValidatedLanguageCode,
   prepareOpenAISTTRequest,
-  applySSRFSafeAgentIfDirect,
+  getSpeechTransport,
+  applySpeechTransport,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
   getBlockedUninspectableFileField,
   getBlockedUninspectableSTTErrorField,
   handleSTTServiceError,
+  removeStagedUpload,
 } = require('@librechat/api');
 const {
   STTProviders,
@@ -126,7 +127,7 @@ class STTService {
   /**
    * Retrieves the configured STT provider and its schema.
    * @param {ServerRequest} req - The request object.
-   * @returns {Promise<[string, Object, (string[]|undefined)]>} A promise that resolves to the provider name, its schema, and the section-level allowedAddresses exemption list.
+   * @returns {Promise<[string, Object, SpeechTransport]>} A promise that resolves to the provider name, its schema, and how its requests are routed.
    * @throws {Error} If no STT schema is set, multiple providers are set, or no provider is set.
    */
   async getProviderSchema(req) {
@@ -155,7 +156,7 @@ class STTService {
     }
 
     const [provider, schema] = providers[0];
-    return [provider, schema, sttSchema.allowedAddresses];
+    return [provider, schema, getSpeechTransport(appConfig, 'stt', provider)];
   }
 
   /**
@@ -252,7 +253,7 @@ class STTService {
    * @param {Object} requestData.audioFile - The audio file object containing originalname, mimetype, and size.
    * @param {string} requestData.language - The language code for the transcription.
    * @param {IUser} [requestData.user] - The requesting user, for resolving config header placeholders.
-   * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
+   * @param {SpeechTransport} [transport] - How the request is routed, from `getSpeechTransport`.
    * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<string>} A promise that resolves to the transcribed text.
    * @throws {Error} If the provider is invalid, the response status is not 200, or the response data is missing.
@@ -261,7 +262,7 @@ class STTService {
     provider,
     sttSchema,
     { audioBuffer, audioFile, language, user },
-    allowedAddresses,
+    transport,
     requestOptions,
   ) {
     const strategy = this.providerStrategies[provider];
@@ -285,8 +286,7 @@ class STTService {
 
     const options = { headers, ...requestOptions };
 
-    applyAxiosProxyConfig(options, url);
-    applySSRFSafeAgentIfDirect(options, url, allowedAddresses);
+    applySpeechTransport(options, url, transport);
 
     try {
       const response = await axios.post(url, data, options);
@@ -344,13 +344,13 @@ class STTService {
           mimetype: req.file.mimetype,
           size: req.file.size,
         };
-        const [provider, sttSchema, allowedAddresses] = await this.getProviderSchema(req);
+        const [provider, sttSchema, transport] = await this.getProviderSchema(req);
         const language = req.body?.language || '';
         text = await this.sttRequest(
           provider,
           sttSchema,
           { audioBuffer, audioFile, language, user: req.user },
-          allowedAddresses,
+          transport,
           configuredRequestBudget(req.config, 'speechMs'),
         );
       } catch (error) {
@@ -382,7 +382,7 @@ class STTService {
       handleSTTServiceError(error, res);
     } finally {
       try {
-        await fs.unlink(req.file.path);
+        await removeStagedUpload(req.file.path);
         logger.debug('[/speech/stt] Temp. audio upload file deleted');
       } catch {
         logger.debug('[/speech/stt] Temp. audio upload file already deleted');

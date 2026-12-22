@@ -50,6 +50,7 @@ import {
 } from '~/app/allowlist';
 import { resolveServedCustomEndpoints } from '~/endpoints/custom/config';
 import { getConfigPartition, getActivePartition } from './partition';
+import { getBlockedEndpoints } from '~/endpoints/address';
 import { listAvailableTools } from '~/tools/available';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveConfigSecret } from './secrets';
@@ -369,6 +370,7 @@ export function createAdminConfigCatalogHandlers(deps: AdminConfigCatalogDeps): 
   function buildEndpoints(
     config: AppConfig,
     served: TEndpointsConfig,
+    blocked: ReadonlySet<string>,
   ): Record<string, AdminCatalogEndpoint> {
     const listed = new Set(getEnabledEndpoints());
     const listsEndpoints = isSet(process.env.ENDPOINTS);
@@ -385,12 +387,14 @@ export function createAdminConfigCatalogHandlers(deps: AdminConfigCatalogDeps): 
       };
     }
     for (const [name, endpoint] of resolveCustomEndpoints(config)) {
-      const entry = served?.[name];
+      const isBlocked = blocked.has(name);
+      const entry = isBlocked ? undefined : served?.[name];
+      const reason = isBlocked ? 'private_address' : getCustomReason(endpoint);
       endpoints[name] = {
         enabled: entry != null,
         custom: true,
         envVars: referencedEnvNames(endpoint.apiKey, endpoint.baseURL),
-        ...(entry != null ? { config: entry } : { reason: getCustomReason(endpoint) }),
+        ...(entry != null ? { config: entry } : { reason }),
       };
     }
     return endpoints;
@@ -568,15 +572,16 @@ export function createAdminConfigCatalogHandlers(deps: AdminConfigCatalogDeps): 
       const readsEndpoints = canReadSection(readable, 'endpoints');
       const readsTools =
         canReadSection(readable, 'filteredTools') || canReadSection(readable, 'includedTools');
-      const [served, models, tools] = await Promise.all([
+      const [served, blocked, models, tools] = await Promise.all([
         readsEndpoints ? getEndpointsConfig(request) : undefined,
+        getBlockedEndpoints(readsEndpoints ? config : undefined),
         readsEndpoints ? getModels(request, `${principalType}:${principalId}`) : undefined,
         readsTools ? listTools(config) : undefined,
       ]);
       const body: AdminConfigCatalogResponse = {
         principalType,
         principalId,
-        ...(served !== undefined && { endpoints: buildEndpoints(config, served) }),
+        ...(served !== undefined && { endpoints: buildEndpoints(config, served, blocked) }),
         ...(models !== undefined && { models }),
         ...(tools !== undefined && { tools }),
         ...(canReadSection(readable, 'mcpServers') && { mcpServers: listMcpServers(config) }),

@@ -657,7 +657,7 @@ describe('Error — user key and limits', () => {
       renderError(
         {
           type: ErrorTypes.INVALID_BASE_URL,
-          message: 'Base URL for OpenRouter targets a restricted address.',
+          message: 'The base URL for OpenRouter cannot be used.',
         },
         customRow,
       );

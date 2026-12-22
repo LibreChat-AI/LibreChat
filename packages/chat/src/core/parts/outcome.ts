@@ -3,6 +3,7 @@ import {
   Constants,
   ContentTypes,
   ToolCallTypes,
+  A2A_STEP_TOOL,
   resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type {
@@ -20,6 +21,7 @@ import { resolveToolCallPhase } from './toolCallPhase';
 import { isBashProgrammaticToolCall } from './routing';
 import { filterAttachmentsForPart } from '../files';
 import { isToolCallPreparing } from './preparation';
+import { isUnreported, readA2AStep } from './steps';
 import { isMemoryFailureOutput } from './memory';
 import { parseCommandOutput } from './command';
 import { isError } from './output';
@@ -34,11 +36,15 @@ import { isError } from './output';
  */
 export interface ToolMeta {
   name: string;
+  /** The remote agent's name for its own step. Every other call is labeled by `name`. */
+  label?: string;
   iconName: string;
   hasOutput: boolean;
   failed: boolean;
   cancelled: boolean;
   preparing?: boolean;
+  /** Set for a remote agent's step that ended without a result, so nothing says that it ran. */
+  unreported?: boolean;
   /** Set for a detached task: its dispatch step is long closed, so whether the
    *  WORK is still going is a separate fact — the cards say "Running in
    *  background" until a status marker or harvested files arrive. */
@@ -147,6 +153,7 @@ export function getToolMeta(
     const completed = !!tc.output || tc.progress === 1;
     const name = tc.name ?? '';
     const iconName = getToolIconName(name, tc.args, tc.output);
+    const label = name === A2A_STEP_TOOL ? readA2AStep(tc.args).tool : '';
     /** Memory tools report failure in prose ("Invalid key ...") that generic
      *  `isError` parsing does not recognize, so `MemoryCall` classifies it with
      *  its own predicate. Reuse that here or a persisted call with no terminal
@@ -196,6 +203,9 @@ export function getToolMeta(
     return {
       name,
       iconName,
+      ...(label && { label }),
+      ...(name === A2A_STEP_TOOL &&
+        isUnreported({ output: tc.output, runStepStatus }) && { unreported: true }),
       ...(backgroundHandle != null && {
         background: backgroundSettled ? ('finished' as const) : ('running' as const),
       }),

@@ -1,9 +1,16 @@
-import type { TReasoningCapabilityMap } from 'librechat-data-provider';
+import type { TEndpoint, TReasoningCapabilityMap } from 'librechat-data-provider';
 
 /** The slice of a keyed cache the reasoning capability lookup needs. */
 export interface ReasoningCapabilityCache {
   get: (key: string) => Promise<unknown>;
   set: (key: string, value: unknown, ttl?: number) => Promise<unknown>;
+}
+
+/** How a catalog request to an address from a stored config document is checked. */
+export interface ReasoningAddressGuard {
+  /** The endpoint a refused address is reported under. */
+  endpoint: string;
+  allowedAddresses?: string[] | null;
 }
 
 /** What a caller supplies so the lookup has no hard-wired client or cache. */
@@ -15,7 +22,11 @@ export interface ReasoningCapabilityDeps {
     timeoutMs: number;
     /** Static configured headers; the caller adds the API key as a Bearer token. */
     headers: Record<string, string>;
+    /** Set when a stored config document decides the address, which is then checked. */
+    guard?: ReasoningAddressGuard;
   }) => Promise<unknown>;
+  /** The guard for an endpoint whose address a stored config document decides. */
+  getGuard?: (endpoint: TEndpoint) => ReasoningAddressGuard | undefined;
   cache: ReasoningCapabilityCache;
 }
 

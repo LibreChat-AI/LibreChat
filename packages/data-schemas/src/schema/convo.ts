@@ -13,7 +13,7 @@ import {
   MAX_AGENT_EVENT_ACTOR_SUMMARY_LENGTH,
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
 } from '~/types/convo';
-import { agentFadingContextDefinition } from './fading';
+import { agentA2AContextDefinition, agentFadingContextDefinition } from './fading';
 import { conversationPreset } from './defaults';
 import { contextEntrySchema } from './context';
 import { IConversation } from '~/types';
@@ -258,6 +258,7 @@ const convoSchema: Schema<IConversation> = new Schema(
               default: undefined,
             },
             ...agentFadingContextDefinition,
+            a2a: agentA2AContextDefinition,
           },
           _id: false,
           default: undefined,

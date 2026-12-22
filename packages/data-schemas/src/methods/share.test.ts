@@ -1679,6 +1679,43 @@ describe('Share Methods', () => {
       expect(JSON.stringify(stored?.content)).toContain(skillId);
     });
 
+    test('does not say where a remote agent runs, and keeps what it did', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      const shareId = `share_${nanoid()}`;
+      const step = {
+        type: 'tool_call',
+        tool_call: {
+          id: 'call_step',
+          type: 'tool_call',
+          name: 'a2a_step',
+          args: JSON.stringify({ tool: 'look', host: 'agents.internal', input: 'x' }),
+          output: 'found',
+          progress: 1,
+        },
+      };
+      const message = await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        text: '',
+        isCreatedByUser: false,
+        content: [step],
+      });
+      await SharedLink.create({ shareId, conversationId, user: userId, messages: [message._id] });
+
+      const shared = await shareMethods.getSharedMessages(shareId);
+      const fork = await shareMethods.getSharedForkSnapshot(shareId);
+      for (const view of [shared, fork?.share]) {
+        const [part] = view?.messages[0]?.content as Array<typeof step>;
+        expect(JSON.parse(part.tool_call.args)).toEqual({ tool: 'look', input: 'x' });
+        expect(part.tool_call.output).toBe('found');
+        expect(JSON.stringify(view)).not.toContain('agents.internal');
+      }
+      const stored = await Message.findById(message._id).lean();
+      expect(JSON.stringify(stored?.content)).toContain('agents.internal');
+    });
+
     describe('artifacts', () => {
       const SECRET = 'SECRET';
       const call = (name: string, output: unknown, args: unknown = { title: SECRET }) => ({

@@ -1,4 +1,5 @@
 export * from './service';
+export { checkStoredAddresses } from './stored';
 export * from './strict';
 export * from './allowlist';
 export * from './rebinding';

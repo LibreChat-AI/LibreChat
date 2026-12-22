@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import { completedOutcome } from './outcome';
 
 const reply = [{ type: ContentTypes.TEXT, text: 'Done.' }];
@@ -20,6 +20,12 @@ describe('completedOutcome', () => {
 
   it('counts a failure that followed real work', () => {
     expect(completedOutcome({ content: [...reply, null, ...failed] }).status).toBe('error');
+  });
+
+  it('settles a complete answer with a note below it as success', () => {
+    const error = JSON.stringify({ type: ErrorTypes.A2A_ANSWER_REVISED });
+    const content = [...reply, { type: ContentTypes.ERROR, error }];
+    expect(completedOutcome({ content })).toEqual({ status: 'success' });
   });
 
   it('never stores the error part text', () => {
