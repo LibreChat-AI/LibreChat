@@ -65,6 +65,7 @@ const {
   isLeader,
   isShutdownInProgress,
   prepareGeneratedImage,
+  prepareUploadedImageBuffer,
 } = require('@librechat/api');
 const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
@@ -512,7 +513,7 @@ const processImageFile = async ({ req, res, metadata, returnFile = false, sseStr
  * @param {{ buffer: Buffer, width: number, height: number, bytes: number, filename: string, type: string, file_id: string }} [params.metadata] - Required metadata for the file if resize is false.
  * @returns {Promise<{ filepath: string, filename: string, source: string, type: string}>}
  */
-const uploadImageBuffer = async ({ req, context, metadata = {}, resize = true }) => {
+const uploadImageBuffer = async ({ req, context, metadata = {}, resize = true, toolName }) => {
   const retentionExpiryPromise = getRetentionExpiry(req);
   const appConfig = req.config;
   const source = getFileStrategy(appConfig, { isImage: true });
@@ -529,6 +530,10 @@ const uploadImageBuffer = async ({ req, context, metadata = {}, resize = true })
       appConfig.imageOutputType
     }`;
   }
+  ({ buffer, width, height, bytes, type } = await prepareUploadedImageBuffer(
+    { buffer, width, height, bytes, type },
+    { context, setting: appConfig?.fileConfig?.imageGeneration, toolName },
+  ));
   const fileName = `${file_id}-${filename}`;
   const filepath = await saveBuffer({
     userId: req.user.id,
@@ -1226,7 +1231,7 @@ function base64ToBuffer(base64String) {
 
 async function saveBase64Image(
   url,
-  { req, file_id: _file_id, filename: _filename, endpoint, context, resolution },
+  { req, file_id: _file_id, filename: _filename, endpoint, context, resolution, toolName },
 ) {
   const retentionExpiryPromise = getRetentionExpiry(req);
   const appConfig = req.config;
@@ -1235,7 +1240,9 @@ async function saveBase64Image(
 
   const image = await prepareGeneratedImage(inputBuffer, {
     setting: resolution ?? appConfig?.fileConfig?.imageGeneration,
+    configuredSetting: appConfig?.fileConfig?.imageGeneration,
     endpoint,
+    toolName,
     resize: resizeImageBuffer,
   });
   /** Sharp re-encodes what it resizes, so the bytes being saved are not necessarily in the

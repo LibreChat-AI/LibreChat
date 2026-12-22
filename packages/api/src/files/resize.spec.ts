@@ -1,9 +1,13 @@
+import os from 'os';
+import path from 'path';
 import sharp from 'sharp';
+import { promises as fs } from 'fs';
 import {
   resizeImageToFit,
   describeImageBuffer,
   prepareGeneratedImage,
   createImageToolArtifact,
+  writeGeneratedImageFile,
   getImageAttachmentContent,
   resolveImageGenerationOutput,
 } from './resize';
@@ -196,6 +200,24 @@ describe('resolveImageGenerationOutput', () => {
     expect(resolveImageGenerationOutput({ percentage: 80 })).toEqual({
       keepOriginal: false,
       resolution: { percentage: 80 },
+      watermark: undefined,
+    });
+  });
+
+  it('rejects keepOriginal together with watermark.enabled across direct or configured overrides', () => {
+    expect(() =>
+      resolveImageGenerationOutput({ keepOriginal: true, watermark: { enabled: true } }),
+    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+    expect(() =>
+      resolveImageGenerationOutput('low', { keepOriginal: true, watermark: { enabled: true } }),
+    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+    expect(() =>
+      resolveImageGenerationOutput({ keepOriginal: true }, { watermark: { enabled: true } }),
+    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+    expect(resolveImageGenerationOutput('low', { watermark: { enabled: true } })).toEqual({
+      keepOriginal: false,
+      resolution: 'low',
+      watermark: { enabled: true },
     });
   });
 });
@@ -274,6 +296,83 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
       resize,
     });
     expect(converted).toBe(resized);
-    expect(resize).toHaveBeenCalledWith(svg, { px: 256 }, 'openAI');
+    expect(resize).toHaveBeenCalledWith(svg, { px: 256 }, 'openAI', undefined);
+  });
+
+  it('applies watermark after resize only for eligible tools and leaves bytes untouched when off', async () => {
+    const png = await sharp({
+      create: { width: 256, height: 256, channels: 3, background: { r: 230, g: 235, b: 240 } },
+    })
+      .png()
+      .toBuffer();
+    const resized = { buffer: png, bytes: png.length, width: 256, height: 256, type: 'image/png' };
+    const resize = jest.fn(async () => resized);
+
+    const off = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: false } },
+      endpoint: 'openAI',
+      toolName: 'image_gen_oai',
+      resize,
+    });
+    expect(off.buffer).toBe(png);
+    expect(resize).toHaveBeenLastCalledWith(png, 'high', 'openAI', undefined);
+
+    const builtIn = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: true } },
+      endpoint: 'openAI',
+      toolName: 'image_gen_oai',
+      resize,
+    });
+    expect(builtIn.buffer.equals(png)).toBe(false);
+    expect(resize).toHaveBeenLastCalledWith(png, 'high', 'openAI', { keepExif: true });
+
+    const mcpSkipped = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: true } },
+      endpoint: 'openAI',
+      toolName: 'draw_mcp_studio',
+      resize,
+    });
+    expect(mcpSkipped.buffer).toBe(png);
+
+    const mcpIncluded = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: true, includeMcp: true } },
+      endpoint: 'openAI',
+      toolName: 'draw_mcp_studio',
+      resize,
+    });
+    expect(mcpIncluded.buffer.equals(png)).toBe(false);
+  });
+
+  it('writes legacy Stable Diffusion files atomically with optional watermarking', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lc-watermark-'));
+    try {
+      const png = await sharp({
+        create: { width: 256, height: 256, channels: 3, background: { r: 230, g: 235, b: 240 } },
+      })
+        .png()
+        .toBuffer();
+      const plainPath = path.join(dir, 'plain.png');
+      await writeGeneratedImageFile({
+        buffer: png,
+        filepath: plainPath,
+        setting: { watermark: { enabled: false } },
+        toolName: 'stable-diffusion',
+      });
+      expect((await fs.readFile(plainPath)).equals(png)).toBe(true);
+
+      const labelledPath = path.join(dir, 'labelled.png');
+      await writeGeneratedImageFile({
+        buffer: png,
+        filepath: labelledPath,
+        setting: { watermark: { enabled: true, text: 'AI-generated' } },
+        toolName: 'stable-diffusion',
+      });
+      const written = await fs.readFile(labelledPath);
+      expect(written.equals(png)).toBe(false);
+      expect((await sharp(written).metadata()).format).toBe('png');
+      expect((await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

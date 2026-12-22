@@ -2193,6 +2193,11 @@ endpoints:
 #     percentage: 100
 #     px: 1024
 #     keepOriginal: true # Store generated images unchanged, keeping C2PA Content Credentials; overrides percentage/px
+#     watermark: # Off by default; cannot be enabled together with keepOriginal: true (re-encoding drops signed C2PA metadata)
+#       enabled: false
+#       text: "AI-generated" # Visible pill text (1-64 chars, default: "AI-generated")
+#       position: "bottom-right" # top-left | top-right | bottom-left | bottom-right (default: "bottom-right")
+#       includeMcp: false # Also label MCP tool image outputs when true (default: false; built-in image tools only)
 #   # Client-side image resizing to prevent upload errors
 #   # Users can toggle this in Settings > Chat. Setting `enabled` here overrides
 #   # that choice for everyone and locks the toggle; omit it to leave users in control.
