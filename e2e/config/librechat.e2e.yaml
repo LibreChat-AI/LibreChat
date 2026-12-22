@@ -257,11 +257,26 @@ endpoints:
         roles: [ADMIN, USER]
       # Started by e2e/specs/mock/scenarios/a2a-agent.spec.ts
       a2a-example:
+        label: Travel desk
         a2a:
           card: http://127.0.0.1:8815/card.json
           allowedAddresses: ['127.0.0.1:8815']
           sendFiles: true
         roles: [ADMIN, USER]
+      # Nothing answers there.
+      a2a-offline:
+        label: Night desk
+        a2a:
+          card: http://127.0.0.1:8816/card.json
+          allowedAddresses: ['127.0.0.1:8816']
+        roles: [ADMIN, USER]
+      # For a role that no user of the suite has.
+      a2a-staff:
+        label: Staff desk
+        a2a:
+          card: http://127.0.0.1:8815/card.json
+          allowedAddresses: ['127.0.0.1:8815']
+        roles: [STAFF]
       e2e-sdk:
         module: ./e2e/setup/sdk-runtime.cjs
         roles: [ADMIN]

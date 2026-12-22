@@ -46,9 +46,11 @@ export class StepFilter {
   private readonly open: string[] = [];
   private readonly awaited = new Set<string>();
 
+  /** `count` is how many steps the answer shows already. */
   constructor(
-    private left: number,
+    private readonly limit: number,
     seen: readonly string[] = [],
+    public count = 0,
   ) {
     this.seen = new Set(seen);
   }
@@ -71,8 +73,8 @@ export class StepFilter {
     if (at >= 0) {
       this.open.splice(at, 1);
     } else {
-      if (this.left <= 0) return false;
-      this.left -= 1;
+      if (this.count >= this.limit) return false;
+      this.count += 1;
     }
     if (kind === 'call') this.open.push(key);
     this.seen.add(hash);

@@ -86,6 +86,7 @@ import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
+import { CLEARED_FIELDS, getRemoteChoice, showsLocalTools, composeRuntimePayload } from './remote';
 import { getSupportContactErrors } from './Advanced/SupportContact';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
@@ -742,6 +743,20 @@ export default function AgentPanel() {
     },
     [getValues, resetField],
   );
+  /** A switch to a remote agent stored it without these fields, so the form drops them too. */
+  const syncRemote = useCallback(
+    (switched: AgentUpdateParams['sdk_runtime']) => {
+      const { picked } = getRemoteChoice(endpointsConfig, switched);
+      if (!picked || getValues('sdk_runtime')?.id !== picked.id) {
+        return;
+      }
+      const defaults = getDefaultAgentFormValues();
+      for (const name of CLEARED_FIELDS) {
+        resetField(name, { defaultValue: Reflect.get(defaults, name) });
+      }
+    },
+    [endpointsConfig, getValues, resetField],
+  );
   const [isAvatarUploadInFlight, setIsAvatarUploadInFlight] = useState(false);
 
   const uploadAvatarMutation = useUploadAgentAvatarMutation({
@@ -928,6 +943,7 @@ export default function AgentPanel() {
 
       syncSavedInstructions(data);
       syncSavedStarters(data);
+      syncRemote(submittedRef.current.payload?.sdk_runtime);
 
       const agentOption = getValues('agent');
       if (isSavedAgentOption(agentOption, data.id)) {
@@ -1035,7 +1051,7 @@ export default function AgentPanel() {
         }
         return 'stopped';
       }
-      const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
+      const remote = getRemoteChoice(endpointsConfig, data.sdk_runtime);
 
       /** A persisted agent whose expanded query hasn't resolved (or failed) carries no
        *  trustworthy link to diff against: the form may still hold the previously
@@ -1049,16 +1065,21 @@ export default function AgentPanel() {
               data.instructionsPrompt,
               lastLoadedInstructionsPromptRef.current,
             );
-      const {
-        payload: basePayload,
-        provider,
-        model,
-      } = composeAgentUpdatePayload(
+      const composed = composeAgentUpdatePayload(
         data,
         agent_id,
         { endpointsConfig, startupConfig },
         { instructionsPromptChanged },
       );
+      const basePayload = {
+        ...composed.payload,
+        ...composeRuntimePayload(data, remote, {
+          model: composed.model,
+          provider: composed.provider,
+          tools: Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)])),
+        }),
+      };
+      const { provider, model } = basePayload;
 
       if (agent_id) {
         if (data.avatar_action === 'upload' && isAvatarUploadOnlyDirty(dirtyFields)) {
@@ -1085,7 +1106,7 @@ export default function AgentPanel() {
             ? { agentId: agent_id, source: data.instructionsSource, link: data.instructionsPrompt }
             : null;
         submittedStartersRef.current = { agentId: agent_id, starters: data.conversation_starters };
-        update.mutate({ agent_id, data: { ...basePayload, tools } });
+        update.mutate({ agent_id, data: basePayload });
         return 'pending';
       }
 
@@ -1096,14 +1117,17 @@ export default function AgentPanel() {
         });
         return 'stopped';
       }
-      if (!isProviderReady(provider)) {
+      if (!remote.picked && !isProviderReady(provider)) {
         showToast({
           message: localize('com_error_models_not_loaded'),
           status: 'error',
         });
         return 'stopped';
       }
-      if (!(models[resolveModelCatalogKey(provider, models)] ?? []).includes(model)) {
+      if (
+        !remote.picked &&
+        !(models[resolveModelCatalogKey(provider, models)] ?? []).includes(model)
+      ) {
         showToast({
           message: localize('com_error_model_not_found'),
           status: 'error',
@@ -1128,9 +1152,6 @@ export default function AgentPanel() {
         ...basePayload,
         git_identity: basePayload.git_identity ?? undefined,
         repositoryInstructions: basePayload.repositoryInstructions,
-        model,
-        tools,
-        provider,
       });
       return 'pending';
     },
@@ -1215,6 +1236,11 @@ export default function AgentPanel() {
 
   const formRef = useRef<HTMLFormElement>(null);
   const agentName = useWatch({ control, name: 'name' });
+  const binding = useWatch({ control, name: 'sdk_runtime' });
+  const remote = useMemo(
+    () => getRemoteChoice(endpointsConfig, binding),
+    [endpointsConfig, binding],
+  );
   const loading = agentQuery.isInitialLoading;
   const { showSkeleton, showNotAvailable } = getAgentPanelVisibility({
     canEditAgent,
@@ -1395,6 +1421,7 @@ export default function AgentPanel() {
       createMutation={create}
       updateMutation={update}
       isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
+      remote={remote.picked != null}
       activePanel={activePanel}
       setActivePanel={setActivePanel}
       setCurrentAgentId={setCurrentAgentId}
@@ -1466,6 +1493,7 @@ export default function AgentPanel() {
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}
+                  remote={remote}
                   profileAction={historyToggle('single')}
                   capabilitiesAction={historyToggle('split')}
                 />
@@ -1615,6 +1643,7 @@ export default function AgentPanel() {
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}
+                  remote={remote}
                 />
               )}
             {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
@@ -1623,7 +1652,9 @@ export default function AgentPanel() {
             {canEditAgent &&
               selectionReady &&
               !agentQuery.isInitialLoading &&
-              activePanel === Panel.advanced && <AdvancedPanel />}
+              activePanel === Panel.advanced && (
+                <AdvancedPanel remote={!showsLocalTools(remote, getValues())} />
+              )}
           </PanelTransition>
         </div>
         {footer}

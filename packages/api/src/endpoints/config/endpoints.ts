@@ -23,6 +23,7 @@ import { loadCustomEndpointsConfig as defaultLoadCustomEndpoints } from '~/endpo
 import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { listA2AAgents } from '~/agents/a2a/context';
 import { getResponsesApiRouting } from './responses';
 
 type PartialEndpointEntry = Partial<TConfig> & Record<string, unknown>;
@@ -155,6 +156,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         promptCache,
         skills,
       } = appConfig.endpoints[EModelEndpoint.agents];
+      const a2aAgents = listA2AAgents(appConfig.endpoints[EModelEndpoint.agents], req.user?.role);
       const learning = resolveSkillLearningConfig(skills?.learning);
       const toolApproval = appConfig.endpoints[EModelEndpoint.agents].toolApproval;
       /** Only advertise Accept edits when the endpoint fallback cannot force every
@@ -221,6 +223,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         /** Only the switch and ceiling reach the client; the limits stay server-side. */
         skills: { learning: { enabled: learning.enabled, maxMode: learning.maxMode } },
         ...(promptCache?.stableContext === true && { stableContext: true }),
+        ...(a2aAgents.length > 0 && { a2aAgents }),
         toolApproval: {
           enabled: toolApproval?.enabled === true,
           agentModes: toolApproval?.enabled === true && toolApproval.agentModes === true,

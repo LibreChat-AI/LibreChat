@@ -526,6 +526,100 @@ describe('A2A agents that report their steps', () => {
       ]);
     });
 
+    describe('over several questions', () => {
+      const ask = (script: Script) =>
+        script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which city?');
+      /** Two questions, so three legs, each in a run of its own. */
+      async function converse(
+        thread: string,
+        options: object,
+        work: (script: Script, leg: number) => void,
+      ) {
+        let leg = 0;
+        const talking = await talk(
+          (script) => {
+            leg += 1;
+            work(script, leg);
+            if (leg < 3) ask(script);
+            else done(script);
+          },
+          thread,
+          { options },
+        );
+        await talking.start();
+        await talking.resume('Lisbon');
+        return talking;
+      }
+
+      it('counts the steps of the whole answer', async () => {
+        const { resume, parts } = await converse(
+          'conversation-adk-steps',
+          { maxSteps: 5 },
+          (script, leg) => {
+            const ids = [1, 2, 3].map((n) => `c${leg}-${n}`);
+            say(script, ...ids.flatMap((id) => [call(id, id), result(id, id, 'ok')]));
+          },
+        );
+        await resume('Porto');
+        const names = parts()
+          .filter(Array.isArray)
+          .map(([name]) => name);
+        expect(names).toEqual(['c1-1', 'c1-2', 'c1-3', 'c2-1', 'c2-2']);
+      });
+
+      it('counts the text of the whole answer', async () => {
+        const { resume, answer } = await converse(
+          'conversation-adk-text',
+          { maxArtifactBytes: 1024 },
+          (script, leg) => script.artifact(`${leg}`.repeat(400), { id: `part-${leg}`, last: true }),
+        );
+        await expect(resume('Porto')).rejects.toMatchObject({ code: ErrorTypes.A2A_TOO_LARGE });
+        expect(answer()).toContain('2'.repeat(400));
+        expect(answer()).not.toContain('3');
+      });
+
+      it('counts an artifact once that is sent again after each question', async () => {
+        const { resume, answer } = await converse(
+          'conversation-adk-again',
+          { maxArtifactBytes: 1024 },
+          (script) => script.artifact('a'.repeat(600), { id: 'same', last: true }),
+        );
+        await resume('Porto');
+        expect(answer().match(/a{600}/g)).toHaveLength(1);
+      });
+
+      it('counts the thoughts of the whole answer', async () => {
+        const { resume, reasoning } = await converse(
+          'conversation-adk-thoughts',
+          { maxArtifactBytes: 1024 },
+          (script, leg) =>
+            script.artifact([{ ...text(`${leg}`.repeat(400)), metadata: { thought: true } }], {
+              id: `thought-${leg}`,
+              last: true,
+            }),
+        );
+        await resume('Porto');
+        const shown = reasoning().replace(/\s/g, '');
+        expect(shown).toMatch(/^1{400}2{400}3+$/);
+        expect(shown.length).toBeLessThanOrEqual(1024);
+      });
+
+      it('shows the thoughts before a question once, and what was added to them', async () => {
+        const thought = (value: string) => [{ ...text(value), metadata: { thought: true } }];
+        const { resume, reasoning } = await converse(
+          'conversation-adk-thoughts-again',
+          {},
+          (script, leg) =>
+            script.artifact(thought(['One.', 'Two.', 'Three.'].slice(0, leg).join(' ')), {
+              id: 'same',
+              last: true,
+            }),
+        );
+        await resume('Porto');
+        expect(reasoning()).toBe('One. Two. Three.');
+      });
+    });
+
     it('shows a tool that waits for approval once with its call, and once with its result', async () => {
       const execute = jest
         .fn(replay('confirmation'))

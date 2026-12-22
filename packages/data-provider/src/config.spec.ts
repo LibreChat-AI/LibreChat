@@ -4959,6 +4959,8 @@ describe('A2A runtime config', () => {
         fetchArtifactUrls: false,
         historyTurns: 0,
         cardTtlMs: 300_000,
+        checkTimeoutMs: 5_000,
+        checkRetryMs: 15_000,
         connectTimeoutMs: 10_000,
         rpcTimeoutMs: 60_000,
         idleTimeoutMs: 120_000,

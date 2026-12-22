@@ -28,6 +28,14 @@ export const useModelSpecHandoffsQuery = (enabled = true) =>
     refetchOnWindowFocus: true,
   });
 
+/** What a remote agent says of itself. Asked again each time it is picked, unless just asked. */
+export const useA2AAgentQuery = (id: string) =>
+  useQuery([QueryKeys.a2aAgent, id], () => dataService.getA2AAgent(id), {
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
 export const defaultAgentParams: t.AgentListParams = {
   requiredPermission: PermissionBits.EDIT,
 };

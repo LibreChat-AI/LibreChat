@@ -1524,6 +1524,7 @@ export async function initializeAgent(
   }
   if (
     isAgentsEndpoint(endpointOption?.endpoint) &&
+    a2aTools == null &&
     allowedProviders.size > 0 &&
     !allowedProviders.has(agent.provider)
   ) {

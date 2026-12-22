@@ -489,7 +489,8 @@ describe('initializeAgent — execution context', () => {
         agent: id ? { ...agent, sdk_runtime: { id, protocolVersion: 1 } } : agent,
         loadTools,
         endpointOption: { endpoint: EModelEndpoint.agents },
-        allowedProviders: new Set([Providers.OPENAI]),
+        /** Nor does it matter whether that model's provider is allowed. */
+        allowedProviders: new Set([id ? Providers.ANTHROPIC : Providers.OPENAI]),
         isInitialAgent: true,
       },
       db,

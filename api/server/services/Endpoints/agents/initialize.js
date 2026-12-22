@@ -322,7 +322,13 @@ const initializeClientWithProvider = async ({
       resolveLinkedInstructions: getLinkedInstructionsResolver(),
       initializeAgent: (params) => initializeAgent({ ...params, req }, agentDeps),
       validateAgentModel: (agent) =>
-        validateAgentModel({ config: appConfig, agent, getEndpointModels, reportViolation }),
+        validateAgentModel({
+          agent,
+          config: appConfig,
+          role: req.user?.role,
+          getEndpointModels,
+          reportViolation,
+        }),
       /** Event-driven mode: only load tool definitions, not full instances */
       loadAgentTools: (load) =>
         loadAgentTools({

@@ -8,6 +8,7 @@ import type {
   MemoryScope,
   SkillsScope,
   StatefulCodeEnvironment,
+  SdkRuntimeBinding,
   GraphEdge,
   Agent,
   AgentInstructionsPrompt,
@@ -45,6 +46,8 @@ export type AgentForm = {
   instructionsPrompt: AgentInstructionsPrompt | RestrictedAgentInstructionsPrompt | null;
   model: string | null;
   model_parameters: AgentModelParameters;
+  /** What the agent runs on in place of the model, if anything. */
+  sdk_runtime?: SdkRuntimeBinding | null;
   tools?: string[];
   /** Per-tool configuration options (deferred loading, allowed callers, etc.) */
   tool_options?: AgentToolOptions;

@@ -278,6 +278,7 @@ export async function initializeLoadedAgent(
   const validation = await detachOnAbort(
     validateAgentModel({
       config: params.req.config,
+      role: params.req.user?.role,
       agent,
       getEndpointModels: params.getEndpointModels,
       reportViolation: deps.reportViolation,

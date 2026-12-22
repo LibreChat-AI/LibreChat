@@ -2,6 +2,7 @@ import { TaskState } from '@a2a-js/sdk';
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import type { A2AServer, Script } from '../../../../packages/api/src/agents/a2a/server.helper';
+import type { AgentDetail } from '../agents.helpers';
 import {
   NEW_CHAT_PATH,
   sendMessage,
@@ -14,6 +15,7 @@ import {
 } from '../helpers';
 import { mark, startA2AServer, text } from '../../../../packages/api/src/agents/a2a/server.helper';
 import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import { withMongo } from '../db';
 
 /**
  * Agents that run on a remote A2A agent, against a real A2A server. The port is the one of the
@@ -369,5 +371,275 @@ test('answers an API request, and refuses turns it would lose @scenario:a2a-agen
     } finally {
       await request.delete(`/api/api-keys/${id}`, { headers });
     }
+  });
+});
+
+test.describe('in the agent builder', () => {
+  const runsOn = (builder: Locator) => builder.getByRole('combobox', { name: /^Runs on/ });
+
+  const pick = async (page: Page, builder: Locator, name: string) => {
+    await runsOn(builder).click();
+    await page.getByRole('option', { name, exact: true }).click();
+  };
+
+  const openAgent = async (page: Page, name: string) => {
+    const builder = await openAgentBuilder(page);
+    await builder.getByRole('combobox', { name: 'Agent', exact: true }).click();
+    await page.getByRole('option', { name }).click();
+    await expect(builder.getByLabel('Agent name')).toHaveValue(name);
+    return builder;
+  };
+
+  const readAgent = (page: Page, token: string, id: string) =>
+    requestJson<AgentDetail & { sdk_runtime?: { id: string } | null }>(page, {
+      token,
+      path: `/api/agents/${id}/expanded`,
+    });
+
+  test('creates, reopens and chats with a remote agent @scenario:a2a-agent', async ({
+    page,
+  }, info) => {
+    const name = uniqueAgentName('Picked A2A agent');
+    let id: string | undefined;
+    try {
+      const builder = await openAgentBuilder(page);
+      await builder.getByLabel('Agent name').fill(name);
+      await runsOn(builder).click();
+      await expect(page.getByRole('option', { name: 'Night desk' })).toBeVisible();
+      await expect(page.getByRole('option', { name: 'Staff desk' })).toHaveCount(0);
+      await page.getByRole('option', { name: 'Travel desk' }).click();
+      await expect(builder.getByText('Books trains')).toBeVisible();
+      await expect(builder.getByText('(127.0.0.1:8815)')).toBeVisible();
+      await expect(builder.getByLabel('Instructions', { exact: true })).toHaveCount(0);
+      await expect(builder.locator('label[for="provider"]')).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath('a2a-builder.png') });
+      const saved = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' && response.url().endsWith('/api/agents'),
+      );
+      await builder.getByRole('button', { name: 'Create', exact: true }).click();
+      const response = await saved;
+      expect(response.status(), await response.text()).toBe(201);
+      id = ((await response.json()) as { id: string }).id;
+
+      const reopened = await openAgent(page, name);
+      await expect(runsOn(reopened)).toContainText('Travel desk');
+      await expect(reopened.getByText('Books trains')).toBeVisible();
+      await reopened.getByRole('button', { name: 'Select Agent' }).click();
+      await sendMessage(page, 'Picked by hand');
+      await expect(answer(page, 'Remote turn 1: Picked by hand')).toBeVisible();
+    } finally {
+      await cleanupAgent(page, id);
+    }
+  });
+
+  test('turns an agent with tools into a remote one, and back @scenario:a2a-agent', async ({
+    page,
+  }, info) => {
+    await page.goto(NEW_CHAT_PATH);
+    const token = await getAccessToken(page);
+    const { id, name } = await requestJson<AgentDetail>(page, {
+      token,
+      method: 'POST',
+      path: '/api/agents',
+      body: {
+        name: uniqueAgentName('Switched A2A agent'),
+        instructions: 'Kept instructions',
+        provider: MOCK_ENDPOINTS[0].label,
+        model: MOCK_ENDPOINTS[0].model,
+        tools: ['execute_code'],
+        subagents: { enabled: true },
+      },
+    });
+    const save = async (builder: Locator) => {
+      const saved = page.waitForResponse((response) => response.request().method() === 'PATCH');
+      await builder.getByRole('button', { name: 'Save', exact: true }).click();
+      expect((await saved).status()).toBe(200);
+      return readAgent(page, token, id);
+    };
+    try {
+      const builder = await openAgent(page, name ?? '');
+      await pick(page, builder, 'Travel desk');
+      await expect(builder.getByText('Saving removes these settings')).toContainText(
+        'Tools, Subagents.',
+      );
+      await page.screenshot({ path: info.outputPath('a2a-builder-switch.png') });
+      expect(await save(builder)).toMatchObject({
+        tools: [],
+        subagents: { enabled: false },
+        sdk_runtime: { id: 'a2a-example' },
+        model: MOCK_ENDPOINTS[0].model,
+      });
+      await builder.getByRole('button', { name: 'Select Agent' }).click();
+      await sendMessage(page, 'After the switch');
+      await expect(answer(page, 'Remote turn 1: After the switch')).toBeVisible();
+
+      const reopened = await openAgent(page, name ?? '');
+      await pick(page, reopened, 'A model you set up here');
+      const local = await save(reopened);
+      expect(local.sdk_runtime ?? null).toBeNull();
+      expect(local.instructions).toBe('Kept instructions');
+      await reopened.getByRole('button', { name: 'Select Agent' }).click();
+      await sendMessage(page, 'Back on a model');
+      await expect(stopButton(page)).toBeHidden();
+      expect(countSent()).toBe(1);
+    } finally {
+      await cleanupAgent(page, id);
+    }
+  });
+
+  test('says that a remote agent does not answer, there and in the chat @scenario:a2a-agent', async ({
+    page,
+  }, info) => {
+    const name = uniqueAgentName('Offline A2A agent');
+    let id: string | undefined;
+    try {
+      const builder = await openAgentBuilder(page);
+      await builder.getByLabel('Agent name').fill(name);
+      await pick(page, builder, 'Night desk');
+      await expect(builder.getByRole('alert')).toContainText('Night desk could not be reached');
+      await page.screenshot({ path: info.outputPath('a2a-builder-offline.png') });
+      const saved = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' && response.url().endsWith('/api/agents'),
+      );
+      await builder.getByRole('button', { name: 'Create', exact: true }).click();
+      id = ((await (await saved).json()) as { id: string }).id;
+      const reopened = await openAgent(page, name);
+      await expect(reopened.getByRole('alert')).toContainText('could not be reached');
+      await reopened.getByLabel('Agent description').fill('Edited');
+      const patched = page.waitForResponse((response) => response.request().method() === 'PATCH');
+      await reopened.getByRole('button', { name: 'Save', exact: true }).click();
+      expect((await patched).status()).toBe(200);
+      const token = await getAccessToken(page);
+      expect(await readAgent(page, token, id)).toMatchObject({
+        description: 'Edited',
+        sdk_runtime: { id: 'a2a-offline' },
+      });
+      await reopened.getByRole('button', { name: 'Select Agent' }).click();
+      await sendMessage(page, 'Anyone there?');
+      await expect(answer(page, 'The remote agent could not be reached')).toBeVisible();
+    } finally {
+      await cleanupAgent(page, id);
+    }
+  });
+
+  /** An agent whose stored binding is one that its user could not have saved. */
+  async function withBinding(
+    page: Page,
+    runtime: string,
+    run: (agent: AgentDetail, token: string) => Promise<void>,
+  ) {
+    await page.goto(NEW_CHAT_PATH);
+    const token = await getAccessToken(page);
+    const agent = await requestJson<AgentDetail>(page, {
+      token,
+      method: 'POST',
+      path: '/api/agents',
+      body: {
+        name: uniqueAgentName('Bound A2A agent'),
+        provider: MOCK_ENDPOINTS[0].label,
+        model: MOCK_ENDPOINTS[0].model,
+        tools: ['execute_code'],
+        subagents: { enabled: true },
+      },
+    });
+    const sdk_runtime = { id: runtime, protocolVersion: 1 };
+    await withMongo((db) =>
+      db.collection('agents').updateOne({ id: agent.id }, { $set: { sdk_runtime } }),
+    );
+    try {
+      await run(agent, token);
+    } finally {
+      await cleanupAgent(page, agent.id);
+    }
+  }
+
+  for (const [runtime, state, code] of [
+    ['a2a-gone', 'is configured no more', 'sdk_runtime_unavailable'],
+    ['a2a-staff', 'refuses the role', 'sdk_runtime_forbidden'],
+  ]) {
+    test(`never runs the stored model when the remote agent ${state} @scenario:a2a-agent`, async ({
+      page,
+      request,
+    }, info) => {
+      await withBinding(page, runtime, async ({ id, name = '' }, token) => {
+        const builder = await openAgent(page, name);
+        await expect(runsOn(builder)).toContainText(`${runtime} (not available)`);
+        await page.screenshot({ path: info.outputPath(`${runtime}.png`) });
+        await builder.getByLabel('Agent description').fill('Edited');
+        const patched = page.waitForResponse((response) => response.request().method() === 'PATCH');
+        await builder.getByRole('button', { name: 'Save', exact: true }).click();
+        expect((await patched).status()).toBe(200);
+        expect(await readAgent(page, token, id)).toMatchObject({
+          description: 'Edited',
+          tools: ['execute_code'],
+          subagents: { enabled: true },
+          sdk_runtime: { id: runtime },
+        });
+        /** Without them the binding alone decides. */
+        await withMongo((db) =>
+          db
+            .collection('agents')
+            .updateOne({ id }, { $set: { tools: [], subagents: { enabled: false } } }),
+        );
+        await builder.getByRole('button', { name: 'Select Agent' }).click();
+        await sendMessage(page, 'Who answers?');
+        await expect(
+          answer(
+            page,
+            code.endsWith('forbidden') ? 'You do not have access to' : 'is not available',
+          ),
+        ).toBeVisible();
+
+        const headers = { Authorization: `Bearer ${token}` };
+        const created = await request.post('/api/api-keys', { headers, data: { name: id } });
+        const { id: keyId, key } = (await created.json()) as { id: string; key: string };
+        try {
+          const caller = { Authorization: `Bearer ${key}` };
+          const messages = [{ role: 'user', content: 'Who answers?' }];
+          for (const [path, body] of [
+            ['chat/completions', { messages }],
+            ['responses', { input: 'Who answers?' }],
+          ] as const) {
+            const response = await request.post(`/api/agents/v1/${path}`, {
+              headers: caller,
+              data: { model: id, ...body },
+            });
+            expect(response.status(), await response.text()).toBeGreaterThanOrEqual(400);
+            expect(await response.text()).toContain(code);
+          }
+        } finally {
+          await request.delete(`/api/api-keys/${keyId}`, { headers });
+        }
+      });
+    });
+  }
+
+  test('keeps addresses on the server, and one role’s agents from another @scenario:a2a-agent', async ({
+    page,
+    request,
+  }) => {
+    await page.goto(NEW_CHAT_PATH);
+    const token = await getAccessToken(page);
+    const headers = { Authorization: `Bearer ${token}` };
+    const endpoints = await (await request.get('/api/endpoints', { headers })).text();
+    expect(endpoints).toContain('a2a-example');
+    expect(endpoints).not.toMatch(/a2a-staff|card\.json|:8815|:8816|sdkRuntimes/);
+    for (const id of ['a2a-staff', 'e2e-sdk', 'none']) {
+      const card = await request.get(`/api/agents/a2a/${id}`, { headers });
+      expect(card.status()).toBe(404);
+      expect(await card.json()).toEqual({ code: 'sdk_runtime_unavailable' });
+    }
+    const refused = await request.post('/api/agents', {
+      headers,
+      data: {
+        name: 'Refused',
+        provider: 'openAI',
+        model: 'gpt-4o',
+        sdk_runtime: { id: 'a2a-staff', protocolVersion: 1 },
+      },
+    });
+    expect(refused.status()).toBe(400);
   });
 });
