@@ -79,6 +79,8 @@ export interface Setup {
   root?: string;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
   code?: boolean;
+  /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
+  stable?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
 }

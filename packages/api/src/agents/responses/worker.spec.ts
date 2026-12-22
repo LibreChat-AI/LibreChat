@@ -285,6 +285,38 @@ it('uses the stored admitted continuation without rereading the original parent'
   });
 });
 
+it.each([
+  ['the start of its conversation', '2026-08-25T10:00:00.123Z'],
+  ['no start, when an older server wrote it', undefined],
+])('recovers a turn with %s', async (_label, conversationCreatedAt) => {
+  const record = await fixture('owner', 'Hi');
+  const projected = projectCanonicalResponseTurn(record, {
+    generationCreatedAt: 1,
+    providerExecutionId: 'provider',
+    status: 'completed',
+    responseJSON: JSON.stringify({
+      ...buildPendingBackgroundResponse(record),
+      status: 'completed',
+    }),
+    turnJSON: JSON.stringify({
+      version: 2,
+      context: { userId },
+      conversation: { conversationId: record.conversationId, agent_id: record.agentId },
+      inputs: [
+        {
+          index: 0,
+          messageId: 'input_0',
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+        },
+      ],
+      parentMessageId: 'input_0',
+      conversationCreatedAt,
+      trace: {},
+    }),
+  });
+  expect(projected?.createdAtOnInsert?.toISOString()).toBe(conversationCreatedAt);
+});
+
 it('projects mcpServerName from turn intent onto canonical background output and replayed inputs', async () => {
   const input = [
     {

@@ -122,7 +122,10 @@ export interface RemoteToolEndOptions {
 /** What a run's conversation turned out to be, for every later step and for the helpers that
  *  read it from the request. A field that is given is recorded, even as `undefined`. */
 export type RemoteTurnFacts = Partial<
-  Pick<AgentExecutionContext, 'turnStartedAt' | 'resolvedConversation' | 'chatProjectContext'>
+  Pick<
+    AgentExecutionContext,
+    'turnStartedAt' | 'conversationCreatedAt' | 'resolvedConversation' | 'chatProjectContext'
+  >
 >;
 
 type SkillMethods = Required<

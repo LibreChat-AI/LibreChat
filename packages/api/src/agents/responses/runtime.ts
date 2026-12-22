@@ -120,6 +120,8 @@ export interface ResponseExecutionRuntime {
   responseId: string;
   /** A background worker run, whose events go to a stream the owner can follow. */
   background: boolean;
+  /** When a background response was accepted: the same for every worker that takes part in it. */
+  acceptedAt?: Date;
   inputChain: <T extends { messageId?: string; parentMessageId?: string }>(chain: {
     messages: T[];
     parentMessageId: string;
@@ -995,6 +997,7 @@ export function createResponseExecutionRuntime(
         ? { streamId: admission.record.responseId, jobCreatedAt: execution.createdAt }
         : { streamId: null },
     background: admission != null,
+    acceptedAt: admission?.record.createdAt,
     responseId:
       admission?.record.responseId ?? (continuation.generateResponseId ?? generateResponseId)(),
     connection: admission

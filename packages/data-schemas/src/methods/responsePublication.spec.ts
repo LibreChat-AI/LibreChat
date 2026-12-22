@@ -772,6 +772,26 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         expect(row).toMatchObject({ expiredAt, isTemporary: true });
     }));
 
+  it('dates only a chat it stores itself by the start that came with the turn', () =>
+    scoped(async () => {
+      const createdAtOnInsert = new Date('2026-08-25T10:00:00.123Z');
+      const publish = (shape: Shape) =>
+        storage.finishTerminal(owner, replyId, 3, receipt, { ...turn(shape), createdAtOnInsert });
+      await seed('new chat');
+      expect((await publish('new chat')).ok).toBe(true);
+      expect(await chats().findOne({ conversationId })).toMatchObject({
+        createdAt: createdAtOnInsert,
+      });
+
+      for (const rows of [messages(), chats(), responses()]) await rows.deleteMany({});
+      await seed('stored chat');
+      const stored = await chats().findOne({ conversationId });
+      expect((await publish('stored chat')).ok).toBe(true);
+      expect(await chats().findOne({ conversationId })).toMatchObject({
+        createdAt: stored?.createdAt,
+      });
+    }));
+
   it('releases the bookmarks of a chat its turn converts', () =>
     scoped(async () => {
       await seed('stored chat');

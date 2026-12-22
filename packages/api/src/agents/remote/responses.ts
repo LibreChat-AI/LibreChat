@@ -454,6 +454,7 @@ export async function runRemoteResponse(
             request.previous_response_id == null
               ? undefined
               : { conversationId, rejectSubagentThread: true },
+          startedAt: responseRuntime.acceptedAt ?? receivedAt,
           logPrefix: LOG_PREFIX,
         },
         services,
