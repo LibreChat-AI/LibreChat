@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
+import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { cacheConfig as cache } from '~/cache/cacheConfig';
 import { ioredisClient } from '~/cache/redisClients';
 import { clusterConfig as cluster } from './config';
@@ -41,8 +42,7 @@ export class LeaderElection {
   constructor() {
     if (LeaderElection._instance) return LeaderElection._instance;
 
-    process.on('SIGTERM', () => this.resign());
-    process.on('SIGINT', () => this.resign());
+    registerShutdownTask('leader election', () => this.resign());
     LeaderElection._instance = this;
   }
 
@@ -59,10 +59,12 @@ export class LeaderElection {
    * Always returns true in non-Redis mode (single-instance deployment).
    */
   public async isLeader(): Promise<boolean> {
+    if (isShutdownInProgress()) return false;
     if (!cache.USE_REDIS) return true;
 
     try {
       const currentLeader = await LeaderElection.getLeaderUUID();
+      if (isShutdownInProgress()) return false;
       // If we own the leadership lock, return true.
       // However, in case the leadership refresh retries have been exhausted, something has gone wrong.
       // This server is not considered the leader anymore, similar to a crash, to avoid split-brain scenario.
@@ -71,6 +73,7 @@ export class LeaderElection {
 
       const delay = Math.random() * 2000;
       await new Promise((resolve) => setTimeout(resolve, delay));
+      if (isShutdownInProgress()) return false;
       return await this.electSelf();
     } catch (error) {
       logger.error('Failed to check leadership status:', error);
@@ -127,6 +130,7 @@ export class LeaderElection {
    * The NX flag ensures only one server can become leader even if multiple attempt simultaneously.
    */
   private async electSelf(): Promise<boolean> {
+    if (isShutdownInProgress()) return false;
     try {
       const result = await LeaderElection.redis().set(
         LeaderElection.LEADER_KEY,
@@ -135,6 +139,13 @@ export class LeaderElection {
         cluster.LEADER_LEASE_DURATION,
         'NX',
       );
+
+      if (isShutdownInProgress()) {
+        if (result === 'OK') {
+          await this.resign();
+        }
+        return false;
+      }
 
       if (result !== 'OK') {
         return (await LeaderElection.getLeaderUUID()) === this.UUID && this.refreshTimer != null;

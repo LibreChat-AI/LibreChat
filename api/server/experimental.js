@@ -61,7 +61,7 @@ const {
   setupGracefulShutdown,
   registerShutdownTask,
   isShutdownInProgress,
-  runStartupCleanup,
+  runFailureShutdown,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -876,7 +876,12 @@ if (cluster.isMaster) {
     const server = app.listen(port, host, async (err) => {
       if (err) {
         logger.error(`Worker ${process.pid} failed to start server:`, err);
+        await runFailureShutdown({
+          server,
+          fallbackCleanup: [closeArtifactChecker, closeFavorites],
+        });
         process.exit(1);
+        return;
       }
 
       logger.info(
@@ -921,6 +926,10 @@ if (cluster.isMaster) {
         readiness.markReady();
       } catch (initErr) {
         logger.error(`Worker ${process.pid} post-listen initialization failed:`, initErr);
+        await runFailureShutdown({
+          server,
+          fallbackCleanup: [closeArtifactChecker, closeFavorites],
+        });
         process.exit(1);
       }
     });
@@ -936,8 +945,10 @@ if (cluster.isMaster) {
   };
 
   startServer().catch(async (err) => {
-    await runStartupCleanup([closeArtifactChecker, closeFavorites]);
     logger.error(`Failed to start worker ${process.pid}:`, err);
+    await runFailureShutdown({
+      fallbackCleanup: [closeArtifactChecker, closeFavorites],
+    });
     process.exit(1);
   });
 

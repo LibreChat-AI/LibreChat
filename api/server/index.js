@@ -67,7 +67,7 @@ const {
   mountImages,
   requestContextMiddleware,
   registerShutdownTask,
-  runStartupCleanup,
+  runFailureShutdown,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -684,7 +684,12 @@ const startServer = async () => {
   const server = app.listen(port, host, async (err) => {
     if (err) {
       logger.error('Failed to start server:', err);
+      await runFailureShutdown({
+        server,
+        fallbackCleanup: [closeArtifactChecker, closeFavorites],
+      });
       process.exit(1);
+      return;
     }
 
     if (host === '0.0.0.0') {
@@ -769,6 +774,10 @@ const startServer = async () => {
     } catch (initErr) {
       serverReady = false;
       logger.error('Post-listen initialization failed:', initErr);
+      await runFailureShutdown({
+        server,
+        fallbackCleanup: [closeArtifactChecker, closeFavorites],
+      });
       process.exit(1);
     }
   });
@@ -793,8 +802,10 @@ const startServer = async () => {
  * `experimental.js`.
  */
 startServer().catch(async (err) => {
-  await runStartupCleanup([closeArtifactChecker, closeFavorites]);
   logger.error('Failed to start server:', err);
+  await runFailureShutdown({
+    fallbackCleanup: [closeArtifactChecker, closeFavorites],
+  });
   process.exit(1);
 });
 
