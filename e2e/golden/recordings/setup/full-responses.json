@@ -201,11 +201,11 @@
           "role": "system"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-always-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-always-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-always-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-picked-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-picked-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-picked-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.\n</skill_instructions>",
           "role": "user"
         },
         {
@@ -236,11 +236,11 @@
           "role": "system"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-always-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-always-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-always-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-picked-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-picked-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-picked-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.\n</skill_instructions>",
           "role": "user"
         },
         {
@@ -291,11 +291,11 @@
           "role": "system"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-always-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-always-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-always-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-picked-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-picked-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-picked-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.\n</skill_instructions>",
           "role": "user"
         },
         {
@@ -339,11 +339,11 @@
           "role": "system"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-always-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-always-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-always-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-picked-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-picked-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-picked-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-picked-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\nSpeak of the weather.\n</skill_instructions>",
           "role": "user"
         },
         {
