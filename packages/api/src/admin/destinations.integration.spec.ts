@@ -211,6 +211,15 @@ describe('a section saved without a stamp', () => {
     await expect(isServed()).resolves.toBe(false);
   });
 
+  it('is stamped when a platform admin changes any field in it', async () => {
+    await writeUnstamped();
+    const res = await call(createHandlers(true).patchConfigField, {
+      body: { entries: [{ fieldPath: 'mcpServers.tools.title', value: 'Tools' }] },
+    });
+    expect(res.statusCode).toBe(200);
+    await expect(isServed()).resolves.toBe(true);
+  });
+
   it('is repaired by the next platform admin save after another server version dropped it', async () => {
     const platform = createHandlers(true);
     await ROUTES.PATCH(platform);
