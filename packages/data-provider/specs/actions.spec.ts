@@ -260,6 +260,44 @@ describe('ActionRequest', () => {
       });
 
       it.each([
+        ['/groups/{group}/items/{item}', { group: 'a', item: '' }],
+        ['/groups/{group}/items', { group: '' }],
+      ])('rejects an empty value in %s', (path, params) => {
+        expect(() => build(path).setParams(params)).toThrow('Invalid path parameter');
+      });
+
+      it('sends an empty value the spec allows', async () => {
+        const { requestBuilders } = openapiToFunction({
+          openapi: '3.0.0',
+          info: { title: 'Files', version: '1' },
+          servers: [{ url: 'https://example.com' }],
+          paths: {
+            '/files/{folder}': {
+              get: {
+                operationId: 'listFiles',
+                parameters: [
+                  {
+                    name: 'folder',
+                    in: 'path',
+                    required: true,
+                    allowEmptyValue: true,
+                    schema: { type: 'string' },
+                  },
+                ],
+                responses: {},
+              },
+            },
+          },
+        });
+
+        await requestBuilders.listFiles.setParams({ folder: '' }).execute();
+        expect(mockedAxios.get).toHaveBeenCalledWith(
+          'https://example.com/files/',
+          expect.anything(),
+        );
+      });
+
+      it.each([
         ['v1.2', 'v1.2'],
         ['file.txt', 'file.txt'],
         ['...', '...'],
