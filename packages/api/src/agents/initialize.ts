@@ -532,13 +532,6 @@ export function resolveResendToolResources({
   return toolResourceSet;
 }
 
-function getMaxCatalogSkills(runtime: AgentExecutionContext): number | undefined {
-  const endpoints = runtime.appConfig?.endpoints as
-    | Record<string, { skills?: { maxCatalogSkills?: number } } | undefined>
-    | undefined;
-  return endpoints?.[EModelEndpoint.agents]?.skills?.maxCatalogSkills;
-}
-
 function getToolName(tool: unknown): string | undefined {
   if (tool == null || typeof tool !== 'object') {
     return undefined;
@@ -1550,6 +1543,7 @@ export async function initializeAgent(
   let alwaysApplySkillPrimes: ResolvedAlwaysApplySkill[] | undefined;
   let extraAllowedToolNames: string[] = [];
   let perSkillExtras: Map<string, string[]> = new Map();
+  const skillConfig = appConfig?.endpoints?.[EModelEndpoint.agents]?.skills;
   let resolvedSkillCatalog: ResolvedSkillCatalog | undefined;
   if (hasSkillAccess) {
     const [manualPrimesResult, alwaysApplyPrimesResult, catalogResult] = await Promise.all([
@@ -1579,7 +1573,7 @@ export async function initializeAgent(
             userId: user?.id,
             skillStates: params.skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
-            maxCatalogSkills: getMaxCatalogSkills(runtime),
+            maxCatalogSkills: skillConfig?.maxCatalogSkills,
           })
         : Promise.resolve<ResolvedSkillCatalog | undefined>(undefined),
     ]);
@@ -3026,7 +3020,8 @@ export async function initializeAgent(
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
       skillStates: params.skillStates,
       defaultActiveOnShare: params.defaultActiveOnShare,
-      maxCatalogSkills: getMaxCatalogSkills(runtime),
+      maxCatalogSkills: skillConfig?.maxCatalogSkills,
+      maxCatalogDescriptionChars: skillConfig?.maxCatalogDescriptionChars,
       resolvedCatalog: resolvedSkillCatalog,
     });
     toolDefinitions = skillResult.toolDefinitions;

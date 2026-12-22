@@ -1282,6 +1282,9 @@ endpoints:
   #   # Useful for large organizations where many department-specific skills may be available.
   #   skills:
   #     maxCatalogSkills: 20
+  #     # Per-description limit (1-1024, default 250), including any ellipsis.
+  #     # The overall catalog budget can shorten or omit descriptions further.
+  #     maxCatalogDescriptionChars: 250
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
   #   # web_search controls only LibreChat's external pipeline, not provider-native search.
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.

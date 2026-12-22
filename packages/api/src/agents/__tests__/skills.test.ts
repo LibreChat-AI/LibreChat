@@ -52,7 +52,7 @@ CONSTRAINTS:
 
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
-import { SkillsScope } from 'librechat-data-provider';
+import { SkillsScope, agentsEndpointSchema } from 'librechat-data-provider';
 import { HumanMessage, AIMessage } from '@librechat/agents/langchain/messages';
 import {
   scopeSkillIds,
@@ -1029,6 +1029,19 @@ describe('injectSkillCatalog', () => {
     await injectSkillCatalog(baseParams({ listSkillsByAccess, agent }));
     expect(agent.additional_instructions).toContain('my-skill');
     expect(agent.additional_instructions).toContain('desc-my-skill');
+  });
+
+  it.each([undefined, 350])('renders the catalog with a description limit of %s', async (limit) => {
+    const { skills } = agentsEndpointSchema.parse(
+      limit === undefined ? {} : { skills: { maxCatalogDescriptionChars: limit } },
+    );
+    const skill = { ...makeSkill('long-skill', userObjectId), description: 'x'.repeat(400) };
+    const listSkillsByAccess = buildPager([[skill]]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ agent, listSkillsByAccess, ...skills }));
+    expect(agent.additional_instructions).toContain(
+      `long-skill: ${'x'.repeat((limit ?? 250) - 1)}…`,
+    );
   });
 
   /** Truncated descriptions, as `[skillName, reachedChars, authoredChars]`. */
