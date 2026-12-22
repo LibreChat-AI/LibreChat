@@ -24,7 +24,7 @@ interface RagContextOptions {
   ragApiUrl?: string;
   fullContextSetting?: string;
   httpClient: Pick<typeof axios, 'get' | 'post'>;
-  generateShortLivedToken: (userId: string) => string;
+  generateToken: (userId: string) => string;
   isEnabled: typeof isEnabled;
   logAxiosError: typeof logAxiosError;
 }
@@ -44,7 +44,7 @@ export function createRagContextHandlers({
   ragApiUrl,
   fullContextSetting,
   httpClient,
-  generateShortLivedToken,
+  generateToken,
   isEnabled,
   logAxiosError,
 }: RagContextOptions):
@@ -60,7 +60,7 @@ export function createRagContextHandlers({
   const queryPromises: Array<Promise<ContextResponse>> = [];
   const processedFiles: ContextFile[] = [];
   const processedIds = new Set<string>();
-  const jwtToken = generateShortLivedToken(req.user.id);
+  const jwtToken = generateToken(req.user.id);
   const useFullContext = isEnabled(fullContextSetting);
   const canSemanticSearch =
     typeof userMessageContent === 'string' && userMessageContent.trim().length > 0;
