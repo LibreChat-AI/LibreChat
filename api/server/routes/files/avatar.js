@@ -58,7 +58,7 @@ router.post('/', async (req, res) => {
       tenantId: req.user.tenantId,
     });
 
-    res.json({ url: toClientImageURL(url) });
+    res.json({ url: toClientImageURL(url, process.env) });
   } catch (error) {
     const message = 'An error occurred while uploading the profile picture';
     logger.error(message, error);

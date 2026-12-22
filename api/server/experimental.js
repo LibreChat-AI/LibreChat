@@ -94,7 +94,7 @@ const {
   getAgentCheckpointer,
   parseTrustedProxyHops,
   publicPageHeaders,
-  getAzureReplacer,
+  createAzureReplacer,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -521,7 +521,7 @@ if (cluster.isMaster) {
 
     app.disable('x-powered-by');
     app.set('trust proxy', trustedProxy);
-    app.set('json replacer', getAzureReplacer());
+    app.set('json replacer', createAzureReplacer(process.env));
 
     /* Registered ahead of every route so health checks carry the headers too. */
     const securityHeaders = createSecurityHeaders();

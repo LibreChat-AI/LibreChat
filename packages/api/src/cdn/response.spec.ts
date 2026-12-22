@@ -1,5 +1,6 @@
+import express from 'express';
+import request from 'supertest';
 import { ContentTypes, FileSources } from 'librechat-data-provider';
-import type { Response } from 'express';
 import type { SseStreamTelemetry } from '~/telemetry/stream';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types';
@@ -7,7 +8,7 @@ import {
   getAzureResponseEndpoint,
   sanitizeAzureAgent,
   sanitizeAzureAvatar,
-  getAzureReplacer,
+  createAzureReplacer,
   sanitizeAzureFile,
   sanitizeAzureMessages,
   sanitizeAzureUser,
@@ -164,7 +165,7 @@ describe('private container responses', () => {
     };
     const before = structuredClone(record);
 
-    expect(JSON.parse(JSON.stringify(record, getAzureReplacer()))).toEqual({
+    expect(JSON.parse(JSON.stringify(record, createAzureReplacer(process.env)))).toEqual({
       text: image,
       attachments: [{ filepath: `/images/${owner}/f3__chart.png` }],
       content: [
@@ -180,31 +181,36 @@ describe('private container responses', () => {
     expect(record).toEqual(before);
   });
 
-  test('gives live and replayed events the app route', () => {
-    process.env = {
-      ...env,
-      AZURE_STORAGE_ACCOUNT_NAME: 'account',
-      AZURE_STORAGE_PUBLIC_ACCESS: 'false',
-    };
-    const chunks: string[] = [];
-    const res = { write: (chunk: string) => chunks.push(chunk) > 0 } as unknown as Response;
+  test('serializes JSON, live events and replayed events with the same app setting', async () => {
     const event = { event: 'attachment', data: { filepath: `${blob}/f1.png`, toolCallId: 't1' } };
     const before = structuredClone(event);
-    const telemetry = { recordWrite: () => undefined };
-    const replay = createReplayWriter(
-      { user: { id: owner } } as unknown as ServerRequest,
-      res,
-      { metadata: { userId: owner } } as unknown as GenerationJob,
-      telemetry as unknown as SseStreamTelemetry,
-      2,
+    const app = express();
+    app.set(
+      'json replacer',
+      createAzureReplacer({
+        AZURE_STORAGE_ACCOUNT_NAME: 'account',
+        AZURE_STORAGE_PUBLIC_ACCESS: 'false',
+      }),
     );
+    app.get('/json', (_req, res) => {
+      res.json(event);
+    });
+    app.get('/events', (req, res) => {
+      const job = { metadata: { userId: owner } } as unknown as GenerationJob;
+      const telemetry = { recordWrite: () => undefined } as unknown as SseStreamTelemetry;
+      sendEvent(res, event);
+      createReplayWriter(req as ServerRequest, res, job, telemetry, 2)(event);
+      res.end();
+    });
 
-    sendEvent(res, event);
-    replay(event);
+    const json = await request(app).get('/json');
+    const events = await request(app).get('/events').buffer(true);
 
-    const data = { ...event, data: { ...event.data, filepath: `/images/${owner}/f1.png` } };
-    const frame = `event: message\ndata: ${JSON.stringify(data)}\n\n`;
-    expect(chunks).toEqual([frame, frame]);
+    const sent = { ...event, data: { ...event.data, filepath: `/images/${owner}/f1.png` } };
+    expect(json.body).toEqual(sent);
+    expect(events.text ?? events.body.toString()).toBe(
+      `event: message\ndata: ${JSON.stringify(sent)}\n\n`.repeat(2),
+    );
     expect(event).toEqual(before);
   });
 
@@ -214,7 +220,7 @@ describe('private container responses', () => {
       AZURE_STORAGE_CONNECTION_STRING: sas,
       AZURE_STORAGE_PUBLIC_ACCESS: 'true',
     };
-    expect(getAzureReplacer()).toBeUndefined();
+    expect(createAzureReplacer(process.env)).toBeUndefined();
     expect(respond()).toEqual({
       file: `${blob}/f1__my%20photo.webp`,
       upload: `${base}/uploads/${owner}/f2__doc.pdf`,

@@ -6,7 +6,7 @@ jest.mock('nanoid', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
-  getAzureReplacer: jest.requireActual('@librechat/api').getAzureReplacer,
+  getReplacer: jest.requireActual('@librechat/api').getReplacer,
   collectGoogleThoughtSignatures: (...args) =>
     jest.requireActual('@librechat/api').collectGoogleThoughtSignatures(...args),
   captureResponseAccountingUsage: (...args) =>

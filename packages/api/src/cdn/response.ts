@@ -6,6 +6,7 @@ import { isAzureImage, isPrivateAzureRead } from './azure-images';
 type File = Partial<Pick<TFile, 'source' | 'filepath'>>;
 type Agent = { avatar?: { source?: string; filepath?: string } | null };
 type User = { avatar?: unknown };
+type Replacer = (key: string, value: unknown) => unknown;
 
 const isFile = (value: unknown): value is File =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -18,11 +19,12 @@ export function sanitizeAzureUser<T extends object>(user: T, endpoint: string | 
   return cleaned === avatar ? user : { ...user, avatar: cleaned };
 }
 
-/** Points a private container's image at the app's authorized `/images` route. */
-const toImagePath = (value: string, avatar: boolean, base?: string): string | undefined => {
-  const endpoint = isPrivateAzureRead(process.env)
-    ? (base ?? getAzureResponseEndpoint(process.env))
-    : undefined;
+/** The container URL whose images only the app's `/images` route can read. */
+const getPrivateEndpoint = (env: NodeJS.ProcessEnv, endpoint?: string): string | undefined =>
+  isPrivateAzureRead(env) ? (endpoint ?? getAzureResponseEndpoint(env)) : undefined;
+
+/** Points an image of the private container at `endpoint` at the authorized `/images` route. */
+const toImagePath = (value: string, avatar: boolean, endpoint?: string): string | undefined => {
   if (!endpoint || !isAzureURL(value, endpoint)) {
     return undefined;
   }
@@ -39,7 +41,7 @@ const toImagePath = (value: string, avatar: boolean, base?: string): string | un
 const strip = (value: string, avatar = false, endpoint?: string): string => {
   try {
     return (
-      toImagePath(value, avatar, endpoint) ??
+      toImagePath(value, avatar, getPrivateEndpoint(process.env, endpoint)) ??
       (avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value))
     );
   } catch {
@@ -62,26 +64,39 @@ const isAzureURL = (value: string, endpoint: string): boolean => {
 /** The response fields that hold an image a browser loads. */
 const LINK_KEYS = new Set(['avatar', 'avatarUrl', 'filepath', 'iconURL', 'preview']);
 
-function replaceAzureLink(key: string, value: unknown): unknown {
-  return typeof value === 'string' && LINK_KEYS.has(key) ? toClientImageURL(value) : value;
-}
-
-/** The link a browser can load for an image; any other value comes back unchanged. */
-export function toClientImageURL(value: string): string {
+const toLink = (value: string, endpoint: string | undefined): string => {
   try {
-    return toImagePath(value, true) ?? value;
+    return toImagePath(value, true, endpoint) ?? value;
   } catch {
     return value;
   }
+};
+
+/** The link a browser can load for an image; any other value comes back unchanged. */
+export function toClientImageURL(value: string, env: NodeJS.ProcessEnv): string {
+  return toLink(value, getPrivateEndpoint(env));
 }
 
 /**
- * The `JSON.stringify` replacer for what the app sends to browsers. It gives a private container's
- * images their `/images` route wherever they appear (messages, attachments, avatars), and leaves
- * the serialized records alone, since the server still reads blobs by their stored URL.
+ * Builds the app's `json replacer` setting. It gives a private container's images their `/images`
+ * route wherever a response names them (messages, attachments, avatars), and leaves the serialized
+ * records alone, since the server still reads blobs by their stored URL.
  */
-export function getAzureReplacer(): ((key: string, value: unknown) => unknown) | undefined {
-  return isPrivateAzureRead(process.env) ? replaceAzureLink : undefined;
+export function createAzureReplacer(env: NodeJS.ProcessEnv): Replacer | undefined {
+  const endpoint = getPrivateEndpoint(env);
+  if (!endpoint) {
+    return undefined;
+  }
+  return (key, value) =>
+    typeof value === 'string' && LINK_KEYS.has(key) ? toLink(value, endpoint) : value;
+}
+
+/** The app's `json replacer`, so an event stream serializes records the way `res.json` does. */
+export function getReplacer(res: {
+  app?: { get?: (name: string) => unknown };
+}): Replacer | undefined {
+  const replacer = res.app?.get?.('json replacer');
+  return typeof replacer === 'function' ? (replacer as Replacer) : undefined;
 }
 
 /** Only Azure-sourced records are eligible; preserve stored records and other providers' URLs. */

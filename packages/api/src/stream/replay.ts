@@ -18,8 +18,8 @@ import {
 } from '~/protection/assistant';
 import { toClientPendingAction } from '~/agents/hitl/policy';
 import { omitProviderItemsFromEvent } from '~/utils/message';
-import { getAzureReplacer } from '~/cdn/response';
 import { SSE_KEEPALIVE_FRAME } from './keepalive';
+import { getReplacer } from '~/cdn/response';
 
 /** Assistant protection supports no tool approval payloads. */
 export function projectAssistantPendingAction(
@@ -52,7 +52,7 @@ export function createReplayWriter(
       return false;
     }
     if (protocol < 2 && 'event' in event && event.event === 'on_steer_updated') return true;
-    const payload = `event: ${options.eventName ?? 'message'}\ndata: ${JSON.stringify(omitProviderItemsFromEvent(event), getAzureReplacer())}\n\n`;
+    const payload = `event: ${options.eventName ?? 'message'}\ndata: ${JSON.stringify(omitProviderItemsFromEvent(event), getReplacer(res))}\n\n`;
     res.write(payload);
     telemetry.recordWrite(payload, { final: options.final });
     res.flush?.();
