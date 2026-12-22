@@ -4252,6 +4252,7 @@
   "com_ui_search_a_message": "Type to search your messages",
   "com_ui_search_agent_category": "Search categories...",
   "com_ui_search_default_placeholder": "Search by name or email (min 2 chars)",
+  "com_ui_search_error": "Search failed",
   "com_ui_search_filters": "Search filters",
   "com_ui_search_language": "Search languages...",
   "com_ui_search_projects": "Search projects",
