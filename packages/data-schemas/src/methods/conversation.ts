@@ -3407,6 +3407,7 @@ export function createConversationMethods(
       }
 
       /** Reuse the saved row's chat type when callers omit it, preserving existing deadlines. */
+      let backfilledExpiredAt = false;
       if (
         interfaceConfig?.retentionMode === RetentionMode.ALL &&
         interfaceConfig.generalChatRetention !== undefined &&
@@ -3435,6 +3436,7 @@ export function createConversationMethods(
         );
         if (result.modifiedCount > 0) {
           conversation.expiredAt = deadline;
+          backfilledExpiredAt = true;
         }
       }
 
@@ -3511,6 +3513,8 @@ export function createConversationMethods(
           if (conversation.chatProjectId) {
             const isRetentionVisibilityUpdate =
               typeof update.isTemporary === 'boolean' ||
+              update.expiredAt !== undefined ||
+              backfilledExpiredAt ||
               Object.prototype.hasOwnProperty.call(convo, 'expiredAt') ||
               Object.prototype.hasOwnProperty.call(unsetFields, 'isTemporary') ||
               Object.prototype.hasOwnProperty.call(unsetFields, 'expiredAt');
@@ -5654,6 +5658,7 @@ export function createConversationMethods(
           chatProjectId: 1,
           createdAt: 1,
           updatedAt: 1,
+          expiredAt: 1,
           lastResponseMessageId: 1,
         },
       );

@@ -3,6 +3,7 @@ import type { ClientSession, Model, QueryFilter } from 'mongoose';
 import type { IAclEntry, IChatProject, IChatProjectDocument, IUser } from '~/types';
 import type { UserGroupMethods } from './userGroup';
 import type { AclEntryMethods } from './aclEntry';
+import { omitInternalProjectStats, reconcileChatProjectStats } from './chatProjectStats';
 import { OWNER_ACL_PERMISSION_BITS, createAclEntryMethods } from './aclEntry';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { runAsSystem } from '~/config/tenantContext';
@@ -152,16 +153,26 @@ export function createChatProjectAccessMethods(
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     const project = await ChatProject.findOne({
       _id: new mongoose.Types.ObjectId(projectId),
-    }).lean<IChatProject>();
+    })
+      .select('+nextConversationExpiryAt')
+      .lean<IChatProject>();
     if (!project || !isSameTenant(project.tenantId, viewer.tenantId)) {
       return null;
     }
     if (project.user === viewer.id) {
-      return { project, owner: true, permissions: OWNER_ACL_PERMISSION_BITS };
+      const reconciled = await reconcileChatProjectStats(mongoose, viewer.id, project);
+      if (!reconciled) {
+        return null;
+      }
+      return { project: reconciled, owner: true, permissions: OWNER_ACL_PERMISSION_BITS };
     }
     const id = projectId.toLowerCase();
     const grants = await readGrants(viewer, [id]);
-    return { project, owner: false, permissions: (grants.get(id) ?? 0) & GRANTABLE };
+    return {
+      project: omitInternalProjectStats(project),
+      owner: false,
+      permissions: (grants.get(id) ?? 0) & GRANTABLE,
+    };
   }
 
   async function filterFilingProjects(
