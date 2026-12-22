@@ -8167,6 +8167,7 @@ export enum Constants {
    * is withheld for this reason because the notice already offers the way forward.
    */
   TOOL_CALL_LIMIT_FINISH_REASON = 'tool_call_limit',
+  CONTENT_FILTER_FINISH_REASON = 'content_filter',
   ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON = 'assistant_output_blocked',
   ASSISTANT_OUTPUT_FAILED_FINISH_REASON = 'assistant_output_failed',
 }

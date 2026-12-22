@@ -1,5 +1,5 @@
 import { GraphNodeKeys } from '@librechat/agents';
-import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import { Constants, ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import type { AssistantRun } from '../protection/assistant';
 
 /**
@@ -25,6 +25,7 @@ export interface ModelOutputWithFinishReason {
    * at stream end; Google AI Studio (the `@librechat/agents` genai stream) reports `finishReason`.
    */
   response_metadata?: Record<string, unknown>;
+  additional_kwargs?: Record<string, unknown>;
 }
 
 /**
@@ -46,14 +47,20 @@ const POLICY_FINISH_REASONS: ReadonlySet<string> = new Set([
   'IMAGE_PROHIBITED_CONTENT',
   'IMAGE_RECITATION',
 ]);
+/** Provider finish reasons that directly mean a content filter cut off the reply. */
+const CONTENT_FILTER_FINISH_REASONS: ReadonlySet<string> = new Set([
+  'content_filter',
+  'content_filtered',
+]);
 /** Finish reasons that mean the call ended normally. */
 const NORMAL_FINISH_REASONS: ReadonlySet<string> = new Set(['STOP', 'FINISH_REASON_UNSPECIFIED']);
 /** A raw Gemini finish reason; Vertex's lowercase stream-end `stop` stamp never matches. */
 const GEMINI_FINISH_REASON = /^[A-Z][A-Z_]{0,63}$/;
 
 /**
- * How an answer call ended: `exhausted` hit the output budget before any answer text, and the
- * remaining endings are a call Gemini stopped for another reason before writing any answer.
+ * How an answer call ended: `exhausted` hit the output budget before any answer text, `filtered`
+ * stopped due to a provider content filter, and the remaining endings are a call Gemini stopped
+ * for another reason before writing any answer.
  */
 export type ModelCallEnding =
   | 'complete'
@@ -61,6 +68,7 @@ export type ModelCallEnding =
   | 'exhausted'
   | 'tool_call_failed'
   | 'refused'
+  | 'filtered'
   | 'no_answer';
 
 /** The code-only error part each answerless ending settles into. */
@@ -168,16 +176,89 @@ function getAnswerText(content: ModelOutputWithFinishReason['content']): string 
   return text;
 }
 
+function isContentFilterReason(value: unknown): boolean {
+  return typeof value === 'string' && CONTENT_FILTER_FINISH_REASONS.has(value.trim().toLowerCase());
+}
+
+/** Whether an Azure `content_filter_results` object reports any category as filtered. */
+function hasFilteredContentResults(results: unknown): boolean {
+  if (results == null || typeof results !== 'object' || Array.isArray(results)) {
+    return false;
+  }
+  for (const entry of Object.values(results as Record<string, unknown>)) {
+    if (
+      entry != null &&
+      typeof entry === 'object' &&
+      (entry as { filtered?: unknown }).filtered === true
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether OpenAI / Azure metadata reports that a content filter cut off the call. */
+function isProviderContentFiltered(output?: ModelOutputWithFinishReason | null): boolean {
+  const meta = output?.response_metadata;
+  const incompleteDetails = meta?.incomplete_details;
+  const incompleteReason =
+    incompleteDetails != null && typeof incompleteDetails === 'object'
+      ? (incompleteDetails as { reason?: unknown }).reason
+      : undefined;
+  return (
+    isContentFilterReason(meta?.finish_reason) ||
+    isContentFilterReason(meta?.finishReason) ||
+    isContentFilterReason(incompleteReason) ||
+    hasFilteredContentResults(meta?.content_filter_results) ||
+    hasFilteredContentResults(output?.additional_kwargs?.content_filter_results)
+  );
+}
+
+/** Whether Google metadata carries a non-empty prompt `blockReason`. */
+function hasGoogleBlockReason(meta?: Record<string, unknown>): boolean {
+  const promptFeedback = meta?.promptFeedback;
+  const candidates = [
+    meta?.blockReason,
+    promptFeedback != null && typeof promptFeedback === 'object'
+      ? (promptFeedback as { blockReason?: unknown }).blockReason
+      : undefined,
+  ];
+  for (const value of candidates) {
+    if (
+      typeof value === 'string' &&
+      GEMINI_FINISH_REASON.test(value) &&
+      value !== 'BLOCK_REASON_UNSPECIFIED' &&
+      value !== 'NONE'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * How one model call ended, judged from that call's own output. A call that stopped for an
- * unusual reason still counts as complete when it wrote an answer or asked for a tool.
+ * unusual reason still counts as complete when it wrote an answer or asked for a tool, except
+ * content-filter stops which are surfaced even after partial text.
  */
 export function getModelCallEnding(output?: ModelOutputWithFinishReason | null): ModelCallEnding {
+  if (isProviderContentFiltered(output)) {
+    return 'filtered';
+  }
   const blank = getAnswerText(output?.content).trim() === '';
   if (isModelTruncated(output)) {
     return blank ? 'exhausted' : 'partial';
   }
   const reason = getStopReason(output);
+  if (
+    (reason != null && POLICY_FINISH_REASONS.has(reason)) ||
+    hasGoogleBlockReason(output?.response_metadata)
+  ) {
+    if (!blank) {
+      return 'filtered';
+    }
+    return hasToolCalls(output) ? 'complete' : 'refused';
+  }
   if (reason == null || !blank || hasToolCalls(output)) {
     return 'complete';
   }
@@ -229,6 +310,9 @@ export function settleOutputTruncation(
       type: ContentTypes.ERROR,
       [ContentTypes.ERROR]: JSON.stringify({ type: code }),
     });
+  }
+  if (endings.includes('filtered')) {
+    return { finish_reason: String(Constants.CONTENT_FILTER_FINISH_REASON) };
   }
   if (codes.size === 0 && endings.includes('partial')) {
     return { finish_reason: 'length' };
