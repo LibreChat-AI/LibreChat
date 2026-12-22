@@ -28,6 +28,7 @@ jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
   useMCPAppFrame: jest.requireActual('~/hooks/MCP/useMCPAppFrame').useMCPAppFrame,
   useMCPServerNames: () => [],
+  useMCPTitleMap: () => new Map(),
 }));
 
 jest.mock('~/hooks/MCP/useAppBridge', () => ({ useAppBridge: jest.fn() }));

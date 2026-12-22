@@ -1,6 +1,7 @@
 import type { RunLLMConfig } from '~/types';
 import {
   mergeHeaders,
+  addConfiguredHeaders,
   mergeGoogleHeaders,
   mediaTypeEssence,
   resolveModelHeaders,
@@ -104,6 +105,105 @@ describe('mergeHeaders', () => {
       { 'Anthropic-Beta': 'managed-beta' },
     );
     expect(merged).toEqual({ 'Anthropic-Beta': 'custom-beta,managed-beta' });
+  });
+
+  it('deduplicates case-variant keys inside base and unions anthropic-beta across base variants', () => {
+    const merged = mergeHeaders(
+      {
+        AUTHORIZATION: 'first',
+        authorization: 'second',
+        'anthropic-beta': 'beta-a',
+        'Anthropic-Beta': 'beta-b',
+      },
+      { Authorization: 'Bearer managed' },
+    );
+    expect(merged).toEqual({
+      Authorization: 'Bearer managed',
+      'Anthropic-Beta': 'beta-a,beta-b',
+    });
+  });
+});
+
+describe('addConfiguredHeaders', () => {
+  const user = { id: 'u1', email: 'user@example.com' };
+  const providerHeaders = { Authorization: 'Bearer key', 'Content-Type': 'application/json' };
+
+  it('returns the provider headers unchanged when none are configured', () => {
+    expect(addConfiguredHeaders(providerHeaders, undefined, user)).toBe(providerHeaders);
+    expect(addConfiguredHeaders(providerHeaders, {}, user)).toBe(providerHeaders);
+  });
+
+  it('adds configured headers with user placeholders and env vars resolved', () => {
+    const originalEnv = process.env.TEST_SPEECH_HEADER_ENV;
+    process.env.TEST_SPEECH_HEADER_ENV = 'gateway-tag';
+    try {
+      expect(
+        addConfiguredHeaders(
+          providerHeaders,
+          {
+            'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+            'x-gateway': '${TEST_SPEECH_HEADER_ENV}',
+          },
+          user,
+        ),
+      ).toEqual({
+        ...providerHeaders,
+        'x-end-user': 'user@example.com',
+        'x-gateway': 'gateway-tag',
+      });
+    } finally {
+      if (originalEnv === undefined) {
+        delete process.env.TEST_SPEECH_HEADER_ENV;
+      } else {
+        process.env.TEST_SPEECH_HEADER_ENV = originalEnv;
+      }
+    }
+  });
+
+  it('keeps provider headers over configured headers of any case variant', () => {
+    expect(
+      addConfiguredHeaders(
+        providerHeaders,
+        {
+          AUTHORIZATION: 'Bearer config-key-1',
+          authorization: 'Bearer config-key-2',
+          'content-type': 'text/plain',
+        },
+        user,
+      ),
+    ).toEqual(providerHeaders);
+  });
+
+  it('skips resolving shadowed credential placeholders when provider headers already supply that key', () => {
+    const expiredOpenIdUser = {
+      id: 'u1',
+      provider: 'openid',
+      federatedTokens: {
+        access_token: 'expired-token',
+        expires_at: Math.floor(Date.now() / 1000) - 60,
+      },
+    };
+    expect(
+      addConfiguredHeaders(
+        providerHeaders,
+        {
+          authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+          'x-end-user': '{{LIBRECHAT_USER_ID}}',
+        },
+        expiredOpenIdUser,
+      ),
+    ).toEqual({
+      ...providerHeaders,
+      'x-end-user': 'u1',
+    });
+  });
+
+  it('forwards no placeholder the user cannot resolve', () => {
+    expect(
+      addConfiguredHeaders({}, { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' }, { id: 'u1' }),
+    ).toEqual({
+      'x-end-user': '',
+    });
   });
 });
 

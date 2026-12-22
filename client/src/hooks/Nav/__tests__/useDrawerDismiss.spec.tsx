@@ -474,6 +474,24 @@ describe('useDrawerDismiss', () => {
       expect(document.activeElement).not.toBe(opener);
     });
 
+    it('forgets the focus a close owed when the drawer is caught and reopened', () => {
+      const opener = addOpener();
+      const { result, rerender } = setup({ expanded: true, isSmallScreen: true });
+      rerender({ expanded: false, isSmallScreen: true, prefersReducedMotion: false });
+
+      act(() => {
+        notifyDrawerCatch();
+        notifyDrawerSlide(true);
+      });
+      rerender({ expanded: true, isSmallScreen: true, prefersReducedMotion: false });
+      act(() => {
+        jest.advanceTimersByTime(TRANSITION_MS);
+      });
+
+      expect(result.current.isSliding).toBe(false);
+      expect(document.activeElement).not.toBe(opener);
+    });
+
     it('does not arm under reduced motion, where the slide snaps', () => {
       const { result } = setup({
         expanded: false,

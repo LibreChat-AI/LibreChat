@@ -28,6 +28,7 @@ import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { NEW_PROMPT } from '~/components/Prompts/utils/links';
 import { usePromptsHost } from '~/components/Prompts/host';
+import ItemUsage from '~/components/Insights/Items/Item';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
@@ -313,6 +314,7 @@ function PromptForm({
               <Section title={localize('com_ui_prompt')} data-page-fill="">
                 <div className="mb-4">
                   <Fields readOnly={readOnly} />
+                  {group._id && <ItemUsage kind="prompt" itemId={group._id} />}
                   {readOnly && (
                     <div className="mt-2">
                       <Settings readOnly={true} bare={true} />

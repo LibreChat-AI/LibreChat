@@ -209,11 +209,13 @@ test.describe('theme sweep roles', () => {
       await page.setViewportSize(PHONE_VIEWPORT);
       ({ backdrop } = await openArtifact(page, conversationId, mode, false));
       const bundledBackdrop = await readPaint(backdrop, roles);
-      expect(bundledBackdrop.background).toBe(bundledBackdrop.roles['surface-overlay']);
+      expect(bundledBackdrop.background).toBe(
+        withAlpha(bundledBackdrop.roles['surface-overlay'], 0.8),
+      );
 
       ({ backdrop } = await openArtifact(page, conversationId, mode, true));
-      /** Its class carries no alpha; the fade is the inline `opacity`. */
-      expect((await readPaint(backdrop, [])).background).toBe('rgb(40, 50, 60)');
+      /** The dialog scrim supplies the alpha. The sheet still fades as it moves. */
+      expect((await readPaint(backdrop, [])).background).toBe('rgba(40, 50, 60, 0.8)');
     } finally {
       await deleteMessagesByConversation([conversationId]);
       await deleteConversations([conversationId]);

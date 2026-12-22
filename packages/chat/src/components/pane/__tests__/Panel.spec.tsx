@@ -240,6 +240,15 @@ describe('ChatPanel', () => {
     await waitFor(() => expect(document.querySelector('.message-render')).toBeNull());
     expect(screen.getByRole('textbox', { name: 'com_ui_message_input' })).toBeVisible();
   });
+
+  it("shows the host's hint in the empty message field, and none without one", async () => {
+    const { unmount } = mount();
+    const field = () => screen.findByRole('textbox', { name: 'com_ui_message_input' });
+    expect(await field()).not.toHaveAttribute('placeholder');
+    unmount();
+    mount({ placeholder: 'Ask anything, use @ for context' });
+    expect(await field()).toHaveAttribute('placeholder', 'Ask anything, use @ for context');
+  });
 });
 
 describe('ChatPanel theme', () => {

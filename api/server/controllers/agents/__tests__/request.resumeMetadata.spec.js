@@ -1,4 +1,5 @@
 const { EventEmitter } = require('events');
+const { asTurn, setTurn } = require('../../../../test/helpers/turn');
 
 const mockLogger = {
   debug: jest.fn(),
@@ -260,7 +261,15 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
   classifyTurnFailure: jest.requireActual('@librechat/api').classifyTurnFailure,
+  isTriggered: jest.requireActual('@librechat/api').isTriggered,
+  readTurnKind: jest.requireActual('@librechat/api').readTurnKind,
+  isManualFire: jest.requireActual('@librechat/api').isManualFire,
+  readEventBinding: jest.requireActual('@librechat/api').readEventBinding,
+  readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
+  updateChatTurnState: jest.requireActual('@librechat/api').updateChatTurnState,
+  isConcurrencyExempt: jest.requireActual('@librechat/api').isConcurrencyExempt,
   createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
   createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
   admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
@@ -280,6 +289,8 @@ jest.mock('@librechat/api', () => ({
   partialAssistantFields: (...args) =>
     jest.requireActual('@librechat/api').partialAssistantFields(...args),
   projectsAccessFor: () => async () => true,
+  requestProjectReader: (...args) =>
+    jest.requireActual('@librechat/api').requestProjectReader(...args),
   toEphemeralRun: (...args) => jest.requireActual('@librechat/api').toEphemeralRun(...args),
   completedOutcome: (...args) => jest.requireActual('@librechat/api').completedOutcome(...args),
   getTrustedNewConversationId: (...args) =>
@@ -299,6 +310,9 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
+  withContextAnchorRead: jest.requireActual('@librechat/api').withContextAnchorRead,
+  withInputModel: jest.requireActual('@librechat/api').withInputModel,
+  inputForStream: jest.requireActual('@librechat/api').inputForStream,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
   getUserFacingGenerationError: (...args) =>
@@ -441,9 +455,12 @@ jest.mock('@librechat/api', () => ({
   findAgentEventAppliedAction: (...args) => mockFindAgentEventAppliedAction(...args),
   createAgentEventActionRecorder: (...args) => mockCreateAgentEventActionRecorder(...args),
   resolveAgentTurnExecutionPlan: (...args) => mockResolveAgentTurnExecutionPlan(...args),
-  isHITLEnabled: (policy) => policy?.enabled === true,
-  agentRequestsAskUserQuestion: (agent) =>
-    agent?.toolDefinitions?.some((tool) => tool?.name === 'ask_user_question') === true,
+  canEventActorPause: (req, agents) =>
+    req?.config?.endpoints?.agents?.toolApproval?.enabled === true ||
+    agents.some(
+      (agent) =>
+        agent?.toolDefinitions?.some((tool) => tool?.name === 'ask_user_question') === true,
+    ),
   isAgentEventRetentionActive: (expiredAt) =>
     expiredAt == null || new Date(expiredAt).getTime() > Date.now(),
   createMCPRuntimeRequestBody: ({
@@ -480,7 +497,10 @@ jest.mock('~/models', () => ({
   appendConvoMessageReference: (...args) => mockAppendConvoMessageReference(...args),
   getMessages: (...args) => mockGetMessages(...args),
   getConvo: (...args) => mockGetConvo(...args),
-  getChatProject: (...args) => mockGetChatProject(...args),
+  getChatProjectGrant: async (viewer, id) => {
+    const project = await mockGetChatProject(viewer.id, id);
+    return project && { project, owner: true, permissions: 15 };
+  },
   getProjectFiles: (...args) => mockGetFiles(...args),
   getAgentEventActorSnapshot: (...args) => mockGetAgentEventActorSnapshot(...args),
   commitAgentEventActorState: (...args) => mockCommitAgentEventActorState(...args),
@@ -524,7 +544,11 @@ jest.mock('~/server/services/Agents/triggers', () => ({
 }));
 
 const AgentController = require('../request');
-const { AttachmentStorageError, encodeAndFormatImages } = require('@librechat/api');
+const {
+  readChatTurnState,
+  AttachmentStorageError,
+  encodeAndFormatImages,
+} = require('@librechat/api');
 const { ErrorTypes } = require('librechat-data-provider');
 const { disposeClient: mockDisposeClient } = require('~/server/cleanup');
 const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
@@ -568,9 +592,11 @@ describe('ResumableAgentController resume metadata', () => {
     mockIsAgentTriggerPrincipalActive.mockResolvedValue(true);
     mockIsSubagentOwnerAdmissible.mockResolvedValue(true);
     mockAcquireEventChildGenerationLease.mockResolvedValue(jest.fn());
-    mockIsScheduleFireRequest.mockImplementation((req) => req?._isScheduledFire === true);
-    mockExemptFromConcurrencyLimiter.mockImplementation(
-      (req) => req?._isScheduledFire === true && req?._isManualScheduledFire !== true,
+    mockIsScheduleFireRequest.mockImplementation((req) =>
+      jest.requireActual('@librechat/api').isScheduleFireRequest(req),
+    );
+    mockExemptFromConcurrencyLimiter.mockImplementation((req) =>
+      jest.requireActual('@librechat/api').isConcurrencyExempt(req),
     );
     mockRecordScheduleOutcome.mockResolvedValue(true);
     mockIsScheduleLive.mockResolvedValue(true);
@@ -700,7 +726,7 @@ describe('ResumableAgentController resume metadata', () => {
       );
       const req = {
         user: { id: 'user-123' },
-        _isAgentTrigger: trusted,
+        ...asTurn({ triggered: trusted }),
         body: {
           text: 'Run',
           messageId: 'incoming-user-message',
@@ -1272,7 +1298,7 @@ describe('ResumableAgentController resume metadata', () => {
     });
     const initializeClient = jest.fn();
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123' },
       body: {
         text: 'Collect the completed child.',
@@ -1301,7 +1327,7 @@ describe('ResumableAgentController resume metadata', () => {
     mockGenerationJobManager.getJob.mockRejectedValue(new Error('redis unavailable'));
     const initializeClient = jest.fn();
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123' },
       body: {
         text: 'Collect the completed child.',
@@ -1349,7 +1375,7 @@ describe('ResumableAgentController resume metadata', () => {
       },
     });
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123' },
       body: {
         text: 'Collect the completed child.',
@@ -1386,7 +1412,7 @@ describe('ResumableAgentController resume metadata', () => {
         conversationId: 'conversation-123',
       });
       const req = {
-        _isAgentTrigger: isTrigger,
+        ...asTurn({ triggered: isTrigger }),
         user: { id: 'user-123', tenantId: 'tenant-a' },
         body: {
           text: 'Hello',
@@ -1528,6 +1554,7 @@ describe('ResumableAgentController resume metadata', () => {
       if (source === 'database') {
         expect(mockGetConvo).toHaveBeenCalledWith('user-123', conversationId, {
           omitMessages: true,
+          contextAnchor: true,
         });
       } else {
         expect(mockGetConvo).not.toHaveBeenCalled();
@@ -1673,9 +1700,7 @@ describe('ResumableAgentController resume metadata', () => {
     );
     mockIsScheduleLive.mockResolvedValue(true);
     const req = {
-      _isAgentTrigger: trusted,
-      _isScheduledFire: trusted,
-      _isManualScheduledFire: false,
+      ...asTurn({ triggered: trusted, scheduled: trusted, manual: false }),
       user: { id: 'user-123', tenantId: 'tenant-1' },
       body: {
         text: 'Run the scheduled digest.',
@@ -1728,7 +1753,7 @@ describe('ResumableAgentController resume metadata', () => {
       wonGenerationClaim({ streamId: conversationId, conversationId }),
     );
     const req = {
-      _isAgentTrigger: trusted,
+      ...asTurn({ triggered: trusted }),
       user: { id: 'user-123', tenantId: 'tenant-1' },
       body: {
         text: 'Review the pull request.',
@@ -1781,8 +1806,7 @@ describe('ResumableAgentController resume metadata', () => {
     );
     mockIsScheduleLive.mockResolvedValue(false);
     const req = {
-      _isScheduledFire: true,
-      _isManualScheduledFire: false,
+      ...asTurn({ triggered: true, scheduled: true, manual: false }),
       user: { id: 'user-123' },
       body: {
         text: 'Run the scheduled digest.',
@@ -1885,7 +1909,7 @@ describe('ResumableAgentController resume metadata', () => {
       claimBy: 'queued-worker-1',
     };
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123', tenantId: 'tenant-1' },
       resolvedConversation: {
         conversationId: 'conversation-123',
@@ -1922,7 +1946,7 @@ describe('ResumableAgentController resume metadata', () => {
       claimBy: 'queued-worker-1',
     };
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123', tenantId: 'tenant-1' },
       resolvedConversation: {
         conversationId: 'conversation-123',
@@ -1975,7 +1999,7 @@ describe('ResumableAgentController resume metadata', () => {
     mockGetMessages.mockResolvedValue([{ _id: 'persisted-parent' }]);
     mockSettleAgentQueuedTurnExecutionAdmission.mockRejectedValue(new Error('mongo unavailable'));
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123' },
       body: {
         text: 'Run the queued turn.',
@@ -2029,7 +2053,7 @@ describe('ResumableAgentController resume metadata', () => {
       }),
     );
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123' },
       body: {
         text: 'A background tool task is waiting to complete.',
@@ -2911,7 +2935,7 @@ describe('ResumableAgentController resume metadata', () => {
       );
       const reserved = '9b78feac-38ac-45a8-b74c-72b3780ff285';
       const req = {
-        _isAgentTrigger: trusted,
+        ...asTurn({ triggered: trusted }),
         user: { id: 'user-123' },
         body: {
           _isAgentTrigger: true,
@@ -3036,7 +3060,7 @@ describe('ResumableAgentController resume metadata', () => {
       claimBy: 'queued-worker-1',
     };
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123', tenantId: 'tenant-1' },
       body: {
         text: 'Retry a queued generation.',
@@ -3459,7 +3483,7 @@ describe('ResumableAgentController resume metadata', () => {
     const initializeClient = jest.fn().mockRejectedValue(refusal);
     // The body the trigger host builds for a delivery: it names no user message.
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       user: { id: 'user-123' },
       body: {
         text: 'Review the feedback.',
@@ -4805,6 +4829,7 @@ describe('ResumableAgentController resume metadata', () => {
           messageId: 'user-message',
           parentMessageId: 'prior-response',
           conversationId,
+          model: 'gpt-4o',
           text: 'Hello with a removed model.',
           isCreatedByUser: true,
           error: false,
@@ -4884,7 +4909,7 @@ describe('ResumableAgentController resume metadata', () => {
       expect(mockResolveAgentTurnExecutionPlan).toHaveBeenCalledWith(
         expect.objectContaining({
           conversationId,
-          isEvent: false,
+          kind: undefined,
           event: undefined,
         }),
       );
@@ -5120,7 +5145,7 @@ describe('ResumableAgentController resume metadata', () => {
         isCreatedByUser: true,
       };
       const client = {
-        options: {},
+        options: { agent: { id: 'agent_saved' } },
         sendMessage: jest.fn(async (_text, options) => {
           options.onStart(serverUserMessage, 'server-response-uuid');
           client.run = {};
@@ -5144,6 +5169,7 @@ describe('ResumableAgentController resume metadata', () => {
         messageId: 'server-user_',
         runId: 'server-response-uuid',
         runCreated: true,
+        agentId: 'agent_saved',
         isTemporary: false,
       });
       expect(errorRow).toMatchObject({ error: true, isCreatedByUser: false, ...traceFields });
@@ -5252,7 +5278,7 @@ describe('ResumableAgentController resume metadata', () => {
             projectId: '507f1f77bcf86cd799439012',
             contextRevision: 0,
             instructions: '',
-            file_ids: [],
+            files: [],
           };
         }
 
@@ -5310,10 +5336,12 @@ describe('ResumableAgentController resume metadata', () => {
         codeWorkspaces: [{ environmentId: 'personal-vm', workspaceId: 'project-a' }],
       });
       const initializeClient = jest.fn().mockImplementation(async ({ req: request }) => {
-        request._codeEnvironmentDecision = {
-          mode: 'attached',
-          codeWorkspaces: [{ environmentId: 'personal-vm', workspaceId: 'project-a' }],
-        };
+        setTurn(request, {
+          codeEnvironment: {
+            mode: 'attached',
+            codeWorkspaces: [{ environmentId: 'personal-vm', workspaceId: 'project-a' }],
+          },
+        });
         throw new Error('model unavailable');
       });
 
@@ -5334,7 +5362,7 @@ describe('ResumableAgentController resume metadata', () => {
     it('records the decision a failed turn of a saved chat ran under', async () => {
       const codeWorkspaces = [{ environmentId: 'personal-vm', workspaceId: 'project-a' }];
       const initializeClient = jest.fn().mockImplementation(async ({ req: request }) => {
-        request._codeEnvironmentDecision = { mode: 'attached', codeWorkspaces };
+        setTurn(request, { codeEnvironment: { mode: 'attached', codeWorkspaces } });
         throw new Error('model unavailable');
       });
 
@@ -5361,10 +5389,12 @@ describe('ResumableAgentController resume metadata', () => {
         codeWorkspaces: [{ environmentId: 'personal-vm', workspaceId: 'project-a' }],
       };
       const initializeClient = jest.fn().mockImplementation(async ({ req: request }) => {
-        request._codeEnvironmentDecision = {
-          mode: 'attached',
-          codeWorkspaces: [{ environmentId: 'personal-vm', workspaceId: 'project-b' }],
-        };
+        setTurn(request, {
+          codeEnvironment: {
+            mode: 'attached',
+            codeWorkspaces: [{ environmentId: 'personal-vm', workspaceId: 'project-b' }],
+          },
+        });
         throw new Error('model unavailable');
       });
 
@@ -5587,8 +5617,7 @@ describe('ResumableAgentController resume metadata', () => {
     const privateError = new Error('PRIVATE schedule database query');
     const provider = jest.fn();
     const req = {
-      _isScheduledFire: true,
-      _isAgentTrigger: true,
+      ...asTurn({ scheduled: true, triggered: true }),
       user: { id: 'user-123' },
       body: {
         text: 'Read',
@@ -5899,8 +5928,7 @@ describe('ResumableAgentController resume metadata', () => {
         }),
       };
       const req = {
-        _isScheduledFire: true,
-        _isAgentTrigger: true,
+        ...asTurn({ scheduled: true, triggered: true }),
         user: { id: 'user-123' },
         body: {
           text: userMessage.text,
@@ -6786,6 +6814,53 @@ describe('ResumableAgentController resume metadata', () => {
     },
   );
 
+  it.each([
+    [
+      'with stableContext on',
+      { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      { omitMessages: true, contextAnchor: true },
+    ],
+    ['with stableContext off', {}, { omitMessages: true }],
+  ])('reads the stored conversation %s', async (_label, config, expectedOptions) => {
+    mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
+    const storedConversation = {
+      conversationId: 'conversation-123',
+      user: 'user-123',
+      createdAt: '2026-06-07T00:00:00.000Z',
+      contextAnchor: [{ key: 'project', value: 'P' }],
+    };
+    mockGetConvo.mockResolvedValue(storedConversation);
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: 'Follow-up.',
+        messageId: 'user-msg',
+        clientRequestId: 'req-abc',
+        conversationId: 'conversation-123',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config,
+    };
+    const res = {
+      headersSent: true,
+      json: jest.fn(),
+      status: jest.fn(() => res),
+      set: jest.fn(),
+    };
+
+    await AgentController(
+      req,
+      res,
+      jest.fn(),
+      jest.fn().mockRejectedValue(new Error('stop before tool loading')),
+      null,
+    );
+
+    expect(mockGetConvo).toHaveBeenCalledWith('user-123', 'conversation-123', expectedOptions);
+    expect(req.resolvedConversation).toBe(storedConversation);
+    expect(req.conversationCreatedAt).toBe('2026-06-07T00:00:00.000Z');
+  });
+
   it('retains terminal metadata for the first event in an empty bound actor thread', async () => {
     const expiredAt = new Date(Date.now() + 60_000);
     mockGenerationJobManager.claimGeneration.mockResolvedValue(
@@ -6818,12 +6893,16 @@ describe('ResumableAgentController resume metadata', () => {
         endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
       },
       config: {},
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { isTemporary: true, expiredAt },
+      ...asTurn({
+        triggered: true,
+        retention: { isTemporary: true, expiredAt },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
     const res = { json: jest.fn(), status: jest.fn(() => res), set: jest.fn() };
 
@@ -6900,12 +6979,15 @@ describe('ResumableAgentController resume metadata', () => {
       config: {
         endpoints: { agents: {} },
       },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: undefined,
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+        },
+      }),
     };
 
     await AgentController(
@@ -6945,7 +7027,7 @@ describe('ResumableAgentController resume metadata', () => {
       }),
     );
     expect(mockExecuteAgentEventActor.mock.calls[0][0]).not.toHaveProperty('tenantId');
-    expect(req._agentEventTriggerProjection).toEqual({
+    expect(readChatTurnState(req).projection).toEqual({
       version: 1,
       eventType: 'chess. turn',
       sourceType: 'm cp',
@@ -6956,7 +7038,7 @@ describe('ResumableAgentController resume metadata', () => {
     const trigger = {
       event: { type: 'chess. turn', occurredAt: new Date(event.occurredAt).toISOString() },
     };
-    expect(req._messageTrigger).toEqual(trigger);
+    expect(readChatTurnState(req).trigger).toEqual(trigger);
     expect(
       mockGenerationJobManager.createJob.mock.calls[0][3].initialMetadata.userMessage.trigger,
     ).toEqual(trigger);
@@ -7011,12 +7093,15 @@ describe('ResumableAgentController resume metadata', () => {
       config: {
         endpoints: { agents: {} },
       },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: undefined,
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+        },
+      }),
     };
     /** Reproduces the observed race: the tool executed (graph context fires
      * the observer during sendMessage) but the run-step collection is still
@@ -7136,12 +7221,16 @@ describe('ResumableAgentController resume metadata', () => {
         },
       },
       config: { endpoints: { agents: {} } },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
 
     await AgentController(
@@ -7255,12 +7344,16 @@ describe('ResumableAgentController resume metadata', () => {
       config: {
         endpoints: { agents: {} },
       },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
 
     await AgentController(
@@ -7368,12 +7461,16 @@ describe('ResumableAgentController resume metadata', () => {
       config: {
         endpoints: { agents: {} },
       },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
 
     await AgentController(
@@ -7537,12 +7634,16 @@ describe('ResumableAgentController resume metadata', () => {
           },
         },
         config: { endpoints: { agents: config } },
-        _isAgentTrigger: true,
-        _agentEventBindingId: 'binding-1',
-        _agentEventBindingParentConversationId: 'parent-conversation',
-        _agentEventBindingParentAgentId: 'parent-agent',
-        _agentEventBindingTenantId: 'tenant-1',
-        _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+        ...asTurn({
+          triggered: true,
+          retention: { expiredAt: new Date(Date.now() + 60_000) },
+          eventBinding: {
+            bindingId: 'binding-1',
+            parentConversationId: 'parent-conversation',
+            parentAgentId: 'parent-agent',
+            tenantId: 'tenant-1',
+          },
+        }),
       };
 
       await AgentController(
@@ -7644,12 +7745,16 @@ describe('ResumableAgentController resume metadata', () => {
       config: {
         endpoints: { agents: { checkpointer: { type: 'memory' } } },
       },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
 
     await AgentController(
@@ -7719,12 +7824,16 @@ describe('ResumableAgentController resume metadata', () => {
       config: {
         endpoints: { agents: { checkpointer: { type: 'memory' } } },
       },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
 
     await AgentController(
@@ -7790,12 +7899,16 @@ describe('ResumableAgentController resume metadata', () => {
       config: {
         endpoints: { agents: { checkpointer: { type: 'memory' } } },
       },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
 
     await AgentController(
@@ -7872,12 +7985,16 @@ describe('ResumableAgentController resume metadata', () => {
       config: {
         endpoints: { agents: { checkpointer: { type: 'memory' } } },
       },
-      _isAgentTrigger: true,
-      _agentEventBindingId: 'binding-1',
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { expiredAt: new Date(Date.now() + 60_000) },
+      ...asTurn({
+        triggered: true,
+        retention: { expiredAt: new Date(Date.now() + 60_000) },
+        eventBinding: {
+          bindingId: 'binding-1',
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
 
     await AgentController(
@@ -7921,10 +8038,13 @@ describe('ResumableAgentController resume metadata', () => {
         endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
       },
       config: {},
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: undefined,
-      _agentEventBindingRetention: { isTemporary: true, expiredAt },
+      ...asTurn({
+        retention: { isTemporary: true, expiredAt },
+        eventBinding: {
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+        },
+      }),
     };
     const res = { json: jest.fn(), status: jest.fn(() => res), set: jest.fn() };
 
@@ -7959,10 +8079,14 @@ describe('ResumableAgentController resume metadata', () => {
         endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
       },
       config: {},
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: 'tenant-1',
-      _agentEventBindingRetention: { isTemporary: true, expiredAt },
+      ...asTurn({
+        retention: { isTemporary: true, expiredAt },
+        eventBinding: {
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: 'tenant-1',
+        },
+      }),
     };
     const res = { json: jest.fn(), status: jest.fn(() => res), set: jest.fn() };
 

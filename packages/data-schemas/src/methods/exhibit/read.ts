@@ -1,4 +1,4 @@
-import type { Model, QueryFilter, Types } from 'mongoose';
+import type { Model, QueryFilter, Types, UpdateQuery } from 'mongoose';
 import type {
   ListArtifactVersionsResult,
   ArtifactVersionSummary,
@@ -13,6 +13,7 @@ import type {
   IArtifact,
 } from '~/types/exhibit';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { escapeRegExp } from '~/utils/string';
 
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 100;
@@ -23,6 +24,12 @@ export const visibleArtifact: QueryFilter<IArtifact> = {
   currentVersion: { $gt: 0 },
   deletingAt: { $exists: false },
 };
+
+/** Starts a deletion. What the row says about its content goes at once, the content later. */
+export const asTombstone = (): UpdateQuery<IArtifact> => ({
+  $set: { deletingAt: new Date(), title: '' },
+  $unset: { description: 1, checkAt: 1 },
+});
 
 /**
  * A version counts as published when it is live or has been live before. The flag
@@ -65,8 +72,17 @@ function decodeCursor(cursor: string): { updatedAt: Date; id: string } | null {
   return { updatedAt, id };
 }
 
+/** False for anything `listArtifacts` did not hand out; it would start over at the first page. */
+export function isArtifactCursor(cursor: string): boolean {
+  return decodeCursor(cursor) !== null;
+}
+
 export interface ExhibitReadMethods {
   getArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
+  /** Several artifacts in one query, in any order. One that cannot be seen is left out. */
+  getArtifacts: (artifactIds: string[]) => Promise<LeanArtifact[]>;
+  /** Finds an artifact by the id its grants are stored under. */
+  getArtifactByObjectId: (id: string) => Promise<LeanArtifact | null>;
   /** One published version of an artifact that is already loaded. */
   getArtifactVersion: (
     artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
@@ -75,7 +91,11 @@ export interface ExhibitReadMethods {
   /** An artifact with its live version, or with version `number`, which costs one round trip less. */
   getArtifactSnapshot: (artifactId: string, number?: number) => Promise<ArtifactSnapshot | null>;
   getArtifactBlob: (artifactId: string, blobId: Types.ObjectId) => Promise<LeanArtifactBlob | null>;
+  /** Contents of one artifact in one query, in any order. An id that is missing is left out. */
+  getArtifactBlobs: (artifactId: string, blobIds: Types.ObjectId[]) => Promise<LeanArtifactBlob[]>;
   listArtifacts: (params: ListArtifactsParams) => Promise<ListArtifactsResult>;
+  /** Artifacts this user created, archived ones included, whoever owns them now. */
+  countArtifacts: (author: string) => Promise<number>;
   /** Newest first. `before` is the number after which to continue. */
   listArtifactVersions: (
     artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
@@ -87,6 +107,21 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
   async function getArtifact(artifactId: string): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     return Artifact.findOne({ ...visibleArtifact, artifactId }).lean<LeanArtifact>();
+  }
+
+  async function getArtifacts(artifactIds: string[]): Promise<LeanArtifact[]> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.find({ ...visibleArtifact, artifactId: { $in: artifactIds } }).lean<
+      LeanArtifact[]
+    >();
+  }
+
+  async function getArtifactByObjectId(id: string): Promise<LeanArtifact | null> {
+    if (!isValidObjectIdString(id)) {
+      return null;
+    }
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.findOne({ ...visibleArtifact, _id: id }).lean<LeanArtifact>();
   }
 
   async function findVersion(
@@ -151,9 +186,56 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     return ArtifactBlob.findOne({ _id: blobId, artifactId }).lean<LeanArtifactBlob>();
   }
 
+  async function getArtifactBlobs(
+    artifactId: string,
+    blobIds: Types.ObjectId[],
+  ): Promise<LeanArtifactBlob[]> {
+    if (blobIds.length === 0) {
+      return [];
+    }
+    const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
+    return ArtifactBlob.find({ _id: { $in: blobIds }, artifactId }).lean<LeanArtifactBlob[]>();
+  }
+
+  /**
+   * Matches artifacts with a version made in this conversation. A row that is not marked as
+   * published counts only while it is the live one; otherwise its writer died or lost a race.
+   */
+  async function madeIn(conversationId: string): Promise<QueryFilter<IArtifact>[]> {
+    const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const rows = await ArtifactVersion.aggregate<{
+      _id: { artifactId: string; unmarked: number | null };
+    }>([
+      { $match: { 'origin.conversationId': conversationId } },
+      {
+        $group: {
+          _id: {
+            artifactId: '$artifactId',
+            unmarked: { $cond: ['$published', null, '$number'] },
+          },
+        },
+      },
+    ]);
+    const marked: string[] = [];
+    const live: QueryFilter<IArtifact>[] = [];
+    for (const { _id } of rows) {
+      if (_id.unmarked === null) {
+        marked.push(_id.artifactId);
+      } else {
+        live.push({ artifactId: _id.artifactId, currentVersion: _id.unmarked });
+      }
+    }
+    return marked.length > 0 ? [{ artifactId: { $in: marked } }, ...live] : live;
+  }
+
   async function listArtifacts(params: ListArtifactsParams): Promise<ListArtifactsResult> {
-    const { accessibleIds, author, excludeAuthor, archived = false } = params;
+    const { accessibleIds, author, excludeAuthor, archived = false, conversationId } = params;
+    const query = params.query?.trim();
     if (accessibleIds.length === 0) {
+      return { artifacts: [], nextCursor: null };
+    }
+    const made = conversationId === undefined ? undefined : await madeIn(conversationId);
+    if (made?.length === 0) {
       return { artifacts: [], nextCursor: null };
     }
     const limit = pageSize(params.limit);
@@ -161,6 +243,8 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
       ...visibleArtifact,
       _id: { $in: accessibleIds },
       archivedAt: { $exists: archived },
+      ...(made && { $and: [{ $or: made }] }),
+      ...(query && { title: { $regex: escapeRegExp(query), $options: 'i' } }),
       ...((author || excludeAuthor) && {
         author: { ...(author && { $eq: author }), ...(excludeAuthor && { $ne: excludeAuthor }) },
       }),
@@ -187,6 +271,11 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     };
   }
 
+  async function countArtifacts(author: string): Promise<number> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.countDocuments({ ...visibleArtifact, author });
+  }
+
   async function listArtifactVersions(
     artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
     options: { limit?: number; before?: number } = {},
@@ -208,8 +297,12 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
 
   return {
     getArtifact,
+    getArtifacts,
+    getArtifactByObjectId,
     listArtifacts,
+    countArtifacts,
     getArtifactBlob,
+    getArtifactBlobs,
     getArtifactVersion,
     getArtifactSnapshot,
     listArtifactVersions,

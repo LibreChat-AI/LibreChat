@@ -13,6 +13,7 @@ export interface ChipProps {
   removeLabel?: string;
   className?: string;
   'data-testid'?: string;
+  'data-composer-chip-enter'?: 'true';
 }
 
 function Chip({
@@ -24,11 +25,13 @@ function Chip({
   removeLabel,
   className,
   'data-testid': testId,
+  'data-composer-chip-enter': chipEnter,
 }: ChipProps): React.JSX.Element {
   return (
     <SharedChip
       role="listitem"
       data-testid={testId}
+      data-composer-chip-enter={chipEnter}
       tone="surface"
       size="md"
       shape="theme"

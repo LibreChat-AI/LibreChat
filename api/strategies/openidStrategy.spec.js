@@ -1594,6 +1594,19 @@ describe('setupOpenId', () => {
     // Depending on your implementation, user.avatar may be undefined or an empty string.
   });
 
+  it('rejects login when the required-role access token targets another audience', async () => {
+    process.env.OPENID_REQUIRED_ROLE = 'app-user';
+    process.env.OPENID_REQUIRED_ROLE_TOKEN_KIND = 'access';
+    process.env.OPENID_REQUIRED_ROLE_PARAMETER_PATH = 'roles';
+    process.env.OPENID_ROLE_TOKEN_AUDIENCE = 'librechat';
+    jwtDecode.mockReturnValue({ aud: 'some-other-resource', roles: ['app-user'] });
+
+    const { user, details } = await validate(tokenset);
+
+    expect(user).toBe(false);
+    expect(details.message).toContain('role to log in');
+  });
+
   it('should support comma-separated multiple roles', async () => {
     // Arrange
     process.env.OPENID_REQUIRED_ROLE = 'someRole,anotherRole,admin';

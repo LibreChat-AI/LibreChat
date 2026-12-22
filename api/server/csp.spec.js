@@ -1,10 +1,10 @@
 const fs = require('fs');
 const path = require('path');
-const { promisify } = require('util');
 const express = require('express');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
+const { runGracefulShutdown } = require('@librechat/api');
 
 /**
  * Mirrors what a production `client/dist/index.html` actually contains: inline
@@ -41,6 +41,7 @@ jest.mock('~/server/services/Config', () => ({
 
 jest.mock('~/server/services/Agents/triggers', () => ({
   initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
+  stopAgentTriggerService: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('~/server/services/Schedules', () => ({
@@ -58,6 +59,7 @@ jest.mock('~/config', () => ({
   createMCPServersRegistry: jest.fn(),
   createMCPManager: jest.fn().mockResolvedValue({
     getAppToolFunctions: jest.fn().mockResolvedValue({}),
+    disconnectAppServers: jest.fn().mockResolvedValue(undefined),
   }),
 }));
 
@@ -121,7 +123,7 @@ describe('Content Security Policy', () => {
     /* index.js listens at module scope and exports only the app, so capture the server to close it. */
     const listenSpy = jest.spyOn(express.application, 'listen');
     app = require('~/server');
-    await healthCheckPoll(app, bootDeadline);
+    await readyCheckPoll(app, bootDeadline);
     server = listenSpy.mock.results[0].value;
     listenSpy.mockRestore();
   }, BOOT_TIMEOUT_MS);
@@ -132,9 +134,7 @@ describe('Content Security Policy', () => {
     delete process.env.CSP_REPORT_ONLY;
     delete process.env.CSP_CONNECT_SRC_EXTRA;
     delete process.env.INDEX_CACHE_CONTROL;
-    if (server) {
-      await promisify(server.close).call(server);
-    }
+    await runGracefulShutdown(server);
     await mongoServer?.stop();
     await mongoose.disconnect();
   });
@@ -239,10 +239,10 @@ describe('Content Security Policy', () => {
   });
 });
 
-// Polls the /health endpoint every 30ms until the server is healthy or the boot deadline passes
-async function healthCheckPoll(app, deadline) {
+// Polls the /readyz endpoint every 30ms until post-listen initialization completes or the deadline passes
+async function readyCheckPoll(app, deadline) {
   try {
-    const response = await request(app).get('/health');
+    const response = await request(app).get('/readyz');
     if (response.status === 200) {
       return;
     }
@@ -252,8 +252,8 @@ async function healthCheckPoll(app, deadline) {
 
   if (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 30));
-    await healthCheckPoll(app, deadline);
+    await readyCheckPoll(app, deadline);
   } else {
-    throw new Error(`App did not become healthy within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
+    throw new Error(`App did not become ready within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
   }
 }

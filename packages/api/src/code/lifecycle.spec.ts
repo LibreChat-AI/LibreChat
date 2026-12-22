@@ -7,6 +7,7 @@ import {
   startCodeEnvironmentLifecycleReconciler,
   stopCodeEnvironmentLifecycleReconciler,
 } from './lifecycle';
+import * as shutdown from '~/app/shutdown';
 import { isLeader } from '~/cluster';
 
 jest.mock('~/cluster', () => ({ isLeader: jest.fn() }));
@@ -153,6 +154,50 @@ describe('code environment lifecycle scheduler', () => {
     expect(reconcile).toHaveBeenCalledTimes(1);
 
     await stopCodeEnvironmentLifecycleReconciler();
+    await jest.advanceTimersByTimeAsync(600_000);
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('awaits an in-flight pass across concurrent stop calls and refuses to start during shutdown', async () => {
+    leader.mockResolvedValue(true);
+    let release!: (idle: boolean) => void;
+    const reconcile = jest
+      .fn<Promise<boolean>, []>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValue(true);
+
+    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(reconcile).toHaveBeenCalledTimes(1);
+
+    let firstStopped = false;
+    let secondStopped = false;
+    const first = stopCodeEnvironmentLifecycleReconciler().then(() => {
+      firstStopped = true;
+    });
+    const second = stopCodeEnvironmentLifecycleReconciler().then(() => {
+      secondStopped = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(0);
+    expect(firstStopped).toBe(false);
+    expect(secondStopped).toBe(false);
+
+    release(true);
+    await Promise.all([first, second]);
+    expect(firstStopped).toBe(true);
+    expect(secondStopped).toBe(true);
+    await jest.advanceTimersByTimeAsync(600_000);
+    expect(reconcile).toHaveBeenCalledTimes(1);
+
+    jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
+    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
     await jest.advanceTimersByTimeAsync(600_000);
     expect(reconcile).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0);

@@ -1,4 +1,11 @@
-import { Constants, Permissions, PermissionTypes, Tools } from 'librechat-data-provider';
+import {
+  Tools,
+  Constants,
+  Permissions,
+  EModelEndpoint,
+  PermissionTypes,
+  parseCompactConvo,
+} from 'librechat-data-provider';
 import type { IRole, IUser } from '@librechat/data-schemas';
 import type { TModelSpec } from 'librechat-data-provider';
 import { createEphemeralRunAccess, toEphemeralRequest, toEphemeralRun } from './ephemeral';
@@ -46,6 +53,25 @@ describe('toEphemeralRun', () => {
         ephemeralAgent: { web_search: true, mcp: ['docs'] },
       },
     });
+  });
+
+  /** Turns already queued are replayed as chat requests, and the chat route refuses an `origin`. */
+  it.each([
+    [EModelEndpoint.openAI, EModelEndpoint.openAI],
+    [EModelEndpoint.azureOpenAI, EModelEndpoint.azureOpenAI],
+    [EModelEndpoint.google, EModelEndpoint.google],
+    [EModelEndpoint.anthropic, EModelEndpoint.anthropic],
+    [EModelEndpoint.bedrock, EModelEndpoint.bedrock],
+    ['my-endpoint', EModelEndpoint.custom],
+  ])('never replays an origin a %s request named', (endpoint, schema) => {
+    const conversation = { model: 'model-1', origin: { kind: 'schedule' } };
+    const parameters = parseCompactConvo({ endpoint: schema, conversation });
+    const run = toEphemeralRun({
+      endpointOption: { endpoint, endpointType: schema, model_parameters: { ...parameters } },
+    });
+
+    expect(run?.settings).toHaveProperty('model', 'model-1');
+    expect(toEphemeralRequest(run!).body).not.toHaveProperty('origin');
   });
 
   it("records the tools a model spec turns on by default, as the run's loader does", () => {

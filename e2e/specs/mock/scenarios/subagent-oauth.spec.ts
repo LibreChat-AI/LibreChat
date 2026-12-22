@@ -8,13 +8,14 @@ import {
   messagesView,
   requestJson,
   sendMessage,
+  stopIfRunning,
 } from '../helpers';
 import { cleanupAgent, uniqueAgentName } from '../agents.helpers';
 import { createAgent, selectAgent } from '../subagents.helpers';
 
 const SERVER_NAME = 'e2e-oauth';
 const LABEL = 'oauth-reconnect';
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SIGN_IN_BUTTON = /Sign-in to E2E OAuth/i;
 
 type GenerationStatus = {
   active?: boolean;
@@ -106,11 +107,7 @@ test('a subagent sign-in prompt joins the running parent reply @scenario:subagen
     await expect(signIn).toHaveCount(0);
     await expect(siblings).toHaveCount(0);
   } finally {
-    const stop = page.getByRole('button', { name: 'Stop generating' });
-    if (await stop.isVisible({ timeout: 1000 }).catch(() => false)) {
-      await stop.click();
-      await expect(stop).toBeHidden({ timeout: 10_000 });
-    }
+    await stopIfRunning(page);
     try {
       await clearCredential();
     } finally {

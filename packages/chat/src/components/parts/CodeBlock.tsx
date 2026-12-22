@@ -35,6 +35,8 @@ const CodeBlock: React.FC<CodeBlockProps> = ({
   const codeBarRef = useRef<HTMLDivElement>(null);
   const [isHovered, setIsHovered] = useState(false);
   const [isCodeBarVisible, setIsCodeBarVisible] = useState(true);
+  const [isWrapped, setIsWrapped] = useState(false);
+  const handleWrap = useCallback(() => setIsWrapped((wrapped) => !wrapped), []);
 
   useEffect(() => {
     const el = codeBarRef.current;
@@ -84,6 +86,8 @@ const CodeBlock: React.FC<CodeBlockProps> = ({
           lang={lang}
           error={error}
           codeRef={codeRef}
+          isWrapped={isWrapped}
+          onWrap={handleWrap}
           blockIndex={blockIndex}
           renderRun={renderRun}
           plugin={plugin === true}
@@ -94,7 +98,12 @@ const CodeBlock: React.FC<CodeBlockProps> = ({
         <code
           ref={codeRef}
           className={cn(
-            isNonCode ? '!whitespace-pre-wrap' : `hljs language-${language} !whitespace-pre`,
+            isNonCode
+              ? '!whitespace-pre-wrap'
+              : [
+                  `hljs language-${language}`,
+                  isWrapped ? '!wrap-anywhere !whitespace-pre-wrap' : '!whitespace-pre',
+                ],
           )}
         >
           {codeChildren}
@@ -104,6 +113,8 @@ const CodeBlock: React.FC<CodeBlockProps> = ({
         lang={lang}
         error={error}
         codeRef={codeRef}
+        isWrapped={isWrapped}
+        onWrap={handleWrap}
         blockIndex={blockIndex}
         renderRun={renderRun}
         plugin={plugin === true}

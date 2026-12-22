@@ -21,15 +21,16 @@ import type { CodeContextEntry } from '~/files/code/priming';
 import type { ProvisionState } from '~/agents/resources';
 import type { CodeBridgeFetch } from './bridge';
 import {
-  executeWorkspaceTool,
-  WorkspaceToolHttpError,
-  resolveAttachedWorkspaceAdmissionOptions,
-} from './workspace';
-import {
+  OVERSIZED_CODE_FILES_CONTEXT_KEY,
   isDescribedCodeFile,
   getCodeFileLocation,
   getCodeFileContextSuffix,
 } from '~/files/code/priming';
+import {
+  executeWorkspaceTool,
+  WorkspaceToolHttpError,
+  resolveAttachedWorkspaceAdmissionOptions,
+} from './workspace';
 import { codeExecutionAuthHeaders, getCodeExecutionRouteKey } from '~/agents/execution';
 import { isAttachedFileWriteDenied } from '~/agents/hitl/byom';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -1071,11 +1072,20 @@ async function primeAgentAttachments({
   }
   const outcomes = new Map<string, WorkspaceAttachmentOutcome>();
   const importable: WorkspaceAttachmentCandidate[] = [];
+  const tooLargeIds = new Set(
+    (agent.provisionState?.tooLargeCodeFiles ?? []).map((file) => file.file_id),
+  );
   for (const candidate of candidates) {
     if (policy.eligible && owned(candidate) && candidate.source == null) {
+      let reason: WorkspaceAttachmentUnavailableReason = deadline.aborted
+        ? 'timeout'
+        : 'not_staged';
+      if (tooLargeIds.has(candidate.file.file_id)) {
+        reason = 'too_large';
+      }
       outcomes.set(candidate.file.file_id, {
         status: 'unavailable',
-        reason: deadline.aborted ? 'timeout' : 'not_staged',
+        reason,
       });
     } else if (!owned(candidate)) {
       outcomes.set(candidate.file.file_id, {
@@ -1110,14 +1120,16 @@ async function primeAgentAttachments({
   });
   agent.dynamicToolContextMap ??= {};
   delete agent.dynamicToolContextMap[QUEUED_CODE_FILES_CONTEXT_KEY];
+  const describedIds = new Set(candidates.map((candidate) => candidate.file.file_id));
+  if (tooLargeIds.size > 0 && [...tooLargeIds].every((id) => describedIds.has(id))) {
+    delete agent.dynamicToolContextMap[OVERSIZED_CODE_FILES_CONTEXT_KEY];
+  }
   if (note) {
     agent.dynamicToolContextMap[Tools.execute_code] = note;
   } else {
     delete agent.dynamicToolContextMap[Tools.execute_code];
   }
   if (agent.provisionState) {
-    agent.provisionState.describedFileIds = new Set(
-      candidates.map((candidate) => candidate.file.file_id),
-    );
+    agent.provisionState.describedFileIds = describedIds;
   }
 }

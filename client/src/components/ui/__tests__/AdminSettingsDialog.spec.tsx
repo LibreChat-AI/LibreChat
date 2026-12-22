@@ -208,7 +208,7 @@ describe('AdminSettingsDialog sharing section', () => {
               sectionKey="com_ui_agents"
               permissions={[{ permission: Permissions.USE, labelKey: 'com_ui_agents_allow_use' }]}
               menuId="agent-role-dropdown"
-              sharing="com_ui_agents_allow_share"
+              sharing
               mutation={{ mutate: mockMutate, isLoading: false }}
             />
           </AuthContext.Provider>
@@ -232,20 +232,12 @@ describe('AdminSettingsDialog sharing section', () => {
   it('clears every scope in the saved payload when the master switch is turned off', async () => {
     await renderSharing({ VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true });
 
-    await toggle('Allow users to share agents');
+    await toggle('Allow sharing');
     await save();
 
     expect(mockMutate).toHaveBeenCalledWith({
       roleName: 'USER',
       updates: expect.objectContaining({ SHARE: false, SHARE_GROUPS: false, SHARE_PUBLIC: false }),
     });
-  });
-
-  it('warns on a scope that is on while its lookup is off', async () => {
-    await renderSharing({ VIEW_USERS: false, VIEW_GROUPS: true, VIEW_ROLES: true });
-
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      "This won't work until viewing users is on. Saving turns it on.",
-    );
   });
 });

@@ -3,6 +3,14 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import type { AgentItem } from '../items/types';
 import ToolCard from '../ToolCard';
 
+let mockMcpServerContactEnabled = true;
+
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({
+    data: { interface: { mcpServers: { contacts: mockMcpServerContactEnabled } } },
+  }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize:
     () =>
@@ -24,13 +32,14 @@ const skill: AgentItem = {
 };
 
 describe('ToolCard', () => {
-  test('renders item name and description', () => {
-    render(<ToolCard item={skill} selected={false} onToggle={jest.fn()} />);
-    expect(screen.getByText('Reviewer')).toBeInTheDocument();
-    expect(screen.getByText('Review PRs')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Reviewer/ })).toHaveAccessibleName(
-      /com_ui_tools_kind_skills/,
+  test('announces only the skill name and available description', () => {
+    const { rerender } = render(<ToolCard item={skill} selected={false} onToggle={jest.fn()} />);
+    expect(screen.getByRole('button', { name: 'Reviewer Review PRs' })).toBeVisible();
+
+    rerender(
+      <ToolCard item={{ ...skill, description: '' }} selected={false} onToggle={jest.fn()} />,
     );
+    expect(screen.getByRole('button', { name: 'Reviewer' })).toBeVisible();
   });
 
   test('clicking the card invokes onToggle with the item', () => {
@@ -72,6 +81,75 @@ describe('ToolCard', () => {
     };
     render(<ToolCard item={mcp} selected={false} onToggle={jest.fn()} />);
     expect(screen.queryByText('com_ui_tools_count[count=14]')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_mcp_contact:')).not.toBeInTheDocument();
+  });
+
+  test('renders the configured support contact for MCP cards', () => {
+    const mcp: AgentItem = {
+      kind: 'mcp',
+      id: 'everything',
+      name: 'Everything',
+      description: 'Everything server',
+      iconKey: 'mcp',
+      server: {
+        serverName: 'everything',
+        isConfigured: true,
+        tools: [],
+        support_contact: { name: 'Platform Support', email: 'support@example.com' },
+      } as never,
+      toolCount: 14,
+    };
+
+    render(<ToolCard item={mcp} selected={false} onToggle={jest.fn()} />);
+
+    const contactLink = screen.getByRole('link', { name: 'Platform Support' });
+    expect(contactLink).toHaveAttribute('href', 'mailto:support@example.com');
+    expect(contactLink.closest('div')).toHaveClass('inset-s-4', 'inset-e-20');
+  });
+
+  test('hides MCP contacts when the interface option is disabled', () => {
+    mockMcpServerContactEnabled = false;
+    const mcp: AgentItem = {
+      kind: 'mcp',
+      id: 'everything',
+      name: 'Everything',
+      description: 'Everything server',
+      iconKey: 'mcp',
+      server: {
+        serverName: 'everything',
+        isConfigured: true,
+        tools: [],
+        support_contact: { name: 'Platform Support', email: 'support@example.com' },
+      } as never,
+      toolCount: 14,
+    };
+
+    render(<ToolCard item={mcp} selected={false} onToggle={jest.fn()} />);
+
+    expect(screen.queryByRole('link', { name: 'Platform Support' })).not.toBeInTheDocument();
+    mockMcpServerContactEnabled = true;
+  });
+
+  test('renders the owner fallback for MCP cards', () => {
+    const mcp: AgentItem = {
+      kind: 'mcp',
+      id: 'everything',
+      name: 'Everything',
+      description: 'Everything server',
+      iconKey: 'mcp',
+      server: {
+        serverName: 'everything',
+        isConfigured: true,
+        tools: [],
+        owner_contact: { name: 'Server Owner' },
+      } as never,
+      toolCount: 14,
+    };
+
+    render(<ToolCard item={mcp} selected={false} onToggle={jest.fn()} />);
+
+    expect(screen.getByText('Server Owner')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Server Owner' })).not.toBeInTheDocument();
   });
 
   test('keeps a neutral MCP dot and only announces a known status', () => {

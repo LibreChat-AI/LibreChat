@@ -33,7 +33,8 @@ export type ScheduleDisabledReason =
   | 'permission_revoked'
   | 'insufficient_balance'
   | 'project_deleted'
-  | 'project_required';
+  | 'project_required'
+  | 'sign_in_required';
 
 export type ScheduleRunStatus =
   | 'started'

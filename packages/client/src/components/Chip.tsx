@@ -80,7 +80,12 @@ const Chip: React.ForwardRefExoticComponent<ChipProps & React.RefAttributes<HTML
       },
       ref,
     ) => (
-      <span ref={ref} className={cn(chipVariants({ tone, size, shape, className }))} {...props}>
+      <span
+        ref={ref}
+        data-chip-size={size ?? 'sm'}
+        className={cn(chipVariants({ tone, size, shape, className }))}
+        {...props}
+      >
         {leading}
         <span className="min-w-0 truncate">{children}</span>
         {trailing}
@@ -88,8 +93,11 @@ const Chip: React.ForwardRefExoticComponent<ChipProps & React.RefAttributes<HTML
           <IconButton
             label={removeLabel}
             size="xs"
-            shape={shape === 'theme' ? 'theme' : 'round'}
-            className="hover:bg-surface-hover/50 -me-1 text-current"
+            shape={shape === 'theme' ? 'control-inset' : 'round'}
+            className={cn(
+              'hover:bg-surface-hover/50 text-current',
+              shape === 'theme' ? '-me-1.5' : '-me-1',
+            )}
             onClick={(event) => {
               event.stopPropagation();
               onRemove(event);

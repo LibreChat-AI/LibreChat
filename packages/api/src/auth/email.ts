@@ -212,8 +212,13 @@ function result(status: number, message: string, code?: EmailChangeErrorCode): E
   return { status, message, ...(code ? { code } : {}) };
 }
 
-function normalizeEmail(email: string): string {
+export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+/** Whether both are the same whole address. Never true for one that is missing. */
+export function isSameEmail(left?: string | null, right?: string | null): boolean {
+  return !!left && !!right && normalizeEmail(left) === normalizeEmail(right);
 }
 
 function userIdOf(user: EmailChangeUser): string | undefined {

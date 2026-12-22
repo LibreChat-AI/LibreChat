@@ -111,7 +111,7 @@ export function createResourceLockMethods(
     const taken = await ResourceLock.findOneAndUpdate(
       { key, expiresAt: { $lte: now } },
       { $set: { ownerId, expiresAt } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     return taken != null;
   }
@@ -131,7 +131,7 @@ export function createResourceLockMethods(
       { key, ownerId, expiresAt: { $gt: now } },
       /** $max keeps overlapping renewals from moving the expiry backwards. */
       { $max: { expiresAt: new Date(now.getTime() + ttlMs) } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     return renewed != null;
   }

@@ -11,7 +11,6 @@ export default function ThumbUpIcon({
 }): JSX.Element {
   return bold ? (
     <svg
-      data-icon-motion="thumbs-up"
       xmlns="http://www.w3.org/2000/svg"
       height={size}
       width={size}
@@ -31,7 +30,6 @@ export default function ThumbUpIcon({
     </svg>
   ) : (
     <svg
-      data-icon-motion="thumbs-up"
       xmlns="http://www.w3.org/2000/svg"
       height={size}
       width={size}

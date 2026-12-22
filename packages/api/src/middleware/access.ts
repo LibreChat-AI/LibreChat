@@ -10,6 +10,7 @@ import {
 } from 'librechat-data-provider';
 import type { NextFunction, Request as ServerRequest, Response as ServerResponse } from 'express';
 import type { IRole, IUser } from '@librechat/data-schemas';
+import type { RequestUser } from '~/types';
 
 /**
  * The 403 body for a refused resource permission check. A refused agent carries
@@ -60,20 +61,22 @@ export function skipAgentCheck(req?: ServerRequest): boolean {
   return !isAgentsEndpoint(req.body.endpoint);
 }
 
-export interface CheckAccessParams {
-  user: IUser;
-  req?: ServerRequest;
+export interface CheckAccessParams<TRequest extends object = ServerRequest> {
+  /** Only what a role check reads of its user. */
+  user: Pick<RequestUser, 'id' | 'role'>;
+  req?: TRequest;
   permissionType: PermissionTypes;
   permissions: Permissions[];
   bodyProps?: Record<Permissions, string[]>;
   checkObject?: object;
   /** If skipCheck function is provided and returns true, skip permission checking */
-  skipCheck?: (req?: ServerRequest) => boolean;
+  skipCheck?: (req?: TRequest) => boolean;
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
 }
 
+/** `req` is only what the results are remembered on: a request, or the scope of a chat run. */
 export type CheckAccessWithRequestCacheParams = Omit<
-  CheckAccessParams,
+  CheckAccessParams<object>,
   'bodyProps' | 'checkObject' | 'skipCheck'
 >;
 
@@ -83,12 +86,12 @@ type RequestRoleCache = Map<string, Promise<IRole | null>>;
 const requestPermissionCacheKey = '__librechatRequestPermissionCache';
 const requestRoleCacheKey = '__librechatRequestRoleCache';
 
-function getRequestRoleCache(req?: ServerRequest): RequestRoleCache | null {
+function getRequestRoleCache(req?: object): RequestRoleCache | null {
   if (!req) {
     return null;
   }
 
-  const reqWithCache = req as ServerRequest & {
+  const reqWithCache = req as object & {
     [requestRoleCacheKey]?: RequestRoleCache;
   };
 
@@ -107,7 +110,7 @@ async function getRoleForAccess({
   roleName,
   getRoleByName,
 }: {
-  req?: ServerRequest;
+  req?: object;
   roleName: string;
   getRoleByName: CheckAccessParams['getRoleByName'];
 }): Promise<IRole | null> {
@@ -133,12 +136,12 @@ async function getRoleForAccess({
   return await cachedRole;
 }
 
-function getRequestPermissionCache(req?: ServerRequest): RequestPermissionCache | null {
+function getRequestPermissionCache(req?: object): RequestPermissionCache | null {
   if (!req) {
     return null;
   }
 
-  const reqWithCache = req as ServerRequest & {
+  const reqWithCache = req as object & {
     [requestPermissionCacheKey]?: RequestPermissionCache;
   };
 
@@ -170,7 +173,7 @@ function getRequestPermissionCacheKey({
  * @param skipCheck - An optional function that takes the checkObject and returns true to skip permission checking
  * @returns Whether the user has the required permissions
  */
-export const checkAccess = async ({
+export const checkAccess = async <TRequest extends object = ServerRequest>({
   req,
   user,
   permissionType,
@@ -179,7 +182,7 @@ export const checkAccess = async ({
   bodyProps = {} as Record<Permissions, string[]>,
   checkObject = {},
   skipCheck,
-}: CheckAccessParams): Promise<boolean> => {
+}: CheckAccessParams<TRequest>): Promise<boolean> => {
   if (skipCheck && skipCheck(req)) {
     return true;
   }

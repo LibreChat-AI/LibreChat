@@ -196,7 +196,7 @@ interface RunAgentFixture {
 }
 
 interface ConverseToolSpec {
-  toolSpec: { name: string; inputSchema: { json: object } };
+  toolSpec: { name: string; description: string; inputSchema: { json: object } };
 }
 
 type AgentContext = NonNullable<ReturnType<StandardGraph['agentContexts']['get']>>;
@@ -294,6 +294,19 @@ async function sendToBedrock(
 function findSpec(specs: ConverseToolSpec[], name: string): ConverseToolSpec | undefined {
   return specs.find((spec) => spec.toolSpec.name === name);
 }
+
+it('lists deferred tools in the provider request without binding their schemas', async () => {
+  const mcp = await buildMCPDefinition(true);
+  const search = createToolSearchDefinition('bedrock');
+  const definitions = [mcp, search];
+  const registry = new Map(definitions.map((tool) => [tool.name, tool]));
+  const sent = await sendToBedrock(definitions, registry);
+
+  for (const specs of [sent.parent, ...sent.children]) {
+    expect(findSpec(specs, search.name)?.toolSpec.description).toContain('github: create_issue(…)');
+    expect(findSpec(specs, mcp.name)).toBeUndefined();
+  }
+});
 
 describe('createRun tool schema maxLength cap', () => {
   it('clamps an MCP tool schema with a nested oversized maxLength', async () => {

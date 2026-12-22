@@ -39,6 +39,14 @@ function apiKeyOwnsAuthorization(config: DirectBearerConfig): boolean {
   return getAdminApiKeyHeader(config.apiKey)?.name.toLowerCase() === 'authorization';
 }
 
+function hasExplicitAuthorization(config: DirectBearerConfig): boolean {
+  return (
+    config.obo != null ||
+    apiKeyOwnsAuthorization(config) ||
+    (config.oauth != null && config.requiresOAuth !== false)
+  );
+}
+
 function resolveAccessTokenPlaceholders(
   config: DirectBearerConfig,
   token: string,
@@ -81,7 +89,8 @@ function resolveAccessTokenPlaceholders(
 
 /** Explicit OAuth/OBO/API keys own Authorization. Remove only the lower-priority OpenID template
  * before generic runtime expansion can demand or inject the upstream bearer directly. */
-function removeShadowedOpenIDAuthorization(config: DirectBearerConfig): DirectBearerConfig {
+export function removeShadowedOpenIDAuthorization(config: DirectBearerConfig): DirectBearerConfig {
+  if (!hasExplicitAuthorization(config)) return config;
   const authorization = getAuthorizationHeader(config);
   if (
     authorization == null ||
@@ -99,12 +108,7 @@ function removeShadowedOpenIDAuthorization(config: DirectBearerConfig): DirectBe
 /** Whether a trusted operator config explicitly routes its OpenID bearer to this server. */
 export function isDirectOpenIDBearerRecoveryEnabled(config: DirectBearerConfig): boolean {
   /** Explicit credential modes take precedence over the legacy passthrough placeholder. */
-  if (
-    config.obo != null ||
-    apiKeyOwnsAuthorization(config) ||
-    (config.oauth != null && config.requiresOAuth !== false) ||
-    config.dbId != null
-  ) {
+  if (hasExplicitAuthorization(config) || config.dbId != null) {
     return false;
   }
   if (config.source !== 'yaml' && config.source !== 'config') {
@@ -137,15 +141,8 @@ export async function resolveDirectOpenIDBearerConfig({
   signal?: AbortSignal;
 }): Promise<DirectBearerConfig> {
   signal?.throwIfAborted();
-  if (
-    config.obo != null ||
-    apiKeyOwnsAuthorization(config) ||
-    (config.oauth != null && config.requiresOAuth !== false)
-  ) {
-    return removeShadowedOpenIDAuthorization(config);
-  }
   if (!usesDirectOpenIDBearerRecovery(config)) {
-    return config;
+    return removeShadowedOpenIDAuthorization(config);
   }
   const authorization = getAuthorizationHeader(config);
   const resolvedToken = resolvedConfig && resolvedAccessTokens.get(resolvedConfig);

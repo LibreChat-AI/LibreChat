@@ -306,6 +306,58 @@ describe('useResumeSubmit', () => {
     },
   );
 
+  test.each(['tool', 'ask'] as const)(
+    'names an empty balance as the reason and lets the same %s decision be sent again',
+    async (kind) => {
+      const send = jest
+        .fn<Promise<void>, []>()
+        .mockRejectedValueOnce({ response: { status: 429, data: { code: 'token_balance' } } })
+        .mockRejectedValueOnce({ response: { status: 429 } })
+        .mockResolvedValueOnce(undefined);
+      const hostWrapper = ({ children }: { children: React.ReactNode }) => (
+        <JotaiProvider>
+          <ApprovalProvider>
+            <ResumeSubmitContext.Provider
+              value={{ submitToolApproval: send, submitAskAnswer: send }}
+            >
+              {children}
+            </ResumeSubmitContext.Provider>
+          </ApprovalProvider>
+        </JotaiProvider>
+      );
+      const { result } = renderHook(
+        () => ({
+          approval: useApprovalContext(),
+          ask: useAskSubmitStatus(),
+          submit: useResumeSubmit(),
+        }),
+        { wrapper: hostWrapper },
+      );
+      const submit = () =>
+        kind === 'tool'
+          ? result.current.submit.submitToolApproval('action')
+          : result.current.submit.submitAskAnswer('action', 'answer');
+      const status = () =>
+        kind === 'tool'
+          ? result.current.approval.getStatus('action')
+          : result.current.ask.getAskStatus('action');
+      act(() => {
+        result.current.approval.registerToolCall('action', 'tool');
+        result.current.approval.setDecision('action', 'tool', {
+          tool_call_id: 'tool',
+          decision: 'reject',
+        });
+      });
+      await act(async () => submit());
+      expect(status()).toBe('balance');
+      await act(async () => submit());
+      expect(status()).toBe('error');
+      await act(async () => submit());
+      expect(status()).toBe('submitted');
+      expect(send).toHaveBeenCalledTimes(3);
+    },
+  );
+
   test('accepts only action identity and payload without requiring chat stream metadata', () => {
     const hostWrapper = ({ children }: { children: React.ReactNode }) => (
       <JotaiProvider>

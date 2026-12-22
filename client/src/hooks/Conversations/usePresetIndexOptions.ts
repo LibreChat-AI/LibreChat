@@ -1,4 +1,6 @@
-import type { TPreset } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
+import { QueryKeys, getDefaultParamsEndpoint } from 'librechat-data-provider';
+import type { TPreset, TEndpointsConfig } from 'librechat-data-provider';
 import type { TSetOptionsPayload, TSetExample, TSetOption, TSetOptions } from '~/common';
 import { useChatContext } from '~/Providers/ChatContext';
 import { cleanupPreset } from '~/utils';
@@ -6,6 +8,7 @@ import { cleanupPreset } from '~/utils';
 type TUsePresetOptions = (preset?: TPreset | boolean | null) => TSetOptionsPayload | boolean;
 
 const usePresetIndexOptions: TUsePresetOptions = (_preset) => {
+  const queryClient = useQueryClient();
   const { preset, setPreset } = useChatContext();
 
   if (!_preset) {
@@ -13,14 +16,20 @@ const usePresetIndexOptions: TUsePresetOptions = (_preset) => {
   }
   const getConversation: () => TPreset | null = () => preset;
 
+  const clean = (nextPreset: Partial<TPreset>) => {
+    const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
+    return cleanupPreset({
+      preset: nextPreset,
+      defaultParamsEndpoint: getDefaultParamsEndpoint(endpointsConfig, nextPreset.endpoint),
+    });
+  };
+
   const setOptions: TSetOptions = (options) => {
     const update = { ...options };
     setPreset((prevState) =>
-      cleanupPreset({
-        preset: {
-          ...prevState,
-          ...update,
-        },
+      clean({
+        ...prevState,
+        ...update,
       }),
     );
   };
@@ -29,11 +38,9 @@ const usePresetIndexOptions: TUsePresetOptions = (_preset) => {
     const update = {};
     update[param] = newValue;
     setPreset((prevState) =>
-      cleanupPreset({
-        preset: {
-          ...prevState,
-          ...update,
-        },
+      clean({
+        ...prevState,
+        ...update,
       }),
     );
   };
@@ -46,11 +53,9 @@ const usePresetIndexOptions: TUsePresetOptions = (_preset) => {
     current[i] = currentExample;
     update['examples'] = current;
     setPreset((prevState) =>
-      cleanupPreset({
-        preset: {
-          ...prevState,
-          ...update,
-        },
+      clean({
+        ...prevState,
+        ...update,
       }),
     );
   };
@@ -61,11 +66,9 @@ const usePresetIndexOptions: TUsePresetOptions = (_preset) => {
     current.push({ input: { content: '' }, output: { content: '' } });
     update['examples'] = current;
     setPreset((prevState) =>
-      cleanupPreset({
-        preset: {
-          ...prevState,
-          ...update,
-        },
+      clean({
+        ...prevState,
+        ...update,
       }),
     );
   };
@@ -76,11 +79,9 @@ const usePresetIndexOptions: TUsePresetOptions = (_preset) => {
     if (current.length <= 1) {
       update['examples'] = [{ input: { content: '' }, output: { content: '' } }];
       setPreset((prevState) =>
-        cleanupPreset({
-          preset: {
-            ...prevState,
-            ...update,
-          },
+        clean({
+          ...prevState,
+          ...update,
         }),
       );
       return;
@@ -88,11 +89,9 @@ const usePresetIndexOptions: TUsePresetOptions = (_preset) => {
     current.pop();
     update['examples'] = current;
     setPreset((prevState) =>
-      cleanupPreset({
-        preset: {
-          ...prevState,
-          ...update,
-        },
+      clean({
+        ...prevState,
+        ...update,
       }),
     );
   };

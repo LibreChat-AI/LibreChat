@@ -5,6 +5,7 @@ const db = require('~/models');
 module.exports = createSubagentThreadTurnGuard({
   getConvo: db.getConvo,
   getEventBinding: db.getAgentEventBinding,
+  getOwnedEventBinding: db.getOwnedAgentEventBinding,
   isHumanResumeAllowed: async ({ userId, tenantId, conversationId }) => {
     const job = await GenerationJobManager.getJob(conversationId);
     return (

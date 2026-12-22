@@ -18,6 +18,7 @@ import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { constructAzureResponsesURL, constructAzureURL } from '~/utils/azure';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
+import { rememberOpenAITransport } from './transportIdentity';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
 
@@ -231,6 +232,7 @@ export function getOpenAIConfig(
       promptCacheRetention: options.promptCacheRetention,
       requestIdentity: options.requestIdentity,
       reasoningEfforts: options.reasoningEfforts,
+      silent: options.silent,
       reasoningFormat: getReasoningFormat({
         customFormat: options.customParams?.reasoningFormat,
         isVercel: Boolean(isVercel),
@@ -395,6 +397,14 @@ export function getOpenAIConfig(
       }) as unknown as Fetch;
     }
   }
+
+  rememberOpenAITransport(configOptions, {
+    baseURL: configOptions.baseURL,
+    proxy: guardedAzureProxy ?? proxy,
+    shouldProtectUserBaseURL,
+    directEndpoint,
+    allowedAddresses: options.allowedAddresses,
+  });
 
   const result: t.OpenAIConfigResult = {
     llmConfig,

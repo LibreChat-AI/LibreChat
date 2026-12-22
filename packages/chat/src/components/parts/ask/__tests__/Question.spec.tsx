@@ -2,11 +2,13 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
 import type { ShortcutBinding } from '../../../../core/shortcuts';
 import type { AskCardMode } from '../Question';
 import { ChatSurfaceProvider } from '../../../../react/subagents/provider';
+import { askSubmitStatusAtom } from '../../../../react/parts/ask';
 import { ASK_USER_DECLINED_ANSWER } from '../../../../core';
 import { initEnglish } from '../../../../__fixtures__/i18n';
 import AskUserQuestion from '../Question';
@@ -112,6 +114,17 @@ describe('AskUserQuestion', () => {
     expect(screen.getByRole('textbox', { name: 'Type your answer…' })).toHaveValue(
       'Use staging first',
     );
+  });
+
+  test('names an empty balance as the reason and stays answerable', () => {
+    const store = getDefaultStore();
+    act(() => store.set(askSubmitStatusAtom, { 'ask-1': 'balance' }));
+    render(tree('balance'));
+    expect(
+      screen.getByText('You do not have enough balance left for this request.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeEnabled();
+    act(() => store.set(askSubmitStatusAtom, {}));
   });
 
   test('submits checked options together with free text carried from the composer', () => {

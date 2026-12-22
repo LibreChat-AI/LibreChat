@@ -42,14 +42,14 @@ function renderWithFailure(error: unknown) {
 
 async function submitNewPassword() {
   const user = userEvent.setup();
-  await user.type(screen.getByLabelText('com_auth_password'), 'new-password-1');
+  await user.type(screen.getByLabelText('com_auth_password_new'), 'new-password-1');
   await user.type(screen.getByLabelText('com_auth_password_confirm'), 'new-password-1');
   await user.click(screen.getByRole('button', { name: 'com_auth_submit_registration' }));
 }
 
 describe('ResetPassword', () => {
   it('tells the user the new password is active when other sessions could not be signed out', async () => {
-    const { setError, setHeaderText } = renderWithFailure({
+    const { setError } = renderWithFailure({
       response: { data: { code: CREDENTIAL_RETIREMENT_INCOMPLETE_CODE } },
     });
 
@@ -59,24 +59,37 @@ describe('ResetPassword', () => {
       expect(screen.getByText('com_auth_reset_password_incomplete')).toBeInTheDocument(),
     );
     expect(screen.getByRole('button', { name: 'com_auth_sign_in' })).toBeInTheDocument();
-    expect(setHeaderText).toHaveBeenCalledWith('com_auth_reset_password_success');
+    expect(screen.getByRole('heading', { name: 'com_auth_reset_password_success' })).toHaveFocus();
     expect(setError).not.toHaveBeenCalled();
   });
 
-  it('keeps reporting an invalid link for any other failure', async () => {
-    const { setError } = renderWithFailure({ response: { data: {} } });
+  it('reports an expired link when the server refuses it', async () => {
+    renderWithFailure({ response: { status: 400, data: { code: 'INVALID_RESET_TOKEN' } } });
 
     await submitNewPassword();
 
-    await waitFor(() =>
-      expect(setError).toHaveBeenCalledWith('com_auth_error_invalid_reset_token'),
-    );
+    expect(
+      await screen.findByRole('heading', { name: 'com_auth_link_expired' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_auth_send_new_link' })).toBeInTheDocument();
     expect(screen.queryByText('com_auth_reset_password_incomplete')).not.toBeInTheDocument();
+  });
+
+  it('keeps the form for a retry when the request fails on its way', async () => {
+    renderWithFailure({ response: { status: 400, data: { message: 'Password reset failed' } } });
+
+    await submitNewPassword();
+
+    expect(await screen.findByText('com_auth_error_login_server')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText('com_auth_password_new')).toBeInTheDocument();
   });
 
   it('reserves inline validation slots and links aria-describedby on invalid input', async () => {
     renderWithFailure({ response: { data: {} } });
-    const passwordInput = screen.getByLabelText('com_auth_password');
+    const passwordInput = screen.getByLabelText('com_auth_password_new');
     const confirmInput = screen.getByLabelText('com_auth_password_confirm');
 
     expect(document.getElementById('password-error')).toBeInTheDocument();

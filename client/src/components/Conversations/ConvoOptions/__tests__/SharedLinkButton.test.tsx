@@ -114,6 +114,33 @@ describe('SharedLinkButton', () => {
     expect(screen.getByRole('button', { name: 'com_ui_delete_link' })).toBeInTheDocument();
   });
 
+  it('sends the choice about artifacts with a new link and with an update', async () => {
+    mockCreate.mockResolvedValue({ shareId: 'share-new' });
+    mockUpdate.mockResolvedValue({ shareId: 'share-old' });
+    renderActions({ share: { success: false, shareId: null }, includeArtifacts: true });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_create_link' }));
+    await waitFor(() =>
+      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ includeArtifacts: true })),
+    );
+
+    renderActions({ includeArtifacts: false });
+    expect(screen.queryByText(/com_ui_share_artifacts_update_confirm/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_update_shared_link' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_update_shared_link' }));
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ includeArtifacts: false })),
+    );
+  });
+
+  it('says before an update that artifacts are shared too', async () => {
+    renderActions({ includeArtifacts: true });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_update_shared_link' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'com_ui_share_artifacts_update_confirm',
+    );
+  });
+
   it('updates the existing URL with the latest conversation state', async () => {
     mockUpdate.mockResolvedValue({ shareId: 'share-old' });
     const setSharedLink = jest.fn();

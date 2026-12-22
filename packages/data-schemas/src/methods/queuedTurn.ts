@@ -115,6 +115,7 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   agentId: string;
   parentMessageId: string;
   clientRequestId: string;
+  openidSession?: string;
   sessionTarget?: IAgentQueuedTurn['sessionTarget'];
   text: string;
   files?: readonly AgentQueuedTurnFileRef[];
@@ -226,6 +227,15 @@ export interface ClaimAgentQueuedTurnReconciliationInput {
 }
 
 export interface AgentQueuedTurnMethods {
+  getQueuedOpenIDSession: (input: {
+    userId: string;
+    tenantId?: string;
+    conversationId: string;
+    queuedTurnId: string;
+    claimId: string;
+    claimBy: string;
+    admissionId: string;
+  }) => Promise<{ openidSession: string; clientRequestId: string } | null>;
   ensureAgentQueuedTurnIndexes: () => Promise<void>;
   enqueueAgentQueuedTurn: (
     input: EnqueueAgentQueuedTurnInput,
@@ -1035,7 +1045,7 @@ export function createAgentQueuedTurnMethods(
             },
             $setOnInsert: { ...conversationFields(input), laneId: insertedLaneId, value: 0 },
           },
-          { new: true, upsert: createIfMissing },
+          { returnDocument: 'after', upsert: createIfMissing },
         )
         .lean<IAgentQueuedTurnSequence>()
         .catch((error: unknown) => {
@@ -1170,7 +1180,7 @@ export function createAgentQueuedTurnMethods(
       .findOneAndUpdate(
         { ...liveWriter, reservationId: { $exists: false } },
         { $inc: { value: 1 }, $set: { reservationId } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurnSequence>();
     if (claimed == null) {
@@ -1299,6 +1309,8 @@ export function createAgentQueuedTurnMethods(
             const created = await Turn().create({
               ...conversationFields(input),
               ...normalized,
+              // Randomized server-side state is outside the replay fingerprint.
+              openidSession: input.openidSession,
               fingerprint: requestFingerprint,
               laneId: writer.laneId,
               activeSlot,
@@ -1529,7 +1541,7 @@ export function createAgentQueuedTurnMethods(
             claimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1543,7 +1555,7 @@ export function createAgentQueuedTurnMethods(
             ...(turn.deliveryKey == null && { deliveryKey: { $exists: false } }),
           },
           { $set: { deliveryState } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       return { outcome: 'cancelled', turn: toRecord(state ?? turn) };
@@ -1837,7 +1849,7 @@ export function createAgentQueuedTurnMethods(
           deliveryKey: { $exists: false },
         },
         { $set: { deliveryKey, deliveryState: 'publishing' } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1880,7 +1892,7 @@ export function createAgentQueuedTurnMethods(
             deliveryState: 'published',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1997,7 +2009,7 @@ export function createAgentQueuedTurnMethods(
               admissionSlot: { $exists: false },
             },
             { $set: { admissionSlot: true } },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean<IAgentQueuedTurn>()
           .catch((error: unknown) => {
@@ -2065,7 +2077,7 @@ export function createAgentQueuedTurnMethods(
           $inc: { attempts: 1 },
           $unset: { terminalReceipt: 1 },
         },
-        { new: true, sort: { priority: -1, sequence: 1 } },
+        { returnDocument: 'after', sort: { priority: -1, sequence: 1 } },
       )
       .lean<IAgentQueuedTurn>()
       .catch((error: unknown) => {
@@ -2237,7 +2249,7 @@ export function createAgentQueuedTurnMethods(
             },
           };
     const turn = await Turn()
-      .findOneAndUpdate(fence, update, { new: true })
+      .findOneAndUpdate(fence, update, { returnDocument: 'after' })
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
       return {
@@ -2296,7 +2308,7 @@ export function createAgentQueuedTurnMethods(
               claimUntil: 1,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       return retired == null ? null : toRecord(retired);
@@ -2424,7 +2436,7 @@ export function createAgentQueuedTurnMethods(
                   claimUntil: 1,
                 },
               },
-              { new: true },
+              { returnDocument: 'after' },
             )
             .lean<IAgentQueuedTurn>();
           if (dead != null) {
@@ -2466,7 +2478,7 @@ export function createAgentQueuedTurnMethods(
                 }),
               },
             },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean<IAgentQueuedTurn>();
         if (turn != null) {
@@ -2589,7 +2601,7 @@ export function createAgentQueuedTurnMethods(
             reconciliationClaimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -2610,6 +2622,29 @@ export function createAgentQueuedTurnMethods(
       turn: current == null ? null : toRecord(current),
     };
   }
+
+  const getQueuedOpenIDSession: AgentQueuedTurnMethods['getQueuedOpenIDSession'] = async (
+    input,
+  ) => {
+    const row = await Turn()
+      .findOne({
+        ...conversationScope({ ...input, user: new mongoose.Types.ObjectId(input.userId) }),
+        _id: input.queuedTurnId,
+        status: 'claimed',
+        claimId: input.claimId,
+        claimBy: input.claimBy,
+        admissionSlot: true,
+        admissionId: input.admissionId,
+        deliveryKey: input.admissionId,
+        deliveryState: 'published',
+        admissionStartedAt: { $exists: true },
+      })
+      .select('clientRequestId +openidSession')
+      .lean<Pick<IAgentQueuedTurn, 'openidSession' | 'clientRequestId'>>();
+    return row?.openidSession
+      ? { openidSession: row.openidSession, clientRequestId: row.clientRequestId }
+      : null;
+  };
 
   async function hasAgentQueuedTurnAdmissionReceipt(
     input: AgentQueuedTurnConversationScope & {
@@ -2782,7 +2817,7 @@ export function createAgentQueuedTurnMethods(
                     reconciliationClaimUntil: 1,
                   },
                 },
-                { new: true },
+                { returnDocument: 'after' },
               )
               .lean<IAgentQueuedTurn>();
       if (reconciled != null) {
@@ -2818,7 +2853,7 @@ export function createAgentQueuedTurnMethods(
             claimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -2869,7 +2904,7 @@ export function createAgentQueuedTurnMethods(
               reconciliationClaimUntil: 1,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       if (quarantined != null) {
@@ -3320,6 +3355,7 @@ export function createAgentQueuedTurnMethods(
     beginAgentQueuedTurnAdmission,
     releaseAgentQueuedTurn,
     markAgentQueuedTurnAdmitted,
+    getQueuedOpenIDSession,
     hasAgentQueuedTurnAdmissionReceipt,
     deadLetterAgentQueuedTurn,
     getEffectiveAgentQueuedTurnPredecessor,

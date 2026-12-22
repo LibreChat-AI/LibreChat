@@ -14,6 +14,7 @@ import type { AgentTriggerService } from './service';
 import { AgentTriggerServiceUnavailableError, publicReceiptStatus } from './service';
 import { AgentTriggerEnvelopeError, createAgentTriggerEnvelope } from './envelope';
 import { AgentTriggerDeliveryError } from './delivery';
+import { hasResolvedEventBinding } from './bindings';
 
 const IDEMPOTENCY_HEADER = 'idempotency-key';
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
@@ -30,7 +31,6 @@ interface AgentTriggerIngressRequest extends Request {
   apiKeyId?: { toString(): string } | string;
   requestId?: string;
   user?: AgentTriggerIngressUser;
-  _agentEventBindingResolved?: boolean;
 }
 
 interface AgentTriggerIngressBody {
@@ -257,7 +257,7 @@ export function createAgentTriggerIngressHandlers(deps: AgentTriggerIngressDepen
         input: body.input as string,
         ...(body.expectedAction != null && { expectedAction: body.expectedAction }),
       };
-      if (body.mode === 'continue' && req._agentEventBindingResolved !== true) {
+      if (body.mode === 'continue' && !hasResolvedEventBinding(req)) {
         throw new AgentTriggerIngressError(
           'Continue events require an authenticated agent-event binding',
         );

@@ -1,11 +1,9 @@
-import { useState, memo, useRef } from 'react';
+import { memo, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { useSetRecoilState } from 'recoil';
 import * as Menu from '@ariakit/react/menu';
-import { useNavigate } from 'react-router-dom';
-import { GearIcon, Avatar, Skeleton, TooltipAnchor, useMenuEscape } from '@librechat/client';
+import { GearIcon, Avatar, TooltipAnchor, useMenuEscape } from '@librechat/client';
 import {
-  Archive,
   ChevronRight,
   CircleHelp,
   Files,
@@ -14,14 +12,10 @@ import {
   LogOut,
   Scale,
   ShieldCheck,
-  Plug,
 } from 'lucide-react';
-import { ArchivedChatsModal } from '~/components/Nav/SettingsTabs/General/ArchivedChatsModal';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
-import { useEventSetupAccess } from '~/data-provider/Events';
-import { ACTIVITY_PATH } from '~/components/Workspace/paths';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { openInNewTab, policyUrls } from '~/utils';
@@ -116,27 +110,14 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const setShowFiles = useSetAtom(showFilesDialogAtom);
   const setFilesDialogTrigger = useSetAtom(filesDialogTriggerAtom);
   const setShowShortcutsDialog = useSetRecoilState(store.showShortcutsDialog);
-  const [showArchived, setShowArchived] = useState(false);
-  /** Asked once the menu has opened, and only where the deployment has events on. */
-  const [opened, setOpened] = useState(false);
-  const navigate = useNavigate();
-  const eventsEnabled =
-    startupConfig?.agentEventsEnabled === true &&
-    startupConfig.automationsUnavailable !== 'clustered';
-  const events = useEventSetupAccess(opened && eventsEnabled);
-  const setsUpEvents =
-    eventsEnabled &&
-    (events.data?.read === true || events.data?.manage === true || events.data?.use === true);
   const accountSettingsButtonRef = useRef<HTMLButtonElement>(null);
   /** The collapsed rail opens the menu beside it, toward the content. */
   const railSide = inlineSide(useDirection(), 'end');
-  const loadingEvents = events.isInitialLoading;
   const trimmedEmail = user?.email?.trim();
   const accountName = user?.name?.trim() || user?.username?.trim() || localize('com_nav_user');
   const accountEmail = trimmedEmail || localize('com_nav_user');
   const menu = Menu.useMenuStore({
     placement: collapsed ? `${railSide}-end` : 'top-start',
-    setOpen: (open) => open && setOpened(true),
   });
   const handleEscape = useMenuEscape(menu);
 
@@ -152,6 +133,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             ref={accountSettingsButtonRef}
             aria-label={localize('com_nav_account_settings')}
             data-testid="nav-user"
+            data-icon-motion="avatar"
             className="hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected duration-theme-fast relative flex h-9 w-9 items-center rounded-lg ps-1 transition-colors ease-out motion-reduce:transition-none"
           >
             <div className="size-7 shrink-0">
@@ -205,10 +187,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           privacyPolicyURL={privacyPolicyUrl}
           onShowShortcuts={() => setShowShortcutsDialog(true)}
         />
-        <Menu.MenuItem onClick={() => setShowArchived(true)} className="select-item text-sm">
-          <SidebarIcon icon={Archive} className="icon-md" />
-          {localize('com_nav_archived_chats')}
-        </Menu.MenuItem>
 
         <Menu.MenuItem
           onClick={() => {
@@ -224,26 +202,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           <Files className="icon-md" aria-hidden="true" />
           {localize('com_nav_my_files')}
         </Menu.MenuItem>
-        {setsUpEvents && (
-          <Menu.MenuItem
-            onClick={() => navigate(ACTIVITY_PATH)}
-            className="select-item text-sm"
-            data-testid="nav-event-connections"
-          >
-            <Plug className="icon-md" aria-hidden="true" />
-            {localize('com_nav_event_connections')}
-          </Menu.MenuItem>
-        )}
-        {!setsUpEvents && loadingEvents && (
-          <div
-            aria-hidden="true"
-            data-testid="nav-event-connections-loading"
-            className="select-item pointer-events-none cursor-default text-sm"
-          >
-            <Skeleton className="icon-md shrink-0 rounded" />
-            <Skeleton className="h-5 w-24 rounded" />
-          </div>
-        )}
         <Menu.MenuItem
           onClick={() => setShowSettings(true)}
           className="select-item text-sm"
@@ -258,13 +216,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           {localize('com_nav_log_out')}
         </Menu.MenuItem>
       </Menu.Menu>
-      {showArchived && (
-        <ArchivedChatsModal
-          open={showArchived}
-          onOpenChange={setShowArchived}
-          triggerRef={accountSettingsButtonRef}
-        />
-      )}
     </Menu.MenuProvider>
   );
 }

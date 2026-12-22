@@ -22,6 +22,7 @@ const {
   processMCPEnv,
   createAgentMCPTool,
   reuseMCPAdmission,
+  resolveMCPConfigSnapshot,
   preProcessGraphTokens,
   createMCPReauthenticationPrompt,
   createMCPInitializationOAuthPrompts,
@@ -54,6 +55,7 @@ const {
   getMCPUserConnectionPoolKey,
   bindRunGrantInvocation,
   RunGrantPolicyError,
+  withMCPConversationId,
 } = require('@librechat/api');
 const {
   Time,
@@ -145,7 +147,12 @@ async function getAppConfigForRequest(req) {
 }
 
 async function getAppConfigForUser(userId, user) {
-  return await getAppConfig({ role: user?.role, tenantId: getTenantId(), userId });
+  return await getAppConfig({
+    role: user?.role,
+    tenantId: getTenantId(),
+    userId,
+    idOnTheSource: user?.idOnTheSource,
+  });
 }
 
 /**
@@ -294,21 +301,21 @@ async function getAccessibleMCPServers(userId, role) {
   return await resolveAllMcpConfigs(userId, role != null ? { role } : undefined);
 }
 
-async function resolveAllMcpConfigs(userId, user) {
+function resolveMcpConfigSnapshot(userId, user) {
   const registry = getMCPServersRegistry();
-  const appConfig = await getAppConfigForUser(userId, user);
-  let configServers = {};
-  try {
-    configServers = await registry.ensureConfigServers(appConfig?.mcpConfig || {});
-  } catch {
-    logger.warn('[resolveAllMcpConfigs] Config server resolution failed; continuing without');
-  }
-  const lookup = { idOnTheSource: user?.idOnTheSource };
-  if (user?.role) {
-    return await registry.getAllServerConfigs(userId, configServers, user.role, lookup);
-  }
+  return resolveMCPConfigSnapshot(userId, user, {
+    registry: {
+      ensureConfigServers: (config) => registry.ensureConfigServers(config),
+      getAllServerConfigs: (...args) => registry.getAllServerConfigs(...args),
+    },
+    load: () => getAppConfigForUser(userId, user),
+    logger,
+  });
+}
 
-  return await registry.getAllServerConfigs(userId, configServers, undefined, lookup);
+async function resolveAllMcpConfigs(userId, user) {
+  const { servers } = await resolveMcpConfigSnapshot(userId, user);
+  return servers;
 }
 
 /**
@@ -635,7 +642,9 @@ function createMCPTools(params) {
 }
 
 async function createMCPToolsImpl({
+  turnUsage,
   agentId,
+  agentTools,
   res,
   mcpPermissionContext,
   user,
@@ -653,6 +662,11 @@ async function createMCPToolsImpl({
   oboIdentityContext,
   mcpApps,
   imageInputMimeTypes,
+  fileTransferPolicy,
+  saveMCPFile,
+  detectMCPFileType,
+  reserveMCPFileDestination,
+  sandboxDirectory,
   streamId = null,
   jobCreatedAt,
   unattended,
@@ -731,7 +745,9 @@ async function createMCPToolsImpl({
   );
   for (const tool of result.tools) {
     const toolInstance = await createMCPTool({
+      turnUsage,
       agentId,
+      agentTools,
       res,
       mcpPermissionContext,
       user,
@@ -755,6 +771,11 @@ async function createMCPToolsImpl({
       oboIdentityContext,
       mcpApps,
       imageInputMimeTypes,
+      fileTransferPolicy,
+      saveMCPFile,
+      detectMCPFileType,
+      reserveMCPFileDestination,
+      sandboxDirectory,
       config: serverConfig,
     });
     if (toolInstance) {
@@ -1158,6 +1179,11 @@ function createToolInstance({
        * is required for OBO since the grant sends the access token to the IdP
        * as the jwt-bearer assertion.
        */
+      const effectiveRequestBody = withMCPConversationId(
+        config?.configurable?.requestBody ?? capturedRequestBody,
+        config?.metadata?.thread_id,
+      );
+
       return await oauthPrompt.run(() =>
         invokeTool(mcpManager, {
           scheduledBearerInvocation,
@@ -1173,7 +1199,7 @@ function createToolInstance({
             signal: derivedSignal,
           },
           user: effectiveUser,
-          requestBody: config?.configurable?.requestBody ?? capturedRequestBody,
+          requestBody: effectiveRequestBody,
           requestScopedConnections:
             config?.configurable?.requestScopedConnections ?? capturedRequestScopedConnections,
           customUserVars,
@@ -1550,9 +1576,11 @@ module.exports = {
   resolveCollisionAuditNames,
   resolveMcpConfigNames,
   resolveAllMcpConfigs,
+  resolveMcpConfigSnapshot,
   getAccessibleMCPServers,
   createOAuthStart,
   checkOAuthFlowStatus,
   getServerConnectionStatus,
+  hasDurableMCPAuthorization,
   createUnavailableToolStub,
 };

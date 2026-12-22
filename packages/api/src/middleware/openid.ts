@@ -1,26 +1,49 @@
+import fs from 'node:fs';
 import { logger } from '@librechat/data-schemas';
 import {
+  Constants,
+  fileConfig,
   EModelEndpoint,
+  EToolResources,
+  mergeFileConfig,
+  splitMCPToolKey,
   isEphemeralAgentId,
   extractEnvVariable,
   normalizeEndpointName,
+  buildServerNameAliases,
 } from 'librechat-data-provider';
-import type { Agent, TConversation, TEndpointOption } from 'librechat-data-provider';
+import type {
+  Agent,
+  TConversation,
+  TEndpointOption,
+  TEphemeralAgent,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
+import type { OpenIDRequest, TokenPreference } from '~/auth/openid/types';
 import type { OpenIDSessionRefreshService } from '~/auth/openid/session';
-import type { ServerRequest } from '~/types/http';
+import type { RequestUser, ServerRequest } from '~/types/http';
+import type { LoadAddedAgentDeps } from '~/agents/added';
+import type { ParsedServerConfig } from '~/mcp/types';
 import {
   extractOpenIDTokenInfo,
+  isIdTokenCurrent,
   isOpenIDTokenValid,
   OpenIDReauthRequiredError,
 } from '~/utils/oidc';
+import { getUploadExtractedTextPlan, UPLOAD_EXTRACTED_TEXT_PLANS } from '~/protection/files';
 import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
+import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
+import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
+import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
+import { isRetryableOboExchangeError } from '~/mcp/oauth/obo';
+import { MCPAuthenticationRefreshError } from '~/mcp/errors';
+import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
-import { resolveAddedModel } from '~/agents/added';
+import { readTurnKind } from '~/agents/chat/origin';
+import { getOpenIDCredential } from '~/mcp/utils';
 import { isUserProvided } from '~/utils/common';
-import { mergeHeaders } from '~/utils/headers';
 
 type Endpoints = NonNullable<AppConfig['endpoints']>;
 
@@ -29,20 +52,78 @@ type Target = { endpoint: string; model?: string };
 
 /** `buildEndpointOption` also carries the added conversation of a multi-response turn. */
 type TurnOption = Partial<TEndpointOption> & {
-  addedConvo?: Pick<TConversation, 'endpoint' | 'model' | 'agent_id' | 'spec'> | null;
+  addedConvo?: TConversation | null;
 };
 
 /** The request cache of the added conversation's saved agent, read by `loadAddedAgent`. */
-type TurnRequest = ServerRequest & { resolvedAddedAgent?: Agent | null };
+type TurnRequest = ServerRequest &
+  Pick<OpenIDRequest, 'session'> & {
+    body: { ephemeralAgent?: TEphemeralAgent; spec?: string | null };
+    resolvedAddedAgent?: Agent | null;
+  };
 
 export interface OpenIDTokenRefreshDeps
-  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'> {
+  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'>,
+    Required<Pick<LoadAddedAgentDeps, 'getAccessibleMCPServers'>> {
   /** Reads a saved agent the access check did not cache, as `loadAddedAgent` does. */
   getAgent: (filter: { id: string }) => Promise<Agent | null>;
 }
 
+// A 401 makes the trigger host renew its own JWT, which cannot restore a queued browser session.
+// Keep this status on the error so deferred child and skill initialization also stop retrying.
+class QueuedReauthRequiredError extends OpenIDReauthRequiredError {
+  readonly statusCode = 403;
+  readonly code = 'OPENID_REAUTH_REQUIRED';
+}
+
 const REAUTH_MESSAGE =
   'The OpenID session could not provide a current access token for the model request. Please sign in again.';
+const SPEECH_REAUTH_MESSAGE =
+  'The OpenID session could not provide a current access token for the speech request. Please sign in again.';
+
+async function refreshSessionAccessToken({
+  req,
+  res,
+  user,
+  createOpenIDSessionTokenProvider,
+  logMessage,
+  reauthMessage,
+}: {
+  req: ServerRequest;
+  res: Response;
+  user: RequestUser;
+  createOpenIDSessionTokenProvider: OpenIDSessionRefreshService['createOpenIDSessionTokenProvider'];
+  logMessage: string;
+  reauthMessage: string;
+}): Promise<OpenIDReauthRequiredError | null> {
+  let tokens;
+  try {
+    tokens = await createOpenIDSessionTokenProvider({
+      req,
+      res,
+      user,
+      tokenPreference: 'access_token',
+    })();
+  } catch (error) {
+    logger.warn(logMessage, getSafeErrorMetadata(error));
+    const reauthError = new OpenIDReauthRequiredError(reauthMessage);
+    reauthError.cause = error;
+    return reauthError;
+  }
+
+  if (tokens?.access_token) {
+    user.federatedTokens = {
+      access_token: tokens.access_token,
+      id_token: tokens.id_token ?? user.federatedTokens?.id_token,
+      refresh_token: tokens.refresh_token ?? user.federatedTokens?.refresh_token,
+      expires_at: tokens.expires_at,
+    };
+  }
+  if (!isOpenIDTokenValid(extractOpenIDTokenInfo(user))) {
+    return new OpenIDReauthRequiredError(reauthMessage);
+  }
+  return null;
+}
 
 /**
  * The header templates a request to the target resolves, merged as its endpoint initializer merges
@@ -84,8 +165,25 @@ function getTargetHeaders(
   }
 }
 
-/** Whether any model endpoint forwards the user's OpenID access token, before the turn is read. */
-function anyForwardsOpenIDAccessToken(endpoints: Endpoints): boolean {
+/** Browser requests already carry the ID token. A queued request must load it even
+ * when the model forwards only the ID token. The header resolver checks its expiry. */
+function headerCredential(
+  headers: Record<string, string> | undefined,
+  queued: boolean,
+): TokenPreference | undefined {
+  if (
+    queued &&
+    Object.values(headers ?? {}).some(
+      (value) =>
+        typeof value === 'string' &&
+        extractEnvVariable(value)?.includes('{{LIBRECHAT_OPENID_ID_TOKEN}}'),
+    )
+  )
+    return 'id_token';
+  if (needsOpenIDAccessToken(headers)) return 'access_token';
+}
+
+function anyForwardsOpenIDToken(endpoints: Endpoints, queued: boolean): boolean {
   return [
     endpoints.all?.headers,
     endpoints.openAI?.headers,
@@ -95,7 +193,7 @@ function anyForwardsOpenIDAccessToken(endpoints: Endpoints): boolean {
       (group) => group?.additionalHeaders,
     ),
     ...(endpoints.custom ?? []).map((config) => config.headers),
-  ].some((headers) => needsOpenIDAccessToken(headers));
+  ].some((headers) => headerCredential(headers, queued) != null);
 }
 
 /**
@@ -127,19 +225,29 @@ async function resolveAddedAgent(
 async function getTurnTargets(
   req: TurnRequest,
   getAgent: OpenIDTokenRefreshDeps['getAgent'],
-): Promise<Target[]> {
+  getServers: () => ReturnType<OpenIDTokenRefreshDeps['getAccessibleMCPServers']>,
+  credential?: (server: ParsedServerConfig) => TokenPreference | undefined,
+  child?: Agent,
+) {
   const option = req.body?.endpointOption as TurnOption | undefined;
-  const added = option?.addedConvo;
+  const added = child ? undefined : option?.addedConvo;
   const savedAgentId =
     added?.agent_id && !isEphemeralAgentId(added.agent_id) ? added.agent_id : undefined;
   const [agent, addedAgent] = await Promise.all([
-    option?.agent,
+    child ?? option?.agent,
     savedAgentId ? resolveAddedAgent(req, savedAgentId, getAgent) : undefined,
   ]);
   const targets: Target[] = [];
+  const summary = readTurnKind(req) === 'queued' ? req.config?.summarization : undefined;
   const add = (endpoint?: string | null, model?: string | null) => {
     if (endpoint) {
       targets.push({ endpoint, model: model ?? undefined });
+      if (summary && summary.enabled !== false && (summary.provider || summary.model)) {
+        targets.push({
+          endpoint: summary.provider ?? endpoint,
+          model: summary.model ?? model ?? undefined,
+        });
+      }
     }
   };
   add(agent?.provider, agent?.model);
@@ -148,23 +256,57 @@ async function getTurnTargets(
   } else if (added) {
     add(added.endpoint, resolveAddedModel(added, req.config?.modelSpecs));
   }
-  return targets;
+  const user = req.user;
+  if (!credential || !user?.id) {
+    return { targets, mcp: undefined };
+  }
+
+  /** An added model spec can pin different servers. Keep its selection rules, but leave
+   * the tools unexpanded. Only the server configuration matters here. */
+  const pane =
+    added && !savedAgentId
+      ? await loadAddedAgent(
+          {
+            req: { user, body: req.body, config: { ...req.config } },
+            conversation: added,
+            primaryAgent: agent,
+          },
+          { getAgent, getAccessibleMCPServers: getServers, getMCPServerTools: async () => null },
+        )
+      : addedAgent;
+  const tools = [...(agent?.tools ?? []), ...(pane?.tools ?? [])];
+  if (!tools.some((tool) => tool.includes(Constants.mcp_delimiter))) {
+    return { targets, mcp: undefined };
+  }
+  const servers = await getServers();
+  const raw = Object.keys(servers);
+  const aliases = buildServerNameAliases(raw);
+  /** Legacy keys use raw names, which can themselves contain the MCP delimiter. */
+  const names = [...raw, ...aliases.keys()];
+  let mcp: TokenPreference | undefined;
+  for (const tool of tools) {
+    const [toolName, name] = splitMCPToolKey(tool, names);
+    if (name == null || toolName === Constants.mcp_server) continue;
+    const server = servers[aliases.get(name) ?? name];
+    if (!server) continue;
+    mcp = credential(server) ?? mcp;
+    if (mcp === 'id_token') break;
+  }
+  return { targets, mcp };
 }
 
 /**
  * Makes the user's OpenID access token current before an agent turn is accepted, when an endpoint
- * the turn uses forwards it in a header. `req.user.federatedTokens` holds what the OpenID strategy
+ * the turn uses forwards it in a header or an OBO tool needs a lapsed session restored.
+ * `req.user.federatedTokens` holds what the OpenID strategy
  * read from the session at authentication, and the header resolver refuses an expired or missing
  * access token only once the turn is running. The session reuses its live token or refreshes it
  * through the IdP, as for MCP bearer headers; when it cannot, the request ends with a 401 before
- * the turn starts, so the client refreshes its session and retries. Only requests the OpenID
- * token-reuse strategy authenticated are considered: trigger and queued-turn requests carry no
- * browser session.
+ * the turn starts, so the client refreshes its session and retries. A queued turn has a separate source
+ * bound at admission. Model and MCP templates need a snapshot before substitution.
+ * OBO exchanges still fetch the live session at tool invocation.
  */
-export function createOpenIDTokenRefresh({
-  createOpenIDSessionTokenProvider,
-  getAgent,
-}: OpenIDTokenRefreshDeps) {
+export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
   return async function refreshOpenIDToken(
     req: TurnRequest,
     res: Response,
@@ -172,55 +314,265 @@ export function createOpenIDTokenRefresh({
   ): Promise<void> {
     const user = req.user;
     const endpoints = req.config?.endpoints;
-    if (user == null || endpoints == null || req.authStrategy !== 'openidJwt') {
+    const queued = readTurnKind(req) === 'queued' ? readUpstreamTokens(req, user) : undefined;
+    if (user == null || (!queued && req.authStrategy !== 'openidJwt')) {
       return next();
     }
-    if (!anyForwardsOpenIDAccessToken(endpoints)) {
+    let check: ((server: ParsedServerConfig) => TokenPreference | undefined) | undefined;
+    if (queued && !user.federatedTokens?.access_token) {
+      check = getOpenIDCredential;
+    } else if (!queued && req.session != null && !req.session.openidTokens) {
+      // A still-valid ID bearer can outlive the session that supplies OBO's access token.
+      check = (server) => (server.obo != null ? 'access_token' : undefined);
+    }
+    const forwards = endpoints != null && anyForwardsOpenIDToken(endpoints, !!queued);
+    const tokenInfo = forwards ? extractOpenIDTokenInfo(user) : null;
+    const needsHeader = endpoints != null && tokenInfo != null && !isOpenIDTokenValid(tokenInfo);
+    if (!check && !needsHeader) {
+      return next();
+    }
+    let catalog: ReturnType<typeof deps.getAccessibleMCPServers> | undefined;
+    const getServers = () => (catalog ??= deps.getAccessibleMCPServers(user.id, user.role));
+    const requirement = async (child?: Agent) => {
+      const turn = await getTurnTargets(req, deps.getAgent, getServers, check, child);
+      let required = turn.mcp;
+      if (endpoints && (needsHeader || child)) {
+        for (const target of turn.targets) {
+          if (required === 'id_token') break;
+          required = headerCredential(getTargetHeaders(endpoints, target), !!queued) ?? required;
+        }
+      }
+      return required;
+    };
+
+    const ready = (required: TokenPreference) => {
+      const current = extractOpenIDTokenInfo(user);
+      return isOpenIDTokenValid(current) && (required !== 'id_token' || isIdTokenCurrent(current));
+    };
+    const hydrate = async (required: TokenPreference) => {
+      if (!queued) {
+        const error = await refreshSessionAccessToken({
+          req,
+          res,
+          user,
+          createOpenIDSessionTokenProvider: deps.createOpenIDSessionTokenProvider,
+          logMessage: '[refreshOpenIDToken] OpenID session refresh failed before the model request',
+          reauthMessage: REAUTH_MESSAGE,
+        });
+        if (error) throw error;
+        return;
+      }
+
+      let tokens;
+      try {
+        tokens = await queued();
+        // Access and ID tokens can expire independently. Only renew an ID token a template needs.
+        if (
+          required === 'id_token' &&
+          tokens &&
+          !isIdTokenCurrent(extractOpenIDTokenInfo({ provider: 'openid', federatedTokens: tokens }))
+        ) {
+          tokens = await queued({ forceRefresh: true });
+        }
+      } catch (error) {
+        logger.warn(
+          '[refreshOpenIDToken] OpenID session refresh failed before the model request',
+          getSafeErrorMetadata(error),
+        );
+        if (isRetryableOboExchangeError(error)) {
+          throw new MCPAuthenticationRefreshError(error);
+        }
+        const failure = new QueuedReauthRequiredError(REAUTH_MESSAGE);
+        failure.cause = error;
+        throw failure;
+      }
+
+      if (tokens?.access_token) {
+        user.federatedTokens = {
+          access_token: tokens.access_token,
+          id_token: tokens.id_token,
+          expires_at: tokens.expires_at,
+        };
+      }
+      if (!ready(required)) {
+        throw new QueuedReauthRequiredError(REAUTH_MESSAGE);
+      }
+    };
+
+    if (queued && check) {
+      // Siblings share the request user. Serialize snapshot updates so an older access-only
+      // read cannot overwrite a newer ID-token renewal. OBO always calls the live provider.
+      let pending = Promise.resolve();
+      bindUpstreamTokens(req, user.id, queued, async (child) => {
+        const required = await requirement(child);
+        if (!required) return;
+        const ensure = async () => {
+          if (!ready(required)) await hydrate(required);
+        };
+        // A failed sibling reports its own error and leaves later attempts free to retry.
+        pending = pending.then(ensure, ensure);
+        return pending;
+      });
+    }
+    try {
+      const required = await requirement();
+      if (required) await hydrate(required);
+    } catch (error) {
+      if (error instanceof QueuedReauthRequiredError) {
+        res.status(error.statusCode).json({ code: error.code, message: error.message });
+        return;
+      }
+      return next(error);
+    }
+    next();
+  };
+}
+
+export type SpeechOpenIDRefreshTarget = 'tts' | 'stt';
+
+export interface SpeechOpenIDTokenRefreshDeps
+  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'> {
+  target: SpeechOpenIDRefreshTarget;
+}
+
+export interface UploadSpeechOpenIDRefreshParams
+  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'> {
+  req: ServerRequest;
+  res: Response;
+  endpoint?: string;
+  toolResource?: string;
+  ocrConfigured: boolean;
+  ragConfigured: boolean;
+}
+
+function speechSchemaNeedsOpenIDAccessToken(
+  schema: { apiKey?: string; headers?: Record<string, string | undefined> } | undefined,
+  contentType: string,
+): boolean {
+  if (schema?.headers == null) {
+    return false;
+  }
+  const apiKey = schema.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
+  const providerHeaders: Record<string, string> = {
+    'Content-Type': contentType,
+    ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+  };
+  const effective = filterUnshadowedHeaders(providerHeaders, schema.headers);
+  return needsOpenIDAccessToken(effective);
+}
+
+/**
+ * Refreshes the user's OpenID access token before a speech (TTS/STT) request
+ * when the configured OpenAI-compatible speech headers require `{{LIBRECHAT_OPENID_ACCESS_TOKEN}}`.
+ */
+export function createSpeechOpenIDTokenRefresh({
+  createOpenIDSessionTokenProvider,
+  target,
+}: SpeechOpenIDTokenRefreshDeps) {
+  return async function refreshSpeechOpenIDToken(
+    req: ServerRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    if (req.method !== 'POST') {
+      return next();
+    }
+    const user = req.user;
+    const speech = req.config?.speech;
+    if (user == null || speech == null || req.authStrategy !== 'openidJwt') {
+      return next();
+    }
+    const needsToken =
+      target === 'tts'
+        ? speechSchemaNeedsOpenIDAccessToken(speech.tts?.openai, 'application/json')
+        : speechSchemaNeedsOpenIDAccessToken(speech.stt?.openai, 'multipart/form-data');
+    if (!needsToken) {
       return next();
     }
     const tokenInfo = extractOpenIDTokenInfo(user);
     if (tokenInfo == null || isOpenIDTokenValid(tokenInfo)) {
       return next();
     }
-    let targets: Target[];
-    try {
-      targets = await getTurnTargets(req, getAgent);
-    } catch (error) {
-      return next(error);
-    }
-    if (!targets.some((target) => needsOpenIDAccessToken(getTargetHeaders(endpoints, target)))) {
-      return next();
-    }
 
-    let tokens;
-    try {
-      tokens = await createOpenIDSessionTokenProvider({
-        req,
-        res,
-        user,
-        tokenPreference: 'access_token',
-      })();
-    } catch (error) {
-      logger.warn(
-        '[refreshOpenIDToken] OpenID session refresh failed before the model request',
-        getSafeErrorMetadata(error),
-      );
-      const reauthError = new OpenIDReauthRequiredError(REAUTH_MESSAGE);
-      reauthError.cause = error;
+    const reauthError = await refreshSessionAccessToken({
+      req,
+      res,
+      user,
+      createOpenIDSessionTokenProvider,
+      logMessage:
+        '[refreshSpeechOpenIDToken] OpenID session refresh failed before the speech request',
+      reauthMessage: SPEECH_REAUTH_MESSAGE,
+    });
+    if (reauthError) {
+      if (req.file?.path) {
+        await fs.promises.unlink(req.file.path).catch(() => undefined);
+      }
       return next(reauthError);
-    }
-
-    if (tokens?.access_token) {
-      user.federatedTokens = {
-        access_token: tokens.access_token,
-        id_token: tokens.id_token ?? user.federatedTokens?.id_token,
-        refresh_token: tokens.refresh_token ?? user.federatedTokens?.refresh_token,
-        expires_at: tokens.expires_at,
-      };
-    }
-    if (!isOpenIDTokenValid(extractOpenIDTokenInfo(user))) {
-      return next(new OpenIDReauthRequiredError(REAUTH_MESSAGE));
     }
     next();
   };
+}
+
+/**
+ * Refreshes the user's OpenID access token for a file upload only when upload routing
+ * selects the STT transcription path and OpenAI STT headers require `{{LIBRECHAT_OPENID_ACCESS_TOKEN}}`.
+ * Throws {@link OpenIDReauthRequiredError} if refresh fails so the upload route returns 401 and cleans up.
+ */
+export async function refreshUploadSpeechOpenIDToken({
+  req,
+  res,
+  endpoint,
+  toolResource,
+  ocrConfigured,
+  ragConfigured,
+  createOpenIDSessionTokenProvider,
+}: UploadSpeechOpenIDRefreshParams): Promise<void> {
+  if (toolResource !== EToolResources.context) {
+    return;
+  }
+  const user = req.user;
+  const speech = req.config?.speech;
+  const mimeType = req.file?.mimetype;
+  if (user == null || speech == null || !mimeType || req.authStrategy !== 'openidJwt') {
+    return;
+  }
+  const mergedFileConfig = mergeFileConfig(req.config?.fileConfig);
+  const extractedTextPlan = getUploadExtractedTextPlan({
+    endpoint,
+    toolResource,
+    mimeType,
+    fileConfig: mergedFileConfig,
+    ocrConfigured,
+    ragConfigured,
+  });
+  if (
+    extractedTextPlan === UPLOAD_EXTRACTED_TEXT_PLANS.configuredOCR ||
+    extractedTextPlan === UPLOAD_EXTRACTED_TEXT_PLANS.documentParser
+  ) {
+    return;
+  }
+  const supported = mergedFileConfig.stt?.supportedMimeTypes ?? [];
+  if (!fileConfig.checkType(mimeType, supported)) {
+    return;
+  }
+  if (!speechSchemaNeedsOpenIDAccessToken(speech.stt?.openai, 'multipart/form-data')) {
+    return;
+  }
+  const tokenInfo = extractOpenIDTokenInfo(user);
+  if (tokenInfo == null || isOpenIDTokenValid(tokenInfo)) {
+    return;
+  }
+
+  const reauthError = await refreshSessionAccessToken({
+    req,
+    res,
+    user,
+    createOpenIDSessionTokenProvider,
+    logMessage:
+      '[refreshUploadSpeechOpenIDToken] OpenID session refresh failed before audio transcription',
+    reauthMessage: SPEECH_REAUTH_MESSAGE,
+  });
+  if (reauthError) {
+    throw reauthError;
+  }
 }

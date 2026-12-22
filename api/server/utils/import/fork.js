@@ -4,7 +4,7 @@ const {
   saveCopiedMessage,
   createNativeCopyPreflight,
   createNativeFork,
-  withoutTraceRefs,
+  withoutForkPrivateFields,
   isTemporaryRecord,
   resolveSharedForkSelection,
   createSharedForkAgentAccess,
@@ -56,14 +56,11 @@ function cloneMessagesWithTimestamps(
   const fileScope = forkFileScope(excludeFiles);
   for (const { source, messageId, parentMessageId, createdAt } of entries) {
     const clonedMessage = {
-      ...fileScope.message(withoutTraceRefs(source)),
+      ...fileScope.message(withoutForkPrivateFields(source)),
       messageId,
       parentMessageId,
       createdAt,
     };
-    delete clonedMessage.privateText;
-    delete clonedMessage.privacyRevision;
-    delete clonedMessage.privateTextTokens;
     if (detachSubagentRuntime) {
       delete clonedMessage.subagentTask;
       delete clonedMessage.subagentTranscript;
@@ -280,6 +277,8 @@ function isSameRevision(storedUpdatedAt, clientRevision) {
  * @param {number} [params.targetMessageIndex] - Index, within the shared payload, of the message at the tip of the branch the viewer has active. When set, only the direct path to that message is cloned so the fork continues the branch that was actually shown rather than the newest sibling. An index is used (not id or `createdAt`) because shared ids are re-anonymized per request while `getSharedMessages` returns a deterministic, stable order, so the same index resolves to the same message on the server.
  * @param {string} [params.shareRevision] - `updatedAt` of the payload the viewer is forking from. A shareId now survives an update, so an owner republishing between the GET and the fork would silently shift `targetMessageIndex` onto a different branch; a mismatch is rejected instead of cloning content the viewer never saw.
  * @param {boolean} [params.snapshotFiles] - When `false`, file/attachment metadata is omitted from the cloned messages, mirroring the GET share route so the global shared-file kill switch is honored.
+ * @param {string} [params.projectId] - The chat project the copy is filed in, when the chat was shared with one.
+ * @param {(options: object) => Promise<object | null>} [params.loadSnapshot] - Reads the shared chat; by default the link's.
  * @param {(snapshot: object) => Promise<void>} [params.sharedContentPreflight] - Reapplies current policy to the exact public projection before a legacy shared-file snapshot is persisted.
  * @param {(userId: string, interfaceConfig?: object, filters?: object, legacyPii?: object) => ImportBatchBuilder} [params.builderFactory] - Optional factory function for creating an ImportBatchBuilder instance.
  * @param {(options: object) => Promise<object>} [params.loadAppConfig] - Resolves the app config; injectable for tests. Called inside the requesting user's tenant context so retention policy is read from the viewer's tenant, not the share owner's.
@@ -296,13 +295,15 @@ async function forkSharedConversation({
   shareRevision,
   snapshotFiles,
   sharedContentPreflight,
+  projectId,
+  loadSnapshot = (options) => getSharedForkSnapshot(shareId, shareResourceId, options),
   builderFactory = createImportBatchBuilder,
   loadAppConfig = getAppConfig,
 }) {
   // Mirror the GET share route: when the shared-file snapshot is globally
   // disabled, omit file/attachment metadata so a fork can't persist filenames
   // or share file URLs into the new conversation while file serving is off.
-  const snapshot = await getSharedForkSnapshot(shareId, shareResourceId, {
+  const snapshot = await loadSnapshot({
     snapshotFiles,
     preflight: createNativeCopyPreflight(sharedContentPreflight),
   });
@@ -385,6 +386,7 @@ async function forkSharedConversation({
     const { endpoint, model, preset } = await resolveSharedForkSelection({
       modelSpecs: appConfig?.modelSpecs,
       spec,
+      projectId,
       getDefaultEndpoint: () => resolveImportDefaultEndpoint({ requestUserId, userRole }),
       getDefaultModel: (endpoint) =>
         resolveImportDefaultModel({ endpoint, requestUserId, userRole }),

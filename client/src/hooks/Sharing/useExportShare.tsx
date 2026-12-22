@@ -6,8 +6,10 @@ import { useGetSharedLinkQuery } from 'librechat-data-provider/react-query';
 import type { ReactNode } from 'react';
 import type * as t from '~/common';
 import ExportModal from '~/components/Nav/ExportConversation/ExportModal';
+import { useHasAccess, useLocalize, useProjectsAccess } from '~/hooks';
 import { ShareButton } from '~/components/Conversations/ConvoOptions';
-import { useHasAccess, useLocalize } from '~/hooks';
+import { isTemporaryConversation } from '~/utils/conversation';
+import { useProjectChatStatusQuery } from '~/data-provider';
 import store from '~/store';
 
 export type UseExportShareResult = {
@@ -25,8 +27,10 @@ export type UseExportShareResult = {
  */
 export default function useExportShare({
   isSharedButtonEnabled,
+  isMenuOpen = false,
 }: {
   isSharedButtonEnabled: boolean;
+  isMenuOpen?: boolean;
 }): UseExportShareResult {
   const localize = useLocalize();
   const [showExports, setShowExports] = useState(false);
@@ -52,12 +56,22 @@ export default function useExportShare({
     enabled: exportable && isSharedButtonEnabled,
   });
 
+  const canLink = isSharedButtonEnabled && canCreateSharedLinks;
+  const { canShareChats } = useProjectsAccess();
+  /** Somebody who may neither make links nor share with a project can still end what they shared. */
+  const { data: status } = useProjectChatStatusQuery(conversation?.conversationId ?? '', {
+    enabled: exportable && isMenuOpen && !canLink && !canShareChats,
+  });
+
   const items: t.MenuItemProps[] = [
     {
       label: localize('com_ui_share'),
       onClick: () => setShowShareDialog(true),
       icon: <Share2 className="text-text-secondary size-4" />,
-      show: isSharedButtonEnabled && canCreateSharedLinks,
+      show:
+        canLink ||
+        (canShareChats && !isTemporaryConversation(conversation)) ||
+        status?.shared != null,
       /** NOTE: THE FOLLOWING PROPS ARE REQUIRED FOR MENU ITEMS THAT OPEN DIALOGS */
       hideOnClick: false,
       ref: shareButtonRef,
@@ -89,6 +103,7 @@ export default function useExportShare({
         />
         <ShareButton
           triggerRef={shareButtonRef}
+          links={canLink}
           conversationId={conversation.conversationId ?? ''}
           open={showShareDialog}
           onOpenChange={setShowShareDialog}

@@ -19,7 +19,8 @@ const {
   findShadowedServerNames,
   redactServerSecrets,
   sanitizeMcpIconPath,
-  redactAllServerSecrets,
+  listMCPServers,
+  violatesOboLockdown,
   createMCPServerAuditor,
   settleMCPCommit,
   getMCPErrorResponse,
@@ -32,13 +33,13 @@ const {
   ResourceType,
   PermissionBits,
   PermissionTypes,
-  MCP_USER_INPUT_FIELDS,
   MCPServerUserInputSchema,
   resolveMCPAppsPolicy,
 } = require('librechat-data-provider');
 const {
   resolveConfigServers,
   resolveMcpConfigNames,
+  resolveMcpConfigSnapshot,
   resolveAllMcpConfigs,
 } = require('~/server/services/MCP');
 const { loadMCPServerCatalogs } = require('~/server/services/Tools/mcp');
@@ -358,11 +359,16 @@ const getMCPServersList = async (req, res) => {
       return res.status(401).json({ message: 'Unauthorized' });
     }
 
-    const serverConfigs = await resolveAllMcpConfigs(userId, req.user);
-    const canEditByServer = await computeCanEditByServer(req, serverConfigs, {
-      skipCapabilityWithoutDbIds: true,
+    const { servers, config } = await resolveMcpConfigSnapshot(userId, req.user);
+    const response = await listMCPServers(servers, {
+      enabled: config?.interfaceConfig?.mcpServers?.contacts,
+      computeCanEdit: (configs) =>
+        computeCanEditByServer(req, configs, { skipCapabilityWithoutDbIds: true }),
+      getFirstOwnerIdsByResource: db.getFirstOwnerIdsByResource,
+      findOwnerContactUsers: db.findOwnerContactUsers,
+      logger,
     });
-    return res.json(redactAllServerSecrets(serverConfigs, { canEditByServer }));
+    return res.json(response);
   } catch (error) {
     logger.error('[getMCPServersList]', error);
     res.status(500).json({ error: error.message });
@@ -381,39 +387,6 @@ function configHasObo(parsedConfig) {
     'obo' in parsedConfig &&
     parsedConfig.obo != null
   );
-}
-
-/**
- * Fields a user without `CONFIGURE_OBO` may modify on an OBO server (allowlist).
- * Any field not on this list is locked: changes to it (add, modify, or remove)
- * require the permission. Allowlisting is fail-closed — when upstream introduces
- * a new MCP server config field, it lands in the locked set by default until
- * explicitly opted in here. Anything that could redirect the OBO token flow
- * (`url`, `proxy`, `headers`), change scopes (`obo`), or reroute auth (`oauth`,
- * `apiKey`, `customUserVars`) MUST stay locked.
- */
-const OBO_USER_EDITABLE_FIELDS = new Set(['title', 'description', 'iconPath']);
-
-/**
- * Returns true when any non-allowlisted user-input field differs between the
- * existing server config and the new payload. Treats add, remove, and modify
- * as changes (stable JSON compare, with absence on either side counting as a
- * change unless both sides are absent). The comparison surface is
- * `MCP_USER_INPUT_FIELDS` (schema-derived from `MCPServerUserInputSchema`),
- * so new fields on the schema are picked up automatically and stay locked
- * by default until added to the allowlist above.
- */
-function violatesOboLockdown(existingConfig, newConfig) {
-  for (const field of MCP_USER_INPUT_FIELDS) {
-    if (OBO_USER_EDITABLE_FIELDS.has(field)) continue;
-    const existing = existingConfig?.[field];
-    const next = newConfig?.[field];
-    if (existing === undefined && next === undefined) continue;
-    if (JSON.stringify(existing) !== JSON.stringify(next)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 async function callerCanConfigureObo(req) {
@@ -554,7 +527,7 @@ const updateMCPServerController = async (req, res) => {
 
     /**
      * On an existing OBO server, lock down every user-input field except the
-     * cosmetic allowlist (title, description, iconPath) for callers without
+     * cosmetic allowlist for callers without
      * CONFIGURE_OBO. This closes the OBO redirect vector — without it, a user
      * with UPDATE could change `url` (or `proxy`/`headers`/`customUserVars`)
      * to point OBO-minted tokens at an attacker-controlled endpoint. Adds,

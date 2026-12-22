@@ -516,3 +516,20 @@ describe('createLocalRefreshHandler required enrollment', () => {
     );
   });
 });
+
+describe('local refresh of a banned account', () => {
+  it.each([
+    ['refuses a banned account', true, 401],
+    ['refreshes an account that is not banned', false, 200],
+  ])('%s', async (_label, banned, status) => {
+    const userId = await createUser();
+    const { refreshToken } = await methods.createSession(userId);
+    const isBanned = jest.fn().mockResolvedValue(banned);
+
+    const sent = await refresh(createDeps({ isBanned }), refreshToken);
+
+    expect(isBanned).toHaveBeenCalledWith(userId);
+    expect(sent.status).toBe(status);
+    expect(accessToken(sent) == null).toBe(banned);
+  });
+});

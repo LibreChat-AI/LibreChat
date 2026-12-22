@@ -10,6 +10,7 @@ import {
   isTemporaryRecord,
   isTemporaryTurn,
 } from './retention';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 describe('applyForcedRetention', () => {
   const conversationId = 'conversation-1';
@@ -231,7 +232,7 @@ describe('resolveResumableRetention', () => {
     expect(
       resolveResumableRetention(
         {
-          _agentEventBindingRetention: { isTemporary: false, expiredAt: deadline },
+          ...asTurn({ retention: { isTemporary: false, expiredAt: deadline } }),
           resolvedConversation: { expiredAt: new Date('2031-01-01T00:00:00.000Z') },
           config: { interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } },
         },

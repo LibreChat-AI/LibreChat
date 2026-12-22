@@ -1,0 +1,1281 @@
+import { Constants } from 'librechat-data-provider';
+import { MemoryScope } from 'librechat-data-provider';
+import type { TurnContextDb, TurnContextRequest } from './prepare';
+import type { ContextEntry } from './registry';
+import {
+  scopeRunContext,
+  prepareTurnContext,
+  withContextAnchorSelect,
+  withContextAnchorRead,
+  applyTurnContextToAgents,
+  storePendingContextAnchor,
+} from './prepare';
+import {
+  ResumeMemoryAccessError,
+  applyResumedTurnContext,
+  prepareResumedTurnContext,
+} from './resume';
+import { ContextPartKeys, contributeContext } from '../systemParts';
+import { createHistoryPrompt } from '../historyPrompt';
+import { readConversationAnchor } from './anchor';
+import * as toolGroupTools from './tools';
+
+const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
+const ANCHOR: ContextEntry[] = [{ key: 'project', value: 'Anchored project.' }];
+
+const history = (extra: Record<string, unknown> = {}) => [
+  { messageId: 'u1', isCreatedByUser: true },
+  { messageId: 'a1', isCreatedByUser: false },
+  { messageId: 'u2', isCreatedByUser: true, ...extra },
+];
+
+const request = (overrides: Partial<TurnContextRequest> = {}): TurnContextRequest => ({
+  user: { id: 'user-1' },
+  config: ON,
+  ...overrides,
+});
+
+const agent = () => ({
+  provider: 'openAI',
+  dynamicToolContextMap: { web_search: '# `web_search` Runtime Context' },
+});
+
+const renderAll = (
+  prepared: Awaited<ReturnType<typeof prepareTurnContext>>,
+  messages: ReturnType<typeof history>,
+) =>
+  messages.map((message, i) =>
+    message.isCreatedByUser ? prepared?.ledger.lines(message, i)?.join('\n') : undefined,
+  );
+
+describe('prepareTurnContext', () => {
+  const run = (
+    req: TurnContextRequest,
+    opts = {},
+    messages = history(),
+    extra: Partial<Parameters<typeof prepareTurnContext>[0]> = {},
+  ) =>
+    prepareTurnContext({
+      req,
+      agent: agent(),
+      messages,
+      opts,
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+      ...extra,
+    });
+
+  it('stores the net change on the sent user message once the history pass renders it', async () => {
+    const req = request();
+    const messages = history();
+    const prepared = await run(req, {}, messages);
+    expect(req.turnContextUpdates).toBeUndefined();
+    renderAll(prepared, messages);
+    expect(prepared?.plan.currentEntries?.map(({ key }) => key)).toContain('runtime:web_search');
+    expect(req.turnContextUpdates).toEqual({
+      messageId: 'u2',
+      entries: prepared?.plan.currentEntries,
+    });
+    expect(prepared?.pin).toEqual({ messageId: null, withheld: ['memory'] });
+  });
+
+  it('persists an empty update list on sends with no changes so regeneration replays the original turn', async () => {
+    const req = request();
+    const firstTurn = [{ messageId: 'u1', isCreatedByUser: true }];
+    const opened = await run(req, {}, firstTurn, {
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(null) },
+    });
+    renderAll(opened, firstTurn);
+    expect(req.turnContextUpdates).toEqual({ messageId: 'u1', entries: [] });
+
+    /** Live context changes before regenerating u1: the persisted `[]` distinguishes
+     *  a ledgered turn with no changes from a legacy turn without ledger metadata. */
+    const regenReq = request();
+    const edited = {
+      ...agent(),
+      dynamicToolContextMap: { web_search: '# Updated `web_search` Runtime Context' },
+    };
+    const regenerated = await prepareTurnContext({
+      req: regenReq,
+      agent: edited,
+      messages: firstTurn,
+      opts: { isRegenerate: true },
+      reusedUserMessage: { id: 'u1', contextUpdates: [] },
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(opened?.plan.anchor ?? null) },
+    });
+    const texts = renderAll(regenerated, firstTurn);
+    expect(texts).toEqual([undefined]);
+    expect(regenReq.turnContextUpdates).toBeUndefined();
+    expect(regenerated?.plan.currentEntries).toBeUndefined();
+  });
+
+  it('renders the stored updates of the message a regeneration repeats and writes nothing', async () => {
+    const stored = [{ key: 'project', value: 'Regenerated project.' }];
+    const req = request();
+    const messages = history();
+    const prepared = await run(req, { isRegenerate: true }, messages, {
+      reusedUserMessage: { id: 'u2', contextUpdates: stored },
+    });
+    const texts = renderAll(prepared, messages);
+    expect(texts[2]).toBe('Project guidance (replaces any earlier version):\nRegenerated project.');
+    expect(req.turnContextUpdates).toBeUndefined();
+    expect(prepared?.plan.currentEntries).toBeUndefined();
+  });
+
+  it('pins the anchor itself on the job while the segment it opened may not be stored yet', async () => {
+    const prepared = await run(request(), {}, history(), {
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(null) },
+    });
+    expect(prepared?.pending).toEqual({
+      messageId: null,
+      conversationId: 'c1',
+      anchor: prepared?.plan.anchor,
+    });
+    expect(prepared?.pin).toEqual({
+      messageId: null,
+      withheld: ['memory'],
+      anchor: prepared?.plan.anchor,
+    });
+  });
+
+  it('renders the sent message after retrieval when it is deferred', async () => {
+    const req = request();
+    const messages = history();
+    const prepared = await run(req, {}, messages, { deferCurrent: true });
+    expect(prepared?.ledger.deferredIndex).toBe(2);
+    prepared?.ledger.setRetrievedContext?.('Passage 7919\n');
+    expect(prepared?.ledger.lines(messages[2], 2)).toContain('Passage 7919');
+    expect(req.turnContextUpdates?.entries).toContainEqual({ key: 'rag', value: 'Passage 7919' });
+    expect(prepared?.plan.ragTexts).toEqual(['Passage 7919']);
+  });
+
+  it('re-emits effective context on the current turn when earlier update messages are pruned from the window', async () => {
+    const updatedProject = 'Updated project.';
+    const turnAgent: { provider: string; additional_instructions?: string } = {
+      provider: 'openAI',
+    };
+    contributeContext(turnAgent, ContextPartKeys.project, updatedProject);
+
+    const messages = [
+      { messageId: 'u1', isCreatedByUser: true, contextUpdates: [] },
+      { messageId: 'a1', isCreatedByUser: false },
+      {
+        messageId: 'u2',
+        isCreatedByUser: true,
+        contextUpdates: [{ key: ContextPartKeys.project, value: updatedProject }],
+      },
+      { messageId: 'a2', isCreatedByUser: false },
+      { messageId: 'u3', isCreatedByUser: true },
+    ];
+    /** Large window: u2 stays retained, so u3 emits no duplicate project update. */
+    const unprunedReq = request();
+    const unpruned = await prepareTurnContext({
+      req: unprunedReq,
+      agent: turnAgent,
+      messages,
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 10000,
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    unpruned?.ledger.setTokenCounts?.({ 0: 10, 1: 10, 2: 20, 3: 500, 4: 10 });
+    const unprunedLines = renderAll(unpruned, messages);
+    expect(unprunedLines[4]).toBeUndefined();
+    expect(unprunedReq.turnContextUpdates).toEqual({ messageId: 'u3', entries: [] });
+
+    /** Tight window: a2 pushes u2 outside the retained budget, so u3 restates Updated project. */
+    const prunedReq = request();
+    const pruned = await prepareTurnContext({
+      req: prunedReq,
+      agent: turnAgent,
+      messages,
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 400,
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    pruned?.ledger.setTokenCounts?.({ 0: 10, 1: 10, 2: 20, 3: 500, 4: 10 });
+    const prunedLines = renderAll(pruned, messages);
+    expect(prunedLines[4]).toContain(updatedProject);
+    expect(prunedReq.turnContextUpdates).toEqual({
+      messageId: 'u3',
+      entries: [{ key: ContextPartKeys.project, value: updatedProject }],
+    });
+
+    /** Turn 4: u2 is still pruned while u3 stays retained, so u3 MUST replay its persisted
+     *  restatement and u4 emits no redundant update. */
+    const turn4Messages = [
+      ...messages.slice(0, 4),
+      {
+        messageId: 'u3',
+        isCreatedByUser: true,
+        contextUpdates: prunedReq.turnContextUpdates?.entries,
+      },
+      { messageId: 'a3', isCreatedByUser: false },
+      { messageId: 'u4', isCreatedByUser: true },
+    ];
+    const turn4Req = request();
+    const turn4 = await prepareTurnContext({
+      req: turn4Req,
+      agent: turnAgent,
+      messages: turn4Messages,
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 400,
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    turn4?.ledger.setTokenCounts?.({ 0: 10, 1: 10, 2: 20, 3: 500, 4: 20, 5: 20, 6: 10 });
+    const turn4Lines = renderAll(turn4, turn4Messages);
+    expect(turn4Lines[4]).toContain(updatedProject);
+    expect(turn4Lines[6]).toBeUndefined();
+    expect(turn4Req.turnContextUpdates).toEqual({ messageId: 'u4', entries: [] });
+  });
+
+  it('marks pin.hasMemoryUpdates when a turn renders memory updates in message history', async () => {
+    const req = request();
+    const messages = history();
+    const prepared = await prepareTurnContext({
+      req,
+      agent: agent(),
+      messages,
+      conversationId: 'c1',
+      memories: Promise.resolve({ withoutKeys: 'tea: yes' }),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    renderAll(prepared, messages);
+    expect(prepared?.pin.hasMemoryUpdates).toBe(true);
+  });
+
+  it('prepares nothing, synchronously and reading no anchor, without stableContext or for a warm actor', () => {
+    const getConvoContextAnchor = jest.fn();
+    const off = run(request({ config: {} }), {}, history(), { db: { getConvoContextAnchor } });
+    const warm = run(request(), {}, history(), {
+      db: { getConvoContextAnchor },
+      continuation: 'warm',
+    });
+    expect(off).toBeUndefined();
+    expect(warm).toBeUndefined();
+    expect(getConvoContextAnchor).not.toHaveBeenCalled();
+  });
+});
+
+describe('prepareTurnContext memory', () => {
+  const EMPTY = { withKeys: '', withoutKeys: '' };
+  const anchored = async ({
+    memories,
+    inlineTools = false,
+  }: {
+    memories?: { withKeys?: string; withoutKeys?: string };
+    inlineTools?: boolean;
+  }) => {
+    const primary = { ...agent(), ...(inlineTools ? { memoryToolsRegistered: true } : {}) };
+    const prepared = await prepareTurnContext({
+      req: request({ config: ON }),
+      agent: primary,
+      messages: history(),
+      memories: Promise.resolve(memories),
+      conversationId: 'c1',
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(null) },
+    });
+    return prepared?.plan.anchor?.find(({ key }) => key === 'memory')?.value;
+  };
+
+  it('anchors no memory notice for an agent that cannot use memory while the store is empty', async () => {
+    expect(await anchored({ memories: EMPTY })).toBeUndefined();
+    expect(await anchored({ memories: EMPTY, inlineTools: true })).toBeDefined();
+  });
+
+  it('keeps the retrieved context and the shared memory out of the tail of conversation agents', async () => {
+    const primary = { ...agent(), memoryToolsRegistered: true };
+    const handoff = { ...agent(), memoryToolsRegistered: true };
+    const isolated = { ...agent() };
+    const prepared = await prepareTurnContext({
+      req: request(),
+      agent: primary,
+      agents: [handoff],
+      messages: history(),
+      memories: Promise.resolve(undefined),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    const live = { rag: 'Passage', memory: 'Memory', agentFiles: 'Files' };
+    expect(scopeRunContext(prepared, handoff, live)).toEqual({
+      rag: undefined,
+      memory: undefined,
+      agentFiles: 'Files',
+    });
+    expect(scopeRunContext(prepared, isolated, live)).toEqual(live);
+    expect(scopeRunContext(undefined, handoff, live)).toBe(live);
+  });
+});
+
+describe('readConversationAnchor', () => {
+  it('uses the conversation the ingress read, without a read of its own', async () => {
+    const getConvoContextAnchor = jest.fn();
+    const anchor = await readConversationAnchor({
+      req: request({ resolvedConversation: { contextAnchor: ANCHOR } }),
+      conversationId: 'c1',
+      db: { getConvoContextAnchor },
+    });
+    expect(anchor).toEqual(ANCHOR);
+    expect(getConvoContextAnchor).not.toHaveBeenCalled();
+  });
+});
+
+describe('withContextAnchorSelect', () => {
+  it('adds the anchor to a conversation read only with stableContext', () => {
+    expect(withContextAnchorSelect(ON, '-messages')).toBe('-messages +contextAnchor');
+    expect(withContextAnchorSelect(ON)).toBe('+contextAnchor');
+    expect(withContextAnchorSelect({}, '-messages')).toBe('-messages');
+    expect(withContextAnchorSelect(undefined)).toBeUndefined();
+  });
+});
+
+describe('withContextAnchorRead', () => {
+  it('adds the anchor to the getConvo options only with stableContext', () => {
+    const options = { omitMessages: true };
+    expect(withContextAnchorRead(ON, options)).toEqual({ omitMessages: true, contextAnchor: true });
+    expect(withContextAnchorRead(ON)).toEqual({ contextAnchor: true });
+    expect(withContextAnchorRead({}, options)).toBe(options);
+    expect(withContextAnchorRead(undefined)).toBeUndefined();
+  });
+});
+
+describe('prepareResumedTurnContext', () => {
+  const resume = (
+    pin: Parameters<typeof prepareResumedTurnContext>[0]['pin'],
+    db: Parameters<typeof prepareResumedTurnContext>[0]['db'],
+    req = request(),
+  ) => prepareResumedTurnContext({ req, agent: agent(), conversationId: 'c1', pin, db });
+
+  it('renders the pinned anchor of a segment the paused turn opened, with no read', async () => {
+    const getConvoContextAnchor = jest.fn();
+    const getMessages = jest.fn();
+    const resumed = await resume(
+      { messageId: null, withheld: [], anchor: ANCHOR },
+      { getConvoContextAnchor, getMessages },
+    );
+    expect(resumed?.block).toBe('Anchored project.');
+    expect(resumed?.pending).toEqual({ messageId: null, conversationId: 'c1', anchor: ANCHOR });
+    expect(getConvoContextAnchor).not.toHaveBeenCalled();
+    expect(getMessages).not.toHaveBeenCalled();
+  });
+
+  it('reads a stored anchor once, from the conversation the resume read or the summary message', async () => {
+    const getMessages = jest.fn().mockResolvedValue([{ contextAnchor: ANCHOR }]);
+    const fromConversation = await resume(
+      { messageId: null, withheld: [] },
+      { getMessages },
+      request({ resolvedConversation: { contextAnchor: ANCHOR } }),
+    );
+    expect(fromConversation?.block).toBe('Anchored project.');
+    expect(getMessages).not.toHaveBeenCalled();
+
+    const fromSummary = await resume({ messageId: 'a1', withheld: [] }, { getMessages });
+    expect(fromSummary?.block).toBe('Anchored project.');
+    expect(fromSummary?.pending).toBeUndefined();
+    expect(getMessages).toHaveBeenCalledTimes(1);
+    expect(getMessages).toHaveBeenCalledWith(
+      { conversationId: 'c1', user: 'user-1', messageId: 'a1' },
+      'messageId contextAnchor',
+    );
+  });
+
+  it('keeps memory withheld at the pause out of the resumed prompt and its inspection', async () => {
+    const anchor = [...ANCHOR, { key: 'memory', value: 'Likes tea.' }];
+    const resumed = await resume({ messageId: null, withheld: ['memory'], anchor }, {});
+    expect(resumed?.block).toBe('Anchored project.');
+    expect(resumed?.memoryTexts).toEqual([]);
+    const shown = await resume({ messageId: null, withheld: [], anchor }, {});
+    expect(shown?.memoryTexts).toEqual(['Likes tea.']);
+  });
+
+  it('withholds pinned memory on resume when memory authorization was revoked while paused', async () => {
+    const anchor = [...ANCHOR, { key: 'memory', value: 'Likes tea.' }];
+    const revoked = await prepareResumedTurnContext({
+      req: request(),
+      agent: agent(),
+      conversationId: 'c1',
+      pin: { messageId: null, withheld: [], anchor },
+      db: {},
+      canUseMemories: jest.fn().mockResolvedValue(false),
+    });
+    expect(revoked?.block).toBe('Anchored project.');
+    expect(revoked?.memoryBlock).toBe('');
+    expect(revoked?.memoryTexts).toEqual([]);
+
+    const errored = await prepareResumedTurnContext({
+      req: request(),
+      agent: agent(),
+      conversationId: 'c1',
+      pin: { messageId: null, withheld: [], anchor },
+      db: {},
+      canUseMemories: jest.fn().mockRejectedValue(new Error('role lookup failed')),
+    });
+    expect(errored?.block).toBe('Anchored project.');
+    expect(errored?.memoryTexts).toEqual([]);
+  });
+
+  it('refuses resume when checkpointed history carries memory updates and access was revoked, even without anchored memory', async () => {
+    await expect(
+      prepareResumedTurnContext({
+        req: request(),
+        agent: agent(),
+        conversationId: 'c1',
+        pin: { messageId: null, withheld: [], anchor: ANCHOR, hasMemoryUpdates: true },
+        db: {},
+        canUseMemories: jest.fn().mockResolvedValue(false),
+      }),
+    ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
+
+    await expect(
+      prepareResumedTurnContext({
+        req: request(),
+        agent: agent(),
+        conversationId: 'c1',
+        pin: { messageId: null, withheld: [], hasMemoryUpdates: true },
+        db: {},
+        canUseMemories: jest.fn().mockRejectedValue(new Error('role lookup failed')),
+      }),
+    ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
+    await expect(
+      prepareResumedTurnContext({
+        req: request({ config: {} }),
+        agent: agent(),
+        conversationId: 'c1',
+        pin: { messageId: null, withheld: [], hasMemoryUpdates: true },
+        db: {},
+        canUseMemories: jest.fn().mockResolvedValue(false),
+      }),
+    ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
+  });
+
+  it('inspects checkpointed memory updates against the resume memory PII policy even when the anchor is clean', async () => {
+    const pii = {
+      starterPatterns: [],
+      customPatterns: [{ id: 'secret', label: 'secret', regex: 'secret-delta' }],
+    };
+    const memoryAnchor: ContextEntry[] = [
+      ...ANCHOR,
+      { key: 'memory', value: 'Existing memory:\n- harmless' },
+    ];
+    const req = request({
+      config: {
+        ...ON,
+        memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
+      },
+    });
+    const prepared = await prepareTurnContext({
+      req,
+      agent: agent(),
+      messages: [
+        { messageId: 'u1', isCreatedByUser: true },
+        { messageId: 'a1', isCreatedByUser: false },
+        { messageId: 'u2', isCreatedByUser: true },
+      ],
+      conversationId: 'c1',
+      memories: Promise.resolve({ withoutKeys: 'harmless\nsecret-delta' }),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(memoryAnchor) },
+    });
+    prepared?.ledger.lines({ messageId: 'u1', isCreatedByUser: true }, 0);
+    prepared?.ledger.lines({ messageId: 'u2', isCreatedByUser: true }, 2);
+
+    expect(prepared?.pin.hasMemoryUpdates).toBe(true);
+    expect(prepared?.pin.memoryUpdates?.join('\n')).toContain('secret-delta');
+
+    const stricterReq = {
+      ...request(),
+      config: { ...ON, filters: { memories: { pii } } },
+    };
+    await expect(
+      prepareResumedTurnContext({
+        req: stricterReq,
+        agent: agent(),
+        conversationId: 'c1',
+        pin: prepared?.pin,
+        db: { getConvoContextAnchor: jest.fn().mockResolvedValue(memoryAnchor) },
+        canUseMemories: jest.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toMatchObject({ name: 'ContentFilterError' });
+
+    /** Still enforced when the anchor is gone or stableContext was disabled while paused. */
+    await expect(
+      prepareResumedTurnContext({
+        req: { ...request(), config: { filters: { memories: { pii } } } },
+        agent: agent(),
+        conversationId: 'c1',
+        pin: prepared?.pin,
+        db: {},
+        canUseMemories: jest.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toMatchObject({ name: 'ContentFilterError' });
+  });
+
+  it('keeps memory out of shared transcript updates when a peer agent uses another memory partition', async () => {
+    const primary = {
+      id: 'agent-a',
+      provider: 'openAI',
+      memory_scope: MemoryScope.agent,
+      contextParts: {
+        [ContextPartKeys.project]: 'Anchored project.',
+        [ContextPartKeys.memory]: 'Primary live partition A.',
+      },
+    };
+    const peer = {
+      id: 'agent-b',
+      provider: 'openAI',
+      memory_scope: MemoryScope.agent,
+      contextParts: { [ContextPartKeys.memory]: 'Peer live partition B.' },
+    };
+    const memoryAnchor: ContextEntry[] = [
+      ...ANCHOR,
+      { key: 'memory', value: 'Anchored partition A.' },
+    ];
+    const msgs = [
+      {
+        messageId: 'u1',
+        isCreatedByUser: true,
+        contextUpdates: [{ key: 'memory', value: '+Old partition A memory.' }],
+      },
+      { messageId: 'a1', isCreatedByUser: false },
+      { messageId: 'u2', isCreatedByUser: true },
+    ];
+    const req = request({
+      config: {
+        ...ON,
+        memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
+      },
+    });
+    const prepared = await prepareTurnContext({
+      req,
+      agent: primary,
+      agents: [peer],
+      messages: msgs,
+      conversationId: 'c1',
+      memories: Promise.resolve({ withoutKeys: 'New partition A memory.' }),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(memoryAnchor) },
+    });
+
+    expect(prepared?.keepLiveMemory).toBe(true);
+    expect(prepared?.sharesMemory(peer)).toBe(false);
+    expect(prepared?.pin.keepLiveMemory).toBe(true);
+    expect(renderAll(prepared, msgs)).toEqual([undefined, undefined, undefined]);
+    expect(req.turnContextUpdates?.entries.some((e) => e.key === ContextPartKeys.memory)).toBe(
+      false,
+    );
+
+    applyTurnContextToAgents(prepared);
+    expect(primary.contextParts[ContextPartKeys.memory]).toBe('Primary live partition A.');
+    expect(peer.contextParts[ContextPartKeys.memory]).toBe('Peer live partition B.');
+  });
+
+  it('counts deferred stored RAG updates before computing retained history so pruned updates are restated', async () => {
+    const memoryAnchor: ContextEntry[] = [
+      ...ANCHOR,
+      { key: 'memory', value: 'Existing memory:\n- initial' },
+    ];
+    const largeRag = 'R'.repeat(600);
+    const msgs = [
+      { messageId: 'u0', isCreatedByUser: true, text: 'hi' },
+      { messageId: 'a0', isCreatedByUser: false, text: 'ok' },
+      {
+        messageId: 'u1',
+        isCreatedByUser: true,
+        text: 'save',
+        contextUpdates: [{ key: 'memory', value: '+Remember Mars' }],
+      },
+      { messageId: 'a1', isCreatedByUser: false, text: 'saved' },
+      {
+        messageId: 'u2',
+        isCreatedByUser: true,
+        text: 'search',
+        contextUpdates: [{ key: 'rag', value: largeRag }],
+      },
+      { messageId: 'a2', isCreatedByUser: false, text: 'done' },
+      { messageId: 'u3', isCreatedByUser: true, text: 'recall' },
+    ];
+    const req = request({
+      config: {
+        ...ON,
+        memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
+      },
+    });
+    const prepared = await prepareTurnContext({
+      req,
+      agent: { provider: 'openAI' },
+      messages: msgs,
+      conversationId: 'c1',
+      maxContextTokens: 120,
+      memories: Promise.resolve({ withoutKeys: 'initial\nRemember Mars' }),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(memoryAnchor) },
+    });
+
+    const countTokens = (message: { content: string | unknown[] }) =>
+      typeof message.content === 'string' ? Math.ceil(message.content.length / 8) : 0;
+    const historyPrompt = createHistoryPrompt({
+      req: { config: req.config },
+      messages: msgs,
+      agents: [],
+      encoding: 'o200k_base' as never,
+      countTokens: countTokens as never,
+    });
+    const prompt: Array<{ role: string; content: string }> = [];
+    const counts: Record<number, number> = {};
+    msgs.forEach((row, i) => {
+      const formatted = historyPrompt.format(row, i);
+      prompt.push(formatted.message as { role: string; content: string });
+      counts[i] = formatted.prompt;
+    });
+
+    /** Without counting u2's deferred 600-char RAG update, all base messages fit under 120 tokens.
+     *  Counting u2's RAG update before computing retention pushes u1 out of the window so u3 restates it. */
+    historyPrompt.complete(prompt, counts, undefined, prepared?.ledger);
+    expect(prompt[6].content).toContain('Remember Mars');
+  });
+
+  it('propagates operational database errors when reading a pinned resume anchor instead of continuing live', async () => {
+    const dbError = new Error('mongo timeout');
+    await expect(
+      resume(
+        { messageId: 'a1', withheld: [] },
+        { getMessages: jest.fn().mockRejectedValue(dbError) },
+      ),
+    ).rejects.toThrow('mongo timeout');
+    await expect(
+      resume(
+        { messageId: null, withheld: [] },
+        { getConvoContextAnchor: jest.fn().mockRejectedValue(dbError) },
+      ),
+    ).rejects.toThrow('mongo timeout');
+  });
+
+  it('applies the anchor to the agent and returns what is still to store', async () => {
+    const resumed = await resume({ messageId: null, withheld: [], anchor: ANCHOR }, {});
+    const pending = applyResumedTurnContext(resumed, request());
+    expect(resumed?.agent).toMatchObject({ additional_instructions: 'Anchored project.' });
+    expect(pending).toEqual(resumed?.pending);
+    expect(applyResumedTurnContext(undefined, request())).toBeUndefined();
+  });
+
+  it('leaves the prompt live without a pin or stableContext', async () => {
+    expect(await resume(undefined, {})).toBeUndefined();
+    expect(
+      await resume({ messageId: null, withheld: [], anchor: ANCHOR }, {}, request({ config: {} })),
+    ).toBeUndefined();
+  });
+});
+
+describe('storePendingContextAnchor', () => {
+  const db = (stored = true): TurnContextDb => ({
+    setConvoContextAnchor: jest.fn().mockResolvedValue(stored),
+    setMessageContextAnchor: jest.fn().mockResolvedValue(stored),
+  });
+
+  it('stores a conversation anchor and a summary message anchor with their own method', async () => {
+    const methods = db();
+    const conversation = await storePendingContextAnchor({
+      pending: { messageId: null, conversationId: 'c1', anchor: ANCHOR },
+      userId: 'user-1',
+      db: methods,
+    });
+    await storePendingContextAnchor({
+      pending: { messageId: 'a1', conversationId: 'c1', anchor: ANCHOR },
+      userId: 'user-1',
+      db: methods,
+    });
+    expect(conversation).toBeUndefined();
+    expect(methods.setConvoContextAnchor).toHaveBeenCalledWith({
+      user: 'user-1',
+      conversationId: 'c1',
+      anchor: ANCHOR,
+    });
+    expect(methods.setMessageContextAnchor).toHaveBeenCalledWith({
+      user: 'user-1',
+      messageId: 'a1',
+      anchor: ANCHOR,
+    });
+  });
+
+  it('keeps the anchor pending while its conversation does not exist and propagates database errors', async () => {
+    const pending = { messageId: null, conversationId: 'c1', anchor: ANCHOR };
+    expect(await storePendingContextAnchor({ pending, userId: 'user-1', db: db(false) })).toBe(
+      pending,
+    );
+    const failingDb: TurnContextDb = {
+      setConvoContextAnchor: jest.fn().mockRejectedValue(new Error('write failed')),
+      setMessageContextAnchor: jest.fn().mockResolvedValue(true),
+    };
+    await expect(
+      storePendingContextAnchor({ pending, userId: 'user-1', db: failingDb }),
+    ).rejects.toThrow('write failed');
+  });
+});
+
+describe('turnContext tool groups integration (#19022)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const mcpDef = (tool: string, server: string) => ({
+    name: `${tool}${Constants.mcp_delimiter}${server}`,
+    serverName: server,
+    description: `${tool} on ${server}`,
+    parameters: { type: 'object' as const, properties: { q: { type: 'string' as const } } },
+  });
+
+  it('keeps tools and MCP instructions stable across mid-chat toggles, enforces live access, and re-anchors on hidden or removed servers', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const beta = mcpDef('fetch', 'beta');
+    const instructionsByServer: Record<string, string> = {
+      alpha: 'Alpha server rules.',
+      beta: 'Beta server rules.',
+    };
+    const readers = {
+      getServerInstructions: jest.fn(async (servers: string[]) =>
+        Object.fromEntries(
+          servers.filter((s) => s in instructionsByServer).map((s) => [s, instructionsByServer[s]]),
+        ),
+      ),
+      getHiddenServers: jest.fn(async () => new Set<string>()),
+      getAccessibleServers: jest.fn(async () => new Set<string>(['alpha', 'beta'])),
+    };
+
+    // Turn 1: anchor alpha
+    const agent1: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      model_parameters: { promptCache: true },
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true };
+    const ctx1 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agent1 as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers,
+      conversationId: 'c1',
+      db: {},
+    });
+    expect(ctx1).toBeDefined();
+    ctx1!.ledger.lines(m1, 0);
+    expect(scopeRunContext(ctx1, agent1 as never, {}).mcpServers).toEqual([]);
+    applyTurnContextToAgents(ctx1);
+    const conversationAnchor = ctx1!.pending!.anchor;
+    expect(agent1.instructions).toContain('Alpha server rules.');
+    expect(agent1.toolDispatch).toBe(true);
+
+    // Turn 2: disable alpha (still accessible), enable beta
+    const agent2: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      model_parameters: { promptCache: true },
+      instructions: 'Base.',
+      toolDefinitions: [beta],
+      toolRegistry: new Map([[beta.name, beta]]),
+    };
+    const m2 = { messageId: 'u2', isCreatedByUser: true };
+    const ctx2 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent2 as never,
+      messages: [m1, { messageId: 'a1', isCreatedByUser: false }, m2],
+      memories: Promise.resolve(undefined),
+      readers,
+      conversationId: 'c1',
+      db: {},
+    });
+    const updateLines = ctx2!.ledger.lines(m2, 2) ?? [];
+    applyTurnContextToAgents(ctx2);
+
+    expect(ctx2!.metadata).toBeUndefined();
+    expect(agent2.instructions).toContain('Alpha server rules.');
+    expect(agent2.instructions).not.toContain('Beta server rules.');
+    expect(
+      (agent2.toolDefinitions as Array<{ name: string; disabled?: unknown }>).find(
+        (d) => d.name === alpha.name,
+      )?.disabled,
+    ).toEqual({ reason: 'switched off' });
+    expect(
+      (agent2.toolDefinitions as Array<{ name: string; defer_loading?: boolean }>).find(
+        (d) => d.name === beta.name,
+      )?.defer_loading,
+    ).toBe(true);
+    expect(updateLines.join('\n')).toContain('call_tool');
+    expect(updateLines.join('\n')).toContain('Beta server rules.');
+    expect(toolGroupTools.getToolDispatch(agent2 as never)?.canDispatch?.(beta.name)).toBe(true);
+    expect(toolGroupTools.getToolDispatch(agent2 as never)?.canDispatch?.(alpha.name)).toBe(false);
+
+    // Turn 3: alpha removed / access revoked -> re-anchors segment with promptCacheReset and drops alpha
+    readers.getAccessibleServers.mockResolvedValueOnce(new Set(['beta']));
+    const agent3: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      model_parameters: { promptCache: true },
+      instructions: 'Base.',
+      toolDefinitions: [],
+      toolRegistry: new Map(),
+    };
+    const m3 = { messageId: 'u3', isCreatedByUser: true };
+    const ctx3 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent3 as never,
+      messages: [
+        m1,
+        { messageId: 'a1', isCreatedByUser: false },
+        { ...m2, contextUpdates: ctx2!.plan.currentEntries },
+        { messageId: 'a2', isCreatedByUser: false },
+        m3,
+      ],
+      memories: Promise.resolve(undefined),
+      readers,
+      conversationId: 'c1',
+      db: {},
+    });
+    ctx3!.ledger.lines(m3, 4);
+    applyTurnContextToAgents(ctx3);
+
+    expect(ctx3!.metadata).toEqual({ promptCacheReset: ['mcp_hidden'] });
+    expect(ctx3!.pending?.messageId).toBe('u3');
+    expect(agent3.instructions).not.toContain('Alpha server rules.');
+    expect(agent3.toolDefinitions).toEqual([]);
+    expect(toolGroupTools.getToolDispatch(agent3 as never)).toBeUndefined();
+  });
+
+  it('re-plans anchored tools and enforces live access on HITL resume', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const collected = await toolGroupTools.collectToolGroups({
+      agent: { toolDefinitions: [alpha] },
+      getInstructions: async () => ({ alpha: 'Alpha rules.' }),
+    });
+    const anchor = [...collected.groups.entries()].map(([key, { value }]) => ({ key, value }));
+    const agent: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [],
+      toolRegistry: new Map(),
+      accessibleMcpServerNames: ['alpha'],
+    };
+    const resumed = await prepareResumedTurnContext({
+      req: request(),
+      agent: agent as never,
+      conversationId: 'c1',
+      pin: { messageId: null, withheld: [], anchor, dispatch: true },
+      db: {},
+      readers: { getHiddenServers: async () => new Set() },
+    });
+    expect(resumed).toBeDefined();
+    applyResumedTurnContext(resumed, request());
+    expect(
+      (agent.toolDefinitions as Array<{ name: string; disabled?: unknown }>).find(
+        (d) => d.name === alpha.name,
+      )?.disabled,
+    ).toEqual({ reason: 'switched off' });
+    expect(agent.instructions).toContain('Alpha rules.');
+  });
+
+  it('skips tool groups cleanly when installed @librechat/agents has no dispatcher', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(false);
+    const alpha = mcpDef('search', 'alpha');
+    const agent: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true };
+    const ctx = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agent as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      conversationId: 'c1',
+      db: {},
+    });
+    ctx!.ledger.lines(m1, 0);
+    expect(ctx!.tools()).toBeUndefined();
+    expect(scopeRunContext(ctx, agent as never, {}).mcpServers).toBeUndefined();
+  });
+
+  it('hydrates full MCP access when agent.accessibleMcpServerNames only lists YAML servers, and reannounces schemas after window pruning', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const dbServer = mcpDef('query', 'db_srv');
+    const lateServer = mcpDef('fetch', 'late_srv');
+
+    const agent1: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [dbServer],
+      toolRegistry: new Map([[dbServer.name, dbServer]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true, createdAt: '2026-03-09T10:00:00Z' };
+    const ctx1 = await prepareTurnContext({
+      req: request(),
+      agent: agent1 as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('db_srv') ? { db_srv: 'DB server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    const conversationAnchor = ctx1!.plan.anchor;
+
+    // Turn 2: db_srv switched off while agent.accessibleMcpServerNames only has a YAML-only subset;
+    // late_srv is enabled mid-segment and announced with full schema.
+    const getAccessibleServers = jest.fn(async () => new Set(['yaml_only', 'db_srv', 'late_srv']));
+    const agent2: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [lateServer],
+      toolRegistry: new Map([[lateServer.name, lateServer]]),
+      accessibleMcpServerNames: ['yaml_only'],
+    };
+    const m2 = { messageId: 'u2', isCreatedByUser: true, createdAt: '2026-03-09T10:01:00Z' };
+    const ctx2 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent2 as never,
+      messages: [m1, { messageId: 'a1', isCreatedByUser: false }, m2],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('late_srv') ? { late_srv: 'Late server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+        getAccessibleServers,
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    ctx2!.ledger.lines(m1, 0);
+    const turn2Lines = ctx2!.ledger.lines(m2, 2);
+
+    // Must hydrate full registry access (including db_srv) and keep segment stable without mcp_hidden reset.
+    expect(getAccessibleServers).toHaveBeenCalledTimes(1);
+    expect(ctx2!.metadata).toBeUndefined();
+    expect(turn2Lines?.join('\n')).toContain('call_tool');
+    expect(turn2Lines?.join('\n')).toContain(lateServer.name);
+
+    // Turn 3: Turn 2's announcement is pruned out of the retained context window (setRetainedFrom(4)).
+    // Turn 3 must re-emit the full tool schema and call_tool instructions, not just "available again".
+    const agent3: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [lateServer],
+      toolRegistry: new Map([[lateServer.name, lateServer]]),
+    };
+    const m3 = { messageId: 'u3', isCreatedByUser: true, createdAt: '2026-03-09T10:02:00Z' };
+    const m2Stored = { ...m2, contextUpdates: ctx2!.plan.currentEntries };
+    const ctx3 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent3 as never,
+      messages: [
+        m1,
+        { messageId: 'a1', isCreatedByUser: false },
+        m2Stored,
+        { messageId: 'a2', isCreatedByUser: false },
+        m3,
+      ],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('late_srv') ? { late_srv: 'Late server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+        getAccessibleServers,
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    ctx3!.plan.setRetainedFrom(4);
+    ctx3!.ledger.lines(m1, 0);
+    ctx3!.ledger.lines(m2Stored as never, 2);
+    const turn3Lines = ctx3!.ledger.lines(m3, 4);
+    const joined = turn3Lines?.join('\n') ?? '';
+    expect(joined).toContain('call_tool');
+    expect(joined).toContain(lateServer.name);
+    expect(joined).toContain('Late server rules.');
+    expect(joined).not.toContain('available again');
+  });
+
+  it('preserves live MCP instructions in scopeRunContext for deferred-only servers outside the tool plan', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const deferredOnly = { ...mcpDef('lookup', 'deferred_srv'), defer_loading: true };
+    const agentObj: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, deferredOnly],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [deferredOnly.name, deferredOnly],
+      ]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true };
+    const ctx = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agentObj as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_scope',
+      db: {},
+    });
+    ctx!.ledger.lines(m1, 0);
+    expect(scopeRunContext(ctx, agentObj as never, {}).mcpServers).toEqual(['deferred_srv']);
+    expect(
+      scopeRunContext(ctx, agentObj as never, { mcpServers: ['alpha', 'deferred_srv'] }).mcpServers,
+    ).toEqual(['deferred_srv']);
+  });
+
+  it('restores reusedUserMessage.contextAnchor when regenerating a user message that opened a reset segment', async () => {
+    const oldAnchor: ContextEntry[] = [{ key: 'project', value: 'Old segment project.' }];
+    const resetAnchor: ContextEntry[] = [{ key: 'project', value: 'Reset segment project.' }];
+    const msgs = [
+      { messageId: 'u1', isCreatedByUser: true },
+      { messageId: 'a1', isCreatedByUser: false },
+      { messageId: 'u2', isCreatedByUser: true },
+    ];
+    const regenerated = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: oldAnchor } }),
+      agent: agent(),
+      messages: msgs,
+      opts: { isRegenerate: true },
+      reusedUserMessage: { id: 'u2', contextUpdates: [], contextAnchor: resetAnchor },
+      conversationId: 'c_regen',
+      memories: Promise.resolve(undefined),
+      db: {},
+    });
+    expect(regenerated?.plan.block).toBe('Reset segment project.');
+    expect(regenerated?.plan.segment.carrier).toBe(2);
+    expect(regenerated?.pin.messageId).toBe('u2');
+  });
+
+  it('preserves live tools untouched when resuming a legacy context pin with no tool groups or dispatch flag', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const resumed = await prepareResumedTurnContext({
+      req: request(),
+      agent: liveAgent as never,
+      conversationId: 'c_legacy',
+      pin: { messageId: null, withheld: [], anchor: ANCHOR },
+      db: {},
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+    });
+    expect(resumed).toBeDefined();
+    expect(resumed?.tools?.()).toBeUndefined();
+    applyResumedTurnContext(resumed, request());
+    expect(
+      (liveAgent.toolDefinitions as Array<{ name: string; defer_loading?: boolean }>)[0]
+        .defer_loading,
+    ).toBeUndefined();
+    expect(liveAgent.toolDispatch).toBeUndefined();
+  });
+
+  it('counts current-turn tool-group announcements in previewLines so earlier mid-segment tools pushed out of the window are restated', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const beta = mcpDef('fetch', 'beta');
+    const hugeGamma = {
+      ...mcpDef('analyze', 'gamma'),
+      description: 'G'.repeat(800),
+    };
+
+    const agent1: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true, text: 'start' };
+    const ctx1 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agent1 as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+    const conversationAnchor = ctx1!.plan.anchor;
+
+    const agent2: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, beta],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [beta.name, beta],
+      ]),
+    };
+    const m2 = { messageId: 'u2', isCreatedByUser: true, text: 'enable beta' };
+    const ctx2 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent2 as never,
+      messages: [m1, { messageId: 'a1', isCreatedByUser: false, text: 'ok' }, m2],
+      memories: Promise.resolve(undefined),
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+    ctx2!.ledger.lines(m1, 0);
+    ctx2!.ledger.lines(m2, 2);
+
+    const m2Stored = { ...m2, contextUpdates: ctx2!.plan.currentEntries };
+    const m3 = { messageId: 'u3', isCreatedByUser: true, text: 'enable gamma' };
+    const turn3Msgs = [
+      m1,
+      { messageId: 'a1', isCreatedByUser: false, text: 'ok' },
+      m2Stored,
+      { messageId: 'a2', isCreatedByUser: false, text: 'ok' },
+      m3,
+    ];
+    const agent3: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, beta, hugeGamma],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [beta.name, beta],
+        [hugeGamma.name, hugeGamma],
+      ]),
+    };
+    const ctx3 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent3 as never,
+      messages: turn3Msgs,
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 170,
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+
+    const countTokens = (message: { content: string | unknown[] }) =>
+      typeof message.content === 'string' ? Math.ceil(message.content.length / 8) : 0;
+    const historyPrompt = createHistoryPrompt({
+      req: { config: ON },
+      messages: turn3Msgs,
+      agents: [],
+      encoding: 'o200k_base' as never,
+      countTokens: countTokens as never,
+    });
+    const prompt: Array<{ role: string; content: string }> = [];
+    const counts: Record<number, number> = {};
+    turn3Msgs.forEach((row, i) => {
+      const formatted = historyPrompt.format(row, i);
+      prompt.push(formatted.message as { role: string; content: string });
+      counts[i] = formatted.prompt;
+    });
+
+    /** Previewing hugeGamma's current-turn announcement accounts for its token cost before
+     *  computing retention, pushing u2 (beta's announcement) out so u3 restates beta too. */
+    historyPrompt.complete(prompt, counts, undefined, ctx3?.ledger);
+    expect(prompt[4].content).toContain(hugeGamma.name);
+    expect(prompt[4].content).toContain(beta.name);
+    expect(prompt[4].content).toContain('call_tool');
+  });
+
+  it('preserves live tools when regenerating a legacy anchored turn with no tool groups', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const msgs = [{ messageId: 'u1', isCreatedByUser: true }];
+    const regenerated = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: ANCHOR } }),
+      agent: liveAgent as never,
+      messages: msgs,
+      opts: { isRegenerate: true },
+      reusedUserMessage: { id: 'u1', contextUpdates: [] },
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_legacy_regen',
+      db: {},
+    });
+    expect(regenerated).toBeDefined();
+    regenerated!.ledger.lines(msgs[0], 0);
+    expect(regenerated!.tools()).toBeUndefined();
+    applyTurnContextToAgents(regenerated);
+    expect(
+      (liveAgent.toolDefinitions as Array<{ name: string; defer_loading?: boolean }>)[0]
+        .defer_loading,
+    ).toBeUndefined();
+    expect(liveAgent.toolDispatch).toBeUndefined();
+  });
+
+  it('propagates operational failures when sampling MCP server instructions instead of anchoring empty instructions', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    await expect(
+      prepareTurnContext({
+        req: request({ resolvedConversation: { contextAnchor: null } }),
+        agent: liveAgent as never,
+        messages: [{ messageId: 'u1', isCreatedByUser: true }],
+        memories: Promise.resolve(undefined),
+        readers: {
+          getServerInstructions: jest
+            .fn()
+            .mockRejectedValue(new Error('MCP registry connection timed out')),
+          getHiddenServers: async () => new Set(),
+        },
+        conversationId: 'c_mcp_err',
+        db: {},
+      }),
+    ).rejects.toThrow('MCP registry connection timed out');
+  });
+
+  it('previews current-turn message-scoped RAG context only once in previewLines', async () => {
+    const m1 = { messageId: 'u1', isCreatedByUser: true, text: 'summarize file' };
+    const ctx = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: ANCHOR } }),
+      agent: agent(),
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      conversationId: 'c_preview_rag',
+      db: {},
+    });
+    ctx!.plan.setRetrievedContext('UNIQUE_RAG_SNIPPET_42');
+    const preview = ctx!.plan.previewLines(m1, 0) ?? [];
+    const matches = preview.filter((line) => line.includes('UNIQUE_RAG_SNIPPET_42'));
+    expect(matches).toHaveLength(1);
+  });
+});

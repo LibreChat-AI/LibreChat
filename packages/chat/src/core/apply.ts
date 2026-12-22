@@ -258,6 +258,7 @@ function drawnMessage(
  * Sharing the user message as a parent does not make a row this turn's reply: a regeneration's
  * earlier answers are its children too. Only a row under the id the frame names, or under the
  * padded id a turn draws its reply at before the server names it, is the reply to carry on from.
+ * A regeneration pads the reply it writes again, which the frame does not name, so its caller does.
  * Any other reply already under the message is a saved answer, so the turn starts empty beside
  * it and leaves it in place, as it does under a compaction's anchor.
  *
@@ -270,10 +271,11 @@ function drawnMessage(
 function createdSubmission(
   data: ChatCreatedFrame,
   messages: TMessage[],
-  drawn?: TMessage,
+  drawn?: { prompt?: TMessage; replyId?: string },
   author?: EventApplierInit['author'],
 ): EventSubmission {
-  const loaded = messages.find((message) => message.messageId === data.message.messageId) ?? drawn;
+  const loaded =
+    messages.find((message) => message.messageId === data.message.messageId) ?? drawn?.prompt;
   const { turn } = data;
   /** What the list implies when the server does not say: a named leaf that is no user turn. */
   const impliedAnchor =
@@ -337,6 +339,7 @@ function createdSubmission(
     }
     if (
       message === named ||
+      message.messageId === drawn?.replyId ||
       message.messageId === optimisticId ||
       message.messageId === userMessage.responseMessageId
     ) {
@@ -631,9 +634,11 @@ export function createEventApplier(init: EventApplierInit = {}): EventApplier {
     const sides = waiting;
     const asides = aside;
     reset();
-    const drawn = drawnMessage(init.turn?.(), data, ctx.messages);
-    const next = createdSubmission(data, ctx.messages, drawn, init.author);
-    asked = drawn?.messageId;
+    const turn = init.turn?.();
+    const prompt = drawnMessage(turn, data, ctx.messages);
+    const replyId = turn?.isRegenerate === true ? turn.initialResponse?.messageId : undefined;
+    const next = createdSubmission(data, ctx.messages, { prompt, replyId }, init.author);
+    asked = prompt?.messageId;
     /** The list with the turn's message in it, which a regeneration's steps build on. */
     if (next.messages !== ctx.messages) {
       ctx.write(next.messages);

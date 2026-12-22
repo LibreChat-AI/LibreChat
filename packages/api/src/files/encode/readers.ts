@@ -1,7 +1,7 @@
 import { Providers } from '@librechat/agents';
 import { isOpenAILikeProvider } from 'librechat-data-provider';
 import type { DocumentRecipient } from './document';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { getConfiguredFileSizeLimit, isConfiguredProviderMediaType } from './utils';
 
 /** An agent that reads audio or video in a shared history, as far as choosing its part needs. */
@@ -21,11 +21,7 @@ const isGemini = (provider?: string): boolean =>
  * OpenRouter always, another OpenAI-compatible endpoint only when the admin listed the type in
  * its `supportedMimeTypes`.
  */
-export function readsOpenAIMedia(
-  req: ServerRequest,
-  agent: MediaReader,
-  mimeType: string,
-): boolean {
+export function readsOpenAIMedia(req: TurnCaller, agent: MediaReader, mimeType: string): boolean {
   const provider = agent.provider as Providers;
   return (
     provider === Providers.OPENROUTER ||
@@ -45,7 +41,7 @@ export function readsOpenAIMedia(
  * agent, whose endpoint may not read it.
  */
 export function sharesOpenAIMedia(
-  req: ServerRequest,
+  req: TurnCaller,
   readers: readonly (MediaReader | null | undefined)[],
   mimeType: string,
 ): boolean {
@@ -75,7 +71,7 @@ export function sharesOpenAIMedia(
  * their requests on this turn and every later one.
  */
 export function getGeminiReaderChecks(
-  req: ServerRequest,
+  req: TurnCaller,
   primary: MediaCheck,
   readers: readonly (MediaReader | null | undefined)[],
 ): MediaCheck[] {

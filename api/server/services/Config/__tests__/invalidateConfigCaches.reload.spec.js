@@ -8,8 +8,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const yaml = require('js-yaml');
+const { executeHooks } = require('@librechat/agents');
 const { Constants } = require('librechat-data-provider');
+const { buildHITLRunWiring, clearToolApprovalHooks } = require('@librechat/api');
 const { loadAndFormatTools } = require('~/server/services/start/tools');
+const db = require('~/models');
 
 jest.mock('~/server/services/start/tools', () => ({
   loadAndFormatTools: jest.fn(() => ({})),
@@ -149,5 +152,83 @@ describe('published telemetry settings', () => {
     writeYaml({});
     await expect(reloadConfigCaches()).resolves.toMatchObject({ loaded: { ok: true } });
     expect(Error.stackTraceLimit).toBe(processDefault);
+  });
+});
+
+describe('tool-approval hooks declared in librechat.yaml', () => {
+  /** The decision a new run makes for `write_file` with the config the server serves now. */
+  async function decide() {
+    const appConfig = await getAppConfig({ role: 'USER' });
+    const wiring = buildHITLRunWiring(appConfig.endpoints?.agents?.toolApproval, { appConfig });
+    const { decision } = await executeHooks({
+      registry: wiring.hooks,
+      matchQuery: 'write_file',
+      input: { hook_event_name: 'PreToolUse', toolName: 'write_file', toolInput: {} },
+    });
+    return decision;
+  }
+
+  /** `write_file` is on the allow list, so only a hook can stop it. */
+  function writePolicy(hooks) {
+    const toolApproval = { enabled: true, allow: ['write_file'], hooks };
+    writeYaml({ endpoints: { agents: { toolApproval } } });
+  }
+
+  const missing = { module: './missing-approval-hook.js', matcher: '^write_file$' };
+
+  beforeEach(async () => {
+    writePolicy([]);
+    await reloadConfigCaches();
+  });
+
+  afterAll(() => clearToolApprovalHooks());
+
+  it('ask for approval after the reload route adds a hook that cannot load', async () => {
+    expect(await decide()).toBe('allow');
+    writePolicy([missing]);
+    await expect(reloadConfigCaches()).resolves.toMatchObject({ loaded: { ok: true } });
+    expect(await decide()).toBe('ask');
+
+    writePolicy([]);
+    await reloadConfigCaches();
+    expect(await decide()).toBe('allow');
+  });
+
+  it('ask for approval after an admin config write adds a hook that cannot load', async () => {
+    writePolicy([missing]);
+    await invalidateConfigCaches();
+    expect(await decide()).toBe('ask');
+  });
+
+  it('guard a tool when only an admin override turns approval on', async () => {
+    const toolApproval = { enabled: false, allow: ['write_file'], hooks: [missing] };
+    writeYaml({ endpoints: { agents: { toolApproval } } });
+    db.getApplicableConfigs.mockResolvedValue([
+      {
+        principalType: 'role',
+        principalId: '__base__',
+        priority: 0,
+        isActive: true,
+        overrides: { endpoints: { agents: { toolApproval: { enabled: true } } } },
+      },
+    ]);
+    try {
+      await reloadConfigCaches();
+      expect(await decide()).toBe('ask');
+    } finally {
+      db.getApplicableConfigs.mockResolvedValue([]);
+    }
+  });
+
+  it('refuse a reload whose `crash` hook cannot load, keeping the hooks in force', async () => {
+    writePolicy([missing]);
+    await reloadConfigCaches();
+
+    writePolicy([{ ...missing, onLoadError: 'crash' }]);
+    await expect(reloadConfigCaches()).resolves.toMatchObject({
+      loaded: { ok: false, error: { code: 'LOAD_FAILED' } },
+      broadcast: 'skipped',
+    });
+    expect(await decide()).toBe('ask');
   });
 });

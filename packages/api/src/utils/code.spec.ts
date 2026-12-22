@@ -2,11 +2,15 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import {
   getCodeApiRetryAfterMs,
   getCodeApiUploadOptions,
+  getCodeApiTooLargeCacheOptions,
   withCodeApiRateLimit,
   withCodeApiUploadRecovery,
   withCodeApiUploadSlot,
   createCodeApiRateLimitBudget,
   createCodeApiUploadRegistry,
+  isCodeApiPayloadTooLargeError,
+  isCodeApiFileTooLarge,
+  markCodeApiFileTooLarge,
 } from './code';
 import { wrapCodeApiUploadError } from './axios';
 
@@ -436,5 +440,61 @@ describe('getCodeApiUploadOptions', () => {
       getCodeApiUploadOptions({ user: { id: 'user-a', tenantId: 'tenant-a' } } as never, 'route-b')
         .scope,
     );
+  });
+});
+
+describe('Code API payload-too-large helpers', () => {
+  it('detects direct and wrapped HTTP 413 responses', () => {
+    const raw = rateLimited({ status: 413 });
+    expect(isCodeApiPayloadTooLargeError(raw)).toBe(true);
+    expect(isCodeApiPayloadTooLargeError(wrapCodeApiUploadError(raw, 'Upload failed'))).toBe(true);
+    expect(isCodeApiPayloadTooLargeError(new Error('outer', { cause: raw }))).toBe(true);
+    expect(isCodeApiPayloadTooLargeError(rateLimited({ status: 429 }))).toBe(false);
+    expect(isCodeApiPayloadTooLargeError(new Error('network'))).toBe(false);
+  });
+
+  it('remembers oversized files per route, honors configured TTL and capacity, and invalidates on size change', () => {
+    const registry = createCodeApiUploadRegistry();
+    const file = { file_id: 'f1', bytes: 60 * 1024 * 1024 };
+
+    markCodeApiFileTooLarge(registry, 'default', file, { now: 1_000 });
+
+    expect(isCodeApiFileTooLarge(registry, 'default', file, { now: 2_000 })).toBe(true);
+    expect(isCodeApiFileTooLarge(registry, 'stateful:env1', file, { now: 2_000 })).toBe(false);
+    expect(
+      isCodeApiFileTooLarge(registry, 'default', { file_id: 'f1', bytes: 1024 }, { now: 2_000 }),
+    ).toBe(false);
+
+    markCodeApiFileTooLarge(registry, 'default', file, { ttlMs: 5_000, now: 1_000 });
+    expect(isCodeApiFileTooLarge(registry, 'default', file, { ttlMs: 5_000, now: 5_999 })).toBe(
+      true,
+    );
+    expect(isCodeApiFileTooLarge(registry, 'default', file, { ttlMs: 5_000, now: 6_000 })).toBe(
+      false,
+    );
+
+    markCodeApiFileTooLarge(registry, 'default', file, { ttlMs: 60_000, now: 1_000 });
+    expect(isCodeApiFileTooLarge(registry, 'default', file, { ttlMs: 0, now: 2_000 })).toBe(false);
+
+    markCodeApiFileTooLarge(
+      registry,
+      'default',
+      { file_id: 'f2', bytes: 10 },
+      { maxEntries: 1, now: 3_000 },
+    );
+    expect(isCodeApiFileTooLarge(registry, 'default', file, { now: 3_000 })).toBe(false);
+    expect(
+      isCodeApiFileTooLarge(registry, 'default', { file_id: 'f2', bytes: 10 }, { now: 3_000 }),
+    ).toBe(true);
+
+    expect(
+      getCodeApiTooLargeCacheOptions({
+        config: {
+          endpoints: {
+            agents: { codeApiTooLargeCacheTtlMs: 0, codeApiTooLargeCacheMaxEntries: 64 },
+          },
+        },
+      } as never),
+    ).toEqual({ ttlMs: 0, maxEntries: 64 });
   });
 });

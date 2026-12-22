@@ -1,6 +1,5 @@
 import { logger } from '@librechat/data-schemas';
 import {
-  ResourceType,
   PermissionBits,
   hasPermissions,
   TWO_FACTOR_ENROLLMENT_REQUIRED_CODE,
@@ -8,6 +7,7 @@ import {
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import type { IUser, AgentApiKeyBinding } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { GetRemoteAgentPermissionsDeps } from './service';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { getRemoteAgentPermissions } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -40,12 +40,7 @@ export interface RemoteAgentAccessDependencies {
   getAgent: (query: {
     id: string;
   }) => Promise<{ _id: Types.ObjectId; [key: string]: unknown } | null>;
-  getEffectivePermissions: (params: {
-    userId: string;
-    role?: string;
-    resourceType: ResourceType;
-    resourceId: string | Types.ObjectId;
-  }) => Promise<number>;
+  getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
 }
 
 export interface ApiKeyAuthRequest extends Request {
@@ -126,6 +121,8 @@ export function createRequireApiKeyAuth(deps: ApiKeyAuthDependencies) {
       }
 
       user.id = (user._id as Types.ObjectId).toString();
+      /** Absent on the full document means a local user; `null` saves every group lookup a read. */
+      user.idOnTheSource ??= null;
       if (
         keyValidation.binding &&
         !(await deps.authorizeBinding?.({
@@ -217,7 +214,13 @@ function createAgentAccessMiddleware(
 
       const userId = req.user?.id || '';
 
-      const permissions = await getRemoteAgentPermissions(deps, userId, req.user?.role, agent._id);
+      const permissions = await getRemoteAgentPermissions(
+        deps,
+        userId,
+        req.user?.role,
+        agent._id,
+        req.user?.idOnTheSource,
+      );
 
       if (!hasPermissions(permissions, PermissionBits.VIEW)) {
         res.status(403).json({

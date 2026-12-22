@@ -89,12 +89,12 @@ export function createToolApprovalGrantMethods(
             tenantId: scope.tenantId ?? null,
             $or: identities.map(({ type, identifier }) => ({ type, identifier })),
           })
-            .select('type identifier metadata.credential_set_id -_id')
+            .select('type identifier metadata.credential_set_id metadata.authorization_id -_id')
             .lean<
               Array<{
                 type: string;
                 identifier: string;
-                metadata?: { credential_set_id?: string };
+                metadata?: { credential_set_id?: string; authorization_id?: string };
               }>
             >({ flattenMaps: true }),
     ]);
@@ -102,26 +102,28 @@ export function createToolApprovalGrantMethods(
     const owners = new Map(
       identities.map(({ server, type, identifier }) => [identityKey(type, identifier), server]),
     );
-    const generations = new Map<string, Set<string | undefined>>();
+    const generations = new Map<string, string>();
+    const epochs = new Map<string, string | null | undefined>();
+    for (const server of servers) epochs.set(server, null);
     for (const token of tokens) {
       const server = owners.get(identityKey(token.type, token.identifier));
       if (!server) continue;
-      const values = generations.get(server) ?? new Set<string | undefined>();
-      values.add(token.metadata?.credential_set_id);
-      generations.set(server, values);
-    }
-    const epochs = new Map<string, string | null | undefined>();
-    for (const server of servers) {
-      const values = generations.get(server);
-      if (!values) {
-        epochs.set(server, null);
+      const generation = token.metadata?.credential_set_id;
+      const epoch = token.metadata?.authorization_id ?? generation;
+      const previous = epochs.get(server);
+      // A partial write is unavailable even when both generations belong to the same account.
+      if (
+        typeof generation !== 'string' ||
+        !generation ||
+        typeof epoch !== 'string' ||
+        !epoch ||
+        (previous !== null && (previous !== epoch || generations.get(server) !== generation))
+      ) {
+        epochs.set(server, undefined);
         continue;
       }
-      const value = values.values().next().value;
-      epochs.set(
-        server,
-        values.size === 1 && typeof value === 'string' && value.length > 0 ? value : undefined,
-      );
+      generations.set(server, generation);
+      epochs.set(server, epoch);
     }
     const agentRevocations = new Map<string, StoredGrant>();
     const revocations = new Map<string, StoredGrant>();

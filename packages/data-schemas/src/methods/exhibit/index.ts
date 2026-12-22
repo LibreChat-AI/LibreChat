@@ -1,21 +1,40 @@
+import { ResourceType } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type {
   UpdateArtifactInput,
   LeanArtifactVersion,
   LabelArtifactInput,
+  ArtifactAudience,
   IArtifactVersion,
   ArtifactLimits,
   ArtifactResult,
   LeanArtifact,
   IArtifact,
 } from '~/types/exhibit';
+import type { ExhibitCollectMethods, ExhibitDeps } from './collect';
 import type { ExhibitPublishMethods } from './publish';
+import type { ExhibitReportMethods } from './report';
+import type { ExhibitServeMethods } from './serve';
+import type { ExhibitLinkMethods } from './link';
 import type { ExhibitReadMethods } from './read';
 import { countLabelled, createExhibitReadMethods, visibleArtifact } from './read';
 import { parseDescription, parseLabel, parseTitle } from './manifest';
 import { createExhibitPublishMethods } from './publish';
+import { createExhibitCollectMethods } from './collect';
+import { createExhibitReportMethods } from './report';
+import { createExhibitServeMethods } from './serve';
+import { createExhibitLinkMethods } from './link';
+import { audienceOf } from './audience';
 
-export interface ExhibitMethods extends ExhibitReadMethods, ExhibitPublishMethods {
+export interface ExhibitMethods
+  extends ExhibitReadMethods,
+    ExhibitPublishMethods,
+    ExhibitCollectMethods,
+    ExhibitServeMethods,
+    ExhibitReportMethods,
+    ExhibitLinkMethods {
+  /** How widely an artifact is shared. Takes the database id, which its grants are stored under. */
+  getArtifactAudience: (id: string) => Promise<ArtifactAudience>;
   updateArtifact: (input: UpdateArtifactInput) => Promise<ArtifactResult<LeanArtifact>>;
   /** Repeating a call changes nothing, so this needs no expected revision. */
   setArtifactArchived: (artifactId: string, archived: boolean) => Promise<LeanArtifact | null>;
@@ -25,8 +44,15 @@ export interface ExhibitMethods extends ExhibitReadMethods, ExhibitPublishMethod
   ) => Promise<ArtifactResult<LeanArtifactVersion>>;
 }
 
-export function createExhibitMethods(mongoose: typeof import('mongoose')): ExhibitMethods {
+export function createExhibitMethods(
+  mongoose: typeof import('mongoose'),
+  deps: ExhibitDeps,
+): ExhibitMethods {
   const reads = createExhibitReadMethods(mongoose);
+
+  async function getArtifactAudience(id: string): Promise<ArtifactAudience> {
+    return audienceOf(await deps.findEntriesByResource(ResourceType.ARTIFACT, id));
+  }
 
   async function updateArtifact(input: UpdateArtifactInput): Promise<ArtifactResult<LeanArtifact>> {
     const { artifactId, expectedRevision } = input;
@@ -107,7 +133,12 @@ export function createExhibitMethods(mongoose: typeof import('mongoose')): Exhib
   return {
     ...reads,
     ...createExhibitPublishMethods(mongoose, reads),
+    ...createExhibitCollectMethods(mongoose, deps),
+    ...createExhibitServeMethods(reads),
+    ...createExhibitReportMethods(mongoose),
+    ...createExhibitLinkMethods(mongoose, reads),
     updateArtifact,
+    getArtifactAudience,
     setArtifactArchived,
     labelArtifactVersion,
   };

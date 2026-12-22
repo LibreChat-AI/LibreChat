@@ -9,9 +9,10 @@ import {
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
-import type { ServerRequest, StrategyFunctions, ProcessedFile } from '~/types';
+import type { StrategyFunctions, ProcessedFile } from '~/types';
 import type { outboundRequestBudget } from '~/utils/timeouts';
 import type { StoredFileRef } from '~/storage/path';
+import type { TurnCaller } from '~/agents/scope';
 import { getOutboundTimeout } from '~/utils/timeouts';
 import { resolveDownloadPath } from '~/storage/path';
 
@@ -183,7 +184,7 @@ export function isStorageNotFoundError(error: unknown): boolean {
  * @returns The configured file size limit in bytes, or undefined if not configured
  */
 export const getConfiguredFileSizeLimit = (
-  req: ServerRequest,
+  req: TurnCaller,
   params: {
     provider: Providers;
     endpoint?: string;
@@ -219,7 +220,7 @@ export const getConfiguredFileSizeLimit = (
  * @returns True when the endpoint config explicitly matches the MIME type
  */
 export const isConfiguredProviderMediaType = (
-  req: ServerRequest,
+  req: TurnCaller,
   params: {
     provider: Providers;
     endpoint?: string;
@@ -344,7 +345,7 @@ async function readUpTo(
 }
 
 export async function getFileStream<T extends ProcessedFile['metadata'] & StoredFileRef>(
-  req: ServerRequest,
+  req: TurnCaller,
   file: T,
   encodingMethods: Record<string, StrategyFunctions>,
   getStrategyFunctions: (source: string) => StrategyFunctions,

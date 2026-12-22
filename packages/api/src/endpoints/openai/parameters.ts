@@ -2,15 +2,16 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import type { TAzureGroupMap, TAzureModelConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 
-/** Parameter overrides belong to configured Azure groups, and so do the
- * reasoning efforts a deployment declares. Native OpenAI and endpoints.all do
- * not declare add/drop parameters in their schema. Sharing this selection keeps
- * endpoint discovery and actual initialization aligned. */
+/** Native OpenAI only accepts cache options. Azure groups own their overrides. */
 export function getOpenAIEndpointParameters(
   appConfig: AppConfig | undefined,
   endpoint: string,
   model?: string,
 ) {
+  if (endpoint === EModelEndpoint.openAI) {
+    const options = appConfig?.endpoints?.openAI?.addParams?.prompt_cache_options;
+    return { addParams: options == null ? undefined : { prompt_cache_options: options } };
+  }
   const { group, config } = getAzureModelConfig(appConfig, endpoint, model);
   return {
     addParams: group?.addParams,

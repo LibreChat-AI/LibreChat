@@ -177,6 +177,32 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       });
     });
 
+    test('a later pause keeps the decided approval, and a rebuilt reply gets it back', async () => {
+      const streamId = 'stream-repause-retains-approval';
+      await manager.createJob(streamId, 'user-1');
+      const action = buildAction(streamId);
+      const approval = {
+        actionId: action.actionId,
+        allowed_decisions: ['approve', 'reject', 'edit'],
+        decision: 'reject',
+        reason: 'not now',
+      };
+      expect(await manager.approvals.pause(streamId, action)).toBe(true);
+      expect(
+        await manager.approvals.resolve(streamId, action.actionId, {
+          toolDecisions: [{ tool_call_id: 'call_abc', decision: 'reject', reason: 'not now' }],
+        }),
+      ).toBe(true);
+      expect(await manager.approvals.pause(streamId, buildAction(streamId))).toBe(true);
+
+      const call = { id: 'call_abc', name: 'shell', args: '{}', output: 'done' };
+      manager.setContentParts(streamId, [{ type: 'tool_call', tool_call: call }]);
+      const state = await manager.getResumeState(streamId);
+      expect(state?.aggregatedContent).toEqual([
+        { type: 'tool_call', tool_call: { ...call, approval } },
+      ]);
+    });
+
     test('a later tool approval retains a legacy answer for cross-replica reconstruction', async () => {
       const streamId = 'stream-repause-retains-legacy-answer';
       await manager.createJob(streamId, 'user-1');
@@ -253,6 +279,7 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
             { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
           ],
           invokedSkills: ['earlier-skill'],
+          turnContextPin: { messageId: 'summary-1', withheld: [] },
         }),
       ).toBe(true);
 
@@ -260,6 +287,7 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       expect(paused?.status).toBe('requires_action');
       expect(paused?.metadata.discoveredTools).toEqual(['save_issue_mcp_linear']);
       expect(paused?.metadata.invokedSkills).toEqual(['earlier-skill']);
+      expect(paused?.metadata.turnContextPin).toEqual({ messageId: 'summary-1', withheld: [] });
       expect(paused?.metadata.authoredSkills).toEqual([
         { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
       ]);
@@ -1650,7 +1678,7 @@ describe('ApprovalLifecycle ownership callbacks', () => {
     expect(await lifecycle.pause(streamId, action)).toBe(true);
     expect(await lifecycle.pause(streamId, action)).toBe(false);
     expect(callbacks.onPaused).toHaveBeenCalledTimes(1);
-    expect(callbacks.onPaused).toHaveBeenCalledWith(streamId, job.createdAt);
+    expect(callbacks.onPaused).toHaveBeenCalledWith(streamId, job.createdAt, action.actionId);
 
     expect(await lifecycle.resolve(streamId, action.actionId)).toBe(true);
     expect(await lifecycle.resolve(streamId, action.actionId)).toBe(false);

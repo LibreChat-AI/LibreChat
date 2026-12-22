@@ -87,7 +87,7 @@ export default function useChatOptions({
   const { conversationId: routeConversationId } = useParams();
   /** A request outlives the click: the chat that matters is the one open when it resolves. */
   const getOpenConversationId = useOpenConversationId();
-  const exportShare = useExportShare({ isSharedButtonEnabled });
+  const exportShare = useExportShare({ isSharedButtonEnabled, isMenuOpen });
   const conversation = useRecoilValue(store.conversationByIndex(0));
 
   const conversationId = conversation?.conversationId ?? '';

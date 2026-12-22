@@ -485,3 +485,112 @@ it.each([null, ''])(
     });
   },
 );
+
+describe('a refused delivery', () => {
+  const error = { type: 'invalid_request' as const, code: 'refused', message: 'Refused.' };
+  const read = async () => (await storage.read(owner, 'resp_refused'))!;
+  async function queued(): Promise<StoredResponseRecord> {
+    const reserved = await storage.reserve({
+      ...owner,
+      responseId: 'resp_refused',
+      requestKey: 'refused-request',
+      fingerprint: 'refused',
+      agentId: 'agent',
+      sourceKeyId: 'original-key',
+      conversationId: 'conversation',
+      parentMessageId: 'root',
+      requestJSON: JSON.stringify({ model: 'agent', input: 'Test', background: true, store: true }),
+    });
+    if (!reserved.ok) throw new Error('Reservation failed');
+    return reserved.record;
+  }
+
+  it('ends as failed without recording a Stop', () =>
+    scoped(async () => {
+      const record = await queued();
+      const retire = createResponseRetirement({ storage, jobs });
+      expect(await retire(owner, 'resp_refused', undefined, { record, error })).toBe('stopped');
+      const ended = await read();
+      expect(ended.status).toBe('failed');
+      expect(ended.cancellationRequestedAt).toBeUndefined();
+      expect(JSON.parse(ended.responseJSON!)).toMatchObject({ status: 'failed', error });
+    }));
+
+  it('gives way to a Stop that was recorded before', () =>
+    scoped(async () => {
+      const record = await queued();
+      await storage.requestCancellation(owner, 'resp_refused', 1);
+      const retire = createResponseRetirement({ storage, jobs });
+      await retire(owner, 'resp_refused', undefined, { record, error });
+      expect((await read()).status).toBe('cancelled');
+      expect(JSON.parse((await read()).responseJSON!).error ?? null).toBeNull();
+    }));
+
+  it('gives way to a Stop recorded between its read and its write', () =>
+    scoped(async () => {
+      const record = await queued();
+      const publish = storage.publish.bind(storage);
+      jest.spyOn(storage, 'publish').mockImplementationOnce(async (...args) => {
+        await storage.requestCancellation(owner, 'resp_refused', 1);
+        return publish(...args);
+      });
+      const retire = createResponseRetirement({ storage, jobs });
+      await expect(retire(owner, 'resp_refused', undefined, { record, error })).rejects.toThrow(
+        'changed while it was ended',
+      );
+      await retire(owner, 'resp_refused', undefined, { record, error });
+      expect((await read()).status).toBe('cancelled');
+    }));
+
+  it('gives way to a Stop recorded while its job is being stopped', () =>
+    scoped(async () => {
+      const f = await fixture();
+      const record = (await storage.read(owner, f.responseId))!;
+      const stage = storage.stageTerminal.bind(storage);
+      jest.spyOn(storage, 'stageTerminal').mockImplementationOnce(async (...args) => {
+        await storage.requestCancellation(owner, f.responseId, 1);
+        return stage(...args);
+      });
+      expect(await f.retire(owner, f.responseId, undefined, { record, error })).toBe('stopped');
+      expect((await storage.read(owner, f.responseId))?.status).toBe('cancelled');
+    }));
+
+  it('frees the hold of the decision it was given for, not of one saved since', () =>
+    scoped(async () => {
+      const f = await fixture();
+      const record = (await storage.read(owner, f.responseId))!;
+      const deciding = (intentId: string): StoredResponseRecord => ({
+        ...record,
+        resume: {
+          intentId,
+          actionId: 'action',
+          previousProviderExecutionId: 'before',
+          providerExecutionId: intentId,
+          fingerprint: intentId,
+          resolutionJSON: '{}',
+          state: 'reserved',
+          reservedAt: 1,
+        },
+      });
+      const releaseDecision = jest.fn(async (_record: StoredResponseRecord) => undefined);
+      const retire = createResponseRetirement({ storage, jobs, releaseDecision });
+      jest.spyOn(storage, 'read').mockResolvedValueOnce(deciding('newer'));
+
+      const refused = { record: deciding('older'), error };
+      expect(await retire(owner, f.responseId, undefined, refused)).toBe('stopped');
+
+      expect(releaseDecision.mock.calls.map(([{ resume }]) => resume?.intentId)).toEqual(['older']);
+    }));
+
+  it('leaves a run alone that enrolled after the delivery was given up', () =>
+    scoped(async () => {
+      const f = await fixture();
+      const running = (await storage.read(owner, f.responseId))!;
+      const abort = jest.spyOn(jobs, 'abortJob');
+      const { generationCreatedAt: _enrolled, ...record } = running;
+      expect(await f.retire(owner, f.responseId, undefined, { record, error })).toBe('stopped');
+      expect(abort).not.toHaveBeenCalled();
+      expect(await storage.read(owner, f.responseId)).toEqual(running);
+      await f.execution.settle();
+    }));
+});

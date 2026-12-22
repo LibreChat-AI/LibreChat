@@ -14,12 +14,13 @@ import {
 } from './backgroundCompletionWakeup';
 import { createAgentTriggerEnvelope, getAgentTriggerIdempotencyKey } from './triggers/envelope';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
-import { AGENT_QUEUED_TURN_SOURCE, createAgentQueuedTurnLifecycle } from './queuedTurns';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createAgentContinuationResolver } from './triggers/continuation';
+import { createAgentQueuedTurnLifecycle } from './queuedTurns';
 import { __resetShutdownStateForTests } from '../app/shutdown';
 import { createAgentTriggerService } from './triggers/service';
+import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const TENANT_ID = 'tenant-1';

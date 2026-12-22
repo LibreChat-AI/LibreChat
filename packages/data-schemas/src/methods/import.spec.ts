@@ -25,6 +25,93 @@ describe('conversation import cleanup methods', () => {
     await mongoServer?.stop();
   });
 
+  it('checks replay identity only within the authenticated owner and tenant', async () => {
+    const methods = createMethods(mongoose);
+    await tenantStorage.run({ tenantId: 'tenant-a', userId: 'owner-a' }, async () => {
+      await methods.bulkSaveConvos(
+        [{ user: 'owner-a', conversationId: 'generated', endpoint: 'openAI' }],
+        'digest',
+      );
+      await methods.completeConversationImport(
+        { user: 'owner-a', tenantId: 'tenant-a', conversationIds: ['generated'] },
+        'digest',
+      );
+      expect(await methods.prepareConversationImport('owner-a', 'digest', async () => true)).toBe(
+        false,
+      );
+      expect(await methods.prepareConversationImport('owner-b', 'digest', async () => true)).toBe(
+        true,
+      );
+    });
+    await tenantStorage.run({ tenantId: 'tenant-b', userId: 'owner-a' }, async () => {
+      expect(await methods.prepareConversationImport('owner-a', 'digest', async () => true)).toBe(
+        true,
+      );
+    });
+  });
+
+  it('keeps an adopted attachment available when its original writer rolls back', async () => {
+    const methods = createMethods(mongoose);
+    const user = new mongoose.Types.ObjectId().toString();
+    const file = {
+      user,
+      file_id: 'image',
+      filename: 'image.png',
+      filepath: '/images/image.png',
+      bytes: 42,
+      type: 'image/png',
+      source: 'local',
+      importDigest: 'shared',
+    };
+    await mongoose.models.File.create(file);
+    expect(await methods.findImportAttachment(user, 'shared')).toMatchObject({ file_id: 'image' });
+    expect(await methods.claimImportRollback(user, 'image')).toBe(false);
+    expect(await methods.findImportAttachment(user, 'shared')).toMatchObject({ file_id: 'image' });
+
+    await mongoose.models.File.create({ ...file, file_id: 'unused', importDigest: 'unused' });
+    expect(await methods.claimImportRollback(user, 'unused')).toBe(true);
+    expect(await methods.findImportAttachment(user, 'unused')).toBeNull();
+  });
+
+  it('keeps a live pending batch intact when the same record is retried', async () => {
+    const methods = createMethods(mongoose);
+    const user = 'owner';
+    const conversationId = 'live';
+    const digest = 'record';
+    const retry = () => methods.prepareConversationImport(user, digest, async () => true);
+    const imported = await methods.prepareConversationImport(user, digest, async () => {
+      await methods.bulkSaveConvos([{ user, conversationId, endpoint: 'openAI' }], digest);
+      await methods.bulkSaveMessages([{ user, conversationId, messageId: 'message', text: 'Hi' }]);
+      await expect(retry()).rejects.toThrow('Import busy');
+      await methods.completeConversationImport({ user, conversationIds: [conversationId] }, digest);
+      return true;
+    });
+    expect(imported).toBe(true);
+    expect(await retry()).toBe(false);
+    expect(await mongoose.models.Message.distinct('conversationId', { user })).toEqual(['live']);
+  });
+
+  it('replaces an interrupted import without leaving its messages behind', async () => {
+    const methods = createMethods(mongoose);
+    const user = 'owner';
+    const digest = 'record';
+    const save = async (conversationId: string) => {
+      await methods.bulkSaveConvos([{ user, conversationId, endpoint: 'openAI' }], digest);
+      await methods.bulkSaveMessages([
+        { user, conversationId, messageId: conversationId, text: 'Hi' },
+      ]);
+    };
+    await save('interrupted');
+    expect(await methods.prepareConversationImport(user, digest, async () => true)).toBe(true);
+    await save('retry');
+    await methods.completeConversationImport({ user, conversationIds: ['retry'] }, digest);
+    expect(await methods.prepareConversationImport(user, digest, async () => true)).toBe(false);
+    expect(await mongoose.models.Message.distinct('conversationId', { user })).toEqual(['retry']);
+    expect(await mongoose.models.Conversation.distinct('conversationId', { user })).toEqual([
+      'retry',
+    ]);
+  });
+
   it('removes only the generated IDs for the authenticated owner and tenant', async () => {
     const methods = createMethods(mongoose);
     const project = await tenantStorage.run({ tenantId: 'tenant-a', userId: 'owner-a' }, async () =>
@@ -180,6 +267,7 @@ describe('conversation import cleanup methods', () => {
     const deleteReplies = jest.fn().mockResolvedValue(undefined);
     const deleteFeedbackEvents = jest.fn().mockResolvedValue(undefined);
     const deleteFeedback = jest.fn().mockResolvedValue(undefined);
+    const eraseRunText = jest.fn().mockResolvedValue(undefined);
     const cleanupMongoose = {
       connection: mongoose.connection,
       mongo: mongoose.mongo,
@@ -191,6 +279,7 @@ describe('conversation import cleanup methods', () => {
         ChannelReply: { deleteMany: deleteReplies },
         ChannelFeedbackEvent: { deleteMany: deleteFeedbackEvents },
         ChannelFeedback: { deleteMany: deleteFeedback },
+        ChannelRun: { updateMany: eraseRunText },
         StoredResponse: {
           updateMany: jest.fn().mockResolvedValue(undefined),
           deleteMany: jest.fn().mockResolvedValue(undefined),
@@ -224,6 +313,19 @@ describe('conversation import cleanup methods', () => {
             filter[conversationField].$in.length <= CONVERSATION_IMPORT_CLEANUP_CHUNK_SIZE,
         ),
       ).toBe(true);
+    }
+
+    // Two writes for each chunk: the runs that still work, then the ones that ended.
+    const runFilters = eraseRunText.mock.calls.map(([filter]) => filter);
+    expect(runFilters).toHaveLength(6);
+    for (const filters of [0, 1].map((write) => runFilters.filter((_, i) => i % 2 === write))) {
+      const chunks = filters.map((filter) => filter['execution.conversationId'].$in);
+      expect(chunks.flat()).toEqual(conversationIds);
+      expect(chunks.every((ids) => ids.length <= CONVERSATION_IMPORT_CLEANUP_CHUNK_SIZE)).toBe(
+        true,
+      );
+      expect(filters.every((filter) => filter['principal.userId'] === scope.user)).toBe(true);
+      expect(filters.every((filter) => filter.tenantId === scope.tenantId)).toBe(true);
     }
 
     for (const cleanupMock of [deleteMessages, findProjects, deleteConversations]) {

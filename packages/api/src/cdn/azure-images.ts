@@ -8,6 +8,7 @@ import { stripAzureBlobURL } from './azure-url';
 type Container = {
   getBlobClient: (name: string) => {
     url: string;
+    getProperties: () => Promise<{ contentLength?: number }>;
     download: () => Promise<{ readableStreamBody?: NodeJS.ReadableStream }>;
   };
 };
@@ -17,8 +18,17 @@ export type AzureImageDeps = {
   getContainer: () => Promise<Container | null>;
 };
 
+/** A blob an image path can name, with the URL its upload recorded. */
+export type AzureImage = { blob: string; url: string };
+
+/** What image authorization decided for a private blob, left on `res.locals.azureImage`. */
+export type AzureImageAccess = { blob: string } | { status: 401 | 403 | 404 };
+
 const OWNER_PATTERN = /^[a-f0-9]{24}$/i;
+const IMAGE_FOLDERS = ['images', 'uploads'];
 const IMAGE_TYPES: Record<string, string> = {
+  avif: 'image/avif',
+  bmp: 'image/bmp',
   gif: 'image/gif',
   jpeg: 'image/jpeg',
   jpg: 'image/jpeg',
@@ -27,80 +37,93 @@ const IMAGE_TYPES: Record<string, string> = {
 };
 
 /**
- * A SAS connection string cannot sign a read for one blob, and a private container refuses an
- * unsigned one, so images in such a container are read through the app's `/images` route.
- * Public access follows the storage strategy: anything other than `true` creates a private container.
+ * A private container refuses an unsigned read, so its images go through the app's `/images`
+ * route whichever credential the server holds: a connection string or a managed identity. Public
+ * access follows the storage strategy: anything other than `true` creates a private container.
  */
 export function isPrivateAzureRead(env: NodeJS.ProcessEnv): boolean {
   return (
     (env.AZURE_STORAGE_PUBLIC_ACCESS ?? 'true').toLowerCase() !== 'true' &&
-    (env.AZURE_STORAGE_CONNECTION_STRING ?? '')
-      .split(';')
-      .some((part) => part.trim().startsWith('SharedAccessSignature='))
+    Boolean(env.AZURE_STORAGE_CONNECTION_STRING || env.AZURE_STORAGE_ACCOUNT_NAME)
   );
 }
 
-/** Image type of an `images/<owner>/<file>` blob, the layout image and avatar uploads use. */
-export function getAzureImageType(owner: string, file: string): string | undefined {
-  if (
-    !OWNER_PATTERN.test(owner) ||
-    !file ||
-    file === '.' ||
-    file === '..' ||
-    /[/\\\0]/.test(file)
-  ) {
-    return undefined;
-  }
-  return IMAGE_TYPES[file.slice(file.lastIndexOf('.') + 1).toLowerCase()];
+const getImageType = (file: string): string | undefined =>
+  IMAGE_TYPES[file.slice(file.lastIndexOf('.') + 1).toLowerCase()];
+
+/** Whether `<folder>/<owner>/<file>` is the layout image, avatar and file uploads use. */
+export function isAzureImage(folder: string, owner: string, file: string): boolean {
+  return (
+    IMAGE_FOLDERS.includes(folder) &&
+    OWNER_PATTERN.test(owner) &&
+    file !== '.' &&
+    file !== '..' &&
+    !/[/\\\0]/.test(file) &&
+    getImageType(file) != null
+  );
 }
 
-/** The URL the upload recorded for an `/images/<owner>/<file>` path read from a private container. */
-export function createAzureImageURL({
+/** Resolves an `/images/<owner>/<file>` path to the private blobs it can name. */
+export function createAzureImageResolver({
   env,
   getContainer,
-}: AzureImageDeps): (owner: string, file: string) => Promise<string | undefined> {
+}: AzureImageDeps): (owner: string, file: string) => Promise<AzureImage[]> {
   return async (owner, file) => {
-    if (!isPrivateAzureRead(env) || !getAzureImageType(owner, file)) {
-      return undefined;
+    const folders = IMAGE_FOLDERS.filter((folder) => isAzureImage(folder, owner, file));
+    if (!isPrivateAzureRead(env) || folders.length === 0) {
+      return [];
     }
     const container = await getContainer();
-    return container
-      ? stripAzureBlobURL(container.getBlobClient(`images/${owner}/${file}`).url)
-      : undefined;
+    if (!container) {
+      return [];
+    }
+    return folders.map((folder) => {
+      const blob = `${folder}/${owner}/${file}`;
+      return { blob, url: stripAzureBlobURL(container.getBlobClient(blob).url) };
+    });
   };
 }
 
 /**
- * Streams an authorized `/images/<owner>/<file>` request from a private container. Mount it after
- * image authorization and the local static files, so local images never wait on Azure.
+ * Streams the private blob image authorization granted. The blob name comes only from that grant,
+ * never from the request, so a request without one reads nothing. Mount it after the local static
+ * files, so local images never wait on Azure.
  */
-export function createAzureImageHandler({ env, getContainer }: AzureImageDeps): RequestHandler {
+export function createAzureImageHandler({
+  getContainer,
+}: Pick<AzureImageDeps, 'getContainer'>): RequestHandler {
   return async (req, res, next) => {
-    if (!isPrivateAzureRead(env) || (req.method !== 'GET' && req.method !== 'HEAD')) {
+    const access: AzureImageAccess | undefined = res.locals.azureImage;
+    if (!access || (req.method !== 'GET' && req.method !== 'HEAD')) {
       return next();
     }
-    const [empty, owner = '', encoded = '', ...rest] = req.path.split('/');
-    let file = '';
-    try {
-      file = decodeURIComponent(encoded);
-    } catch {
-      return next();
-    }
-    const type = empty === '' && rest.length === 0 ? getAzureImageType(owner, file) : undefined;
-    if (!type) {
-      return next();
+    if ('status' in access) {
+      res.sendStatus(access.status);
+      return;
     }
     try {
-      const container = await getContainer();
-      const body = (await container?.getBlobClient(`images/${owner}/${file}`).download())
-        ?.readableStreamBody;
+      const blob = (await getContainer())?.getBlobClient(access.blob);
+      const setHeaders = () => {
+        res.setHeader('Content-Type', getImageType(access.blob) ?? 'application/octet-stream');
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Vary', 'Cookie');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      };
+      /* A HEAD answer carries no body, so it asks for the blob's properties and reads none of it. */
+      if (blob && req.method === 'HEAD') {
+        const { contentLength } = await blob.getProperties();
+        setHeaders();
+        if (contentLength != null) {
+          res.setHeader('Content-Length', contentLength);
+        }
+        res.end();
+        return;
+      }
+      const body = (await blob?.download())?.readableStreamBody;
       if (!body) {
         return next();
       }
-      res.setHeader('Content-Type', type);
-      res.setHeader('Cache-Control', 'private, no-store');
-      res.setHeader('Vary', 'Cookie');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
+      setHeaders();
       pipeline(body, res, (error) => {
         if (error && !res.writableFinished) {
           logger.warn('[azureImages] Image stream ended early', getSafeErrorMetadata(error));

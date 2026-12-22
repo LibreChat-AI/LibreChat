@@ -9,13 +9,17 @@ const mockConnectionStatus = jest.fn((): MCPServerStatus | undefined => undefine
 
 const mockMCPRefresh = jest.fn();
 const mockGetOAuthUrl = jest.fn((): string | undefined => undefined);
+let mockServersMap: Record<string, { requestScoped?: boolean; title?: string }> = {
+  server: { requestScoped: true },
+};
 
 jest.mock('~/hooks/MCP/useMCPRefresh', () => ({
   useMCPRefresh: (options: { enabled: boolean; tools?: boolean }) => mockMCPRefresh(options),
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<number, string>) =>
+    values?.[0] != null ? `${key}:${values[0]}` : key,
   useMCPServerManager: () => ({
     getOAuthUrl: mockGetOAuthUrl,
     isCancellable: () => false,
@@ -23,14 +27,20 @@ jest.mock('~/hooks', () => ({
     cancelOAuthFlow: jest.fn(),
     initializeServer: mockInitializeServer,
     availableMCPServers: [{ serverName: 'server' }],
-    availableMCPServersMap: { server: { requestScoped: true } },
+    availableMCPServersMap: mockServersMap,
     connectionStatus: { server: mockConnectionStatus() },
     revokeOAuthForServer: jest.fn(),
   }),
 }));
 
+jest.mock('~/components/MCP/Revoke', () => ({
+  __esModule: true,
+  default: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+}));
+
 jest.mock('@librechat/client', () => ({
   Spinner: (props: React.ComponentProps<'span'>) => <span {...props} />,
+  TooltipAnchor: ({ render }: { render: React.ReactElement }) => render,
   Button: ({
     children,
     asChild,
@@ -44,6 +54,8 @@ jest.mock('@librechat/client', () => ({
 describe('ServerInitializationSection', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetOAuthUrl.mockReturnValue(undefined);
+    mockServersMap = { server: { requestScoped: true } };
   });
 
   it('offers deferred initialization after request-scoped custom variables are configured', () => {
@@ -81,17 +93,30 @@ describe('ServerInitializationSection', () => {
     expect(mockInitializeServer).toHaveBeenCalledWith('server', false);
   });
 
-  it('renders the OAuth continue action as a real link, not a scripted click', () => {
+  it('renders the OAuth sign-in action as a real link naming the server title or key', () => {
+    mockServersMap = { server: { title: 'GitHub' } };
     mockConnectionStatus.mockReturnValue({
       connectionState: 'connecting',
       requiresOAuth: true,
     });
     mockGetOAuthUrl.mockReturnValue('https://auth.example/authorize?x=1');
     render(<ServerInitializationSection serverName="server" requiresOAuth={true} />);
-    const anchor = screen.getByText('com_ui_continue_oauth').closest('a');
+    const anchor = screen.getByText('com_ui_sign_in_to_domain:GitHub').closest('a');
     expect(anchor).not.toBeNull();
     expect(anchor).toHaveAttribute('href', 'https://auth.example/authorize?x=1');
     expect(anchor).toHaveAttribute('target', '_blank');
     expect(anchor).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('names the server on the initial OAuth sign-in button and falls back to the key', () => {
+    mockServersMap = { server: {} };
+    mockConnectionStatus.mockReturnValue({
+      connectionState: 'disconnected',
+      requiresOAuth: true,
+    });
+    render(<ServerInitializationSection serverName="server" requiresOAuth={true} />);
+    expect(
+      screen.getByRole('button', { name: 'com_ui_sign_in_to_domain:server' }),
+    ).toBeInTheDocument();
   });
 });

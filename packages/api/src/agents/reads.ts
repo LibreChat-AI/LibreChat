@@ -41,7 +41,7 @@ export interface AgentManagementReadDeps {
   findAccessibleResources: (params: {
     userId: string;
     role?: string;
-    idOnTheSource?: string;
+    idOnTheSource?: string | null;
     resourceType: ResourceType;
     requiredPermissions: PermissionBits;
   }) => Promise<Types.ObjectId[]>;

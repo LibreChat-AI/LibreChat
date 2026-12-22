@@ -48,20 +48,18 @@ import type {
   AppConfig,
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import type { ResolveChatProjectContextDeps } from '~/projects/context';
+import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
 import type { AgentTriggerService } from '~/agents/triggers/service';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
-import type { ProjectsAccessDeps } from '~/projects/access';
 import type { AgentAccess } from '~/schedules/access';
 import type { SubscriptionHost } from './subject';
 import type { RunSettings } from './settings';
 import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
+import { canOpenProject, canUseProjects } from '~/projects/access';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
-import { isSameChatProjectTenant } from '~/projects/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { canUseProjects } from '~/projects/access';
 import { manualEnvelope } from './manual';
 import { RUN_DEFAULTS } from './settings';
 import { ACTOR_RULES } from './controls';
@@ -125,7 +123,7 @@ export interface SubscriptionHandlersDeps {
   connections: Pick<Connections, 'get' | 'list'>;
   /** The caller's access to an agent now. */
   access: (agentId: string, user: IUser) => Promise<AgentAccess>;
-  projects?: ProjectsAccessDeps & Pick<ResolveChatProjectContextDeps, 'getChatProject'>;
+  projects?: ProjectsAccessDeps & ProjectGrantDeps;
   getAppConfig?: (options: { baseOnly: true }) => Promise<AppConfig | undefined>;
   /** Who may start a run, for a subscription created without saying. Absent: `write`. */
   actors?: (user: IUser) => SubscriptionActors;
@@ -469,12 +467,11 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       throw new Refusal('project_selection_unavailable');
     const projects = deps.projects;
     if (projects == null) throw new Refusal('project_unavailable');
-    const [allowed, project] = await Promise.all([
+    const [allowed, open] = await Promise.all([
       canUseProjects(user, Permissions.USE, projects),
-      projects.getChatProject(user.id, id),
+      canOpenProject(user, id, projects),
     ]);
-    if (!allowed || project == null || !isSameChatProjectTenant(project.tenantId, user.tenantId))
-      throw new Refusal('project_unavailable');
+    if (!allowed || !open) throw new Refusal('project_unavailable');
   }
 
   /** The caller's subscription by id in their tenant, or `null`. */

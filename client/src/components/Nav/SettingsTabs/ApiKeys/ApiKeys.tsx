@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import {
-  Label,
   Button,
   OGDialog,
   OGDialogTitle,
@@ -11,6 +10,7 @@ import {
   OGDialogContent,
 } from '@librechat/client';
 import CreateKeyDialog from './CreateKeyDialog';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import Admin from './Admin';
 import List from './List';
@@ -29,10 +29,7 @@ export default function ApiKeys() {
   };
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <Label variant="row" id="agent-api-keys-label" className="w-auto min-w-0">
-        {localize('com_ui_agent_api_keys')}
-      </Label>
+    <Row id="agent-api-keys-label" label={localize('com_ui_agent_api_keys')}>
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-labelledby="agent-api-keys-label">
@@ -55,7 +52,7 @@ export default function ApiKeys() {
               <InfoHoverCard text={localize('com_ui_api_keys_description')} />
             </div>
           </OGDialogHeader>
-          <List onCreate={() => setCreateOpen(true)} />
+          <List />
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Admin />
             <Button
@@ -70,6 +67,6 @@ export default function ApiKeys() {
           <CreateKeyDialog open={createOpen} onOpenChange={setCreateOpen} />
         </OGDialogContent>
       </OGDialog>
-    </div>
+    </Row>
   );
 }

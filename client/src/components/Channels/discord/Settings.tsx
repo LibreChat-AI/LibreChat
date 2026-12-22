@@ -1,5 +1,6 @@
 import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
+import { MessageSquare } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   useQueries,
@@ -9,11 +10,13 @@ import {
   useInfiniteQuery,
 } from '@tanstack/react-query';
 import {
+  EmptyState,
   Alert,
   Button,
   InfoHoverCard,
   OGDialog,
   OGDialogTemplate,
+  OGDialogFooter,
   Label,
   labelVariants,
 } from '@librechat/client';
@@ -26,11 +29,13 @@ import type { ReactNode, RefObject } from 'react';
 import type { Tone } from './Icon';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useGetAgentsConfig, useLocalize } from '~/hooks';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import Icon, { appImage, serverImage } from './Icon';
 import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
+import LinkAccount from '../links/LinkAccount';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
@@ -39,14 +44,20 @@ import Reveal from './Reveal';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 
-export default function DiscordSettings() {
+export default function DiscordSettings({ showLink = true }: { showLink?: boolean }) {
   const { agentsConfig } = useGetAgentsConfig();
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
-  const { query, principal, available, hasApplications } = useDiscordApplications();
-  if (!available || (!discordEnabled && !hasApplications)) return null;
+  const { query, principal, available, mayHaveApplications } = useDiscordApplications();
+  if (!available || (!discordEnabled && !mayHaveApplications)) return null;
   return (
-    <Management key={principal} query={query} principal={principal} enabled={discordEnabled} />
+    <Management
+      showLink={showLink}
+      key={principal}
+      query={query}
+      principal={principal}
+      enabled={discordEnabled}
+    />
   );
 }
 
@@ -148,10 +159,12 @@ type Opened<T> = { value: T; open: boolean };
 const shut = <T,>(item: Opened<T> | null) => (item ? { ...item, open: false } : null);
 
 function Management({
+  showLink,
   query,
   principal,
   enabled,
 }: {
+  showLink: boolean;
   query: ReturnType<typeof useDiscordApplications>['query'];
   principal: string;
   enabled: boolean;
@@ -446,7 +459,7 @@ function Management({
             }}
           />
           {query.isSuccess && (
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <OGDialogFooter className="items-center">
               <Button
                 type="button"
                 variant="outline"
@@ -458,7 +471,7 @@ function Management({
               <Button type="submit" form={formId} variant="submit" disabled={saving || !dirty}>
                 {localize('com_ui_save')}
               </Button>
-            </div>
+            </OGDialogFooter>
           )}
         </div>
       </Layer>
@@ -711,16 +724,11 @@ function Management({
       <div className="flex flex-col gap-6">
         {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
         {applications.length === 0 && !query.hasNextPage && (
-          <div className="flex flex-col gap-1">
-            <p className="text-text-primary text-sm font-medium">
-              {localize('com_ui_discord_empty')}
-            </p>
-            {enabled && (
-              <p className="text-text-secondary text-sm text-pretty">
-                {localize('com_ui_discord_step_app_help')}
-              </p>
-            )}
-          </div>
+          <EmptyState
+            icon={MessageSquare}
+            title={localize('com_ui_discord_empty')}
+            description={enabled ? localize('com_ui_discord_step_app_help') : undefined}
+          />
         )}
         {applications.length > 0 && (
           <ul aria-label={localize('com_ui_discord_applications')} className="flex flex-col gap-4">
@@ -775,7 +783,7 @@ function Management({
           </Button>
         )}
         {enabled && (
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <OGDialogFooter className="items-center">
             <Button
               id="discord-add-app"
               type="button"
@@ -785,30 +793,29 @@ function Management({
             >
               {localize('com_ui_discord_add_app')}
             </Button>
-          </div>
+          </OGDialogFooter>
         )}
       </div>
     );
   }
   return (
-    <section
-      className="flex items-center gap-3 py-1"
-      aria-label={localize('com_ui_discord_applications')}
-    >
-      <ProviderIcon provider="discord" />
-      <div className="min-w-0 flex-1">
-        <h3 className="text-text-primary text-sm font-medium">{localize('com_ui_discord_name')}</h3>
-        <p className="text-text-secondary mt-0.5 text-xs">{summary}</p>
-      </div>
-      <Button
-        ref={manage}
-        type="button"
-        variant="outline"
-        aria-label={localize('com_ui_discord_manage_apps')}
-        onClick={() => close(true)}
+    <section className="py-1" aria-label={localize('com_ui_discord_applications')}>
+      <SettingsRow
+        heading="h3"
+        icon={<ProviderIcon provider="discord" />}
+        label={localize('com_ui_discord_name')}
+        description={summary}
       >
-        {localize('com_ui_manage')}
-      </Button>
+        <Button
+          ref={manage}
+          type="button"
+          variant="outline"
+          aria-label={localize('com_ui_discord_manage_apps')}
+          onClick={() => close(true)}
+        >
+          {localize('com_ui_manage')}
+        </Button>
+      </SettingsRow>
       <OGDialog open={phase === 'open'} onOpenChange={close}>
         <OGDialogTemplate
           ref={list}
@@ -836,6 +843,7 @@ function Management({
           }}
           main={
             <>
+              {showLink && top === 'list' && enabled && <LinkAccount provider="discord" />}
               {top === 'list' && failure}
               {content}
               {botDialog}

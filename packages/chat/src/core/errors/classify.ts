@@ -45,14 +45,18 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.RESOURCE_RECOVERY_REQUIRED]: 'com_error_resource_recovery_required',
     [ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED]:
       'com_error_stateful_code_environment_not_allowed',
+    [ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE]:
+      'com_error_code_interpreter_spreadsheet_unavailable',
     [ErrorTypes.STREAM_EXPIRED]: 'com_error_stream_expired',
     [ErrorTypes.SUBSCRIPTION_RUN_REFUSED]: 'com_error_subscription_run_refused',
     [ErrorTypes.MODEL_STREAM_CLOSED]: 'com_error_model_stream_closed',
     [ErrorTypes.MODEL_STREAM_STALLED]: 'com_error_model_stream_stalled',
     [ErrorTypes.COMPACTION_FAILED]: 'com_error_compaction_failed',
+    [ErrorTypes.DOCUMENT_PAGE_LIMIT]: 'com_error_document_page_limit',
     [ErrorTypes.SESSION_RUN_BUDGET_EXHAUSTED]: 'com_error_session_run_budget_exhausted',
     [ErrorTypes.SESSION_RUN_BUDGET_UNAVAILABLE]: 'com_error_session_run_budget_unavailable',
     [ErrorTypes.OUTPUT_BUDGET_EXHAUSTED]: 'com_error_output_budget_exhausted',
+    [ErrorTypes.TOOL_CALL_TRUNCATED]: 'com_error_tool_call_truncated',
     [ErrorTypes.MODEL_TOOL_CALL_FAILED]: 'com_error_model_tool_call_failed',
     [ErrorTypes.MODEL_NO_ANSWER]: 'com_error_model_no_answer',
     [ErrorTypes.AUTH_FAILED]: 'com_error_auth_failed',

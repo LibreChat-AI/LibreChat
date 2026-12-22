@@ -10,6 +10,7 @@ import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../reac
 import { buildApprovalPreviews } from '../../core/parts/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { useComposerOverlay } from '../../react/overlay';
+import { getSubmitFailure } from '../../react/parts/ask';
 import { isCancelKey } from '../../core/shortcuts';
 import { classes } from '../parts/classes';
 import ApprovalCard from './Card';
@@ -118,6 +119,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
   const decisions = getDecisions(pendingAction.actionId);
   const status = getStatus(pendingAction.actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
+  const failure = getSubmitFailure(status);
   const batch = reviews.length > 1;
   /** One dot per call while they fit beside the count; a longer batch is said by the count alone,
    *  so the footer never pushes Continue out of the panel. */
@@ -207,13 +209,13 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
             </ApprovalCard>
           ))}
         </div>
-        {(status === 'expired' || status === 'error') && (
+        {failure && (
           <p
             className="text-text-warning flex shrink-0 items-start gap-1.5 px-3.25 pt-1 text-xs"
             role="alert"
           >
             <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
-            {localize(status === 'expired' ? 'com_ui_approval_expired' : 'com_ui_approval_error')}
+            {localize(failure)}
           </p>
         )}
         <div className="flex shrink-0 items-center justify-between gap-3 ps-3.25">

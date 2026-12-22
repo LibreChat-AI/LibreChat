@@ -2,6 +2,8 @@ const { FileSources } = require('librechat-data-provider');
 const {
   getS3URL,
   saveURLToS3WithMetadata,
+  createRemoteFileDownloader,
+  getProxyUrlForUrl,
   ImageService,
   parseDocument,
   uploadFileToS3,
@@ -47,6 +49,10 @@ const {
 const { resizeImageBuffer } = require('./images/resize');
 const { updateUser, updateFile } = require('~/models');
 
+let remoteFiles;
+const getRemoteFiles = () =>
+  (remoteFiles ??= createRemoteFileDownloader({ resolveProxy: getProxyUrlForUrl }));
+
 const imageServiceDeps = {
   resizeImageBuffer,
   updateUser,
@@ -83,7 +89,7 @@ const { uploadVectors, deleteVectors } = require('./VectorDB');
  * */
 const firebaseStrategy = () => ({
   handleFileUpload: uploadFileToFirebase,
-  saveURL: saveURLToFirebase,
+  saveURL: (params) => saveURLToFirebase(params, getRemoteFiles().readRemoteFileBuffer),
   getFileURL: getFirebaseURL,
   deleteFile: deleteFirebaseFile,
   saveBuffer: saveBufferToFirebase,
@@ -100,7 +106,7 @@ const firebaseStrategy = () => ({
  * */
 const localStrategy = () => ({
   handleFileUpload: uploadLocalFile,
-  saveURL: saveFileFromURL,
+  saveURL: (params) => saveFileFromURL(params, getRemoteFiles().readRemoteFileBuffer),
   getFileURL: getLocalFileURL,
   saveBuffer: saveLocalBuffer,
   deleteFile: deleteLocalFile,
@@ -116,7 +122,7 @@ const localStrategy = () => ({
  * */
 const s3Strategy = () => ({
   handleFileUpload: uploadFileToS3,
-  saveURL: saveURLToS3WithMetadata,
+  saveURL: (params) => saveURLToS3WithMetadata(params, getRemoteFiles().fetchRemoteFile),
   getFileURL: getS3URL,
   deleteFile: deleteFileFromS3,
   saveBuffer: saveBufferToS3,
@@ -134,7 +140,7 @@ const s3Strategy = () => ({
  */
 const cloudfrontStrategy = () => ({
   handleFileUpload: uploadFileToCloudFront,
-  saveURL: saveURLToCloudFrontWithMetadata,
+  saveURL: (params) => saveURLToCloudFrontWithMetadata(params, getRemoteFiles().fetchRemoteFile),
   getFileURL: getCloudFrontURL,
   deleteFile: deleteFileFromCloudFront,
   saveBuffer: saveBufferToCloudFront,
@@ -152,7 +158,7 @@ const cloudfrontStrategy = () => ({
  * */
 const azureStrategy = () => ({
   handleFileUpload: uploadFileToAzure,
-  saveURL: saveURLToAzure,
+  saveURL: (params) => saveURLToAzure(params, getRemoteFiles().readRemoteFileBuffer),
   getFileURL: getAzureURL,
   deleteFile: deleteFileFromAzure,
   saveBuffer: saveBufferToAzure,
@@ -348,6 +354,9 @@ const getStrategyFunctions = (fileSource) => {
   }
 };
 
+const readRemoteFileBuffer = (url) => getRemoteFiles().readRemoteFileBuffer(url);
+
 module.exports = {
   getStrategyFunctions,
+  readRemoteFileBuffer,
 };

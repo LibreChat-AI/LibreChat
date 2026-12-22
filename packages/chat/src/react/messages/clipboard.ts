@@ -3,6 +3,7 @@ import copy from 'copy-to-clipboard';
 import type { Dispatch, SetStateAction } from 'react';
 import type { ClipboardContent, ClipboardSource } from '../../core/clipboard';
 import { buildClipboardContent } from '../../core/clipboard';
+import { useMessagePartsHost } from '../host';
 
 /** The `copy-to-clipboard` options a copy is written with, given the text it copies. */
 export type ClipboardFormat = (content: ClipboardContent) => Parameters<typeof copy>[1];
@@ -13,13 +14,16 @@ const plain: ClipboardFormat = () => ({ format: 'text/plain' });
 const COPIED_MS = 3000;
 
 /**
- * Copies a message's text, its citations resolved, and flips `setIsCopied` on for three seconds.
+ * Copies a message's text, with its citations resolved and, where the host draws resources, their
+ * markers left out, and flips `setIsCopied` on for three seconds.
  * Returns whether anything was copied. Plain text unless `format` adds another flavor.
  */
 export default function useClipboardCopy(
-  { text, content, searchResults }: ClipboardSource,
+  { text, content, searchResults, isCreatedByUser }: ClipboardSource,
   format: ClipboardFormat = plain,
 ): (setIsCopied: Dispatch<SetStateAction<boolean>>) => boolean {
+  const { renderContentParts } = useMessagePartsHost();
+  const resources = renderContentParts?.drawsResources === true;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
@@ -33,7 +37,13 @@ export default function useClipboardCopy(
 
   return useCallback(
     (setIsCopied: Dispatch<SetStateAction<boolean>>): boolean => {
-      const segments = buildClipboardContent({ text, content, searchResults });
+      const segments = buildClipboardContent({
+        text,
+        content,
+        searchResults,
+        resources,
+        isCreatedByUser,
+      });
       const value = segments.map((segment) => segment.text).join('\n');
       if (value.trim().length === 0 || !copy(value, format(segments))) {
         return false;
@@ -45,6 +55,6 @@ export default function useClipboardCopy(
       timer.current = setTimeout(() => setIsCopied(false), COPIED_MS);
       return true;
     },
-    [text, content, searchResults, format],
+    [text, content, searchResults, resources, isCreatedByUser, format],
   );
 }

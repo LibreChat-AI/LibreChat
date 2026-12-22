@@ -110,7 +110,10 @@ test('playground keeps a draft when another tab deletes its anchor @scenario:pla
   const action = messagesView(other).getByRole('button', { name: 'More options' }).first();
   await action.focus();
   await action.press('Enter');
-  await other.getByRole('menuitem', { name: 'Delete message' }).press('Enter');
+  const menu = other.getByRole('menu', { name: 'More options' });
+  /** The menu takes the focus once it is open. A key pressed on a row before that is lost. */
+  await expect(menu).toBeFocused();
+  await menu.getByRole('menuitem', { name: 'Delete message' }).press('Enter');
   const deleted = other.waitForResponse(
     (response) =>
       response.request().method() === 'DELETE' && response.url().includes('/api/messages/'),
@@ -166,7 +169,7 @@ for (const [action, endpoint] of [
       if (bulk) {
         await openSettings(page);
         const settings = page.getByRole('dialog', { name: 'Settings' });
-        await settings.getByRole('tab', { name: 'Data & Privacy' }).click();
+        await settings.getByRole('tab', { name: 'Data controls' }).click();
         await settings.getByRole('button', { name: action }).click();
         const archive = action === 'Archive all chats';
         await page

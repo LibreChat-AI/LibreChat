@@ -18,6 +18,7 @@ import type { AgentTriggerEnvelope } from '../triggers/envelope';
 import type { SessionSend } from './contract';
 import { SESSION_START_EVENT, SESSION_START_SOURCE, sessionStartTitle } from './origin';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { AgentTriggerExecutionError } from '../triggers/host';
 import { isToolDeniedByApprovalPolicy } from '../hitl/policy';
 import { isTemporaryTurn } from '~/conversations/retention';
@@ -178,8 +179,8 @@ export async function createSessionStart(
     tenantId === SYSTEM_TENANT_ID ||
     createdAt == null ||
     !['jwt', 'openidJwt'].includes(req.authStrategy ?? '') ||
-    req._isAgentTrigger ||
-    req._isScheduledFire ||
+    isTriggered(req) ||
+    readScheduled(req) ||
     isTemporaryTurn(req) ||
     !sessionWritePolicyAllows(config, START_SESSION) ||
     deps.moderationEnabled

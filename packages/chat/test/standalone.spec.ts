@@ -18,6 +18,9 @@ const scratch = mkdtempSync(join(tmpdir(), 'chat-css-'));
 const generate = (...args: string[]) =>
   spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
 
+/** What a reply's typography leaves alone: an element a host drew in it. */
+const GUEST = ':not(:where([class~="not-prose"] *))';
+
 /** Every rule outside an animation's frames that sets something other than a custom property. */
 function painting(root: Root): Rule[] {
   const rules: Rule[] = [];
@@ -73,8 +76,8 @@ describe('the stylesheet for an app without Tailwind', () => {
     expect(selectors).not.toContain('html');
     /** A pseudo-element stays last, and an ancestor such as the dark class stays where it is. */
     expect(selectors).toContain(`${INSIDE}::placeholder`);
-    expect(selectors).toContain(`.prose li${INSIDE}::marker`);
-    expect(selectors).toContain(`:where(.librechat).high-contrast .markdown th${INSIDE}`);
+    expect(selectors).toContain(`.prose li${GUEST}${INSIDE}::marker`);
+    expect(selectors).toContain(`:where(.librechat).high-contrast .markdown th${GUEST}${INSIDE}`);
     expect(selectors).toContain(`.dark\\:opacity-25:is(.dark *)${INSIDE}`);
     expect(selectors).toContain(`.group-hover\\:opacity-100:is(:where(.group):hover *)${INSIDE}`);
   });

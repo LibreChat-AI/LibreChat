@@ -90,17 +90,10 @@ try {
     'channelGateway.mode': 'shared',
     'channelGateway.channelId': '',
   };
-  assert.throws(
-    () => render({ ...shared, 'mongodb.enabled': true }),
-    /transaction-capable MongoDB/,
-  );
-  assert.throws(
-    () => render({ ...shared, 'mongodb.enabled': true, 'mongodb.architecture': 'standalone' }),
-    /transaction-capable MongoDB/,
-  );
-  assert.doesNotThrow(() =>
-    render({ ...shared, 'mongodb.enabled': true, 'mongodb.architecture': 'replicaset' }),
-  );
+  for (const architecture of ['standalone', 'replicaset'])
+    assert.doesNotThrow(() =>
+      render({ ...shared, 'mongodb.enabled': true, 'mongodb.architecture': architecture }),
+    );
   for (const platform of [
     { librechat: { configEnv: { MONGO_URI: 'mongodb://external/LibreChat' } } },
     {
@@ -373,7 +366,7 @@ try {
   );
   assert.deepEqual(
     webhookIngress.spec.rules[0].http.paths.map((route) => route.path),
-    ['/slack/events', '/slack/interactions'],
+    ['/slack/events', '/slack/interactions', '/slack/commands'],
   );
   for (const route of webhookIngress.spec.rules[0].http.paths) {
     assert.equal(route.pathType, 'Prefix');

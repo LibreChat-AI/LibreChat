@@ -20,6 +20,7 @@ import type {
   OAuthProtectedResourceMetadata,
   OAuthStoredClientMetadata,
   OAuthClientSource,
+  ExtendedOAuthTokens,
   MCPOAuthFlowMetadata,
   MCPOAuthTokens,
   OAuthMetadata,
@@ -36,6 +37,7 @@ import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
 import { MCPTokenStorage, MCPTokenRefreshUnavailableError } from './tokens';
 import { probeResourceMetadataHint } from './resourceHint';
 import { createHardenedOAuthFetch } from './hardenedFetch';
+import { getRefreshTokenExpiresIn } from '~/oauth/expiry';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { sanitizeUrlForLogging } from '~/mcp/utils';
 import { getOAuthCallbackUrl } from '~/oauth/url';
@@ -70,6 +72,32 @@ class MCPTokenRefreshRejectedError extends Error {
     super(`Token refresh failed: ${status} ${statusText} - ${body}`);
     this.name = 'MCPTokenRefreshRejectedError';
   }
+}
+
+/**
+ * The SDK parses a token response with a schema that drops every field it does not name, and the
+ * refresh token lifetime is one of them. This reads it off the response on its way to the SDK, so
+ * the lifetime a provider reports at authorization is stored like the one it reports at refresh.
+ */
+function captureLifetime(
+  fetchFn: FetchLike,
+  lifetime: Pick<ExtendedOAuthTokens, 'refresh_token_expires_in'>,
+): FetchLike {
+  return async (url, init) => {
+    const response = await fetchFn(url, init);
+    try {
+      if (response.ok) {
+        const body = (await response.clone().json()) as Record<string, unknown> | null;
+        const seconds = body ? getRefreshTokenExpiresIn(body) : undefined;
+        if (seconds !== undefined) {
+          lifetime.refresh_token_expires_in = seconds;
+        }
+      }
+    } catch {
+      /** The SDK reports an unreadable body itself; the lifetime simply stays undeclared. */
+    }
+    return response;
+  };
 }
 
 export class MCPOAuthHandler {
@@ -615,6 +643,62 @@ export class MCPOAuthHandler {
     return config?.send_resource_parameter !== false;
   }
 
+  private static shouldSkipOfflineAccessConsentPrompt(config?: MCPOptions['oauth']): boolean {
+    return config?.skip_offline_access_consent_prompt === true;
+  }
+
+  private static readConfiguredPrompts(authorizationEndpoint?: string): string[] {
+    if (!authorizationEndpoint) {
+      return [];
+    }
+    try {
+      return new URL(authorizationEndpoint).searchParams.getAll('prompt');
+    } catch {
+      return [];
+    }
+  }
+
+  private static sameStringSequence(a: string[], b: string[]): boolean {
+    return a.length === b.length && a.every((value, index) => value === b[index]);
+  }
+
+  /**
+   * Prevents `@modelcontextprotocol/sdk`'s `startAuthorization` from duplicating `prompt`
+   * when `scope` includes `offline_access` and the authorization endpoint already declares one,
+   * and omits the SDK-injected `prompt=consent` when `skip_offline_access_consent_prompt` is set.
+   */
+  private static reconcilePromptParameter(
+    authorizationUrl: URL,
+    configuredPrompts: string[],
+    config: MCPOptions['oauth'] | undefined,
+    serverName: string,
+  ): void {
+    if (configuredPrompts.length > 0) {
+      const currentPrompts = authorizationUrl.searchParams.getAll('prompt');
+      if (this.sameStringSequence(currentPrompts, configuredPrompts)) {
+        return;
+      }
+      authorizationUrl.searchParams.delete('prompt');
+      for (const value of configuredPrompts) {
+        authorizationUrl.searchParams.append('prompt', value);
+      }
+      logger.debug(
+        `[MCPOAuth] Preserved configured prompt parameter on authorization URL for ${serverName}`,
+      );
+      return;
+    }
+
+    if (
+      this.shouldSkipOfflineAccessConsentPrompt(config) &&
+      authorizationUrl.searchParams.has('prompt')
+    ) {
+      authorizationUrl.searchParams.delete('prompt');
+      logger.debug(
+        `[MCPOAuth] Removed offline_access prompt parameter from authorization URL for ${serverName}; disabled by skip_offline_access_consent_prompt`,
+      );
+    }
+  }
+
   /**
    * Removes a `resource` parameter that came from the authorization endpoint itself.
    * {@link startAuthorization} copies the endpoint's query string verbatim, so a `resource`
@@ -683,6 +767,37 @@ export class MCPOAuthHandler {
     return (
       (flowMetadata?.sendResourceParameter !== false) === this.shouldSendResourceParameter(config)
     );
+  }
+
+  /**
+   * Whether a pending flow's captured OAuth `prompt` configuration still matches the live config.
+   *
+   * Stored tokens survive changes to these settings, but replaying a pending flow whose
+   * authorization URL was built under the previous `skip_offline_access_consent_prompt` or
+   * `authorization_url` `prompt` query parameters would reissue the failing authorization request.
+   */
+  public static matchesPromptParameterDecision(
+    flowMetadata:
+      | Pick<MCPOAuthFlowMetadata, 'skipOfflineAccessConsentPrompt' | 'metadata'>
+      | undefined,
+    config?: MCPOptions['oauth'],
+  ): boolean {
+    const flowSkipped = flowMetadata?.skipOfflineAccessConsentPrompt === true;
+    if (flowSkipped !== this.shouldSkipOfflineAccessConsentPrompt(config)) {
+      return false;
+    }
+    if (config?.authorization_url && config?.token_url && config?.client_id) {
+      const currentPrompts = this.readConfiguredPrompts(config.authorization_url);
+      const storedEndpoint = flowMetadata?.metadata?.authorization_endpoint;
+      if (!storedEndpoint) {
+        return currentPrompts.length === 0;
+      }
+      const storedPrompts = this.readConfiguredPrompts(storedEndpoint);
+      if (!this.sameStringSequence(storedPrompts, currentPrompts)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static appendResourceParameter(
@@ -972,6 +1087,9 @@ export class MCPOAuthHandler {
           token_endpoint_auth_method: tokenEndpointAuthMethod,
         };
 
+        const configuredPrompts = this.readConfiguredPrompts(metadata.authorization_endpoint);
+        const skipOfflineAccessConsentPrompt = this.shouldSkipOfflineAccessConsentPrompt(config);
+
         logger.debug(`[MCPOAuth] Starting authorization with pre-configured settings`);
         const { authorizationUrl, codeVerifier } = await startAuthorization(serverUrl, {
           metadata: metadata as unknown as SDKOAuthMetadata,
@@ -979,6 +1097,8 @@ export class MCPOAuthHandler {
           redirectUrl: redirectUri,
           scope: config.scope,
         });
+
+        this.reconcilePromptParameter(authorizationUrl, configuredPrompts, config, serverName);
 
         /** Add cryptographic state parameter to the authorization URL */
         authorizationUrl.searchParams.set('state', state);
@@ -1019,6 +1139,7 @@ export class MCPOAuthHandler {
           metadata,
           resourceMetadata,
           ...(!sendResourceParameter && { sendResourceParameter: false }),
+          ...(skipOfflineAccessConsentPrompt && { skipOfflineAccessConsentPrompt: true }),
           ...(allowedDomains !== undefined && { allowedDomains }),
           ...(allowedAddresses !== undefined && { allowedAddresses }),
           oauthHeaders,
@@ -1157,8 +1278,10 @@ export class MCPOAuthHandler {
 
       let authorizationUrl: URL;
       let codeVerifier: string;
+      const skipOfflineAccessConsentPrompt = this.shouldSkipOfflineAccessConsentPrompt(config);
 
       try {
+        const configuredPrompts = this.readConfiguredPrompts(metadata.authorization_endpoint);
         logger.debug(`[MCPOAuth] Calling startAuthorization...`);
         const authResult = await startAuthorization(serverUrl, {
           metadata: metadata as unknown as SDKOAuthMetadata,
@@ -1169,6 +1292,8 @@ export class MCPOAuthHandler {
 
         authorizationUrl = authResult.authorizationUrl;
         codeVerifier = authResult.codeVerifier;
+
+        this.reconcilePromptParameter(authorizationUrl, configuredPrompts, config, serverName);
 
         logger.debug(`[MCPOAuth] startAuthorization completed successfully`);
 
@@ -1233,6 +1358,7 @@ export class MCPOAuthHandler {
         metadata,
         resourceMetadata,
         ...(!sendResourceParameter && { sendResourceParameter: false }),
+        ...(skipOfflineAccessConsentPrompt && { skipOfflineAccessConsentPrompt: true }),
         ...(allowedDomains !== undefined && { allowedDomains }),
         ...(allowedAddresses !== undefined && { allowedAddresses }),
         oauthHeaders,
@@ -1355,6 +1481,7 @@ export class MCPOAuthHandler {
               ) as string,
             };
 
+      const lifetime: Pick<ExtendedOAuthTokens, 'refresh_token_expires_in'> = {};
       const tokens = await exchangeAuthorization(metadata.serverUrl, {
         redirectUri: metadata.clientInfo.redirect_uris?.[0] || this.getDefaultRedirectUri(),
         metadata: exchangeMetadata as unknown as SDKOAuthMetadata,
@@ -1362,11 +1489,14 @@ export class MCPOAuthHandler {
         codeVerifier: metadata.codeVerifier,
         authorizationCode,
         resource,
-        fetchFn: this.createOAuthFetch(
-          oauthHeaders,
-          metadata.clientInfo,
-          metadata.allowedDomains,
-          metadata.allowedAddresses,
+        fetchFn: captureLifetime(
+          this.createOAuthFetch(
+            oauthHeaders,
+            metadata.clientInfo,
+            metadata.allowedDomains,
+            metadata.allowedAddresses,
+          ),
+          lifetime,
         ),
       }).catch((error: unknown) => {
         throw getSafeOAuthError(error, 'OAuth token exchange failed');
@@ -1383,6 +1513,7 @@ export class MCPOAuthHandler {
 
       let mcpTokens: MCPOAuthTokens = {
         ...tokens,
+        ...lifetime,
         credential_set_id: randomBytes(16).toString('hex'),
         obtained_at: Date.now(),
         expires_at:
@@ -2327,6 +2458,10 @@ export class MCPOAuthHandler {
       serverUrl: string;
       clientId: string;
       clientSecret: string;
+      clientSource: OAuthClientSource | undefined;
+      tokenEndpoint?: string;
+      configuredTokenEndpoint?: string;
+      configuredRevocationEndpoint?: string;
       revocationEndpoint?: string;
       revocationEndpointAuthMethodsSupported?: string[];
     },
@@ -2338,6 +2473,25 @@ export class MCPOAuthHandler {
       metadata.revocationEndpoint != null
         ? new URL(metadata.revocationEndpoint)
         : new URL('/revoke', metadata.serverUrl);
+    const { clientSource, tokenEndpoint, configuredTokenEndpoint, configuredRevocationEndpoint } =
+      metadata;
+    const isConfiguredPublicClient = clientSource === 'configured' && !metadata.clientSecret;
+    if (clientSource !== 'dynamic') {
+      // Confidential clients need an operator pin before revocation can send their shared secret.
+      const trusted =
+        clientSource === 'configured' &&
+        metadata.revocationEndpoint != null &&
+        (configuredRevocationEndpoint != null
+          ? this.oauthUrlsMatch(revokeUrl.href, configuredRevocationEndpoint)
+          : tokenEndpoint != null &&
+            (configuredTokenEndpoint != null
+              ? this.oauthUrlsMatch(tokenEndpoint, configuredTokenEndpoint)
+              : isConfiguredPublicClient) &&
+            new URL(tokenEndpoint).origin === revokeUrl.origin);
+      if (!trusted) {
+        throw new Error('MCP OAuth revocation endpoint is not trusted for the configured client');
+      }
+    }
     await this.validateOAuthUrl(
       revokeUrl.href,
       'revocation_endpoint',
@@ -2356,7 +2510,9 @@ export class MCPOAuthHandler {
     const body = new URLSearchParams({ token });
     body.set('token_type_hint', tokenType === 'refresh' ? 'refresh_token' : 'access_token');
 
-    if (authMethod === 'client_secret_basic') {
+    if (isConfiguredPublicClient) {
+      body.set('client_id', metadata.clientId);
+    } else if (authMethod === 'client_secret_basic') {
       const credentials = Buffer.from(`${metadata.clientId}:${metadata.clientSecret}`).toString(
         'base64',
       );

@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   Agents,
+  TAttachment,
   ChatSyncFrame,
   TPendingSteer,
   TTokenUsageEvent,
@@ -268,6 +269,12 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
         patcher.applyActivityLabel(pendingEvent.data as TActivityLabelEvent);
       } else if (pendingEvent.event === ReasoningLabelEvents.ON_REASONING_LABEL) {
         patcher.applyReasoningLabel(pendingEvent.data as TReasoningLabelEvent);
+      } else if (pendingEvent.event === 'attachment') {
+        host.events.attachmentHandler({
+          data: pendingEvent.data as TAttachment,
+          submission: resumeSubmission,
+          replayed: true,
+        });
       } else if (pendingEvent.event === ReasoningLabelEvents.ON_REASONING_LABEL_ATTEMPT) {
         // Durable provider-call budget reservations never render.
       } else if (pendingEvent.event != null) {

@@ -14,6 +14,7 @@ import {
 } from '../../../packages/api/src/agents/events/fixtures.helper';
 import { restoreRuntimeFilters, rewriteRuntimeConfig } from './content-filters.helpers';
 import { openAgentBuilder, uniqueAgentName } from './agents.helpers';
+import { GIT_HOST, GIT_HOST_URL } from './git.helpers';
 import { withMongo } from './db';
 
 /** The one repository, install and app the fake GitHub App host serves (`fake-github-app.js`). */
@@ -21,7 +22,6 @@ export const REPO = 'example-org/widgets';
 export const ACCOUNT = 'example-org';
 const INSTALLATION = 4400;
 const CODE = 'e2e-events-code';
-const GIT_HOST = `localhost:${process.env.E2E_GIT_HOST_PORT || '8793'}`;
 
 export const SUBSCRIPTIONS = '/api/agents/events/subscriptions';
 const CONNECTIONS = '/api/admin/events/connections';
@@ -293,7 +293,7 @@ export interface PostedComment {
 
 /** The comments posted back on the fake GitHub app, oldest first. */
 export async function postedComments(request: APIRequestContext): Promise<PostedComment[]> {
-  const res = await request.get(`https://${GIT_HOST}/__comments`, {
+  const res = await request.get(`${GIT_HOST_URL}/__comments`, {
     ignoreHTTPSErrors: true,
     maxRetries: 1,
   });

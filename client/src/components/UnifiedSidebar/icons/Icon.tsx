@@ -1,9 +1,13 @@
-import { Sidebar, NewChatIcon, ActionIcon } from '@librechat/client';
-import { PanelLeftClose, PanelLeftOpen, SquarePen } from 'lucide-react';
+import { Sidebar } from '@librechat/client';
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import type { ComponentType, SVGProps } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import type { ComponentType } from 'react';
 
-const articulatedIcons = [SquarePen];
+type MotionIcon = ComponentType<
+  SVGProps<SVGSVGElement> & {
+    'data-icon-motion'?: string;
+  }
+>;
 
 interface SidebarIconProps {
   icon: LucideIcon | ComponentType<{ className?: string }>;
@@ -18,25 +22,13 @@ export default function SidebarIcon({
   animation,
   enabled = true,
 }: SidebarIconProps) {
-  let Icon = icon;
+  let resolved = icon;
   if (animation === 'panel-left-open') {
-    Icon = PanelLeftOpen;
+    resolved = PanelLeftOpen;
   } else if (animation === 'panel-left-close' || icon === Sidebar) {
-    Icon = PanelLeftClose;
-  } else if (icon === NewChatIcon) {
-    Icon = SquarePen;
+    resolved = PanelLeftClose;
   }
-  const articulatedIcon = articulatedIcons.find((candidate) => candidate === Icon);
-  if (articulatedIcon) {
-    return (
-      <ActionIcon
-        icon={articulatedIcon}
-        className={className}
-        aria-hidden="true"
-        motionEnabled={enabled}
-      />
-    );
-  }
+  const Icon = resolved as MotionIcon;
   return (
     <Icon className={className} aria-hidden="true" data-icon-motion={enabled ? undefined : 'off'} />
   );

@@ -34,8 +34,15 @@ export function processValidSettings(queryParams: Record<string, string>) {
       const schema = tQueryParamsSchema.shape[key] as ZodAny | undefined;
       if (schema) {
         const parsedValue = parseQueryValue(value);
-        const validValue = schema.parse(parsedValue);
-        validSettings[key] = validValue;
+        if (parsedValue !== value && value.trim() !== '') {
+          // Token limits also accept strings but transform them to numbers.
+          const raw = schema.safeParse(value);
+          if (raw.success && typeof raw.data === 'string') {
+            validSettings[key] = raw.data;
+            continue;
+          }
+        }
+        validSettings[key] = schema.parse(parsedValue);
       }
     } catch (error) {
       console.warn(`Invalid value for setting ${key}:`, error);

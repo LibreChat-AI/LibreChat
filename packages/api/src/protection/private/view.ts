@@ -8,6 +8,7 @@ import { privateTextBinding } from './submission';
 type PrivateField =
   | 'privateText'
   | 'contextMeta'
+  | 'providerItems'
   | 'playgroundEdge'
   | 'playgroundTurn'
   | 'playgroundSequence';
@@ -17,6 +18,7 @@ export function stripPrivateMessageFields<T extends Partial<Record<PrivateField,
   const {
     privateText: _privateText,
     contextMeta: _contextMeta,
+    providerItems: _providerItems,
     playgroundEdge: _playgroundEdge,
     playgroundTurn: _playgroundTurn,
     playgroundSequence: _playgroundSequence,

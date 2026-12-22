@@ -31,11 +31,17 @@ jest.mock('@librechat/api', () => ({
   }),
   createAgentTriggerIngressHandlers: () => ({ enqueueEvent: jest.fn(), getEvent: jest.fn() }),
   createMessageFilterPii: () => mockStep('pii'),
+  createRemoteModeration: () => mockStep('moderation'),
   createStoredToolContinuation: () => mockStep('continue'),
+  createStoredChatReader: () => mockStep('stored'),
   keyRunContext: (_req, _res, next) => next(),
+  restoreResponseToolSchemas: (_req, _res, next) => next(),
   reportLocatorTraversalFailure: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
+jest.mock('~/server/services/BackgroundSignIn', () => ({
+  attach: (_req, _res, next) => next(),
+}));
 jest.mock('~/models', () => ({ getMessage: jest.fn() }));
 jest.mock('~/server/controllers/agents/openai', () => ({
   OpenAIChatCompletionController: mockRun('completion'),
@@ -169,7 +175,7 @@ describe('agent run route limits', () => {
       expect(busy.headers['retry-after']).toBe('5');
       expect(busy.body.error).toMatchObject({ code: 'concurrent_runs_exceeded' });
       expect(mockOrder).not.toContain(run);
-      expect(mockOrder.at(-1)).toBe('permission');
+      expect(mockOrder.slice(-2)).toEqual(['permission', 'moderation']);
       mockHolds.get(hold)();
       expect((await first).status).toBe(200);
       mockOrder = [];
