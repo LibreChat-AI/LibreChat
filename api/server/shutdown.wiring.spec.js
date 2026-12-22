@@ -1,11 +1,20 @@
 const { readFileSync } = require('node:fs');
 const { resolve, dirname } = require('node:path');
 const { runInNewContext } = require('node:vm');
-const { runStartupCleanup } = require('@librechat/api');
+const {
+  registerShutdownTask,
+  runFailureShutdown,
+  setupGracefulShutdown,
+  isShutdownInProgress,
+  __resetShutdownStateForTests,
+} = require('@librechat/api');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (entrypoint) => {
+  afterEach(() => {
+    __resetShutdownStateForTests();
+  });
   it('registers code-environment and agent-trigger shutdown tasks in pre-drain before starting them', async () => {
     const file = resolve(__dirname, `${entrypoint}.js`);
     const events = [];
@@ -411,8 +420,8 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
         isEnabled: () => false,
         waitForKeyvRedisClient: async () => {},
         createMetrics: () => ({ metricsMiddleware: noop, metricsRouter: noop }),
-        registerShutdownTask: () => {},
-        runStartupCleanup,
+        registerShutdownTask,
+        runFailureShutdown,
       },
       {
         get(target, key) {
@@ -511,5 +520,495 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
     expect(events).toContain('close:favorites');
     expect(events).toContain('exit:1');
     expect(errors[errors.length - 1]).toContain(bootError);
+  });
+
+  it('closes HTTP server and awaits registered MCP and sweeper cleanup before exiting 1 on post-listen failure', async () => {
+    const file = resolve(__dirname, `${entrypoint}.js`);
+    const events = [];
+    const errors = [];
+    const initError = new Error('post-listen boom');
+    let releaseMcpDisconnect;
+
+    const noop = new Proxy(
+      function () {
+        return noop;
+      },
+      {
+        get(_target, key) {
+          return key === 'then' ? undefined : noop;
+        },
+      },
+    );
+    const app = {
+      locals: {},
+      disable() {},
+      set() {},
+      use() {},
+      get() {},
+      listen(_port, _host, cb) {
+        const srv = {
+          listening: true,
+          address: () => ({ address: '127.0.0.1', port: 3080 }),
+          close(done) {
+            events.push('server.close');
+            srv.listening = false;
+            setImmediate(() => done?.());
+          },
+        };
+        setImmediate(() => cb(null));
+        return srv;
+      },
+    };
+    const api = new Proxy(
+      {
+        cacheConfig: { USE_REDIS: false },
+        isEnabled: () => false,
+        waitForKeyvRedisClient: async () => {},
+        createMetrics: () => ({ metricsMiddleware: noop, metricsRouter: noop }),
+        createServerReadinessSettings: () => ({
+          checks: [],
+          openIdReadiness: { isReady: () => true },
+        }),
+        createStartupReadiness: () => ({
+          handler: noop,
+          gate: noop,
+          markReady: () => events.push('ready'),
+        }),
+        registerShutdownTask,
+        runFailureShutdown,
+        isShutdownInProgress,
+        setupGracefulShutdown: () => {},
+        startCodeEnvironmentLifecycleReconciler: () => {},
+        stopCodeEnvironmentLifecycleReconciler: async () => {
+          events.push('stop:code-env');
+        },
+        createClusteredFileSweep: () => ({
+          configure: () => {},
+          assign: () => {},
+          stop: async () => {
+            events.push('stop:file-sweeps');
+          },
+        }),
+        startRoleCacheInvalidation: async () => async () => {},
+        createDeploymentThemeShell: () => () => '',
+        createCspPolicy: () => null,
+        shellCacheHeaders: () => ({}),
+        shellOpenerHeaders: () => ({}),
+        configureServerTimeouts: () => {},
+        GenerationJobManager: {
+          setApprovalExpiredHandler() {},
+          setAdmissionGuard() {},
+          setTerminalHostActionHandler() {},
+          setInterruptedGenerationHandler() {},
+          initialize() {},
+          prepareForShutdown: async () => {},
+          destroy: async () => {},
+          isRedis: false,
+        },
+      },
+      {
+        get(target, key) {
+          return Reflect.has(target, key) ? Reflect.get(target, key) : noop;
+        },
+      },
+    );
+
+    runInNewContext(
+      readFileSync(file, 'utf8'),
+      {
+        require: (id) => {
+          if (id === 'fs') {
+            return { readFileSync: () => '<html><head><base href="/"></head></html>' };
+          }
+          if (id === 'path') {
+            return { resolve, dirname, join: (...parts) => parts.join('/') };
+          }
+          if (id === 'cluster') {
+            return { isMaster: false };
+          }
+          if (id === 'express') {
+            const expressFn = () => app;
+            expressFn.json = () => noop;
+            expressFn.urlencoded = () => noop;
+            return expressFn;
+          }
+          if (id === '@librechat/api') {
+            return api;
+          }
+          if (id === '@librechat/data-schemas') {
+            return {
+              logger: { info() {}, warn() {}, error: (...args) => errors.push(args) },
+              runAsSystem: async (fn) => fn(),
+              createRoleChangeSource: () => noop,
+              createSearchSourceStorage: () => noop,
+              createSearchOwnerReader: () => noop,
+              createSearchTitleReader: () => noop,
+              createPostgresDatabase: () => noop,
+            };
+          }
+          if (id === '~/models') {
+            return new Proxy(
+              {
+                seedDatabase: async () => {},
+                sweepOrphanedPreviews: async () => {},
+                initializeFavorites: async () => {},
+                closeFavorites: async () => {
+                  events.push('close:favorites');
+                },
+                startPlaygroundRecovery: () => async () => {},
+                startChatPublicationRecovery: () => async () => {},
+                listAllConfigs: async () => [],
+              },
+              {
+                get(target, key) {
+                  return Reflect.has(target, key) ? Reflect.get(target, key) : noop;
+                },
+              },
+            );
+          }
+          if (id === '~/db') {
+            return { connectDb: async () => {}, indexSync: async () => {} };
+          }
+          if (id === './services/Config') {
+            return {
+              attachAuditPolicy: noop,
+              loadCustomConfig: async () => ({}),
+              getAppConfig: async () => ({
+                config: {},
+                paths: { dist: '/tmp', fonts: '/tmp', assets: '/tmp' },
+                interfaceConfig: {},
+                endpoints: {},
+              }),
+              rederiveEndpoints: noop,
+            };
+          }
+          if (id === './services/Agents/triggers') {
+            return {
+              initializeAgentTriggerService: async () => {},
+              stopAgentTriggerService: async () => {},
+              enqueueAgentTrigger: noop,
+              isAgentTriggerServiceReady: () => true,
+            };
+          }
+          if (id === './services/Marketplace') {
+            return { startMarketplaceJobs: () => ({ stop: async () => {} }) };
+          }
+          if (id === './services/Skills/deletion') {
+            return { startSkillDeletionSweep: () => ({ stop: async () => {} }) };
+          }
+          if (id === './services/Exhibits') {
+            return {
+              startArtifactSweep: () => ({ stop: async () => {} }),
+              closeArtifactChecker: async () => {
+                events.push('close:artifact-checker');
+              },
+              mountArtifactOrigin: async () => {},
+            };
+          }
+          if (id === './services/Files/process') {
+            return { startExpiredFileSweep: () => ({ stop: async () => {} }) };
+          }
+          if (id === './routes') {
+            return new Proxy(
+              { files: { initialize: async () => noop } },
+              {
+                get(target, key) {
+                  return Reflect.has(target, key) ? Reflect.get(target, key) : noop;
+                },
+              },
+            );
+          }
+          if (id === './services/Events/sharing') {
+            return { migrate: async () => {} };
+          }
+          if (id === './services/initializeMCPs') {
+            return async () => {
+              registerShutdownTask('MCP app connections', () => {
+                events.push('mcp-disconnect:start');
+                return new Promise((resolveDisconnect) => {
+                  releaseMcpDisconnect = () => {
+                    events.push('mcp-disconnect:done');
+                    resolveDisconnect();
+                  };
+                });
+              });
+            };
+          }
+          if (id === './services/initializeOAuthReconnectManager') {
+            return async () => {
+              throw initError;
+            };
+          }
+          if (id === './telemetry') {
+            return { enabled: false };
+          }
+          return noop;
+        },
+        __dirname: dirname(file),
+        module: { exports: {} },
+        console: { ...console, warn() {} },
+        process: {
+          env: {},
+          execArgv: [],
+          pid: 1,
+          on() {},
+          exit: (code) => events.push(`exit:${code}`),
+        },
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        Buffer,
+        URL,
+      },
+      { filename: file },
+    );
+
+    for (let i = 0; i < 15; i += 1) {
+      await flush();
+    }
+
+    expect(events).toContain('server.close');
+    expect(events).toContain('stop:code-env');
+    expect(events).toContain('mcp-disconnect:start');
+    expect(events).not.toContain('exit:1');
+
+    releaseMcpDisconnect();
+    for (let i = 0; i < 10; i += 1) {
+      await flush();
+    }
+
+    expect(events).not.toContain('ready');
+    expect(events.indexOf('mcp-disconnect:done')).toBeLessThan(events.indexOf('exit:1'));
+    expect(events.indexOf('close:favorites')).toBeLessThan(events.indexOf('exit:1'));
+    expect(errors[errors.length - 1]).toContain(initError);
+  });
+});
+
+describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
+  const startServerFile = resolve(__dirname, '../../e2e/setup/start-server.js');
+
+  afterEach(() => {
+    __resetShutdownStateForTests();
+    jest.restoreAllMocks();
+  });
+
+  function loadE2eLauncher({
+    env = {},
+    mongoStop,
+    scheduleTickClose,
+    onApiRequire,
+    requireRedisError,
+  }) {
+    const events = [];
+    const exportsObj = {};
+    const moduleObj = { exports: exportsObj };
+
+    runInNewContext(
+      readFileSync(startServerFile, 'utf8'),
+      {
+        require: (id) => {
+          if (id === 'dotenv') {
+            return { config() {} };
+          }
+          if (id === 'fs') {
+            return {
+              mkdirSync() {},
+              writeFileSync() {},
+              existsSync: () => false,
+            };
+          }
+          if (id === 'http') {
+            return {
+              createServer: () => {
+                const srv = {
+                  listening: false,
+                  once() {},
+                  listen(_port, _host, cb) {
+                    srv.listening = true;
+                    cb();
+                  },
+                  address: () => ({ port: 43210 }),
+                  close(cb) {
+                    srv.listening = false;
+                    events.push('tick-close:start');
+                    if (scheduleTickClose) {
+                      scheduleTickClose(() => {
+                        events.push('tick-close:done');
+                        cb?.();
+                      });
+                    } else {
+                      events.push('tick-close:done');
+                      cb?.();
+                    }
+                  },
+                  closeIdleConnections() {},
+                };
+                return srv;
+              },
+            };
+          }
+          if (id === 'net') {
+            return { createConnection: () => ({ setTimeout() {}, once() {}, destroy() {} }) };
+          }
+          if (id === 'path') {
+            return { resolve, dirname, join: (...parts) => parts.join('/') };
+          }
+          if (id === 'module-alias') {
+            return { addAlias() {} };
+          }
+          if (id.endsWith('server/services/Schedules')) {
+            return { initializeScheduleEngine: async () => ({ runTick: async () => {} }) };
+          }
+          if (id === 'mongodb-memory-server') {
+            return {
+              MongoMemoryServer: {
+                create: async () => ({
+                  getUri: () => 'mongodb://127.0.0.1:27019/',
+                  stop: async () => {
+                    events.push('mongo-stop');
+                    if (mongoStop) {
+                      await mongoStop();
+                    }
+                  },
+                }),
+              },
+            };
+          }
+          if (id === '@librechat/api') {
+            return {
+              setupGracefulShutdown,
+              registerShutdownTask,
+              runFailureShutdown,
+              isShutdownInProgress,
+              ioredisClient: requireRedisError
+                ? { ping: async () => Promise.reject(requireRedisError) }
+                : { ping: async () => 'PONG' },
+              GenerationJobManager: { isRedis: true },
+            };
+          }
+          if (id.endsWith('api/server/index.js')) {
+            onApiRequire?.(events);
+            return {};
+          }
+          throw new Error(`Unexpected require in test: ${id}`);
+        },
+        __dirname: dirname(startServerFile),
+        module: moduleObj,
+        exports: exportsObj,
+        console: { ...console, log() {}, error() {} },
+        process: {
+          env: {
+            E2E_USE_MEMORY_MONGO: 'true',
+            ...env,
+          },
+          exit: (code) => events.push(`launcher-exit:${code}`),
+        },
+        setTimeout,
+        clearTimeout,
+        URL,
+      },
+      { filename: startServerFile },
+    );
+
+    return { startServer: moduleObj.exports.startServer, events };
+  }
+
+  it('orders tick server close, API drain, and API cleanup before stopping memory MongoDB on SIGTERM', async () => {
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined);
+    const originalSigterm = process.listeners('SIGTERM');
+    const originalSigint = process.listeners('SIGINT');
+    process.removeAllListeners('SIGTERM');
+    process.removeAllListeners('SIGINT');
+
+    try {
+      let releaseApiCleanup;
+      let releaseTickClose;
+      const { startServer, events } = loadE2eLauncher({
+        env: { NODE_ENV: 'CI', E2E_SCHEDULE_TICK: 'true' },
+        scheduleTickClose: (done) => {
+          releaseTickClose = done;
+        },
+        onApiRequire: (ev) => {
+          const fakeHttpServer = {
+            listening: true,
+            close(cb) {
+              ev.push('api-http-close');
+              fakeHttpServer.listening = false;
+              setImmediate(() => cb?.());
+            },
+          };
+          registerShutdownTask('delayed api cleanup', () => {
+            ev.push('api-cleanup:start');
+            return new Promise((resolveCleanup) => {
+              releaseApiCleanup = () => {
+                ev.push('api-cleanup:done');
+                resolveCleanup();
+              };
+            });
+          });
+          setupGracefulShutdown(fakeHttpServer);
+        },
+      });
+
+      expect(process.listenerCount('SIGTERM')).toBe(0);
+      expect(process.listenerCount('SIGINT')).toBe(0);
+
+      await startServer();
+      expect(process.listenerCount('SIGTERM')).toBe(1);
+      expect(process.listenerCount('SIGINT')).toBe(1);
+
+      for (const listener of process.listeners('SIGTERM')) {
+        listener('SIGTERM');
+      }
+      for (const listener of process.listeners('SIGINT')) {
+        listener('SIGINT');
+      }
+      await flush();
+
+      expect(events).toEqual(['api-http-close', 'tick-close:start']);
+      releaseTickClose();
+      await flush();
+      await flush();
+      expect(events).toEqual([
+        'api-http-close',
+        'tick-close:start',
+        'tick-close:done',
+        'api-cleanup:start',
+      ]);
+      expect(events).not.toContain('mongo-stop');
+
+      releaseApiCleanup();
+      await flush();
+      await flush();
+      await flush();
+
+      expect(events).toEqual([
+        'api-http-close',
+        'tick-close:start',
+        'tick-close:done',
+        'api-cleanup:start',
+        'api-cleanup:done',
+        'mongo-stop',
+      ]);
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    } finally {
+      __resetShutdownStateForTests();
+      process.removeAllListeners('SIGTERM');
+      process.removeAllListeners('SIGINT');
+      originalSigterm.forEach((l) => process.on('SIGTERM', l));
+      originalSigint.forEach((l) => process.on('SIGINT', l));
+    }
+  });
+
+  it('stops memory MongoDB and exits 1 when E2E startup fails after starting MongoDB', async () => {
+    const { startServer, events } = loadE2eLauncher({
+      env: { E2E_REQUIRE_REDIS_STREAMS: 'true' },
+      requireRedisError: new Error('redis down'),
+    });
+
+    await startServer();
+
+    expect(events).toEqual(['mongo-stop', 'launcher-exit:1']);
   });
 });

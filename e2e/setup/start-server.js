@@ -9,6 +9,7 @@ const DEFAULT_RUNTIME_ENV_PATH = path.resolve(__dirname, '../specs/.test-results
 const REDIS_STREAM_STARTUP_TIMEOUT_MS = 15_000;
 const REDIS_PING_TIMEOUT_MS = 10_000;
 let mongoServer;
+let mongoServerPromise;
 let scheduleTickServer;
 
 function decodeMongoValue(value) {
@@ -145,21 +146,72 @@ async function maybeStartMemoryMongo() {
     return;
   }
 
+  const { isShutdownInProgress, registerShutdownTask } = require('@librechat/api');
+  if (isShutdownInProgress()) {
+    return;
+  }
+
+  registerShutdownTask(
+    'e2e memory MongoDB',
+    async () => {
+      const pending = mongoServerPromise;
+      const created = pending ? await pending.catch(() => undefined) : undefined;
+      const instance = mongoServer ?? created;
+      mongoServer = undefined;
+      if (instance) {
+        await instance.stop();
+      }
+    },
+    { phase: 'post-drain', priority: -1000 },
+  );
+
   const { MongoMemoryServer } = require('mongodb-memory-server');
-  mongoServer = await MongoMemoryServer.create({
+  const pendingMongo = MongoMemoryServer.create({
     instance: {
       dbName,
       ip: '127.0.0.1',
     },
   });
+  mongoServerPromise = pendingMongo;
+  let created;
+  try {
+    created = await pendingMongo;
+  } finally {
+    if (mongoServerPromise === pendingMongo) {
+      mongoServerPromise = undefined;
+    }
+  }
+  if (isShutdownInProgress()) {
+    return;
+  }
+  mongoServer = created;
   process.env.MONGO_URI = withDbName(mongoServer.getUri(), dbName);
   writeRuntimeEnv();
   console.log(`[e2e] Started memory MongoDB at ${process.env.MONGO_URI}`);
 }
 
+function closeHttpServer(server) {
+  return new Promise((resolve, reject) => {
+    if (!server || !server.listening) {
+      resolve();
+      return;
+    }
+    server.close((err) => {
+      if (!err || err.code === 'ERR_SERVER_NOT_RUNNING') {
+        resolve();
+        return;
+      }
+      reject(err);
+    });
+    server.closeIdleConnections?.();
+  });
+}
+
 // Drive the app's own engine pass without changing its timer or exposing a production route.
 async function exposeScheduleTick() {
   if (process.env.NODE_ENV !== 'CI' || process.env.E2E_SCHEDULE_TICK !== 'true') return;
+  const { isShutdownInProgress, registerShutdownTask } = require('@librechat/api');
+  if (isShutdownInProgress()) return;
   const api = path.resolve(__dirname, '../../api');
   // The server registers `~` from api/package.json; doing that here too would make it join an
   // already-absolute target onto the base on Windows, so only add the alias itself.
@@ -189,18 +241,30 @@ async function exposeScheduleTick() {
       res.writeHead(500).end();
     }
   });
+  registerShutdownTask(
+    'e2e schedule tick server',
+    async () => {
+      if (scheduleTickServer) {
+        const serverToClose = scheduleTickServer;
+        scheduleTickServer = undefined;
+        await closeHttpServer(serverToClose);
+      }
+    },
+    { phase: 'pre-drain', priority: 100 },
+  );
   await new Promise((resolve, reject) => {
     scheduleTickServer.once('error', reject);
     scheduleTickServer.listen(0, '127.0.0.1', resolve);
   });
-  writeRuntimeEnv({ scheduleTickPort: scheduleTickServer.address().port });
-}
-
-async function shutdown() {
-  scheduleTickServer?.close();
-  if (mongoServer) {
-    await mongoServer.stop();
+  if (isShutdownInProgress()) {
+    if (scheduleTickServer) {
+      const serverToClose = scheduleTickServer;
+      scheduleTickServer = undefined;
+      await closeHttpServer(serverToClose);
+    }
+    return;
   }
+  writeRuntimeEnv({ scheduleTickPort: scheduleTickServer.address().port });
 }
 
 async function requireRedisStreams() {
@@ -231,9 +295,12 @@ async function verifyRedisStreams() {
   if (process.env.E2E_REQUIRE_REDIS_STREAMS !== 'true') {
     return;
   }
-  const { GenerationJobManager } = require('@librechat/api');
+  const { GenerationJobManager, isShutdownInProgress } = require('@librechat/api');
   const deadline = Date.now() + REDIS_STREAM_STARTUP_TIMEOUT_MS;
   while (Date.now() < deadline) {
+    if (isShutdownInProgress()) {
+      return;
+    }
     if (GenerationJobManager.isRedis) {
       console.log('[e2e] Verified Redis-backed generation streams');
       return;
@@ -242,16 +309,6 @@ async function verifyRedisStreams() {
   }
   throw new Error('[e2e] Redis stream mode was required but the server fell back to memory');
 }
-
-process.once('SIGINT', async () => {
-  await shutdown();
-  process.exit(130);
-});
-
-process.once('SIGTERM', async () => {
-  await shutdown();
-  process.exit(143);
-});
 
 function gateFixedChatClaims() {
   if (process.env.E2E_FIXED_CHAT_RACE !== 'true') return;
@@ -274,16 +331,30 @@ function gateFixedChatClaims() {
 }
 
 function startServer() {
+  const {
+    setupGracefulShutdown,
+    runFailureShutdown,
+    isShutdownInProgress,
+  } = require('@librechat/api');
+  setupGracefulShutdown();
   return maybeStartMemoryMongo()
-    .then(requireRedisStreams)
-    .then(exposeScheduleTick)
+    .then(() => {
+      if (isShutdownInProgress()) return;
+      return requireRedisStreams();
+    })
+    .then(() => {
+      if (isShutdownInProgress()) return;
+      return exposeScheduleTick();
+    })
     .then(async () => {
+      if (isShutdownInProgress()) return;
       gateFixedChatClaims();
       require(path.resolve(__dirname, '../../api/server/index.js'));
       await verifyRedisStreams();
     })
-    .catch((error) => {
+    .catch(async (error) => {
       console.error('[e2e] Failed to start test server:', error);
+      await runFailureShutdown();
       process.exit(1);
     });
 }

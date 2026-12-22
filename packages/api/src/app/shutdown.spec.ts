@@ -3,6 +3,7 @@ import http from 'http';
 import {
   getShutdownSignal,
   runStartupCleanup,
+  runFailureShutdown,
   runGracefulShutdown,
   setupGracefulShutdown,
   isShutdownInProgress,
@@ -531,5 +532,108 @@ describe('setupGracefulShutdown', () => {
     await cleanup;
     expect(settled).toBe(true);
     expect(events).toEqual(['setup', 'sync-throw', 'async-reject', 'async-start', 'async-done']);
+  });
+
+  it('installs signal handlers once across repeated setupGracefulShutdown calls and binds the server', async () => {
+    const closeSpy = jest
+      .spyOn(server, 'close')
+      .mockImplementation((cb?: (err?: Error) => void) => {
+        if (cb) {
+          setImmediate(() => cb());
+        }
+        return server;
+      });
+    setupGracefulShutdown();
+    setupGracefulShutdown(server);
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGQUIT', 'SIGHUP'] as NodeJS.Signals[]) {
+      expect(process.listenerCount(signal)).toBe(1);
+    }
+    triggerSignal('SIGTERM');
+    await flush();
+    await flush();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it('runs registered tasks and unregistered fallbacks once in runFailureShutdown and bounds hangs', async () => {
+    const events: string[] = [];
+    jest.spyOn(server, 'close').mockImplementation((cb?: (err?: Error) => void) => {
+      events.push('server.close');
+      if (cb) {
+        setImmediate(() => cb());
+      }
+      return server;
+    });
+    const registeredFallback = jest.fn(async () => {
+      events.push('registered-fallback');
+    });
+    const unregisteredFallback = jest.fn(async () => {
+      events.push('unregistered-fallback');
+    });
+    registerShutdownTask('failing-task', () => {
+      events.push('failing-task');
+      throw new Error('cleanup error');
+    });
+    registerShutdownTask('registered-fallback', registeredFallback, { priority: -100 });
+
+    await runFailureShutdown({
+      server,
+      fallbackCleanup: [registeredFallback, unregisteredFallback],
+    });
+
+    expect(events).toContain('server.close');
+    expect(events).toContain('failing-task');
+    expect(events).toContain('registered-fallback');
+    expect(events).toContain('unregistered-fallback');
+    expect(registeredFallback).toHaveBeenCalledTimes(1);
+    expect(unregisteredFallback).toHaveBeenCalledTimes(1);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('resolves runFailureShutdown when cleanup exceeds timeoutMs', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(server, 'close').mockImplementation(() => server);
+    registerShutdownTask('hung-task', () => new Promise<void>(() => {}));
+
+    let finished = false;
+    const promise = runFailureShutdown({ server, timeoutMs: 250 }).then(() => {
+      finished = true;
+    });
+
+    await Promise.resolve();
+    expect(finished).toBe(false);
+    jest.advanceTimersByTime(250);
+    await promise;
+    expect(finished).toBe(true);
+  });
+
+  it('preserves non-zero exit when startup failure overlaps an in-flight signal shutdown', async () => {
+    let releaseTask!: () => void;
+    jest.spyOn(server, 'close').mockImplementation((cb?: (err?: Error) => void) => {
+      if (cb) {
+        setImmediate(() => cb());
+      }
+      return server;
+    });
+    registerShutdownTask(
+      'slow-task',
+      () =>
+        new Promise<void>((resolve) => {
+          releaseTask = resolve;
+        }),
+    );
+
+    setupGracefulShutdown(server);
+    triggerSignal('SIGTERM');
+    await flush();
+    await flush();
+
+    const failureShutdown = runFailureShutdown({ server });
+    releaseTask();
+    await failureShutdown;
+    await flush();
+    await flush();
+
+    expect(exitSpy).toHaveBeenCalledWith(1);
   });
 });
