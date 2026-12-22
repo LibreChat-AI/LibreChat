@@ -1,7 +1,6 @@
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
-  FileContext,
   isOpenAILikeProvider,
   isBedrockDocumentType,
   bedrockDocumentFormats,
@@ -44,6 +43,7 @@ import {
   skipMissingAttachment,
   getConfiguredFileSizeLimit,
 } from './utils';
+import { isGeneratedFileContext } from '~/files/upload/routing';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { someReachableAgent } from '~/agents/traversal';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -78,17 +78,9 @@ export type DocumentInputFile = Pick<
   context?: IMongoFile['context'];
 };
 
-const GENERATED_FILE_CONTEXTS = new Set<string>([
-  FileContext.execute_code,
-  FileContext.execute_code_snapshot,
-  FileContext.run_artifact,
-  FileContext.image_generation,
-  FileContext.assistants_output,
-]);
-
 /** Whether this file was produced by code execution or another tool rather than uploaded. */
 function isGeneratedFile(file: DocumentInputFile): boolean {
-  if (file.context && GENERATED_FILE_CONTEXTS.has(file.context)) {
+  if (isGeneratedFileContext(file.context)) {
     return true;
   }
   const metadata = file.metadata as

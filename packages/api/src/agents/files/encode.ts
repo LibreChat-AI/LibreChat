@@ -26,6 +26,7 @@ import {
 } from '../attachments';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
+import { isGeneratedFileContext } from '~/files/upload/routing';
 import { countTokens } from '~/utils/tokenizer';
 
 type ContentBlock = Exclude<BaseMessage['content'], string>[number];
@@ -155,7 +156,7 @@ export function createRunFileMessageEncoder(
         continue;
       }
       if (deliveryPath === 'text' && !hasModelReadableText(file)) {
-        if (file.textFormat === 'html') {
+        if (file.textFormat === 'html' || isGeneratedFileContext(file.context)) {
           continue;
         }
         throw new Error(

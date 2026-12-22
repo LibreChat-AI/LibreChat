@@ -203,13 +203,18 @@ export async function resolveEffectiveToolResource({
   return path === 'text' ? EToolResources.context : undefined;
 }
 
-const GENERATED_DELIVERY_CONTEXTS = new Set<string>([
+const GENERATED_FILE_CONTEXTS = new Set<string>([
   FileContext.execute_code,
   FileContext.execute_code_snapshot,
   FileContext.run_artifact,
   FileContext.image_generation,
   FileContext.assistants_output,
 ]);
+
+/** Whether a file record was produced by code execution or another tool rather than uploaded. */
+export function isGeneratedFileContext(context: string | null | undefined): boolean {
+  return context != null && GENERATED_FILE_CONTEXTS.has(context);
+}
 
 /**
  * Resolves the initial inferred delivery path for a generated file (code output or tool artifact)
@@ -255,7 +260,7 @@ export function getGeneratedFileDeliveryFields(params: {
   endpointConfig?: EndpointFileConfig;
   codeInterpreterEnabled?: boolean;
 }): { llmDeliveryPath?: TDefaultLLMDeliveryPath } {
-  if (!params.context || !GENERATED_DELIVERY_CONTEXTS.has(params.context)) {
+  if (!isGeneratedFileContext(params.context)) {
     return {};
   }
   return { llmDeliveryPath: resolveGeneratedFileDeliveryPath(params) };
