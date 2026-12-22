@@ -1,6 +1,7 @@
 import http from 'node:http';
 import express from 'express';
 import request from 'supertest';
+import { Socket } from 'node:net';
 import type { Request, RequestHandler, Response } from 'express';
 import type { AgentRunWorker } from './runs';
 import type { RunSlots } from './slots';
@@ -195,6 +196,119 @@ describe('createAgentRunConcurrency', () => {
     server.close();
   });
 
+  it.each<[string, (res: Response) => void]>([
+    [
+      'streamed',
+      (res) => {
+        res.write('data: Hello\n\n');
+        res.end('data: [DONE]\n\n');
+      },
+    ],
+    ['JSON', (res) => void res.json({ ok: true })],
+  ])('accepts the next run while a finished %s answer still saves files', async (_kind, answer) => {
+    const saving = deferred();
+    const settled = deferred();
+    const release = jest.spyOn(slots, 'release');
+    let runs = 0;
+    const { app } = build({
+      handler: async (_req, res) => {
+        answer(res);
+        if (++runs > 1) return;
+        await saving.promise;
+        settled.resolve();
+      },
+    });
+
+    await request(app).post('/runs').expect(200);
+    await waitFor(() => release.mock.calls.length === 1);
+    await request(app).post('/runs').expect(200);
+    await waitFor(() => release.mock.calls.length === 2);
+
+    saving.resolve();
+    await settled.promise;
+    await new Promise((done) => setTimeout(done, 20));
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds the slot of a client that left early until its run settles', async () => {
+    const started = deferred();
+    const left = deferred();
+    const settle = deferred();
+    const release = jest.spyOn(slots, 'release');
+    const { app } = build({
+      handler: async (_req, res) => {
+        res.write('data: Hel');
+        started.resolve();
+        await new Promise<void>((done) => res.once('close', () => done()));
+        // The run still ends its answer, which nobody receives.
+        res.end('lo\n\n');
+        left.resolve();
+        await settle.promise;
+      },
+    });
+    const server = http.createServer(app).listen(0);
+    const address = server.address();
+    if (address == null || typeof address === 'string') throw new Error('server not listening');
+    const client = http.request({ port: address.port, path: '/runs', method: 'POST' });
+    client.on('error', () => undefined);
+    client.end();
+    await started.promise;
+    client.destroy();
+    await left.promise;
+    await new Promise((done) => setTimeout(done, 20));
+
+    expect(release).not.toHaveBeenCalled();
+    await request(app).post('/runs').expect(429);
+
+    settle.resolve();
+    await waitFor(() => release.mock.calls.length > 0);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(await held()).toBe(0);
+    server.close();
+  });
+
+  type Step = 'finish' | 'close' | 'error' | 'settle' | 'fail';
+  it.each<{ steps: Step[] }>([
+    { steps: ['finish', 'close', 'settle'] },
+    { steps: ['finish', 'settle', 'close'] },
+    { steps: ['settle', 'finish', 'close'] },
+    { steps: ['close', 'settle'] },
+    { steps: ['error', 'close', 'settle'] },
+    { steps: ['finish', 'error', 'close', 'fail'] },
+    { steps: ['error', 'close', 'fail'] },
+    { steps: ['fail', 'finish', 'close'] },
+  ])('frees the slot exactly once for $steps', async ({ steps }) => {
+    const started = deferred();
+    const ended = deferred();
+    const release = jest.spyOn(slots, 'release');
+    const { app } = build({
+      handler: async () => {
+        started.resolve();
+        await ended.promise;
+        if (steps.includes('fail')) throw new Error('run failed');
+      },
+    });
+    // Without a server behind it, the response emits only what this test makes it emit.
+    const req = new http.IncomingMessage(new Socket());
+    Object.assign(req, { method: 'POST', url: '/runs' });
+    const res = new http.ServerResponse(req);
+    res.on('error', () => undefined);
+    app(req, res);
+    await started.promise;
+    expect(release).not.toHaveBeenCalled();
+
+    for (const step of steps) {
+      if (step === 'settle' || step === 'fail') ended.resolve();
+      else if (step === 'error') res.emit('error', new Error('socket failed'));
+      else res.emit(step);
+      await new Promise((done) => setTimeout(done, 5));
+    }
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(await held()).toBe(0);
+  });
+
   it('frees the slot when a step before the run answers the request itself', async () => {
     const { app } = build({
       between: (_req, res) => {
@@ -259,8 +373,8 @@ describe('createAgentRunConcurrency', () => {
     const release = deferred();
     const { app } = build({
       handler: async (req, res) => {
-        res.status(202).json({ ok: true });
         if (!req.get('x-test-worker')) await release.promise;
+        res.status(202).json({ ok: true });
       },
     });
 
@@ -292,8 +406,8 @@ describe('createAgentRunConcurrency', () => {
           res.status(202).json({ id: 'resp_1', status: 'queued' });
           return;
         }
-        res.status(202).json({ ok: true });
         await finish.promise;
+        res.status(202).json({ ok: true });
       },
     });
 

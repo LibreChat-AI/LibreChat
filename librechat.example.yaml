@@ -1206,6 +1206,9 @@ endpoints:
   #   # at the start of the first user message sent on it. Defaults to false.
   #   # With Claude extended thinking (Anthropic, Bedrock) it also replays signed thinking; a reverse
   #   # proxy in front of the Anthropic API must forward the `anthropic-beta` header.
+  #   # With promptCacheKey enabled, GPT-5.6 Responses also marks the stable instructions
+  #   # while retaining implicit caching. For Azure Standard PAYG, set deploymentType: standard
+  #   # on the model entry in azureOpenAI.groups[].models. Omitted or provisioned skips markers.
   #   promptCache:
   #     stableContext: false
   #   # (optional) Prefix each user message sent to the model with the time it was sent
