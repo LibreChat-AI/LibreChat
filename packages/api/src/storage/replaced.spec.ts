@@ -1,6 +1,7 @@
 import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
+import { createOwnedBlobFileDeleter, extractFirebaseBlobPath } from './ownedBlobDelete';
 import { deleteReplacedAvatar, deleteStoredAvatar } from './replaced';
 import { createLocalFileDeleter } from './local';
 
@@ -74,6 +75,27 @@ describe('deleteReplacedAvatar', () => {
       });
     }
     expect(getDeleter).not.toHaveBeenCalled();
+  });
+
+  it('deletes a Firebase avatar, whose object name is encoded in the address', async () => {
+    const deleted: string[] = [];
+    const deleteFirebase = createOwnedBlobFileDeleter({
+      extractPath: extractFirebaseBlobPath,
+      deleteBlob: async (blobPath) => deleted.push(blobPath),
+      isMissing: () => false,
+      deleteRagFile: async () => true,
+    });
+    const base = 'https://firebasestorage.googleapis.com/v0/b/bucket/o/images%2F';
+
+    await deleteReplacedAvatar({
+      previous: `${base}${userId}%2Favatar-1.png?alt=media&token=t?manual=true`,
+      next: `${base}${userId}%2Favatar-2.png?alt=media&token=u?manual=true`,
+      user: { id: userId },
+      strategy: 'firebase',
+      getDeleter: () => deleteFirebase as never,
+    });
+
+    expect(deleted).toEqual([`images/${userId}/avatar-1.png`]);
   });
 
   it('deletes nothing when no new avatar was saved', async () => {

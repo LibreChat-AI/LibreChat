@@ -37,7 +37,8 @@ function readStoredPath(url: string): StoredPath | null {
 }
 
 function isAvatarInUserFolder({ pathname }: StoredPath, userId: string): boolean {
-  const segments = pathname.split('/');
+  /** Firebase puts the whole object name in one URL segment, with its slashes encoded. */
+  const segments = pathname.replace(/%2F/gi, '/').split('/');
   const [folder, name = ''] = segments.slice(-2);
   return folder === userId && AVATAR_FILE_NAME.test(name);
 }
