@@ -1,54 +1,67 @@
+import axios from 'axios';
 import userEvent from '@testing-library/user-event';
 import { EModelEndpoint } from 'librechat-data-provider';
-import { render, screen, waitFor } from 'test/layout-test-utils';
+import { act, render, screen, waitFor } from 'test/layout-test-utils';
 import SetKeyDialog from '../SetKeyDialog';
 
-const mockSave = jest.fn();
-let mockKey: { expiresAt: string | null } | undefined;
+const KEY_URL = '/api/keys?name=openAI';
+let reads: Array<(expiresAt: string | null) => void>;
+let save: jest.SpyInstance;
 
-jest.mock('librechat-data-provider/react-query', () => ({
-  ...jest.requireActual('librechat-data-provider/react-query'),
-  useUserKeyQuery: () => ({ data: mockKey }),
-  useUpdateUserKeysMutation: () => ({ mutateAsync: mockSave, isLoading: false }),
-}));
-
-const renderDialog = () =>
-  render(<SetKeyDialog open onOpenChange={jest.fn()} endpoint={EModelEndpoint.openAI} />);
-
+/** Holds every read of the saved key until the test answers it. */
 beforeEach(() => {
-  mockKey = undefined;
-  mockSave.mockReset().mockResolvedValue({});
+  reads = [];
+  jest.spyOn(axios, 'get').mockImplementation((url) =>
+    url === KEY_URL
+      ? new Promise((resolve) => {
+          reads.push((expiresAt) => resolve({ data: { expiresAt } }));
+        })
+      : Promise.resolve({ data: {} }),
+  );
+  save = jest.spyOn(axios, 'put').mockResolvedValue({ data: undefined });
 });
 
-it.each([
-  ['while loading', undefined, false],
-  ['without a key', { expiresAt: null }, false],
-  ['with a key', { expiresAt: 'never' }, true],
-])('shows the saved key and Revoke only when there is one: %s', (_state, key, saved) => {
-  mockKey = key;
-  renderDialog();
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+const renderDialog = (endpoint: EModelEndpoint) =>
+  render(<SetKeyDialog open onOpenChange={jest.fn()} endpoint={endpoint} />);
+
+const expectSavedKey = (saved: boolean) => {
   expect(screen.queryByText(/current key/i) != null).toBe(saved);
   expect(screen.queryByRole('button', { name: 'Revoke' }) != null).toBe(saved);
+};
+
+it('shows the key status and Revoke only once a key is saved', async () => {
+  renderDialog(EModelEndpoint.openAI);
+  await waitFor(() => expect(reads).toHaveLength(1));
+  expectSavedKey(false);
+
+  await act(async () => reads[0](null));
+  expectSavedKey(false);
+
+  await userEvent.type(screen.getByLabelText('OpenAI API Key'), 'demo-key');
+  await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+  await waitFor(() => expect(reads).toHaveLength(2));
+  expect(JSON.parse(String(save.mock.calls[0][1])).value).toBe(
+    JSON.stringify({ apiKey: 'demo-key', baseURL: '' }),
+  );
+  await act(async () => reads[1]('never'));
+  await waitFor(() => expectSavedKey(true));
 });
 
 it('names a missing value at its field and clears it on typing', async () => {
-  renderDialog();
-  const input = screen.getByLabelText('OpenAI API Key');
+  renderDialog(EModelEndpoint.azureOpenAI);
+  const input = screen.getByLabelText('Azure OpenAI API Key');
 
   await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
   await waitFor(() => expect(input).toHaveFocus());
   expect(input).toBeInvalid();
-  expect(input).toHaveAccessibleDescription('OpenAI API Key is required');
-  expect(mockSave).not.toHaveBeenCalled();
+  expect(input).toHaveAccessibleDescription('Azure OpenAI API Key is required');
+  expect(save).not.toHaveBeenCalled();
 
   await userEvent.type(input, 'demo-key');
   await waitFor(() => expect(input).toBeValid());
   expect(input).not.toHaveAccessibleDescription();
-
-  await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-  await waitFor(() =>
-    expect(mockSave).toHaveBeenCalledWith(
-      expect.objectContaining({ value: JSON.stringify({ apiKey: 'demo-key', baseURL: '' }) }),
-    ),
-  );
 });
