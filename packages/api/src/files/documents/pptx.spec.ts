@@ -72,6 +72,16 @@ describe('pptxToText', () => {
     expect(await pptxToText(await pptx(slides, [1]))).toBe('Slide 1\nShown');
   });
 
+  it.each(['<p:sldIdLst/>', '<p:sldIdLst />', '<p:sldIdLst></p:sldIdLst>'])(
+    'returns no text when the presentation lists no slides: %s',
+    async (list) => {
+      const zip = await JSZip.loadAsync(await pptx({ 1: paragraph('Removed') }, []));
+      zip.file('ppt/presentation.xml', `<p:presentation>${list}</p:presentation>`);
+
+      expect(await pptxToText(await zip.generateAsync({ type: 'nodebuffer' }))).toBe('');
+    },
+  );
+
   it('resolves a slide target written relative to the current folder', async () => {
     const slides = { 1: paragraph('Agenda'), 2: paragraph('Opening') };
     const deck = await pptx(slides, [2, 1], (number) =>

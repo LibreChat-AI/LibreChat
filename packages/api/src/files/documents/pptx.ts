@@ -188,13 +188,13 @@ function readAttribute(tag: string, name: string): string | undefined {
 
 /**
  * File-name numbers of the slides in the order the presentation shows them, which `p:sldIdLst`
- * gives through the relationships part. Empty when the package does not say, as for a deck
+ * gives through the relationships part. Undefined when the package does not say, as for a deck
  * without those parts or with a listed slide that has no readable id or whose target is not a
  * `slides/slideN.xml` path: a partial order would drop that slide.
  */
-function slideOrder({ presentation, relationships }: PptxParts): number[] {
+function slideOrder({ presentation, relationships }: PptxParts): number[] | undefined {
   if (!presentation || !relationships) {
-    return [];
+    return undefined;
   }
   const targets = new Map<string, number>();
   for (const [tag] of relationships.matchAll(/<Relationship\b[^>]*>/g)) {
@@ -205,12 +205,15 @@ function slideOrder({ presentation, relationships }: PptxParts): number[] {
       targets.set(id, Number.parseInt(slide, 10));
     }
   }
-  const list = presentation.match(/<p:sldIdLst\b[^>]*>([\s\S]*?)<\/p:sldIdLst>/)?.[1] ?? '';
+  const list = presentation.match(/<p:sldIdLst\b[^>]*(?:\/>|>([\s\S]*?)<\/p:sldIdLst>)/);
+  if (!list) {
+    return undefined;
+  }
   const order: number[] = [];
-  for (const [tag] of list.matchAll(/<p:sldId\b[^>]*>/g)) {
+  for (const [tag] of (list[1] ?? '').matchAll(/<p:sldId\b[^>]*>/g)) {
     const number = targets.get(readAttribute(tag, 'r:id') ?? '');
     if (number == null) {
-      return [];
+      return undefined;
     }
     order.push(number);
   }
@@ -235,8 +238,7 @@ export async function pptxToText(buffer: Buffer): Promise<string> {
     throw new Error(`Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`);
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
-  const listed = slideOrder(parts);
-  const order = listed.length > 0 ? listed : parts.slides.map((slide) => slide.number);
+  const order = slideOrder(parts) ?? parts.slides.map((slide) => slide.number);
   const blocks: string[] = [];
   order.forEach((number, index) => {
     const { title, body } = extractSlideText(xml.get(number) ?? '');
