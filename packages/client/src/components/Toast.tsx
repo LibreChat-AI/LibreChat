@@ -203,12 +203,14 @@ function ToastCard({
   place?: Place;
   paused: boolean;
   onClose: (key: number) => void;
-  onEscape: (event: KeyboardEvent) => void;
+  /** Answers an Escape for the toast in front, and says whether it did. */
+  onEscape: (event: KeyboardEvent) => boolean;
   onRemove: (key: number) => void;
   onMeasure: (key: number, height: number | null) => void;
 }) {
   const { key, open, shown, duration } = toast;
   const remaining = React.useRef(duration);
+  const rerouted = React.useRef(false);
   const lastPlace = React.useRef<Place>({ index: 0, y: 0, fanned: false });
   if (place != null) {
     lastPlace.current = place;
@@ -251,8 +253,15 @@ function ToastCard({
   return (
     <RadixToast.Root
       open={open}
-      onOpenChange={(next) => !next && onClose(key)}
-      onEscapeKeyDown={open && index === 0 ? undefined : onEscape}
+      onOpenChange={(next) => {
+        if (!next && !rerouted.current) {
+          onClose(key);
+        }
+        rerouted.current = false;
+      }}
+      onEscapeKeyDown={(event) => {
+        rerouted.current = !(open && index === 0) && onEscape(event);
+      }}
       /** Timed here instead, so every window counts down, pauses and updates together. */
       duration={Infinity}
       className="toast-root rounded-theme-popover focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden"
@@ -432,15 +441,16 @@ export function Toaster({
 
   /**
    * Radix hands Escape to the toast that was mounted last, which may be on its way out already or
-   * sit behind one that was updated since. The reader means the one in front.
+   * sit behind one that was updated since. The reader means the one in front. The event is left
+   * unanswered, because an open dialog closes on the same key.
    */
   const escape = (event: KeyboardEvent) => {
     const focused = (event.target as Element | null)?.closest?.('.toast-root') != null;
     if (front == null || focused) {
-      return;
+      return false;
     }
-    event.preventDefault();
     close(front);
+    return true;
   };
 
   const content = (

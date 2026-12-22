@@ -2,6 +2,7 @@ import { Provider } from 'jotai';
 import '@testing-library/jest-dom';
 import { render, act, fireEvent, screen, within } from '@testing-library/react';
 import type { TShowToast } from '~/common';
+import { OGDialog, OGDialogContent } from '../OriginalDialog';
 import { Button } from '../Button';
 import { useToast } from '~/hooks';
 import { Toaster } from '../Toast';
@@ -124,6 +125,29 @@ describe('Toast lifetime', () => {
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(messages()).toEqual([]);
   });
+});
+
+test('Escape still closes a dialog when the toast in front is not the newest one', () => {
+  const onOpenChange = jest.fn();
+  render(
+    <Provider>
+      <OGDialog open onOpenChange={onOpenChange}>
+        <OGDialogContent>
+          <Button>In the dialog</Button>
+        </OGDialogContent>
+      </OGDialog>
+      <Trigger showDelay={0} />
+      <Toaster />
+    </Provider>,
+  );
+  request({ id: 'upload', message: 'Uploading', status: 'loading' });
+  request({ message: 'Too large', status: 'error', duration: Infinity });
+  request({ id: 'upload', message: 'Upload failed', status: 'error', duration: Infinity });
+  fireEvent.keyDown(screen.getByText('In the dialog'), { key: 'Escape' });
+
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+  expect(screen.queryByText('Upload failed')).not.toBeInTheDocument();
+  expect(screen.getByText('Too large')).toBeInTheDocument();
 });
 
 describe('Repeated and updated toasts', () => {
