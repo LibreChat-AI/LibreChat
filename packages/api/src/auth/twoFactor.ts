@@ -219,12 +219,11 @@ export function isTwoFactorSetupEligible(
 /**
  * Whether a login that presented LibreChat-owned credentials must be refused outright.
  *
- * Only the local and LDAP strategies reach this point, so the credential was ours to check. A
- * record left on a federated provider can still carry a password, because a reset assigns one
- * without consulting `provider`, and the local strategy authenticates on the password alone. Such
- * a login satisfies neither the identity provider's MFA nor this policy, and enrollment cannot
- * remedy it because the account's credentials are not ours to promote. Under enforcement the
- * federated sign-in path is the only way in.
+ * Only the local and LDAP strategies reach this point, so the credential was ours to check. The
+ * local strategy accepts local accounts only, so a federated record is not expected here. If one
+ * arrives, its login satisfies neither the identity provider's MFA nor this policy, and enrollment
+ * cannot remedy it because the account's credentials are not ours to promote. Under enforcement
+ * the federated sign-in path is the only way in.
  */
 export function isCredentialLoginBlockedByTwoFactorPolicy(
   user: Pick<TwoFactorAccount, 'provider'> | null | undefined,
