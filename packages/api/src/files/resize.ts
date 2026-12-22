@@ -12,9 +12,7 @@ import {
   shouldWatermarkImageTool,
   supportsExifOutputFormat,
 } from './watermark';
-import { createRemoteFileDownloader } from '~/storage/url';
 import { isModelOnlyArtifact } from '~/agents/tools';
-import { getProxyUrlForUrl } from '~/utils/proxy';
 import { resolveImageMimeType } from './mime';
 
 /**
@@ -388,14 +386,6 @@ export function buildDirectImageUploadRequest(options: {
   };
 }
 
-let defaultRemoteFiles: RemoteFileDownloader | undefined;
-
-/** Built on first use so importing this module does not touch undici. */
-function getDefaultRemoteFiles(): RemoteFileDownloader {
-  defaultRemoteFiles ??= createRemoteFileDownloader({ resolveProxy: getProxyUrlForUrl });
-  return defaultRemoteFiles;
-}
-
 export type DirectGeneratedImageOptions<TResult = unknown> = {
   imageUrl: string;
   imageName: string;
@@ -439,18 +429,19 @@ export type DirectGeneratedImageOptions<TResult = unknown> = {
 
 /**
  * Saves a direct non-agent URL-based generated image (such as Flux): streams via `processFileURL`
- * when watermarking does not apply, or downloads through the bounded remote-file reader and
- * delegates to `uploadImageBuffer` so the buffer is watermarked before storage.
+ * when watermarking does not apply, or downloads through the caller-supplied bounded remote-file
+ * reader and delegates to `uploadImageBuffer` so the buffer is watermarked before storage.
  */
 export async function saveDirectGeneratedImage<TResult = unknown>(
   options: DirectGeneratedImageOptions<TResult>,
 ): Promise<TResult> {
   if (shouldBufferGeneratedImageUrl(options.imageGeneration, options.toolName)) {
-    if (!options.uploadImageBuffer) {
-      throw new Error('Watermarking direct generated image output requires uploadImageBuffer.');
+    if (!options.uploadImageBuffer || !options.readRemoteFileBuffer) {
+      throw new Error(
+        'Watermarking direct generated image output requires uploadImageBuffer and readRemoteFileBuffer.',
+      );
     }
-    const readBuffer = options.readRemoteFileBuffer ?? getDefaultRemoteFiles().readRemoteFileBuffer;
-    const buffer = await readBuffer(options.imageUrl);
+    const buffer = await options.readRemoteFileBuffer(options.imageUrl);
     return options.uploadImageBuffer({
       req: buildDirectImageUploadRequest({
         retentionRequest: options.retentionRequest,

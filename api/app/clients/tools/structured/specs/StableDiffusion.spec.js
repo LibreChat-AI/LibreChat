@@ -3,37 +3,28 @@ const axios = require('axios');
 const mockApplySSRFSafeAgentIfDirect = jest.fn();
 const mockWriteGeneratedImageFile = jest.fn();
 
-jest.mock('axios', () => ({ post: jest.fn() }), { virtual: true });
-jest.mock('uuid', () => ({ v4: jest.fn(() => 'sd-file-id') }), { virtual: true });
+jest.mock('axios', () => ({ post: jest.fn() }));
+jest.mock('uuid', () => ({ v4: jest.fn(() => 'sd-file-id') }));
 jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn() },
 }));
-jest.mock(
-  '@librechat/agents/langchain/tools',
-  () => ({
-    Tool: class {},
-  }),
-  { virtual: true },
-);
-jest.mock(
-  'librechat-data-provider',
-  () => ({
-    ContentTypes: {},
-    FileContext: {},
-  }),
-  { virtual: true },
-);
+jest.mock('@librechat/agents/langchain/tools', () => ({
+  Tool: class {},
+}));
+jest.mock('librechat-data-provider', () => ({
+  ContentTypes: {},
+  FileContext: {},
+}));
 jest.mock('@librechat/api', () => ({
   applySSRFSafeAgentIfDirect: (...args) => mockApplySSRFSafeAgentIfDirect(...args),
   configuredRequestBudget: jest.fn(() => ({})),
   getBasePath: jest.fn(() => ''),
   writeGeneratedImageFile: (...args) => mockWriteGeneratedImageFile(...args),
 }));
-jest.mock(
-  '~/config/paths',
-  () => ({ imageOutput: '/tmp/sd-test/images', clientPath: '/tmp/sd-test' }),
-  { virtual: true },
-);
+jest.mock('~/config/paths', () => ({
+  imageOutput: '/tmp/sd-test/images',
+  clientPath: '/tmp/sd-test',
+}));
 
 const StableDiffusionAPI = require('../StableDiffusion');
 
@@ -88,8 +79,10 @@ describe('StableDiffusionAPI', () => {
         req: { config: { fileConfig: { imageGeneration } } },
       });
 
+      const { logger } = require('@librechat/data-schemas');
       const result = await tool._call({ prompt: 'a cat', negative_prompt: '' });
 
+      expect(logger.error).not.toHaveBeenCalled();
       expect(mockWriteGeneratedImageFile).toHaveBeenCalledWith(
         expect.objectContaining({
           toolName: 'stable-diffusion',

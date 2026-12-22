@@ -467,5 +467,16 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
         uploadImageBuffer,
       }),
     ).rejects.toThrow(/too large/i);
+
+    await expect(
+      saveDirectGeneratedImage({
+        imageUrl: 'https://example.com/missing-reader.png',
+        imageName: 'missing-reader.png',
+        toolName: 'flux',
+        imageGeneration: { watermark: { enabled: true } },
+        processFileURL,
+        uploadImageBuffer,
+      }),
+    ).rejects.toThrow(/readRemoteFileBuffer/i);
   });
 });
