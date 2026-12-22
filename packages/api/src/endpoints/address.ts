@@ -614,15 +614,6 @@ function getRecentVerdict(
   return blocked;
 }
 
-/** Whether the stored address of anything but a model endpoint is refused, reported as `name`. */
-export function isStoredAddressBlocked(
-  name: string,
-  url: string,
-  allowedAddresses?: string[] | null,
-): Promise<boolean> {
-  return getRecentVerdict({ name, urls: [url] }, allowedAddresses);
-}
-
 /** The names of the custom endpoints a config serves whose stored address is refused. */
 export async function getBlockedEndpoints(
   appConfig: AppConfig | null | undefined,
