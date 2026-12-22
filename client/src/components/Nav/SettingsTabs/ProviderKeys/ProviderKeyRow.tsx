@@ -52,14 +52,14 @@ export default function ProviderKeyRow({
           </div>
           <div className="min-w-0">
             <div className="text-text-primary truncate font-medium">{label}</div>
-            {status && (
+            {savedExpiry !== undefined && (
               <div
                 className={cn(
                   'truncate text-xs',
-                  status.expired ? 'text-text-destructive' : 'text-text-secondary',
+                  status?.expired ? 'text-text-destructive' : 'text-text-secondary',
                 )}
               >
-                {status.label}
+                {status?.label ?? localize('com_ui_provider_api_keys_not_set')}
               </div>
             )}
           </div>

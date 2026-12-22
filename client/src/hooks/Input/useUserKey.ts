@@ -19,8 +19,8 @@ const useUserKey = (endpoint: string) => {
   const checkUserKey = useUserKeyQuery(keyName);
 
   const status = checkUserKey.data;
-  /** The stored key's expiry, `never` included; unset while loading and when no key is stored. */
-  const savedExpiry = status?.expiresAt || undefined;
+  /** The stored key's expiry, `never` included: `null` without a key, `undefined` while loading. */
+  const savedExpiry = status && (status.expiresAt || null);
   const getExpiry = useCallback(() => {
     if (!status) {
       return undefined;

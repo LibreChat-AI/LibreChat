@@ -23,7 +23,7 @@ export const required =
 /** What to say about a stored key, or `null` when there is none (or it is still loading). */
 export function getKeyStatus(
   localize: Localize,
-  expiry?: string,
+  expiry?: string | null,
   hour12?: boolean,
 ): { label: string; expired: boolean } | null {
   if (!expiry) {
