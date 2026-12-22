@@ -3,14 +3,17 @@ import { resolve } from 'node:path';
 import { Run } from '@librechat/agents';
 import { createRequire } from 'node:module';
 import { extractEnvVariable } from 'librechat-data-provider';
+import { createRemoteSdkRun } from '@librechat/agents/runtime';
+import type {
+  RemoteSdkOptions,
+  SdkAgentIdentity,
+  RemoteSdkResumeState,
+} from '@librechat/agents/runtime';
 import type { Agent, SdkRuntimeBinding, TAgentsEndpoint } from 'librechat-data-provider';
 import type { RunConfig } from '@librechat/agents';
-import type { RemoteSdkOptions, RemoteSdkResumeState } from './remoteSdk/types';
 import type { SdkFileSession } from './remoteSdk/attachments';
-import type { SdkAgentIdentity } from './remoteSdk/identity';
 import type { SdkModelHost } from './remoteSdk/builder';
-import { createRemoteSdkRun } from './remoteSdk/client';
-export type { SdkAgentIdentity } from './remoteSdk/identity';
+export type { SdkAgentIdentity } from '@librechat/agents/runtime';
 
 export interface SdkAgentRuntime {
   protocolVersion: 1;

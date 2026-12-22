@@ -5,9 +5,9 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { AxiosInstance } from 'axios';
 import { outboundRequestBudget, getOutboundTimeoutMs } from '~/utils/timeouts';
 import { createConcurrencyLimiter } from '~/utils/promise';
-import { generateShortLivedToken } from '~/crypto/jwt';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { assertVectorOwnership } from './eligibility';
+import { generateRagToken } from '~/crypto/jwt';
 
 export function isRagEnabled(url: string | undefined): boolean {
   return Boolean(url?.trim());
@@ -58,7 +58,7 @@ export async function deleteRagFile({
     const deleted = await createVectorFileDeleter({
       baseUrl: process.env.RAG_API_URL,
       httpClient: axios,
-      generateToken: generateShortLivedToken,
+      generateToken: generateRagToken,
       ownershipTrackingStart: fileConfig?.vectorOwnershipTrackingStart,
       namespaceConcurrency: fileConfig?.vectorDeletionConcurrency,
     })({ user: { id: userId }, config: { timeouts } }, file);
@@ -110,7 +110,7 @@ export async function hasEntityEmbeddings({
     { file_id, query, k: ENTITY_EMBEDDINGS_PROBE_K, entity_id },
     {
       headers: {
-        Authorization: `Bearer ${generateShortLivedToken(userId)}`,
+        Authorization: `Bearer ${generateRagToken(userId, entity_id)}`,
         'Content-Type': 'application/json',
       },
       ...(timeoutMs != null ? { timeout: timeoutMs } : {}),
@@ -149,7 +149,7 @@ export function createVectorFileDeleter({
 }: {
   baseUrl?: string;
   httpClient: Pick<AxiosInstance, 'delete' | 'get'>;
-  generateToken: (userId: string) => string;
+  generateToken: (userId: string, entityId?: string) => string;
   namespaceConcurrency?: number;
   ownershipTrackingStart?: string;
 }): (
@@ -162,8 +162,8 @@ export function createVectorFileDeleter({
     if (!req.user.id) throw new Error('Invalid vector deletion principal');
     const entities = file.metadata?.embeddedEntities;
     assertVectorOwnership(file, ownershipTrackingStart);
-    const headers = () => ({
-      Authorization: `Bearer ${generateToken(req.user.id)}`,
+    const headers = (entityId?: string) => ({
+      Authorization: `Bearer ${generateToken(req.user.id, entityId)}`,
       'Content-Type': 'application/json',
       accept: 'application/json',
     });
@@ -176,7 +176,7 @@ export function createVectorFileDeleter({
           try {
             await httpClient.delete(`${baseUrl}/documents`, {
               ...config,
-              headers: headers(),
+              headers: headers(entity_id),
               data: [file.file_id],
               ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
             });
@@ -189,7 +189,7 @@ export function createVectorFileDeleter({
             // inventory can establish absence there.
             const { data } = await httpClient.get<string[]>(`${baseUrl}/ids`, {
               ...config,
-              headers: headers(),
+              headers: headers(entity_id),
               ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
             });
             if (
