@@ -5,6 +5,7 @@ import { getEndpointField } from 'librechat-data-provider';
 import { Controller, useFormContext } from 'react-hook-form';
 import type * as t from 'librechat-data-provider';
 import type { AgentForm, AgentModelPanelProps } from '~/common';
+import { webSearchSwitchesCustomEndpoint } from '~/components/SidePanel/Parameters/routing';
 import { groupParameters, hasControl } from '~/components/SidePanel/Parameters/groups';
 import { componentMapping } from '~/components/SidePanel/Parameters/components';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -38,8 +39,15 @@ export default function ModelPanel({
   const { announcePolite } = useLiveAnnouncer();
 
   const { control, setValue } = useFormContext<AgentForm>();
-  const { model, provider, modelParameters, endpointsConfig, parameterSettings, webSearchAllowed } =
-    useModelParameters();
+  const {
+    model,
+    provider,
+    modelParameters,
+    endpointsConfig,
+    startupConfig,
+    parameterSettings,
+    webSearchAllowed,
+  } = useModelParameters();
   const modelsPending = !modelsReady && !modelsError;
 
   /** Display-only labels for the workspace header; the form still stores the model id. */
@@ -56,6 +64,20 @@ export default function ModelPanel({
    *  stays complete so the pruning in `useModelParameters` still recognises them. */
   const { visibleParameters: parameters } = parameterSettings;
   const webSearchBlocked = !webSearchAllowed && parameterSettings.nativeWebSearchRequested;
+  const webSearchUsesResponsesApi = webSearchSwitchesCustomEndpoint({
+    provider,
+    model,
+    endpointsConfig,
+    startupConfig,
+    values: modelParameters,
+    webSearchVisible:
+      webSearchAllowed && (parameters ?? []).some((parameter) => parameter.key === 'web_search'),
+  });
+  const webSearchNotice = webSearchUsesResponsesApi ? (
+    <Alert variant="info" role="status">
+      {localize('com_ui_web_search_uses_responses_api')}
+    </Alert>
+  ) : undefined;
 
   /** Same grouping as the chat panel: region choices are filled in first, and a
    *  control with nothing to render is dropped so no section stands empty. */
@@ -189,6 +211,7 @@ export default function ModelPanel({
           sections={sections}
           setOption={setOption as t.TSetOption}
           conversation={modelParameters as Partial<t.TConversation>}
+          webSearchNotice={webSearchNotice}
         />
       )}
       {sections.length > 0 && !workspace && (
@@ -197,6 +220,7 @@ export default function ModelPanel({
             sections={sections}
             setOption={setOption as t.TSetOption}
             conversation={modelParameters as Partial<t.TConversation>}
+            webSearchNotice={webSearchNotice}
           />
         </div>
       )}

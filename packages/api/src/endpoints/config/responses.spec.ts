@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
   resolveEffectiveUseResponsesApi,
@@ -126,6 +127,13 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
       process.env[
         endpoint === EModelEndpoint.openAI ? 'OPENAI_REVERSE_PROXY' : 'AZURE_OPENAI_BASEURL'
       ] = 'https://gateway.example/v1';
+      const infoSpy = jest.spyOn(logger, 'info').mockImplementation();
+      try {
+        getResponsesApiRouting(config(), endpoint as EModelEndpoint.openAI);
+        expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining('[getOpenAILLMConfig]'));
+      } finally {
+        infoSpy.mockRestore();
+      }
       const routing = await expectParity(config(), endpoint, 'gpt-6-sol');
       expect(routing['gpt-6-sol']).toMatchObject({ ...optIn, firstPartyEndpoint: false });
       expect(JSON.stringify(routing)).not.toMatch(/gateway|https|apiKey|api-key/);

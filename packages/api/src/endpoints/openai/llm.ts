@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import { Providers, isOpenAILike } from '@librechat/agents';
 import {
   ProviderId,
@@ -980,6 +981,7 @@ export function getOpenAILLMConfig({
   directEndpoint,
   requestIdentity,
   reasoningEfforts,
+  silent = false,
   reasoningFormat = ReasoningParameterFormat.reasoningEffort,
   modelOptions: _modelOptions,
 }: {
@@ -996,6 +998,7 @@ export function getOpenAILLMConfig({
   inferenceParameters?: Record<string, unknown>;
   useOpenRouter?: boolean;
   directEndpoint?: boolean;
+  silent?: boolean;
   reasoningFormat?: ReasoningParameterFormat;
   promptCacheKeyEnabled?: boolean;
   promptCacheScope?: t.OpenAIPromptCacheScope;
@@ -1297,6 +1300,23 @@ export function getOpenAILLMConfig({
   const responsesApiExplicitlyOptedOut =
     dropParams != null && dropParams.includes('useResponsesApi');
 
+  const cyber = isNativeCyberRequest({
+    model: llmConfig.model,
+    useOpenRouter,
+    azure,
+    endpoint,
+    baseURL,
+  });
+  const firstPartyOpenAI =
+    !useOpenRouter &&
+    endpoint === EModelEndpoint.openAI &&
+    (llmConfig.model === 'gpt-6-cyber' ? cyber : isCanonicalOpenAIBaseURL(baseURL));
+  const firstPartyAzure =
+    !useOpenRouter &&
+    endpoint === EModelEndpoint.azureOpenAI &&
+    isCanonicalAzureBaseURL(baseURL, azure);
+  const firstPartyEndpoint = firstPartyOpenAI || firstPartyAzure;
+
   if (useOpenRouter && enableWebSearch) {
     /** OpenRouter expects web search as a plugins parameter */
     modelKwargs.plugins = [{ id: 'web' }];
@@ -1315,8 +1335,18 @@ export function getOpenAILLMConfig({
      * left out, like a reasoning summary, so a Chat Completions-only gateway still
      * answers.
      */
+    const previouslyUsingResponsesApi = llmConfig.useResponsesApi === true;
     llmConfig.useResponsesApi = true;
     tools.push({ type: 'web_search' });
+    if (!silent && !previouslyUsingResponsesApi && !firstPartyEndpoint) {
+      const safeEndpoint = (endpoint ?? 'unknown').replace(/[\r\n]/g, ' ');
+      const safeModel = llmConfig.model?.replace(/[\r\n]/g, ' ');
+      logger.info(
+        `[getOpenAILLMConfig] Enabling web_search switched endpoint "${safeEndpoint}"` +
+          `${safeModel ? ` (model: ${safeModel})` : ''} to the Responses API. ` +
+          'To stay on Chat Completions, set useResponsesApi: false or add "useResponsesApi" to dropParams.',
+      );
+    }
   }
   if (useOpenRouter && enablePromptCache === true) {
     llmConfig.promptCache = true;
@@ -1333,22 +1363,6 @@ export function getOpenAILLMConfig({
    * base URL), and `reasoningFormat: 'disabled'` keep their existing Chat
    * Completions path.
    */
-  const cyber = isNativeCyberRequest({
-    model: llmConfig.model,
-    useOpenRouter,
-    azure,
-    endpoint,
-    baseURL,
-  });
-  const firstPartyOpenAI =
-    !useOpenRouter &&
-    endpoint === EModelEndpoint.openAI &&
-    (llmConfig.model === 'gpt-6-cyber' ? cyber : isCanonicalOpenAIBaseURL(baseURL));
-  const firstPartyAzure =
-    !useOpenRouter &&
-    endpoint === EModelEndpoint.azureOpenAI &&
-    isCanonicalAzureBaseURL(baseURL, azure);
-  const firstPartyEndpoint = firstPartyOpenAI || firstPartyAzure;
   /** xAI's own host honors the body `prompt_cache_key`; a proxy or gateway in front of it does not. */
   const firstPartyXAI =
     !useOpenRouter && providerFromBaseURL(baseURL ?? undefined) === ProviderId.xai;

@@ -62,6 +62,8 @@ export interface OpenAIConfigOptions {
   promptCacheRetention?: OpenAIPromptCacheRetention;
   /** The efforts an Azure deployment declares it accepts (its group's `reasoningEfforts`). */
   reasoningEfforts?: readonly string[];
+  /** Suppress operational routing logs during policy discovery probes. */
+  silent?: boolean;
   customParams?: Partial<TConfig['customParams']>;
 }
 

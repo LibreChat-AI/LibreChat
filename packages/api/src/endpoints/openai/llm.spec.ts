@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import {
   configSchema,
   FileSources,
@@ -493,6 +494,81 @@ describe('getOpenAILLMConfig', () => {
         expect(result.tools).toEqual([]);
       },
     );
+
+    it('should log an info message when web_search switches a custom endpoint to the Responses API', () => {
+      const infoSpy = jest.spyOn(logger, 'info').mockImplementation();
+      try {
+        const result = getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: 'OVHcloud',
+          baseURL: 'https://custom.example.com/v1',
+          modelOptions: { model: 'qwen3.5-397b', web_search: true },
+        });
+
+        expect(result.llmConfig.useResponsesApi).toBe(true);
+        expect(result.tools).toContainEqual({ type: 'web_search' });
+        expect(infoSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Enabling web_search switched endpoint "OVHcloud"'),
+        );
+      } finally {
+        infoSpy.mockRestore();
+      }
+    });
+
+    it('should suppress the Responses API switch log for first-party, already-enabled, opted-out, OpenRouter, or silent configs', () => {
+      const infoSpy = jest.spyOn(logger, 'info').mockImplementation();
+      try {
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.openAI,
+          modelOptions: { model: 'gpt-4.1', web_search: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          modelOptions: { model: 'custom-model', web_search: true, useResponsesApi: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          modelOptions: { model: 'custom-model', web_search: true, useResponsesApi: false },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          dropParams: ['useResponsesApi'],
+          modelOptions: { model: 'custom-model', web_search: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: 'OpenRouter',
+          baseURL: 'https://openrouter.ai/api/v1',
+          useOpenRouter: true,
+          modelOptions: { model: 'openai/gpt-4.1', web_search: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          silent: true,
+          modelOptions: { model: 'custom-model', web_search: true },
+        });
+
+        expect(infoSpy).not.toHaveBeenCalled();
+      } finally {
+        infoSpy.mockRestore();
+      }
+    });
   });
 
   describe('GPT-5 max_tokens Handling', () => {
