@@ -312,6 +312,34 @@ describe('resolveToolApprovalResume', () => {
     },
   );
 
+  test.each([[['not this one']], [{ text: 'not this one' }], [7], [null]])(
+    'refuses a reject reason that is not text: %j',
+    (reason) => {
+      const decisions = JSON.parse(
+        JSON.stringify([
+          { tool_call_id: 'a', decision: 'approve' },
+          { tool_call_id: 'b', decision: 'reject', reason },
+        ]),
+      );
+
+      expect(resolveToolApprovalResume(payload, decisions)).toEqual({
+        status: 400,
+        error: 'Invalid tool approval decisions',
+      });
+    },
+  );
+
+  test('keeps a text reject reason', () => {
+    expect(
+      resolveToolApprovalResume(payload, [
+        { tool_call_id: 'a', decision: 'approve' },
+        { tool_call_id: 'b', decision: 'reject', reason: 'not this one' },
+      ]),
+    ).toEqual({
+      resumeValue: { a: { type: 'approve' }, b: { type: 'reject', reason: 'not this one' } },
+    });
+  });
+
   test('returns the SDK decision map only for a complete unambiguous batch', () => {
     expect(
       resolveToolApprovalResume(payload, [

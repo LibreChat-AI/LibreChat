@@ -433,6 +433,9 @@ export function hasInvalidToolApprovalResolutions(
     if (typeof resolution?.tool_call_id !== 'string') {
       return true;
     }
+    if (resolution.reason !== undefined && typeof resolution.reason !== 'string') {
+      return true;
+    }
     if (resolutionIds.has(resolution.tool_call_id) || !requestedIds.has(resolution.tool_call_id)) {
       return true;
     }
