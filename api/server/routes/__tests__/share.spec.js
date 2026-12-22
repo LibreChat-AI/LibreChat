@@ -2114,7 +2114,7 @@ describe('share-scoped file routes', () => {
     expect(getDownloadStream).toHaveBeenCalled();
   });
 
-  it('strips a cache-busting query string before local streaming', async () => {
+  it('hands local storage the recorded path, which strips the cache-busting suffix itself', async () => {
     const getDownloadStream = jest.fn(async () => Readable.from(['bytes']));
     mockGetStrategyFunctions.mockReturnValue({ getDownloadStream });
     getSharedLinkFile.mockResolvedValue({
@@ -2133,7 +2133,7 @@ describe('share-scoped file routes', () => {
     const response = await request(buildApp()).get('/api/share/share-123/files/file-1');
 
     expect(response.status).toBe(200);
-    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/owner/pic.png');
+    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/owner/pic.png?v=2');
   });
 
   it('sweeps an orphaned pending preview to failed', async () => {

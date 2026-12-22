@@ -33,7 +33,7 @@ function app(
 }
 
 describe('createFileResponder', () => {
-  it('streams a safe type inline from the stored name, marked to be revalidated', async () => {
+  it('streams a safe type inline, marked to be revalidated', async () => {
     const getDownloadStream = jest.fn(async () => Readable.from(['abc']));
     const res = await request(app({}, { disposition: 'inline' }, { getDownloadStream })).get('/');
 
@@ -44,7 +44,16 @@ describe('createFileResponder', () => {
       'content-disposition': 'inline; filename="photo.png"',
       'x-content-type-options': 'nosniff',
     });
-    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/user/photo.png');
+  });
+
+  it('asks Firebase storage for the whole stored download URL', async () => {
+    const getDownloadStream = jest.fn(async () => Readable.from(['abc']));
+    const filepath =
+      'https://firebasestorage.googleapis.com/v0/b/app/o/images%2Fuser%2Fphoto.png?alt=media&token=t';
+    const served = { source: FileSources.firebase, filepath };
+    await request(app(served, { disposition: 'inline' }, { getDownloadStream })).get('/');
+
+    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), filepath);
   });
 
   it.each(['text/html', 'image/svg+xml', undefined])('never opens %s inline', async (type) => {

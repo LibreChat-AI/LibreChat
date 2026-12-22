@@ -155,8 +155,8 @@ export function createFileResponder({
       return;
     }
 
-    /* Code-output images carry a cache-busting `?v=...` that no stored file has in its name. */
-    const path = (resolveDownloadPath(file) || '').split('?')[0];
+    /* A query string is part of some storage URLs; a strategy that reads a path strips its own. */
+    const path = resolveDownloadPath(file) || '';
     const stream = await getDownloadStream(req, path);
     const inline = requested === 'inline' && file.type != null && SAFE_INLINE_TYPES.has(file.type);
     const disposition = inline ? 'inline' : 'attachment';
