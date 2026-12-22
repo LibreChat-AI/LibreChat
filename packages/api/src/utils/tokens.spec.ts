@@ -385,6 +385,7 @@ describe('newer windows for existing families', () => {
     ['moonshotai/kimi-k3', 1048576],
     ['kimi-k2.7-code', 262144],
     ['minimax-m3', 1048576],
+    ['MiniMax-M4', 1000000],
     ['mistral-medium-3-5', 262144],
     ['mistral-5-flash', 1000000],
     ['mistral-5-0-nano', 1000000],
