@@ -17,6 +17,7 @@ export * from './documents/crud';
 export * from './encode';
 export * from './filter';
 export * from './format';
+export * from './images';
 export * from './mime';
 export * from './mistral/crud';
 export * from './mistral/auth';

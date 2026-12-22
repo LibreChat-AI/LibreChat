@@ -1,5 +1,4 @@
 const fs = require('fs');
-const path = require('path');
 const mime = require('mime');
 const { v4 } = require('uuid');
 const {
@@ -26,7 +25,6 @@ const {
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   sanitizeFilename,
-  generatedImageNames,
   getSafeErrorMetadata,
   isMissingStorageError,
   createDeleteFileWithSecondaryStorage,
@@ -57,7 +55,6 @@ const {
   startFileSweeps,
   resolveToolRoleGrants,
   resolveAgentUploadRouting,
-  getGeneratedFileDeliveryFields,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
   createOCRAuthLoader,
@@ -65,8 +62,8 @@ const {
   failUnresolvedFile,
   isLeader,
   isShutdownInProgress,
-  prepareGeneratedImage,
-  prepareUploadedImageBuffer,
+  uploadImageBuffer: uploadImageBufferWithDeps,
+  saveBase64Image: saveBase64ImageWithDeps,
 } = require('@librechat/api');
 const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
@@ -514,74 +511,18 @@ const processImageFile = async ({ req, res, metadata, returnFile = false, sseStr
  * @param {{ buffer: Buffer, width: number, height: number, bytes: number, filename: string, type: string, file_id: string }} [params.metadata] - Required metadata for the file if resize is false.
  * @returns {Promise<{ filepath: string, filename: string, source: string, type: string}>}
  */
-const uploadImageBuffer = async ({ req, context, metadata = {}, resize = true, toolName }) => {
-  const retentionExpiryPromise = getRetentionExpiry(req);
-  const appConfig = req.config;
-  const source = getFileStrategy(appConfig, { isImage: true });
-  const { saveBuffer } = getStrategyFunctions(source);
-  let { buffer, width, height, bytes, filename, file_id, type } = metadata;
-  if (resize) {
-    file_id = v4();
-    type = `image/${appConfig.imageOutputType}`;
-    ({ buffer, width, height, bytes } = await resizeAndConvert({
-      inputBuffer: buffer,
-      desiredFormat: appConfig.imageOutputType,
-    }));
-    filename = `${path.basename(req.file.originalname, path.extname(req.file.originalname))}.${
-      appConfig.imageOutputType
-    }`;
-  }
-  ({ buffer, width, height, bytes, type } = await prepareUploadedImageBuffer(
-    { buffer, width, height, bytes, type },
-    { context, setting: appConfig?.fileConfig?.imageGeneration, toolName },
-  ));
-  const fileName = `${file_id}-${filename}`;
-  const filepath = await saveBuffer({
-    userId: req.user.id,
-    fileName,
-    buffer,
-    tenantId: req.user.tenantId,
-  });
-  const storageMetadata = getStorageMetadata({ filepath, source });
-  const storedCleanup = {
-    req,
-    logger,
+const uploadImageBuffer = (params) =>
+  uploadImageBufferWithDeps(params, {
+    getRetentionExpiry,
+    getFileStrategy,
+    getStrategyFunctions,
+    getStorageMetadata,
+    resizeAndConvert,
+    createFile: db.createFile,
     recordExists: fileRecordExists,
-    resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
-    stored: { file_id, filepath, source, ...storageMetadata },
-  };
-  return await withStoredUploadCleanup(
-    { ...storedCleanup, trackWrite: true },
-    async (beginWrite) => {
-      const retentionExpiry = await retentionExpiryPromise;
-      beginWrite();
-      return db.createFile(
-        {
-          user: req.user.id,
-          file_id,
-          bytes,
-          filepath,
-          ...storageMetadata,
-          filename,
-          context,
-          source,
-          type,
-          width,
-          ...retentionExpiry,
-          height,
-          ...getGeneratedFileDeliveryFields({
-            mimeType: type,
-            context,
-            config: appConfig,
-            endpoint: req.body?.endpoint,
-          }),
-          tenantId: req.user.tenantId,
-        },
-        true,
-      );
-    },
-  );
-};
+    logger,
+    createId: v4,
+  });
 
 /** Reader-facing names for the destinations an upload can be rejected against. */
 const TOOL_RESOURCE_LABELS = {
@@ -1217,102 +1158,19 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   );
 };
 
-/**
- * Converts a base64 string to a buffer.
- * @param {string} base64String
- * @returns {Buffer<ArrayBufferLike>}
- */
-function base64ToBuffer(base64String) {
-  try {
-    const typeMatch = base64String.match(/^data:([A-Za-z-+/]+);base64,/);
-    const type = typeMatch ? typeMatch[1] : '';
-
-    const base64Data = base64String.replace(/^data:([A-Za-z-+/]+);base64,/, '');
-
-    if (!base64Data) {
-      throw new Error('Invalid base64 string');
-    }
-
-    return {
-      buffer: Buffer.from(base64Data, 'base64'),
-      type,
-    };
-  } catch (error) {
-    throw new Error(`Failed to convert base64 to buffer: ${error.message}`);
-  }
-}
-
-async function saveBase64Image(
-  url,
-  { req, file_id: _file_id, filename: _filename, endpoint, context, resolution, toolName },
-) {
-  const retentionExpiryPromise = getRetentionExpiry(req);
-  const appConfig = req.config;
-  const file_id = _file_id ?? v4();
-  const { buffer: inputBuffer, type: declaredType } = base64ToBuffer(url);
-
-  const image = await prepareGeneratedImage(inputBuffer, {
-    setting: resolution ?? appConfig?.fileConfig?.imageGeneration,
-    configuredSetting: appConfig?.fileConfig?.imageGeneration,
-    endpoint,
-    toolName,
-    resize: resizeImageBuffer,
-  });
-  /** Sharp re-encodes what it resizes, so the bytes being saved are not necessarily in the
-   * format the data URL declared: an SVG arrives here and is rasterized to PNG. Kept bytes may
-   * be mislabeled by their producer too. The record has to describe the bytes, because
-   * `file.type` is handed to providers verbatim as `media_type` (Anthropic), `inlineData.mimeType`
-   * (Google), and the `data:` prefix (OpenAI). */
-  const type = image.type ?? declaredType;
-  const { filename, key } = generatedImageNames(file_id, _filename, mime.getExtension(type));
-  const source = getFileStrategy(appConfig, { isImage: true });
-  const { saveBuffer } = getStrategyFunctions(source);
-  const filepath = await saveBuffer({
-    userId: req.user.id,
-    fileName: key,
-    buffer: image.buffer,
-    tenantId: req.user.tenantId,
-  });
-  const storageMetadata = getStorageMetadata({ filepath, source });
-  const storedCleanup = {
-    req,
-    logger,
+function saveBase64Image(url, params) {
+  return saveBase64ImageWithDeps(url, params, {
+    getRetentionExpiry,
+    getFileStrategy,
+    getStrategyFunctions,
+    getStorageMetadata,
+    resizeImageBuffer,
+    getExtension: (type) => mime.getExtension(type),
+    createFile: db.createFile,
     recordExists: fileRecordExists,
-    resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
-    stored: { file_id, filepath, source, ...storageMetadata },
-  };
-  return await withStoredUploadCleanup(
-    { ...storedCleanup, trackWrite: true },
-    async (beginWrite) => {
-      const retentionExpiry = await retentionExpiryPromise;
-      beginWrite();
-      return db.createFile(
-        {
-          type,
-          source,
-          context,
-          file_id,
-          filepath,
-          ...storageMetadata,
-          filename: key,
-          originalName: filename,
-          user: req.user.id,
-          bytes: image.bytes,
-          width: image.width,
-          ...retentionExpiry,
-          height: image.height,
-          ...getGeneratedFileDeliveryFields({
-            mimeType: type,
-            context,
-            config: appConfig,
-            endpoint,
-          }),
-          tenantId: req.user.tenantId,
-        },
-        true,
-      );
-    },
-  );
+    logger,
+    createId: v4,
+  });
 }
 
 /**
