@@ -2,6 +2,7 @@ import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
 import { promises as fs } from 'fs';
+import { Response as UndiciResponse } from 'undici';
 import {
   resizeImageToFit,
   describeImageBuffer,
@@ -15,6 +16,7 @@ import {
   shouldBufferGeneratedImageUrl,
 } from './resize';
 import { MODEL_ONLY_ARTIFACT_KEY, isModelOnlyArtifact } from '~/agents/tools';
+import { createRemoteFileDownloader } from '~/storage/url';
 
 /** Fills a raw RGB buffer with incompressible noise so the encoded PNG stays large. */
 function randomRawBuffer(width: number, height: number, channels: 3 | 4 = 3): Buffer {
@@ -404,16 +406,11 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
     });
   });
 
-  it('saveDirectGeneratedImage delegates to processFileURL when off and fetches to uploadImageBuffer when enabled', async () => {
+  it('saveDirectGeneratedImage delegates to processFileURL when off and uses bounded remote reader when enabled', async () => {
     const processFileURL = jest.fn(async () => ({ filepath: '/images/plain.png' }));
     const uploadImageBuffer = jest.fn(async () => ({ filepath: '/images/labelled.png' }));
     const rawBytes = Buffer.from([1, 2, 3, 4]);
-    const fetchMock = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      arrayBuffer: async () =>
-        rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength),
-    }));
+    const readRemoteFileBuffer = jest.fn(async () => rawBytes);
 
     const plain = await saveDirectGeneratedImage({
       imageUrl: 'https://example.com/a.png',
@@ -421,12 +418,13 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
       toolName: 'flux',
       userId: 'user-1',
       fileStrategy: 'local',
-      fetch: fetchMock,
+      readRemoteFileBuffer,
       processFileURL,
       uploadImageBuffer,
     });
     expect(plain).toEqual({ filepath: '/images/plain.png' });
     expect(processFileURL).toHaveBeenCalledTimes(1);
+    expect(readRemoteFileBuffer).not.toHaveBeenCalled();
     expect(uploadImageBuffer).not.toHaveBeenCalled();
 
     const labelled = await saveDirectGeneratedImage({
@@ -436,11 +434,12 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
       userId: 'user-1',
       fileStrategy: 'local',
       imageGeneration: { watermark: { enabled: true } },
-      fetch: fetchMock,
+      readRemoteFileBuffer,
       processFileURL,
       uploadImageBuffer,
     });
     expect(labelled).toEqual({ filepath: '/images/labelled.png' });
+    expect(readRemoteFileBuffer).toHaveBeenCalledWith('https://example.com/b.png');
     expect(uploadImageBuffer).toHaveBeenCalledWith(
       expect.objectContaining({
         toolName: 'flux',
@@ -449,21 +448,24 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
       }),
     );
 
-    const badFetch = jest.fn(async () => ({
-      ok: false,
-      status: 502,
-      arrayBuffer: async () => new ArrayBuffer(0),
-    }));
+    const bounded = createRemoteFileDownloader({
+      getMaxBytes: () => 2,
+      transport: async () =>
+        new UndiciResponse(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { 'content-length': '4' },
+        }),
+    });
     await expect(
       saveDirectGeneratedImage({
-        imageUrl: 'https://example.com/c.png',
-        imageName: 'c.png',
+        imageUrl: 'https://example.com/too-big.png',
+        imageName: 'too-big.png',
         toolName: 'flux',
         imageGeneration: { watermark: { enabled: true } },
-        fetch: badFetch,
+        readRemoteFileBuffer: bounded.readRemoteFileBuffer,
         processFileURL,
         uploadImageBuffer,
       }),
-    ).rejects.toThrow(/502/);
+    ).rejects.toThrow(/too large/i);
   });
 });

@@ -6,12 +6,15 @@ import type { TImageWatermarkConfig } from 'librechat-data-provider';
 import type { ResizeOptions } from 'sharp';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
 import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
+import type { RemoteFileDownloader } from '~/storage/url';
 import {
   applyImageWatermark,
   shouldWatermarkImageTool,
   supportsExifOutputFormat,
 } from './watermark';
+import { createRemoteFileDownloader } from '~/storage/url';
 import { isModelOnlyArtifact } from '~/agents/tools';
+import { getProxyUrlForUrl } from '~/utils/proxy';
 import { resolveImageMimeType } from './mime';
 
 /**
@@ -370,9 +373,9 @@ export function buildDirectImageUploadRequest(options: {
 }): DirectImageUploadRequest {
   return {
     ...options.retentionRequest,
-    user: options.retentionRequest?.user ?? {
-      id: options.userId,
-      tenantId: options.tenantId,
+    user: {
+      id: options.retentionRequest?.user?.id ?? options.userId,
+      tenantId: options.retentionRequest?.user?.tenantId ?? options.tenantId,
     },
     config: {
       ...options.retentionRequest?.config,
@@ -385,11 +388,13 @@ export function buildDirectImageUploadRequest(options: {
   };
 }
 
-export type DirectGeneratedImageResponse = {
-  ok?: boolean;
-  status?: number;
-  arrayBuffer: () => Promise<ArrayBuffer>;
-};
+let defaultRemoteFiles: RemoteFileDownloader | undefined;
+
+/** Built on first use so importing this module does not touch undici. */
+function getDefaultRemoteFiles(): RemoteFileDownloader {
+  defaultRemoteFiles ??= createRemoteFileDownloader({ resolveProxy: getProxyUrlForUrl });
+  return defaultRemoteFiles;
+}
 
 export type DirectGeneratedImageOptions<TResult = unknown> = {
   imageUrl: string;
@@ -406,8 +411,8 @@ export type DirectGeneratedImageOptions<TResult = unknown> = {
     body?: { conversationId?: string; isTemporary?: unknown };
     config?: { interfaceConfig?: unknown; paths?: unknown };
   };
-  fetch: (url: string, options?: { agent?: unknown }) => Promise<DirectGeneratedImageResponse>;
-  getProxyAgent?: (url: string) => unknown;
+  /** Guarded bounded remote reader (enforces timeout, byte cap, redirects, and SSRF checks). */
+  readRemoteFileBuffer?: RemoteFileDownloader['readRemoteFileBuffer'];
   processFileURL: (params: {
     fileStrategy?: string;
     userId?: string;
@@ -434,8 +439,8 @@ export type DirectGeneratedImageOptions<TResult = unknown> = {
 
 /**
  * Saves a direct non-agent URL-based generated image (such as Flux): streams via `processFileURL`
- * when watermarking does not apply, or fetches, validates, and delegates through `uploadImageBuffer`
- * so the buffer is watermarked before storage.
+ * when watermarking does not apply, or downloads through the bounded remote-file reader and
+ * delegates to `uploadImageBuffer` so the buffer is watermarked before storage.
  */
 export async function saveDirectGeneratedImage<TResult = unknown>(
   options: DirectGeneratedImageOptions<TResult>,
@@ -444,16 +449,8 @@ export async function saveDirectGeneratedImage<TResult = unknown>(
     if (!options.uploadImageBuffer) {
       throw new Error('Watermarking direct generated image output requires uploadImageBuffer.');
     }
-    const fetchOptions: { agent?: unknown } = {};
-    const agent = options.getProxyAgent?.(options.imageUrl);
-    if (agent) {
-      fetchOptions.agent = agent;
-    }
-    const response = await options.fetch(options.imageUrl, fetchOptions);
-    if (response.ok === false) {
-      throw new Error(`Failed to fetch generated image (${response.status})`);
-    }
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const readBuffer = options.readRemoteFileBuffer ?? getDefaultRemoteFiles().readRemoteFileBuffer;
+    const buffer = await readBuffer(options.imageUrl);
     return options.uploadImageBuffer({
       req: buildDirectImageUploadRequest({
         retentionRequest: options.retentionRequest,

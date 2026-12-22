@@ -199,6 +199,9 @@ describe('image tools - agent mode ToolMessage format', () => {
         const uploadImageBuffer = jest
           .fn()
           .mockResolvedValue({ filepath: '/images/watermarked.png' });
+        const readRemoteFileBuffer = jest
+          .fn()
+          .mockResolvedValue(Buffer.from(FAKE_BASE64, 'base64'));
         const imageGeneration = { watermark: { enabled: true, text: 'AI-generated' } };
         const req = {
           user: { id: 'user-1', tenantId: 'tenant-a' },
@@ -212,6 +215,7 @@ describe('image tools - agent mode ToolMessage format', () => {
           isAgent: false,
           processFileURL,
           uploadImageBuffer,
+          readRemoteFileBuffer,
           req,
           userId: 'user-1',
           fileStrategy: 'local',
@@ -222,6 +226,8 @@ describe('image tools - agent mode ToolMessage format', () => {
         await invokePromise;
 
         expect(processFileURL).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(readRemoteFileBuffer).toHaveBeenCalledWith('https://example.com/image.png');
         expect(uploadImageBuffer).toHaveBeenCalledWith(
           expect.objectContaining({
             context: 'image_generation',

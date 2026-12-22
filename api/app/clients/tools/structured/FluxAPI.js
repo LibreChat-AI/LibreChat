@@ -141,6 +141,9 @@ class FluxAPI extends Tool {
     if (fields.uploadImageBuffer) {
       this.uploadImageBuffer = fields.uploadImageBuffer.bind(this);
     }
+    if (fields.readRemoteFileBuffer) {
+      this.readRemoteFileBuffer = fields.readRemoteFileBuffer;
+    }
 
     this.apiKey = fields.FLUX_API_KEY || this.getApiKey();
 
@@ -569,8 +572,7 @@ class FluxAPI extends Tool {
       fileStrategies: this.fileStrategies,
       imageGeneration: this.imageGeneration,
       retentionRequest: this.retentionRequest,
-      fetch,
-      getProxyAgent: getHttpsProxyAgent,
+      readRemoteFileBuffer: this.readRemoteFileBuffer,
       processFileURL: this.processFileURL,
       uploadImageBuffer: this.uploadImageBuffer,
     });
