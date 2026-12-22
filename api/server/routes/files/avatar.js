@@ -5,6 +5,7 @@ const {
   inspectContent,
   toClientImageURL,
   removeStagedUpload,
+  deleteReplacedAvatar,
   extractFileContent,
   hasActiveFileFieldPolicy,
   contentFilterBlockResponse,
@@ -58,6 +59,17 @@ router.post('/', async (req, res) => {
       manual,
       tenantId: req.user.tenantId,
     });
+
+    if (manual === 'true') {
+      await deleteReplacedAvatar({
+        previous: req.user.avatar,
+        next: url,
+        user: { id: userId, tenantId: req.user.tenantId },
+        config: appConfig,
+        strategy: fileStrategy,
+        getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+      });
+    }
 
     res.json({ url: toClientImageURL(url, process.env) });
   } catch (error) {

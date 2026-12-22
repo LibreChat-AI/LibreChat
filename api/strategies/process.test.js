@@ -26,6 +26,7 @@ jest.mock('@librechat/api', () => ({
   getBalanceConfig: jest.fn(() => ({
     enabled: false,
   })),
+  deleteReplacedAvatar: jest.fn(),
 }));
 
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');

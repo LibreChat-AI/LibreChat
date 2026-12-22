@@ -37,6 +37,7 @@ const {
   getOpenIDRequiredRoleSource,
   getLibreChatRolesForOpenIdSync,
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
+  deleteReplacedAvatar,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
@@ -825,6 +826,8 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     throw new Error(ErrorTypes.AUTH_FAILED);
   }
 
+  const previousAvatar = user.avatar;
+  let storedAvatar;
   if (!!userinfo && userinfo.picture && !user.avatar?.includes('manual=true')) {
     /** @type {string | undefined} */
     const imageUrl = userinfo.picture;
@@ -856,6 +859,7 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
         }),
       );
       user.avatar = imagePath ?? '';
+      storedAvatar = { next: imagePath, strategy: fileStrategy };
     }
   }
 
@@ -870,6 +874,16 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     source: 'openid_login',
     tenantId: user.tenantId,
   });
+
+  if (storedAvatar?.next) {
+    await deleteReplacedAvatar({
+      ...storedAvatar,
+      previous: previousAvatar,
+      user: { id: String(user._id), tenantId: user.tenantId },
+      config: appConfig,
+      getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+    });
+  }
 
   logger.info(`[openidStrategy] login success for user: ${user._id}`);
 

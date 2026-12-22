@@ -19,6 +19,7 @@ const {
   createSamlRelayBinding,
   withSamlRequestCorrelation,
   TRANSIENT_SAML_NAME_ID_FORMAT,
+  deleteReplacedAvatar,
 } = require('@librechat/api');
 const getLogStores = require('~/cache/getLogStores');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -279,8 +280,19 @@ function createSamlCallback(existingUsersOnly = false) {
               tenantId: user.tenantId,
             }),
           );
+          const previous = user.avatar;
           user.avatar = imagePath ?? '';
           user = await updateUser(user._id, user);
+          if (imagePath) {
+            await deleteReplacedAvatar({
+              previous,
+              next: imagePath,
+              user: { id: userId, tenantId: user.tenantId },
+              config: appConfig,
+              strategy: fileStrategy,
+              getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+            });
+          }
         }
       }
 
