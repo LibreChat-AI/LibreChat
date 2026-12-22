@@ -216,10 +216,11 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
             spacingClass,
             !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
           )}
-          /* A plain click is left to the row, which navigates in place. A modified one is the
-             browser's: it opens a tab or window, and the row must not act on it as well. */
+          /* A click is left to the row, which navigates in place, with shift held too: over the
+             sidebar that key reveals the quick actions. A ctrl or cmd click is the browser's: it
+             opens a tab, and the row must not act on it as well. */
           onClick={(event) => {
-            if (event.ctrlKey || event.metaKey || event.shiftKey) {
+            if (event.ctrlKey || event.metaKey) {
               event.stopPropagation();
               return;
             }

@@ -242,7 +242,7 @@ describe('ConvoLink', () => {
     expect(onRename).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves a modified click to the browser and a plain one to the row', () => {
+  it('leaves a new-tab click to the browser and any other to the row, shift held or not', () => {
     const onRowClick = jest.fn();
     render(
       <div onClick={onRowClick}>
@@ -253,12 +253,15 @@ describe('ConvoLink', () => {
     );
     const link = screen.getByRole('link', { name: 'Example title conversation' });
 
-    for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey']) {
+    for (const modifier of ['ctrlKey', 'metaKey']) {
       expect(fireEvent.click(link, { [modifier]: true })).toBe(true);
     }
     expect(onRowClick).not.toHaveBeenCalled();
 
-    expect(fireEvent.click(link)).toBe(false);
-    expect(onRowClick).toHaveBeenCalled();
+    for (const shiftKey of [false, true]) {
+      onRowClick.mockClear();
+      expect(fireEvent.click(link, { shiftKey })).toBe(false);
+      expect(onRowClick).toHaveBeenCalled();
+    }
   });
 });

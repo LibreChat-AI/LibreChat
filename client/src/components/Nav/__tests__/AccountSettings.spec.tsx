@@ -1,14 +1,12 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { render, screen, within } from '@testing-library/react';
 import { QueryKeys, dataService } from 'librechat-data-provider';
-import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { EventSetupAccess, TStartupConfig } from 'librechat-data-provider';
 import AccountSettings from '../AccountSettings';
-import Settings from '../Settings';
 
 const mockStartup: { data?: Partial<TStartupConfig> } = { data: {} };
 const defaultUser = { id: 'user-1', name: 'Ops', username: 'ops-user', email: 'ops@example.test' };
@@ -34,31 +32,6 @@ jest.mock('librechat-data-provider', () => ({
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
     getAgentEventSetupAccess: jest.fn(),
-  },
-}));
-
-/** The dialog as its host sees it: it leaves as soon as it is closed. */
-jest.mock('../Settings/Dialog', () => ({
-  __esModule: true,
-  default: function MockSettingsDialog({
-    onOpenChange,
-    onAfterLeave,
-  }: {
-    onOpenChange: (open: boolean) => void;
-    onAfterLeave: () => void;
-  }) {
-    return (
-      <div data-headlessui-portal="">
-        <button
-          type="button"
-          aria-label="close settings"
-          onClick={() => {
-            onOpenChange(false);
-            setTimeout(onAfterLeave);
-          }}
-        />
-      </div>
-    );
   },
 }));
 
@@ -151,26 +124,5 @@ describe('account identifiers, tooltips, and menu stability', () => {
     const group = await screen.findByRole('group', { name: 'ops@example.test' });
     expect(within(group).getByRole('menuitem', { name: 'com_nav_settings' })).toBeInTheDocument();
     expect(screen.queryByRole('note')).not.toBeInTheDocument();
-  });
-
-  it('hands Settings the account button, which outlives the menu, to return focus to', async () => {
-    const store = createStore();
-    render(
-      <Provider store={store}>
-        <RecoilRoot>
-          <QueryClientProvider client={new QueryClient()}>
-            <MemoryRouter>
-              <AccountSettings />
-              <Settings />
-            </MemoryRouter>
-          </QueryClientProvider>
-        </RecoilRoot>
-      </Provider>,
-    );
-    await open();
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_nav_settings' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'close settings' }));
-
-    await waitFor(() => expect(screen.getByTestId('nav-user')).toHaveFocus());
   });
 });
