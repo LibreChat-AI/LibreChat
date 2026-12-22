@@ -38,6 +38,7 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.AGENT_ACCESS]: 'com_error_agent_access',
     [ErrorTypes.AGENT_NOT_FOUND]: 'com_error_agent_not_found',
     [ErrorTypes.ENDPOINT_ADDRESS_BLOCKED]: 'com_error_endpoint_address_blocked',
+    [ErrorTypes.CODE_ENVIRONMENT_REFUSED]: 'com_error_code_environment_refused',
     [ErrorTypes.MODERATION]: 'com_error_moderation',
     [ErrorTypes.INVALID_ACTION]: 'com_error_invalid_action_error',
     [ErrorTypes.MODELS_NOT_LOADED]: 'com_error_models_not_loaded',

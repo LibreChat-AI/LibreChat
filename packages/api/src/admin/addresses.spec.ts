@@ -1,6 +1,6 @@
 import dns from 'node:dns';
 import type { TCustomConfig } from 'librechat-data-provider';
-import { getPrivateAddressIssues } from './addresses';
+import { getStoredAddressIssues } from './addresses';
 
 const PRIVATE = 'http://10.0.0.5:11434/v1';
 
@@ -17,7 +17,7 @@ const issue = (segments: string[], address: string) => ({
   params: { reason: 'private_address', address },
 });
 
-describe('getPrivateAddressIssues', () => {
+describe('getStoredAddressIssues', () => {
   it('names each private address by its field and its host and port', () => {
     const candidate = document({
       endpoints: {
@@ -32,7 +32,7 @@ describe('getPrivateAddressIssues', () => {
       },
       summarization: { parameters: { baseURL: 'http://127.0.0.1/v1' } },
     });
-    expect(getPrivateAddressIssues({ candidate, stored: null, yaml: {} })).toEqual([
+    expect(getStoredAddressIssues({ candidate, stored: null, yaml: {} })).toEqual([
       issue(['endpoints', 'custom', '1', 'baseURL'], '10.0.0.5:11434'),
       issue(['endpoints', 'custom', '1', 'addParams', 'anthropicApiUrl'], 'ollama:1'),
       issue(['endpoints', 'azureOpenAI', 'groups', '0', 'baseURL'], 'localhost:8080'),
@@ -45,7 +45,7 @@ describe('getPrivateAddressIssues', () => {
     const candidate = custom({ name: 'ollama', baseURL: PRIVATE });
     const refused = [issue(['endpoints', 'custom', '0', 'baseURL'], '10.0.0.5:11434')];
     const against = (endpoints: Record<string, unknown>) =>
-      getPrivateAddressIssues({ candidate, stored: null, yaml: document({ endpoints }) });
+      getStoredAddressIssues({ candidate, stored: null, yaml: document({ endpoints }) });
 
     expect(against({ allowedAddresses: ['10.0.0.5:11434'] })).toEqual([]);
     expect(against({ allowedAddresses: ['10.0.0.5:80'] })).toEqual(refused);
@@ -58,7 +58,7 @@ describe('getPrivateAddressIssues', () => {
     const candidate = document({
       endpoints: { azureOpenAI: { groups: [{ group: 'eu', baseURL }] } },
     });
-    expect(getPrivateAddressIssues({ candidate, stored: null, yaml: {} })).toEqual([
+    expect(getStoredAddressIssues({ candidate, stored: null, yaml: {} })).toEqual([
       issue(['endpoints', 'azureOpenAI', 'groups', '0', 'baseURL'], '10.0.0.5:8080'),
     ]);
   });
@@ -70,15 +70,60 @@ describe('getPrivateAddressIssues', () => {
         custom: [{ name: 'Local', baseURL: PRIVATE }],
       },
     });
-    expect(getPrivateAddressIssues({ candidate, stored: null, yaml: {} })).toHaveLength(1);
+    expect(getStoredAddressIssues({ candidate, stored: null, yaml: {} })).toHaveLength(1);
   });
 
   it('leaves an address the document already held alone, wherever its entry moved', () => {
     const local = { name: 'Local', baseURL: PRIVATE };
     const added = { name: 'New', baseURL: PRIVATE };
     expect(
-      getPrivateAddressIssues({ candidate: custom(added, local), stored: custom(local), yaml: {} }),
+      getStoredAddressIssues({ candidate: custom(added, local), stored: custom(local), yaml: {} }),
     ).toEqual([issue(['endpoints', 'custom', '0', 'baseURL'], '10.0.0.5:11434')]);
+  });
+
+  it('asks for a code environment in librechat.yaml while its requests carry a token', () => {
+    const baseURL = 'https://code.example.com/v1';
+    const sessions = (...urls: string[]) =>
+      document({
+        endpoints: {
+          agents: {
+            statefulCodeSessions: {
+              environments: urls.map((url, index) => ({ id: `box-${index}`, baseURL: url })),
+            },
+          },
+        },
+      });
+    const at = (index: number) => [
+      ...['endpoints', 'agents', 'statefulCodeSessions', 'environments'],
+      String(index),
+      'baseURL',
+    ];
+    const candidate = sessions(
+      'https://code.example.com:443/v1/',
+      'https://new.example.com',
+      PRIVATE,
+    );
+    const yaml = sessions(baseURL);
+    const unlisted = (index: number) => ({
+      ...issue(at(index), ''),
+      params: { reason: 'unlisted_code_environment' },
+    });
+    const { CODEAPI_JWT_ENABLED } = process.env;
+    try {
+      process.env.CODEAPI_JWT_ENABLED = 'true';
+      expect(getStoredAddressIssues({ candidate, stored: null, yaml })).toEqual([
+        unlisted(1),
+        unlisted(2),
+      ]);
+      expect(getStoredAddressIssues({ candidate, stored: candidate, yaml })).toEqual([]);
+      process.env.CODEAPI_JWT_ENABLED = 'false';
+      expect(getStoredAddressIssues({ candidate, stored: null, yaml })).toEqual([
+        issue(at(2), '10.0.0.5:11434'),
+      ]);
+    } finally {
+      if (CODEAPI_JWT_ENABLED == null) delete process.env.CODEAPI_JWT_ENABLED;
+      else process.env.CODEAPI_JWT_ENABLED = CODEAPI_JWT_ENABLED;
+    }
   });
 
   it('answers alike for names that do and do not resolve, without asking', () => {
@@ -90,7 +135,7 @@ describe('getPrivateAddressIssues', () => {
       { name: 'D', baseURL: 'http://${OLLAMA_HOST}:11434/v1' },
       { name: 'E', baseURL: 'http://10.0.0.5:${OLLAMA_PORT}/v1' },
     );
-    expect(getPrivateAddressIssues({ candidate, stored: null, yaml: {} })).toEqual([]);
+    expect(getStoredAddressIssues({ candidate, stored: null, yaml: {} })).toEqual([]);
     expect(resolve).not.toHaveBeenCalled();
     resolve.mockRestore();
   });

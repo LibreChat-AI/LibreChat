@@ -129,7 +129,7 @@ function remember<T>(map: Map<string, T>, key: string, value: T): void {
 }
 
 /** Logs a warning at most once in {@link REPORT_TTL_MS}, however many requests meet its cause. */
-function warnOnce(message: string): void {
+export function warnOnce(message: string): void {
   const now = Date.now();
   if (now - (reported.get(message) ?? -Infinity) < REPORT_TTL_MS) {
     return;
@@ -549,6 +549,15 @@ function getRecentVerdict(
   verdicts.delete(key);
   remember(verdicts, key, { at: Date.now(), blocked });
   return blocked;
+}
+
+/** Whether the stored address of anything but a model endpoint is refused, reported as `name`. */
+export function isStoredAddressBlocked(
+  name: string,
+  url: string,
+  allowedAddresses?: string[] | null,
+): Promise<boolean> {
+  return getRecentVerdict({ name, urls: [url] }, allowedAddresses);
 }
 
 /** The names of the custom endpoints a config serves whose stored address is refused. */

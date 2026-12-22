@@ -103,6 +103,28 @@ describe('createAppConfigService', () => {
       expect(onConfigMerged).toHaveBeenCalledWith(merged);
     });
 
+    it('serves and caches what the check of a merged config returns', async () => {
+      const deps = createDeps({
+        onConfigMerged: async (config: AppConfig) => ({
+          ...config,
+          registration: { checked: true },
+        }),
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      deps.getApplicableConfigs.mockResolvedValue([
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'USER',
+          priority: 10,
+          overrides: { interface: { modelSelect: false } },
+        },
+      ]);
+      const checked = expect.objectContaining({ registration: { checked: true } });
+      expect(await getAppConfig({ role: 'USER' })).toEqual(checked);
+      expect(await getAppConfig({ role: 'USER' })).toEqual(checked);
+      expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps tenant usage coverage independent of user and role overrides', async () => {
       const deps = createDeps();
       const deployment = {

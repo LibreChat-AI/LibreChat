@@ -7855,6 +7855,10 @@ export enum ErrorTypes {
    */
   ENDPOINT_ADDRESS_BLOCKED = 'endpoint_address_blocked',
   /**
+   * The code environment was saved in the admin panel and the server does not send code to it.
+   */
+  CODE_ENVIRONMENT_REFUSED = 'code_environment_refused',
+  /**
    * Moderation error
    */
   MODERATION = 'moderation',

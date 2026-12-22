@@ -184,9 +184,9 @@ import { buildAdminConfigMeta, getCatalogModelsTtlMs } from './meta';
 import { createAdminAuditEmitter, configTarget } from './audit';
 import { trackLangfuseTransition } from '~/langfuse/tracking';
 import { DEFAULT_OVERRIDE_CACHE_TTL } from '~/app/service';
-import { getPrivateAddressIssues } from './addresses';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mergeOverrideLayers } from '~/app/overrides';
+import { getStoredAddressIssues } from './addresses';
 import { expandCustomEndpoint } from '~/app/params';
 
 const UNSAFE_SEGMENTS = /(?:^|\.)(__[\w]*|constructor|prototype)(?:\.|$)/;
@@ -3801,7 +3801,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
             if (issues.length > 0) {
               return { draft: null, result: { status: 400, issues } };
             }
-            const addressIssues = getPrivateAddressIssues({
+            const addressIssues = getStoredAddressIssues({
               candidate: preserved,
               stored: stored?.overrides,
               yaml: baseYaml,
@@ -4182,7 +4182,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
               applyPatchSteps(toConfigOverrideState(stored), steps),
               entryRenames,
             );
-            const addressIssues = getPrivateAddressIssues({
+            const addressIssues = getStoredAddressIssues({
               candidate: state.overrides,
               stored: stored?.overrides,
               yaml: baseYaml,
@@ -4920,7 +4920,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           if (issues.length > 0) {
             return { draft: null, result: { stop: { kind: 'issues', issues } } };
           }
-          const addressIssues = getPrivateAddressIssues({
+          const addressIssues = getStoredAddressIssues({
             candidate: state.overrides,
             stored: stored?.overrides,
             yaml: baseYaml,

@@ -523,8 +523,9 @@ export interface AppConfigServiceDeps {
   loadBaseConfig: (mode?: CustomConfigLoadMode) => Promise<AppConfig | undefined>;
   /** Synchronous process-wide effects, after tools and the current base config publish. */
   onBaseConfigPublished?: (config: AppConfig) => void;
-  /** Synchronous check of a config merged from stored overrides, once per uncached merge. */
-  onConfigMerged?: (config: AppConfig) => void;
+  /** Checks a config merged from stored overrides, once per uncached merge: what it returns is
+   *  served and cached. */
+  onConfigMerged?: (config: AppConfig) => AppConfig | Promise<AppConfig>;
   /** Cache tools after base config is loaded. */
   setCachedTools: (tools: Record<string, unknown>) => Promise<boolean | void>;
   /** Get a cache store by key. */
@@ -1224,7 +1225,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           raw.interface,
           getChangedSpecFields(scopedBaseConfig, scopedMerge, raw.interface),
         );
-        onConfigMerged?.(merged);
+        merged = (await onConfigMerged?.(merged)) ?? merged;
       }
       // Cached merges include role, group and user choices. Only the deployment
       // profile and YAML can change the tenant-wide collection interval.
