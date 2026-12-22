@@ -2612,4 +2612,135 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     // Reset mock
     getEntraGroupDetailsBatch.mockResolvedValue([]);
   });
+
+  it('performs zero group writes when login memberships are unchanged', async () => {
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const db = require('~/models');
+
+    const [groupA, groupB] = await Group.create([
+      {
+        name: 'Group A',
+        source: 'entra',
+        idOnTheSource: 'entra-stable-a',
+        memberIds: [userEntraId, 'other-user'],
+      },
+      {
+        name: 'Group B',
+        source: 'entra',
+        idOnTheSource: 'entra-stable-b',
+        memberIds: [userEntraId],
+      },
+    ]);
+
+    getUserEntraGroups.mockResolvedValue(['entra-stable-a', 'entra-stable-b']);
+
+    const bulkSpy = jest.spyOn(db, 'bulkUpdateGroups');
+    const upsertSpy = jest.spyOn(db, 'upsertGroupByExternalId');
+    const externalLookupSpy = jest.spyOn(db, 'findGroupsByExternalIds');
+
+    try {
+      await syncUserEntraGroupMemberships(user, 'fake-token');
+
+      expect(bulkSpy).not.toHaveBeenCalled();
+      expect(upsertSpy).not.toHaveBeenCalled();
+      expect(externalLookupSpy).not.toHaveBeenCalled();
+      expect(getEntraGroupDetailsBatch).not.toHaveBeenCalled();
+    } finally {
+      bulkSpy.mockRestore();
+      upsertSpy.mockRestore();
+      externalLookupSpy.mockRestore();
+    }
+
+    const reloadedA = await Group.findById(groupA._id).lean();
+    const reloadedB = await Group.findById(groupB._id).lean();
+    expect(reloadedA.memberIds).toEqual([userEntraId, 'other-user']);
+    expect(reloadedB.memberIds).toEqual([userEntraId]);
+    expect(reloadedA.updatedAt.getTime()).toBe(groupA.updatedAt.getTime());
+    expect(reloadedB.updatedAt.getTime()).toBe(groupB.updatedAt.getTime());
+  });
+
+  it('writes only add and remove deltas without modifying unchanged groups', async () => {
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const db = require('~/models');
+
+    const [keepGroup, addExistingGroup, removeGroup, localGroup] = await Group.create([
+      {
+        name: 'Keep',
+        source: 'entra',
+        idOnTheSource: 'entra-delta-keep',
+        memberIds: [userEntraId],
+      },
+      {
+        name: 'Add Existing',
+        source: 'entra',
+        idOnTheSource: 'entra-delta-add-existing',
+        memberIds: ['other-user'],
+      },
+      {
+        name: 'Remove',
+        source: 'entra',
+        idOnTheSource: 'entra-delta-remove',
+        memberIds: [userEntraId, 'other-user'],
+      },
+      {
+        name: 'Local Untouched',
+        source: 'local',
+        memberIds: [userEntraId],
+      },
+    ]);
+
+    getUserEntraGroups.mockResolvedValue([
+      'entra-delta-keep',
+      'entra-delta-add-existing',
+      'entra-delta-add-new',
+    ]);
+    getEntraGroupDetailsBatch.mockResolvedValue([
+      { id: 'entra-delta-add-new', name: 'Add New', email: 'new@example.com' },
+    ]);
+
+    const bulkSpy = jest.spyOn(db, 'bulkUpdateGroups');
+    try {
+      await syncUserEntraGroupMemberships(user, 'fake-token');
+
+      const filters = bulkSpy.mock.calls.map(([filter]) => filter);
+      expect(filters).toEqual([
+        {
+          idOnTheSource: { $in: ['entra-delta-add-existing'] },
+          source: 'entra',
+          memberIds: { $ne: userEntraId },
+        },
+        {
+          idOnTheSource: { $in: ['entra-delta-add-new'] },
+          source: 'entra',
+          memberIds: { $ne: userEntraId },
+        },
+        {
+          _id: { $in: [removeGroup._id] },
+          source: 'entra',
+          memberIds: userEntraId,
+        },
+      ]);
+
+      // Subsequent login with identical groups produces zero writes
+      bulkSpy.mockClear();
+      await syncUserEntraGroupMemberships(user, 'fake-token');
+      expect(bulkSpy).not.toHaveBeenCalled();
+    } finally {
+      bulkSpy.mockRestore();
+      getEntraGroupDetailsBatch.mockResolvedValue([]);
+    }
+
+    const reloadedKeep = await Group.findById(keepGroup._id).lean();
+    const reloadedAddExisting = await Group.findById(addExistingGroup._id).lean();
+    const reloadedRemove = await Group.findById(removeGroup._id).lean();
+    const reloadedLocal = await Group.findById(localGroup._id).lean();
+    const createdNew = await Group.findOne({ idOnTheSource: 'entra-delta-add-new' }).lean();
+
+    expect(reloadedKeep.memberIds).toEqual([userEntraId]);
+    expect(reloadedKeep.updatedAt.getTime()).toBe(keepGroup.updatedAt.getTime());
+    expect(reloadedAddExisting.memberIds).toEqual(['other-user', userEntraId]);
+    expect(reloadedRemove.memberIds).toEqual(['other-user']);
+    expect(reloadedLocal.memberIds).toEqual([userEntraId]);
+    expect(createdNew?.memberIds).toEqual([userEntraId]);
+  });
 });
