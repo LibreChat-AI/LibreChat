@@ -13,15 +13,9 @@ export interface ImportSummary {
   failed: number;
 }
 
-export interface BatchCheckpoint {
-  conversations: number;
-  messages: number;
-}
-
 export interface IsolatedImportBatch {
-  conversations: readonly unknown[];
-  checkpoint(): BatchCheckpoint;
-  rollback(checkpoint: BatchCheckpoint): void;
+  conversations: unknown[];
+  messages: unknown[];
 }
 
 /** Coerces an exported timestamp into a valid Date, falling back to now when unparseable. */
@@ -109,20 +103,23 @@ export function runIsolatedConversationImports<T>({
   let failed = 0;
 
   for (const conv of conversations) {
-    const checkpoint = batch.checkpoint();
+    const conversationCount = batch.conversations.length;
+    const messageCount = batch.messages.length;
     try {
       stage(conv);
-      if (batch.conversations.length > checkpoint.conversations) {
+      if (batch.conversations.length > conversationCount) {
         imported++;
       } else {
-        batch.rollback(checkpoint);
+        batch.conversations.length = conversationCount;
+        batch.messages.length = messageCount;
         failed++;
         onSkip?.(
           `user: ${requestUserId} | Skipped conversation "${describeImportedConversation(conv)}" with no visible messages`,
         );
       }
     } catch (error) {
-      batch.rollback(checkpoint);
+      batch.conversations.length = conversationCount;
+      batch.messages.length = messageCount;
       failed++;
       onSkip?.(
         `user: ${requestUserId} | Skipped unreadable conversation "${describeImportedConversation(conv)}"`,
