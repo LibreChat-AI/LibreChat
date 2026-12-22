@@ -13,3 +13,9 @@ export function formatKeyExpiryLabel(localize: Localize, expiry: string, hour12?
     ? localizedLabel
     : `${localizedLabel} ${formattedExpiry}`;
 }
+
+/** Refuses an empty or blank value with `message`, shown at the field. */
+export const required =
+  (message: string) =>
+  (value?: string): true | string =>
+    !!value?.trim() || message;

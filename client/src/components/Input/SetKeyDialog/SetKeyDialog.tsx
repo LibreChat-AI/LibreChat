@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { useForm, Controller, FormProvider } from 'react-hook-form';
 import { EModelEndpoint, alternateName } from 'librechat-data-provider';
 import {
@@ -21,8 +21,8 @@ import {
 } from '@librechat/client';
 import type { TDialogProps } from '~/common';
 import { useUserKey, useLocalize, useClockFormat } from '~/hooks';
+import { required, formatKeyExpiryLabel } from './utils';
 import { NotificationSeverity } from '~/common';
-import { formatKeyExpiryLabel } from './utils';
 import InputWithLabel from './InputWithLabel';
 import CustomConfig from './CustomEndpoint';
 import BedrockConfig from './BedrockConfig';
@@ -40,13 +40,6 @@ const endpointComponents = {
   default: OtherConfig,
 };
 
-const formSet: Set<string> = new Set([
-  EModelEndpoint.openAI,
-  EModelEndpoint.custom,
-  EModelEndpoint.azureOpenAI,
-  EModelEndpoint.bedrock,
-]);
-
 const EXPIRY = {
   THIRTY_MINUTES: { label: 'in 30 minutes', value: 30 * 60 * 1000 },
   TWO_HOURS: { label: 'in 2 hours', value: 2 * 60 * 60 * 1000 },
@@ -57,13 +50,31 @@ const EXPIRY = {
   NEVER: { label: 'never', value: 0 },
 };
 
+const defaultValues = {
+  userKey: '',
+  apiKey: '',
+  baseURL: '',
+  azureOpenAIApiKey: '',
+  azureOpenAIApiInstanceName: '',
+  azureOpenAIApiDeploymentName: '',
+  azureOpenAIApiVersion: '',
+  bedrockAccessKeyId: '',
+  bedrockSecretAccessKey: '',
+  bedrockSessionToken: '',
+  bedrockBearerToken: '',
+  // TODO: allow endpoint definitions from user
+  // name: '',
+  // TODO: add custom endpoint models defined by user
+  // models: '',
+};
+
+type KeyForm = typeof defaultValues;
+
 const RevokeKeysButton = ({
   endpoint,
-  disabled,
   setDialogOpen,
 }: {
   endpoint: string;
-  disabled: boolean;
   setDialogOpen: (open: boolean) => void;
 }) => {
   const localize = useLocalize();
@@ -112,12 +123,11 @@ const RevokeKeysButton = ({
             variant="destructive-soft"
             className="flex items-center justify-center duration-200"
             onClick={() => setOpen(true)}
-            disabled={disabled}
           >
             {localize('com_ui_revoke')}
           </Button>
         </OGDialogTrigger>
-        <OGDialogContent className="max-w-[28.125rem]">
+        <OGDialogContent className="w-11/12 max-w-[28.125rem]" showCloseButton={false}>
           <OGDialogHeader>
             <OGDialogTitle>{localize('com_ui_revoke_key_endpoint', { 0: endpoint })}</OGDialogTitle>
           </OGDialogHeader>
@@ -161,227 +171,129 @@ const SetKeyDialog = ({
   userProvideSessionToken?: boolean;
   userProvideBearerToken?: boolean;
 }) => {
-  const methods = useForm({
-    defaultValues: {
-      apiKey: '',
-      baseURL: '',
-      azureOpenAIApiKey: '',
-      azureOpenAIApiInstanceName: '',
-      azureOpenAIApiDeploymentName: '',
-      azureOpenAIApiVersion: '',
-      bedrockAccessKeyId: '',
-      bedrockSecretAccessKey: '',
-      bedrockSessionToken: '',
-      bedrockBearerToken: '',
-      // TODO: allow endpoint definitions from user
-      // name: '',
-      // TODO: add custom endpoint models defined by user
-      // models: '',
-    },
-  });
+  const methods = useForm<KeyForm>({ defaultValues });
 
-  const [userKey, setUserKey] = useState('');
+  const formId = useId();
   const [expiresAtLabel, setExpiresAtLabel] = useState(EXPIRY.TWELVE_HOURS.label);
-  const { getExpiry, saveUserKey, isSaving } = useUserKey(endpoint);
+  const { savedExpiry, saveUserKey, isSaving } = useUserKey(endpoint);
   const { showToast } = useToastContext();
   const localize = useLocalize();
 
   const expirationOptions = Object.values(EXPIRY);
   const configuredEndpoint = endpointType ?? endpoint;
+  const requiredMessage = (label: 'com_ui_api_key' | 'com_ui_archive_base_url') =>
+    localize('com_endpoint_config_required_field', { 0: localize(label) });
 
   const handleExpirationChange = (label: string) => {
     setExpiresAtLabel(label);
   };
 
-  const submit = async () => {
-    const selectedOption = expirationOptions.find((option) => option.label === expiresAtLabel);
-    let expiresAt: number | null;
-
-    if (selectedOption?.value === 0) {
-      expiresAt = null;
-    } else {
-      expiresAt = Date.now() + (selectedOption ? selectedOption.value : 0);
+  const handleOpenChange = (next: boolean) => {
+    if (!next) {
+      /** Keeps what was typed, so only the field errors are gone when the dialog opens again. */
+      methods.reset(undefined, { keepValues: true });
     }
+    onOpenChange(next);
+  };
 
-    const saveKey = async (key: string) => {
-      try {
-        await saveUserKey(key, expiresAt);
-        showToast({
-          message: localize('com_ui_save_key_success'),
-          status: NotificationSeverity.SUCCESS,
-        });
-        onOpenChange(false);
-        return true;
-      } catch {
-        // Do not log mutation errors that can contain the submitted credential.
-        showToast({
-          message: localize('com_ui_save_key_error'),
-          status: NotificationSeverity.ERROR,
-        });
-        return false;
-      }
-    };
-
+  const getKeyValue = (data: KeyForm): string | null => {
     if (archiveLabel) {
-      const apiKey = methods.getValues('apiKey').trim();
-      const baseURL = methods.getValues('baseURL').trim();
-      if (!apiKey || (userProvideURL && !baseURL)) {
-        const field = localize(apiKey ? 'com_ui_archive_base_url' : 'com_ui_api_key');
-        showToast({
-          message: `${localize('com_endpoint_config_required_fields')} ${field}`,
-          status: NotificationSeverity.ERROR,
-        });
-        return;
-      }
-      if (await saveKey(JSON.stringify({ apiKey, ...(userProvideURL && { baseURL }) }))) {
-        methods.reset();
-      }
-      return;
+      const baseURL = data.baseURL.trim();
+      return JSON.stringify({ apiKey: data.apiKey.trim(), ...(userProvideURL && { baseURL }) });
     }
 
-    if (formSet.has(endpoint) || formSet.has(endpointType ?? '')) {
-      // TODO: handle other user provided options besides baseURL and apiKey
-      await methods.handleSubmit(async (data) => {
-        const isAzure = configuredEndpoint === EModelEndpoint.azureOpenAI;
-        const isBedrock = configuredEndpoint === EModelEndpoint.bedrock;
-        const isOpenAIBase = isAzure || configuredEndpoint === EModelEndpoint.openAI;
-        if (isAzure) {
-          data.apiKey = 'n/a';
-        }
+    if (configuredEndpoint === EModelEndpoint.azureOpenAI) {
+      const apiKey = JSON.stringify({
+        azureOpenAIApiKey: data.azureOpenAIApiKey,
+        azureOpenAIApiInstanceName: data.azureOpenAIApiInstanceName,
+        azureOpenAIApiDeploymentName: data.azureOpenAIApiDeploymentName,
+        azureOpenAIApiVersion: data.azureOpenAIApiVersion,
+      });
+      return JSON.stringify({ apiKey, baseURL: data.baseURL });
+    }
 
-        const emptyValues = Object.keys(data).filter((key) => {
-          if (!isAzure && key.startsWith('azure')) {
-            return false;
-          }
-          if (!isBedrock && key.startsWith('bedrock')) {
-            return false;
-          }
-          if (isOpenAIBase && key === 'baseURL') {
-            return false;
-          }
-          if (key === 'baseURL' && !(userProvideURL ?? false)) {
-            return false;
-          }
-          return data[key] === '';
-        });
-
-        if (isBedrock) {
-          const bearerToken = userProvideBearerToken ? data.bedrockBearerToken?.trim() : '';
-          const accessKeyId = userProvideAccessKeyId ? data.bedrockAccessKeyId?.trim() : '';
-          const secretAccessKey = userProvideSecretAccessKey
-            ? data.bedrockSecretAccessKey?.trim()
-            : '';
-          const sessionToken = userProvideSessionToken ? data.bedrockSessionToken?.trim() : '';
-          const accessKeyIdLabel = localize('com_endpoint_config_bedrock_access_key_id');
-          const secretAccessKeyLabel = localize('com_endpoint_config_bedrock_secret_access_key');
-          const sessionTokenLabel = localize('com_endpoint_config_bedrock_session_token');
-          const bearerTokenLabel = localize('com_endpoint_config_bedrock_bearer_token');
-          const canSubmitBearerToken = !!bearerToken;
-          const hasUserProvidedAccessKeyAuth =
-            !!userProvideAccessKeyId || !!userProvideSecretAccessKey || !!userProvideSessionToken;
-          const missingFields = [
-            !canSubmitBearerToken && !hasUserProvidedAccessKeyAuth && userProvideBearerToken
-              ? bearerTokenLabel
-              : '',
-            !canSubmitBearerToken && userProvideAccessKeyId && !accessKeyId ? accessKeyIdLabel : '',
-            !canSubmitBearerToken && userProvideSecretAccessKey && !secretAccessKey
-              ? secretAccessKeyLabel
-              : '',
-            !canSubmitBearerToken && userProvideSessionToken && !sessionToken
-              ? sessionTokenLabel
-              : '',
-          ].filter(Boolean);
-
-          if (!canSubmitBearerToken && missingFields.length > 0) {
-            showToast({
-              message: `${localize('com_endpoint_config_required_fields')} ${missingFields.join(', ')}`,
-              status: NotificationSeverity.ERROR,
-            });
-            onOpenChange(true);
-            return;
-          }
-
-          if (!canSubmitBearerToken && !hasUserProvidedAccessKeyAuth) {
-            showToast({
-              message: localize('com_endpoint_config_bedrock_credentials_required'),
-              status: NotificationSeverity.ERROR,
-            });
-            onOpenChange(true);
-            return;
-          }
-        } else if (emptyValues.length > 0) {
-          showToast({
-            message: `${localize('com_endpoint_config_required_fields')} ${emptyValues.join(', ')}`,
-            status: NotificationSeverity.ERROR,
-          });
-          onOpenChange(true);
-          return;
-        }
-
-        const {
-          apiKey,
-          baseURL,
-          bedrockAccessKeyId,
-          bedrockSecretAccessKey,
-          bedrockSessionToken,
-          bedrockBearerToken,
-          ...azureOptions
-        } = data;
-        const userProvidedData = { apiKey, baseURL };
-        if (isAzure) {
-          userProvidedData.apiKey = JSON.stringify({
-            azureOpenAIApiKey: azureOptions.azureOpenAIApiKey,
-            azureOpenAIApiInstanceName: azureOptions.azureOpenAIApiInstanceName,
-            azureOpenAIApiDeploymentName: azureOptions.azureOpenAIApiDeploymentName,
-            azureOpenAIApiVersion: azureOptions.azureOpenAIApiVersion,
-          });
-        } else if (isBedrock) {
-          const bearerToken = userProvideBearerToken ? bedrockBearerToken.trim() : '';
-          const accessKeyId = userProvideAccessKeyId ? bedrockAccessKeyId.trim() : '';
-          const secretAccessKey = userProvideSecretAccessKey ? bedrockSecretAccessKey.trim() : '';
-          const sessionToken = userProvideSessionToken ? bedrockSessionToken.trim() : '';
-
-          if (bearerToken) {
-            userProvidedData.apiKey = JSON.stringify({
-              bearerToken,
-            });
-          } else {
-            userProvidedData.apiKey = JSON.stringify({
+    if (configuredEndpoint === EModelEndpoint.bedrock) {
+      const bearerToken = userProvideBearerToken ? data.bedrockBearerToken.trim() : '';
+      const accessKeyId = userProvideAccessKeyId ? data.bedrockAccessKeyId.trim() : '';
+      const secretAccessKey = userProvideSecretAccessKey ? data.bedrockSecretAccessKey.trim() : '';
+      const sessionToken = userProvideSessionToken ? data.bedrockSessionToken.trim() : '';
+      if (!bearerToken && !accessKeyId && !secretAccessKey && !sessionToken) {
+        return null;
+      }
+      const apiKey = JSON.stringify(
+        bearerToken
+          ? { bearerToken }
+          : {
               ...(accessKeyId && { accessKeyId }),
               ...(secretAccessKey && { secretAccessKey }),
               ...(sessionToken && { sessionToken }),
-            });
-          }
-        }
-
-        if (await saveKey(JSON.stringify(userProvidedData))) methods.reset();
-      })();
-      return;
+            },
+      );
+      return JSON.stringify({ apiKey, baseURL: data.baseURL });
     }
 
-    if (!userKey.trim()) {
+    if (
+      configuredEndpoint === EModelEndpoint.openAI ||
+      configuredEndpoint === EModelEndpoint.custom
+    ) {
+      // TODO: handle other user provided options besides baseURL and apiKey
+      return JSON.stringify({ apiKey: data.apiKey, baseURL: data.baseURL });
+    }
+
+    return data.userKey;
+  };
+
+  const submit = methods.handleSubmit(async (data) => {
+    const value = getKeyValue(data);
+    if (value == null) {
       showToast({
-        message: localize('com_ui_key_required'),
+        message: localize('com_endpoint_config_bedrock_credentials_required'),
         status: NotificationSeverity.ERROR,
       });
       return;
     }
 
-    if (await saveKey(userKey)) setUserKey('');
+    const duration = expirationOptions.find((option) => option.label === expiresAtLabel)?.value;
+    const expiresAt = duration === 0 ? null : Date.now() + (duration ?? 0);
+    try {
+      await saveUserKey(value, expiresAt);
+      showToast({
+        message: localize('com_ui_save_key_success'),
+        status: NotificationSeverity.SUCCESS,
+      });
+      onOpenChange(false);
+      methods.reset();
+    } catch {
+      // Do not log mutation errors that can contain the submitted credential.
+      showToast({
+        message: localize('com_ui_save_key_error'),
+        status: NotificationSeverity.ERROR,
+      });
+    }
+  });
+
+  const handleSubmit = (event: React.FormEvent) => {
+    /** The dialog is portaled, but React still bubbles its submit to a form around the trigger. */
+    event.stopPropagation();
+    void submit(event);
   };
 
   const EndpointComponent = endpointComponents[configuredEndpoint] ?? endpointComponents['default'];
-  const expiryTime = getExpiry();
   const hour12 = useClockFormat();
-  let currentExpiryLabel: string | null = null;
-  if (expiryTime === 'never') {
-    currentExpiryLabel = localize('com_endpoint_config_key_never_expires');
-  } else if (expiryTime !== undefined) {
-    currentExpiryLabel = formatKeyExpiryLabel(localize, expiryTime, hour12);
+  const expired = savedExpiry != null && new Date(savedExpiry) < new Date();
+  let savedLabel = '';
+  if (savedExpiry === 'never') {
+    savedLabel = localize('com_endpoint_config_key_never_expires');
+  } else if (savedExpiry != null) {
+    savedLabel = expired
+      ? localize('com_error_expired_user_key_generic', {
+          0: new Date(savedExpiry).toLocaleString(undefined, { hour12 }),
+        })
+      : formatKeyExpiryLabel(localize, savedExpiry, hour12);
   }
 
   return (
-    <OGDialog open={open} onOpenChange={onOpenChange}>
+    <OGDialog open={open} onOpenChange={handleOpenChange}>
       <OGDialogContent className="w-11/12 max-w-2xl">
         <OGDialogHeader>
           <OGDialogTitle>
@@ -391,9 +303,16 @@ const SetKeyDialog = ({
             <OGDialogDescription>{localize('com_ui_archive_key_description')}</OGDialogDescription>
           )}
         </OGDialogHeader>
-        <div className="grid w-full items-center gap-2 py-2">
-          {currentExpiryLabel && (
-            <small className="text-text-destructive">{currentExpiryLabel}</small>
+        <form
+          id={formId}
+          onSubmit={handleSubmit}
+          className="grid w-full items-center gap-2 py-2"
+          noValidate
+        >
+          {savedLabel && (
+            <small className={expired ? 'text-text-destructive' : 'text-text-secondary'}>
+              {savedLabel}
+            </small>
           )}
           <Dropdown
             label={`${localize('com_endpoint_config_new_key_expiration')}: `}
@@ -408,12 +327,14 @@ const SetKeyDialog = ({
               <Controller
                 name="apiKey"
                 control={methods.control}
-                render={({ field }) => (
+                rules={{ validate: required(requiredMessage('com_ui_api_key')) }}
+                render={({ field, fieldState }) => (
                   <InputWithLabel
                     {...field}
                     id="apiKey"
                     label={localize('com_ui_api_key')}
                     secret
+                    error={fieldState.error?.message}
                   />
                 )}
               />
@@ -421,11 +342,13 @@ const SetKeyDialog = ({
                 <Controller
                   name="baseURL"
                   control={methods.control}
-                  render={({ field }) => (
+                  rules={{ validate: required(requiredMessage('com_ui_archive_base_url')) }}
+                  render={({ field, fieldState }) => (
                     <InputWithLabel
                       {...field}
                       id="baseURL"
                       label={localize('com_ui_archive_base_url')}
+                      error={fieldState.error?.message}
                     />
                   )}
                 />
@@ -434,9 +357,7 @@ const SetKeyDialog = ({
           ) : (
             <FormProvider {...methods}>
               <EndpointComponent
-                userKey={userKey}
                 endpoint={endpoint}
-                setUserKey={setUserKey}
                 userProvideURL={userProvideURL}
                 userProvideAccessKeyId={userProvideAccessKeyId}
                 userProvideSecretAccessKey={userProvideSecretAccessKey}
@@ -446,14 +367,12 @@ const SetKeyDialog = ({
             </FormProvider>
           )}
           <HelpText endpoint={endpoint} />
-        </div>
+        </form>
         <OGDialogFooter>
-          <RevokeKeysButton
-            endpoint={endpoint}
-            disabled={!(expiryTime ?? '')}
-            setDialogOpen={onOpenChange}
-          />
-          <Button variant="submit" onClick={submit} disabled={isSaving}>
+          {savedExpiry != null && (
+            <RevokeKeysButton endpoint={endpoint} setDialogOpen={handleOpenChange} />
+          )}
+          <Button type="submit" form={formId} variant="submit" disabled={isSaving}>
             {localize('com_ui_submit')}
           </Button>
         </OGDialogFooter>

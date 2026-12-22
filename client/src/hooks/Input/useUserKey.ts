@@ -19,6 +19,8 @@ const useUserKey = (endpoint: string) => {
   const checkUserKey = useUserKeyQuery(keyName);
 
   const status = checkUserKey.data;
+  /** The stored key's expiry, `never` included; unset while loading and when no key is stored. */
+  const savedExpiry = status?.expiresAt || undefined;
   const getExpiry = useCallback(() => {
     if (!status) {
       return undefined;
@@ -53,8 +55,8 @@ const useUserKey = (endpoint: string) => {
   );
 
   return useMemo(
-    () => ({ getExpiry, checkExpiry, saveUserKey, isSaving }),
-    [getExpiry, checkExpiry, saveUserKey, isSaving],
+    () => ({ savedExpiry, getExpiry, checkExpiry, saveUserKey, isSaving }),
+    [savedExpiry, getExpiry, checkExpiry, saveUserKey, isSaving],
   );
 };
 
