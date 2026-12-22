@@ -16,10 +16,10 @@ import {
   useScreenshot,
 } from '~/hooks/ScreenshotContext';
 import useBuildMessageTree from '~/hooks/Messages/useBuildMessageTree';
+import { formatMessageCSVText, formatMessageText } from './format';
 import { isUnacknowledgedUserMessage } from '~/utils/messages';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import { NotificationSeverity } from '~/common';
-import { formatMessageCSVText, formatMessageText } from './format';
 import { cleanupPreset } from '~/utils';
 import { useLocalize } from '~/hooks';
 
