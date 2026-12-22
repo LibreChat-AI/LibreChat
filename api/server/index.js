@@ -96,6 +96,7 @@ const {
   warnOnUnreachableDeliveryPaths,
   createSdkModelHost,
   createSdkFileHost,
+  createEntraGroupFilter,
   createRequestSanitizer,
   reportEndpointOverrides,
   getAgentCheckpointer,
@@ -369,6 +370,7 @@ const startServer = async () => {
     }),
     { priority: 50 },
   );
+  app.locals.entraGroupFilter = createEntraGroupFilter(appConfig?.registration?.entraGroupIds);
   app.locals.sdkFileHost = createSdkFileHost(appConfig?.endpoints?.agents?.sdkHostFiles);
   app.locals.sdkModelHost = createSdkModelHost(appConfig?.endpoints?.agents?.sdkHostModels);
   await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);

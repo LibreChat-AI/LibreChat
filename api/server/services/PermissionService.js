@@ -351,12 +351,13 @@ const performEntraGroupMembershipSync = createEntraGroupSync({
  * @param {string} user.provider - Authentication provider ('openid')
  * @param {string} accessToken - Access token for Graph API calls
  * @param {mongoose.ClientSession} [session] - Optional MongoDB session for transactions
+ * @param {ReadonlySet<string>} [allowed] - Entra group object IDs managed by sign-in sync
  * @returns {Promise<void>}
  */
-const syncUserEntraGroupMemberships = async (user, accessToken, session = null) => {
+const syncUserEntraGroupMemberships = async (user, accessToken, session = null, allowed) => {
   const tenantId = user?.tenantId ? String(user.tenantId) : undefined;
   if (!tenantId || getTenantId() != null) {
-    return performEntraGroupMembershipSync(user, accessToken, session);
+    return performEntraGroupMembershipSync(user, accessToken, session, allowed);
   }
   /**
    * The OAuth callback runs before `tenantContextMiddleware`, so establish the
@@ -364,7 +365,7 @@ const syncUserEntraGroupMemberships = async (user, accessToken, session = null) 
    * cache invalidation are then scoped exactly like authenticated reads.
    */
   return tenantStorage.run({ tenantId, userId: user._id?.toString() }, async () =>
-    performEntraGroupMembershipSync(user, accessToken, session),
+    performEntraGroupMembershipSync(user, accessToken, session, allowed),
   );
 };
 
