@@ -1268,12 +1268,18 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
         let chunks;
         if (typeof toolCall.rawArgs === 'string') {
           chunks = ['', serializedArgs];
+        } else if (toolCall.hold) {
+          const cut = serializedArgs.indexOf(toolCall.hold.after) + toolCall.hold.after.length;
+          chunks = ['', serializedArgs.slice(0, cut), serializedArgs.slice(cut)];
         } else if (toolCall.streamArgs) {
           chunks = serializedArgs.match(/.{1,64}/gs) ?? [''];
         } else {
           chunks = [serializedArgs];
         }
         for (const [chunkIndex, args] of chunks.entries()) {
+          if (toolCall.hold && chunkIndex === chunks.length - 1) {
+            await toolCall.hold.released();
+          }
           const toolCallChunk = {
             name: chunkIndex === 0 ? toolCall.name : undefined,
             args,
@@ -1780,9 +1786,23 @@ async function untilFollowed(id, signal) {
   throw new Error('No browser follows the run of this artifact call');
 }
 
-/** Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. */
+/** Waits until a spec writes the release file it named, so that it decides when the run goes on. */
+async function untilReleased(name, signal) {
+  const release = path.resolve(__dirname, '../.generated', `${name}.release`);
+  const deadline = Date.now() + 90_000;
+  while (!fs.existsSync(release)) {
+    signal?.throwIfAborted();
+    if (Date.now() >= deadline) throw new Error(`Gate timed out: ${name}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/**
+ * Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. With
+ * `hold`, it writes the arguments up to the text `after` and goes on once `id` is released.
+ */
 function artifactCallResponses(text, toolNames, conversationId) {
-  const { name, args, repair } = JSON.parse(
+  const { name, args, repair, hold } = JSON.parse(
     text.slice(text.indexOf(ARTIFACT_CALL_MARKER) + ARTIFACT_CALL_MARKER.length),
   );
   if (!toolNames.has(name)) {
@@ -1809,7 +1829,9 @@ function artifactCallResponses(text, toolNames, conversationId) {
       const saved = heard(first);
       if (!saved) {
         await untilFollowed(conversationId, options?.signal);
-        return { response: '', toolCalls: [first] };
+        const released = () => untilReleased(`artifact-call-${hold.id}`, options?.signal);
+        const held = hold && { streamArgs: true, hold: { after: hold.after, released } };
+        return { response: '', toolCalls: [{ ...first, ...held }] };
       }
       const { artifact_id, version, render, error: refusal } = saved;
       if (refusal) {
@@ -4308,7 +4330,6 @@ function sessionResponses(text) {
   }
   const id = /^E2E_SESSION_TARGET:([a-f0-9-]{36})$/.exec(text)?.[1];
   if (!id) return;
-  const release = path.resolve(__dirname, '../.generated', `session-target-${id}.release`);
   let started = false;
   return {
     responses: [''],
@@ -4323,14 +4344,7 @@ function sessionResponses(text) {
           { id: `call_e2e_session_boundary_${id}`, name: 'calculator', args: { input: '2+2' } },
         ],
         // Keep the provider in flight until the browser has approved and replayed the decision.
-        beforeTools: async () => {
-          const deadline = Date.now() + 90_000;
-          while (!fs.existsSync(release)) {
-            options?.signal?.throwIfAborted();
-            if (Date.now() >= deadline) throw new Error('Session target gate timed out');
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-        },
+        beforeTools: () => untilReleased(`session-target-${id}`, options?.signal),
       };
     },
   };
