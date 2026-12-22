@@ -1,14 +1,16 @@
 const express = require('express');
+const { parseUserKeyRequest } = require('@librechat/api');
 const { updateUserKey, deleteUserKey, getUserKeyExpiry } = require('~/models');
 const { configMiddleware, requireJwtAuth } = require('~/server/middleware');
 
 const router = express.Router();
 
 router.put('/', requireJwtAuth, configMiddleware, async (req, res) => {
-  if (req.body == null || typeof req.body !== 'object') {
-    return res.status(400).send({ error: 'Invalid request body.' });
+  const request = parseUserKeyRequest(req.body);
+  if (!request.ok) {
+    return res.status(400).send({ error: request.error.message });
   }
-  const { name, value, expiresAt } = req.body;
+  const { name, value, expiresAt } = request.value;
   await updateUserKey({
     userId: req.user.id,
     name,
