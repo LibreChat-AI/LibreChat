@@ -126,11 +126,11 @@ afterAll(async () => {
 
 it('verifies a Cognito-shaped access token through discovery and JWKS', async () => {
   await expect(
-    verifyOidcAccessToken(signAccessToken(), {
-      issuer,
-      tokenUse: 'access',
-      requiredScopes: [REQUIRED_SCOPE],
-    }),
+    verifyOidcAccessToken(
+      signAccessToken(),
+      { issuer, tokenUse: 'access', requiredScopes: [REQUIRED_SCOPE] },
+      { operator: { issuer } },
+    ),
   ).resolves.toMatchObject({
     sub: CLIENT_ID,
     client_id: CLIENT_ID,
@@ -146,11 +146,11 @@ it.each([
   ['an expired token', { exp: Math.floor(Date.now() / 1000) - 1 }],
 ])('rejects %s after real signature verification', async (_case, overrides) => {
   await expect(
-    verifyOidcAccessToken(signAccessToken(overrides), {
-      issuer,
-      tokenUse: 'access',
-      requiredScopes: [REQUIRED_SCOPE],
-    }),
+    verifyOidcAccessToken(
+      signAccessToken(overrides),
+      { issuer, tokenUse: 'access', requiredScopes: [REQUIRED_SCOPE] },
+      { operator: { issuer } },
+    ),
   ).rejects.toThrow();
 });
 

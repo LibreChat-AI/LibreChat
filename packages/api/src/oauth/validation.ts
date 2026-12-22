@@ -1,5 +1,7 @@
 import { AuthTypeEnum } from 'librechat-data-provider';
 
+import type { ActionPolicyConfig } from '~/actions/save';
+import { DOMAIN_REFUSED, refuseSavedOrigin } from '~/actions/save';
 import { actionOriginWithPort } from '~/actions/domains';
 import { isActionDomainAllowed } from '~/auth';
 
@@ -10,6 +12,8 @@ interface ActionOAuthAuthMetadata {
   authorization_url?: string | null;
   client_url?: string | null;
 }
+
+const NOT_ALLOWED = 'endpoint URL is not allowed.';
 
 function invalidActionOAuth(fieldName: ActionOAuthEndpointField, message: string): never {
   throw new Error(`Invalid action OAuth ${fieldName}: ${message}`);
@@ -26,6 +30,17 @@ export async function validateActionOAuthEndpoint(
   allowedAddresses?: string[] | null,
   allowedDomains?: string[] | null,
 ): Promise<void> {
+  const origin = parseOAuthOrigin(url, fieldName);
+  if (!(await isActionDomainAllowed(origin, allowedDomains, allowedAddresses))) {
+    invalidActionOAuth(fieldName, NOT_ALLOWED);
+  }
+}
+
+/** The endpoint's origin with its port spelled out, as for the action's API host. */
+function parseOAuthOrigin(
+  url: string | null | undefined,
+  fieldName: ActionOAuthEndpointField,
+): string | undefined {
   if (!url || typeof url !== 'string') {
     invalidActionOAuth(fieldName, 'endpoint URL is required.');
   }
@@ -41,10 +56,18 @@ export async function validateActionOAuthEndpoint(
     invalidActionOAuth(fieldName, 'only HTTPS endpoint URLs are permitted.');
   }
 
-  /** The port is spelled out, as for the action's API host, so a rule naming 443 covers it. */
-  const origin = actionOriginWithPort(url);
-  if (!(await isActionDomainAllowed(origin, allowedDomains, allowedAddresses))) {
-    invalidActionOAuth(fieldName, 'endpoint URL is not allowed.');
+  return actionOriginWithPort(url);
+}
+
+/** The check of a save: both OAuth endpoints follow the rule of the action's own server. */
+export async function validateSavedActionOAuth(
+  auth: ActionOAuthAuthMetadata | null | undefined,
+  config: ActionPolicyConfig | undefined,
+): Promise<void> {
+  if (!auth || auth.type !== AuthTypeEnum.OAuth) return;
+  for (const fieldName of ['authorization_url', 'client_url'] as const) {
+    const refusal = await refuseSavedOrigin(parseOAuthOrigin(auth[fieldName], fieldName), config);
+    if (refusal) invalidActionOAuth(fieldName, refusal === DOMAIN_REFUSED ? NOT_ALLOWED : refusal);
   }
 }
 

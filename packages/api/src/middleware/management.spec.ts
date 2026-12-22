@@ -158,12 +158,16 @@ describe('getMachineClientId', () => {
 
     await runMiddleware(deps, createRequest(), createResponse(), next);
 
-    expect(deps.verifyAccessToken).toHaveBeenCalledWith(TOKEN, {
-      enabled: true,
-      issuer: 'https://issuer.example.com',
-      tokenUse: 'access',
-      requiredScopes: ['agents-api/manage'],
-    });
+    expect(deps.verifyAccessToken).toHaveBeenCalledWith(
+      TOKEN,
+      {
+        enabled: true,
+        issuer: 'https://issuer.example.com',
+        tokenUse: 'access',
+        requiredScopes: ['agents-api/manage'],
+      },
+      { operator: expect.objectContaining({ issuer: 'https://issuer.example.com' }) },
+    );
     expect(next).toHaveBeenCalledTimes(1);
   });
 
@@ -213,11 +217,15 @@ describe('createAgentManagementAuth', () => {
     await runMiddleware(deps, req, res, next);
 
     expect(deps.getAppConfig).toHaveBeenCalledWith({ baseOnly: true });
-    expect(deps.verifyAccessToken).toHaveBeenCalledWith(TOKEN, {
-      enabled: true,
-      issuer: 'https://issuer.example.com',
-      audience: 'https://agents.example.com',
-    });
+    expect(deps.verifyAccessToken).toHaveBeenCalledWith(
+      TOKEN,
+      {
+        enabled: true,
+        issuer: 'https://issuer.example.com',
+        audience: 'https://agents.example.com',
+      },
+      { operator: expect.objectContaining({ issuer: 'https://issuer.example.com' }) },
+    );
     expect(deps.findUser).toHaveBeenCalledWith({ _id: USER_ID, tenantId: TENANT_ID });
     expect(lookupTenant).toBe(TENANT_ID);
     expect(downstreamTenant).toBe(TENANT_ID);

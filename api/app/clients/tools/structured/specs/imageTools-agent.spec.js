@@ -9,7 +9,6 @@
  */
 
 const axios = require('axios');
-const fetch = require('node-fetch');
 const { logger } = require('@librechat/data-schemas');
 const { ContentTypes } = require('librechat-data-provider');
 const { ToolMessage } = require('@librechat/agents/langchain/messages');
@@ -17,7 +16,6 @@ const StableDiffusionAPI = require('../StableDiffusion');
 const FluxAPI = require('../FluxAPI');
 
 jest.mock('axios');
-jest.mock('node-fetch');
 jest.mock('@librechat/data-schemas', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() },
 }));
@@ -69,15 +67,15 @@ describe('image tools - agent mode ToolMessage format', () => {
   });
 
   describe('FluxAPI', () => {
+    const readRemoteFileBuffer = jest.fn();
+
     beforeEach(() => {
       jest.useFakeTimers();
       axios.post.mockResolvedValue({ data: { id: 'task-123' } });
       axios.get.mockResolvedValue({
         data: { status: 'Ready', result: { sample: 'https://example.com/image.png' } },
       });
-      fetch.mockResolvedValue({
-        arrayBuffer: () => Promise.resolve(Buffer.from(FAKE_BASE64, 'base64')),
-      });
+      readRemoteFileBuffer.mockResolvedValue(Buffer.from(FAKE_BASE64, 'base64'));
     });
 
     afterEach(() => {
@@ -85,7 +83,7 @@ describe('image tools - agent mode ToolMessage format', () => {
     });
 
     it('sets responseFormat to content_and_artifact when isAgent is true', () => {
-      const flux = new FluxAPI({ isAgent: true });
+      const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
       expect(flux.responseFormat).toBe('content_and_artifact');
     });
 
@@ -226,7 +224,6 @@ describe('image tools - agent mode ToolMessage format', () => {
         await invokePromise;
 
         expect(processFileURL).not.toHaveBeenCalled();
-        expect(fetch).not.toHaveBeenCalled();
         expect(readRemoteFileBuffer).toHaveBeenCalledWith('https://example.com/image.png');
         expect(uploadImageBuffer).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -272,7 +269,7 @@ describe('image tools - agent mode ToolMessage format', () => {
     });
 
     it('invoke() returns ToolMessage with base64 in artifact, not serialized in content', async () => {
-      const flux = new FluxAPI({ isAgent: true });
+      const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
       const invokePromise = flux.invoke(
         makeToolCall('flux', { prompt: 'a box', endpoint: '/v1/flux-dev' }),
       );
@@ -292,7 +289,7 @@ describe('image tools - agent mode ToolMessage format', () => {
     });
 
     it('invoke() returns ToolMessage with base64 in artifact for generate_finetuned action', async () => {
-      const flux = new FluxAPI({ isAgent: true });
+      const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
       const invokePromise = flux.invoke(
         makeToolCall('flux', {
           action: 'generate_finetuned',
@@ -328,11 +325,12 @@ describe('image tools - agent mode ToolMessage format', () => {
       axios.post.mockResolvedValue({ data: { id: 'task-123', polling_url: pollingUrl } });
 
       try {
-        const flux = new FluxAPI({ isAgent: true });
+        const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
         const invokePromise = flux.invoke(makeToolCall('flux', { action, ...args }));
         await jest.runAllTimersAsync();
         const result = await invokePromise;
 
+        expect(readRemoteFileBuffer).toHaveBeenCalledWith('https://example.com/image.png');
         expect(result.artifact?.content?.[0]?.type).toBe(ContentTypes.IMAGE_URL);
         expect(axios.get).toHaveBeenCalledWith(
           pollingUrl,
@@ -349,7 +347,7 @@ describe('image tools - agent mode ToolMessage format', () => {
     it('submits to the global endpoint when FLUX_API_BASE_URL is unset', async () => {
       delete process.env.FLUX_API_BASE_URL;
 
-      const flux = new FluxAPI({ isAgent: true });
+      const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
       const invokePromise = flux.invoke(
         makeToolCall('flux', { prompt: 'a box', endpoint: '/v1/flux-dev' }),
       );
@@ -370,7 +368,7 @@ describe('image tools - agent mode ToolMessage format', () => {
       });
 
       try {
-        const flux = new FluxAPI({ isAgent: true });
+        const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
         const invokePromise = flux.invoke(
           makeToolCall('flux', { prompt: 'a box', endpoint: '/v1/flux-dev' }),
         );
@@ -389,7 +387,7 @@ describe('image tools - agent mode ToolMessage format', () => {
     it('invoke() returns ToolMessage with error string in content when task submission fails', async () => {
       axios.post.mockRejectedValue(new Error('Network error'));
 
-      const flux = new FluxAPI({ isAgent: true });
+      const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
       const invokePromise = flux.invoke(
         makeToolCall('flux', { prompt: 'a box', endpoint: '/v1/flux-dev' }),
       );
@@ -435,7 +433,10 @@ describe('image tools - agent mode ToolMessage format', () => {
       it('words a rejected generation request from its status, never the provider body', async () => {
         axios.post.mockRejectedValue(providerError(401));
 
-        const content = await contentOf(new FluxAPI({ isAgent: true }), generate);
+        const content = await contentOf(
+          new FluxAPI({ readRemoteFileBuffer, isAgent: true }),
+          generate,
+        );
 
         expect(content).toBe('Error: Flux rejected the configured credentials (status 401).');
         expect(logger.warn).toHaveBeenCalledWith('[Flux] Tool request failed', { status: 401 });
@@ -445,7 +446,10 @@ describe('image tools - agent mode ToolMessage format', () => {
       it('words a rejected finetuned generation request from its status', async () => {
         axios.post.mockRejectedValue(providerError(429));
 
-        const content = await contentOf(new FluxAPI({ isAgent: true }), finetuned);
+        const content = await contentOf(
+          new FluxAPI({ readRemoteFileBuffer, isAgent: true }),
+          finetuned,
+        );
 
         expect(content).toBe(
           'Error: Flux is rate limiting requests; try again later (status 429).',
@@ -457,11 +461,11 @@ describe('image tools - agent mode ToolMessage format', () => {
         ['generation', generate],
         ['finetuned generation', finetuned],
       ])('returns the fallback when the %s image cannot be downloaded', async (_label, args) => {
-        fetch.mockRejectedValue(
+        readRemoteFileBuffer.mockRejectedValue(
           new Error(`request to https://cdn.example.com/?sig=${SECRET} failed`),
         );
 
-        const content = await contentOf(new FluxAPI({ isAgent: true }), args);
+        const content = await contentOf(new FluxAPI({ readRemoteFileBuffer, isAgent: true }), args);
 
         expect(content).toBe(FALLBACK);
         expect(logged(SECRET)).toBe(false);
@@ -485,7 +489,7 @@ describe('image tools - agent mode ToolMessage format', () => {
       it('words a failing finetune listing from its status for an agent', async () => {
         axios.get.mockRejectedValue(providerError(503));
 
-        const content = await contentOf(new FluxAPI({ isAgent: true }), {
+        const content = await contentOf(new FluxAPI({ readRemoteFileBuffer, isAgent: true }), {
           action: 'list_finetunes',
         });
 
@@ -506,7 +510,7 @@ describe('image tools - agent mode ToolMessage format', () => {
     });
 
     it('routes a finetuned endpoint through generateFinetunedImage even when action is left as "generate"', async () => {
-      const flux = new FluxAPI({ isAgent: true });
+      const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
       const invokePromise = flux.invoke(
         makeToolCall('flux', {
           prompt: 'a box',
@@ -538,7 +542,7 @@ describe('image tools - agent mode ToolMessage format', () => {
     });
 
     it('rejects a finetuned endpoint without finetune_id even when action is left as "generate"', async () => {
-      const flux = new FluxAPI({ isAgent: true });
+      const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
 
       await expect(
         flux.invoke(

@@ -74,8 +74,13 @@ function hasRequiredScopes(requiredScope: string | undefined, payload: JwtPayloa
 function verifyRemoteOidcAccessToken(
   token: string,
   oidcConfig: EnabledOidcConfig,
+  config: AppConfig,
 ): Promise<JwtPayload> {
-  return verifyOidcAccessToken(token, oidcConfig, { useOpenIdJwksEnv: true });
+  return verifyOidcAccessToken(token, oidcConfig, {
+    useOpenIdJwksEnv: true,
+    // `config.config` is librechat.yaml itself, without the stored overrides merged over it.
+    operator: config.config?.endpoints?.agents?.remoteApi?.auth?.oidc,
+  });
 }
 
 function getConfigOptions(req: Request): GetAppConfigOptions {
@@ -217,7 +222,7 @@ async function enforceOidcTenantPolicy(
   }
 
   try {
-    const payload = await verifyRemoteOidcAccessToken(token, oidcConfig);
+    const payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config);
     if (hasRequiredScopes(oidcConfig.scope, payload)) return true;
     logger.warn(
       `[remoteAgentAuth] Token missing resolved tenant required scope: ${oidcConfig.scope}`,
@@ -449,7 +454,7 @@ export function createRemoteAgentAuth({
       let payload: JwtPayload;
 
       try {
-        payload = await verifyRemoteOidcAccessToken(token, oidcConfig);
+        payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config);
         if (!hasRequiredScopes(oidcConfig.scope, payload)) {
           logger.warn(`[remoteAgentAuth] Token missing required scope: ${oidcConfig.scope}`);
           res.status(401).json({ error: 'Unauthorized' });

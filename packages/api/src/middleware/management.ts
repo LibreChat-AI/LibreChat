@@ -163,7 +163,10 @@ export function createAgentManagementAuth(
 
       let payload: JwtPayload;
       try {
-        payload = await (deps.verifyAccessToken ?? verifyOidcAccessToken)(token, enabledAuth.oidc);
+        // Only librechat.yaml sets `managementApi`, so these are the operator's own settings.
+        payload = await (deps.verifyAccessToken ?? verifyOidcAccessToken)(token, enabledAuth.oidc, {
+          operator: enabledAuth.oidc,
+        });
       } catch {
         logger.warn('[agentManagementAuth] M2M token verification failed');
         sendAuthenticationError(res);

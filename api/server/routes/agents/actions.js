@@ -7,7 +7,7 @@ const {
   planActionSaveForRequest,
   deleteActionForRequest,
   legacyActionDomainEncode,
-  validateActionOAuthMetadata,
+  validateSavedActionOAuth,
   ACTION_CREDENTIAL_REFRESH_MESSAGE,
   buildActionOAuthTokenDeleteQueries,
   blockFilteredActionProjection,
@@ -164,7 +164,7 @@ router.post(
           previousLegacyDomain: legacyActionDomainEncode(storedAction?.metadata?.domain),
           createId: nanoid,
         },
-        appConfig?.actions,
+        appConfig,
         res,
       );
       if (!plannedUpdate) return;
@@ -186,11 +186,7 @@ router.post(
       }
 
       try {
-        await validateActionOAuthMetadata(
-          plannedUpdate.metadata.auth,
-          appConfig?.actions?.allowedAddresses,
-          appConfig?.actions?.allowedDomains,
-        );
+        await validateSavedActionOAuth(plannedUpdate.metadata.auth, appConfig);
       } catch (error) {
         return res.status(400).json({ message: error.message });
       }

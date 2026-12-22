@@ -358,7 +358,7 @@ function isPrivateIPv4Literal(value: string): boolean {
   if (!match) {
     return false;
   }
-  const [a, b, c] = match.slice(1).map(Number) as [number, number, number, number];
+  const [a, b, c, d] = match.slice(1).map(Number) as [number, number, number, number];
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
@@ -366,6 +366,7 @@ function isPrivateIPv4Literal(value: string): boolean {
   if (a === 192 && b === 0 && c === 0) return true; // RFC 5736 IETF protocol assignments
   if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 168 && b === 63 && c === 129 && d === 16) return true; // Azure platform services
   if (a >= 224) return true; // multicast/reserved
   return false;
 }
@@ -414,11 +415,12 @@ function isPrivateIPv6Literal(value: string): boolean {
   }
   if (value === '::1' || value === '::') return true;
   if (value.startsWith('fc') || value.startsWith('fd')) return true; // fc00::/7
-  // fe80::/10 — first hextet 0xfe80–0xfebf
+  // fe80::/10 link-local, fec0::/10 site-local, ff00::/8 multicast
   const firstHextet = value.split(':', 1)[0];
   if (/^[0-9a-f]{1,4}$/.test(firstHextet ?? '')) {
     const hextet = parseInt(firstHextet, 16);
-    if ((hextet & 0xffc0) === 0xfe80) return true;
+    const scope = hextet & 0xffc0;
+    if (scope === 0xfe80 || scope === 0xfec0 || (hextet & 0xff00) === 0xff00) return true;
   }
   // IPv4-compatible, mapped, and RFC 2765 translated forms.
   const mappedMatch = value.match(/^(?:::ffff:(?:0:)?|::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);

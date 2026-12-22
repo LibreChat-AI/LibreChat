@@ -91,6 +91,10 @@ actions:
   allowedDomains:
     - example.com
     - example.org
+  # Saving an Action looks up its host; exempt hosts keep the suite independent of DNS.
+  allowedAddresses:
+    - example.com:443
+    - example.org:443
 
 mcpServers:
   e2e-memory:

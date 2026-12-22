@@ -94,8 +94,14 @@ export interface RemoteFileDownloadDeps {
   getMaxBytes?: () => number;
 }
 
+export interface RemoteFileFetchOptions {
+  /** A caller-owned dispatcher for one hop; without it the hop uses the guarded ones. */
+  resolveDispatcher?: (url: string) => Dispatcher | undefined;
+  maxRedirects?: number;
+}
+
 export interface RemoteFileDownloader {
-  fetchRemoteFile(input: string): Promise<Response>;
+  fetchRemoteFile(input: string, options?: RemoteFileFetchOptions): Promise<Response>;
   readRemoteFileBuffer(input: string): Promise<Buffer>;
 }
 
@@ -107,14 +113,18 @@ export function createRemoteFileDownloader({
   getTimeoutMs = getRemoteFileFetchTimeoutMs,
   getMaxBytes = getRemoteFileFetchMaxBytes,
 }: RemoteFileDownloadDeps = {}): RemoteFileDownloader {
-  async function fetchRemoteFile(input: string): Promise<Response> {
+  async function fetchRemoteFile(
+    input: string,
+    { resolveDispatcher, maxRedirects = MAX_REMOTE_FILE_REDIRECTS }: RemoteFileFetchOptions = {},
+  ): Promise<Response> {
     const signal = AbortSignal.timeout(getTimeoutMs());
     let url = assertRemoteFileURL(input);
-    for (let redirects = 0; redirects <= MAX_REMOTE_FILE_REDIRECTS; redirects++) {
-      const proxyUrl = resolveProxy?.(url);
+    for (let redirects = 0; redirects <= maxRedirects; redirects++) {
+      const owned = resolveDispatcher?.(url);
+      const proxyUrl = owned ? undefined : resolveProxy?.(url);
       const proxy = proxyUrl ? createProxyDispatcher(proxyUrl, signal) : undefined;
       const options: Parameters<typeof fetch>[1] = {
-        dispatcher: proxy ?? directDispatcher,
+        dispatcher: owned ?? proxy ?? directDispatcher,
         signal,
         redirect: 'manual',
       };

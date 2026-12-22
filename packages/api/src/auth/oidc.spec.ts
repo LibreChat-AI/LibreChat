@@ -7,12 +7,13 @@ import { clearOidcAccessTokenCache, verifyOidcAccessToken } from './oidc';
 const mockGetSigningKey = jest.fn();
 
 jest.mock('jwks-rsa', () => jest.fn(() => ({ getSigningKey: mockGetSigningKey })));
-jest.mock('undici', () => ({ fetch: jest.fn() }));
+jest.mock('undici', () => ({ ...jest.requireActual('undici'), fetch: jest.fn() }));
 jest.mock('jsonwebtoken', () => ({ decode: jest.fn(), verify: jest.fn() }));
 jest.mock('~/utils', () => ({ isEnabled: jest.fn(() => true), math: jest.fn(() => 60000) }));
 jest.mock('~/utils/proxy', () => ({
-  getEnvProxyDispatcher: jest.fn(),
   getHttpsProxyAgent: jest.fn(),
+  getOutboundDispatcher: jest.fn(),
+  getProxyUrlForUrl: jest.fn(),
 }));
 
 const mockFetch = undiciFetch as jest.Mock;

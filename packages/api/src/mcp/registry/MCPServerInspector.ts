@@ -12,7 +12,7 @@ import {
   isUserSourced,
   isToolAllowed,
 } from '~/mcp/utils';
-import { isMCPDomainAllowed, extractMCPServerDomain } from '~/auth/domain';
+import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/domain';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
@@ -53,10 +53,18 @@ export class MCPServerInspector {
     allowedAddresses?: string[] | null,
   ): Promise<t.ParsedServerConfig> {
     // Validate domain against allowlist BEFORE attempting connection
-    const isDomainAllowed = await isMCPDomainAllowed(rawConfig, allowedDomains, allowedAddresses);
-    if (!isDomainAllowed) {
-      const domain = extractMCPServerDomain(rawConfig);
-      throw new MCPDomainNotAllowedError(domain ?? 'unknown');
+    const server: t.ParsedServerConfig = rawConfig;
+    const refusal = await findMCPRefusal(rawConfig, allowedDomains, allowedAddresses);
+    const domain = extractMCPServerDomain(rawConfig) ?? 'unknown';
+    if (refusal === 'domain') {
+      throw new MCPDomainNotAllowedError(domain);
+    }
+    /** A user gets one answer for both; an operator's server keeps its retry after a failed lookup. */
+    if (refusal === 'blocked' || (refusal === 'unresolved' && isUserSourced(server))) {
+      const reason =
+        refusal === 'blocked' ? 'it has a private address' : 'its host could not be looked up';
+      logger.warn(`[MCP][${serverName}] ${domain} was refused because ${reason}`);
+      throw new MCPDomainNotAllowedError(domain, getAddressRule('mcpSettings.allowedAddresses'));
     }
 
     const useSSRFProtection = true;

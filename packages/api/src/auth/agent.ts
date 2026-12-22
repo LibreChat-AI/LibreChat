@@ -2,8 +2,9 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
-import { Pool, ProxyAgent } from 'undici';
 import { checkServerIdentity } from 'node:tls';
+import { Agent, Pool, ProxyAgent } from 'undici';
+import { logger } from '@librechat/data-schemas';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
@@ -14,16 +15,17 @@ import {
   normalizeAllowedAddressesSet,
   isAddressInAllowedSet,
 } from './allowedAddresses';
-import { getTunnelHeadersTimeout } from '~/utils/proxy';
+import { getProxyUrlForUrl, getTunnelHeadersTimeout } from '~/utils/proxy';
 import { isPrivateIP } from './ip';
 
 type LookupResult = string | dns.LookupAddress[];
 
+/** Callers may show the message to a user, so only the server log names the address. */
 function createSSRFLookupError(hostname: string, address: string): NodeJS.ErrnoException {
-  return Object.assign(
-    new Error(`SSRF protection: ${hostname} resolved to blocked address ${address}`),
-    { code: 'ESSRF' },
-  ) as NodeJS.ErrnoException;
+  logger.warn(`[SSRF] Connection refused: ${hostname} resolved to the blocked address ${address}`);
+  return Object.assign(new Error(`SSRF protection: ${hostname} resolved to a blocked address`), {
+    code: 'ESSRF',
+  }) as NodeJS.ErrnoException;
 }
 
 function getBlockedLookupAddress(
@@ -412,4 +414,43 @@ export function applySSRFSafeAgentIfDirect(
   config.httpAgent = httpAgent;
   config.httpsAgent = httpsAgent;
   return config;
+}
+
+/**
+ * Routes an axios request to a checked address, through the configured proxy when there is one.
+ * The proxy receives the approved address rather than a name it would resolve itself.
+ */
+export function applySSRFSafeTransport(
+  config: AxiosRequestConfig,
+  url: string,
+  allowedAddresses?: string[] | null,
+): AxiosRequestConfig {
+  const proxy = getProxyUrlForUrl(url);
+  config.proxy = false;
+  if (proxy) {
+    config.httpAgent = config.httpsAgent = createSSRFSafeNodeProxyAgent(proxy, allowedAddresses);
+  }
+  return applySSRFSafeAgentIfDirect(config, url, allowedAddresses);
+}
+
+/**
+ * Fetch options for a destination the operator did not configure: the address is checked when the
+ * connection opens, behind a proxy too, and a redirect is refused. Reject a literal private
+ * address first (`validateEndpointURL`), because a direct connection looks nothing up for one.
+ */
+export function createSSRFSafeFetchOptions(
+  url: string,
+  allowedAddresses?: string[] | null,
+): { dispatcher: Dispatcher; redirect: 'error' } {
+  const { protocol, port } = new URL(url);
+  const proxy = getProxyUrlForUrl(url);
+  const dispatcher = proxy
+    ? createSSRFSafeProxyAgent(proxy, allowedAddresses)
+    : new Agent({
+        connect: createSSRFSafeUndiciConnect(
+          allowedAddresses,
+          port || (protocol === 'https:' ? '443' : '80'),
+        ),
+      });
+  return { dispatcher, redirect: 'error' };
 }

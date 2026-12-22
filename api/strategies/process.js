@@ -1,5 +1,5 @@
 const { FileSources } = require('librechat-data-provider');
-const { getBalanceConfig, provisionSocialUser } = require('@librechat/api');
+const { getBalanceConfig, importSocialAvatar, provisionSocialUser } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { getAppConfig } = require('~/server/services/Config');
@@ -33,13 +33,12 @@ const handleExistingUser = async (oldUser, avatarUrl, appConfig, email) => {
   if (avatarUrl && isLocal && (!oldUser?.avatar || !hasManualFlag)) {
     updatedAvatar = avatarUrl;
   } else if (avatarUrl && !isLocal && (!oldUser?.avatar || !hasManualFlag)) {
-    const userId = oldUser._id;
-    const resizedBuffer = await resizeAvatar({
-      userId,
-      input: avatarUrl,
+    updatedAvatar = await importSocialAvatar({
+      avatarUrl,
+      resizeAvatar,
+      userId: oldUser._id,
+      processAvatar: (params) => getStrategyFunctions(fileStrategy).processAvatar(params),
     });
-    const { processAvatar } = getStrategyFunctions(fileStrategy);
-    updatedAvatar = await processAvatar({ buffer: resizedBuffer, userId, manual: 'false' });
   }
 
   if (updatedAvatar) {
@@ -70,17 +69,15 @@ const finishNewSocialUser = async (newUserId, avatarUrl, appConfig) => {
   const isLocal = fileStrategy === FileSources.local;
 
   if (avatarUrl && !isLocal) {
-    const resizedBuffer = await resizeAvatar({
+    const avatar = await importSocialAvatar({
+      avatarUrl,
+      resizeAvatar,
       userId: newUserId,
-      input: avatarUrl,
+      processAvatar: (params) => getStrategyFunctions(fileStrategy).processAvatar(params),
     });
-    const { processAvatar } = getStrategyFunctions(fileStrategy);
-    const avatar = await processAvatar({
-      buffer: resizedBuffer,
-      userId: newUserId,
-      manual: 'false',
-    });
-    await updateUser(newUserId, { avatar });
+    if (avatar) {
+      await updateUser(newUserId, { avatar });
+    }
   }
 
   return await getUserById(newUserId);

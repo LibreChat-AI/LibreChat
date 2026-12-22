@@ -3428,7 +3428,7 @@
   "com_ui_mcp_defer_all": "Defer all tools",
   "com_ui_mcp_defer_loading": "Defer loading",
   "com_ui_mcp_dialog_title": "Configure Variables for {{serverName}}. Server Status: {{status}}",
-  "com_ui_mcp_domain_not_allowed": "The MCP server domain is not in the allowed domains list. Please contact your administrator.",
+  "com_ui_mcp_domain_not_allowed": "This MCP server address cannot be used. It must have a public address and be on the list of allowed domains, if there is one. An administrator can allow a private host and port in mcpSettings.allowedAddresses in librechat.yaml.",
   "com_ui_mcp_enter_var": "Enter value for {{0}}",
   "com_ui_mcp_init_failed": "Failed to initialize MCP server",
   "com_ui_mcp_initialize": "Initialize",

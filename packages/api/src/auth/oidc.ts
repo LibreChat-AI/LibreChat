@@ -1,10 +1,10 @@
 import jwt from 'jsonwebtoken';
 import jwksRsa from 'jwks-rsa';
-import { fetch as undiciFetch } from 'undici';
 import { isRemoteOidcUrlAllowed } from 'librechat-data-provider';
 import type { Algorithm, JwtPayload, VerifyOptions } from 'jsonwebtoken';
-import type { RequestInit } from 'undici';
-import { getEnvProxyDispatcher, getHttpsProxyAgent } from '~/utils/proxy';
+import type { RemoteFileDownloader } from '~/storage/url';
+import { getHttpsProxyAgent, getOutboundDispatcher, getProxyUrlForUrl } from '~/utils/proxy';
+import { createRemoteFileDownloader } from '~/storage/url';
 import { normalizeOpenIdIssuer } from './openid';
 import { isEnabled, math } from '~/utils';
 
@@ -18,7 +18,14 @@ export interface OidcAccessTokenConfig {
 
 export interface OidcAccessTokenOptions {
   useOpenIdJwksEnv?: boolean;
+  /**
+   * The same settings as librechat.yaml has them. An issuer or key set URL found here may be on a
+   * private network; any other one must resolve to a public address.
+   */
+  operator?: { issuer?: string; jwksUri?: string };
 }
+
+type JwksSource = { uri: string; trusted: boolean };
 
 type JwksCacheOptions = {
   enabled: boolean;
@@ -30,7 +37,7 @@ type CacheEntry<T> = {
   promise: Promise<T>;
 };
 
-const OIDC_DISCOVERY_TIMEOUT_MS = 10000;
+const OIDC_REQUEST_TIMEOUT_MS = 10000;
 const JWKS_REQUESTS_PER_MINUTE = 10;
 const OIDC_THROTTLE_WINDOW_MS = 60000;
 const MAX_JWKS_CACHE_ENTRIES = 100;
@@ -45,7 +52,7 @@ const JWT_ALGORITHMS: Algorithm[] = [
   'ES384',
   'ES512',
 ];
-const jwksUriCache = new Map<string, CacheEntry<string>>();
+const jwksUriCache = new Map<string, CacheEntry<JwksSource>>();
 const jwksClientCache = new Map<string, CacheEntry<jwksRsa.JwksClient>>();
 
 export function clearOidcAccessTokenCache(): void {
@@ -90,15 +97,22 @@ function getJwksCacheOptions(): JwksCacheOptions {
   };
 }
 
-function buildDiscoveryOptions(controller: AbortController): RequestInit {
-  const options: RequestInit = { signal: controller.signal };
-  const dispatcher = getEnvProxyDispatcher();
+let downloader: RemoteFileDownloader | undefined;
+function getDownloader(): RemoteFileDownloader {
+  return (downloader ??= createRemoteFileDownloader({
+    resolveProxy: getProxyUrlForUrl,
+    getTimeoutMs: () => OIDC_REQUEST_TIMEOUT_MS,
+  }));
+}
 
-  if (dispatcher) {
-    options.dispatcher = dispatcher;
-  }
-
-  return options;
+function isOperatorIssuer(
+  { issuer }: OidcAccessTokenConfig,
+  { operator }: OidcAccessTokenOptions,
+): boolean {
+  return (
+    operator?.issuer != null &&
+    normalizeOpenIdIssuer(operator.issuer) === normalizeOpenIdIssuer(issuer)
+  );
 }
 
 function ensureRemoteOidcUrlAllowed(value: string, label: string): string {
@@ -106,43 +120,50 @@ function ensureRemoteOidcUrlAllowed(value: string, label: string): string {
   throw new Error(`${label} must use https:// unless targeting localhost`);
 }
 
-async function discoverJwksUri(issuer: string): Promise<string> {
+async function discoverJwksUri(issuer: string, trusted: boolean): Promise<JwksSource> {
   const normalizedIssuer = normalizeOpenIdIssuer(ensureRemoteOidcUrlAllowed(issuer, 'OIDC issuer'));
   if (!normalizedIssuer) throw new Error('OIDC issuer is required');
 
   const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), OIDC_DISCOVERY_TIMEOUT_MS);
-
-  try {
-    const res = await undiciFetch(discoveryUrl, buildDiscoveryOptions(controller));
-    if (!res.ok) throw new Error(`OIDC discovery failed: ${res.status} ${res.statusText}`);
-
-    const meta = (await res.json()) as { jwks_uri?: string };
-    if (!meta.jwks_uri) throw new Error('OIDC discovery response missing jwks_uri');
-
-    return ensureRemoteOidcUrlAllowed(meta.jwks_uri, 'OIDC JWKS URI');
-  } finally {
-    clearTimeout(timeout);
+  const { origin } = new URL(discoveryUrl);
+  // The operator's own issuer keeps its route. Every other host, a redirect target too, is checked.
+  const res = await getDownloader().fetchRemoteFile(discoveryUrl, {
+    resolveDispatcher: (url) =>
+      trusted && new URL(url).origin === origin ? getOutboundDispatcher() : undefined,
+  });
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`OIDC discovery failed: ${res.status} ${res.statusText}`);
   }
+
+  const meta = (await res.json()) as { jwks_uri?: string };
+  if (!meta.jwks_uri) throw new Error('OIDC discovery response missing jwks_uri');
+
+  return { uri: ensureRemoteOidcUrlAllowed(meta.jwks_uri, 'OIDC JWKS URI'), trusted };
 }
 
 async function resolveJwksUri(
   oidcConfig: OidcAccessTokenConfig,
   cacheOptions: JwksCacheOptions,
   options: OidcAccessTokenOptions,
-): Promise<string> {
-  if (oidcConfig.jwksUri) return ensureRemoteOidcUrlAllowed(oidcConfig.jwksUri, 'OIDC JWKS URI');
+): Promise<JwksSource> {
+  const { jwksUri } = oidcConfig;
+  if (jwksUri) {
+    const uri = ensureRemoteOidcUrlAllowed(jwksUri, 'OIDC JWKS URI');
+    return { uri, trusted: options.operator?.jwksUri === jwksUri };
+  }
   if (options.useOpenIdJwksEnv === true && process.env.OPENID_JWKS_URL) {
-    return ensureRemoteOidcUrlAllowed(process.env.OPENID_JWKS_URL, 'OIDC JWKS URI');
+    const uri = ensureRemoteOidcUrlAllowed(process.env.OPENID_JWKS_URL, 'OIDC JWKS URI');
+    return { uri, trusted: true };
   }
 
-  const cacheKey = oidcConfig.issuer;
+  const trusted = isOperatorIssuer(oidcConfig, options);
+  const cacheKey = `${trusted}|${oidcConfig.issuer}`;
   const cached = jwksUriCache.get(cacheKey);
   if (cached != null && cached.expiresAt > Date.now()) return cached.promise;
   if (cached != null) jwksUriCache.delete(cacheKey);
 
-  const promise = discoverJwksUri(oidcConfig.issuer).catch((err) => {
+  const promise = discoverJwksUri(oidcConfig.issuer, trusted).catch((err) => {
     jwksUriCache.delete(cacheKey);
     throw err;
   });
@@ -154,7 +175,19 @@ async function resolveJwksUri(
   return promise;
 }
 
-function buildJwksClient(uri: string, cacheOptions: JwksCacheOptions): jwksRsa.JwksClient {
+async function fetchCheckedKeys(uri: string): Promise<{ keys: unknown }> {
+  const res = await getDownloader().fetchRemoteFile(uri, { maxRedirects: 0 });
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`OIDC key set request failed: ${res.status} ${res.statusText}`);
+  }
+  return (await res.json()) as { keys: unknown };
+}
+
+function buildJwksClient(
+  { uri, trusted }: JwksSource,
+  cacheOptions: JwksCacheOptions,
+): jwksRsa.JwksClient {
   const cacheMaxAge = cacheOptions.enabled
     ? Math.max(cacheOptions.maxAge, OIDC_THROTTLE_WINDOW_MS)
     : OIDC_THROTTLE_WINDOW_MS;
@@ -165,6 +198,11 @@ function buildJwksClient(uri: string, cacheOptions: JwksCacheOptions): jwksRsa.J
     rateLimit: true,
     jwksRequestsPerMinute: JWKS_REQUESTS_PER_MINUTE,
   };
+
+  if (!trusted) {
+    options.fetcher = fetchCheckedKeys;
+    return jwksRsa(options);
+  }
 
   const requestAgent = getHttpsProxyAgent(uri);
   if (requestAgent) {
@@ -179,16 +217,16 @@ async function getJwksClient(
   options: OidcAccessTokenOptions,
 ): Promise<jwksRsa.JwksClient> {
   const cacheOptions = getJwksCacheOptions();
-  const uri = await resolveJwksUri(oidcConfig, cacheOptions, options);
+  const source = await resolveJwksUri(oidcConfig, cacheOptions, options);
 
-  const cacheKey = uri;
+  const cacheKey = `${source.trusted}|${source.uri}`;
   const cached = jwksClientCache.get(cacheKey);
   if (cached != null && cached.expiresAt > Date.now()) return cached.promise;
   if (cached != null) jwksClientCache.delete(cacheKey);
 
   let client: jwksRsa.JwksClient;
   try {
-    client = buildJwksClient(uri, cacheOptions);
+    client = buildJwksClient(source, cacheOptions);
   } catch (err) {
     jwksClientCache.delete(cacheKey);
     throw err;

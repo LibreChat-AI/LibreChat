@@ -1,5 +1,4 @@
 const axios = require('axios');
-const fetch = require('node-fetch');
 const { v4: uuidv4 } = require('uuid');
 const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
@@ -7,7 +6,6 @@ const {
   applyAxiosProxyConfig,
   createMinimalRetentionRequest,
   formatToolError,
-  getHttpsProxyAgent,
   resolveFluxResultRequest,
   createImageToolArtifact,
   saveDirectGeneratedImage,
@@ -318,15 +316,7 @@ class FluxAPI extends Tool {
 
     if (this.isAgent) {
       try {
-        // Fetch the image and convert to base64
-        const fetchOptions = {};
-        const agent = getHttpsProxyAgent(imageUrl);
-        if (agent) {
-          fetchOptions.agent = agent;
-        }
-        const imageResponse = await fetch(imageUrl, fetchOptions);
-        const arrayBuffer = await imageResponse.arrayBuffer();
-        const artifact = await createImageToolArtifact(Buffer.from(arrayBuffer));
+        const artifact = await createImageToolArtifact(await this.readRemoteFileBuffer(imageUrl));
 
         const response = [
           {
@@ -527,14 +517,7 @@ class FluxAPI extends Tool {
 
     if (this.isAgent) {
       try {
-        const fetchOptions = {};
-        const agent = getHttpsProxyAgent(imageUrl);
-        if (agent) {
-          fetchOptions.agent = agent;
-        }
-        const imageResponse = await fetch(imageUrl, fetchOptions);
-        const arrayBuffer = await imageResponse.arrayBuffer();
-        const artifact = await createImageToolArtifact(Buffer.from(arrayBuffer));
+        const artifact = await createImageToolArtifact(await this.readRemoteFileBuffer(imageUrl));
 
         const response = [
           {
