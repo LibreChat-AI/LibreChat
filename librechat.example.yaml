@@ -1715,6 +1715,12 @@ endpoints:
   #   # `24h` requests up to 24 hours of retention on supported models
   #   # without an additional cache-write charge.
   #   # promptCacheRetention: 24h
+  #   # OpenAI Responses only, on supported GPT-5.6 and later models.
+  #   # Omit for 30m (1.25x input per write). Use 12h (2.5x) only for stable
+  #   # prefixes reused across long gaps. Reads cost the same either way.
+  #   # addParams:
+  #   #   prompt_cache_options:
+  #   #     ttl: '12h'
   # google:
   #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,
   #   # so new releases appear without a config change. GOOGLE_MODELS still wins.
