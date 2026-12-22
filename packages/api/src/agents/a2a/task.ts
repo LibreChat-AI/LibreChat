@@ -341,8 +341,8 @@ class TaskLeg {
     yield { type: 'context', contextId };
   }
 
-  private *flush(final = false): Generator<A2AOutput, void, undefined> {
-    const text = this.text.take(final);
+  private *flush(at?: 'pause' | 'end'): Generator<A2AOutput, void, undefined> {
+    const text = this.text.take(at);
     if (text) yield { type: 'text', text };
   }
 
@@ -352,11 +352,11 @@ class TaskLeg {
       const artifact = { artifactId: messageId, name: '', description: '', parts };
       const whole = { ...artifact, metadata: undefined, extensions: [] };
       yield* this.applyArtifact(whole, false, true);
-      return yield* this.flush(true);
+      return yield* this.flush('end');
     }
     const state = this.status?.state;
     const { text: said, steps } = readMessage(this.status?.message, renderPart);
-    yield* this.flush(!this.waiting);
+    yield* this.flush(this.waiting ? 'pause' : 'end');
     if (this.text.revised) yield { type: 'revised' };
     if (state === TaskState.TASK_STATE_COMPLETED) {
       const text = said || this.held;

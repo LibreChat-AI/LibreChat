@@ -7916,6 +7916,18 @@ export enum ViolationTypes {
   SHARE_LIMIT = 'share_limit',
 }
 
+/** What a remote A2A agent waits for. The id of its question card, which picks the card's words. */
+export enum A2AQuestions {
+  /** Its own question, in its own words. */
+  REPLY = 'reply',
+  /** It asks something, but does not say what. */
+  DETAILS = 'a2a_details',
+  /** It asks to run one of its tools. */
+  APPROVAL = 'a2a_approval',
+  /** It waits for a sign-in that happens elsewhere. */
+  SIGN_IN = 'a2a_sign_in',
+}
+
 /**
  * Enum for error message types that are not "violations" as above, used to identify client-facing errors.
  */

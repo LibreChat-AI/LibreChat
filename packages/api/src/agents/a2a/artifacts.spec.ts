@@ -31,7 +31,7 @@ describe('the text of an artifact over the pauses of its task', () => {
     third.apply(artifact('Booked '), true, false);
     expect(third.take()).toBe('Booked ');
     third.apply(artifact('Checking. Found two. Booked for Tuesday.'), false, true);
-    expect(third.take(true)).toBe('for Tuesday.');
+    expect(third.take('end')).toBe('for Tuesday.');
     expect(third.revised).toBe(false);
   });
 
@@ -43,7 +43,7 @@ describe('the text of an artifact over the pauses of its task', () => {
     third.apply(artifact('Booked for Tuesday.'), true, false);
     third.take();
     third.apply(artifact(whole), false, false);
-    expect(third.take(true)).toBe(`\n\n---\n\n${whole}`);
+    expect(third.take('end')).toBe(`\n\n---\n\n${whole}`);
     expect(third.revised).toBe(true);
   });
 
@@ -52,7 +52,27 @@ describe('the text of an artifact over the pauses of its task', () => {
     expect(third.take()).toBe('');
     third.apply(artifact('Checking. Found two. '), false, true);
     third.apply(artifact('Done.', 'two'), false, true);
-    expect(third.take(true)).toBe('\n\nDone.');
+    expect(third.take('end')).toBe('\n\nDone.');
     expect(third.revised).toBe(false);
+  });
+
+  it('does not wait again for an artifact that was finished before the pause', () => {
+    const first = leg();
+    first.apply(artifact('Summary.'), false, true);
+    expect(first.take()).toBe('Summary.');
+    const second = leg(first.snapshot());
+    second.apply(artifact('Draft.', 'two'), false, true);
+    expect(second.take()).toBe('\n\nDraft.');
+  });
+
+  it('shows a later artifact before a question, though an earlier one is not finished', () => {
+    const only = leg();
+    only.apply(artifact('Working on '), false, false);
+    only.apply(artifact('Draft.', 'two'), false, false);
+    expect(only.take()).toBe('Working on ');
+    expect(only.take('pause')).toBe('\n\nDraft.');
+    only.apply(artifact('it.'), true, true);
+    expect(only.take('end')).toBe('it.');
+    expect(only.revised).toBe(false);
   });
 });

@@ -13,7 +13,7 @@ import type { A2AOutput, A2AStart } from './task';
 import type { A2AAgent, A2AHost } from './card';
 import type { A2APause } from './question';
 import type { A2AFiles } from './files';
-import { CANCEL, createCard, createReply, DONE, MAX_QUESTION_CHARS, REPLY } from './question';
+import { CANCEL, createCard, createReply, DONE, MAX_QUESTION_CHARS } from './question';
 import { ASK_USER_QUESTION_TOOL_NAME } from '../hitl/askUserQuestionTool';
 import { receiveA2AFile, A2A_FILES_TOOL } from './files';
 import { cancelA2ATask, runA2ATask } from './task';
@@ -72,7 +72,8 @@ function isPause(value: unknown): value is A2APause {
 function readAnswer(content: unknown): string {
   try {
     const { answers } = JSON.parse(String(content));
-    const reply: unknown = answers?.[REPLY];
+    /** The card asks one thing. */
+    const [reply]: unknown[] = Object.values(answers ?? {});
     return typeof reply === 'string' ? reply : '';
   } catch {
     return '';

@@ -195,6 +195,7 @@ test('names the host of a sign-in elsewhere and picks the task up again @scenari
     await sendMessage(page, 'Please sign in');
     const chat = messagesView(page);
     await expect(chat.getByText(new RegExp(`127\\.0\\.0\\.1:${PORT}`)).first()).toBeVisible();
+    await expect(chat.getByText('The agent needs you to sign in somewhere else')).toBeVisible();
     await page.screenshot({ path: info.outputPath('a2a-sign-in.png') });
     signIn();
     await chat.getByRole('button', { name: /I've done it/ }).click();

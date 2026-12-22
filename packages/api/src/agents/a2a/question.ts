@@ -1,4 +1,4 @@
-import { ErrorTypes } from 'librechat-data-provider';
+import { A2AQuestions, ErrorTypes } from 'librechat-data-provider';
 import type { Part } from '@a2a-js/sdk';
 import type { AskUserQuestionToolInput } from '../hitl/askUserQuestionTool';
 import type { A2ASeenArtifact } from './artifacts';
@@ -31,7 +31,6 @@ export interface A2AQuestion {
 export const MAX_QUESTION_CHARS = 2000;
 const MAX_DESCRIPTION_CHARS = 4000;
 const MAX_NAME_CHARS = 200;
-export const REPLY = 'reply';
 export const DONE = 'done';
 export const CANCEL = 'cancel';
 const APPROVE = 'approve';
@@ -53,16 +52,20 @@ const describe = (...lines: string[]): { description?: string } => {
   return description ? { description } : {};
 };
 
+/**
+ * The words of ours are for a client that knows nothing of `A2AQuestions`. Ours shows its own, in
+ * the language of the user, so `question` holds none.
+ */
 function askToConfirm(text: string, { data }: A2AStep, host: string): Card {
   const args = isRecord(data.args) ? data.args : {};
   const tool = isRecord(args.originalFunctionCall) ? args.originalFunctionCall : {};
   const wish = isRecord(args.toolConfirmation) ? args.toolConfirmation : {};
   const hint = readText(wish.hint);
-  const name = clip(readText(tool.name) || 'a tool', MAX_NAME_CHARS);
+  const name = clip(readText(tool.name), MAX_NAME_CHARS);
   return {
-    id: REPLY,
-    header: 'Approval needed',
-    question: `The agent at ${host} wants to run ${name}.`,
+    id: A2AQuestions.APPROVAL,
+    header: 'The agent needs approval to run a tool',
+    question: name ? `${name} (${host})` : host,
     ...describe(text, hint.includes(PROGRAM_HINT) ? '' : hint, show(tool.args)),
     options: [
       { label: 'Approve', value: APPROVE },
@@ -79,9 +82,9 @@ export function createCard({ text: said, call, pause }: A2AQuestion, host: strin
   if (call?.name === ADK_CONFIRMATION) return askToConfirm(text, call, host);
   if (pause.auth) {
     return {
-      id: REPLY,
-      header: 'Sign-in needed',
-      question: `The agent at ${host} needs you to sign in somewhere else.`,
+      id: A2AQuestions.SIGN_IN,
+      header: 'The agent needs you to sign in somewhere else',
+      question: host,
       ...describe(clip(text, MAX_QUESTION_CHARS)),
       options: [
         { label: "I've done it", value: DONE },
@@ -93,9 +96,17 @@ export function createCard({ text: said, call, pause }: A2AQuestion, host: strin
   const { message, question, ...rest } = args;
   const asked = text || readText(message) || readText(question);
   const details = text ? args : rest;
+  if (!asked) {
+    return {
+      id: A2AQuestions.DETAILS,
+      header: 'The agent needs more information',
+      question: host,
+      ...describe(show(details)),
+    };
+  }
   return {
-    id: REPLY,
-    question: clip(asked || 'The agent needs more information.', MAX_QUESTION_CHARS),
+    id: A2AQuestions.REPLY,
+    question: clip(asked, MAX_QUESTION_CHARS),
     ...describe(show(details)),
   };
 }

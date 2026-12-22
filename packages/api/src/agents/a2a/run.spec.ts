@@ -3,7 +3,12 @@ import { generateKeyPairSync } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { generateAgentCardSignature, TaskState } from '@a2a-js/sdk';
 import { HumanMessage, SystemMessage } from '@librechat/agents/langchain/messages';
-import { agentsEndpointSchema, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
+import {
+  A2AQuestions,
+  agentsEndpointSchema,
+  ErrorTypes,
+  EModelEndpoint,
+} from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
 import type { A2AServer, Script } from './server.helper';
@@ -138,7 +143,8 @@ async function build(harness: Harness, input: Partial<RunInput> = {}) {
     controller,
     answer: () => deltas.join(''),
     start: () => run.processStream({ messages }, config),
-    resume: (reply: string) => run.resume({ answers: { reply } }, config),
+    resume: (reply: string, id: string = A2AQuestions.REPLY) =>
+      run.resume({ answers: { [id]: reply } }, config),
   };
 }
 
@@ -277,6 +283,17 @@ describe('A2A run', () => {
     expect(sent[1].contextId).toBe(getA2ARunContext(first.run)?.contextId);
   });
 
+  it('shows the draft that a question is about', async () => {
+    const server = await serve((script) => {
+      script.artifact('Working on it. ', { id: 'one' });
+      script.artifact('Dear Sir,', { id: 'two', last: true });
+      script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Shall I send this?');
+    });
+    const { start, answer } = await build({ server, conversationId: 'conversation-draft' });
+    await start();
+    expect(answer()).toBe('Working on it. \n\nDear Sir,');
+  });
+
   it.each([
     ['done', ['Signed in.'], 0],
     ['cancel', [], 1],
@@ -295,15 +312,17 @@ describe('A2A run', () => {
       const conversationId = `conversation-auth-${reply}`;
       const first = await build({ server, conversationId });
       await first.start();
-      const interrupt = JSON.stringify(first.run.getInterrupt()?.payload);
-      expect(interrupt).toContain(server.address);
-      expect(interrupt).toContain('Open the portal');
+      expect(first.run.getInterrupt()?.payload).toMatchObject({
+        questions: [
+          { id: A2AQuestions.SIGN_IN, question: server.address, description: 'Open the portal' },
+        ],
+      });
       const second = await build(
         { server, conversationId },
         { a2aTurn: undefined, sessionStartSource: 'resume' },
       );
       if (reply === 'done') setTimeout(() => signedIn(), 100);
-      await second.resume(reply);
+      await second.resume(reply, A2AQuestions.SIGN_IN);
       expect(second.deltas.filter(Boolean)).toEqual(said);
       await until(() => server.canceled.length === cancels);
       expect(server.calls().filter((call) => call === 'SendStreamingMessage')).toHaveLength(1);

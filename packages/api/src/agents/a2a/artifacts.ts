@@ -15,6 +15,7 @@ export interface A2ASeenArtifact {
   segments: Segment[];
   /** The hashes of the files that were returned with it. */
   files: string[];
+  closed: boolean;
 }
 
 export interface A2AReturnedFile {
@@ -38,11 +39,11 @@ const MAX_NAME_CHARS = 200;
 
 const digest = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex');
 
-const createEntry = ({ segments, files }: Omit<A2ASeenArtifact, 'id'>): Entry => ({
+const createEntry = ({ segments, files, closed }: Omit<A2ASeenArtifact, 'id'>): Entry => ({
   name: '',
   content: '',
   shown: '',
-  closed: false,
+  closed,
   earlier: segments,
   files: new Set(files),
 });
@@ -111,7 +112,7 @@ export class ArtifactText {
   /** Records an artifact and returns the files in it that were not returned before. */
   apply(artifact: Artifact, appended: boolean, closed: boolean): A2AReturnedFile[] {
     const { artifactId: id, name, parts } = artifact;
-    const entry = this.entries.get(id) ?? createEntry({ segments: [], files: [] });
+    const entry = this.entries.get(id) ?? createEntry({ segments: [], files: [], closed: false });
     this.entries.set(id, entry);
     const { text, steps } = readParts(parts, (part) => renderPart(part, this.fetchUrls));
     /** A step that is reported on an artifact is no new version of its text. */
@@ -152,12 +153,15 @@ export class ArtifactText {
     return found;
   }
 
-  /** The text to add now. One artifact is shown at a time, so a later one waits for an open one. */
-  take(final = false): string {
+  /**
+   * The text to add now. One artifact is shown at a time, so a later one waits for an open one,
+   * but not at a pause: the question that follows may be about it.
+   */
+  take(at: 'update' | 'pause' | 'end' = 'update'): string {
     let added = '';
     let first = true;
     for (const entry of this.entries.values()) {
-      const settled = final || entry.closed;
+      const settled = at === 'end' || entry.closed;
       const { content, shown, earlier } = entry;
       if (content !== shown) {
         const heading =
@@ -172,7 +176,7 @@ export class ArtifactText {
         }
       }
       first = false;
-      if (!settled) break;
+      if (!settled && at !== 'pause') break;
     }
     this.shown ||= added !== '';
     return added;
@@ -185,8 +189,9 @@ export class ArtifactText {
 
   /** What to carry over a pause, so that the next leg does not repeat it. */
   snapshot(): A2ASeenArtifact[] {
-    return [...this.entries].map(([id, { earlier, shown, files }]) => ({
+    return [...this.entries].map(([id, { earlier, shown, files, closed }]) => ({
       id,
+      closed,
       files: [...files],
       segments: shown ? [...earlier, { length: shown.length, hash: digest(shown) }] : earlier,
     }));

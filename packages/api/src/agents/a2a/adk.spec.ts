@@ -2,7 +2,12 @@ import mongoose from 'mongoose';
 import { StreamResponse, TaskState } from '@a2a-js/sdk';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
-import { agentsEndpointSchema, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
+import {
+  A2AQuestions,
+  agentsEndpointSchema,
+  ErrorTypes,
+  EModelEndpoint,
+} from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentCard, Part } from '@a2a-js/sdk';
 import type { A2AServer, Script } from './server.helper';
@@ -98,9 +103,9 @@ async function talk(
     reasoning: () => reasoning.join(''),
     start: () => run.processStream({ messages: [new HumanMessage('Hello')] }, config),
     /** In a run that was built again, as after a restart. */
-    resume: async (reply: string) => {
+    resume: async (reply: string, id: string = A2AQuestions.REPLY) => {
       const next = await createRun({ ...input, a2aTurn: undefined, sessionStartSource: 'resume' });
-      return next.resume({ answers: { reply } }, config);
+      return next.resume({ answers: { [id]: reply } }, config);
     },
     card: () => JSON.stringify(run.getInterrupt()?.payload),
     sent: (): Part[] => {
@@ -200,11 +205,12 @@ describe('A2A agents that report their steps', () => {
     const talking = await talk(execute, `conversation-adk-${reply}`);
     await talking.start();
     const card = talking.card();
-    expect(card).toContain('wants to run refund.');
+    expect(card).toContain(`"id":"${A2AQuestions.APPROVAL}"`);
+    expect(card).toContain(`"question":"refund (${server?.address})"`);
     expect(card).toContain('40');
     expect(card).not.toContain('FunctionResponse');
     execute.mockImplementation(done);
-    await talking.resume(reply);
+    await talking.resume(reply, A2AQuestions.APPROVAL);
     expect(talking.sent()).toHaveLength(1);
     expect(talking.sent()[0]).toMatchObject(part);
   });
