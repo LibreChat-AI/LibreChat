@@ -1,11 +1,14 @@
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
-import type { ClientSession, Model } from 'mongoose';
-import type { IChatProject, IChatProjectDocument, IUser } from '~/types';
+import { ResourceType, PermissionBits, MAX_SHARED_CHAT_PROJECTS } from 'librechat-data-provider';
+import type { ClientSession, Model, QueryFilter } from 'mongoose';
+import type { IAclEntry, IChatProject, IChatProjectDocument, IUser } from '~/types';
 import type { UserGroupMethods } from './userGroup';
 import type { AclEntryMethods } from './aclEntry';
+import { omitInternalProjectStats, reconcileChatProjectStats } from './chatProjectStats';
 import { OWNER_ACL_PERMISSION_BITS, createAclEntryMethods } from './aclEntry';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { runAsSystem } from '~/config/tenantContext';
 import { createUserGroupMethods } from './userGroup';
+import { escapeRegExp } from '~/utils/string';
 
 /** Who asks. An omitted `role` or `idOnTheSource` is read from the user when a grant is needed. */
 export interface ChatProjectViewer {
@@ -30,6 +33,24 @@ export interface FilingOptions {
   session?: ClientSession;
 }
 
+/** A project of somebody else in a list: nothing of its content, and nothing of its owner's chats. */
+export type SharedChatProject = Pick<
+  IChatProject,
+  '_id' | 'name' | 'description' | 'user' | 'createdAt'
+>;
+
+export interface SharedProjectsOptions {
+  search?: string;
+  /** `projects.maxSharedProjects`. */
+  limit?: number;
+}
+
+export interface SharedChatProjects {
+  projects: SharedChatProject[];
+  /** The limit left some out. */
+  hasMore: boolean;
+}
+
 export interface ChatProjectAccessMethods {
   /**
    * A project of the viewer's tenant with what the viewer may do on it, or `null` when there is
@@ -50,11 +71,25 @@ export interface ChatProjectAccessMethods {
     projectIds: string[],
     options?: FilingOptions,
   ): Promise<Set<string>>;
+  /**
+   * Which of these projects the user has lost for good: the ones that are gone, and the ones of
+   * the user's own tenant that nobody shares with them. A project of another tenant is never lost,
+   * because that says more about the request than about the project. A failed read throws.
+   */
+  findLostProjects(userId: string, projectIds: string[]): Promise<string[]>;
+  /** The projects others share with the viewer, by name; at most `limit`, a search finds the rest. */
+  listSharedChatProjects(
+    viewer: ChatProjectViewer,
+    options?: SharedProjectsOptions,
+  ): Promise<SharedChatProjects>;
+  /** How many people, groups and roles a project is shared with, everyone counting as one. */
+  countChatProjectShares(projectId: string): Promise<number>;
 }
 
 export interface ChatProjectAccessDeps {
   getUserPrincipals: UserGroupMethods['getUserPrincipals'];
   getEffectivePermissionsForResources: AclEntryMethods['getEffectivePermissionsForResources'];
+  findAccessibleResources: AclEntryMethods['findAccessibleResources'];
 }
 
 /** The most a grant can give: sharing and deleting a project stay with its owner. */
@@ -73,6 +108,8 @@ export function createChatProjectAccessMethods(
   const getEffectivePermissionsForResources =
     deps?.getEffectivePermissionsForResources ??
     createAclEntryMethods(mongoose).getEffectivePermissionsForResources;
+  const findAccessibleResources =
+    deps?.findAccessibleResources ?? createAclEntryMethods(mongoose).findAccessibleResources;
 
   async function readGrants(
     viewer: ChatProjectViewer,
@@ -90,6 +127,22 @@ export function createChatProjectAccessMethods(
     return getEffectivePermissionsForResources(principals, ResourceType.PROJECT, projectIds);
   }
 
+  /** The projects among `projectIds` that a stored user holds a grant to open. */
+  async function keepGranted(
+    id: string,
+    { role, idOnTheSource }: Pick<IUser, 'role' | 'idOnTheSource'>,
+    projectIds: string[],
+  ): Promise<string[]> {
+    if (projectIds.length === 0) {
+      return [];
+    }
+    const viewer = { id, role: role ?? null, idOnTheSource: idOnTheSource ?? null };
+    const grants = await readGrants(viewer, projectIds);
+    return projectIds.filter(
+      (projectId) => ((grants.get(projectId) ?? 0) & PermissionBits.VIEW) === PermissionBits.VIEW,
+    );
+  }
+
   async function getChatProjectGrant(
     viewer: ChatProjectViewer,
     projectId: string,
@@ -100,16 +153,26 @@ export function createChatProjectAccessMethods(
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     const project = await ChatProject.findOne({
       _id: new mongoose.Types.ObjectId(projectId),
-    }).lean<IChatProject>();
+    })
+      .select('+nextConversationExpiryAt')
+      .lean<IChatProject>();
     if (!project || !isSameTenant(project.tenantId, viewer.tenantId)) {
       return null;
     }
     if (project.user === viewer.id) {
-      return { project, owner: true, permissions: OWNER_ACL_PERMISSION_BITS };
+      const reconciled = await reconcileChatProjectStats(mongoose, viewer.id, project);
+      if (!reconciled) {
+        return null;
+      }
+      return { project: reconciled, owner: true, permissions: OWNER_ACL_PERMISSION_BITS };
     }
     const id = projectId.toLowerCase();
     const grants = await readGrants(viewer, [id]);
-    return { project, owner: false, permissions: (grants.get(id) ?? 0) & GRANTABLE };
+    return {
+      project: omitInternalProjectStats(project),
+      owner: false,
+      permissions: (grants.get(id) ?? 0) & GRANTABLE,
+    };
   }
 
   async function filterFilingProjects(
@@ -151,20 +214,103 @@ export function createChatProjectAccessMethods(
       const ids = user
         ? [...others].filter(([, tenant]) => isSameTenant(tenant, user.tenantId)).map(([id]) => id)
         : [];
-      if (user && ids.length > 0) {
-        const grants = await readGrants(
-          { id: userId, role: user.role ?? null, idOnTheSource: user.idOnTheSource ?? null },
-          ids,
-        );
-        for (const id of ids) {
-          if (((grants.get(id) ?? 0) & PermissionBits.VIEW) === PermissionBits.VIEW) {
-            allowed.add(id);
-          }
-        }
+      for (const id of user ? await keepGranted(userId, user, ids) : []) {
+        allowed.add(id);
       }
     }
     return new Set(valid.filter((id) => allowed.has(id.toLowerCase())));
   }
 
-  return { getChatProjectGrant, filterFilingProjects };
+  async function findLostProjects(userId: string, projectIds: string[]): Promise<string[]> {
+    if (projectIds.length === 0 || !mongoose.isObjectIdOrHexString(userId)) {
+      return [];
+    }
+    const User = mongoose.models.User as Model<IUser>;
+    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    const ids = projectIds.filter(isValidObjectIdString);
+    const [user, projects] = await Promise.all([
+      /** Inside the tenant filter: a request of another tenant finds no user, and loses nothing. */
+      User.findById(userId)
+        .select('role idOnTheSource tenantId')
+        .lean<Pick<IUser, 'role' | 'idOnTheSource' | 'tenantId'>>(),
+      /** Outside it, where a project of another tenant would look like one that is gone. */
+      runAsSystem(async () =>
+        ChatProject.find({ _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) } })
+          .select('_id user tenantId')
+          .lean<Array<Pick<IChatProject, 'user' | 'tenantId'> & { _id: { toString(): string } }>>(),
+      ),
+    ]);
+    if (!user) {
+      return [];
+    }
+    const kept = new Set<string>();
+    const unsettled: string[] = [];
+    for (const project of projects) {
+      const id = project._id.toString();
+      if (project.user === userId || !isSameTenant(project.tenantId, user.tenantId)) {
+        kept.add(id);
+      } else {
+        unsettled.push(id);
+      }
+    }
+    for (const id of await keepGranted(userId, user, unsettled)) {
+      kept.add(id);
+    }
+    return projectIds.filter((id) => !kept.has(id.toLowerCase()));
+  }
+
+  async function listSharedChatProjects(
+    viewer: ChatProjectViewer,
+    { search, limit = MAX_SHARED_CHAT_PROJECTS }: SharedProjectsOptions = {},
+  ): Promise<SharedChatProjects> {
+    if (!mongoose.isObjectIdOrHexString(viewer.id)) {
+      return { projects: [], hasMore: false };
+    }
+    const principals = await getUserPrincipals({
+      userId: viewer.id,
+      role: viewer.role,
+      idOnTheSource: viewer.idOnTheSource,
+    });
+    const ids = await findAccessibleResources(
+      principals,
+      ResourceType.PROJECT,
+      PermissionBits.VIEW,
+    );
+    if (ids.length === 0) {
+      return { projects: [], hasMore: false };
+    }
+    const term = search?.trim();
+    const pattern = term ? { $regex: escapeRegExp(term), $options: 'i' } : undefined;
+    const filter: QueryFilter<IChatProjectDocument> = {
+      _id: { $in: ids },
+      user: { $ne: viewer.id },
+      /** `null` also finds a project without the field. */
+      tenantId: viewer.tenantId || null,
+      ...(pattern && { $or: [{ name: pattern }, { description: pattern }] }),
+    };
+    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    const projects = await ChatProject.find(filter)
+      .select('name description user createdAt')
+      .sort({ name: 1, _id: 1 })
+      .limit(limit + 1)
+      .lean<SharedChatProject[]>();
+    return { projects: projects.slice(0, limit), hasMore: projects.length > limit };
+  }
+
+  async function countChatProjectShares(projectId: string): Promise<number> {
+    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
+    return AclEntry.countDocuments({
+      resourceType: ResourceType.PROJECT,
+      resourceId: new mongoose.Types.ObjectId(projectId),
+      $nor: [{ expiredAt: { $lte: new Date() } }],
+    });
+  }
+
+  return {
+    getChatProjectGrant,
+    filterFilingProjects,
+    findLostProjects,
+    listSharedChatProjects,
+    countChatProjectShares,
+  };
 }

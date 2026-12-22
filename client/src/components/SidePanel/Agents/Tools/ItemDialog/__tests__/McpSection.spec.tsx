@@ -138,8 +138,20 @@ jest.mock('~/components/MCP/MCPServerStatusIcon', () => ({
 }));
 jest.mock('~/components/MCP/McpOAuthDialog', () => ({
   __esModule: true,
-  default: ({ open, oauthUrl }: { open: boolean; oauthUrl: string }) =>
-    open ? <div data-testid="oauth-dialog">{oauthUrl}</div> : null,
+  default: ({
+    open,
+    oauthUrl,
+    displayName,
+  }: {
+    open: boolean;
+    oauthUrl: string;
+    displayName?: string;
+  }) =>
+    open ? (
+      <div data-testid="oauth-dialog" data-display-name={displayName}>
+        {oauthUrl}
+      </div>
+    ) : null,
 }));
 
 jest.mock('@librechat/client', () => {
@@ -463,11 +475,16 @@ describe('McpSection', () => {
       oauthRequired: true,
       oauthUrl: 'https://oauth.example/authorize?x=1',
     });
-    render(<McpSection item={item} />);
+    const titledItem: McpItem = {
+      ...item,
+      name: 'GitHub',
+      server: { ...item.server, metadata: { name: 'GitHub', description: 'desc' } } as never,
+    };
+    render(<McpSection item={titledItem} />);
     fireEvent.click(screen.getByText('com_nav_mcp_connect_server'));
-    expect(await screen.findByTestId('oauth-dialog')).toHaveTextContent(
-      'https://oauth.example/authorize?x=1',
-    );
+    const dialog = await screen.findByTestId('oauth-dialog');
+    expect(dialog).toHaveTextContent('https://oauth.example/authorize?x=1');
+    expect(dialog).toHaveAttribute('data-display-name', 'GitHub');
   });
 
   test.each([true, false])(

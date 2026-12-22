@@ -427,7 +427,7 @@ function isInputMessage(
 export function convertInputToMessages(
   input: string | InputItem[],
   version: 1 | 2 = 2,
-  files?: ReadonlyMap<object, DocumentBlock>,
+  files?: ReadonlyMap<object, DocumentBlock | InternalContentPart>,
 ): InternalMessage[] {
   // Simple string input becomes a user message
   if (typeof input === 'string') {
@@ -547,7 +547,7 @@ export function convertInputToMessages(
 /** Maps Open Responses content parts to the content parts LibreChat persists. */
 function convertContentParts(
   parts: (InputContent | ModelContent)[],
-  files?: ReadonlyMap<object, DocumentBlock>,
+  files?: ReadonlyMap<object, DocumentBlock | InternalContentPart>,
 ): InternalContentPart[] {
   return parts
     .filter((part): part is InputContent | ModelContent => part != null)
@@ -559,10 +559,16 @@ function convertContentParts(
         return { type: 'text', text: (part as { refusal?: string }).refusal ?? '' };
       }
       if (part.type === 'input_image') {
+        const resolved = files?.get(part);
+        if (resolved) return resolved;
+        const imageUrl = (part as { image_url?: string }).image_url;
+        if (!imageUrl) {
+          return { type: 'text', text: '[Image]' };
+        }
         return {
           type: 'image_url',
           image_url: {
-            url: (part as { image_url?: string }).image_url,
+            url: imageUrl,
             detail: (part as { detail?: string }).detail,
           },
         };
@@ -641,7 +647,7 @@ export function toToolOutput(parts: InternalContentPart[]): InternalContentPart[
 /** Indexes every `function_call_output` in the input by its `call_id`. */
 function collectFunctionCallOutputs(
   input: InputItem[],
-  files?: ReadonlyMap<object, DocumentBlock>,
+  files?: ReadonlyMap<object, DocumentBlock | InternalContentPart>,
 ): Map<string, InternalToolCallPart['tool_call']['output']> {
   const outputs = new Map<string, InternalToolCallPart['tool_call']['output']>();
   for (const item of input) {
@@ -1420,16 +1426,8 @@ export function createResponseAggregator(): ResponseAggregator {
   return aggregator;
 }
 
-/**
- * Build a non-streaming response from aggregator
- * Includes all required fields per Open Responses spec
- */
-export function buildAggregatedResponse(
-  context: ResponseContext,
-  aggregator: ResponseAggregator,
-  usageOverride?: Usage,
-  accounting?: ResponseAccounting,
-): Response {
+/** The items of everything aggregated so far, in the order a response lists them. */
+export function buildAggregatedOutput(aggregator: ResponseAggregator): Response['output'] {
   const output: Response['output'] = [];
 
   // Add reasoning item if present
@@ -1482,7 +1480,20 @@ export function buildAggregatedResponse(
     }
   }
   if (offset < parts.length || output.length === 0) emitText(parts.length);
+  return output;
+}
 
+/**
+ * Build a non-streaming response from aggregator
+ * Includes all required fields per Open Responses spec
+ */
+export function buildAggregatedResponse(
+  context: ResponseContext,
+  aggregator: ResponseAggregator,
+  usageOverride?: Usage,
+  accounting?: ResponseAccounting,
+): Response {
+  const output = buildAggregatedOutput(aggregator);
   return {
     // Required fields per Open Responses spec
     id: context.responseId,

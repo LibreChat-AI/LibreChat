@@ -15,6 +15,7 @@ import { createQueuedTurnDeliveryReservation, createAgentQueuedTurnLifecycle } f
 import { getAgentTriggerIdempotencyKey } from './triggers/envelope';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
+import * as shutdown from '~/app/shutdown';
 
 const NOW = Date.parse('2026-08-30T12:00:00Z');
 const USER_ID = '507f191e810c19729de860ea';
@@ -183,6 +184,35 @@ describe('Agent queued-turn continuation', () => {
       const prepared = await resolve(delivery, { idempotencyKey: 'delivery-1' } as never);
       expect(prepared?.status).toBe('ready');
       expect(prepared?.status === 'ready' && prepared.codeApprovalMode).toBe(mode);
+    },
+  );
+
+  it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
+    'uses the recipient conversation approval mode %s for an agent-sent turn',
+    async (codeApprovalMode) => {
+      const { methods, spies } = resolverMethods();
+      const conversation = {
+        _id: 'target-document',
+        tenantId: 'tenant-1',
+        agent_id: 'agent-1',
+        lastResponseMessageId: 'assistant-2',
+        codeApprovalMode,
+      };
+      spies.getConvo.mockResolvedValue(conversation);
+      const turn = {
+        ...claim(),
+        parentMessageId: 'assistant-2',
+        sessionTarget: { document: 'target-document', revision: null },
+      };
+      spies.claimNextAgentQueuedTurn.mockResolvedValue({ outcome: 'acquired', claim: turn });
+      const resolve = createAgentQueuedTurnResolver({
+        methods,
+        getGenerationJob: async () => null,
+      });
+
+      await expect(
+        resolve(envelope(), { idempotencyKey: 'delivery-1' } as never),
+      ).resolves.toMatchObject({ status: 'ready', codeApprovalMode: codeApprovalMode ?? 'ask' });
     },
   );
 
@@ -971,6 +1001,65 @@ describe('Agent queued-turn delivery scheduling', () => {
     } finally {
       warn.mockRestore();
       await scheduler.stop();
+      jest.useRealTimers();
+    }
+  });
+
+  it('skips starting recovery during graceful shutdown and waits for in-flight index initialization on stop', async () => {
+    jest.useFakeTimers();
+    const shutdownSpy = jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
+    const ensureIndexes = jest.fn(async () => undefined);
+    const findQueuedTurnsNeedingDelivery = jest.fn(async () => []);
+    const claimQueuedTurnsForAdmissionReconciliation = jest.fn(async () => []);
+    const blocked = createAgentQueuedTurnScheduler({
+      methods: {
+        ensureAgentQueuedTurnIndexes: ensureIndexes,
+        findQueuedTurnsNeedingDelivery,
+        claimQueuedTurnsForAdmissionReconciliation,
+      } as unknown as AgentQueuedTurnMethods,
+      enqueue: jest.fn(),
+      getGenerationAdmissionEvidence: async () => null,
+    });
+    try {
+      await blocked.initialize();
+      expect(ensureIndexes).not.toHaveBeenCalled();
+      expect(findQueuedTurnsNeedingDelivery).not.toHaveBeenCalled();
+
+      shutdownSpy.mockReturnValue(false);
+      let releaseIndexes!: () => void;
+      const pendingIndexes = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseIndexes = resolve;
+          }),
+      );
+      const midInit = createAgentQueuedTurnScheduler({
+        methods: {
+          ensureAgentQueuedTurnIndexes: pendingIndexes,
+          findQueuedTurnsNeedingDelivery,
+          claimQueuedTurnsForAdmissionReconciliation,
+        } as unknown as AgentQueuedTurnMethods,
+        enqueue: jest.fn(),
+        getGenerationAdmissionEvidence: async () => null,
+      });
+
+      const initPromise = midInit.initialize();
+      let stopped = false;
+      const stopPromise = midInit.stop().then(() => {
+        stopped = true;
+      });
+      await Promise.resolve();
+      expect(stopped).toBe(false);
+
+      releaseIndexes();
+      await Promise.all([initPromise, stopPromise]);
+      expect(stopped).toBe(true);
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(findQueuedTurnsNeedingDelivery).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      shutdownSpy.mockRestore();
+      await blocked.stop();
       jest.useRealTimers();
     }
   });

@@ -785,3 +785,50 @@ describe('OAuth polling ownership across managers', () => {
     }
   });
 });
+
+describe('useMCPServerManager ordering', () => {
+  it('sorts available and selectable servers by display title, falling back to key, naturally and case-insensitively', () => {
+    const previousServers = mockServers;
+    mockServers = {
+      'server-10': { type: 'streamable-http', url: 'https://mcp.example/10' },
+      'zeta-key': { type: 'streamable-http', url: 'https://mcp.example/a', title: 'alpha' },
+      'dup-b': { type: 'streamable-http', url: 'https://mcp.example/b', title: 'Beta' },
+      'server-2': { type: 'streamable-http', url: 'https://mcp.example/2' },
+      'dup-a': { type: 'streamable-http', url: 'https://mcp.example/c', title: 'beta' },
+      'hidden-chat': {
+        type: 'streamable-http',
+        url: 'https://mcp.example/h',
+        title: 'aardvark',
+        chatMenu: false,
+      },
+    } as typeof mockServers;
+    const queryClient = new QueryClient();
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <Provider>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </Provider>
+    );
+    const { result, unmount } = renderHook(() => useMCPServerManager(), { wrapper });
+    try {
+      expect(result.current.availableMCPServers.map((s) => s.serverName)).toEqual([
+        'hidden-chat',
+        'zeta-key',
+        'dup-a',
+        'dup-b',
+        'server-2',
+        'server-10',
+      ]);
+      expect(result.current.selectableServers.map((s) => s.serverName)).toEqual([
+        'zeta-key',
+        'dup-a',
+        'dup-b',
+        'server-2',
+        'server-10',
+      ]);
+    } finally {
+      unmount();
+      queryClient.clear();
+      mockServers = previousServers;
+    }
+  });
+});

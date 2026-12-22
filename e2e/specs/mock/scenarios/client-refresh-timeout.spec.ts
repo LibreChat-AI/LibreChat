@@ -33,10 +33,10 @@ test('a hung token refresh shows the session-check Retry screen after the config
   await page.goto(NEW_CHAT_PATH, { timeout: 15000, waitUntil: 'commit' });
 
   await expect(
-    page.getByRole('heading', { level: 1, name: "We couldn't verify your session" }),
+    page.getByRole('heading', { level: 1, name: 'Couldn’t check your session' }),
   ).toBeVisible({ timeout: 15000 });
   await expect(page).toHaveURL(new RegExp(`${NEW_CHAT_PATH}$`));
-  await expect(page.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeEnabled();
 
   await page.getByRole('button', { name: 'Sign in again' }).click();
 

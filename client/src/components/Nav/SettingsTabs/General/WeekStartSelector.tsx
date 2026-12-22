@@ -2,6 +2,7 @@ import { useAtom } from 'jotai';
 import { Dropdown } from '@librechat/client';
 import type { WeekStartPreference } from '~/store/weekStart';
 import { weekStartAtom } from '~/store/weekStart';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 export default function WeekStartSelector() {
@@ -17,8 +18,7 @@ export default function WeekStartSelector() {
   const labelId = 'week-start-selector-label';
 
   return (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <div id={labelId}>{localize('com_nav_week_start')}</div>
+    <Row id={labelId} label={localize('com_nav_week_start')}>
       <Dropdown
         value={weekStart}
         options={options}
@@ -28,6 +28,6 @@ export default function WeekStartSelector() {
         className="z-50"
         aria-labelledby={labelId}
       />
-    </div>
+    </Row>
   );
 }

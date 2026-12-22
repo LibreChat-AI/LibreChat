@@ -32,6 +32,7 @@ import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
 import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
+import { listedProjects } from '~/data-provider/Projects/lists';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
@@ -89,8 +90,7 @@ const ConversationsSection = memo(() => {
   /** Only a loaded, empty project list proves the account has nothing yet. While the
    *  projects are loading or failed to load, an empty Chats list claims no more than
    *  that nothing sits outside a project. */
-  const hasProjects =
-    !projectsOff && (!projectsLoaded || (projectsData?.pages[0]?.projects?.length ?? 0) > 0);
+  const hasProjects = !projectsOff && (!projectsLoaded || listedProjects(projectsData).length > 0);
   /** By default each project chat shows only under its project. Turning the preference on
    *  lists it under Chats too, badged with its folder, for users who look for recent work
    *  there first. Search and the archived view stay whole either way: both are places the user

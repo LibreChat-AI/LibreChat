@@ -11,6 +11,7 @@ import {
 } from './completion';
 import { buildPendingBackgroundResponse } from './background';
 import { responseTenantId } from './scope';
+import { pausedOutput } from './segments';
 
 export interface ResponseRetirementDependencies {
   getFileCipher?: ResponseFileCipherFactory;
@@ -25,6 +26,8 @@ export interface ResponseRetirementDependencies {
     checkpointNamespace: string,
   ) => Promise<void>;
   recoverTerminal?: (record: StoredResponseRecord) => Promise<ResponseCompletionRecord>;
+  /** Frees what a saved decision holds for a worker that may never come. Must not throw. */
+  releaseDecision?: (record: StoredResponseRecord) => Promise<void>;
   now?: () => number;
 }
 
@@ -178,6 +181,9 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     let record = refusal
       ? await deps.storage.read(owner, responseId)
       : await deps.storage.requestCancellation(owner, responseId, (deps.now ?? Date.now)());
+    // A refusal is about the decision it was given for. By now another one may wait for its worker.
+    const decided = refusal?.record ?? record;
+    if (decided?.resume) await deps.releaseDecision?.(decided);
     const retired = await finishRetired(owner, responseId);
     if (retired) return retired;
     if (!record) throw new Error('Response retirement identity unavailable');
@@ -317,6 +323,9 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         ...buildPendingBackgroundResponse(current),
         model: current.agentId,
         ...ending,
+        ...(ending.status === 'cancelled' && {
+          output: pausedOutput(current.review?.partialResponseJSON),
+        }),
         completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
       };
       const receipt = {
@@ -327,6 +336,8 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
           : { ownerId: proof.providerExecutionOwnerId }),
         status: ending.status,
         responseJSON: JSON.stringify(response),
+        ...(ending.status === 'cancelled' &&
+          current.review?.stoppedTurnJSON != null && { turnJSON: current.review.stoppedTurnJSON }),
         ...(current.review
           ? {
               checkpointNamespace: proof.checkpointNamespace,
@@ -351,6 +362,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
           !saved ||
           saved.generationCreatedAt !== epoch ||
           (!terminal(saved) &&
+            saved.preparedTerminal?.providerExecutionId !== receipt.providerExecutionId &&
             (saved.pendingTerminal?.providerExecutionId !== receipt.providerExecutionId ||
               saved.pendingTerminal.responseJSON !== receipt.responseJSON))
         )

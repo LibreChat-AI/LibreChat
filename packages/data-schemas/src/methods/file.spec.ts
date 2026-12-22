@@ -2371,6 +2371,68 @@ describe('File Methods', () => {
     });
   });
 
+  describe('getAzureFiles', () => {
+    const base = 'https://account.blob.core.windows.net/files/images';
+    const user = new mongoose.Types.ObjectId().toString();
+    const url = `${base}/${user}/photo.png`;
+    const create = (file_id: string, fields: Record<string, unknown> = {}) =>
+      File.create({
+        user,
+        file_id,
+        filename: 'photo.png',
+        filepath: url,
+        source: FileSources.azure_blob,
+        type: 'image/png',
+        bytes: 1,
+        ...fields,
+      });
+
+    it('finds only live records of that user stored at exactly that blob', async () => {
+      await create('plain', { tenantId: 'tenant-a' });
+      await create('signed', { filepath: `${url}?sv=1&sig=old` });
+      await create('longer-name', { filepath: `${url}.webp` });
+      await create('any-character', { filepath: url.replace('.png', 'xpng') });
+      await create('trashed', { trashedAt: new Date() });
+      await create('local', { source: FileSources.local });
+      await create('other-user', { user: new mongoose.Types.ObjectId() });
+
+      const files = await fileMethods.getAzureFiles(user, [url, `${base}/${user}/none.png`]);
+
+      expect(files.map(({ file_id }) => file_id).sort()).toEqual(['plain', 'signed']);
+      expect(files).toContainEqual({
+        file_id: 'plain',
+        user,
+        tenantId: 'tenant-a',
+        filepath: url,
+      });
+    });
+
+    it('reads the index for that blob, not every file of the user', async () => {
+      await File.createIndexes();
+      await File.insertMany(
+        Array.from({ length: 200 }, (_, index) => ({
+          user,
+          file_id: `file-${index}`,
+          filename: 'photo.png',
+          filepath: `${base}/${user}/photo-${index}.png`,
+          source: FileSources.azure_blob,
+          type: 'image/png',
+          bytes: 1,
+        })),
+      );
+      const find = jest.spyOn(File, 'find');
+      await fileMethods.getAzureFiles(user, [`${base}/${user}/photo-7.png`]);
+      const filter = find.mock.calls[0][0];
+      find.mockRestore();
+
+      const plan = await File.collection
+        .find({ ...filter, user: new mongoose.Types.ObjectId(user) })
+        .explain('executionStats');
+      expect(plan.executionStats.nReturned).toBe(1);
+      expect(plan.executionStats.totalKeysExamined).toBeLessThan(10);
+    });
+  });
+
   describe('getExpiredFiles', () => {
     it('returns only files whose expiredAt date has passed', async () => {
       const userId = new mongoose.Types.ObjectId();
@@ -5009,6 +5071,58 @@ describe('File Methods', () => {
         expect(after?.status).toBe('failed');
         expect(after?.previewError).toBe('orphaned');
       });
+    });
+  });
+
+  it('persists metadata.mcpFileTransfer through createFile for non-standard code MIME types', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const fileId = uuidv4();
+    const sha256 = 'a'.repeat(64);
+    const created = await fileMethods.createFile(
+      {
+        user,
+        file_id: fileId,
+        filename: 'message.eml',
+        originalName: 'message.eml',
+        filepath: `/uploads/${fileId}__message.eml`,
+        bytes: 512,
+        type: 'message/rfc822',
+        source: FileSources.local,
+        context: FileContext.message_attachment,
+        llmDeliveryPath: 'none',
+        metadata: {
+          destinationChosen: true,
+          codeDestination: true,
+          mcpFileTransfer: {
+            serverName: 'mail',
+            toolName: 'get_attachment',
+            uri: 'file:///inbox/message.eml',
+            sha256,
+            sandboxFilename: 'message.eml',
+          },
+        },
+      },
+      true,
+    );
+
+    expect(created?.metadata?.mcpFileTransfer).toEqual({
+      serverName: 'mail',
+      toolName: 'get_attachment',
+      uri: 'file:///inbox/message.eml',
+      sha256,
+      sandboxFilename: 'message.eml',
+    });
+    expect(created?.metadata?.codeDestination).toBe(true);
+    expect(created?.metadata?.destinationChosen).toBe(true);
+    expect(created?.llmDeliveryPath).toBe('none');
+
+    const reloaded = await fileMethods.findFileById(fileId);
+    expect(reloaded?.metadata?.mcpFileTransfer).toEqual({
+      serverName: 'mail',
+      toolName: 'get_attachment',
+      uri: 'file:///inbox/message.eml',
+      sha256,
+      sandboxFilename: 'message.eml',
     });
   });
 });

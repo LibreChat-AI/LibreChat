@@ -8,10 +8,14 @@ import {
   Button,
   OGDialog,
   InfoHoverCard,
+  labelVariants,
+  ESide,
   OGDialogTitle,
   OGDialogHeader,
   OGDialogContent,
   OGDialogTemplate,
+  Spinner,
+  Switch,
 } from '@librechat/client';
 import type { AdminConnection, EventSetupAccess } from 'librechat-data-provider';
 import type { PullRequestProvider } from 'librechat-data-provider';
@@ -22,11 +26,14 @@ import {
   useEventSetupConnections,
 } from '~/data-provider/Events';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
+import { AccountActions, AccountRow, useIntegrationSignIn } from './Accounts';
+import { useIntegrationsQuery } from '~/data-provider/Integrations';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
 import { ProviderIcon } from '~/components/Events/Provider';
 import { setupErrorText } from '~/components/Events/errors';
 import Tokens, { Hooks } from '~/components/Events/Tokens';
+import Initials from '~/components/Nav/Settings/Initials';
 import { leave } from '~/components/Events/pending';
 import Share from '~/components/Events/Share';
 import { useLocalize } from '~/hooks';
@@ -35,8 +42,7 @@ import Confirm from './Confirm';
 
 type Provider = PullRequestProvider | 'linear';
 
-const headingClass =
-  'text-text-secondary flex items-center gap-1.5 text-xs font-medium tracking-wide uppercase';
+const headingClass = labelVariants({ variant: 'section', className: 'flex items-center gap-1.5' });
 
 /**
  * One provider's dialog: the caller's own accounts (the pull request sign-in and GitHub token
@@ -75,8 +81,32 @@ export default function Detail({
   const installs = connections.filter((one) => one.kind !== 'github_token');
   const offer = setups(list.data).find((one) => one.provider === setup);
   const installable = access?.manage === true && offer?.configured === true;
-  const signIn = list.data?.tokenSignIn;
   const addable = github && access != null && list.data?.tokens === true;
+  /** Signing in to GitHub, where the deployment offers it: for pull requests, and for events
+   *  where the caller may add token connections. */
+  const integrations = useIntegrationsQuery(github);
+  const githubProvider = integrations.data?.providers.find((one) => one.provider === 'github');
+  const features =
+    githubProvider?.features.filter((one) => one === 'pulls' || (one === 'events' && addable)) ??
+    [];
+  const [includePrivate, setIncludePrivate] = useState(false);
+  const optionalPrivate =
+    github && githubProvider?.client === 'oauth_app' && features.includes('pulls');
+  const signIn = useIntegrationSignIn(optionalPrivate && includePrivate);
+  const signsIn = github && features.length > 0;
+  const accounts = github
+    ? (integrations.data?.accounts ?? []).filter((one) => one.provider === 'github')
+    : [];
+  const backing = new Map(
+    tokens.flatMap((one) => (one.integration != null ? [[one.integration, one] as const] : [])),
+  );
+  /** A token connection an account backs is listed as that account. */
+  const pasted = tokens.filter(
+    (one) => one.integration == null || !accounts.some((acct) => acct.id === one.integration),
+  );
+  /** Where users sign in to GitHub, a pull request sign-in is listed as the account the server
+   *  linked it to; until then only a connected one is listed, so it can still be disconnected. */
+  const legacy = pull && !(features.includes('pulls') && accounts.some((one) => one.linked));
   const canManage = access?.manage === true;
   const title =
     provider === 'linear'
@@ -160,6 +190,21 @@ export default function Detail({
             <Alert variant="error">{setupErrorText(localize, failure, title)}</Alert>
           )}
           {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
+          {signIn.error != null && <Alert variant="error">{localize(signIn.error)}</Alert>}
+          {github && integrations.isError && (
+            <div className="flex flex-col items-start gap-2">
+              <Alert variant="error">{localize('com_ui_integrations_accounts_error')}</Alert>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={integrations.isFetching}
+                onClick={() => void integrations.refetch()}
+              >
+                {localize('com_ui_retry')}
+              </Button>
+            </div>
+          )}
           {list.isError && (
             <div className="flex flex-col items-start gap-2">
               <Alert variant="error">{localize('com_ui_events_connections_error')}</Alert>
@@ -174,32 +219,66 @@ export default function Detail({
               </Button>
             </div>
           )}
-          {(pull || tokens.length > 0 || addable) && (
+          {(legacy || pasted.length > 0 || accounts.length > 0 || addable || signsIn) && (
             <section className="flex flex-col gap-2">
               <h3 className={headingClass}>{localize('com_ui_integrations_accounts')}</h3>
-              {pull && <ConnectedAccounts compact />}
-              {tokens.length > 0 && (
+              {legacy && <ConnectedAccounts compact connectedOnly={features.includes('pulls')} />}
+              {(accounts.length > 0 || pasted.length > 0) && (
                 <ul className="flex flex-col gap-2">
-                  {tokens.map((connection) =>
+                  {accounts.map((account) => {
+                    const backed = backing.get(account.id);
+                    const actions = (
+                      <AccountActions
+                        account={account}
+                        connection={backed?.id}
+                        signIn={signIn}
+                        features={features}
+                      />
+                    );
+                    return backed != null ? (
+                      item(backed, actions)
+                    ) : (
+                      <AccountRow key={account.id} account={account}>
+                        {actions}
+                      </AccountRow>
+                    );
+                  })}
+                  {pasted.map((connection) =>
                     item(connection, <Disconnect connection={connection} canManage={canManage} />),
                   )}
                 </ul>
               )}
-              {addable && (
+              {optionalPrivate && (
+                <label className="text-text-secondary flex items-center gap-2 text-sm">
+                  <Switch
+                    checked={includePrivate}
+                    onCheckedChange={setIncludePrivate}
+                    aria-label={localize('com_ui_integrations_private')}
+                  />
+                  {localize('com_ui_integrations_private')}
+                </label>
+              )}
+              {(addable || signsIn) && (
                 <span className="flex flex-wrap gap-2">
                   <Button
-                    ref={signIn == null ? addRef : undefined}
+                    ref={signsIn ? undefined : addRef}
                     type="button"
                     variant="ghost"
                     size="sm"
                     className="-ms-2"
-                    aria-haspopup={signIn == null ? 'dialog' : undefined}
-                    onClick={() => (signIn != null ? leave(signIn, go) : setAdding(true))}
+                    disabled={signIn.busy}
+                    aria-busy={signIn.busy}
+                    aria-haspopup={signsIn ? undefined : 'dialog'}
+                    onClick={() => (signsIn ? signIn.start(features) : setAdding(true))}
                   >
-                    <Plus className="size-4" aria-hidden="true" />
+                    {signIn.busy ? (
+                      <Spinner className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Plus className="size-4" aria-hidden="true" />
+                    )}
                     {localize('com_ui_integrations_add_account')}
                   </Button>
-                  {signIn != null && (
+                  {signsIn && addable && (
                     <Button
                       ref={addRef}
                       type="button"
@@ -220,7 +299,11 @@ export default function Detail({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className={headingClass}>
                   {localize('com_ui_integrations_all_users')}
-                  <InfoHoverCard text={localize('com_ui_integrations_all_users_info')} />
+                  <InfoHoverCard
+                    icon="info"
+                    side={ESide.Bottom}
+                    text={localize('com_ui_integrations_all_users_info')}
+                  />
                 </h3>
                 {installable && (
                   <Button
@@ -309,13 +392,8 @@ function Item({
   const opens = canManage || shares || hooks;
   const label = <span className="text-text-primary truncate text-sm font-normal">{name}</span>;
   return (
-    <li data-testid="event-connection" className="flex min-h-9 items-center gap-3">
-      <span
-        className="bg-surface-tertiary text-text-secondary text-2xs flex size-6 shrink-0 items-center justify-center rounded-full font-medium uppercase"
-        aria-hidden="true"
-      >
-        {name.replace(/^@/, '').slice(0, 2)}
-      </span>
+    <li data-testid="event-connection" className="flex min-h-9 flex-wrap items-center gap-2">
+      <Initials name={name} />
       {opens ? (
         <Button
           ref={triggerRef}
@@ -331,7 +409,7 @@ function Item({
       ) : (
         label
       )}
-      <span className="ms-auto flex shrink-0 items-center gap-2">
+      <span className="ms-auto flex flex-wrap items-center justify-end gap-2">
         {!active && <Chip tone="warning">{localize('com_ui_events_connection_suspended')}</Chip>}
         {!token && active && (
           <Chip tone="neutral">{localize('com_ui_events_connection_active')}</Chip>

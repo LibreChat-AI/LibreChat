@@ -218,11 +218,15 @@ it.each([
   { code: 'ETIMEDOUT' },
   { code: 'ECONNRESET' },
   { code: 'ERR_CANCELED' },
-  { response: { status: 400 } },
-  { response: { status: 422 } },
+  { response: { status: 408 } },
+  { response: { status: 409 } },
   { response: { status: 500 } },
+  { response: { status: 502 } },
+  { response: { status: 503 } },
+  { response: { status: '400' } },
+  { status: 400 },
   { code: 'RAG_EMBEDDING_REFUSED' },
-])('never infers remote absence from a rejected request: %j', async (details) => {
+])('retains uncertainty for a request without a definite HTTP refusal: %j', async (details) => {
   const { upload, params, post, onUploadStart } = setup(undefined);
   const secret = 'private-document SQL bearer-test-token';
   post.mockRejectedValueOnce(Object.assign(new Error(secret), details));
@@ -234,12 +238,36 @@ it.each([
   expect(onUploadStart.mock.calls).toEqual([[]]);
 });
 
+it.each([400, 401, 403, 404, 413, 415, 422, 429])(
+  'treats HTTP %i as a refusal without exposing the upstream error',
+  async (status) => {
+    const { upload, params, post, onUploadStart } = setup(undefined);
+    const secret = 'private-document SQL bearer-test-token';
+    post.mockRejectedValueOnce(
+      Object.assign(new Error(secret), { response: { status, data: { detail: secret } } }),
+    );
+    const error = await upload(params).catch((error: Error) => error);
+    expect(error).toBeInstanceOf(RagEmbeddingError);
+    expect(error).toMatchObject({ code: 'RAG_EMBEDDING_REFUSED' });
+    expect(error).not.toHaveProperty('cause');
+    expect(error).not.toHaveProperty('response');
+    expect(String(error)).not.toContain(secret);
+    expect(isDefinitiveFileStorageFailure(error)).toBe(true);
+    expect(onUploadStart.mock.calls).toEqual([[], ['rejected']]);
+  },
+);
+
 it('does not trust a no-side-effect body outside a successful HTTP response', async () => {
   const { upload, params } = setup(receipt, 500);
   await expect(upload(params)).rejects.toMatchObject({ code: 'RAG_EMBEDDING_OUTCOME_UNKNOWN' });
 });
 
-it.each([undefined, NaN, '200', 199, 300, 400, 422, 500])(
+it.each([400, 422])('treats a resolved HTTP %i as a refusal', async (status) => {
+  const { upload, params } = setup(undefined, status);
+  await expect(upload(params)).rejects.toMatchObject({ code: 'RAG_EMBEDDING_REFUSED' });
+});
+
+it.each([undefined, NaN, '200', 199, 300, 500])(
   'rejects a non-success or malformed HTTP status without releasing the claim: %j',
   async (status) => {
     const { upload, params, post } = setup(receipt);

@@ -3,6 +3,7 @@ const {
   provisionToCodeEnv,
   provisionBatchToCodeEnv,
   provisionToVectorDB,
+  getUploadRegistry,
 } = require('~/server/services/Files/provision');
 const db = require('~/models');
 const { getFileStorage } = require('~/server/services/Files/operations');
@@ -21,6 +22,7 @@ function createProvisionFilesCallback({
     resolvePrimaryAgentId,
     resolveExecutionContext,
     fileStorage: getFileStorage(),
+    uploadRegistry: getUploadRegistry,
     provisionToCodeEnv,
     provisionBatchToCodeEnv,
     provisionToVectorDB,

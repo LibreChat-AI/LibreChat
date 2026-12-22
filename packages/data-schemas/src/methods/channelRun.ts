@@ -1,20 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import {
   channelStorageConfigSchema,
+  CHANNEL_PREVIEW_RENDERER,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
+  CHANNEL_INBOUND_MAX_FILES,
+  CHANNEL_INBOUND_MAX_TOTAL_BYTES,
 } from 'librechat-data-provider';
 import type {
   ChannelStorageConfig,
+  ChannelRunFailureCode,
   ChannelRunFence,
+  ChannelRunRefusal,
   ChannelRunSnapshot,
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
   ChannelRunProgress,
+  ChannelRunPreview,
+  ChannelIngestedFile,
+  ChannelSkippedFile,
 } from 'librechat-data-provider';
 import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
+import type { ResponseOwner, StoredResponseRecord } from '~/models/response';
 import type { SlackThreadRouteRecord } from '~/models/slackRoute';
-import type { StoredResponseRecord } from '~/models/response';
+import type { IMessage } from '~/types';
 import {
   digest,
   laneKey,
@@ -28,20 +37,47 @@ import {
   hasPermanentDeliveryFailure,
   leaseDeadline,
   ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
 } from './channelProtocol';
 import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } from './channelScope';
 import { eraseLateConnections, eraseLateFeedback, lateModels } from './channelLate';
+import { responseOwnerFilter, isResponseScopeClosed } from './responseScope';
 import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createChannelIndexGate } from './channelIndexes';
+import { withoutChannelText } from './channelRunErasure';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
-import { responseOwnerFilter } from './responseScope';
 import { getTenantId } from '~/config/tenantContext';
 
-export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
+export type {
+  ChannelRunRecord,
+  ChannelRunInboundFiles,
+  ChannelLaneRecord,
+} from '~/models/channelRun';
 
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
-export { ChannelRunConflict } from './channelProtocol';
+export {
+  ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
+} from './channelProtocol';
+
+export interface ChannelExecutionContext {
+  threadContext?: string;
+  /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
+  viewedChannelId?: string | null;
+}
+
+export interface ChannelInboundFileLimits {
+  maxFiles?: number;
+  maxTotalBytes?: number;
+  contextCharLimit?: number;
+}
+
+export type ChannelInboundFileOutcome =
+  | { kind: 'ingested'; file: ChannelIngestedFile; limits?: ChannelInboundFileLimits }
+  | { kind: 'skipped'; skipped: ChannelSkippedFile };
 
 export interface ChannelRunStorage {
   listPendingMetadata(
@@ -88,6 +124,7 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
+    context?: ChannelExecutionContext,
   ): Promise<ChannelRunRecord>;
   bindResponse(
     tenantId: string,
@@ -95,7 +132,7 @@ export interface ChannelRunStorage {
     responseId: string,
     now: number,
   ): Promise<ChannelRunRecord>;
-  /** Stop-only reconciliation. Absence is not proof that response creation has retired. */
+  /** Binds a Response that was stored unnoticed. Absence is not proof that none can follow. */
   recoverResponse(
     tenantId: string,
     fence: ChannelRunFence,
@@ -107,9 +144,27 @@ export interface ChannelRunStorage {
     credential: { apiKeyId: string; encryptedApiKey: string },
     now: number,
   ): Promise<ChannelRunRecord>;
-  finishUnstartedResponseCancellation(
+  /**
+   * Ends a cancelled or refused run that never started; Stop wins over a refusal. A run that was
+   * given a key counts as never started once that key is deleted and no Response is stored: every
+   * Response is authorized by its key again before it executes, so one stored later cannot run.
+   */
+  finishUnstartedResponse(
     tenantId: string,
     fence: ChannelRunFence,
+    now: number,
+    refusal?: ChannelRunRefusal,
+  ): Promise<ChannelRunRecord>;
+  recordInboundFile(
+    tenantId: string,
+    fence: ChannelRunFence,
+    entry: ChannelInboundFileOutcome,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  finishUnreadableInboundFiles(
+    tenantId: string,
+    fence: ChannelRunFence,
+    failureCode: ChannelRunFailureCode,
     now: number,
   ): Promise<ChannelRunRecord>;
   saveSnapshot(
@@ -141,6 +196,17 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     receipt: Omit<ChannelRunProgress, 'rendererVersion' | 'text'>,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  /**
+   * Records that the streamed message for the answer so far is about to start. Only an executing
+   * run without one gets it, or one whose start Slack deferred; otherwise the record is unchanged.
+   */
+  beginPreview(tenantId: string, fence: ChannelRunFence, now: number): Promise<ChannelRunRecord>;
+  settlePreview(
+    tenantId: string,
+    fence: ChannelRunFence,
+    receipt: Omit<ChannelRunPreview, 'rendererVersion'>,
     now: number,
   ): Promise<ChannelRunRecord>;
   reconcileProgress(
@@ -203,11 +269,26 @@ const decided = [
   'execution',
   'snapshot',
   'progress',
+  'preview',
   'plan',
   'receipts',
+  'inboundFiles',
   'cancellationRequested',
   'errorCode',
 ] as const;
+
+/** The parent of the first message in a conversation. */
+const NO_PARENT = '00000000-0000-0000-0000-000000000000';
+
+/** The most times one run may ask Slack to start its streamed message. */
+const PREVIEW_ATTEMPTS = 3;
+
+/** A start whose outcome nobody recorded may have reached Slack; it is never repeated. */
+function unsettledPreview(run: ChannelRunRecord): Partial<ChannelRunRecord> {
+  return run.preview?.outcome === 'inflight'
+    ? { preview: { ...run.preview, outcome: 'unknown' } }
+    : {};
+}
 
 /**
  * Matches a run only while these fields are exactly as they were read. The stored values are
@@ -224,6 +305,24 @@ function unchanged(run: ChannelRunRecord, fields: readonly (typeof decided)[numb
   };
 }
 
+const MAX_LANE_DELIVERED_KEYS = 20;
+
+/** Confirmed Slack message keys posted by this run in its channel, excluded from the next turn's intervening context. */
+function deliveredLaneMessageKeys(run: ChannelRunRecord): string[] {
+  const prefix = `${run.admission.externalChannelId}:`;
+  const keys = new Set<string>();
+  if (run.preview?.outcome === 'confirmed' && run.preview.externalMessageKey?.startsWith(prefix)) {
+    keys.add(run.preview.externalMessageKey);
+  }
+  for (const receipt of run.receipts) {
+    if (receipt.outcome === 'confirmed' && receipt.externalMessageKey?.startsWith(prefix)) {
+      keys.add(receipt.externalMessageKey);
+      if (keys.size >= MAX_LANE_DELIVERED_KEYS) break;
+    }
+  }
+  return [...keys];
+}
+
 function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
   return {
     cancellationRequested: true,
@@ -234,6 +333,7 @@ function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
     ...(run.progress?.outcome === 'inflight'
       ? { progress: { ...run.progress, outcome: 'unknown' as const } }
       : {}),
+    ...unsettledPreview(run),
   };
 }
 
@@ -415,6 +515,77 @@ export function createChannelRunStorage(
       pending: true,
     });
   }
+  /** Whether a stopped run left an answer that the next run can continue from: text that the thread
+   * shows, and a reply in the conversation. The reply can be missing, for example after a deletion. */
+  async function leftReply({ execution, snapshot, principal, tenantId }: ChannelRunRecord) {
+    if (!execution?.responseId || !snapshot?.text) return false;
+    const { responseId: messageId, conversationId } = execution;
+    return hasReply(ownerOf(tenantId, principal.userId), {
+      messageId,
+      conversationId,
+      finish_reason: 'cancelled',
+    });
+  }
+  async function hasReply(
+    owner: ResponseOwner,
+    reply: Pick<IMessage, 'messageId' | 'conversationId' | 'finish_reason'>,
+  ): Promise<boolean> {
+    const { tenantId, userId: user } = responseOwnerFilter(owner);
+    const found = await mongoose
+      .model<IMessage>('Message')
+      .exists({ ...reply, user, tenantId })
+      .read('primary');
+    return found != null;
+  }
+  /**
+   * Where a run goes on: after the last answer of its thread, or in a new conversation once that
+   * answer is gone. Its owner can delete it at any time, and a run that asks to continue from a
+   * missing answer is refused on every attempt.
+   */
+  async function continueFrom(
+    { tenantId, principal }: ChannelRunRecord,
+    last: { conversationId?: string; messageId?: string },
+  ): Promise<
+    Pick<NonNullable<ChannelRunRecord['execution']>, 'conversationId' | 'parentMessageId'>
+  > {
+    const { conversationId, messageId } = last;
+    if (conversationId && messageId && messageId !== NO_PARENT) {
+      const owner = ownerOf(tenantId, principal.userId);
+      const [closed, kept] = await Promise.all([
+        isResponseScopeClosed(mongoose, owner, conversationId),
+        hasReply(owner, { conversationId, messageId }),
+      ]);
+      if (kept && !closed) return { conversationId, parentMessageId: messageId };
+    }
+    return { conversationId: randomUUID(), parentMessageId: NO_PARENT };
+  }
+  /** Whether a response of the run was stored, also one that the run doesn't know of yet. */
+  async function hasResponse({ tenantId, principal, runId }: ChannelRunRecord): Promise<boolean> {
+    const response = await mongoose
+      .model<StoredResponseRecord>('StoredResponse')
+      .exists({
+        ...responseOwnerFilter(ownerOf(tenantId, principal.userId)),
+        requestKey: `channel:${runId}`,
+      })
+      .read('primary');
+    return response != null;
+  }
+  /**
+   * Takes the text out of a run that ended after its conversation was deleted. Asked once the end
+   * is stored: a deletion that closes the conversation later finds the ended run by itself.
+   */
+  async function forgetIfDeleted(run: ChannelRunRecord): Promise<ChannelRunRecord> {
+    const { tenantId, runId, execution, principal } = run;
+    const owner = ownerOf(tenantId, principal.userId);
+    if (!execution || !(await isResponseScopeClosed(mongoose, owner, execution.conversationId)))
+      return run;
+    const kept = await runs()
+      .findOneAndUpdate({ tenantId, runId }, withoutChannelText, { returnDocument: 'after' })
+      .lean();
+    return kept ?? run;
+  }
+  const keyExists = async (keyId: string): Promise<boolean> =>
+    (await mongoose.model('AgentApiKey').exists({ _id: keyId }).read('primary')) != null;
   async function responseBinding(
     run: ChannelRunRecord,
     responseId?: string,
@@ -440,19 +611,39 @@ export function createChannelRunStorage(
       .lean();
     if (!response) return null;
     const request: {
-      input?: string;
+      input?: unknown;
       model?: string;
       previous_response_id?: string;
       background?: boolean;
       store?: boolean;
+      stream?: boolean;
     } = JSON.parse(response.requestJSON);
     const previous =
-      run.execution.parentMessageId === '00000000-0000-0000-0000-000000000000'
-        ? undefined
-        : run.execution.parentMessageId;
+      run.execution.parentMessageId === NO_PARENT ? undefined : run.execution.parentMessageId;
+    const expectedInput = buildChannelResponseInput(run);
+    const expectedPrevious =
+      run.execution.responseId == null ? previous : request.previous_response_id;
+    const isSealedFileInput =
+      Array.isArray(expectedInput) &&
+      request.input != null &&
+      typeof request.input === 'object' &&
+      !Array.isArray(request.input) &&
+      Object.keys(request.input).length === 1 &&
+      typeof (request.input as { sealedFileInput?: unknown }).sealedFileInput === 'string' &&
+      (request.input as { sealedFileInput: string }).sealedFileInput.length > 0;
+    const inputMatches = isSealedFileInput
+      ? digest({
+          model: run.agentId,
+          input: expectedInput,
+          background: true,
+          store: true,
+          ...(expectedPrevious === undefined ? {} : { previous_response_id: expectedPrevious }),
+          ...(request.stream === false ? { stream: false } : {}),
+        }) === response.fingerprint
+      : channelResponseInputsEqual(request.input, expectedInput);
     if (
       request.model !== run.agentId ||
-      request.input !== run.admission.input ||
+      !inputMatches ||
       (run.execution.responseId == null && request.previous_response_id !== previous) ||
       request.background !== true ||
       request.store === false
@@ -513,7 +704,7 @@ export function createChannelRunStorage(
         if (!current) return null;
         const claimed = await runs()
           .findOneAndUpdate(
-            { ...filter, ...unchanged(current, ['receipts', 'progress']) },
+            { ...filter, ...unchanged(current, ['receipts', 'progress', 'preview']) },
             {
               $set: {
                 ...authorityLost(current),
@@ -569,7 +760,7 @@ export function createChannelRunStorage(
           .lean();
         if (!existing) return null;
         if (
-          digest(existing.admission) !== payloadHash ||
+          existing.payloadHash !== payloadHash ||
           existing.agentId !== input.agentId ||
           digest(existing.principal) !== digest(input.principal)
         )
@@ -656,6 +847,10 @@ export function createChannelRunStorage(
         .read('primary')
         .lean();
       const holders = new Map<string, string | null>();
+      const laneCursors = new Map<
+        string,
+        { lastExternalMessageKey?: string; lastDeliveredMessageKeys?: string[] }
+      >();
       /** The run that the lane names, '' for a free lane and null for a lane that is gone. */
       const holder = async (laneId: string): Promise<string | null> => {
         const known = holders.get(laneId);
@@ -668,6 +863,10 @@ export function createChannelRunStorage(
           runId = '';
         }
         holders.set(laneId, runId);
+        laneCursors.set(laneId, {
+          lastExternalMessageKey: lane?.lastExternalMessageKey,
+          lastDeliveredMessageKeys: lane?.lastDeliveredMessageKeys,
+        });
         return runId;
       };
       /** A started run finishes first, also when a message with a lower number arrives late.
@@ -715,7 +914,7 @@ export function createChannelRunStorage(
               leaseEpoch,
               leaseExpiresAt,
               state: { $in: activeStates },
-              ...unchanged(run, ['receipts', 'progress']),
+              ...unchanged(run, ['receipts', 'progress', 'preview']),
             },
             {
               $set: {
@@ -726,15 +925,30 @@ export function createChannelRunStorage(
                 ...(run.progress?.outcome === 'inflight'
                   ? { progress: { ...run.progress, outcome: 'unknown' } }
                   : {}),
+                ...unsettledPreview(run),
               },
               $inc: { leaseEpoch: 1 },
             },
             { returnDocument: 'after' },
           )
           .lean();
-        if (claimed) return claimed;
+        if (claimed) {
+          const laneCursor = claimed.state === 'queued' ? laneCursors.get(laneId) : undefined;
+          const previousExternalMessageKey = laneCursor?.lastExternalMessageKey;
+          const previousDeliveredMessageKeys = laneCursor?.lastDeliveredMessageKeys?.length
+            ? laneCursor.lastDeliveredMessageKeys
+            : undefined;
+          return previousExternalMessageKey || previousDeliveredMessageKeys
+            ? {
+                ...claimed,
+                ...(previousExternalMessageKey ? { previousExternalMessageKey } : {}),
+                ...(previousDeliveredMessageKeys ? { previousDeliveredMessageKeys } : {}),
+              }
+            : claimed;
+        }
         // Another worker has the run, or it ended after the list was read.
         holders.delete(laneId);
+        laneCursors.delete(laneId);
         if (!(await isActive(tenantId, runId))) await releaseLane(tenantId, laneId, runId);
       }
       return null;
@@ -770,32 +984,54 @@ export function createChannelRunStorage(
     async read(tenantId, channelId, runId) {
       return runs().findOne({ tenantId, channelId, runId }).lean();
     },
-    async prepareExecution(tenantId, fence, now) {
+    async prepareExecution(tenantId, fence, now, context) {
       return mutate(tenantId, fence, now, async (run) => {
-        if (run.execution) return {};
+        const { execution } = run;
+        if (execution) {
+          const { responseId, conversationId, parentMessageId: messageId } = execution;
+          if (responseId || run.cancellationRequested || messageId === NO_PARENT) return {};
+          const next = await continueFrom(run, { conversationId, messageId });
+          if (next.parentMessageId === messageId || (await hasResponse(run))) return {};
+          return { execution: { ...execution, ...next } };
+        }
         if (run.state !== 'queued') throw new ChannelRunConflict('invalid_transition');
         const lane = await lanes()
           .findOne({ tenantId, laneId: run.laneId, activeRunId: run.runId })
           .read('primary')
           .lean();
         if (!lane) throw new ChannelRunConflict('stale_fence');
+        let viewedChannelId: string | null | undefined;
+        if (context?.viewedChannelId === null) {
+          if (lane.lastViewedChannelId) {
+            viewedChannelId = null;
+          }
+        } else if (
+          context?.viewedChannelId &&
+          context.viewedChannelId !== run.admission.externalChannelId &&
+          context.viewedChannelId !== lane.lastViewedChannelId
+        ) {
+          viewedChannelId = context.viewedChannelId;
+        }
         return {
           state: 'executing',
           execution: {
             requestId: run.runId,
-            conversationId: lane.conversationId ?? randomUUID(),
-            parentMessageId: lane.responseId ?? '00000000-0000-0000-0000-000000000000',
+            ...(await continueFrom(run, {
+              conversationId: lane.conversationId,
+              messageId: lane.responseId,
+            })),
+            ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
+            ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
           },
         };
       });
     },
-    async finishUnstartedResponseCancellation(tenantId, fence, now) {
+    async finishUnstartedResponse(tenantId, fence, now, refusal) {
       return mutate(tenantId, fence, now, async (run) => {
         const execution = run.execution;
         if (
-          !run.cancellationRequested ||
+          (!run.cancellationRequested && !refusal) ||
           !execution ||
-          execution.apiKeyId ||
           execution.responseId ||
           execution.generationCreatedAt != null ||
           execution.deliveryKey ||
@@ -803,11 +1039,117 @@ export function createChannelRunStorage(
           run.plan
         )
           throw new ChannelRunConflict('invalid_transition');
+        const { apiKeyId, encryptedApiKey: _, ...unstarted } = execution;
+        // The key first: a Response stored before it was deleted is then found.
+        if (apiKeyId && ((await keyExists(apiKeyId)) || (await responseBinding(run))))
+          throw new ChannelRunConflict('invalid_transition');
+        return {
+          state: 'delivering' as const,
+          execution: { ...unstarted, protocol: 'responses' as const },
+          snapshot: {
+            ...(run.cancellationRequested
+              ? { status: 'cancelled' as const }
+              : { status: 'failed' as const, failureCode: refusal }),
+            text: '',
+            elapsedMs: Math.max(0, now - run.receivedAt),
+          },
+        };
+      });
+    },
+    async recordInboundFile(tenantId, fence, entry, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        if (run.state !== 'queued' || run.execution || run.plan)
+          throw new ChannelRunConflict('invalid_transition');
+        const externalFileId =
+          entry.kind === 'ingested' ? entry.file.externalFileId : entry.skipped.externalFileId;
+        if (!run.admission.files?.some((ref) => ref.externalFileId === externalFileId))
+          throw new ChannelRunConflict('invalid_transition');
+        const current = run.inboundFiles ?? { ingested: [], skipped: [] };
+        if (
+          current.ingested.some((item) => item.externalFileId === externalFileId) ||
+          current.skipped.some((item) => item.externalFileId === externalFileId)
+        ) {
+          return {};
+        }
+        if (entry.kind === 'ingested') {
+          const charLimit = entry.limits?.contextCharLimit;
+          let totalChars = entry.file.inlineText?.length ?? 0;
+          let totalBytes = entry.file.bytes;
+          for (const item of current.ingested) {
+            totalChars += item.inlineText?.length ?? 0;
+            totalBytes += item.bytes;
+          }
+          const maxFiles = Math.min(
+            CHANNEL_INBOUND_MAX_FILES,
+            entry.limits?.maxFiles != null && entry.limits.maxFiles > 0
+              ? Math.trunc(entry.limits.maxFiles)
+              : CHANNEL_INBOUND_MAX_FILES,
+          );
+          const maxTotalBytes = Math.min(
+            CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+            entry.limits?.maxTotalBytes != null && entry.limits.maxTotalBytes > 0
+              ? Math.trunc(entry.limits.maxTotalBytes)
+              : CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+          );
+          if (
+            current.ingested.length >= maxFiles ||
+            totalBytes > maxTotalBytes ||
+            (entry.file.inlineText != null &&
+              charLimit != null &&
+              charLimit > 0 &&
+              totalChars > charLimit)
+          ) {
+            return {
+              inboundFiles: {
+                ingested: current.ingested,
+                skipped: [
+                  ...current.skipped,
+                  {
+                    externalFileId: entry.file.externalFileId,
+                    filename: entry.file.filename,
+                    reason: 'total_limit' as const,
+                  },
+                ],
+              },
+            };
+          }
+          return {
+            inboundFiles: {
+              ingested: [...current.ingested, entry.file],
+              skipped: current.skipped,
+            },
+          };
+        }
+        return {
+          inboundFiles: {
+            ingested: current.ingested,
+            skipped: [...current.skipped, entry.skipped],
+          },
+        };
+      });
+    },
+    async finishUnreadableInboundFiles(tenantId, fence, failureCode, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const execution = run.execution;
+        if (
+          !execution ||
+          execution.apiKeyId ||
+          execution.responseId ||
+          execution.generationCreatedAt != null ||
+          execution.deliveryKey ||
+          execution.enqueueAttemptedAt ||
+          run.plan ||
+          run.admission.input.trim().length > 0 ||
+          !(run.admission.files?.length ?? 0) ||
+          (run.inboundFiles?.ingested.length ?? 0) > 0
+        )
+          throw new ChannelRunConflict('invalid_transition');
         return {
           state: 'delivering' as const,
           execution: { ...execution, protocol: 'responses' as const },
           snapshot: {
-            status: 'cancelled' as const,
+            status: 'failed' as const,
+            failureCode,
             text: '',
             elapsedMs: Math.max(0, now - run.receivedAt),
           },
@@ -848,7 +1190,6 @@ export function createChannelRunStorage(
       if ((getTenantId() ?? '_') !== tenantId) throw new ChannelRunConflict('invalid_transition');
       return revise(tenantId, fence, now, async (run) => {
         if (
-          !run.cancellationRequested ||
           run.execution?.protocol !== 'responses' ||
           !run.execution.apiKeyId ||
           run.execution.deliveryKey != null ||
@@ -1029,6 +1370,51 @@ export function createChannelRunStorage(
         };
       });
     },
+    async beginPreview(tenantId, fence, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const previous = run.preview;
+        if (run.plan || run.state !== 'executing' || run.cancellationRequested)
+          throw new ChannelRunConflict('invalid_transition');
+        if (
+          previous &&
+          (previous.outcome !== 'retryable' ||
+            (previous.retryAt ?? 0) > now ||
+            previous.attempts >= PREVIEW_ATTEMPTS)
+        )
+          return {};
+        return {
+          preview: {
+            rendererVersion: CHANNEL_PREVIEW_RENDERER,
+            outcome: 'inflight',
+            attempts: (previous?.attempts ?? 0) + 1,
+          },
+        };
+      });
+    },
+    async settlePreview(tenantId, fence, receipt, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const previous = run.preview;
+        const outcomes = ['confirmed', 'retryable', 'unknown', 'permanent_failure'];
+        if (
+          previous &&
+          previous.outcome !== 'inflight' &&
+          outcomes.includes(receipt.outcome) &&
+          previous.attempts === receipt.attempts &&
+          digest({ ...previous, ...receipt }) === digest(previous)
+        )
+          return {};
+        if (
+          !previous ||
+          previous.outcome !== 'inflight' ||
+          previous.attempts !== receipt.attempts ||
+          !outcomes.includes(receipt.outcome) ||
+          (receipt.outcome === 'confirmed') !== Boolean(receipt.externalMessageKey) ||
+          (receipt.outcome === 'retryable') !== (receipt.retryAt != null)
+        )
+          throw new ChannelRunConflict('invalid_transition');
+        return { preview: { rendererVersion: previous.rendererVersion, ...receipt } };
+      });
+    },
     async reconcileProgress(tenantId, fence, receipt, now) {
       return mutate(tenantId, fence, now, async (run) => {
         if (run.progress?.revision !== receipt.revision || !receipt.externalMessageKey)
@@ -1116,20 +1502,30 @@ export function createChannelRunStorage(
           );
           if (existing.execution) delete existing.execution.encryptedApiKey;
           delete existing.leaseOwner;
-          return existing;
+          return forgetIfDeleted(existing);
         }
         const run = await owned(tenantId, fence, now);
         const { laneId, runId, execution } = run;
         const state = deliveryDisposition(run, CHANNEL_DELIVERY_PARTS_HARD_MAX);
+        const moves = state === 'delivered' || (state === 'cancelled' && (await leftReply(run)));
+        const lastExternalMessageKey = run.admission.externalMessageKey;
+        const lastDeliveredMessageKeys = deliveredLaneMessageKeys(run);
         const cursor = {
           conversationId: execution?.conversationId,
           responseId: execution?.responseId,
+          lastExternalMessageKey,
+          lastDeliveredMessageKeys,
+          ...(execution?.viewedChannelId ? { lastViewedChannelId: execution.viewedChannelId } : {}),
         };
+        const unset: Record<string, 1> = { activeRunId: 1 };
+        if (moves && execution?.viewedChannelId === null) {
+          unset.lastViewedChannelId = 1;
+        }
         // The lane first: until the run has ended it still holds back its successors, and after
         // the lease expires it is claimed and committed again. Its receipts are all settled.
         const released = await lanes().updateOne(
           { tenantId, laneId, activeRunId: runId },
-          { $unset: { activeRunId: 1 }, ...(state === 'delivered' ? { $set: cursor } : {}) },
+          { $unset: unset, ...(moves ? { $set: cursor } : {}) },
         );
         if (
           released.matchedCount !== 1 &&
@@ -1153,7 +1549,7 @@ export function createChannelRunStorage(
             { returnDocument: 'after' },
           )
           .lean();
-        if (result) return result;
+        if (result) return forgetIfDeleted(result);
       }
       throw new Error('Channel run is contended');
     },
@@ -1172,11 +1568,15 @@ export function createChannelRunStorage(
         if (removed.deletedCount !== 1) throw new ChannelRunConflict('stale_fence');
         return;
       }
-      const result = await runs().updateOne(filter, {
-        $set: { state: 'cancelled', leaseExpiresAt: 0 },
-        $unset: terminalUnset,
-      });
-      if (result.modifiedCount !== 1) throw new ChannelRunConflict('stale_fence');
+      const ended = await runs()
+        .findOneAndUpdate(
+          filter,
+          { $set: { state: 'cancelled', leaseExpiresAt: 0 }, $unset: terminalUnset },
+          { returnDocument: 'after' },
+        )
+        .lean();
+      if (!ended) throw new ChannelRunConflict('stale_fence');
+      await forgetIfDeleted(ended);
     },
     async readActiveThread(scope, before) {
       const { tenantId, channelId } = scope;

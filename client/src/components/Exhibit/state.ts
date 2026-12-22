@@ -7,11 +7,19 @@ import {
   activeSubagentPanel,
   sideChatRequestAtom,
 } from '@librechat/chat/react';
-import type { SavedArtifacts, ArtifactWriting, LibraryArtifact } from '@librechat/chat/react';
+import type {
+  ExhibitPanel,
+  SavedArtifacts,
+  ArtifactWriting,
+  LibraryArtifact,
+} from '@librechat/chat/react';
 import type { Getter } from 'jotai';
 
 /** Whether the page around has a place for the panel, such as a chat and unlike a share link. */
 export const ExhibitSlotContext = createContext(false);
+
+/** What opens artifacts in a shared chat, where they show in a window and not in the panel. */
+export const ReaderPanelContext = createContext<ExhibitPanel | null>(null);
 
 export interface Exhibit extends LibraryArtifact {
   /** Opened by itself: it does not take the focus, and it makes way for the next that does. */
@@ -98,8 +106,7 @@ export const followExhibitAtom = atom(
       set(draftArgsAtom, args);
       return;
     }
-    const hasPreview = kind !== undefined && kind !== 'react';
-    if (!mayOpen || !hasPreview || !mayOpenByItself(get)) {
+    if (!mayOpen || kind === undefined || !mayOpenByItself(get)) {
       return;
     }
     set(openedByRun, get(activeRunFamily(0)));

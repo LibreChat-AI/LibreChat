@@ -20,6 +20,7 @@
       "packages/api/src/",
       "packages/data-provider/src/"
     ],
+    "api/server/shutdown.wiring.spec.js": ["api/server/index.js", "api/server/experimental.js"],
     "api/server/utils/import/importers.spec.js": ["api/server/utils/import/__data__/"],
     "client/src/Providers/__tests__/bootDirection.spec.ts": ["client/index.html"],
     "client/src/Providers/__tests__/bootScript.spec.tsx": ["client/index.html"],

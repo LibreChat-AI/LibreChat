@@ -24,6 +24,13 @@ export class Store {
     return this.client.close();
   }
 
+  /** Sets what the owner has left; a user's first run would set it to the start balance. */
+  async balance(credits: number): Promise<void> {
+    const left = { $set: { tokenCredits: credits } };
+    const { matchedCount } = await this.db.collection('balances').updateMany({}, left);
+    if (matchedCount === 0) throw new Error('The owner has no balance yet');
+  }
+
   /** Forgets everything stored so far, so a case reads only what it caused. */
   async mark(): Promise<void> {
     for (const name of WATCHED) {

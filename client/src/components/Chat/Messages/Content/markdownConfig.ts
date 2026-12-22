@@ -58,7 +58,7 @@ setAppMarkdownExtensions(getMarkdownExtensions);
 export const getRemarkPlugins = (latexParsing = true): Plugins =>
   replyRemark(latexParsing, getMarkdownExtensions().remarkPlugins);
 
-/** Empty until `useRehypeModules` has loaded KaTeX and highlight.js; see `./rehype`. */
+/** Includes bare line breaks even before KaTeX or highlight.js loads. */
 export const getRehypePlugins = (modules: RehypeModules | null): Plugins => rehypeList(modules);
 
 export const getMarkdownComponents = (): { [nodeType: string]: ElementType } => ({

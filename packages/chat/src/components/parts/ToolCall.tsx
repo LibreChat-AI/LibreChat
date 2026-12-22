@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Button } from '@librechat/client';
+import { Button, TooltipAnchor } from '@librechat/client';
 import {
   Constants,
   actionDelimiter,
@@ -92,6 +92,7 @@ export default function ToolCall({
     localize,
     mcpServerNames,
     mcpIconUrl: iconUrlForServer,
+    mcpServerTitle: titleForServer,
     bindMCPOAuth,
     bindActionOAuth,
     openUrl,
@@ -241,6 +242,26 @@ export default function ToolCall({
   const authDomain = useMemo(() => {
     return parsedAuthUrl?.hostname ?? '';
   }, [parsedAuthUrl]);
+  const mcpServerDisplayName = useMemo(() => {
+    if (!isMCPToolCall || !mcpServerName) {
+      return '';
+    }
+    const titled = titleForServer?.(mcpServerName)?.trim();
+    if (titled) {
+      return titled;
+    }
+    let decoded = mcpServerName;
+    try {
+      decoded = decodeURIComponent(mcpServerName);
+    } catch {
+      // Keep the raw segment when malformed percent-encoding appears.
+    }
+    if (decoded !== mcpServerName) {
+      return titleForServer?.(decoded)?.trim() || decoded;
+    }
+    return mcpServerName;
+  }, [isMCPToolCall, mcpServerName, titleForServer]);
+  const signInTarget = mcpServerDisplayName || authDomain;
 
   /**
    * Both halves are load-bearing: passing 1 in stops `useProgress` scheduling
@@ -550,15 +571,25 @@ export default function ToolCall({
       {showOAuth && (
         <div className="flex w-full flex-col gap-2.5">
           <div className="mt-2 mb-1">
-            <Button
-              variant="default"
-              rel="noopener noreferrer"
-              disabled={oauthBinding === 'pending'}
-              aria-busy={oauthBinding === 'pending'}
-              onClick={handleOAuthClick}
-            >
-              {localize('com_ui_sign_in_to_domain', { 0: authDomain })}
-            </Button>
+            <TooltipAnchor
+              description={authDomain}
+              side="top"
+              enabled={Boolean(
+                mcpServerDisplayName && authDomain && authDomain !== mcpServerDisplayName,
+              )}
+              render={
+                <Button
+                  variant="default"
+                  rel="noopener noreferrer"
+                  className="h-auto min-h-10 max-w-full text-start whitespace-normal"
+                  disabled={oauthBinding === 'pending'}
+                  aria-busy={oauthBinding === 'pending'}
+                  onClick={handleOAuthClick}
+                >
+                  {localize('com_ui_sign_in_to_domain', { 0: signInTarget })}
+                </Button>
+              }
+            />
           </div>
           {oauthError && (
             <p role="alert" className="text-text-destructive text-sm">

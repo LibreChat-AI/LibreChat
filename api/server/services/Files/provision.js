@@ -14,6 +14,7 @@ let service;
 const getService = () =>
   (service ??= createProvisionService({
     env: process.env,
+    uploadRegistry: require('./Code/uploads').uploadRegistry,
     getStrategyFunctions,
     uploadVectors,
     loadAuthValues,
@@ -26,4 +27,5 @@ module.exports = {
   provisionToVectorDB: (...args) => getService().provisionToVectorDB(...args),
   digestFile: (...args) => getService().digestFile(...args),
   checkSessionsAlive: (...args) => getService().checkSessionsAlive(...args),
+  getUploadRegistry: () => require('./Code/uploads').uploadRegistry,
 };

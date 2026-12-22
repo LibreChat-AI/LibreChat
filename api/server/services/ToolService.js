@@ -18,7 +18,7 @@ const {
   GenerationJobManager,
   isActionDomainAllowed,
   resolveActionDomains,
-  buildWebSearchContext,
+  setWebSearchContext,
   buildImageToolContext,
   hasOpenAIImageEditTool,
   hasImageEditResourceTool,
@@ -26,8 +26,6 @@ const {
   supportsProgrammaticCodeExecution,
   getCodeFileLocation,
   getMissingCustomUserVars,
-  buildWebSearchDynamicContext,
-  getPromptTime,
   getCodeApiAuthHeaders,
   getReplayablePendingMCPOAuthStart,
   getReplayablePendingMCPOAuthStarts,
@@ -39,9 +37,11 @@ const {
   lacksExpectedMCPTools,
   createMCPSignInConnect,
   splitMCPSignInTools,
+  splitUnselectedMCPTools,
   shouldAwaitOAuthSignIn,
   assertModelBoundContent,
   reportLocatorTraversalFailure,
+  createLocalToolSearch,
   getSafeErrorMetadata,
   isContentFilterError,
   isFileAuthoringToolDefinition,
@@ -117,7 +117,11 @@ const {
   domainParser,
 } = require('./ActionService');
 const { getAppConfig, getEndpointsConfig, getMCPServerTools } = require('~/server/services/Config');
-const { processFileURL, uploadImageBuffer } = require('~/server/services/Files/process');
+const {
+  processFileURL,
+  uploadImageBuffer,
+  readRemoteFileBuffer,
+} = require('~/server/services/Files/process');
 const { primeFiles: primeSearchFiles } = require('~/app/clients/tools/util/fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
 const { manifestToolMap, toolkits } = require('~/app/clients/tools/manifest');
@@ -964,6 +968,7 @@ async function loadToolDefinitionsWrapper({
         rawServerNames: mcpRawServerNames,
         accessibleServerNames: defsAccessibleServerNames,
         mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
+        config: appConfig,
       },
       {
         isBuiltInTool,
@@ -1116,10 +1121,7 @@ async function loadToolDefinitionsWrapper({
   const hasExecuteCode = filteredTools.includes(Tools.execute_code);
 
   if (hasWebSearch) {
-    toolContextMap[Tools.web_search] = buildWebSearchContext();
-    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(
-      getPromptTime(req.config, req),
-    );
+    setWebSearchContext(req, toolContextMap, dynamicToolContextMap);
   }
 
   /**
@@ -1469,6 +1471,7 @@ async function loadAgentTools({
       tool_resources,
       processFileURL,
       uploadImageBuffer,
+      readRemoteFileBuffer,
       returnMetadata: true,
       mcpPermissionContext,
       requestScopedConnections: getMCPRequestContext(req, res),
@@ -1785,9 +1788,13 @@ async function loadToolsForExecution({
   actionsEnabled,
   accessibleMcpServerNames,
   runFileCodeExecutionContext,
+  provisionContext,
+  provisionContexts,
+  toolDispatch,
 }) {
   const appConfig = req.config;
-  const { toolNames, mcpSignIns } = splitMCPSignInTools(requestedToolNames, toolRegistry);
+  const selection = splitUnselectedMCPTools(requestedToolNames, toolRegistry);
+  const { toolNames, mcpSignIns } = splitMCPSignInTools(selection.toolNames, toolRegistry);
   const allLoadedTools = [];
   const runtimeRequestBody = requestBody ?? req.body;
   const mcpRequestScopedConnections = requestScopedConnections ?? getMCPRequestContext(req, res);
@@ -1911,10 +1918,7 @@ async function loadToolsForExecution({
   );
 
   if (isToolSearch && toolRegistry) {
-    const toolSearchTool = createToolSearch({
-      mode: 'local',
-      toolRegistry,
-    });
+    const toolSearchTool = createLocalToolSearch(createToolSearch, { toolRegistry, toolDispatch });
     allLoadedTools.push(toolSearchTool);
     configurable.toolRegistry = toolRegistry;
   }
@@ -1984,6 +1988,7 @@ async function loadToolsForExecution({
                 ...resolvePullRequestRecording(
                   req.config?.endpoints?.agents?.pullRequests,
                   process.env,
+                  req.config?.integrations,
                 ),
                 user: req.user.id,
                 conversationId: conversationId ?? runtimeRequestBody?.conversationId,
@@ -2125,6 +2130,7 @@ async function loadToolsForExecution({
         tool_resources,
         processFileURL,
         uploadImageBuffer,
+        readRemoteFileBuffer,
         returnMetadata: true,
         mcpAvailableTools,
         /** Initialization's COMPLETE audit snapshot — reused so a transient
@@ -2132,6 +2138,10 @@ async function loadToolsForExecution({
          *  turn already advertised. */
         accessibleMcpServerNames,
         toolRegistry,
+        codeExecutionContext,
+        runFileSharingActive: runFileCodeExecutionContext != null,
+        provisionContext,
+        provisionContexts,
         requestScopedConnections: mcpRequestScopedConnections,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
@@ -2186,6 +2196,7 @@ async function loadToolsForExecution({
   return {
     configurable,
     mcpSignIns,
+    mcpRefused: selection.mcpRefused,
     loadedTools: allLoadedTools,
   };
 }

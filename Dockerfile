@@ -4,7 +4,7 @@
 FROM docker.io/library/node:24.24.0-alpine AS node
 
 RUN apk upgrade --no-cache
-RUN apk add --no-cache bash jemalloc
+RUN apk add --no-cache bash jemalloc fontconfig font-dejavu
 RUN apk add --no-cache python3 py3-pip uv
 
 # Set environment variable to use jemalloc

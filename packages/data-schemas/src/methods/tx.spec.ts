@@ -1654,6 +1654,13 @@ describe('getCacheMultiplier', () => {
 });
 
 describe('Google Model Tests', () => {
+  it('bills Gemini Helium input, output and cached input at standard rates', () => {
+    const model = 'google/gemini-helium';
+    expect(getMultiplier({ model, tokenType: 'prompt' })).toBe(1.5);
+    expect(getMultiplier({ model, tokenType: 'completion' })).toBe(7.5);
+    expect(getCacheMultiplier({ model, cacheType: 'read' })).toBe(0.075);
+  });
+
   const googleModels = [
     'gemini-3',
     'gemini-3.1-pro-preview',
@@ -2958,6 +2965,22 @@ describe('Mistral Large Pricing', () => {
   it('should not let Mistral Large 4 shadow the Mistral Large 3 rates', () => {
     expect(getValueKey('mistral-large-2512')).not.toBe('mistral-large-4');
     expect(getMultiplier({ model: 'mistral-large-3', tokenType: 'prompt' })).toBe(0.5);
+  });
+
+  it('should price Mistral 5 Flash and Nano at their own rates, not an older Mistral pattern', () => {
+    const rates = [
+      ['mistral-5-flash', 0.21, 0.6, 0.025],
+      ['mistral-5-0-flash', 0.21, 0.6, 0.025],
+      ['mistralai/mistral-5-flash', 0.21, 0.6, 0.025],
+      ['mistral-5-nano', 0.105, 0.3, 0.0125],
+      ['mistral-5-0-nano', 0.105, 0.3, 0.0125],
+    ] as const;
+
+    rates.forEach(([model, prompt, completion, read]) => {
+      expect(getMultiplier({ model, tokenType: 'prompt' })).toBe(prompt);
+      expect(getMultiplier({ model, tokenType: 'completion' })).toBe(completion);
+      expect(getCacheMultiplier({ model, cacheType: 'read' })).toBe(read);
+    });
   });
 
   it('should keep Mistral Large 2.1 (2411) at $2 / $6 per MTok', () => {

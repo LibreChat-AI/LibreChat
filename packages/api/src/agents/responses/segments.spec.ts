@@ -1,12 +1,18 @@
 import type { Response, OutputItem, Usage } from './types';
 import {
+  pausedOutput,
+  stoppedOutput,
+  withoutOpenCalls,
+  seedResponseAggregator,
+  combineResponseSegments,
+} from './segments';
+import {
   buildAggregatedResponse,
   createResponseAggregator,
   createAggregatorEventHandlers,
 } from './service';
 import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
 import { createResponseAccountingCollector, combineResponseAccounting } from './accounting';
-import { combineResponseSegments, seedResponseAggregator } from './segments';
 import { responsePrivateReasoning, responseToolRound } from './types';
 import { projectResponseMessage } from './persistence';
 
@@ -147,6 +153,70 @@ it('uses the cumulative snapshot for the next pause without duplicating earlier 
   expect(third.accounting?.calls).toHaveLength(3);
   expect(third.output.map((item) => item.id)).toEqual(['first', 'second', 'third']);
 });
+
+it('adds what a resumed run wrote before its Stop to what it had saved at the pause', () => {
+  const previous = response([message('before', 'Before.'), call('fc', 'reviewed')], 1, '0.1');
+  const stopped = stoppedOutput([
+    call('fc_now', 'reviewed'),
+    {
+      type: 'function_call_output',
+      id: 'fco',
+      call_id: 'reviewed',
+      output: 'ok',
+      status: 'completed',
+    },
+    message('after', ' After'),
+  ]);
+  const { output } = combineResponseSegments(previous, { ...previous, output: stopped }, 'intent');
+  expect(output).toMatchObject([
+    { id: 'before', status: 'completed' },
+    { type: 'function_call', call_id: 'reviewed' },
+    { type: 'function_call_output', output: 'ok' },
+    { id: 'after', status: 'incomplete' },
+  ]);
+});
+
+it('leaves out the call a run had paused for when it is stopped before that call has a result', () => {
+  const paused = call('fc', 'reviewed');
+  const join = (saved: OutputItem[], now: OutputItem[]) => {
+    const previous = response(saved, 1, '0.1');
+    const current = { ...previous, output: stoppedOutput(now, new Set()) };
+    return withoutOpenCalls(combineResponseSegments(previous, current, 'intent').output);
+  };
+  const interrupted: OutputItem[] = [
+    call('fc_now', 'reviewed'),
+    {
+      type: 'function_call_output',
+      id: 'fco',
+      call_id: 'reviewed',
+      output: 'Error: aborted',
+      status: 'completed',
+    },
+  ];
+
+  expect(join([message('before', 'Before.'), paused], interrupted)).toEqual([
+    message('before', 'Before.'),
+  ]);
+  expect(join([paused], interrupted)).toEqual([]);
+});
+
+it('marks only the item a run was stopped in as incomplete', () => {
+  expect(stoppedOutput([message('first', 'One'), call('fc', 'open')])).toEqual([
+    message('first', 'One'),
+  ]);
+  expect(
+    stoppedOutput([
+      { type: 'message', id: 'empty', role: 'assistant', status: 'completed', content: [] },
+    ]),
+  ).toEqual([]);
+});
+
+it.each([undefined, '', '{}', 'null', '{"output":1}', 'not json'])(
+  'finds no output in a pause saved as %p',
+  (saved) => {
+    expect(pausedOutput(saved)).toEqual([]);
+  },
+);
 
 it('keeps output IDs unique even when independent segments generate the same message ID', () => {
   const combined = combineResponseSegments(

@@ -176,6 +176,10 @@ router.get(
           serverUrl: flowState.serverUrl,
           clientId: flowState.clientInfo?.client_id ?? '',
           clientSecret: flowState.clientInfo?.client_secret ?? '',
+          clientSource: flowState.clientSource,
+          tokenEndpoint: storedMetadata?.token_endpoint,
+          configuredTokenEndpoint: target.value.config.oauth?.token_url,
+          configuredRevocationEndpoint: target.value.config.oauth?.revocation_endpoint,
           revocationEndpoint: storedMetadata?.revocation_endpoint,
           revocationEndpointAuthMethodsSupported:
             storedMetadata?.revocation_endpoint_auth_methods_supported,

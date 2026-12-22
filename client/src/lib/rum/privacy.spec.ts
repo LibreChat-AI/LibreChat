@@ -96,9 +96,7 @@ it('sanitizes URL attributes and CSS in the complete DOM snapshot', () => {
                 style: `background:url('/image.png?token=${secret}')`,
                 srcdoc: secret,
               },
-              childNodes: [
-                { type: 3, id: 3, isStyle: true, textContent: `a { background: url('${url}') }` },
-              ],
+              childNodes: [{ type: 3, id: 3, textContent: `a { background: url('${url}') }` }],
             },
           ],
         },
@@ -126,12 +124,33 @@ it('sanitizes newly inserted nodes and attribute mutations', () => {
         ],
         removes: [],
         texts: [],
-        attributes: [{ id: 3, attributes: { href: url, src: null } }],
+        attributes: [
+          { id: 3, attributes: { href: url, src: null } },
+          { id: 4, attributes: { rr_src: `/frame?token=${secret}` } },
+        ],
       },
     },
     '/c/new',
   );
   expect(JSON.stringify(event)).not.toContain(secret);
+  expect(event).toMatchObject({
+    data: { attributes: [{ id: 3 }, { attributes: { rr_src: '/frame' } }] },
+  });
+});
+
+it('sanitizes the CSS of constructed stylesheets', () => {
+  const rule = `a { background: url('${url}') }`;
+  const styles = [{ styleId: 1, rules: [{ rule, index: 0 }] }];
+  const changes: Extract<Parameters<typeof sanitizeReplayEvent>[0], { type: 3 }>['data'][] = [
+    { source: 8, styleId: 1, replace: rule },
+    { source: 8, styleId: 1, replaceSync: rule },
+    { source: 15, id: 1, styleIds: [1], styles },
+  ];
+  for (const data of changes) {
+    const event = JSON.stringify(sanitizeReplayEvent({ type: 3, timestamp: 1, data }, '/c/new'));
+    expect(event).not.toContain(secret);
+    expect(event).toContain('https://librechat.example/c/new');
+  }
 });
 
 it("removes the id of an artifact's public link from addresses", () => {
@@ -394,6 +413,8 @@ it.each([
   '/api/agents/actions/agent-123',
   '/api/actions/action-123/oauth/callback',
   '/api/pull-requests/oauth/connect',
+  '/api/integrations/github/connect',
+  '/api/integrations/oauth/callback',
   '/api/admin/login/local',
   '/api/admin/oauth/exchange',
   '/api/admin/oauth/refresh',
@@ -525,6 +546,7 @@ it.each([
   '/api/mcp/servers-list',
   '/api/agents/actions-report',
   '/api/pull-requests/oauth-status',
+  '/api/integrations',
   '/oauth-status',
   '/app/api/authors?next=/api/auth/refresh',
   '/app/api/messages#/api/auth/refresh',
@@ -630,6 +652,27 @@ it('removes the signed address a visitor of a public link is answered with', () 
     expect(sanitized).not.toContain(secret);
     expect(sanitized).not.toContain('Abc_def-0123456789abcdefGHIJKLMN');
   }
+});
+
+it('removes the signed address of an artifact that a shared chat opens', () => {
+  const url = 'https://artifacts.example/exhibit/content.signature/view';
+  for (const base of ['', '/base']) {
+    const sanitized = JSON.stringify(
+      sanitizeSpanAttributes({
+        'http.url': `https://librechat.example${base}/api/share/share_1/artifacts/one/versions/2`,
+        'http.method': 'GET',
+        'http.response.body': JSON.stringify({ title: 'Plan', kind: 'html', url }),
+      }),
+    );
+    expect(sanitized).not.toContain('content.signature');
+    expect(sanitized).not.toContain('Plan');
+  }
+  const chat = {
+    'http.url': 'https://librechat.example/api/share/share_1',
+    'http.method': 'GET',
+    'http.response.body': 'chat-marker',
+  };
+  expect(JSON.stringify(sanitizeSpanAttributes(chat))).toContain('chat-marker');
 });
 
 it('keeps the bodies of an artifact itself recordable', () => {

@@ -32,6 +32,10 @@ const CHUNK_DELAY_MS = Number(process.env.MOCK_LLM_CHUNK_DELAY_MS) || 10;
 
 const CREATE_SKILL_MARKER = 'E2E_CREATE_SKILL:';
 const EDIT_SKILL_MARKER = 'E2E_EDIT_SKILL:';
+const EDIT_SKILL_BODY_MARKER = 'E2E_EDIT_SKILL_BODY:';
+/** `E2E_EDIT_SKILL_TITLE:<text>` on a line of its own gives the body edit a `title`, the short
+ *  name an agent gives a change to a skill. */
+const EDIT_SKILL_TITLE_MARKER = 'E2E_EDIT_SKILL_TITLE:';
 /** Followed by JSON, `{"name","args","repair"?}`, up to the end of the message: the call to make, and
  *  what to change if the result says that the artifact displays with errors. */
 const ARTIFACT_CALL_MARKER = 'E2E_ARTIFACT_CALL:';
@@ -158,6 +162,8 @@ const MARKDOWN_REPLY_MARKER = 'E2E_MARKDOWN_REPLY';
 /** Display and inline math, so a spec can tell KaTeX rendered (it loads on first need). */
 const MATH_REPLY_MARKER = 'E2E_MATH_REPLY';
 const STREAMING_MARKDOWN_REPLY_MARKER = 'E2E_STREAMING_MARKDOWN_REPLY';
+/** Two code blocks whose lines, one of them a single unbroken token, run past a phone's width. */
+const LONG_CODE_REPLY_MARKER = 'E2E_LONG_CODE_REPLY';
 const HIGHLIGHT_CODE_MARKER = 'E2E_HIGHLIGHT_CODE:';
 const STATEFUL_CODE_MARKER = 'E2E_STATEFUL_CODE:';
 /** Two prose paragraphs, so a spec can select the message's *closing* block. */
@@ -347,6 +353,12 @@ function getLatestUserMessage(messages) {
     }
   }
   return null;
+}
+
+function getEditSkillTitle(text) {
+  const line = text.split('\n').find((entry) => entry.startsWith(EDIT_SKILL_TITLE_MARKER));
+  const title = line?.slice(EDIT_SKILL_TITLE_MARKER.length).trim();
+  return { title: title || 'Update the opening sentence' };
 }
 
 function getRequestedSkillName(text, marker) {
@@ -905,6 +917,27 @@ function replyResponses(text) {
         ].join('\n'),
       ],
       sleep: SLOW_CHUNK_DELAY_MS,
+    };
+  }
+
+  if (text.includes(LONG_CODE_REPLY_MARKER)) {
+    return {
+      responses: [
+        [
+          'Here are two long lines.',
+          '',
+          '```python',
+          'def greet(name):',
+          '    message = f"Hello, {name}! This line is deliberately long so it runs well past the right edge of the code block."',
+          '    token = "3f9a1c0e7b2d4a6f8c1e3b5d7f9a0c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a5c7e9b2d4f6a8c0e1b3d5f7a9c2e4"',
+          '    return message',
+          '```',
+          '',
+          '```bash',
+          'docker run --rm --env-file .env --publish 3080:3080 --volume "$PWD/librechat.yaml:/app/librechat.yaml" example/librechat:latest',
+          '```',
+        ].join('\n'),
+      ],
     };
   }
 
@@ -1686,6 +1719,15 @@ function buildEditSkillArgs(skillName) {
     path: `skills/${skillName}/SKILL.md`,
     old_text: `description: ${SKILL_DESCRIPTION}`,
     new_text: `description: ${EDITED_SKILL_DESCRIPTION}`,
+  };
+}
+
+/** Edits the instructions, not the frontmatter, which is the one edit skill learning applies. */
+function buildEditSkillBodyArgs(skillName) {
+  return {
+    path: `skills/${skillName}/SKILL.md`,
+    old_text: 'Created by the Playwright mock e2e suite',
+    new_text: 'Improved by the Playwright mock e2e suite',
   };
 }
 
@@ -4788,6 +4830,23 @@ function resolveResponses({ graph, messages, text, toolNames, conversationId }) 
 
   if (text.includes(BACKGROUND_COLLECT_MARKER)) {
     return backgroundCollectResponses(messages, toolNames);
+  }
+
+  const editBodyName = getRequestedSkillName(text, EDIT_SKILL_BODY_MARKER);
+  if (editBodyName) {
+    return fileAuthoringResponses(
+      {
+        skillName: editBodyName,
+        toolName: EDIT_FILE_TOOL_NAME,
+        toolCallId: EDIT_SKILL_TOOL_CALL_ID,
+        finalText: EDIT_FILE_AUTHORING_FINAL_TEXT,
+        args: {
+          ...buildEditSkillBodyArgs(editBodyName),
+          ...getEditSkillTitle(text),
+        },
+      },
+      toolNames,
+    );
   }
 
   const editSkillName = getRequestedSkillName(text, EDIT_SKILL_MARKER);

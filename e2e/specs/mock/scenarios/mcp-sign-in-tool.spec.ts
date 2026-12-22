@@ -16,7 +16,7 @@ import { createAgent, selectAgent } from '../subagents.helpers';
 
 /** `oauthPrompt: on_use`; its tool is not deferred, so the model has nothing of it to call. */
 const SERVER_NAME = 'e2e-oauth-deferred';
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SIGN_IN_BUTTON = /Sign-in to E2E OAuth Deferred/i;
 
 type GenerationStatus = {
   active?: boolean;

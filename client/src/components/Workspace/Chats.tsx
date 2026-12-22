@@ -1,6 +1,5 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import { Button, FilterInput } from '@librechat/client';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import type { ChatTab } from '~/components/Conversations/chatFilters';
@@ -12,13 +11,11 @@ import {
   setChatFilterStatusAtom,
 } from '~/components/Conversations/chatFilters';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
-import { useLocalize, useAuthContext, useDebounce, useProjectsAccess } from '~/hooks';
 import { useConversationsInfiniteQuery, useTitleGeneration } from '~/data-provider';
-import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
+import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import useNewChat from '~/hooks/Conversations/useNewChat';
-import { projectPath } from '~/components/Projects/links';
 import WorkspaceTabs from './Tabs';
 import ChatList from './ChatList';
 
@@ -28,9 +25,6 @@ export default function Chats() {
   useTitleGeneration(isAuthenticated);
   useFreshLocalDay();
   const searchId = useId();
-  const navigate = useNavigate();
-  const { canCreate: canCreateProject } = useProjectsAccess();
-  const [creatingProject, setCreatingProject] = useState(false);
   const [search, setSearch] = useState('');
   const query = useDebounce(search.trim(), 250);
   const sort = useAtomValue(chatSortAtom);
@@ -120,28 +114,11 @@ export default function Chats() {
         </div>
       </WorkspaceSearch>
       <WorkspaceActions>
-        {canCreateProject && (
-          /* The phone's bar keeps room for the one action the page is for. */
-          <Button
-            variant="outline-toggle"
-            className="max-md:hidden"
-            onClick={() => setCreatingProject(true)}
-          >
-            {localize('com_ui_new_project')}
-          </Button>
-        )}
         <Button onClick={startNewChat}>
           <Plus className="size-4" aria-hidden="true" />
           {localize('com_ui_new_chat')}
         </Button>
       </WorkspaceActions>
-      {canCreateProject && (
-        <ProjectCreateDialog
-          open={creatingProject}
-          onOpenChange={setCreatingProject}
-          onCreated={(project) => navigate(projectPath(project._id))}
-        />
-      )}
       <WorkspaceTabs
         label={localize('com_ui_chats')}
         tabs={[
@@ -163,7 +140,6 @@ export default function Chats() {
           isError={listing.isError}
           suspended={suspended}
           query={query}
-          onClearSearch={() => setSearch('')}
           scrollKey={scrollKey}
           onLoadMore={loadMore}
           onRetry={retry}

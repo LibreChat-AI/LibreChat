@@ -1,5 +1,10 @@
 const mongoose = require('mongoose');
-const { AccessControlService, isEnabled, createPrincipalService } = require('@librechat/api');
+const {
+  isEnabled,
+  AccessControlService,
+  createEntraGroupSync,
+  createPrincipalService,
+} = require('@librechat/api');
 const {
   tenantStorage,
   getTenantId,
@@ -321,16 +326,24 @@ const ensurePrincipalExists = principalService.ensureUser;
 const ensureGroupPrincipalExists = principalService.ensureGroup;
 const preparePermissionPrincipals = principalService.prepare;
 
+const performEntraGroupMembershipSync = createEntraGroupSync({
+  isFeatureEnabled: entraIdPrincipalFeatureEnabled,
+  getUserEntraGroups,
+  getUserOwnedEntraGroups,
+  getEntraGroupDetailsBatch,
+  get includeOwners() {
+    return isEnabled(process.env.ENTRA_ID_INCLUDE_OWNERS_AS_MEMBERS);
+  },
+  findGroupsByMemberId: (...args) => db.findGroupsByMemberId(...args),
+  findGroupsByExternalIds: (...args) => db.findGroupsByExternalIds(...args),
+  upsertGroupByExternalId: (...args) => db.upsertGroupByExternalId(...args),
+  bulkUpdateGroups: (...args) => db.bulkUpdateGroups(...args),
+  logger,
+});
+
 /**
- * Sync user's Entra ID group memberships with auto-creation of missing groups
- * Optimized approach:
- * 1. Get all group IDs user should be member of from Entra
- * 2. Try to add user to existing groups (fast, no Graph API calls)
- * 3. Query DB to identify which groups don't exist (indexed query, fast)
- * 4. For missing groups only, fetch details from Graph API in batches
- * 5. Upsert missing groups using upsertGroupByExternalId (race-safe)
- * 6. Add user to newly created/upserted groups via bulkUpdate
- * 7. Remove user from groups they're no longer member of
+ * Sync user's Entra ID group memberships with auto-creation of missing groups.
+ * Delegates delta computation and writes to `createEntraGroupSync` inside the user's tenant scope.
  *
  * @param {Object} user - User object with authentication context
  * @param {string} user.openidId - User's OpenID subject identifier
@@ -338,12 +351,13 @@ const preparePermissionPrincipals = principalService.prepare;
  * @param {string} user.provider - Authentication provider ('openid')
  * @param {string} accessToken - Access token for Graph API calls
  * @param {mongoose.ClientSession} [session] - Optional MongoDB session for transactions
+ * @param {ReadonlySet<string>} [allowed] - Entra group object IDs managed by sign-in sync
  * @returns {Promise<void>}
  */
-const syncUserEntraGroupMemberships = async (user, accessToken, session = null) => {
+const syncUserEntraGroupMemberships = async (user, accessToken, session = null, allowed) => {
   const tenantId = user?.tenantId ? String(user.tenantId) : undefined;
   if (!tenantId || getTenantId() != null) {
-    return performEntraGroupMembershipSync(user, accessToken, session);
+    return performEntraGroupMembershipSync(user, accessToken, session, allowed);
   }
   /**
    * The OAuth callback runs before `tenantContextMiddleware`, so establish the
@@ -351,147 +365,8 @@ const syncUserEntraGroupMemberships = async (user, accessToken, session = null) 
    * cache invalidation are then scoped exactly like authenticated reads.
    */
   return tenantStorage.run({ tenantId, userId: user._id?.toString() }, async () =>
-    performEntraGroupMembershipSync(user, accessToken, session),
+    performEntraGroupMembershipSync(user, accessToken, session, allowed),
   );
-};
-
-const performEntraGroupMembershipSync = async (user, accessToken, session = null) => {
-  try {
-    if (!entraIdPrincipalFeatureEnabled(user) || !accessToken || !user.idOnTheSource) {
-      return;
-    }
-
-    // Step 1: Get all group IDs user should be member of
-    const memberGroupIds = await getUserEntraGroups(accessToken, user.openidId);
-    let allGroupIds = [...(memberGroupIds || [])];
-
-    // Include owned groups if feature is enabled
-    if (isEnabled(process.env.ENTRA_ID_INCLUDE_OWNERS_AS_MEMBERS)) {
-      const ownedGroupIds = await getUserOwnedEntraGroups(accessToken, user.openidId);
-      if (ownedGroupIds && ownedGroupIds.length > 0) {
-        allGroupIds.push(...ownedGroupIds);
-        // Remove duplicates
-        allGroupIds = [...new Set(allGroupIds)];
-      }
-    }
-
-    const sessionOptions = session ? { session } : {};
-
-    // Early return if no groups found (protects against temporary API failures)
-    if (allGroupIds.length === 0) {
-      logger.debug(
-        `[PermissionService.syncUserEntraGroupMemberships] No groups found for user ${user._id}`,
-      );
-      return;
-    }
-
-    logger.info(
-      `[PermissionService.syncUserEntraGroupMemberships] Syncing ${allGroupIds.length} groups for user ${user._id}`,
-    );
-
-    // Step 2: Try to add user to existing groups (fast operation)
-    const addResult = await db.bulkUpdateGroups(
-      {
-        idOnTheSource: { $in: allGroupIds },
-        source: 'entra',
-        memberIds: { $ne: user.idOnTheSource },
-      },
-      { $addToSet: { memberIds: user.idOnTheSource } },
-      sessionOptions,
-    );
-
-    logger.debug(
-      `[PermissionService.syncUserEntraGroupMemberships] Added user to ${addResult.modifiedCount || 0} existing groups`,
-    );
-
-    // Step 3: Find which groups don't exist in DB using db layer
-    const existingGroups = await db.findGroupsByExternalIds(allGroupIds, 'entra', session);
-    const existingGroupIds = new Set(existingGroups.map((g) => g.idOnTheSource));
-
-    const missingGroupIds = allGroupIds.filter((id) => !existingGroupIds.has(id));
-
-    if (missingGroupIds.length > 0) {
-      logger.info(
-        `[PermissionService.syncUserEntraGroupMemberships] Found ${missingGroupIds.length} groups that don't exist, fetching details...`,
-      );
-
-      // Step 4: Fetch details only for missing groups (optimized batch request)
-      const groupDetails = await getEntraGroupDetailsBatch(
-        accessToken,
-        user.openidId,
-        missingGroupIds,
-      );
-
-      if (groupDetails.length > 0) {
-        logger.info(
-          `[PermissionService.syncUserEntraGroupMemberships] Creating ${groupDetails.length} new groups`,
-        );
-
-        // Step 5: Upsert missing groups (race-safe by design)
-        // Use upsertGroupByExternalId for each group to handle concurrent creates gracefully
-        const upsertPromises = groupDetails.map((group) =>
-          db.upsertGroupByExternalId(
-            group.id,
-            'entra',
-            {
-              name: group.name,
-              email: group.email,
-              description: group.description,
-            },
-            session,
-          ),
-        );
-
-        await Promise.all(upsertPromises);
-
-        // Step 6: Add user to all newly created/upserted groups
-        await db.bulkUpdateGroups(
-          {
-            idOnTheSource: { $in: missingGroupIds },
-            source: 'entra',
-            memberIds: { $ne: user.idOnTheSource },
-          },
-          { $addToSet: { memberIds: user.idOnTheSource } },
-          sessionOptions,
-        );
-
-        logger.info(
-          `[PermissionService.syncUserEntraGroupMemberships] Successfully created/updated ${groupDetails.length} groups`,
-        );
-      } else {
-        logger.warn(
-          `[PermissionService.syncUserEntraGroupMemberships] Could not fetch details for ${missingGroupIds.length} missing groups`,
-        );
-      }
-    } else {
-      logger.debug(
-        `[PermissionService.syncUserEntraGroupMemberships] All ${allGroupIds.length} groups already exist in database`,
-      );
-    }
-
-    // Step 7: Remove user from Entra groups they're no longer member of
-    const removeResult = await db.bulkUpdateGroups(
-      {
-        source: 'entra',
-        memberIds: user.idOnTheSource,
-        idOnTheSource: { $nin: allGroupIds },
-      },
-      { $pullAll: { memberIds: [user.idOnTheSource] } },
-      sessionOptions,
-    );
-
-    logger.debug(
-      `[PermissionService.syncUserEntraGroupMemberships] Removed user from ${removeResult.modifiedCount || 0} groups`,
-    );
-
-    logger.info(
-      `[PermissionService.syncUserEntraGroupMemberships] Successfully synced groups for user ${user._id}`,
-    );
-  } catch (error) {
-    // Log error but don't re-throw: group sync is best-effort operation
-    // and should not block authentication even if temporary API/DB issues occur
-    logger.error(`[PermissionService.syncUserEntraGroupMemberships] Error syncing groups:`, error);
-  }
 };
 
 /**

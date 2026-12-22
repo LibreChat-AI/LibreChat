@@ -1,13 +1,15 @@
 import type {
+  Agents,
+  CodeApprovalMode,
+  ChannelRunActivity,
+  ChannelRunLiveTask,
+  UserSubmittedMessageFieldPath,
+} from 'librechat-data-provider';
+import type {
   IAgentEventActorContextMeta,
   AgentQueuedTurnEphemeralRun,
   ICompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
-import type {
-  Agents,
-  CodeApprovalMode,
-  UserSubmittedMessageFieldPath,
-} from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { EventEmitter } from 'events';
 import type {
@@ -19,6 +21,7 @@ import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { EarlyBufferOverflowState } from './earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '../agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { CreatedEvent, ServerSentEvent } from './events';
 import type { RunTrigger } from '~/agents/authority/trigger';
@@ -44,6 +47,10 @@ export interface GenerationJobMetadata {
   preview?: string;
   /** The full length of that answer so far; `preview` may hold only its start. */
   previewLength?: number;
+  /** What the run is doing, for a channel that says so before there is text to show. */
+  previewActivity?: ChannelRunActivity;
+  /** Safe live tool-step names and states for native task_update/plan_update stream chunks. */
+  previewTasks?: ChannelRunLiveTask[];
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;
@@ -157,6 +164,8 @@ export interface GenerationJobMetadata {
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
+  /** The paused turn's context anchor (`promptCache.stableContext`), so the resume renders the same system prompt. */
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
   /** This generation requires an assistant output policy even after reattachment. */

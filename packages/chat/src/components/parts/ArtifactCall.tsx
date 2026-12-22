@@ -30,6 +30,8 @@ type RefusalLabel =
   | 'com_ui_exhibit_refused_size'
   | 'com_ui_exhibit_refused_edits'
   | 'com_ui_exhibit_refused_syntax'
+  | 'com_ui_exhibit_refused_build'
+  | 'com_ui_exhibit_refused_builder'
   | 'com_ui_exhibit_refused_conflict'
   | 'com_ui_exhibit_refused_forbidden'
   | 'com_ui_exhibit_outcome_unknown';
@@ -39,6 +41,8 @@ const REFUSALS: ReadonlyMap<string, RefusalLabel> = new Map([
   ['content_too_large', 'com_ui_exhibit_refused_size'],
   ['edits_failed', 'com_ui_exhibit_refused_edits'],
   ['syntax_error', 'com_ui_exhibit_refused_syntax'],
+  ['build_failed', 'com_ui_exhibit_refused_build'],
+  ['build_unavailable', 'com_ui_exhibit_refused_builder'],
   ['version_conflict', 'com_ui_exhibit_refused_conflict'],
   ['forbidden', 'com_ui_exhibit_refused_forbidden'],
   [UNKNOWN_OUTCOME, 'com_ui_exhibit_outcome_unknown'],

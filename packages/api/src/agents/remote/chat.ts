@@ -7,10 +7,15 @@ import type {
   MessageDeltaEvent,
   ReasoningDeltaEvent,
 } from '@librechat/agents';
-import type { TAttachment } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import type {
+  RemoteAgentDeps,
+  RemoteAgentHost,
+  RemoteChatOutput,
+  RemoteRunFileTurn,
+  RemoteToolEndOptions,
+} from './ports';
 import type { ContentTraversalLimitError, TextContentFragment } from '~/protection';
-import type { RemoteAgentDeps, RemoteAgentHost, RemoteChatOutput } from './ports';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { RemoteFailureAgent } from '../failures/remote';
@@ -45,7 +50,6 @@ import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement }
 import { createOwnedToolEndHandler, createToolExecuteHandler } from '../handlers';
 import { createApiModelCallbacks, getMessageFilterPii } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
-import { buildAgentContextAttachmentsByAgentId } from '../attachments';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
 import { createRemoteExecutionContext } from '../authority/context';
 import { stripActivityLabelParts } from '../activityLabels/wiring';
@@ -103,7 +107,6 @@ export interface RemoteChatHelpers {
   isContentTraversalLimitError: typeof isContentTraversalLimitError;
   extractModelParameterContent: typeof extractModelParameterContent;
   contentFilterUninspectableResponse: typeof contentFilterUninspectableResponse;
-  buildAgentContextAttachmentsByAgentId: typeof buildAgentContextAttachmentsByAgentId;
 }
 
 interface ChatRefusal {
@@ -233,7 +236,6 @@ export async function runRemoteChat(
     isContentTraversalLimitError,
     extractModelParameterContent,
     contentFilterUninspectableResponse,
-    buildAgentContextAttachmentsByAgentId,
   },
 ): Promise<void> {
   const { appConfig } = services;
@@ -277,10 +279,11 @@ export async function runRemoteChat(
   );
 
   const conversationId = resolveChatConversationId(request);
-  const artifactPromises: Promise<TAttachment | null>[] = [];
+  const artifactPromises: RemoteToolEndOptions['artifactPromises'] = [];
   let artifactWritesCovered = false;
   let failureAgents: readonly RemoteFailureAgent[] = [];
   let sdkFiles: RemoteSdkFileTurn | undefined;
+  let runFileTurn: RemoteRunFileTurn | undefined;
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -300,7 +303,7 @@ export async function runRemoteChat(
      * execution must observe it after durable enrollment and before provider work. */
     isPrincipalActive: deps.db.isSubagentOwnerAdmissible,
     release: async () => {
-      await sdkFiles?.session.close();
+      await Promise.all([sdkFiles?.session.close(), runFileTurn?.close()]);
     },
     beforeSettle: (execution) => {
       if (!artifactWritesCovered && artifactPromises.length > 0) {
@@ -424,10 +427,12 @@ export async function runRemoteChat(
       });
 
       sdkFiles = services.openSdkFiles(agent);
+      runFileTurn = services.openRunFiles(agent);
       const { formattedMessages, initialSummary, indexTokenCountMap, applyContext } =
         await prepareRemoteChatPrompt(
           {
             messages: request.messages,
+            onSkillPrimed: setup.turnUsage?.skill,
             primaryConfig,
             handoffAgents: handoffAgentConfigs.values(),
             logger,
@@ -439,9 +444,10 @@ export async function runRemoteChat(
               principal,
               primaryConfig,
               recipients: runAgents,
-              getOwnedFiles: deps.db.getOwnedFiles,
+              getOwnedFiles: runFileTurn?.getOwnedFiles ?? deps.db.getOwnedFiles,
               getStrategyFunctions: deps.getStrategyFunctions,
               selectSdkFiles: sdkFiles?.selectFiles,
+              selectRunFiles: runFileTurn?.selectFiles,
             }),
             buildRunToolSet: helpers.buildRunToolSet,
             formatAgentMessages,
@@ -449,6 +455,37 @@ export async function runRemoteChat(
             injectSkillPrimes: helpers.injectSkillPrimes,
           },
         );
+
+      const mcpManager = deps.getMCPManager();
+      const configServers: OpenAIRunContextParams['configServers'] =
+        await services.getConfigServers();
+      await services.applyContext(
+        applyContext,
+        {
+          runAgents,
+          userId: principal.userId,
+          memoryAvailable,
+          getUserMemories: deps.db.getUserMemories,
+          getFormattedMemories: deps.db.getFormattedMemories,
+          mcpManager,
+          configServers,
+          user: services.user,
+          logger,
+        },
+        {
+          buildAgentScopedContext: services.buildScopedContext,
+          buildInlineMemoryContext: services.buildMemory,
+          applyContextToAgent: helpers.applyContextToAgent,
+        },
+      );
+      // The instructions now include memories and files. Blocked content is refused here, before
+      // the stream opens, so that the caller gets an HTTP status.
+      helpers.assertModelBoundContent({
+        onTraversalFailure: reportLocatorTraversalFailure,
+        filters: appConfig?.filters,
+        legacyPii,
+        agents: modelBoundAgents,
+      });
 
       // Determine if streaming is enabled (check both request and agent config)
       const parameters = primaryConfig.model_parameters;
@@ -472,6 +509,12 @@ export async function runRemoteChat(
       }
 
       const collectedUsage: UsageMetadata[] = [];
+      const runFiles = runFileTurn?.bind({
+        contexts: agentToolContexts,
+        createdAt: execution.createdAt,
+        artifactPromises,
+        emitAttachment: output.attachments(),
+      });
       const toolEndCallback = output.toolEnd({
         artifactPromises,
         streamId: null,
@@ -479,6 +522,7 @@ export async function runRemoteChat(
           agentToolContexts,
           resolvePrimaryAgentId: () => primaryConfig.id,
           resolveExecutionContext: getRoutedToolContext,
+          resolveSharedContext: (id, child) => runFiles?.getContext(id ?? primaryConfig.id, child),
         }),
       });
 
@@ -486,6 +530,7 @@ export async function runRemoteChat(
         runId: responseId,
         agent,
         setup,
+        runFiles,
         execution,
         principal,
         executionContext,
@@ -548,28 +593,6 @@ export async function runRemoteChat(
         ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
       };
 
-      const mcpManager = deps.getMCPManager();
-      const configServers: OpenAIRunContextParams['configServers'] =
-        await services.getConfigServers();
-      await services.applyContext(
-        applyContext,
-        {
-          runAgents,
-          userId: principal.userId,
-          memoryAvailable,
-          getFormattedMemories: deps.db.getFormattedMemories,
-          mcpManager,
-          configServers,
-          user: services.user,
-          logger,
-        },
-        {
-          buildAgentContextAttachmentsByAgentId: helpers.buildAgentContextAttachmentsByAgentId,
-          buildAgentScopedContext: services.buildScopedContext,
-          buildInlineMemoryContext: services.buildMemory,
-          applyContextToAgent: helpers.applyContextToAgent,
-        },
-      );
       const initialSessions = helpers.buildInitialToolSessions({ agents: runAgents });
 
       const run = await helpers.createRemoteRun(

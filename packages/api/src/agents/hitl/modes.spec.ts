@@ -950,6 +950,40 @@ test('an old detached call retains its pinned OAuth epoch while a newer call is 
   await expect(session.validateTransport!('db', 'account-b', newer, true)).resolves.toBeUndefined();
 });
 
+test('a retry cannot use a remembered approval revoked during OAuth recovery', async () => {
+  const source = agent('always');
+  const storage = store();
+  let approved = true;
+  let revocation = 'original';
+  jest.spyOn(storage, 'getToolApprovalGrants').mockImplementation(async (_scope, grants) =>
+    grants.map((grant) => ({
+      binding: grant.binding,
+      approved,
+      oauthEpoch: 'same-account',
+      revocation,
+    })),
+  );
+  const session = createAgentToolApprovalSession({ agents: [source], scope, storage });
+  const invocation = { agentId: source.id, toolCallId: 'call-a' };
+  await session.hook(input(), new AbortController().signal);
+  await session.validateExecution(source.toolDefinitions![0], invocation);
+  await expect(
+    session.validateTransport!('db', 'same-account', invocation, true),
+  ).resolves.toBeUndefined();
+
+  approved = false;
+  revocation = 'after-reset';
+  await expect(session.validateTransport!('db', 'same-account', invocation, true)).rejects.toThrow(
+    'revoked before transport retry',
+  );
+
+  // A new approval authorizes a new invocation, not the one admitted under the older grant.
+  approved = true;
+  await expect(session.validateTransport!('db', 'same-account', invocation, true)).rejects.toThrow(
+    'revoked before transport retry',
+  );
+});
+
 test('registry reinspection metadata does not change learned tool authority', () => {
   const selected = {
     type: 'streamable-http' as const,

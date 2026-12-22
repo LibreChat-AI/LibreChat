@@ -35,11 +35,11 @@ async function getPrimaryUserId(): Promise<string> {
 /** Creates a project from the all-projects page and returns its id. */
 async function createProject(page: Page, name: string): Promise<string> {
   await page.goto('/projects', { timeout: 10000 });
-  await page.getByRole('button', { name: 'New project' }).first().click();
+  await page.getByRole('button', { name: 'New Project' }).first().click();
 
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: new RegExp(escapeRegExp(name)) })).toBeVisible();
   const projectId = new URL(page.url()).pathname.split('/projects/')[1];
@@ -211,14 +211,14 @@ async function expectUploadStoredAs(
     }
 
     const row = page.getByRole('listitem').filter({ hasText: storedName });
-    const detailsButton = row.getByRole('button', {
-      name: `View details for ${storedName}`,
+    const previewButton = row.getByRole('button', {
+      name: `Preview ${storedName}`,
       exact: true,
     });
-    await expect(detailsButton).toBeVisible({ timeout: 30000 });
+    await expect(previewButton).toBeVisible({ timeout: 30000 });
     await expect(row).not.toContainText('Unavailable');
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(detailsButton).toBeVisible({ timeout: 30000 });
+    await expect(previewButton).toBeVisible({ timeout: 30000 });
     await expect(row).not.toContainText('Unavailable');
   } finally {
     await cleanupProjectAndFiles(page, request, projectId, fileIds, [storedName]);
@@ -293,7 +293,7 @@ test.describe('project file workspace UI', () => {
       const acceptedRow = filesRegion.getByRole('listitem').filter({ hasText: acceptedName });
       await expect(
         acceptedRow.getByRole('button', {
-          name: `View details for ${acceptedName}`,
+          name: `Preview ${acceptedName}`,
           exact: true,
         }),
       ).toBeVisible({ timeout: 30000 });
@@ -499,7 +499,7 @@ test.describe('project file workspace UI', () => {
       await row.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect(row.getByRole('alert')).toHaveCount(0);
       await expect(
-        row.getByRole('button', { name: `View details for ${fileName}`, exact: true }),
+        row.getByRole('button', { name: `Preview ${fileName}`, exact: true }),
       ).toBeVisible({ timeout: 30000 });
       await expect(row).not.toContainText('Unavailable');
     } finally {

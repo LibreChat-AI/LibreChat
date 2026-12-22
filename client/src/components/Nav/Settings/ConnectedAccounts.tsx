@@ -24,6 +24,7 @@ import {
   watchPullRequestSignIn,
   pullRequestSignInSession,
 } from '~/data-provider';
+import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -46,7 +47,7 @@ const UNNAMED_PROVIDER: (typeof PROVIDERS)[PullRequestProvider] = {
  * Whether focus went with a removed button: to the page, or to the dialog holding the row, where
  * a dialog's focus trap puts it.
  */
-function focusLost(anchor: Element | null | undefined): boolean {
+export function focusLost(anchor: Element | null | undefined): boolean {
   const active = document.activeElement;
   return (
     active == null ||
@@ -65,7 +66,14 @@ const DEFAULT_CONNECT_FLOW_SECONDS = 10 * 60;
  * configured: the status, and a single action to connect or disconnect it. The action button is
  * swapped as the state changes, so focus is carried over to whichever button replaces it.
  */
-export default function ConnectedAccounts({ compact = false }: { compact?: boolean }) {
+export default function ConnectedAccounts({
+  compact = false,
+  connectedOnly = false,
+}: {
+  compact?: boolean;
+  /** Lists a connected account only, where another row offers connecting. */
+  connectedOnly?: boolean;
+}) {
   const localize = useLocalize();
   const rowId = useId();
   const { data: startupConfig } = useGetStartupConfig();
@@ -138,7 +146,7 @@ export default function ConnectedAccounts({ compact = false }: { compact?: boole
   /** The startup config only until the status loads: after that a grant whose app is gone may
    *  belong to any provider, so the row names it only as an account. */
   const provider = status.data != null ? status.data.provider : startupConfig?.pullRequestsConnect;
-  if (!revocable && (provider == null || status.data?.configured === false)) {
+  if (!revocable && (connectedOnly || provider == null || status.data?.configured === false)) {
     return null;
   }
 
@@ -240,7 +248,15 @@ export default function ConnectedAccounts({ compact = false }: { compact?: boole
   let action = <Skeleton className="h-8 w-24 rounded-lg" aria-hidden="true" />;
 
   const statusError = (
-    <Chip tone="error" leading={<StatusDot className="bg-status-error" />}>
+    <Chip
+      tone="error"
+      leading={
+        <CompactStatusDot
+          isInitializing={false}
+          serverStatus={{ connectionState: 'error', requiresOAuth: false }}
+        />
+      }
+    >
       {localize('com_ui_pr_account_status_error')}
     </Chip>
   );
@@ -267,11 +283,27 @@ export default function ConnectedAccounts({ compact = false }: { compact?: boole
     );
   } else if (status.data?.connected === true) {
     statusContent = unused ? (
-      <Chip tone="neutral" leading={<StatusDot className="bg-status-neutral" />}>
+      <Chip
+        tone="neutral"
+        leading={
+          <CompactStatusDot
+            isInitializing={false}
+            serverStatus={{ connectionState: 'disconnected', requiresOAuth: false }}
+          />
+        }
+      >
         {localize('com_ui_pr_account_not_in_use')}
       </Chip>
     ) : (
-      <Chip tone="success" leading={<StatusDot className="bg-status-success" />}>
+      <Chip
+        tone="success"
+        leading={
+          <CompactStatusDot
+            isInitializing={false}
+            serverStatus={{ connectionState: 'connected', requiresOAuth: false }}
+          />
+        }
+      >
         {localize('com_ui_pr_account_connected')}
       </Chip>
     );
@@ -421,8 +453,4 @@ export default function ConnectedAccounts({ compact = false }: { compact?: boole
       />
     </OGDialog>
   );
-}
-
-function StatusDot({ className }: { className: string }) {
-  return <span className={cn('size-1.5 shrink-0 rounded-full', className)} aria-hidden="true" />;
 }

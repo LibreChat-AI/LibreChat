@@ -139,6 +139,7 @@ jobs:
               - '!**.md'
             i18n:
               - 'scripts/i18n*.mts'
+              - 'scripts/*locize*'
               - 'scripts/static-checks.mts'
               - 'api/**'
               - 'client/src/**'
@@ -152,7 +153,7 @@ jobs:
               - 'scripts/i18n*.mts'
               - 'scripts/pre-push*.mts'
               - 'scripts/staged-checks.test.mts'
-              - 'scripts/static-checks.mts'
+              - 'scripts/static-checks*.mts'
               - 'scripts/typecheck*.mts'
               - '.husky/pre-push'
               - '.github/workflows/static-checks.yml'
@@ -382,7 +383,7 @@ jobs:
           node scripts/static-checks.mts package.json --only json
           # The pre-push hook, driven through real pushes to local bare remotes,
           # and the typecheck fallback it runs when Bun has no `check`.
-          node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts scripts/typecheck.test.mts
+          node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts scripts/typecheck.test.mts scripts/static-checks-pool.test.mts
 
       - name: Validate ESLint config on config changes
         id: eslint_config
@@ -498,7 +499,7 @@ jobs:
         continue-on-error: true
         run: |
           echo "unused_keys=[]" >> "$GITHUB_ENV"
-          node --test scripts/i18n.test.mts
+          node --test scripts/i18n.test.mts scripts/locize.test.mts
           node scripts/static-checks.mts client/src/locales/en/translation.json --only i18n
 
       - name: Fail workflow if unused keys found
@@ -872,6 +873,10 @@ jobs:
       - name: Install dependencies
         if: steps.paths.outputs.eslint_config == 'true'
         run: npm ci
+
+      - name: Test the app base path URL rules
+        if: steps.paths.outputs.eslint_config == 'true'
+        run: npm run test:eslint-app-urls
 
       # This job has its own clean checkout, so it needs the primitive metadata
       # the design rules read out of packages/client/dist as much as the Static

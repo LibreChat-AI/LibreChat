@@ -18,10 +18,13 @@ import {
   createArtifactSchema,
   updateArtifactSchema,
   artifactGuideSchema,
+  builtArtifactGuideSchema,
+  createBuiltArtifactSchema,
   listArtifactsSchema,
   inspectArtifactSchema,
   readArtifactSchema,
   CREATE_ARTIFACT_DESCRIPTION,
+  CREATE_BUILT_ARTIFACT_DESCRIPTION,
   UPDATE_ARTIFACT_DESCRIPTION,
   ARTIFACT_GUIDE_DESCRIPTION,
   INSPECT_ARTIFACT_DESCRIPTION,
@@ -41,6 +44,7 @@ import { createArtifact, updateArtifact } from './write';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { listArtifacts, readArtifact } from './read';
 import { toToolParameters } from '~/tools/schema';
+import { buildSettingsOf } from '../builder';
 import { inspectArtifact } from './inspect';
 import { artifactGuide } from './guide';
 
@@ -87,47 +91,84 @@ function define<S extends z.ZodObject>(spec: {
   };
 }
 
-const SPECS: ReadonlyMap<string, ArtifactToolSpec> = new Map(
-  [
-    define({
-      name: CREATE_ARTIFACT,
-      description: CREATE_ARTIFACT_DESCRIPTION,
-      schema: createArtifactSchema,
-      permissions: [Permissions.CREATE],
-      run: createArtifact,
-    }),
-    define({
-      name: UPDATE_ARTIFACT,
-      description: UPDATE_ARTIFACT_DESCRIPTION,
-      schema: updateArtifactSchema,
-      run: updateArtifact,
-    }),
-    define({
-      name: READ_ARTIFACT,
-      description: READ_ARTIFACT_DESCRIPTION,
-      schema: readArtifactSchema,
-      run: readArtifact,
-    }),
-    define({
-      name: LIST_ARTIFACTS,
-      description: LIST_ARTIFACTS_DESCRIPTION,
-      schema: listArtifactsSchema,
-      run: listArtifacts,
-    }),
-    define({
-      name: INSPECT_ARTIFACT,
-      description: INSPECT_ARTIFACT_DESCRIPTION,
-      schema: inspectArtifactSchema,
-      run: inspectArtifact,
-    }),
-    define({
-      name: ARTIFACT_GUIDE,
-      description: ARTIFACT_GUIDE_DESCRIPTION,
-      schema: artifactGuideSchema,
-      run: (_deps, _run, args) => artifactGuide(args),
-    }),
-  ].map((spec) => [spec.definition.name, spec]),
+/** The tools that are the same whether or not artifacts can be built. */
+const OTHERS = [
+  define({
+    name: UPDATE_ARTIFACT,
+    description: UPDATE_ARTIFACT_DESCRIPTION,
+    schema: updateArtifactSchema,
+    run: updateArtifact,
+  }),
+  define({
+    name: READ_ARTIFACT,
+    description: READ_ARTIFACT_DESCRIPTION,
+    schema: readArtifactSchema,
+    run: readArtifact,
+  }),
+  define({
+    name: LIST_ARTIFACTS,
+    description: LIST_ARTIFACTS_DESCRIPTION,
+    schema: listArtifactsSchema,
+    run: listArtifacts,
+  }),
+  define({
+    name: INSPECT_ARTIFACT,
+    description: INSPECT_ARTIFACT_DESCRIPTION,
+    schema: inspectArtifactSchema,
+    run: inspectArtifact,
+  }),
+];
+
+type ArtifactToolSpecs = ReadonlyMap<string, ArtifactToolSpec>;
+
+const setOf = (create: ArtifactToolSpec, guide: ArtifactToolSpec): ArtifactToolSpecs =>
+  new Map([create, ...OTHERS, guide].map((spec) => [spec.definition.name, spec]));
+
+const PLAIN_SPECS = setOf(
+  define({
+    name: CREATE_ARTIFACT,
+    description: CREATE_ARTIFACT_DESCRIPTION,
+    schema: createArtifactSchema,
+    permissions: [Permissions.CREATE],
+    run: createArtifact,
+  }),
+  define({
+    name: ARTIFACT_GUIDE,
+    description: ARTIFACT_GUIDE_DESCRIPTION,
+    schema: artifactGuideSchema,
+    run: (_deps, _run, args) => artifactGuide(args),
+  }),
 );
+
+/** Where React artifacts can be built, a model is told of them. */
+const BUILT_SPECS = setOf(
+  define({
+    name: CREATE_ARTIFACT,
+    description: CREATE_BUILT_ARTIFACT_DESCRIPTION,
+    schema: createBuiltArtifactSchema,
+    permissions: [Permissions.CREATE],
+    run: createArtifact,
+  }),
+  define({
+    name: ARTIFACT_GUIDE,
+    description: ARTIFACT_GUIDE_DESCRIPTION,
+    schema: builtArtifactGuideSchema,
+    run: (_deps, _run, args) => artifactGuide(args),
+  }),
+);
+
+const specsFor = (config: AppConfig | undefined): ArtifactToolSpecs =>
+  buildSettingsOf(config).enabled ? BUILT_SPECS : PLAIN_SPECS;
+
+/** The tool that the model was offered, also if the setting has changed since. */
+const findOffered = (
+  name: string,
+  offered: LCTool | undefined,
+  config: AppConfig | undefined,
+): ArtifactToolSpec | undefined =>
+  [specsFor(config), BUILT_SPECS, PLAIN_SPECS]
+    .map((specs) => specs.get(name))
+    .find((spec) => spec !== undefined && spec.definition.description === offered?.description);
 
 /** Without an origin an artifact could be stored and never shown, so there are no tools. */
 export function isArtifactToolsConfigured(
@@ -137,7 +178,8 @@ export function isArtifactToolsConfigured(
   return exhibits?.enabled === true && Boolean(exhibits.origin?.url?.trim());
 }
 
-type RoleAccess = Pick<CheckAccessParams, 'req' | 'getRoleByName'> & {
+type RoleAccess = Pick<CheckAccessParams, 'getRoleByName'> & {
+  req?: object;
   user?: CheckAccessParams['user'] | null;
 };
 
@@ -173,9 +215,12 @@ async function isAllowed(
 export async function registerArtifactTools({
   toolRegistry,
   toolDefinitions = [],
+  config,
   logger,
   ...access
 }: RoleAccess & {
+  /** Decides about the kinds of artifact that are offered. */
+  config?: AppConfig;
   toolRegistry?: LCToolRegistry;
   toolDefinitions?: LCTool[];
   logger: ArtifactToolDeps['logger'];
@@ -188,7 +233,7 @@ export async function registerArtifactTools({
     getRoleByName: (...args) => (role ??= access.getRoleByName(...args)),
   };
   const offered = await Promise.all(
-    Array.from(SPECS.values(), async ({ definition, permissions }) => {
+    Array.from(specsFor(config).values(), async ({ definition, permissions }) => {
       const isTaken = taken.has(definition.name) || toolRegistry?.has(definition.name) === true;
       return !isTaken && (await isAllowed(shared, permissions, logger)) ? [definition] : [];
     }),
@@ -284,8 +329,8 @@ export function createArtifactToolResolver({
   channel?: ArtifactChannel;
 }) => ArtifactToolFactory | null {
   return ({ tool: name, req, agent, toolRegistry, channel }) => {
-    const spec = SPECS.get(name);
-    if (!spec || toolRegistry?.get(name)?.description !== spec.definition.description) {
+    const spec = findOffered(name, toolRegistry?.get(name), req?.config);
+    if (!spec) {
       return null;
     }
     return async () => {

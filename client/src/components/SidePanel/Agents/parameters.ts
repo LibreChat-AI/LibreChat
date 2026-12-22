@@ -36,6 +36,8 @@ export type ResolvedAgentParameterSettings = {
   parameterKeys: ReadonlySet<string>;
   /** The subset that gets a control. Model-hidden and role-gated parameters are absent. */
   visibleParameters: SettingDefinition[];
+  /** Whether the agent or endpoint config currently requests provider-native web search. */
+  nativeWebSearchRequested: boolean;
   schemaResolved: boolean;
 };
 
@@ -127,11 +129,32 @@ export function resolveAgentParameterSettings({
         !REASONING_PARAMETER_KEYS.has(param.key),
     );
 
+  const schemaResolved = defaultParams != null || overriddenParams != null;
+  const webSearchParam = parameters.find((param) => param.key === 'web_search');
+  const configWebSearch = resolvedEndpointsConfig[parameterEndpoint]?.nativeWebSearch;
+  let configuredWebSearch: boolean | undefined;
+  if (typeof configWebSearch === 'boolean') {
+    configuredWebSearch = configWebSearch;
+  } else if (model) {
+    configuredWebSearch = configWebSearch?.[model];
+  }
+  let nativeWebSearchRequested = webSearch === true && (webSearchParam != null || !schemaResolved);
+  if (webSearch === undefined && webSearchParam?.default === true) {
+    nativeWebSearchRequested = true;
+  }
+  if (typeof configuredWebSearch === 'boolean') {
+    nativeWebSearchRequested = configuredWebSearch;
+  }
+  if (dropParamsSet.has('web_search')) {
+    nativeWebSearchRequested = false;
+  }
+
   return {
-    schemaResolved: defaultParams != null || overriddenParams != null,
+    schemaResolved,
     parameters,
     parameterKeys,
     visibleParameters,
+    nativeWebSearchRequested,
   };
 }
 

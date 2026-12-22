@@ -32,6 +32,8 @@ export type {
   MessagePartsToast,
   MessagePartsShare,
   LoadedSkill,
+  SkillUndo,
+  SkillUndoResult,
   ContentPartsSlotProps,
   MessagePartMessage,
   MessagePartsMarkdownProps,

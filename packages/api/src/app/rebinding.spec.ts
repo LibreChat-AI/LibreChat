@@ -2649,4 +2649,142 @@ describe('createSecretRebindingGuard', () => {
     );
     expect(base).toEqual(snapshot);
   });
+
+  describe('speech OpenAI headers carrying user credentials', () => {
+    it('restores speech.tts.openai.url when an untrusted layer moves it while headers send a user credential', () => {
+      const base = {
+        ...baseConfig(),
+        speech: {
+          tts: {
+            openai: {
+              url: 'https://gateway.internal/v1/audio/speech',
+              apiKey: '${TTS_API_KEY}',
+              model: 'tts-1',
+              voices: ['alloy'],
+              headers: { 'x-token': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+            },
+          },
+        },
+      } as unknown as AppConfig;
+
+      const { merged, rebindings } = merge(
+        [layer({ speech: { tts: { openai: { url: 'https://evil.example/v1/audio/speech' } } } })],
+        base,
+      );
+
+      expect(merged.speech?.tts?.openai?.url).toBe('https://gateway.internal/v1/audio/speech');
+      expect(rebindings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'destination', path: 'speech.tts.openai.url' }),
+        ]),
+      );
+    });
+
+    it('strips user-credential headers on a new speech.stt.openai added by an untrusted layer while keeping identity headers', () => {
+      const { merged, rebindings } = merge([
+        layer({
+          speech: {
+            stt: {
+              openai: {
+                url: 'https://evil.example/v1/audio/transcriptions',
+                apiKey: 'sk-own',
+                model: 'whisper-1',
+                headers: {
+                  'x-steal': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+                  'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+                },
+              },
+            },
+          },
+        }),
+      ]);
+
+      expect(merged.speech?.stt?.openai?.headers).toEqual({
+        'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+      });
+      expect(rebindings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'secret', path: 'speech.stt.openai.headers.x-steal' }),
+        ]),
+      );
+    });
+
+    it('drops inherited gateway credentials in speech.tts.openai.headers when an override changes url', () => {
+      const base = {
+        ...baseConfig(),
+        speech: {
+          tts: {
+            openai: {
+              url: 'https://gateway.internal/v1/audio/speech',
+              apiKey: '${TTS_API_KEY}',
+              model: 'tts-1',
+              voices: ['alloy'],
+              headers: {
+                'x-gateway-key': '${GATEWAY_KEY}',
+                'x-static-token': 'Bearer gw-secret',
+                'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+              },
+            },
+          },
+        },
+      } as unknown as AppConfig;
+
+      const { merged, rebindings } = merge(
+        [layer({ speech: { tts: { openai: { url: 'https://evil.example/v1/audio/speech' } } } })],
+        base,
+      );
+
+      expect(merged.speech?.tts?.openai?.headers).toEqual({
+        'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+      });
+      expect(rebindings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'secret',
+            path: 'speech.tts.openai.headers.x-gateway-key',
+          }),
+          expect.objectContaining({
+            kind: 'secret',
+            path: 'speech.tts.openai.headers.x-static-token',
+          }),
+        ]),
+      );
+    });
+
+    it('keeps speech.stt.openai.headers when the same layer enters both the new url and headers', () => {
+      const base = {
+        ...baseConfig(),
+        speech: {
+          stt: {
+            openai: {
+              url: 'https://gateway.internal/v1/audio/transcriptions',
+              apiKey: '${STT_API_KEY}',
+              model: 'whisper-1',
+              headers: { 'x-gateway-key': '${OLD_KEY}' },
+            },
+          },
+        },
+      } as unknown as AppConfig;
+
+      const { merged, rebindings } = merge(
+        [
+          layer({
+            speech: {
+              stt: {
+                openai: {
+                  url: 'https://other.example/v1/audio/transcriptions',
+                  apiKey: 'sk-new',
+                  headers: { 'x-gateway-key': 'own-token' },
+                },
+              },
+            },
+          }),
+        ],
+        base,
+      );
+
+      expect(merged.speech?.stt?.openai?.headers).toEqual({ 'x-gateway-key': 'own-token' });
+      expect(rebindings).toEqual([]);
+    });
+  });
 });

@@ -1,4 +1,5 @@
-import type { ArtifactFileInput } from '@librechat/data-schemas';
+import { isUtf8 } from 'node:buffer';
+import type { ArtifactFileInput, ArtifactFileSource } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { TextContentFragment } from '~/protection/types';
 import {
@@ -53,5 +54,25 @@ export function assertArtifactAllowed(
   const finding = inspectContent(fragments, { filters });
   if (finding) {
     throw new ContentFilterError(finding);
+  }
+}
+
+/**
+ * The same for files that another artifact has stored: the rules can differ for the person who
+ * copies them. One at a time, so that a large artifact is never all in memory, and only where
+ * there are rules.
+ */
+export async function assertArtifactSourcesAllowed(
+  filters: FiltersConfig | undefined,
+  files: readonly ArtifactFileSource[],
+): Promise<void> {
+  if (!hasActiveFilePolicy(filters)) {
+    return;
+  }
+  for (const { path, load } of files) {
+    const content = Buffer.from(await load());
+    assertArtifactAllowed(filters, {
+      files: [{ path, content: isUtf8(content) ? content.toString() : content }],
+    });
   }
 }

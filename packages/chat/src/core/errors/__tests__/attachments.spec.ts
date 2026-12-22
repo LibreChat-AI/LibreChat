@@ -27,6 +27,10 @@ describe('isAttachmentError', () => {
       }),
     ],
     ['an unrestorable file', JSON.stringify({ type: ErrorTypes.RESOURCE_RECOVERY_REQUIRED })],
+    [
+      'an unextracted Code Interpreter spreadsheet',
+      JSON.stringify({ code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE }),
+    ],
     ['an over-long prompt', 'An error occurred while processing the request: prompt is too long'],
     ['a typed input length error', JSON.stringify({ type: ErrorTypes.INPUT_LENGTH, info: '9/5' })],
     [

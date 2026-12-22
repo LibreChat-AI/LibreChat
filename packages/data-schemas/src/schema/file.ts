@@ -1,6 +1,10 @@
 import mongoose, { Schema } from 'mongoose';
 import { FileContext, FileSources } from 'librechat-data-provider';
-import type { RunFileProvenance, CodeOutputProvenance } from 'librechat-data-provider';
+import type {
+  CodeOutputProvenance,
+  MCPFileTransferMetadata,
+  RunFileProvenance,
+} from 'librechat-data-provider';
 import type { IMongoFile } from '~/types';
 import { codeEnvRefMapSchema, codeEnvRefSchema } from './codeEnvRef';
 
@@ -27,6 +31,17 @@ const codeOutputProvenanceSchema = new Schema<CodeOutputProvenance>(
   { _id: false },
 );
 
+const mcpFileTransferProvenanceSchema = new Schema<MCPFileTransferMetadata>(
+  {
+    serverName: { type: String, required: true },
+    toolName: { type: String, required: true },
+    uri: { type: String },
+    sha256: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
+    sandboxFilename: { type: String },
+  },
+  { _id: false },
+);
+
 const file: Schema<IMongoFile> = new Schema(
   {
     user: {
@@ -49,6 +64,8 @@ const file: Schema<IMongoFile> = new Schema(
       index: true,
       required: true,
     },
+    importDigest: { type: String, select: false },
+    importShared: { type: Boolean, select: false },
     temp_file_id: {
       type: String,
     },
@@ -165,6 +182,10 @@ const file: Schema<IMongoFile> = new Schema(
     height: Number,
     metadata: {
       codeOutput: { type: codeOutputProvenanceSchema, default: undefined },
+      mcpFileTransfer: {
+        type: mcpFileTransferProvenanceSchema,
+        default: undefined,
+      },
       runFile: {
         type: runFileProvenanceSchema,
         default: undefined,
@@ -282,6 +303,10 @@ const file: Schema<IMongoFile> = new Schema(
 
 file.index({ expiredAt: 1 });
 file.index(
+  { user: 1, tenantId: 1, importDigest: 1 },
+  { partialFilterExpression: { importDigest: { $type: 'string' } } },
+);
+file.index(
   { user: 1, tenantId: 1, context: 1, _id: -1 },
   { name: 'project_file_picker', partialFilterExpression: { embedded: true } },
 );
@@ -301,6 +326,11 @@ file.index(
   { partialFilterExpression: { originalName: { $type: 'string' } } },
 );
 file.index({ createdAt: 1, updatedAt: 1 });
+/** The private image route finds an owner's record by its stored URL on every view. */
+file.index(
+  { user: 1, filepath: 1 },
+  { partialFilterExpression: { source: FileSources.azure_blob } },
+);
 file.index(
   { filename: 1, conversationId: 1, context: 1, tenantId: 1 },
   { unique: true, partialFilterExpression: { context: FileContext.execute_code } },

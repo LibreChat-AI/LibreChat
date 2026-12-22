@@ -8,6 +8,7 @@ import {
   WORKSPACE_QUARANTINED_NOTICE,
   isActionTool,
   isArtifactLocked,
+  isArtifactIncluded,
   imageGenTools,
   hasToolCallErrorPrefix,
   stripToolCallErrorPrefix,
@@ -163,6 +164,7 @@ const renderFileAuthoring =
       runStepStatus={toolCall.runStepStatus}
       attachments={attachments}
       hideAttachments={hideAttachments}
+      skillLearning={toolCall.skillLearning}
       onExpand={onToolExpand}
     />
   );
@@ -188,7 +190,7 @@ const orLocked =
   (render: ToolRenderer): ToolRenderer =>
   (props) => {
     const { name = '', output, progress, runStepStatus } = props.toolCall;
-    return isArtifactLocked(output) ? (
+    return isArtifactLocked(output) || isArtifactIncluded(output) ? (
       <LockedArtifact
         name={name}
         output={output ?? ''}

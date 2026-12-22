@@ -39,6 +39,7 @@ type ErasureMethods = Pick<
   | 'deleteAllUserMemories'
   | 'deleteUserPrompts'
   | 'deleteUserSkills'
+  | 'scrubSkillRevisionUser'
   | 'deleteUserArtifacts'
   | 'findUserErasableMCPServers'
   | 'deleteMCPServersWithAcl'
@@ -47,6 +48,7 @@ type ErasureMethods = Pick<
   | 'findMCPServerViewerUserIds'
   | 'deleteActions'
   | 'deleteTokens'
+  | 'deleteUserIntegrationAccounts'
   | 'removeUserFromAllGroups'
   | 'deleteAclEntries'
   | 'deleteSchedulesByUser'
@@ -166,9 +168,12 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
+  /** Unsets the user on skill revisions of skills that outlive them; the rest go with their skill. */
+  scrubSkillRevisionUser: DeleteUserRecords;
   deleteUserArtifacts: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
   deleteTokens(filter: { userId: string }): Promise<unknown>;
+  deleteUserIntegrationAccounts?(userId: string, tenantId?: string): Promise<unknown>;
   /** `tenantId` evicts the member's tenant-scoped group cache key outside its tenant context. */
   removeUserFromAllGroups(userId: string, tenantId?: string): Promise<unknown>;
   deleteSchedulesByUser: DeleteUserRecords;
@@ -591,9 +596,11 @@ async function runErasure<File extends ErasureSnapshot>(
   await ownership.deleteAllAgentApiKeys(userId);
   await deps.deleteUserPrompts(userId);
   await deps.deleteUserSkills(userId);
+  await deps.scrubSkillRevisionUser(userId);
   await deps.deleteUserArtifacts(userId);
   await deleteUserMCPServers(userId, deps, tenantId);
   await deps.deleteActions({ user: userId });
+  await deps.deleteUserIntegrationAccounts?.(userId, tenantId);
   await deps.deleteTokens({ userId });
   await deps.removeUserFromAllGroups(userId, tenantId);
   /** Before the access entries, so a failure in between leaves no usable connection unowned. */

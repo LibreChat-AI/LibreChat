@@ -6,6 +6,7 @@ import {
   isArtifactLocked,
   parseLockedOutcome,
   parseArtifactResult,
+  resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type {
   PartMetadata,
@@ -136,9 +137,11 @@ export function publishedBy(
 /** The call that a part holds, if it is one that publishes or reads an artifact. */
 function artifactCallOf(part: StoredContentPart | undefined) {
   const call = part?.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
-  const isOne =
-    call && 'name' in call && (isArtifactWriter(call.name) || call.name === READ_ARTIFACT);
-  return isOne ? call : undefined;
+  if (!call || !('name' in call)) {
+    return undefined;
+  }
+  const display = resolveDisplayToolCall(call);
+  return isArtifactWriter(display.name) || display.name === READ_ARTIFACT ? display : undefined;
 }
 
 function writerOf(part: StoredContentPart | undefined) {
@@ -271,6 +274,11 @@ export function parseDraft(args: string): ArtifactDraft {
   const kind = parseJsonField(head, 'kind');
   const entry = parseJsonField(head, 'entry');
   const files = parseFileChanges(args);
+  /** Its files are shown as text, so the one being written is the one to look at. */
+  if (kind === 'react') {
+    const { path, content = '' } = files[files.length - 1] ?? {};
+    return { title: parseJsonField(head, 'title') || undefined, kind, path, content };
+  }
   /** The same choice as when it is saved, except that the files after this one are not known. */
   const isFirst = ({ path }: ArtifactFileChange): boolean => {
     if (entry) {

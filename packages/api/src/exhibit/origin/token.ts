@@ -16,6 +16,8 @@ const KEY_LABEL = 'librechat:exhibit:view:v2';
 
 /** Marks the content of an address for a public link. Servers that do not know it refuse it. */
 const LINK_MARK = 'link';
+/** And that of one for a shared chat. */
+const CHAT_MARK = 'chat';
 
 interface VersionGrant {
   artifactId: string;
@@ -41,7 +43,18 @@ export interface LinkGrant extends VersionGrant {
   newest: boolean;
 }
 
-export type ViewGrant = PersonGrant | LinkGrant;
+/** Someone who has an account, at the time an address was made for them. */
+export type Reader = Pick<PersonGrant, 'userId' | 'credentials' | 'tenantId'>;
+
+/** Or whoever may read a shared chat reads a version that was shared with it. */
+export interface ChatGrant extends VersionGrant {
+  /** Whether the link of the chat still works, and includes this version, is asked again. */
+  shareId: string;
+  /** Who reads the chat, perhaps in another tenant. Missing for a visitor without an account. */
+  reader?: Reader;
+}
+
+export type ViewGrant = PersonGrant | LinkGrant | ChatGrant;
 
 export interface SignedView {
   token: string;
@@ -66,6 +79,11 @@ interface Opened {
 
 const contentOf = (grant: ViewGrant, expires: number): unknown[] => {
   const { artifactId, version, tenantId = null } = grant;
+  if ('shareId' in grant) {
+    const { shareId, reader } = grant;
+    const who = reader ? [reader.userId, reader.credentials, reader.tenantId ?? null] : null;
+    return [CHAT_MARK, shareId, who, artifactId, version, expires, tenantId];
+  }
   return 'linkId' in grant
     ? [
         LINK_MARK,
@@ -106,6 +124,27 @@ function parseLinkGrant([, linkId, revision, newest, ...rest]: unknown[]): Opene
   return { grant: { linkId, revision, newest, ...shown.to }, expires: shown.expires };
 }
 
+function parseReader(value: unknown): Reader | undefined {
+  const [userId, credentials, tenantId]: unknown[] = Array.isArray(value) ? value : [];
+  if (
+    typeof userId !== 'string' ||
+    typeof credentials !== 'number' ||
+    (tenantId !== null && typeof tenantId !== 'string')
+  ) {
+    return undefined;
+  }
+  return { userId, credentials, ...(tenantId !== null && { tenantId }) };
+}
+
+function parseChatGrant([, shareId, who, ...rest]: unknown[]): Opened | undefined {
+  const shown = parseVersion(rest);
+  const reader = parseReader(who);
+  if (!shown || typeof shareId !== 'string' || (who !== null && !reader)) {
+    return undefined;
+  }
+  return { grant: { shareId, ...(reader && { reader }), ...shown.to }, expires: shown.expires };
+}
+
 function parsePersonGrant(value: unknown[]): Opened | undefined {
   const shown = parseVersion(value);
   const [userId, credentials] = value.slice(4);
@@ -120,14 +159,19 @@ function parseContent(payload: Buffer): Opened | undefined {
   if (!Array.isArray(value)) {
     return undefined;
   }
-  /** The second place of the other form is a number, whatever the artifact is called. */
-  const isLink = value[0] === LINK_MARK && typeof value[1] === 'string';
-  return isLink ? parseLinkGrant(value) : parsePersonGrant(value);
+  /** The second place of a person's form is a number, whatever the artifact is called. */
+  if (typeof value[1] !== 'string') {
+    return parsePersonGrant(value);
+  }
+  if (value[0] === CHAT_MARK) {
+    return parseChatGrant(value);
+  }
+  return value[0] === LINK_MARK ? parseLinkGrant(value) : undefined;
 }
 
 /**
  * Signs the addresses that artifact content is loaded from. The frame that loads it has no
- * session, so the address says which person or link it was made for. Nothing is stored: every
+ * session, so the address says which person, link or shared chat it was made for. Nothing is stored: every
  * replica derives the same keys.
  *
  * The artifact can read its own address and must not learn who looks at it, or which link was

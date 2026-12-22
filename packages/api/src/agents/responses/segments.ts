@@ -1,19 +1,79 @@
 import type { Response, Usage, UsageTotals, OutputItem } from './types';
 import type { ResponseAggregator } from './service';
+import { responsePrivateReasoning, responseToolRound } from './types';
 import { composeResponseReasoning } from './projectionState';
 import { combineResponseAccounting } from './accounting';
-import { responseToolRound } from './types';
+import { joinAnswer } from '~/agents/remote/preview';
 
-/** The answer text of a Response: its assistant `output_text` items, joined as they stand. */
+/** The answer text of a Response: each assistant message, which a tool call ends, is a paragraph. */
 export function responseOutputText(response: Pick<Response, 'output'>): string {
   let text = '';
   for (const item of response.output) {
     if (item.type !== 'message' || item.role !== 'assistant') continue;
+    let segment = '';
     for (const content of item.content) {
-      if (content.type === 'output_text') text += content.text;
+      if (content.type === 'output_text') segment += content.text;
     }
+    text = joinAnswer(text, segment);
   }
   return text;
+}
+
+/** Leaves out the calls without a result, so no caller takes one for a call to run.
+ *  `finished`: the calls that had a result when a Stop arrived. The SDK answers the ones it
+ *  interrupts with an error text of its own, which is not a result. */
+export function withoutOpenCalls(
+  output: OutputItem[],
+  finished?: ReadonlySet<string>,
+): OutputItem[] {
+  const answered = new Set<string>();
+  for (const item of output)
+    if (item.type === 'function_call_output' && finished?.has(item.call_id) !== false)
+      answered.add(item.call_id);
+  return output.filter(
+    (item) =>
+      (item.type !== 'function_call' && item.type !== 'function_call_output') ||
+      answered.has(item.call_id),
+  );
+}
+
+/** What a stopped run leaves behind: its text and finished calls, the item it was cut in marked
+ *  `incomplete`. */
+export function stoppedOutput(output: OutputItem[], finished?: ReadonlySet<string>): OutputItem[] {
+  const last = output[output.length - 1];
+  return withoutOpenCalls(output, finished).flatMap((item): OutputItem[] => {
+    if (item.type === 'function_call' || item.type === 'function_call_output') return [item];
+    if (item.type === 'message' && item.content.length === 0) return [];
+    return [item === last ? { ...item, status: 'incomplete' } : item];
+  });
+}
+
+/** A response as a Stop ends it, with the output it left behind. Private reasoning is dropped: it
+ *  belongs to calls that may be gone. */
+export function stoppedResponse(
+  response: Response,
+  output: OutputItem[],
+): Response & { status: 'cancelled' } {
+  return {
+    ...response,
+    output,
+    status: 'cancelled',
+    completed_at: Math.floor(Date.now() / 1000),
+    required_action: undefined,
+    error: null,
+    [responsePrivateReasoning]: undefined,
+  };
+}
+
+/** The output a run had saved when it paused, for a run that is stopped instead of resumed. */
+export function pausedOutput(partialResponseJSON: string | undefined): OutputItem[] {
+  if (!partialResponseJSON) return [];
+  try {
+    const partial: Partial<Response> | null = JSON.parse(partialResponseJSON);
+    return Array.isArray(partial?.output) ? stoppedOutput(partial.output) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Restore tool state only; prior text/reasoning and item IDs remain immutable in the saved prefix. */

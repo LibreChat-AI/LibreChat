@@ -112,6 +112,12 @@ export interface MCPOAuthFlowMetadata extends FlowMetadata {
    * parameters as the authorization request that produced the code.
    */
   sendResourceParameter?: boolean;
+  /**
+   * True when `oauth.skip_offline_access_consent_prompt` opted this server out of the
+   * SDK-injected `prompt=consent` parameter on `/authorize`. Captured at flow initiation
+   * so pending flows are not replayed after the operator flips the setting.
+   */
+  skipOfflineAccessConsentPrompt?: boolean;
 }
 
 export interface MCPOAuthTokens extends OAuthTokens {
@@ -135,4 +141,6 @@ export interface MCPOAuthTokens extends OAuthTokens {
 export interface ExtendedOAuthTokens extends OAuthTokens {
   /** Refresh token expiry in seconds (non-standard, some providers include this) */
   refresh_token_expires_in?: number;
+  /** Keycloak's name for `refresh_token_expires_in`; `0` means the refresh token has no expiry */
+  refresh_expires_in?: number;
 }

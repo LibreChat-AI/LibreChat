@@ -17,7 +17,7 @@ import {
 const MCP_SERVER_NAME = 'e2e-oauth';
 const MCP_SERVER_TOOL_ID = `sys__server__sys_mcp_${MCP_SERVER_NAME}`;
 const MCP_TOOL_ID = `echo_mcp_${MCP_SERVER_NAME}`;
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SIGN_IN_BUTTON = /Sign-in to E2E OAuth/i;
 
 type GenerationStatus = {
   active?: boolean;

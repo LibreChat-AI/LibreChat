@@ -3,7 +3,6 @@ import type { Page } from '@playwright/test';
 import { clickHouseTheme } from '../../../../packages/client/src/theme/themes/clickhouse';
 import { darkTheme } from '../../../../packages/data-provider/src/themes/dark';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint, sendMessage } from '../helpers';
-import { openAgentBuilder } from '../agents.helpers';
 import { themeValue } from './style.helpers';
 
 /**
@@ -193,32 +192,6 @@ test.describe('form control outline', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'legacy-medium-outline');
     expect(await themeValue(page, '--border-control')).toBe('70 90 110');
     expect((await outlineAgainstSurface(page)).border).toBe('rgb(70, 90, 110)');
-  });
-
-  test('the empty tools card edge sits one step above the field outline @scenario:empty-tools-card-edge-steps-above-field-outline', async ({
-    page,
-  }) => {
-    await installAppearance(page, 'dark');
-    let form = await openAgentBuilder(page);
-    const createNew = form.getByRole('button', { name: 'Create New Agent' });
-    if (await createNew.isVisible().catch(() => false)) {
-      await createNew.click();
-      form = page.getByRole('form', { name: 'Agent configuration form' });
-    }
-
-    const emptyTools = form.getByRole('button', { name: /No tools yet/ });
-    await expect(emptyTools).toBeVisible();
-    const medium = await themeValue(page, '--border-medium');
-    const edge = await emptyTools.evaluate((node) => {
-      const style = getComputedStyle(node);
-      return { color: style.borderTopColor, style: style.borderTopStyle };
-    });
-    const field = await form
-      .getByRole('textbox', { name: 'Agent name' })
-      .evaluate((node) => getComputedStyle(node).borderTopColor);
-
-    expect(edge).toEqual({ color: `rgb(${medium.split(/\s+/).join(', ')})`, style: 'dashed' });
-    expect(field).not.toBe(edge.color);
   });
 
   test('a custom theme without the control role keeps the outline it drew @scenario:custom-theme-keeps-its-control-outline', async ({

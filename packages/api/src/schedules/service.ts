@@ -209,11 +209,17 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   ) => Promise<ScheduleProviderOwner | null>;
   /** Whether this user's account deletion has begun. Fail-closed (unknown == true). */
   isUserDeleting: (userId: string) => Promise<boolean>;
+  /** Told when a schedule stops because its owner lost the permission. */
+  onAccessLost?: (userId: string) => Promise<void>;
+  /** Whether this user's stored sign-in must be renewed before a schedule may run for them. */
+  isSignInRequired?: (userId: string) => Promise<boolean>;
   /** Shared durable trigger admission from the merged agent-trigger service. */
   enqueueAgentTrigger: ScheduleEngineDeps['enqueueTrigger'];
   /** Reads a durable trigger delivery by key from the merged agent-trigger service, for
    *  reconciliation's live-vs-dead delivery check. */
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
+  /** Returns true once process shutdown has started, refusing new fallback sweeps. */
+  isShuttingDown?: () => boolean;
 }
 
 export interface SchedulesService extends ScheduleExecutionMethods {
@@ -1011,6 +1017,8 @@ export function createSchedulesService(
     // The HTTP gate's own check, over this service's config reader, so a fire resolves the
     // owner's effective `modalAcceptance` exactly as their requests do.
     isTermsBlocked: createTermsBlockCheck({ getAppConfig: deps.getAppConfig }),
+    onAccessLost: async ({ id }) => deps.onAccessLost?.(id),
+    isSignInRequired: async ({ id }) => (await deps.isSignInRequired?.(id)) === true,
     isGloballyDisabled: async () => {
       // Env first: an incident lever that must work even if the DB/config plane is the
       // thing failing (a kill switch that needs a healthy DB is the one that fails when
@@ -1038,6 +1046,7 @@ export function createSchedulesService(
   };
 
   let engine: ReturnType<typeof startScheduleEngine> | undefined;
+  let engineInit: Promise<ReturnType<typeof startScheduleEngine> | undefined> | undefined;
   let erasureSweep: ReturnType<typeof startScheduleErasureSweep> | undefined;
 
   /**
@@ -1053,6 +1062,7 @@ export function createSchedulesService(
     }
     erasureSweep = startScheduleErasureSweep({
       idleCeilingMs: options.idleCeilingMs,
+      isShuttingDown: deps.isShuttingDown ?? isShutdownInProgress,
       methods,
       getJobStatus: engineDeps.getJobStatus,
       // Positive-evidence delivery convergence: a dead delivery settles its reservation
@@ -1080,58 +1090,81 @@ export function createSchedulesService(
     erasureSweep?.hint();
   }
 
-  async function initializeScheduleEngine(
+  function initializeScheduleEngine(
     options: ScheduleLoopOptions = {},
   ): Promise<ReturnType<typeof startScheduleEngine> | undefined> {
     if (engine != null) {
+      return Promise.resolve(engine);
+    }
+    if (engineInit != null) {
+      return engineInit;
+    }
+    const init = (async (): Promise<ReturnType<typeof startScheduleEngine> | undefined> => {
+      // Always arm. The engine owns BOTH firing and reconciliation, and reconciliation must
+      // run even while firing is stopped: a previous process can leave `started` rows and
+      // preserved terminal jobs that would otherwise never settle until scheduling is
+      // re-enabled. Firing is gated separately — runTick refuses to claim while globally
+      // disabled, and getLimits reports disabled to the write handlers and the fire path —
+      // so "off" still means nothing fires, without stranding prior state.
+      // Deliberately not gated on the base config either: schedules can be enabled for a
+      // role/user/tenant while the base YAML stays default-off.
+      // Explicitly build the Schedule/ScheduleRun indexes first — the unique
+      // idempotency index and TTL retention index would otherwise never exist when
+      // MONGO_AUTO_INDEX is disabled (the production default). If this fails the
+      // unique {scheduleId, scheduledFor} guard may be absent, so leave the engine
+      // DISABLED rather than firing without duplicate protection — the app still
+      // runs; schedules simply don't fire until an operator resolves the index.
+      if (!isTopologySafeToArm()) {
+        logger.error(
+          "[schedules] scheduler NOT started: this process cannot see other replicas' generations. " +
+            'The job store is process-local (Redis is off), but nothing here proves this is the only ' +
+            'replica — and the standard server arms the scheduler in EVERY replica. A peer would ' +
+            'reconcile runs whose jobs it cannot see, eventually marking a still-running generation ' +
+            'interrupted and releasing its capacity, and deletions routed elsewhere could not abort ' +
+            'the generation at all. Enable a shared stream store (USE_REDIS_STREAMS), or set ' +
+            'SCHEDULES_SINGLE_PROCESS=true to assert this deployment runs exactly one replica. ' +
+            'Schedule writes are refused (503) until then.',
+        );
+        startErasureFallback(options);
+        return undefined;
+      }
+      try {
+        await runAsSystem(() => methods.ensureScheduleIndexes());
+      } catch (err) {
+        logger.error(
+          '[schedules] index creation failed — scheduler NOT started (fires need the unique idempotency index):',
+          err,
+        );
+        startErasureFallback(options);
+        return undefined;
+      }
+      if (erasureSweep != null) {
+        // A later successful arm supersedes the fallback: drain it before the engine's
+        // reconcile pass takes over erasure so both never overlap.
+        const previous = erasureSweep;
+        erasureSweep = undefined;
+        await previous.stop();
+      }
+      if ((deps.isShuttingDown ?? isShutdownInProgress)()) {
+        return undefined;
+      }
+      engine = startScheduleEngine(engineDeps);
       return engine;
-    }
-    // Always arm. The engine owns BOTH firing and reconciliation, and reconciliation must
-    // run even while firing is stopped: a previous process can leave `started` rows and
-    // preserved terminal jobs that would otherwise never settle until scheduling is
-    // re-enabled. Firing is gated separately — runTick refuses to claim while globally
-    // disabled, and getLimits reports disabled to the write handlers and the fire path —
-    // so "off" still means nothing fires, without stranding prior state.
-    // Deliberately not gated on the base config either: schedules can be enabled for a
-    // role/user/tenant while the base YAML stays default-off.
-    // Explicitly build the Schedule/ScheduleRun indexes first — the unique
-    // idempotency index and TTL retention index would otherwise never exist when
-    // MONGO_AUTO_INDEX is disabled (the production default). If this fails the
-    // unique {scheduleId, scheduledFor} guard may be absent, so leave the engine
-    // DISABLED rather than firing without duplicate protection — the app still
-    // runs; schedules simply don't fire until an operator resolves the index.
-    if (!isTopologySafeToArm()) {
-      logger.error(
-        "[schedules] scheduler NOT started: this process cannot see other replicas' generations. " +
-          'The job store is process-local (Redis is off), but nothing here proves this is the only ' +
-          'replica — and the standard server arms the scheduler in EVERY replica. A peer would ' +
-          'reconcile runs whose jobs it cannot see, eventually marking a still-running generation ' +
-          'interrupted and releasing its capacity, and deletions routed elsewhere could not abort ' +
-          'the generation at all. Enable a shared stream store (USE_REDIS_STREAMS), or set ' +
-          'SCHEDULES_SINGLE_PROCESS=true to assert this deployment runs exactly one replica. ' +
-          'Schedule writes are refused (503) until then.',
-      );
-      startErasureFallback(options);
-      return undefined;
-    }
-    try {
-      await runAsSystem(() => methods.ensureScheduleIndexes());
-    } catch (err) {
-      logger.error(
-        '[schedules] index creation failed — scheduler NOT started (fires need the unique idempotency index):',
-        err,
-      );
-      startErasureFallback(options);
-      return undefined;
-    }
-    engine = startScheduleEngine(engineDeps);
-    if (erasureSweep != null) {
-      // A later successful arm supersedes the fallback: the engine's reconcile pass
-      // owns erasure from here.
-      erasureSweep.stop();
-      erasureSweep = undefined;
-    }
-    return engine;
+    })();
+    engineInit = init;
+    void init.then(
+      (armed) => {
+        if (armed == null && engineInit === init) {
+          engineInit = undefined;
+        }
+      },
+      () => {
+        if (engineInit === init) {
+          engineInit = undefined;
+        }
+      },
+    );
+    return init;
   }
 
   /**

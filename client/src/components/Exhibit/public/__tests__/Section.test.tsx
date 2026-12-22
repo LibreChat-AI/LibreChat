@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { TArtifactError, TArtifactLink } from 'librechat-data-provider';
+import type { TArtifactKind, TArtifactError, TArtifactLink } from 'librechat-data-provider';
 import { PublicLinksContext } from '../offer';
 import Section from '../Section';
 
@@ -47,11 +47,11 @@ const failure = (status: number, error: TArtifactError['error']): AxiosError => 
   return new AxiosError('failed', String(status), config, undefined, response);
 };
 
-function show({ offered = true }: { offered?: boolean } = {}) {
+function show({ kind = 'html', offered = true }: { kind?: TArtifactKind; offered?: boolean } = {}) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <PublicLinksContext.Provider value={offered}>
-        <Section artifactId="one" shown={3} />
+        <Section artifactId="one" kind={kind} shown={3} />
       </PublicLinksContext.Provider>
     </QueryClientProvider>,
   );
@@ -98,6 +98,12 @@ it('lets a sharer whose role may not make links see and withdraw one that exists
   await userEvent.click(within(asked).getByRole('button', { name: 'Withdraw' }));
   await waitFor(() => expect(withdraw).toHaveBeenCalledTimes(1));
   expect(save).not.toHaveBeenCalled();
+});
+
+it('says that the source code of a React artifact is not given out', async () => {
+  show({ kind: 'react' });
+  expect(await screen.findByText(/the finished page, not its source code/)).toBeInTheDocument();
+  expect(screen.queryByText(/can see all files/)).not.toBeInTheDocument();
 });
 
 it('makes a link for the version on screen unless the newest is chosen', async () => {

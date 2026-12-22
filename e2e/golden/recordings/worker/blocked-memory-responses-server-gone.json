@@ -1,0 +1,54 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "mcp_unavailable",
+          "message": "An MCP server this agent needs is not ready.",
+          "param": null,
+          "type": "server_error"
+        },
+        "mcp": [
+          {
+            "agentId": "<agent main>",
+            "server": "gone",
+            "status": "mcp_unavailable"
+          }
+        ]
+      },
+      "status": 503,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "mcp": [
+          {
+            "agentId": "<agent main>",
+            "server": "gone",
+            "status": "mcp_unavailable"
+          }
+        ],
+        "outputTokens": 0,
+        "reason": "mcp_unavailable",
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

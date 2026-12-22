@@ -35,6 +35,11 @@ import {
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
+  resolveSkillLearningConfig,
+  resolveMCPFileTransferPolicy,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_FILES,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES,
   DEFAULT_MODEL_FETCH_TIMEOUT_MS,
   MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
@@ -43,6 +48,8 @@ import {
   resolveEndpointType,
   webSearchSchema,
   isSafeLinkUrl,
+  DEFAULT_CHANNEL_GATEWAY_POLICY,
+  channelGatewayWirePolicySchema,
 } from './config';
 
 describe('stream runtime reconciliation', () => {
@@ -785,6 +792,45 @@ describe('ask user retained answers', () => {
   });
 });
 
+describe('skill learning configuration', () => {
+  it('is off, with the planned limits, until an operator sets it', () => {
+    expect(agentsEndpointSchema.parse({}).skills).toBeUndefined();
+    expect(resolveSkillLearningConfig(undefined)).toEqual({
+      enabled: false,
+      maxMode: 'review',
+      requireReviewForModelEdits: false,
+      maxAutomaticEditsPerTurn: 2,
+      maxAutomaticEditsPerSkillPerDay: 5,
+      maxGrowthChars: 2000,
+      trustedTools: [],
+      revisions: { retentionDays: 90, maxPerSkill: 20 },
+    });
+  });
+
+  it('keeps what the operator sets, defaults the rest, and takes no ceiling of off', () => {
+    const { skills } = agentsEndpointSchema.parse({
+      skills: {
+        learning: {
+          enabled: true,
+          maxMode: 'review',
+          trustedTools: ['internal_search'],
+          revisions: { maxPerSkill: 5 },
+        },
+      },
+    });
+    expect(resolveSkillLearningConfig(skills?.learning)).toMatchObject({
+      enabled: true,
+      maxMode: 'review',
+      maxAutomaticEditsPerTurn: 2,
+      trustedTools: ['internal_search'],
+      revisions: { retentionDays: 90, maxPerSkill: 5 },
+    });
+    expect(
+      agentsEndpointSchema.safeParse({ skills: { learning: { maxMode: 'off' } } }).success,
+    ).toBe(false);
+  });
+});
+
 describe('passkey enrollment config', () => {
   it('ships a per-account cap a deployment can raise or lower', () => {
     expect(configSchema.parse({ version: '1.0' }).passkeys).toEqual({});
@@ -892,6 +938,7 @@ describe('Chat Projects config', () => {
       maxFiles: 50,
       maxInstructionsLength: 16000,
       maxDescriptionLength: 1000,
+      maxSharedProjects: 100,
     });
 
     const configured = configSchema.parse({
@@ -900,12 +947,14 @@ describe('Chat Projects config', () => {
         maxFiles: 75,
         maxInstructionsLength: 24000,
         maxDescriptionLength: 2000,
+        maxSharedProjects: 200,
       },
     });
     expect(configured.projects).toEqual({
       maxFiles: 75,
       maxInstructionsLength: 24000,
       maxDescriptionLength: 2000,
+      maxSharedProjects: 200,
     });
   });
 });
@@ -3543,6 +3592,43 @@ describe('MCP Apps configuration', () => {
     ).toEqual({ resourcesPerMinute: 2, toolCallsPerMinute: 3 });
   });
 
+  it('defaults mcpSettings.fileTransfer to disabled and applies per-server narrowing', () => {
+    expect(configSchema.parse({ version: '1.2.1' }).mcpSettings?.fileTransfer).toBeUndefined();
+    expect(
+      configSchema.parse({ version: '1.2.1', mcpSettings: { fileTransfer: {} } }).mcpSettings
+        ?.fileTransfer,
+    ).toEqual({
+      enabled: false,
+      maxFiles: DEFAULT_MCP_FILE_TRANSFER_MAX_FILES,
+      maxFileBytes: DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES,
+      maxTotalBytes: DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES,
+    });
+
+    expect(resolveMCPFileTransferPolicy(undefined, { enabled: true }).enabled).toBe(false);
+    expect(resolveMCPFileTransferPolicy({ enabled: true }, { enabled: false }).enabled).toBe(false);
+    expect(
+      resolveMCPFileTransferPolicy(
+        {
+          enabled: true,
+          maxFiles: 4,
+          maxFileBytes: 1024,
+          maxTotalBytes: 4096,
+          allowedMimeTypes: ['Application/PDF; charset=binary', 'text/csv'],
+        },
+        {
+          enabled: true,
+          allowedMimeTypes: ['application/pdf', 'application/zip'],
+        },
+      ),
+    ).toEqual({
+      enabled: true,
+      maxFiles: 4,
+      maxFileBytes: 1024,
+      maxTotalBytes: 4096,
+      allowedMimeTypes: ['application/pdf'],
+    });
+  });
+
   it.each([0, -1, 1.5])('rejects invalid App resource request limits: %s', (value) => {
     expect(
       configSchema.safeParse({
@@ -3657,7 +3743,12 @@ describe('interface theme config', () => {
   });
 
   it('accepts the ceilings and rejects values above them', () => {
-    const atCeiling = { maxFiles: 500, maxInstructionsLength: 200000, maxDescriptionLength: 10000 };
+    const atCeiling = {
+      maxFiles: 500,
+      maxInstructionsLength: 200000,
+      maxDescriptionLength: 10000,
+      maxSharedProjects: 1000,
+    };
     expect(chatProjectsConfigSchema.parse(atCeiling)).toEqual(atCeiling);
     expect(chatProjectsConfigSchema.safeParse({ maxFiles: 501 }).success).toBe(false);
     expect(chatProjectsConfigSchema.safeParse({ maxInstructionsLength: 200001 }).success).toBe(
@@ -3699,6 +3790,13 @@ describe('interface theme config', () => {
     expect(projectFilesEnabled({ maxFiles: 50 })).toBe(true);
     expect(projectFilesEnabled({ maxFiles: 0 })).toBe(false);
     expect(projectFilesEnabled({ files: { enabled: false } })).toBe(false);
+  });
+
+  it('lists 100 shared projects by default and bounds the setting', () => {
+    expect(chatProjectsConfigSchema.parse({}).maxSharedProjects).toBe(100);
+    expect(chatProjectsConfigSchema.parse({ maxSharedProjects: 300 }).maxSharedProjects).toBe(300);
+    expect(chatProjectsConfigSchema.safeParse({ maxSharedProjects: 0 }).success).toBe(false);
+    expect(chatProjectsConfigSchema.safeParse({ maxSharedProjects: 1001 }).success).toBe(false);
   });
 
   it('leaves maxProjectsPerUser unset by default and bounds it when set', () => {
@@ -4353,10 +4451,11 @@ describe('complete channel operator configuration', () => {
   it('owns gateway feature and signature policy with behavior-preserving defaults', () => {
     expect(agentsEndpointSchema.parse({ channels: {} }).channels).toMatchObject({
       transport: 'socket_mode',
-      nativeSessions: false,
+      nativeSessions: true,
       lifecycleReactions: false,
       signatureToleranceSeconds: 300,
       socketReconnectDelayMs: 5000,
+      workerConcurrency: 16,
     });
     expect(
       configSchema.parse({
@@ -4366,27 +4465,38 @@ describe('complete channel operator configuration', () => {
             channels: {
               enabled: true,
               transport: 'webhook',
-              nativeSessions: true,
+              nativeSessions: false,
               lifecycleReactions: true,
               signatureToleranceSeconds: 60,
               socketReconnectDelayMs: 100,
+              workerConcurrency: 1,
             },
           },
         },
       }).endpoints?.agents?.channels,
     ).toMatchObject({
       transport: 'webhook',
-      nativeSessions: true,
+      nativeSessions: false,
       lifecycleReactions: true,
       signatureToleranceSeconds: 60,
       socketReconnectDelayMs: 100,
+      workerConcurrency: 1,
     });
+  });
+  it('reads the gateway policy of a server that does not send its worker concurrency', () => {
+    const { workerConcurrency: _, ...older } = DEFAULT_CHANNEL_GATEWAY_POLICY;
+    expect(channelGatewayWirePolicySchema.parse({ ...older, version: 1 }).workerConcurrency).toBe(
+      16,
+    );
   });
   it.each([
     { socketReconnectDelayMs: 99 },
     { socketReconnectDelayMs: 60001 },
     { socketReconnectDelayMs: 100.5 },
     { socketReconnectDelayMs: '5000' },
+    { workerConcurrency: 0 },
+    { workerConcurrency: 65 },
+    { workerConcurrency: 1.5 },
     { nativeSessions: 'true' },
     { lifecycleReactions: 'false' },
     { signatureToleranceSeconds: 0 },
@@ -4737,6 +4847,62 @@ describe('speech.stt.openai language and extraParams schema', () => {
       expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('language');
       expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('extraParams');
     }
+  });
+});
+
+describe('speech openai headers schema', () => {
+  const baseTTS = {
+    apiKey: 'sk-test',
+    model: 'tts-1',
+    voices: ['alloy'],
+  };
+  const baseSTT = {
+    apiKey: 'sk-test',
+    model: 'whisper-1',
+  };
+
+  it('accepts optional string headers on speech.tts.openai and speech.stt.openai', () => {
+    const headers = { 'x-litellm-end-user-id': '{{LIBRECHAT_USER_EMAIL}}' };
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: { ...baseTTS, headers } },
+        stt: { openai: { ...baseSTT, headers } },
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.tts?.openai?.headers).toEqual(headers);
+      expect(result.data.speech?.stt?.openai?.headers).toEqual(headers);
+    }
+  });
+
+  it('leaves headers undefined when omitted and rejects non-string header values', () => {
+    const omitted = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: baseTTS },
+        stt: { openai: baseSTT },
+      },
+    });
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.speech?.tts?.openai?.headers).toBeUndefined();
+      expect(omitted.data.speech?.stt?.openai?.headers).toBeUndefined();
+    }
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { tts: { openai: { ...baseTTS, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { stt: { openai: { ...baseSTT, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
   });
 });
 

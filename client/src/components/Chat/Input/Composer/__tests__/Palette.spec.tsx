@@ -68,8 +68,6 @@ jest.mock('~/hooks/Input/useAttachItems', () => ({
     isSharePointDialogOpen: false,
     setIsSharePointDialogOpen: jest.fn(),
     onSharePointFilesSelected: jest.fn(),
-    isProcessing: false,
-    downloadProgress: undefined,
     maxSelectionCount: 10,
   }),
 }));

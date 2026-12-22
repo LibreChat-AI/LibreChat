@@ -408,6 +408,22 @@ describe('createImageAuthorizationMiddleware', () => {
     expect(deps.getImageConfig).not.toHaveBeenCalled();
   });
 
+  it('applies the owner policy even when the query exceeds the image path limit', async () => {
+    deps.getImageConfig = jest.fn().mockResolvedValue({ secureImageLinks: true });
+    deps.isTrashedImagePath = jest.fn().mockResolvedValue(false);
+    const middleware = createImageAuthorizationMiddleware({ secureImageLinks: false }, deps);
+
+    await middleware(
+      createRequest(`/images/${OWNER_ID}/private.png?${'q'.repeat(2049)}`),
+      response,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(401);
+    expect(deps.getImageConfig).toHaveBeenCalledTimes(1);
+  });
+
   it('normalizes repeated separators before applying a disabled fallback', async () => {
     deps.getImageConfig = jest.fn().mockResolvedValue({ secureImageLinks: true });
     const middleware = createImageAuthorizationMiddleware({ secureImageLinks: false }, deps);
@@ -435,7 +451,7 @@ describe('createImageAuthorizationMiddleware', () => {
           $in: [AGENT_PATH, `${AGENT_PATH}?manual=false`, `${AGENT_PATH}?manual=true`],
         },
       },
-      { _id: 1 },
+      { _id: 1, 'avatar.filepath': 1 },
     );
     expect(deps.getUserPrincipals).toHaveBeenCalledTimes(1);
     expect(deps.hasCapabilityForPrincipals).toHaveBeenCalledWith(

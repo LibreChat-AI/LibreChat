@@ -45,7 +45,9 @@ export function toVersionSummary(version: ArtifactVersionSummary): TArtifactVers
 export function toVersion(version: LeanArtifactVersion): TArtifactVersion {
   return {
     ...toVersionSummary(version),
-    files: version.files.map(({ path, size, sha256 }) => ({ path, size, sha256 })),
+    files: version.files
+      .filter(({ built }) => !built)
+      .map(({ path, size, sha256 }) => ({ path, size, sha256 })),
   };
 }
 

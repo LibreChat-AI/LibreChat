@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import type { SyntheticEvent } from 'react';
 
 const SAFE_DATA_IMAGE_RE = /^data:image\/[a-z0-9.+-]+[;,]/i;
@@ -27,7 +28,7 @@ export function normalizeAuthImageSrc(rawSrc?: string | null): string | null {
     }
     return null;
   }
-  return trimmed;
+  return resolveAppUrl(trimmed);
 }
 
 export interface AuthImageState {

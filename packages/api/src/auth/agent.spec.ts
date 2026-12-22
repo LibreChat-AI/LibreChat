@@ -156,6 +156,8 @@ describe('createSSRFSafeNodeProxyAgent', () => {
 
       mockDnsAllResult([{ address: '10.1.2.3', family: 4 }]);
       await expect(request()).rejects.toMatchObject({ code: 'ESSRF' });
+      mockDnsError(Object.assign(new Error('DNS unavailable'), { code: 'ENOTFOUND' }));
+      await expect(request()).rejects.toMatchObject({ code: 'ENOTFOUND' });
       expect(targets).toEqual(['[2001:4860:4860::8888]:80', '8.8.8.8:80']);
     } finally {
       agent.destroy();

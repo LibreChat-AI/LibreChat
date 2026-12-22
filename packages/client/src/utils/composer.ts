@@ -74,7 +74,7 @@ export const composerControlClasses = (): string =>
     /** No elevation: a row of raised pills inside the composer competes with the
      *  composer itself. The edge stays, because a fill alone against the composer
      *  surface is under 1.2:1 and would leave the control with no visible boundary. */
-    'hover:bg-surface-hover',
+    'hover:bg-surface-hover popup-open:bg-surface-hover',
   );
 
 /**

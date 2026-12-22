@@ -711,6 +711,29 @@ describe('Langfuse feedback scores', () => {
     ).resolves.toMatchObject({ langfuseSampled: true, langfuseRunId: 'run-1' });
   });
 
+  it.each([
+    { agentId: 'ephemeral_abc', sampled: false },
+    { agentId: 'agent_saved', sampled: true },
+  ])('records scope for completed and failed turns with $agentId', async ({ agentId, sampled }) => {
+    await loadFeedback();
+    const { getFailedTurnTraceFields, getLangfuseTraceMessageFields } = await import(
+      './destinations'
+    );
+    const config = { langfuse: { trace: { scope: 'agents' } } } as AppConfig;
+    const reply = await getLangfuseTraceMessageFields(config, 'run-1', { agentId });
+    const error = await getFailedTurnTraceFields(config, {
+      messageId: 'error-1',
+      runId: 'run-1',
+      runCreated: true,
+      agentId,
+    });
+    expect(reply.langfuseSampled).toBe(sampled);
+    expect(error).toEqual({ ...reply, langfuseRunId: 'run-1' });
+    if (!sampled) {
+      expect(reply.langfuseDestinationIds).toEqual([]);
+    }
+  });
+
   it('records a temporary turn as untraced unless the deployment opts in', async () => {
     await loadFeedback();
     const { getFailedTurnTraceFields, getLangfuseTraceMessageFields } = await import(

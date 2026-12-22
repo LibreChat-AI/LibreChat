@@ -133,7 +133,7 @@ test.describe('revoking the ADMIN role from Admin Settings', () => {
     await expect(page.getByText(SAVED, { exact: true })).toBeVisible();
   });
 
-  test('mobile confirmation rounds its upper corners and leaves room for the home indicator', async ({
+  test('mobile confirmation rounds all corners and leaves room for the home indicator', async ({
     page,
     browserName,
   }) => {
@@ -143,26 +143,26 @@ test.describe('revoking the ADMIN role from Admin Settings', () => {
     await session.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } });
     const settings = await openMarketplaceSettings(page);
     await startMarketplaceLockout(page, settings);
-    const { dialog } = lockoutConfirmation(page, 'Marketplace');
+    const { dialog, confirm, cancel } = lockoutConfirmation(page, 'Marketplace');
     await expect(dialog).toBeVisible();
-    const style = await dialog.evaluate((element) => {
+    const corners = await dialog.evaluate((element) => {
       const css = getComputedStyle(element);
-      return {
-        topLeft: parseFloat(css.borderTopLeftRadius),
-        topRight: parseFloat(css.borderTopRightRadius),
-        bottomLeft: parseFloat(css.borderBottomLeftRadius),
-        bottomRight: parseFloat(css.borderBottomRightRadius),
-        extraPadding: parseFloat(css.paddingBottom) - parseFloat(css.paddingTop),
-      };
+      return [
+        css.borderTopLeftRadius,
+        css.borderTopRightRadius,
+        css.borderBottomLeftRadius,
+        css.borderBottomRightRadius,
+      ];
     });
-    expect(style.topLeft).toBeGreaterThan(0);
-    expect(style.topRight).toBe(style.topLeft);
-    expect(style).toMatchObject({ bottomLeft: 0, bottomRight: 0, extraPadding: 34 });
-    await expect
-      .poll(() =>
-        dialog.evaluate((element) => window.innerHeight - element.getBoundingClientRect().bottom),
-      )
-      .toBeCloseTo(0);
+    expect(parseFloat(corners[0])).toBeGreaterThan(0);
+    expect(new Set(corners).size).toBe(1);
+    for (const button of [confirm, cancel]) {
+      await expect
+        .poll(() =>
+          button.evaluate((element) => window.innerHeight - element.getBoundingClientRect().bottom),
+        )
+        .toBeGreaterThanOrEqual(34);
+    }
     await session.detach();
   });
 

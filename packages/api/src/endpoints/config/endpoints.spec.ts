@@ -223,6 +223,54 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.azureOpenAI]).not.toHaveProperty('modelReasoningEfforts');
     });
 
+    it('exposes only per-model Azure nativeWebSearch booleans without raw addParams', async () => {
+      const deps = createMockDeps({
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.azureOpenAI]: {
+                groupMap: {
+                  searchOn: {
+                    apiKey: 'secret-azure-key',
+                    addParams: { web_search: true, extraSecret: 'do-not-leak' },
+                    models: { 'gpt-4o': true },
+                  },
+                  searchOff: {
+                    addParams: { web_search: false },
+                    models: { 'gpt-4o-mini': true },
+                  },
+                  dropped: {
+                    addParams: { web_search: true },
+                    dropParams: ['web_search'],
+                    models: { 'gpt-4.1': true },
+                  },
+                  plain: {
+                    models: { 'gpt-4': true },
+                  },
+                },
+                modelGroupMap: {
+                  'gpt-4o': { group: 'searchOn' },
+                  'gpt-4o-mini': { group: 'searchOff' },
+                  'gpt-4.1': { group: 'dropped' },
+                  'gpt-4': { group: 'plain' },
+                },
+              },
+            },
+          }),
+        ),
+      });
+      const { getEndpointsConfig } = createEndpointsConfigService(deps);
+      const result = await getEndpointsConfig(fakeReq());
+
+      expect(result?.[EModelEndpoint.azureOpenAI]?.nativeWebSearch).toEqual({
+        'gpt-4o': true,
+        'gpt-4o-mini': false,
+        'gpt-4.1': false,
+      });
+      expect(JSON.stringify(result)).not.toContain('do-not-leak');
+      expect(JSON.stringify(result)).not.toContain('secret-azure-key');
+    });
+
     it('enables anthropic when vertex AI is configured', async () => {
       const deps = createMockDeps({
         getAppConfig: jest.fn().mockResolvedValue(
@@ -427,6 +475,42 @@ describe('createEndpointsConfigService', () => {
           });
         },
       );
+    });
+
+    describe('skills.learning', () => {
+      async function learningFor(agents: Record<string, unknown>) {
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest
+            .fn()
+            .mockResolvedValue(appConfig({ endpoints: { [EModelEndpoint.agents]: agents } })),
+        });
+        const { getEndpointsConfig } = createEndpointsConfigService(deps);
+        const result = await getEndpointsConfig(fakeReq());
+        return result?.[EModelEndpoint.agents]?.skills?.learning;
+      }
+
+      it('reports learning as off when the agents config does not mention it', async () => {
+        expect(await learningFor({})).toEqual({ enabled: false, maxMode: 'review' });
+      });
+
+      it('sends the switch and the ceiling, and keeps the limits server-side', async () => {
+        expect(
+          await learningFor({
+            skills: {
+              learning: {
+                enabled: true,
+                maxMode: 'review',
+                maxAutomaticEditsPerTurn: 1,
+                trustedTools: ['internal_search'],
+                revisions: { retentionDays: 30 },
+              },
+            },
+          }),
+        ).toEqual({ enabled: true, maxMode: 'review' });
+      });
     });
 
     it('exposes the deployment stateful environment allowlist', async () => {

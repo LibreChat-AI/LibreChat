@@ -30,9 +30,15 @@ export const createArtifactSchema = z
     kind: z.enum(['html', 'document', 'diagram']),
     description: z.string().max(2_000).optional(),
     entry: path.optional(),
-    files,
+    files: files.optional(),
+    copy_of: z.object({ artifact_id: id, version: number }).strict().optional(),
   })
   .strict();
+
+/** Where artifacts can be built as well. */
+export const createBuiltArtifactSchema = createArtifactSchema.extend({
+  kind: z.enum(['html', 'react', 'document', 'diagram']),
+});
 
 export const updateArtifactSchema = z
   .object({
@@ -74,20 +80,39 @@ export const artifactGuideSchema = z
   .object({ topic: z.enum(['html', 'document', 'diagram']) })
   .strict();
 
-export type CreateArtifactArgs = z.output<typeof createArtifactSchema>;
+export const builtArtifactGuideSchema = z
+  .object({ topic: z.enum(['html', 'react', 'document', 'diagram']) })
+  .strict();
+
+export type CreateArtifactArgs = z.output<typeof createBuiltArtifactSchema>;
 export type UpdateArtifactArgs = z.output<typeof updateArtifactSchema>;
 export type ReadArtifactArgs = z.output<typeof readArtifactSchema>;
 export type ListArtifactsArgs = z.output<typeof listArtifactsSchema>;
 export type InspectArtifactArgs = z.output<typeof inspectArtifactSchema>;
-export type ArtifactGuideArgs = z.output<typeof artifactGuideSchema>;
+export type ArtifactGuideArgs = z.output<typeof builtArtifactGuideSchema>;
 
-export const CREATE_ARTIFACT_DESCRIPTION: string = `Create an artifact: a titled page, document or diagram that is saved, versioned and opens beside the chat. Make one for something the person will keep, reopen or share. Explain inline instead when the answer is only meant to be read once.
+const describeCreate = (
+  react: string,
+  check: string,
+): string => `Create an artifact: a titled page, document or diagram that is saved, versioned and opens beside the chat. Make one for something the person will keep, reopen or share. Explain inline instead when the answer is only meant to be read once.
 
-kind: "html" for a page (entry index.html), "document" for Markdown, "diagram" for one Mermaid (.mmd) or SVG file. React is not supported; write plain HTML, CSS and JavaScript.
+kind: "html" for a page (entry index.html), "document" for Markdown, "diagram" for one Mermaid (.mmd) or SVG file. ${react}
 
 Pages run in a sandbox with no network access. Scripts, styles, fonts, images and data from other sites will not load: put them inline or include them as files and use relative paths. Call artifact_guide for theme colors and layout advice.
 
-JavaScript, JSON and SVG are checked first. If one does not parse, nothing is saved and the error gives file, line and column. The check does not run the page: do not claim that it works.`;
+To continue from an artifact that the person can view but not change, or to keep the original as it is, pass copy_of with its id and version in place of files. The copy belongs to the person, and you can update it. Its kind, description and entry are those of the source, whatever you pass.
+
+JavaScript, JSON and SVG are checked first. If one does not parse, nothing is saved and the error gives file, line and column. ${check}The check does not run the page: do not claim that it works.`;
+
+export const CREATE_ARTIFACT_DESCRIPTION: string = describeCreate(
+  'React is not supported; write plain HTML, CSS and JavaScript.',
+  '',
+);
+
+export const CREATE_BUILT_ARTIFACT_DESCRIPTION: string = describeCreate(
+  '"react" for a page of components with charts, forms or state (entry App.tsx, with a default export). Call artifact_guide for the libraries and components it can import before you write one. Use "html" for a page that needs none of them.',
+  'A React artifact is built first instead, which can take some seconds. If it does not build, nothing is saved and the result lists the errors. ',
+);
 
 export const UPDATE_ARTIFACT_DESCRIPTION: string = `Publish a new version of an artifact. Earlier versions stay available. Pass the version you are editing as base_version.
 

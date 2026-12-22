@@ -114,12 +114,7 @@ beforeEach(() => {
 
 test('renders login form', () => {
   const { getByLabelText } = render(
-    <Login
-      onSubmit={mockLogin}
-      startupConfig={mockStartupConfig}
-      error={undefined}
-      setError={jest.fn()}
-    />,
+    <Login onSubmit={mockLogin} startupConfig={mockStartupConfig} error={undefined} />,
   );
   expect(getByLabelText(/email/i)).toHaveClass('h-theme-auth-field');
   expect(getByLabelText(/password/i)).toBeInTheDocument();
@@ -132,12 +127,7 @@ test('links the password reset page inside the deployment base path', () => {
   document.head.appendChild(base);
   try {
     const { getByRole } = render(
-      <Login
-        onSubmit={mockLogin}
-        startupConfig={mockStartupConfig}
-        error={undefined}
-        setError={jest.fn()}
-      />,
+      <Login onSubmit={mockLogin} startupConfig={mockStartupConfig} error={undefined} />,
     );
 
     expect(getByRole('link', { name: /forgot/i })).toHaveAttribute('href', '/chat/forgot-password');
@@ -148,12 +138,7 @@ test('links the password reset page inside the deployment base path', () => {
 
 test('submits login form', async () => {
   const { getByLabelText } = render(
-    <Login
-      onSubmit={mockLogin}
-      startupConfig={mockStartupConfig}
-      error={undefined}
-      setError={jest.fn()}
-    />,
+    <Login onSubmit={mockLogin} startupConfig={mockStartupConfig} error={undefined} />,
   );
   const emailInput = getByLabelText(/email/i);
   const passwordInput = getByLabelText(/password/i);
@@ -168,12 +153,7 @@ test('submits login form', async () => {
 
 test('displays validation error messages', async () => {
   const { getByLabelText, getByText, container } = render(
-    <Login
-      onSubmit={mockLogin}
-      startupConfig={mockStartupConfig}
-      error={undefined}
-      setError={jest.fn()}
-    />,
+    <Login onSubmit={mockLogin} startupConfig={mockStartupConfig} error={undefined} />,
   );
   const emailInput = getByLabelText(/email/i);
   const passwordInput = getByLabelText(/password/i);
@@ -212,12 +192,7 @@ test.each([120, 121, AUTH_EMAIL_MAX_LENGTH])(
     expect(email).toHaveLength(length);
 
     const { getByLabelText } = render(
-      <Login
-        onSubmit={mockLogin}
-        startupConfig={mockStartupConfig}
-        error={undefined}
-        setError={jest.fn()}
-      />,
+      <Login onSubmit={mockLogin} startupConfig={mockStartupConfig} error={undefined} />,
     );
 
     fireEvent.change(getByLabelText(/email/i), { target: { value: email } });
@@ -235,12 +210,7 @@ test('rejects emails above the supported upper bound and invalid email addresses
   expect(overLimitEmail).toHaveLength(AUTH_EMAIL_MAX_LENGTH + 1);
 
   const { getByLabelText, findByText } = render(
-    <Login
-      onSubmit={mockLogin}
-      startupConfig={mockStartupConfig}
-      error={undefined}
-      setError={jest.fn()}
-    />,
+    <Login onSubmit={mockLogin} startupConfig={mockStartupConfig} error={undefined} />,
   );
   const emailInput = getByLabelText(/email/i);
   fireEvent.change(getByLabelText(/password/i), { target: { value: 'Password123!' } });

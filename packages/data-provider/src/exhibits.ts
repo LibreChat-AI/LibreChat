@@ -30,8 +30,13 @@ export type ArtifactResult = {
   problems?: number;
 };
 
+/** One version of an artifact. */
+export type ArtifactVersionRef = { artifactId: string; version: number };
+
 /** Begins the result of a call whose artifact was not shared with the chat it is seen in. */
 const LOCKED = '{"shared":false';
+/** And of one whose artifact was. */
+const INCLUDED = '{"shared":true';
 
 /** How a locked call ended, if not as intended. `stopped` is one that gave no answer at all. */
 export type ArtifactOutcome = 'failed' | 'unknown' | 'stopped';
@@ -50,7 +55,7 @@ const COPY_NOTE =
 
 /** The start of a result, which is all that a shortened output is sure to hold. */
 const RESULT =
-  /^\{(?:"artifact_id":"([\w-]+)"|"shared":false),"version":(\d+),(?:"live_version":\d+,)?"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)(?:","problems":(\d+))?/;
+  /^\{(?:(?:"shared":true,)?"artifact_id":"([\w-]+)"|"shared":false),"version":(\d+),(?:"live_version":\d+,)?"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)(?:","problems":(\d+))?/;
 
 const isKind = (value: string): value is TArtifactKind =>
   value === 'html' || value === 'react' || value === 'document' || value === 'diagram';
@@ -126,3 +131,31 @@ export function lockArtifactResult(output: unknown): string {
     note: `${OUTCOME_NOTES[outcome ?? 'done']} ${COPY_NOTE}`,
   });
 }
+
+/** The calls that a chat draws a row for, with which the reader opens the version. */
+const ROW_TOOLS: ReadonlySet<unknown> = new Set([CREATE_ARTIFACT, UPDATE_ARTIFACT, READ_ARTIFACT]);
+
+/** The version that a call leaves in a chat to be opened. */
+export function artifactShownBy(
+  toolName: unknown,
+  output: unknown,
+): (ArtifactResult & ArtifactVersionRef) | undefined {
+  const found =
+    ROW_TOOLS.has(toolName) && typeof output === 'string' ? parseArtifactResult(output) : undefined;
+  return found?.artifactId === undefined ? undefined : { ...found, artifactId: found.artifactId };
+}
+
+export const isArtifactIncluded = (output: string | null | undefined): boolean =>
+  output?.startsWith(INCLUDED) === true;
+
+/**
+ * The result as readers of a shared chat see it when this version was shared with the chat. It
+ * names what they may open and is written anew, so whatever else the result holds stays out.
+ */
+export const includeArtifactResult = ({
+  artifactId,
+  version,
+  kind,
+  title,
+}: ArtifactResult & ArtifactVersionRef): string =>
+  JSON.stringify({ shared: true, artifact_id: artifactId, version, kind, title });

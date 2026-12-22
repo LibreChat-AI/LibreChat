@@ -1370,9 +1370,10 @@ test('nonliteral case-variant hook matchers remain conservative only on eligible
       resolvedProgrammaticHooks: [hook],
     }),
   ).toBe(false);
+  // An invalid matcher fails closed and guards every tool, so it can pause eligible calls.
   expect(
     canAgentGraphPause({ policy, agents, resolvedProgrammaticHooks: [{ ...hook, matcher: '[' }] }),
-  ).toBe(false);
+  ).toBe(true);
   expect(
     canAgentGraphPause({
       policy,

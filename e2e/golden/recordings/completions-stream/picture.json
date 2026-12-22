@@ -31,6 +31,7 @@
             "filename": "<id:2>-draw_mcp_plain_img_<name:1>.png",
             "filepath": "/images/<user>/<id:2>-draw_mcp_plain_img_<name:1>.png",
             "height": 1,
+            "llmDeliveryPath": "provider",
             "messageId": "<completion:1>",
             "object": "file",
             "originalName": "draw_mcp_plain_img_<name:1>.png",

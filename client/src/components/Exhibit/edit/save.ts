@@ -1,10 +1,14 @@
 import { useCallback, useState } from 'react';
-import axios from 'axios';
-import { ErrorTypes, dataService } from 'librechat-data-provider';
-import type { TArtifactFileInput, TPublishArtifact } from 'librechat-data-provider';
+import { dataService } from 'librechat-data-provider';
+import type {
+  TPublishArtifact,
+  TArtifactFileInput,
+  TArtifactBuildError,
+} from 'librechat-data-provider';
 import {
   artifactError,
   isArtifactGone,
+  isArtifactBlocked,
   usePublishArtifactMutation,
 } from '~/data-provider/Exhibits';
 import { toStored, touchedBy } from './text';
@@ -27,6 +31,10 @@ export type SaveFailure =
   /** The version as a whole would exceed what the deployment keeps. */
   | { kind: 'version_large' }
   | { kind: 'blocked' }
+  /** `texts`: the files as they were sent, by path. The lines of the errors are theirs. */
+  | { kind: 'build'; errors: TArtifactBuildError[]; texts: Record<string, string> }
+  /** Nothing is wrong with the files. They could not be built at this moment. */
+  | { kind: 'builder' }
   | { kind: 'gone' }
   | { kind: 'failed' };
 
@@ -47,8 +55,15 @@ export function useSave(
     found?.kind === 'conflict' && found.paths.join('\n') !== changed.join('\n') ? null : found;
 
   const failureOf = useCallback(
-    async (error: unknown, base: number, paths: string[]): Promise<SaveFailure> => {
+    async (error: unknown, base: number, texts: Record<string, string>): Promise<SaveFailure> => {
+      const paths = Object.keys(texts);
       const found = artifactError(error);
+      if (found?.code === 'build_failed') {
+        return { kind: 'build', errors: found.errors ?? [], texts };
+      }
+      if (found?.code === 'build_unavailable') {
+        return { kind: 'builder' };
+      }
       if (found?.code === 'version_conflict' && found.current) {
         const newest = found.current.artifact.currentVersion;
         const after = found.current.version?.files;
@@ -70,10 +85,7 @@ export function useSave(
       if (found?.code === 'file_too_large' || found?.code === 'version_too_large') {
         return { kind: 'version_large' };
       }
-      if (
-        axios.isAxiosError<{ error?: string }>(error) &&
-        error.response?.data?.error === ErrorTypes.CONTENT_FILTER_BLOCK
-      ) {
+      if (isArtifactBlocked(error)) {
         return { kind: 'blocked' };
       }
       return isArtifactGone(error) ? { kind: 'gone' } : { kind: 'failed' };
@@ -121,7 +133,8 @@ export function useSave(
         onSaved(version.number);
         return true;
       } catch (error) {
-        setFailure(await failureOf(error, base, changed));
+        const texts = Object.fromEntries(changed.map((path) => [path, draft.files[path].text]));
+        setFailure(await failureOf(error, base, texts));
         return false;
       }
     },

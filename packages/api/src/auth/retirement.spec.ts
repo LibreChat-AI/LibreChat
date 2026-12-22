@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { INVALID_RESET_TOKEN_CODE } from 'librechat-data-provider';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
@@ -226,6 +227,18 @@ describe('password reset ordering', () => {
       expect(stored?.password).toBe('new-hash');
     },
   );
+
+  it('names a spent link with its stable code, so the form can tell it from an outage', async () => {
+    const { run } = await createReset();
+    await run();
+
+    const res = await run();
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: INVALID_RESET_TOKEN_CODE }),
+    );
+  });
 
   it('lets only one of two concurrent redemptions of a link commit', async () => {
     const { replay } = await createReset();

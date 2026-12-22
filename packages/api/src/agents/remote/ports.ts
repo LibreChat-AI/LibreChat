@@ -3,8 +3,15 @@ import type {
   StandardGraph,
   ToolEndCallback as GraphToolEndCallback,
 } from '@librechat/agents';
-import type { Agent, ResourceType, TAttachment } from 'librechat-data-provider';
+import type { Agent, ResourceType, TAttachment, TFile } from 'librechat-data-provider';
 import type { AppConfig, UserMethods } from '@librechat/data-schemas';
+import type {
+  RemoteRunAgents,
+  RemoteHandoffDeps,
+  RemoteHandoffParams,
+  RemoteSubagentsDeps,
+  RemoteSubagentsParams,
+} from './discovery';
 import type {
   ResponseStageInput,
   loadForegroundResponseHistory,
@@ -29,8 +36,9 @@ import type {
   createResponseExecutionRuntime,
 } from '../responses/runtime';
 import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/provision/callback';
-import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
+import type { DiscoverConnectedAgentsDeps, DiscoverConnectedAgentsResult } from '../discovery';
 import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
+import type { ChatRunFileBindings, createChatRunFileBindings } from '../files/binding';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
@@ -44,7 +52,6 @@ import type { ResponseStreamFailure } from '../responses/service';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
-import type { DiscoverConnectedAgentsDeps } from '../discovery';
 import type { ChatCompletionResponse } from '../openai/types';
 import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
@@ -52,11 +59,13 @@ import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { buildInlineMemoryContext } from '../memory';
+import type { PreparedTools, ToolBatch } from '../batch';
 import type { AgentExecutionContext } from '../runtime';
 import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
 import type { OpenAIWriter } from '../openai/handlers';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { UsageWriter } from '~/insights/record';
 import type { AgentRunAdmission } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
@@ -91,36 +100,20 @@ export interface RemoteToolDefinitionsParams
   jobCreatedAt?: number;
 }
 
-/** What an agent's preparation found out about its tools, needed again to run one of them. */
-type PreparedTools = Pick<
-  InitializedAgent,
-  | 'toolRegistry'
-  | 'tool_resources'
-  | 'actionsEnabled'
-  | 'userMCPAuthMap'
-  | 'intentToolNames'
-  | 'mcpAvailableTools'
-  | 'backgroundToolNames'
-  | 'requestScopedConnections'
-  | 'accessibleMcpServerNames'
->;
-
 /** What a run asks the host's tool loader for when the model calls tools. */
-export interface RemoteToolExecutionParams extends PreparedTools {
+export interface RemoteToolExecutionParams extends ToolBatch<RemoteToolContext> {
   agent: Agent;
   agentResourceType: ResourceType.REMOTE_AGENT;
-  toolNames: string[];
   unattended: boolean;
   conversationId: string;
   requestBody: AgentExecutionContext['requestBody'];
-  callerCapabilityProjection?: Parameters<ToolExecuteOptions['loadTools']>[3];
-  signal?: AbortSignal;
   streamId?: string | null;
   jobCreatedAt?: number;
 }
 
 export interface RemoteToolEndOptions {
-  artifactPromises: Promise<TAttachment | null>[];
+  /** The files of the run that are still being saved, so that it ends after them. */
+  artifactPromises: Promise<TAttachment | TFile | null>[];
   queueGeneratedFile: ReturnType<typeof createGeneratedFileQueue>;
   streamId?: string | null;
   jobCreatedAt?: number;
@@ -148,10 +141,43 @@ export interface RemoteToolContext
   agent: Agent;
 }
 
+/** What the app needs to know of a run to let its agents share files. */
+export interface RunFileInputs
+  extends Pick<
+    Parameters<typeof createChatRunFileBindings>[0],
+    | 'req'
+    | 'createdAt'
+    | 'loadFiles'
+    | 'filterFiles'
+    | 'requestFiles'
+    | 'getInputs'
+    | 'artifactPromises'
+    | 'emitAttachment'
+  > {
+  contexts: Map<string, RemoteToolContext>;
+}
+
+/** What the run's steps use of the files its agents share. */
+export type RemoteRunFiles = ChatRunFileBindings<RemoteToolContext>;
+
+/** The files one run's agents share, from its caller's documents to what its subagents publish. */
+export interface RemoteRunFileTurn {
+  /** Reads the caller's stored documents for their admission, and keeps them complete, with their
+   *  text, for the subagents. */
+  getOwnedFiles: FileInputHost['getOwnedFiles'];
+  /** Offers the subagents the documents that were admitted, of those read before. */
+  selectFiles(ids: string[]): void;
+  /** Called once the caller's documents are known and before any tool runs. */
+  bind(
+    run: Pick<RunFileInputs, 'contexts' | 'createdAt' | 'artifactPromises' | 'emitAttachment'>,
+  ): RemoteRunFiles;
+  close(): Promise<void>;
+}
+
 /** What a run uses of the database, beside the agent initializer's own reads. */
 export interface RemoteRunDb
   extends Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'>,
-    Pick<OpenAIRunContextParams, 'getFormattedMemories'>,
+    Pick<OpenAIRunContextParams, 'getUserMemories' | 'getFormattedMemories'>,
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
@@ -163,6 +189,7 @@ export interface RemoteRunDb
     Pick<ResponsePricing, 'getValueKey'>,
     PricingFns,
     ProjectGrantDeps {
+  recordItemUsage?: UsageWriter;
   bulkInsertTransactions: BulkWriteDeps['insertMany'];
   updateBalance: BulkWriteDeps['updateBalance'];
   readAdmittedConvoCodeEnvironmentDecision(
@@ -178,9 +205,8 @@ export interface RemoteRunDb
  * found. The plain database lookup is left out on purpose, so that no step of a run can use it.
  */
 export interface RemoteAgentDeps
-  extends Required<
-      Pick<DiscoverConnectedAgentsDeps, 'getAgent' | 'getVersionedAgent' | 'getAppConfig'>
-    >,
+  extends Pick<DiscoverConnectedAgentsDeps, 'getAgent'>,
+    Pick<RemoteSubagentsDeps<RemoteToolContext>, 'getVersionedAgent' | 'getAppConfig'>,
     Pick<SkillAccessDeps<SkillId>, 'findAccessibleResources' | 'withDeploymentSkillIds'>,
     Pick<FileInputHost, 'getStrategyFunctions'>,
     GetRemoteAgentPermissionsDeps {
@@ -230,6 +256,8 @@ export interface RemoteAgentServices
   readonly sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
   /** The files an agent that runs on a registered SDK worker may read, if its worker may. */
   openSdkFiles(agent: Pick<Agent, 'sdk_runtime'>): RemoteSdkFileTurn | undefined;
+  /** The files the agent shares with its subagents, if it and the deployment let it. */
+  openRunFiles(agent: Pick<Agent, 'subagents'>): RemoteRunFileTurn | undefined;
   /** Whether the conversation was looked up at all, which its value alone does not tell. */
   readonly hasResolvedConversation: boolean;
   /** What the conversation writes of this turn read: the caller, retention and project. */
@@ -239,6 +267,7 @@ export interface RemoteAgentServices
   openRecord(run: Parameters<KeyRunRecorder['open']>[1]): ReturnType<KeyRunRecorder['open']>;
   readonly balance: {
     admit(params: AgentRunAdmission): Promise<BalanceReservation | undefined>;
+    takeDecision(): Promise<BalanceReservation | undefined>;
   };
 
   prepareGrant(params: Pick<KeyInput, 'executionContext' | 'signal'>): Promise<void>;
@@ -255,7 +284,7 @@ export interface RemoteAgentServices
       'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
-  getEndpointModels: RemoteDiscoveryParams['getEndpointModels'];
+  getEndpointModels: RemoteHandoffParams['getEndpointModels'];
   getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
 
   loadToolDefinitions(
@@ -265,9 +294,13 @@ export interface RemoteAgentServices
   enrichTools(params: { result: LoadedTools; ctx: object }): LoadedTools;
   provisionFiles(params: GeneratedFileQueueDeps): NonNullable<ToolExecuteOptions['provisionFiles']>;
 
-  discover<TContext>(
-    params: WithoutHttp<RemoteDiscoveryParams>,
-    deps: RemoteDiscoveryDeps<TContext>,
+  discoverConnectedAgents(
+    params: WithoutHttp<RemoteHandoffParams>,
+    deps: RemoteHandoffDeps,
+  ): Promise<DiscoverConnectedAgentsResult>;
+  resolveSubagents<TContext>(
+    params: WithoutHttp<RemoteSubagentsParams<TContext>>,
+    deps: RemoteSubagentsDeps<TContext>,
   ): Promise<RemoteRunAgents<TContext>>;
   buildScopedContext(
     params: WithoutHttp<Parameters<typeof buildAgentScopedContext>[0]>,
@@ -295,6 +328,10 @@ interface RemoteOutput<Writer extends OpenAIWriter> {
   error(status: number, message: string, type?: string, code?: string, cause?: unknown): void;
   /** Called by the run's own tools and, for a provider's, by the graph. */
   toolEnd(options: RemoteToolEndOptions): ToolEndCallback & GraphToolEndCallback;
+  /** Reports a file that a subagent published, where `toolEnd` reports the files of a tool. */
+  attachments(
+    options?: Pick<RemoteToolEndOptions, 'streamId' | 'jobCreatedAt'>,
+  ): RunFileInputs['emitAttachment'];
   summarization(streaming: boolean): Parameters<typeof createRun>[0]['customHandlers'];
 }
 
@@ -333,6 +370,12 @@ export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig[
   streamToolEnd(
     options: RemoteToolEndOptions & { tracker: ResponseTracker },
   ): ReturnType<RemoteChatOutput['toolEnd']>;
+  /** `attachments` of a stream, as events of this protocol. */
+  streamAttachments(options: {
+    tracker: ResponseTracker;
+    runId: string;
+    conversationId: string;
+  }): RunFileInputs['emitAttachment'];
   /** Where the finished response goes: the open stream, or one JSON body. */
   transport(
     stream?: Pick<Extract<ResponseTransport, { type: 'stream' }>, 'finalize' | 'fail'>,

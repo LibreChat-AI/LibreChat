@@ -198,6 +198,7 @@ export type AdminConfigErrorCode =
   | 'PROCESS_MCP_CONFIG'
   | 'PROCESS_MCP_SERVER_OVERRIDE'
   | 'LANGFUSE_HEADERS_CONFIG'
+  | 'SPEECH_HEADERS_CONFIG'
   | 'SECRET_PATH'
   | 'UNKNOWN_SECTION'
   | 'CONFIG_UNSAFE_KEY'
@@ -1304,6 +1305,8 @@ export const AUDIT_ACTIONS = [
   'acl.granted',
   'acl.revoked',
   'acl.public_changed',
+  /** A chat project deleted with its grants; target `{ type: 'project', id }`. */
+  'project.deleted',
   'mcp_server.created',
   'mcp_server.updated',
   'mcp_server.deleted',
@@ -1363,6 +1366,14 @@ export const AUDIT_ACTIONS = [
   'artifact_link.updated',
   'artifact_link.replaced',
   'artifact_link.withdrawn',
+  /**
+   * A person's decision on a tool call that waited for approval, when `audit.toolDecisions` is on;
+   * target `{ type: 'tool_call', id, name }`. No entry holds arguments, results or written text.
+   */
+  'tool_call.approved',
+  'tool_call.rejected',
+  'tool_call.edited',
+  'tool_call.responded',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1398,6 +1409,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'acl.granted': 'acl',
   'acl.revoked': 'acl',
   'acl.public_changed': 'acl',
+  'project.deleted': 'acl',
   'mcp_server.created': 'mcp',
   'mcp_server.updated': 'mcp',
   'mcp_server.deleted': 'mcp',
@@ -1434,6 +1446,10 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'artifact_link.updated': 'acl',
   'artifact_link.replaced': 'acl',
   'artifact_link.withdrawn': 'acl',
+  'tool_call.approved': 'approval',
+  'tool_call.rejected': 'approval',
+  'tool_call.edited': 'approval',
+  'tool_call.responded': 'approval',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

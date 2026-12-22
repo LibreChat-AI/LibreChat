@@ -18,6 +18,7 @@ import type { MCPOAuthTokens } from '~/mcp/oauth';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { getFreePort } from '~/mcp/__tests__/helpers/oauthTestServer';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
+import { createTurnUsage } from '~/insights/record';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 
@@ -274,7 +275,17 @@ describe('MCPManager.callTool omitEmptyOptionalArgs (real MCP SDK)', () => {
       initTimeout: 2000,
     };
 
+    const outcomes: string[] = [];
+    const turnUsage = createTurnUsage({
+      user,
+      enabled: true,
+      secret: 'test',
+      write: async ({ itemId, failed }) => {
+        outcomes.push(itemId + (failed ? '/failed' : '/succeeded'));
+      },
+    });
     const [noteResult] = await manager.callTool({
+      turnUsage,
       user,
       serverName: 'strict-server',
       serverConfig: config,
@@ -288,6 +299,7 @@ describe('MCPManager.callTool omitEmptyOptionalArgs (real MCP SDK)', () => {
     expect(server.receivedOptionalArgs).toEqual([{ note: '' }]);
 
     const [rejectedResult] = await manager.callTool({
+      turnUsage,
       user,
       serverName: 'strict-server',
       serverConfig: config,
@@ -303,6 +315,8 @@ describe('MCPManager.callTool omitEmptyOptionalArgs (real MCP SDK)', () => {
       flowManager,
     });
 
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(outcomes).toEqual(['config:strict-server/succeeded', 'config:strict-server/failed']);
     expect(String(rejectedResult)).toContain('cursor');
     expect(server.receivedSearchArgs).toHaveLength(0);
   });

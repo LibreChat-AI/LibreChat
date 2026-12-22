@@ -87,10 +87,13 @@ it('keeps the exact prompt anchor on the job', () => {
 });
 
 it('carries the answer so far through a metadata patch', () => {
-  expect(sanitizeJobMetadata({ preview: 'Partial', previewLength: 20 })).toMatchObject({
+  const preview = {
     preview: 'Partial',
     previewLength: 20,
-  });
+    previewActivity: 'writing' as const,
+    previewTasks: [{ id: 'tc-1', name: 'search_web', status: 'in_progress' as const }],
+  };
+  expect(sanitizeJobMetadata(preview)).toMatchObject(preview);
   expect(sanitizeJobMetadata({})).not.toHaveProperty('preview');
 });
 

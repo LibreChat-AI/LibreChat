@@ -1,9 +1,12 @@
 const mockRecordExpiredScheduleApproval = jest.fn();
 const mockCreateSchedulesService = jest.fn(() => ({}));
 
+const mockIsShutdownInProgress = jest.fn(() => false);
+
 jest.mock('@librechat/api', () => ({
   createSchedulesService: (...args) => mockCreateSchedulesService(...args),
   recordExpiredScheduleApproval: (...args) => mockRecordExpiredScheduleApproval(...args),
+  isShutdownInProgress: mockIsShutdownInProgress,
 }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/Agents/triggers', () => ({ enqueueAgentTrigger: jest.fn() }));
@@ -64,6 +67,9 @@ describe('schedule owner lookup', () => {
     expect(methods.findScheduleOwner).toHaveBeenCalledWith('user-1');
     expect(mockCreateSchedulesService.mock.calls.at(-1)[0].initializeNullBalance).toBe(
       methods.initializeNullBalance,
+    );
+    expect(mockCreateSchedulesService.mock.calls.at(-1)[0].isShuttingDown).toBe(
+      mockIsShutdownInProgress,
     );
   });
 });
