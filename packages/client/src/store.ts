@@ -6,23 +6,28 @@ export const fontSizeAtom: PrimitiveAtom<string> & {
 } = atom<string>('text-base');
 
 export type ToastState = {
+  /** Identifies this toast for as long as it is mounted, closing included. */
+  key: number;
+  /** The caller's name for the toast, which lets a later call update it in place. */
+  id?: string;
   open: boolean;
   message: string;
   severity: NotificationSeverity;
   showIcon: boolean;
   /** Milliseconds until the toast closes itself, or `Infinity` to require a dismissal. */
   duration: number;
-  /** Increments per shown toast, so each one gets its own close deadline. */
-  id: number;
+  /** The latest call that showed, repeated or updated this toast. The newest is in front. */
+  shown: number;
+  /** Calls that still want it on screen. A dismissal from one leaves it up for the others. */
+  owners: readonly number[];
 };
 
-export const toastState: PrimitiveAtom<ToastState> & {
-  init: ToastState;
-} = atom<ToastState>({
-  open: false,
-  message: '',
-  severity: NotificationSeverity.SUCCESS,
-  showIcon: true,
-  duration: 3000,
-  id: 0,
-});
+/** Every mounted toast in the order it appeared. One list feeds each window's `Toaster`. */
+export const toastsAtom: PrimitiveAtom<readonly ToastState[]> & {
+  init: readonly ToastState[];
+} = atom<readonly ToastState[]>([]);
+
+/** Windows where the reader is on a toast. Any entry stops the close timers in all of them. */
+export const toastHoldsAtom: PrimitiveAtom<readonly string[]> & {
+  init: readonly string[];
+} = atom<readonly string[]>([]);

@@ -1,87 +1,116 @@
-import { useRef, useEffect } from 'react';
-import { useAtom } from 'jotai';
+import { useRef, useEffect, useCallback } from 'react';
+import { useSetAtom } from 'jotai';
 import type { TShowToast } from '~/common';
-import { toastState, type ToastState } from '~/store';
+import type { ToastState } from '~/store';
 import { NotificationSeverity } from '~/common';
+import { toastsAtom } from '~/store';
 
-/** A persistent error stays until the user dismisses it, so only another error may replace it. */
-const isPersistentError = (duration: number, severity: NotificationSeverity): boolean =>
-  duration === Infinity && severity === NotificationSeverity.ERROR;
+type Toasts = readonly ToastState[];
+
+const DEFAULT_DURATION = 3000;
+
+/** Counts every call in the page, so toasts from different callers still have one order. */
+let calls = 0;
+
+/**
+ * Puts a toast in the list. It updates the open toast with the same id, or else the one that
+ * already says the same thing, so a message is never on screen twice.
+ */
+function present(toasts: Toasts, next: Omit<ToastState, 'key' | 'open' | 'owners'>): Toasts {
+  const repeats = (toast: ToastState) =>
+    toast.open && toast.message === next.message && toast.severity === next.severity;
+  const named = toasts.find((toast) => toast.open && next.id != null && toast.id === next.id);
+  const current = named ?? toasts.find(repeats);
+
+  if (current == null) {
+    return [...toasts, { ...next, key: next.shown, open: true, owners: [next.shown] }];
+  }
+
+  const updated: ToastState = {
+    ...current,
+    ...next,
+    id: next.id ?? current.id,
+    duration: named ? next.duration : Math.max(current.duration, next.duration),
+    owners: named ? [next.shown] : [...current.owners, next.shown],
+  };
+  return toasts
+    .filter((toast) => toast === current || !repeats(toast))
+    .map((toast) => (toast === current ? updated : toast));
+}
+
+function dismiss(toasts: Toasts, call: number): Toasts {
+  return toasts.map((toast) => {
+    if (!toast.owners.includes(call)) {
+      return toast;
+    }
+    const owners = toast.owners.filter((owner) => owner !== call);
+    return { ...toast, owners, open: toast.open && owners.length > 0 };
+  });
+}
 
 export default function useToast(showDelay = 100): {
-  toast: ToastState;
-  onOpenChange: (open: boolean, id: number) => void;
   showToast: (options: TShowToast) => (() => void) | undefined;
 } {
-  const [toast, setToast] = useAtom(toastState);
-  const pendingToastRef = useRef<(() => void) | null>(null);
-  const pendingPersistentErrorRef = useRef(false);
+  const setToasts = useSetAtom(toastsAtom);
+  const pendingRef = useRef(new Map<number, { id?: string; timer: number }>());
 
-  useEffect(() => () => pendingToastRef.current?.(), []);
-
-  /** Radix can fire a superseded toast's close timer after it unmounts. */
-  const onOpenChange = (open: boolean, id: number): void =>
-    setToast((prevToast) =>
-      prevToast.id === id && prevToast.open !== open ? { ...prevToast, open } : prevToast,
-    );
-
-  const showToast = ({
-    message,
-    severity = NotificationSeverity.SUCCESS,
-    showIcon = true,
-    duration = 3000, // default duration for the toast to be visible
-    status,
-  }: TShowToast): (() => void) | undefined => {
-    const closeAfter = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
-    const nextSeverity = (status as NotificationSeverity) ?? severity;
-
-    /** Cancelling the pending show below would drop a persistent error that no one has seen
-     *  yet, so it holds against a non-error toast the same way an open one does. */
-    if (pendingPersistentErrorRef.current && nextSeverity !== NotificationSeverity.ERROR) {
-      return;
-    }
-
-    pendingToastRef.current?.();
-    pendingPersistentErrorRef.current = isPersistentError(closeAfter, nextSeverity);
-
-    let shownId: number | undefined;
-    const timer = window.setTimeout(() => {
-      pendingToastRef.current = null;
-      pendingPersistentErrorRef.current = false;
-      /** A new `id` gives the toast its own Radix lifecycle, so its close deadline
-       *  starts now even when it replaces a toast that is still open. */
-      setToast((prevToast: ToastState) => {
-        if (
-          nextSeverity !== NotificationSeverity.ERROR &&
-          prevToast.open &&
-          isPersistentError(prevToast.duration, prevToast.severity)
-        ) {
-          return prevToast;
-        }
-        shownId = prevToast.id + 1;
-        return {
-          open: true,
-          message,
-          severity: nextSeverity,
-          showIcon,
-          duration: closeAfter,
-          id: shownId,
-        };
-      });
-    }, showDelay);
-
-    const dismiss = () => {
-      if (pendingToastRef.current === dismiss) {
-        window.clearTimeout(timer);
-        pendingToastRef.current = null;
-        pendingPersistentErrorRef.current = false;
-      } else if (shownId != null) {
-        onOpenChange(false, shownId);
-      }
+  useEffect(() => {
+    const pending = pendingRef.current;
+    return () => {
+      pending.forEach(({ timer }) => window.clearTimeout(timer));
+      pending.clear();
     };
-    pendingToastRef.current = dismiss;
-    return dismiss;
-  };
+  }, []);
 
-  return { toast, onOpenChange, showToast };
+  const showToast = useCallback(
+    ({
+      id,
+      message,
+      status,
+      severity = NotificationSeverity.SUCCESS,
+      showIcon = true,
+      duration,
+    }: TShowToast): (() => void) => {
+      const pending = pendingRef.current;
+      const nextSeverity = (status as NotificationSeverity) ?? severity;
+      const wanted =
+        duration ?? (nextSeverity === NotificationSeverity.LOADING ? Infinity : DEFAULT_DURATION);
+      const shown = ++calls;
+
+      const cancel = (call: number) => {
+        window.clearTimeout(pending.get(call)?.timer);
+        pending.delete(call);
+      };
+
+      if (id != null) {
+        pending.forEach((waiting, call) => waiting.id === id && cancel(call));
+      }
+
+      const timer = window.setTimeout(() => {
+        pending.delete(shown);
+        setToasts((toasts) =>
+          present(toasts, {
+            id,
+            shown,
+            message,
+            showIcon,
+            severity: nextSeverity,
+            duration: Number.isFinite(wanted) && wanted > 0 ? wanted : Infinity,
+          }),
+        );
+      }, showDelay);
+      pending.set(shown, { id, timer });
+
+      return () => {
+        if (pending.has(shown)) {
+          cancel(shown);
+          return;
+        }
+        setToasts((toasts) => dismiss(toasts, shown));
+      };
+    },
+    [setToasts, showDelay],
+  );
+
+  return { showToast };
 }
