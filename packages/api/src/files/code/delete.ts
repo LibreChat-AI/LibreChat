@@ -3,6 +3,7 @@ import type { ClearFileCodeEnvRefsParams } from '@librechat/data-schemas';
 import type { CodeEnvReferenceSet } from 'librechat-data-provider';
 import type { AxiosRequestConfig } from 'axios';
 import type {
+  CodeEnvironmentConfig,
   getCodeExecutionBaseUrl,
   createCodeExecutionRouteKey,
   codeExecutionHeaders,
@@ -68,7 +69,7 @@ export function createCodeFileDeleter({
       const executionProfile = ref.executionProfile ?? 'default';
       const environments =
         req.config?.endpoints?.[EModelEndpoint.agents]?.statefulCodeSessions?.environments;
-      const environment = environments?.find(
+      const environment: CodeEnvironmentConfig | undefined = environments?.find(
         (candidate) => routeKey(executionProfile, candidate) === executionRouteKey,
       );
       if (
@@ -76,6 +77,10 @@ export function createCodeFileDeleter({
         executionRouteKey !== executionProfile &&
         !environment
       ) {
+        skipped = true;
+        continue;
+      }
+      if (environment?.refused) {
         skipped = true;
         continue;
       }

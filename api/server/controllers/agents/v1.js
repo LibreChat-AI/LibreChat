@@ -52,6 +52,7 @@ const {
   getSdkAgentWriteErrorStatus,
   sanitizeAzureAgent,
   sanitizeAzureAgents,
+  removeStagedUpload,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -1238,7 +1239,7 @@ const uploadAgentAvatarHandler = async (req, res) => {
     res.status(500).json({ message });
   } finally {
     try {
-      await fs.unlink(req.file.path);
+      await removeStagedUpload(req.file.path);
       logger.debug('[/:agent_id/avatar] Temp. image upload file deleted');
     } catch {
       logger.debug('[/:agent_id/avatar] Temp. image upload file already deleted');

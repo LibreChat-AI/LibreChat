@@ -4,7 +4,7 @@ jest.mock('axios');
 jest.mock('@librechat/api', () => ({
   createRagContextHandlers: jest.requireActual('@librechat/api').createRagContextHandlers,
   isEnabled: jest.fn((value) => value === 'true'),
-  generateShortLivedToken: jest.fn(() => 'signed-token'),
+  generateRagToken: jest.fn(() => 'signed-token'),
   logAxiosError: jest.fn(),
 }));
 

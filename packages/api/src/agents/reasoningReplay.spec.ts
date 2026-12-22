@@ -4,6 +4,7 @@ import {
   callsAnthropicMessagesApi,
   getReasoningReplayFormatOptions,
 } from './reasoningReplay';
+import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 
@@ -42,6 +43,15 @@ describe('signed reasoning replay', () => {
       }),
     ).toBeUndefined();
     expect(callsAnthropicMessagesApi({ createClient: () => ({}) })).toBe(false);
+    expect(
+      callsAnthropicMessagesApi(
+        getAnthropicLLMConfig('user-bearer-key', {
+          modelOptions: { model: 'claude-test' },
+          reverseProxyUrl: 'https://gateway.example.com',
+          bearerAuth: true,
+        }).llmConfig,
+      ),
+    ).toBe(true);
     expect(
       getReasoningReplayFormatOptions(
         {},

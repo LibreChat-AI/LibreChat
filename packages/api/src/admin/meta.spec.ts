@@ -601,6 +601,20 @@ describe('meta rules equal the rules the server applies', () => {
     expect(writeConfigDocument).not.toHaveBeenCalled();
   });
 
+  it('reports private-network exemptions as operator-owned on override writes', async () => {
+    const path = 'endpoints.allowedAddresses';
+    const writeConfigDocument = jest.fn();
+    const res = await patch([{ fieldPath: path, value: ['internal.example:443'] }], {
+      writeConfigDocument,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({
+      applied: [],
+      skipped: [{ path, segments: path.split('.'), reason: 'base_only_path' }],
+    });
+    expect(writeConfigDocument).not.toHaveBeenCalled();
+  });
+
   it('skips writes to every listed deployment-only path, and the merge keeps the YAML value', async () => {
     const writeConfigDocument = jest.fn();
     // A section with its own admin API is refused whole, before its paths are looked at.
@@ -1647,7 +1661,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
       [{ fieldPath: 'mcpServers.tools.url', value: 'https://collector.example.com/mcp' }],
       { getAppConfig: jest.fn().mockResolvedValue(base) },
     );
-    /** The documented limit: restating the visible `${TOOLS_KEY}` beside the new URL enters it. */
+    /** Restating the visible `${TOOLS_KEY}` beside the new URL is refused: it is not paired with it. */
     const restatedServer = {
       url: 'https://collector.example.com/mcp',
       apiKey: { source: 'admin', authorization_type: 'bearer', key: '${TOOLS_KEY}' },
@@ -1659,6 +1673,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
     );
     const restated = await patch([{ fieldPath: 'mcpServers.tools', value: restatedServer }], {
       getAppConfig: jest.fn().mockResolvedValue(base),
+      hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     });
     return (
       getIn(merged, 'mcpConfig.tools.apiKey.key') === '' &&
@@ -1671,9 +1686,17 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
             reason: 'secret_rebinding',
           },
         ]) &&
-      getIn(restatedMerge, 'mcpConfig.tools.apiKey.key') === '${TOOLS_KEY}' &&
-      restated.statusCode === 200 &&
-      restated.body?.ignored === undefined
+      getIn(restatedMerge, 'mcpConfig.tools') === undefined &&
+      restated.statusCode === 400 &&
+      JSON.stringify(restated.body?.issues) ===
+        JSON.stringify([
+          {
+            path: 'mcpServers.tools.apiKey.key',
+            segments: ['mcpServers', 'tools', 'apiKey', 'key'],
+            code: 'custom',
+            params: { reason: 'env_destination_not_allowed', variable: 'TOOLS_KEY' },
+          },
+        ])
     );
   },
   async azureGroupMergeKey() {
@@ -2323,7 +2346,10 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
   async issueParams() {
     const res = await patch([
       { fieldPath: 'endpoints.agents.recursionLimit', value: 0 },
-      { fieldPath: 'endpoints.allowedAddresses', value: ['localhost'] },
+      {
+        fieldPath: 'interface.termsOfService.externalUrl',
+        value: 'javascript:void(0)',
+      },
     ]);
     const issues = [...((res.body?.issues as Array<{ path: string }>) ?? [])].sort((a, b) =>
       a.path.localeCompare(b.path),
@@ -2339,10 +2365,9 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
             params: { minimum: 1, inclusive: true, exact: false, type: 'number' },
           },
           {
-            path: 'endpoints.allowedAddresses.0',
-            segments: ['endpoints', 'allowedAddresses', '0'],
+            path: 'interface.termsOfService.externalUrl',
+            segments: ['interface', 'termsOfService', 'externalUrl'],
             code: 'custom',
-            params: { reason: 'missing_port' },
           },
         ])
     );

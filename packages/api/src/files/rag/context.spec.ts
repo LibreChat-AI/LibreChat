@@ -20,7 +20,7 @@ function setup(
     get: jest.fn().mockResolvedValue({ data: 'whole document' }),
     post: jest.fn().mockResolvedValue({ data: [[{ page_content: 'Relevant excerpt' }, 0.1]] }),
   };
-  const generateShortLivedToken = jest.fn(() => 'signed-token');
+  const generateToken = jest.fn(() => 'signed-token');
   const isEnabled = jest.fn((setting?: string | boolean | null) => setting === 'true');
   const logAxiosError = jest.fn(() => 'logged');
   const handlers = createRagContextHandlers({
@@ -29,11 +29,11 @@ function setup(
     ragApiUrl,
     fullContextSetting,
     httpClient,
-    generateShortLivedToken,
+    generateToken,
     isEnabled,
     logAxiosError,
   });
-  return { handlers, httpClient, generateShortLivedToken, isEnabled, logAxiosError };
+  return { handlers, httpClient, generateToken, isEnabled, logAxiosError };
 }
 
 describe('legacy RAG context', () => {
@@ -92,9 +92,9 @@ describe('legacy RAG context', () => {
   });
 
   it('does nothing when RAG is disabled, without looking at the request', () => {
-    const { handlers, generateShortLivedToken, isEnabled } = setup('', 'true', '');
+    const { handlers, generateToken, isEnabled } = setup('', 'true', '');
     expect(handlers).toBeUndefined();
-    expect(generateShortLivedToken).not.toHaveBeenCalled();
+    expect(generateToken).not.toHaveBeenCalled();
     expect(isEnabled).not.toHaveBeenCalled();
   });
 

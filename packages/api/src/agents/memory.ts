@@ -53,6 +53,7 @@ import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { getTemporalAgentInstructions } from './contextUpdates';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { skipBlockedEndpoint } from '~/endpoints/address';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { inspectContent } from '~/protection/runtime';
 import { checkAccess } from '~/middleware/access';
@@ -763,6 +764,31 @@ export function getRequestMemories({
     partitions.set(partitionKey, cached);
   }
   return cached;
+}
+
+/** What a turn may read from memory, or `undefined` when it cannot be loaded, which is logged. */
+export async function loadRequestMemories(
+  params: Parameters<typeof getRequestMemories>[0],
+): Promise<Pick<FormattedMemoriesResult, 'withKeys' | 'withoutKeys'> | undefined> {
+  try {
+    const { withKeys, withoutKeys } = await getRequestMemories(params);
+    return { withKeys, withoutKeys };
+  } catch (error) {
+    logger.error('[memory] Error loading memories', getSafeErrorMetadata(error));
+    return undefined;
+  }
+}
+
+/**
+ * The memory agent once `initializing` settles. When its endpoint's stored address is refused the
+ * agent records nothing, and the turn still reads what is stored.
+ */
+export async function resolveMemoryAgent<T>(
+  initializing: Promise<T>,
+  params: Parameters<typeof getRequestMemories>[0],
+): Promise<{ agent: T } | { memories: Awaited<ReturnType<typeof loadRequestMemories>> }> {
+  const agent = await skipBlockedEndpoint(initializing);
+  return agent == null ? { memories: await loadRequestMemories(params) } : { agent };
 }
 
 /**

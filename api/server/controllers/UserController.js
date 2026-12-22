@@ -247,7 +247,7 @@ const updateUserPluginsController = async (req, res) => {
       for (const [field, value] of authEntries) {
         authService =
           pluginKey === Tools.web_search && value === ''
-            ? await deleteUserPluginAuth(user.id, field)
+            ? await deleteUserPluginAuth(user.id, field, false, pluginKey)
             : await updateUserPluginAuth(
                 user.id,
                 field,
@@ -284,7 +284,7 @@ const updateUserPluginsController = async (req, res) => {
         // 2. Other tools uninstall (if auth fields were provided).
         // 3. MCP tool uninstall if specific fields were provided in `auth`.
         for (const [field] of authEntries) {
-          authService = await deleteUserPluginAuth(user.id, field); // Deletes by authField name
+          authService = await deleteUserPluginAuth(user.id, field, false, pluginKey);
           if (authService instanceof Error) {
             logger.error('[authService] Error deleting specific auth key:', authService);
             ({ status, message } = normalizeHttpError(authService));

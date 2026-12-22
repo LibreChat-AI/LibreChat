@@ -1,7 +1,7 @@
 const axios = require('axios');
 const {
   isEnabled,
-  generateShortLivedToken,
+  generateRagToken,
   logAxiosError,
   createRagContextHandlers,
 } = require('@librechat/api');
@@ -14,7 +14,7 @@ function createContextHandlers(req, userMessageContent) {
     fullContextSetting: process.env.RAG_USE_FULL_CONTEXT,
     httpClient: axios,
     isEnabled,
-    generateShortLivedToken,
+    generateToken: generateRagToken,
     logAxiosError,
   });
 }

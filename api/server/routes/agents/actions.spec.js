@@ -1,3 +1,4 @@
+const dns = require('node:dns');
 const express = require('express');
 const request = require('supertest');
 const { PermissionBits } = require('librechat-data-provider');
@@ -10,7 +11,6 @@ const mockGetResourcePermissionsMap = jest.fn().mockResolvedValue(new Map());
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
-  isActionDomainAllowed: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('~/server/services/ActionService', () => ({
   decryptMetadata: mockDecryptMetadata,
@@ -57,11 +57,11 @@ jest.mock('~/server/services/Config', () => ({
 const router = require('./actions');
 const db = require('~/models');
 
-function createApp() {
+function createApp(actions) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    req.config = { filters: {} };
+    req.config = { filters: {}, actions };
     req.user = { id: 'user-id', role: 'USER' };
     next();
   });
@@ -78,6 +78,8 @@ const linkedInstructionsPrompt = {
 };
 
 describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
+  let lookup;
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockEncryptMetadata.mockImplementation(async (metadata) => metadata);
@@ -91,9 +93,15 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
       author: 'owner-id',
     });
     db.updateAction.mockResolvedValue({ metadata: { domain: 'example.test' } });
+    lookup = jest.spyOn(dns.promises, 'lookup').mockImplementation(async (host) => {
+      if (host.startsWith('unknown')) throw new Error(`getaddrinfo ENOTFOUND ${host}`);
+      return [{ address: host.startsWith('private') ? '10.20.30.40' : '8.8.8.8', family: 4 }];
+    });
   });
 
-  const postAction = (app) =>
+  afterEach(() => lookup.mockRestore());
+
+  const postAction = (app, metadata = { domain: 'example.test' }) =>
     request(app)
       .post('/agent-id')
       .send({
@@ -103,8 +111,35 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
             function: { name: 'lookup', description: 'Lookup', parameters: { type: 'object' } },
           },
         ],
-        metadata: { domain: 'example.test' },
+        metadata,
       });
+
+  it('checks the port in the effective OpenAPI destination before persisting an action', async () => {
+    const response = await postAction(createApp({ allowedAddresses: ['127.0.0.1:80'] }), {
+      domain: 'http://127.0.0.1',
+      raw_spec: JSON.stringify({
+        servers: [{ url: 'http://127.0.0.1:8080/api' }],
+        paths: { '/test': { get: {} } },
+      }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body.message).toContain('actions.allowedAddresses in librechat.yaml');
+    expect(db.updateAgent).not.toHaveBeenCalled();
+  });
+
+  it('gives a private host and an unknown one the same answer', async () => {
+    const [hidden, unknown] = [
+      await postAction(createApp(), { domain: 'https://private.example.test' }),
+      await postAction(createApp(), { domain: 'https://unknown.example.test' }),
+    ];
+    expect(hidden.status).toBe(400);
+    expect(hidden.body.message).not.toContain('10.20.30.40');
+    expect(unknown.status).toBe(400);
+    expect(unknown.body).toEqual(hidden.body);
+    expect(hidden.body.code).toBe('ACTION_ADDRESS_NOT_ALLOWED');
+    expect(db.updateAgent).not.toHaveBeenCalled();
+  });
 
   it('redacts an updatedAgent.instructionsPrompt link the caller cannot VIEW', async () => {
     db.updateAgent.mockResolvedValue({

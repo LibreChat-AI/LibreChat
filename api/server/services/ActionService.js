@@ -6,15 +6,15 @@ const { logger, decryptV2 } = require('@librechat/data-schemas');
 const {
   sendEvent,
   isAbortError,
-  logAxiosError,
   detachOnAbort,
   getTokenExpiresAt,
   encodeActionHost,
   getSafeErrorMetadata,
+  describeActionFailure,
   getOAuthCallbackUrl,
   refreshAccessToken,
   GenerationJobManager,
-  createSSRFSafeAgents,
+  getActionTransport,
   encryptSensitiveValue,
   decryptSensitiveValue,
   validateActionOAuthMetadata,
@@ -133,6 +133,7 @@ async function loadActionSets(query) {
  * @param {boolean} [params.useSSRFProtection] - When true, uses SSRF-safe HTTP agents that validate resolved IPs at connect time.
  * @param {string[] | null} [params.allowedAddresses] - Optional admin exemption list of host:port pairs that bypass the SSRF private-IP block.
  * @param {string[] | null} [params.allowedDomains] - `actions.allowedDomains`; the OAuth endpoints must match it when it is set.
+ * @param {string[] | null} [params.operatorDomains] - librechat.yaml's own `actions.allowedDomains`, whose hosts an outbound proxy may look up.
  * @param {number} [params.maxResponseBytes] - Maximum decoded Action response size.
  * @param {number} [params.timeoutMs] - Milliseconds before an action HTTP call is abandoned.
  * @returns { Promise<typeof tool | { _call: (toolInput: Object | string) => unknown}> } An object with `_call` method to execute the tool input.
@@ -152,10 +153,13 @@ async function createActionTool({
   useSSRFProtection = false,
   allowedAddresses,
   allowedDomains,
+  operatorDomains,
   maxResponseBytes,
   timeoutMs,
 }) {
-  const ssrfAgents = useSSRFProtection ? createSSRFSafeAgents(allowedAddresses) : undefined;
+  const transport = useSSRFProtection
+    ? getActionTransport(requestBuilder.domain, allowedAddresses, operatorDomains)
+    : undefined;
   /** @type {(toolInput: Object | string, config: GraphRunnableConfig) => Promise<unknown>} */
   const _call = async (toolInput, config) => {
     try {
@@ -247,6 +251,7 @@ async function createActionTool({
                     token_exchange_method: metadata.auth.token_exchange_method,
                     allowedAddresses,
                     allowedDomains,
+                    operatorDomains,
                     timeout: timeoutMs,
                     /** Encrypted values */
                     encrypted_oauth_client_id: encrypted.oauth_client_id,
@@ -320,6 +325,7 @@ async function createActionTool({
                       encrypted_oauth_client_secret: encrypted.oauth_client_secret,
                       allowedAddresses,
                       allowedDomains,
+                      operatorDomains,
                       timeout: timeoutMs,
                     },
                     {
@@ -374,13 +380,13 @@ async function createActionTool({
           ) {
             throw error;
           }
-          throw new Error(`Authentication failed: ${error.message}`);
+          throw new Error(`Authentication failed: ${error.message}`, { cause: error });
         }
       }
 
       const response = await preparedExecutor.execute({
         maxResponseBytes,
-        ...ssrfAgents,
+        ...transport,
         timeout: timeoutMs,
         signal: config?.signal,
       });
@@ -390,7 +396,7 @@ async function createActionTool({
       }
       return response.data;
     } catch (error) {
-      /** Surface the cancellation as a cancellation: `logAxiosError` would log it
+      /** Surface the cancellation as a cancellation: `describeActionFailure` would log it
        *  at error level and return its text as the tool's result, presenting a
        *  stopped turn as a failed API call. */
       if (isAbortError(error)) {
@@ -398,7 +404,7 @@ async function createActionTool({
         throw error;
       }
       const message = `API call to ${action.metadata.domain} failed:`;
-      return logAxiosError({ message, error });
+      return describeActionFailure(message, error);
     }
   };
 

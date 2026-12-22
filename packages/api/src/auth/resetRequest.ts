@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import type { UserDocumentId } from './verification';
 import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { isLocalAccount } from './password';
 
 export const PASSWORD_RESET_REQUEST_MESSAGE: string =
   'If an account with that email exists, a password reset link has been sent to it.';
@@ -40,6 +41,7 @@ interface PasswordResetRecipient {
   email: string;
   name?: string;
   username?: string;
+  provider?: string | null;
 }
 
 interface ResetTokenQuery {
@@ -82,7 +84,7 @@ export async function issuePasswordReset(
   deps: PasswordResetRequestDeps,
   { user, emailEnabled, clientUrl, appName }: PasswordResetRequestInput,
 ): Promise<{ message: string }> {
-  if (!emailEnabled || !user) {
+  if (!emailEnabled || !user || !isLocalAccount(user)) {
     return { message: PASSWORD_RESET_REQUEST_MESSAGE };
   }
 

@@ -220,6 +220,10 @@ const useNavigateToConvo = (index = 0) => {
    * settings, so this path keeps the pre-existing behavior and moves the route
    * once the real record is in hand. A retired sidebar target can also need
    * a refresh before opening when the cache has no usable replacement.
+   *
+   * When that request fails for any reason but a missing conversation, the row is
+   * not applied: only the route moves, and `ChatRoute` keeps the chat pending
+   * while its own query loads the record, with its retries and Retry screen.
    */
   const navigateWithRecord = async (
     conversation: TConversation,
@@ -237,7 +241,7 @@ const useNavigateToConvo = (index = 0) => {
      * a row both capture THIS route, which is why the generation is what keeps
      * them in click order rather than in response order. */
     const routeAtStart = currentRoute();
-    let record = conversation;
+    let record: TConversation | undefined = conversation;
     try {
       record = await fetchRecord(conversationId);
       logger.log('conversation', 'Fetched fresh conversation data', record);
@@ -253,10 +257,10 @@ const useNavigateToConvo = (index = 0) => {
         record = committed;
       } else {
         logger.error('conversation', 'Error fetching conversation data on navigation', error);
-        if (cachedConvo && !isNotFoundError(error)) {
-          record = { ...cachedConvo, ...conversation };
-        } else {
+        if (isNotFoundError(error)) {
           queryClient.removeQueries([QueryKeys.messages, conversationId]);
+        } else {
+          record = cachedConvo && { ...cachedConvo, ...conversation };
         }
       }
     }
@@ -265,7 +269,9 @@ const useNavigateToConvo = (index = 0) => {
       logger.log('conversation', 'Discarding superseded navigation', conversationId);
       return;
     }
-    applyConversation(record);
+    if (record) {
+      applyConversation(record);
+    }
     navigate(`/c/${conversationId}`);
   };
 

@@ -146,7 +146,7 @@ const DESTINATION_OPTION = /(?:url|endpoint|host|path|instancename|proxy|locatio
  */
 const REQUEST_OPTIONS: ReadonlySet<string> = new Set(['firstPartyEndpoint']);
 
-function isDestinationOption(key: string): boolean {
+export function isDestinationOption(key: string): boolean {
   return DESTINATION_OPTION.test(key) && !REQUEST_OPTIONS.has(key);
 }
 
@@ -195,7 +195,7 @@ const DESTINATION_BINDINGS: readonly DestinationBinding[] = [
   },
 ];
 
-function asRecord(value: unknown): JsonRecord | null {
+export function asRecord(value: unknown): JsonRecord | null {
   return value != null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRecord)
     : null;
@@ -469,6 +469,84 @@ function findSpeechHeaderDrops(step: ConfigMergeStep): Drop[] {
   return drops;
 }
 
+/**
+ * Headers an entry (a custom endpoint, an Azure group) inherited for the address it had below,
+ * where the merged entry has another: they may carry the operator's gateway credentials, so they
+ * stay with the address they were written for, as the inherited `apiKey` does. Headers the layer
+ * writes itself are its own.
+ */
+function findInheritedHeaderDrops(
+  { below, merged, applied }: Record<'below' | 'merged' | 'applied', JsonRecord | null>,
+  field: string,
+  at: Drop['at'],
+  reported: readonly string[],
+  toPath: (header: string) => string,
+): Drop[] {
+  const belowHeaders = asRecord(below?.[field]);
+  const appliedHeaders = asRecord(applied?.[field]);
+  return Object.entries(asRecord(merged?.[field]) ?? {})
+    .filter(
+      ([name, value]) =>
+        getBindingReference(belowHeaders?.[name], value, appliedHeaders?.[name]) === 'below',
+    )
+    .map(([name]) => ({
+      at: [...at, field, name],
+      segments: [...reported, field, name],
+      path: toPath(name),
+    }));
+}
+
+function findEndpointHeaderDrops(step: ConfigMergeStep): Drop[] {
+  const merged = getAt(step.merged, CUSTOM_ENDPOINTS);
+  const below = getAt(step.below, CUSTOM_ENDPOINTS);
+  if (!Array.isArray(merged) || merged === below) {
+    return [];
+  }
+  const appliedGroups = groupByIdentity(getAt(step.applied, CUSTOM_ENDPOINTS));
+  return pairCustomEndpoints(merged, below).flatMap((pair) => {
+    const { index, entry, name, identity } = pair;
+    if (entry === pair.below || !customEndpointBindingChanged(pair.below, entry)) {
+      return [];
+    }
+    const appliedGroup = appliedGroups.get(identity) ?? [];
+    const appliedEntry = appliedGroup[appliedGroup.length - 1] ?? null;
+    return findInheritedHeaderDrops(
+      { below: pair.below, merged: entry, applied: appliedEntry },
+      'headers',
+      [...CUSTOM_ENDPOINTS, index],
+      [...CUSTOM_ENDPOINTS, name],
+      (header) => `endpoints.custom[${JSON.stringify(name)}].headers.${header}`,
+    );
+  });
+}
+
+function findAzureHeaderDrops(step: ConfigMergeStep): Drop[] {
+  const merged = asRecord(getAt(step.merged, AZURE_GROUP_MAP_PATH));
+  const below = asRecord(getAt(step.below, AZURE_GROUP_MAP_PATH));
+  if (merged == null || merged === below) {
+    return [];
+  }
+  const applied = asRecord(getAt(step.applied, AZURE_GROUP_MAP_PATH));
+  return Object.entries(merged).flatMap(([name, value]) => {
+    const group = asRecord(value);
+    const belowGroup = asRecord(below?.[name]);
+    if (group == null || value === below?.[name]) {
+      return [];
+    }
+    if (diffAzureGroupBinding(belowGroup ?? {}, group).length === 0) {
+      return [];
+    }
+    const at = [...AZURE_GROUP_MAP_PATH, name];
+    return findInheritedHeaderDrops(
+      { below: belowGroup, merged: group, applied: asRecord(applied?.[name]) },
+      'additionalHeaders',
+      at,
+      at,
+      (header) => [...at, 'additionalHeaders', header].join('.'),
+    );
+  });
+}
+
 const CUSTOM_ENDPOINTS: readonly string[] = ['endpoints', 'custom'];
 const CUSTOM_ENDPOINTS_PATH = CUSTOM_ENDPOINTS.join('.');
 
@@ -483,7 +561,7 @@ const CLIENT_OPTION_GROUPS: ReadonlySet<string> = new Set(['clientOptions', 'con
  * The identity a custom endpoint merges on and is served by: its name as the merge folds it
  * (`foldConfigMergeKey`), so `Ollama` and `ollama` are one endpoint.
  */
-function getEndpointIdentity(name: string): string {
+export function getEndpointIdentity(name: string): string {
   return foldConfigMergeKey(CUSTOM_ENDPOINTS_PATH, name);
 }
 
@@ -618,6 +696,25 @@ export function getChangedCustomEndpointBinding(
     .map((location) => JSON.parse(location) as string[]);
 }
 
+/** Whether two records of client options name different destinations, at any depth. */
+export function destinationOptionsChanged(reference: unknown, merged: unknown): boolean {
+  const expected = new Map<string, unknown>();
+  const actual = new Map<string, unknown>();
+  collectDestinationOptions(reference, [], expected);
+  collectDestinationOptions(merged, [], actual);
+  return bindingsDiffer(expected, actual);
+}
+
+/** The strings a record's destination options hold, at any depth. */
+export function getDestinationValues(options: unknown): string[] {
+  const values = new Map<string, unknown>();
+  collectDestinationOptions(options, [], values);
+  return [...values.keys()].flatMap((location) => {
+    const value = getAt(options, JSON.parse(location) as string[]);
+    return typeof value === 'string' ? [value] : [];
+  });
+}
+
 function getCustomEndpointSignature(entry: JsonRecord): unknown {
   return toSortedEntries(getCustomEndpointBinding(entry));
 }
@@ -744,7 +841,7 @@ const AZURE_GROUP_BINDING_KEYS = ['baseURL', 'instanceName'];
 const DEPLOYMENT_NAME_TEMPLATE = '${DEPLOYMENT_NAME}';
 
 /** Whether a base URL's host, rather than its path, is filled from a deployment name. */
-function isHostFromDeployment(baseURL: unknown): boolean {
+export function isHostFromDeployment(baseURL: unknown): boolean {
   if (typeof baseURL !== 'string') {
     return false;
   }
@@ -763,7 +860,7 @@ function toAzureDestination(value: unknown): unknown {
 }
 
 /** Every deployment name a group's requests are built with: the group's and each model's. */
-function getDeploymentNames(group: JsonRecord): string {
+export function getDeploymentNames(group: JsonRecord): string {
   const models = asRecord(group.models) ?? {};
   return JSON.stringify([
     group.deploymentName,
@@ -1668,6 +1765,18 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
   return withoutBindingsAt(overrides, getBoundSecretLocations(overrides));
 }
 
+/** The sections of a layer that platform admins saved; a tenant's Base profile has none. */
+export function getPlatformSections(layer: ConfigOverrideLayer): ReadonlySet<string> {
+  if (layer.tenantId && isBaseConfigPrincipal(layer)) {
+    return new Set();
+  }
+  const tombstones = (layer.tombstones ?? []).filter(
+    (path): path is string => typeof path === 'string',
+  );
+  const state = { overrides: layer.overrides, tombstones, configVersion: layer.configVersion };
+  return new Set(Object.keys(verifiedPlatformSections(state, layer.platformSections)));
+}
+
 /**
  * The merge's `afterLayer` policy for credentials bound to a destination. A credential stays
  * only where it was entered:
@@ -1713,11 +1822,10 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
  * `onRebinding`.
  *
  * A secret a layer writes counts as entered by it, whatever it is. That includes a `${VAR}`
- * reference, which config reads return as written: restating the reference librechat.yaml or a
- * lower layer uses, beside a destination of the layer's own, sends that variable there. Which
- * names a layer may reference is the env allowlist's to decide (`allowlist.ts`), so this guard
- * binds encrypted admin-entered secrets and literals, and stops a layer from moving a reference
- * it does not restate.
+ * reference, which config reads return as written. Which names a layer may reference is the env
+ * allowlist's to decide (`allowlist.ts`), and where the merged config may send each of them
+ * `destinations.ts`'s, so this guard binds encrypted admin-entered secrets and literals, and stops
+ * a layer from moving a reference it does not restate.
  */
 export function createSecretRebindingGuard(
   onRebinding?: (rebinding: SecretRebinding) => void,
@@ -1728,23 +1836,7 @@ export function createSecretRebindingGuard(
     speech: new Map<string, JsonRecord>(),
   };
   return (layerStep) => {
-    const layer = layerStep.layer;
-    const trusted = new Set(
-      layer.tenantId && isBaseConfigPrincipal(layer)
-        ? []
-        : Object.keys(
-            verifiedPlatformSections(
-              {
-                overrides: layer.overrides,
-                tombstones: (layer.tombstones ?? []).filter(
-                  (path): path is string => typeof path === 'string',
-                ),
-                configVersion: layer.configVersion,
-              },
-              layer.platformSections,
-            ),
-          ),
-    );
+    const trusted = getPlatformSections(layerStep.layer);
     const endpoints = trusted.has('endpoints')
       ? { merged: layerStep.merged, restores: [] }
       : restoreUserEndpoints(layerStep, baselines.endpoints);
@@ -1767,7 +1859,11 @@ export function createSecretRebindingGuard(
       ...findCustomEndpointDrops(step),
       ...RECORD_BINDINGS.flatMap((binding) => findRecordDrops(step, binding)),
     ];
-    const speechHeaderDrops = findSpeechHeaderDrops(step);
+    const headerDrops = [
+      ...findSpeechHeaderDrops(step),
+      ...findEndpointHeaderDrops(step),
+      ...findAzureHeaderDrops(step),
+    ];
     const restores = findDestinationRestores(step);
     const webSearchRestores = trusted.has('webSearch') ? [] : findWebSearchRestores(step);
     let result: AppConfig = step.merged;
@@ -1781,8 +1877,8 @@ export function createSecretRebindingGuard(
         ...(binding != null && !restoredEntries.has(getEntryKey(segments)) && { binding }),
       });
     }
-    for (const { at, segments, path } of speechHeaderDrops) {
-      result = withSection(result, 'speech', restoreAt(result, at.map(String), undefined));
+    for (const { at, segments, path } of headerDrops) {
+      result = withSection(result, String(at[0]), restoreAt(result, at.map(String), undefined));
       onRebinding?.({ layer: step.layer, kind: 'secret', segments, path });
     }
     if (webSearchRestores.length > 0) {

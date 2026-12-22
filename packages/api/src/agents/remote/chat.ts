@@ -66,6 +66,7 @@ import { convertMessages } from '../openai/service';
 import { prepareRemoteChatPrompt } from './prompt';
 import { admitRemoteAgentRun } from './admission';
 import { applyContextToAgent } from '../context';
+import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
 import { buildRunToolSet } from '../tools';
@@ -355,6 +356,7 @@ export async function runRemoteChat(
         );
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
+      const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, request);
 
       const parentMessageId = request.parent_message_id ?? null;
       let mcpParentMessageId: string | null | undefined;
@@ -610,7 +612,7 @@ export async function runRemoteChat(
             resolvedFiles: modelBoundFiles,
           }),
           collectedUsage,
-          options: projection.runOptions,
+          options: { ...projection.runOptions, a2aTurn },
           sdkFiles: sdkFiles?.session,
           settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
         },

@@ -1,7 +1,7 @@
 const { GraphEvents } = require('@librechat/agents');
 const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
 require('events').EventEmitter.defaultMaxListeners = 100;
-const { logger, MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH } = require('@librechat/data-schemas');
+const { logger } = require('@librechat/data-schemas');
 const { getBufferString, HumanMessage } = require('@librechat/agents/langchain/messages');
 const {
   isEnabled,
@@ -25,12 +25,16 @@ const {
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
+  resolveMemoryAgent,
+  loadRequestMemories,
   usageDeps,
   recordCollectedUsage,
   collectedUsageParams,
   detachedUsageDeps,
   detachedUsageParams,
   recordTurnFallbackUsage,
+  recordResumedFallbackUsage,
+  countSeededParts,
   createSubagentUsageEmitter,
   turnUsage,
   resolveRunUsageContext,
@@ -242,9 +246,15 @@ const {
   createCompactionSemanticIndexProjection,
   restoreCompactionSemanticIndexSnapshot,
   MAX_AGENT_CONTEXT_SKILLS,
-  isAgentFadingTier,
+  normalizeContextMeta,
+  isA2ATurn,
+  canLabelTurn,
+  readHeldCredits,
+  resolveA2ATitle,
+  settleA2AAnswer,
+  getA2ARunContext,
+  createA2ARunOptions,
   isCurrentAgentFadingTier,
-  isAgentFadingTierEntries,
   resolveRunContextMeta,
   resolveRunFadingTiers,
   createContextMetaPublisher,
@@ -317,36 +327,6 @@ const loadAgent = (params) =>
 
 const MEMORY_INPUT_CHARS_PER_TOKEN = 8;
 
-function normalizeEventActorContextMeta(contextMeta) {
-  if (contextMeta == null) {
-    return undefined;
-  }
-  const { calibrationRatio, encoding, fading, fadingTiers } = contextMeta;
-  if (
-    !Number.isFinite(calibrationRatio) ||
-    calibrationRatio < 0.5 ||
-    calibrationRatio > 5 ||
-    (encoding != null &&
-      (typeof encoding !== 'string' ||
-        encoding.length === 0 ||
-        encoding.length > MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH))
-  ) {
-    throw new RangeError('Event actor context calibration is invalid');
-  }
-  if (fading != null && !isAgentFadingTier(fading)) {
-    throw new RangeError('Event actor context fading tier is invalid');
-  }
-  if (fadingTiers != null && !isAgentFadingTierEntries(fadingTiers)) {
-    throw new RangeError('Event actor context fading tiers are invalid');
-  }
-  return {
-    calibrationRatio,
-    ...(encoding == null ? {} : { encoding }),
-    ...(fading == null ? {} : { fading }),
-    ...(fadingTiers == null ? {} : { fadingTiers }),
-  };
-}
-
 /**
  * Seeds for a new run from the previous run's contextMeta: the calibration
  * ratio when the tokenizer encoding still matches, and the fading tiers, which
@@ -407,11 +387,16 @@ function captureRunContextMeta(client) {
     calibrationRatio: source?.getCalibrationRatio?.() ?? 0,
     fadingTier: source?.getFadingTier?.(),
     fadingTiers: source?.getFadingTiers?.(),
+    a2a: getA2ARunContext(run),
     getEncoding: () => client.getEncoding(),
   });
 }
 
 class AgentClient extends BaseClient {
+  isUnbilled() {
+    return isA2ATurn(this.options);
+  }
+
   getModelBoundAttachmentsForEndpoint(attachments) {
     return filterFilesByEndpointRuntimeConfig(this.options.req.config, {
       files: (attachments ?? []).filter(isModelBoundAttachmentFile),
@@ -1463,7 +1448,7 @@ class AgentClient extends BaseClient {
    * @param {string | undefined} streamId
    */
   buildActivityLabelWiring(streamId, abortSignal) {
-    if (!streamId) {
+    if (!canLabelTurn(this.options, streamId)) {
       return undefined;
     }
     /** Per-endpoint opt-in via `activityLabel: true` in librechat.yaml,
@@ -1641,7 +1626,10 @@ class AgentClient extends BaseClient {
 
   /** Builds the independently opt-in parent activity-phase collector. */
   buildActivityPhaseWiring(streamId, abortSignal, initialSnapshot) {
-    if (!streamId || typeof Run?.prototype?.generateActivityPhaseLabel !== 'function') {
+    if (
+      !canLabelTurn(this.options, streamId) ||
+      typeof Run?.prototype?.generateActivityPhaseLabel !== 'function'
+    ) {
       return undefined;
     }
     const agentEndpoint = this.options.agent?.endpoint ?? '';
@@ -1727,7 +1715,10 @@ class AgentClient extends BaseClient {
 
   /** Builds the independently opt-in live reasoning-label controller. */
   buildReasoningLabelWiring(streamId, abortSignal, seedFromContent = false) {
-    if (!streamId || typeof Run?.prototype?.generateReasoningLabel !== 'function') {
+    if (
+      !canLabelTurn(this.options, streamId) ||
+      typeof Run?.prototype?.generateReasoningLabel !== 'function'
+    ) {
       return undefined;
     }
     const agentEndpoint = this.options.agent?.endpoint ?? '';
@@ -2006,7 +1997,7 @@ class AgentClient extends BaseClient {
     try {
       discoveredToolNames = normalizeAgentEventActorDiscoveredTools(state.discoveredToolNames);
       summary = normalizeAgentEventActorSummary(state.summary);
-      contextMeta = normalizeEventActorContextMeta(state.contextMeta);
+      contextMeta = normalizeContextMeta(state.contextMeta);
       compactionSemanticIndex = restoreCompactionSemanticIndexSnapshot(
         state.compactionSemanticIndex,
       );
@@ -2166,7 +2157,7 @@ class AgentClient extends BaseClient {
 
   seedContextMeta(contextMeta) {
     try {
-      this.contextMeta = normalizeEventActorContextMeta(contextMeta);
+      this.contextMeta = normalizeContextMeta(contextMeta);
     } catch (err) {
       logger.warn('[AgentClient] Ignoring malformed context meta', getSafeErrorMetadata(err));
       this.contextMeta = undefined;
@@ -2901,22 +2892,15 @@ class AgentClient extends BaseClient {
     const memoryAgentId = getMemoryAgentId(this.options.agent);
     this.processMemory = undefined;
 
+    const memoryParams = {
+      req: this.options.req,
+      userId,
+      agentId: memoryAgentId,
+      getFormattedMemories: db.getFormattedMemories,
+    };
+
     if (!isMemoryAgentEnabled(memoryConfig)) {
-      try {
-        const { withKeys, withoutKeys } = await getRequestMemories({
-          req: this.options.req,
-          userId,
-          agentId: memoryAgentId,
-          getFormattedMemories: db.getFormattedMemories,
-        });
-        return { withKeys, withoutKeys };
-      } catch (error) {
-        logger.error(
-          '[api/server/controllers/agents/client.js #useMemory] Error loading memories',
-          getSafeErrorMetadata(error),
-        );
-        return;
-      }
+      return loadRequestMemories(memoryParams);
     }
 
     /** @type {Agent} */
@@ -2971,7 +2955,7 @@ class AgentClient extends BaseClient {
           context: 'memoryAgent',
         })
       : null;
-    const agent = await initializeAgent(
+    const initializing = initializeAgent(
       {
         req: this.options.req,
         res: this.options.res,
@@ -3012,12 +2996,9 @@ class AgentClient extends BaseClient {
       },
     );
 
+    const { agent, memories } = await resolveMemoryAgent(initializing, memoryParams);
     if (!agent) {
-      logger.warn(
-        '[api/server/controllers/agents/client.js #useMemory] No agent found for memory',
-        memoryConfig,
-      );
-      return;
+      return memories;
     }
 
     const llmConfig = Object.assign(
@@ -3697,7 +3678,7 @@ class AgentClient extends BaseClient {
     if (!this.pendingRequestReleased) {
       try {
         if (!isConcurrencyExempt(this.options.req)) {
-          await decrementPendingRequest(this.options.req?.user?.id);
+          await decrementPendingRequest(this.options.req);
         }
         this.pendingRequestReleased = true;
       } catch (err) {
@@ -3892,7 +3873,7 @@ class AgentClient extends BaseClient {
         // reload/cross-replica resume can't reconstruct the ephemeral config client-side,
         // so the server restores it and rebuilds the same graph (and the fingerprint matches).
         resumeContext,
-        heldCredits: readChatTurnState(this.options.req).heldCredits,
+        heldCredits: readHeldCredits(this.options),
         codeExecutionBinding,
         toolApprovalAliases: collectAllowAlwaysAliases(interruptPayload, getRunMCPToolAliases(run)),
       },
@@ -4364,7 +4345,7 @@ class AgentClient extends BaseClient {
         );
         config = withPrivateTextAdmissionConfig(config, initialModelBoundAdmission);
 
-        if (this.processMemory && !isCompactionTurn) {
+        if (this.processMemory && !isCompactionTurn && !isA2ATurn(this.options)) {
           memoryPromise = runSessionAssistantSideEffect(sessionSpend, appConfig, () =>
             this.runMemory(
               memoryMessages,
@@ -4454,6 +4435,11 @@ class AgentClient extends BaseClient {
           onSkillPrimed: this.options.onSkillPrimed,
           sdkModelHost: this.options.req?.app?.locals?.sdkModelHost,
           sdkFiles: this.options.sdkFiles,
+          ...createA2ARunOptions(this.options, {
+            rows: this.branchRows,
+            contextMeta: this.contextMeta,
+            onContext: () => void this.publishRunContextMeta({ live: true }),
+          }),
           grantExecution: runGrant,
           recordGrantDenial: createScheduledMCPPolicyRecorder(
             scheduleExecution(getMCPRequestContext(this.options.req)),
@@ -4698,6 +4684,7 @@ class AgentClient extends BaseClient {
         continued: this.options.req?.body?.isContinued === true,
         run,
       });
+      settleA2AAnswer(run, this.contentParts);
       completionContent = contentBeforeReshape;
     } catch (err) {
       if (
@@ -4929,6 +4916,8 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
+    /** Leading content parts from before the pause, which the paused run was charged for. */
+    this.seededParts = 0;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -4992,6 +4981,7 @@ class AgentClient extends BaseClient {
       // (Redis aggregates across the pause via its append log; this covers in-memory).
       if (Array.isArray(seedContent) && seedContent.length > 0) {
         this.contentParts.push(...seedContent);
+        this.seededParts = this.contentParts.length;
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(
@@ -5059,11 +5049,15 @@ class AgentClient extends BaseClient {
         ...resumeContentProjection.resolvedFiles,
       ];
       const checkpointFileIds = collectFileIds(resumeContentProjection.checkpointFiles);
+      const modelBoundRequestFiles = AgentClient.prototype.getModelBoundAttachmentsForEndpoint.call(
+        this,
+        requestFiles,
+      );
       const resumeSharedFiles = [
         ...resumeContentProjection.checkpointFiles.filter(isModelBoundAttachmentFile),
-        ...AgentClient.prototype.getModelBoundAttachmentsForEndpoint
-          .call(this, requestFiles)
-          .filter((file) => !file?.file_id || !checkpointFileIds.has(file.file_id)),
+        ...modelBoundRequestFiles.filter(
+          (file) => !file?.file_id || !checkpointFileIds.has(file.file_id),
+        ),
       ];
       this.turnSteerAttachmentHistory = undefined;
       this.turnHistoricalAttachmentIds = collectTurnHistoricalIds({
@@ -5101,6 +5095,18 @@ class AgentClient extends BaseClient {
         getFormattedMemories: db.getFormattedMemories,
         getConvoContextAnchor: db.getConvoContextAnchor,
         getMessages: db.getMessages,
+        search: {
+          turn: this.options,
+          files: AgentClient.prototype.getProcessableAttachmentsForEndpoint.call(
+            this,
+            requestFiles,
+            modelBoundRequestFiles,
+          ),
+          earlier: resumeSharedFiles,
+          messages: storedMessages,
+          messageId: this.parentMessageId,
+          createHandlers: createContextHandlers,
+        },
         target: this,
       });
       const [resumeScopedContext] = await Promise.all([
@@ -5209,6 +5215,9 @@ class AgentClient extends BaseClient {
       const loop = await createRunLoop({
         sdkModelHost: this.options.req?.app?.locals?.sdkModelHost,
         sdkFiles: this.options.sdkFiles,
+        ...createA2ARunOptions(this.options, {
+          onContext: () => void this.publishRunContextMeta({ live: true }),
+        }),
         sdkResumeState: { content: seedContent, steps: runSteps },
         grantExecution: grantExecution(getMCPRequestContext(this.options.req)),
         recordGrantDenial: createScheduledMCPPolicyRecorder(
@@ -5380,11 +5389,17 @@ class AgentClient extends BaseClient {
         getLatestEventActorSummary(this.contentParts) ?? this.eventActorSummary;
       const contentBeforeReshape = [...this.contentParts];
       this.applyHideSequentialOutputsFilter();
+      this.seededParts = countSeededParts(
+        contentBeforeReshape,
+        this.contentParts,
+        this.seededParts,
+      );
       this.rebaseActivityPhaseBounds(contentBeforeReshape);
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
       });
+      settleA2AAnswer(this.run, this.contentParts);
     } catch (err) {
       if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
         logger.warn(
@@ -5461,6 +5476,17 @@ class AgentClient extends BaseClient {
           balance: balanceConfig,
           transactions: transactionsConfig,
         });
+        await recordResumedFallbackUsage(db, turnUsage(this), {
+          seeded: this.seededParts,
+          unbilled: this.isUnbilled(),
+          usage: this.getStreamUsage(),
+          encoding: this.getEncoding(),
+          contentParts: this.contentParts,
+          collectedUsage: this.collectedUsage,
+          aborted: abortController?.signal?.aborted === true,
+          balance: balanceConfig,
+          transactions: transactionsConfig,
+        });
       } catch (err) {
         logger.error(
           '[api/server/controllers/agents/client.js #resumeCompletion] Error in cleanup phase',
@@ -5518,6 +5544,10 @@ class AgentClient extends BaseClient {
    *   title derives from the user's input only (`contentParts` is empty).
    */
   async titleConvo({ text, abortController, immediate = false }) {
+    const remote = resolveA2ATitle(this.options, text);
+    if (remote) {
+      return remote.title;
+    }
     if (!this.run) {
       if (!immediate) {
         throw new Error('Run not initialized');
@@ -5716,6 +5746,9 @@ class AgentClient extends BaseClient {
     completionTokens,
     context,
   }) {
+    if (this.isUnbilled()) {
+      return;
+    }
     await recordTurnFallbackUsage(db, turnUsage(this), {
       model,
       usage,

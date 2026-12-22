@@ -338,11 +338,11 @@ export async function preparePermissionPrincipals(
           };
     }
     const memberIds = await getDirectoryGroupMembers(resolved, authContext, directoryMethods);
-    const stored =
-      (await methods.findPermissionGroup({
-        idOnTheSource: resolved.idOnTheSource,
-        source: 'entra',
-      })) ?? (resolved.email ? await methods.findPermissionGroup({ email: resolved.email }) : null);
+    /** An address does not identify a group: a local group may have the same one. */
+    const stored = await methods.findPermissionGroup({
+      idOnTheSource: resolved.idOnTheSource,
+      source: 'entra',
+    });
     const data: PermissionPrincipalData = {
       memberIds,
       ...(!stored && {
@@ -350,11 +350,6 @@ export async function preparePermissionPrincipals(
         source: 'entra' as const,
         idOnTheSource: resolved.idOnTheSource,
       }),
-      ...(stored &&
-        !stored.idOnTheSource && {
-          source: 'entra' as const,
-          idOnTheSource: resolved.idOnTheSource,
-        }),
       ...(resolved.email && { email: resolved.email }),
       ...(resolved.description && { description: resolved.description }),
     };
@@ -388,9 +383,10 @@ export async function preparePermissionPrincipals(
     for (const { plan } of staged) {
       if (!plan?.change || indices.has(plan)) continue;
       const change = plan.change;
+      const { email, idOnTheSource } = change.data;
       const key = JSON.stringify([
         change.kind,
-        change.id ?? change.data.email ?? change.data.idOnTheSource,
+        change.id ?? (change.kind === 'group' ? idOnTheSource : (email ?? idOnTheSource)),
       ]);
       let index = identities.get(key);
       if (index === undefined) {

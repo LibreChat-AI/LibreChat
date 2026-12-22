@@ -15,6 +15,8 @@ import {
   extractSSEErrorMessage,
   isOAuthAuthenticationError,
   isStandaloneSseConflict,
+  markSseOpenRejection,
+  isSseOpenFailure,
 } from '~/mcp/errors';
 
 describe('MCPConnection Error Detection', () => {
@@ -494,6 +496,48 @@ describe('isStandaloneSseConflict', () => {
   it('should not match non-error values', () => {
     expect(isStandaloneSseConflict(undefined)).toBe(false);
     expect(isStandaloneSseConflict('Conflict')).toBe(false);
+  });
+});
+
+describe('isSseOpenFailure', () => {
+  it('should detect a status the SDK reports as a failure to open the stream', () => {
+    const error = new StreamableHTTPError(503, 'Failed to open SSE stream: Service Unavailable');
+
+    expect(isSseOpenFailure(error)).toBe(true);
+  });
+
+  it('should detect a rejected stream request once it has been marked', () => {
+    const error = new TypeError('fetch failed');
+
+    expect(isSseOpenFailure(error)).toBe(false);
+    markSseOpenRejection(error);
+    expect(isSseOpenFailure(error)).toBe(true);
+  });
+
+  it('should not match an unmarked rejection with the same message', () => {
+    markSseOpenRejection(new TypeError('fetch failed'));
+
+    expect(isSseOpenFailure(new TypeError('fetch failed'))).toBe(false);
+  });
+
+  it('should not match a failed POST', () => {
+    const error = new StreamableHTTPError(503, 'Error POSTing to endpoint: Service Unavailable');
+
+    expect(isSseOpenFailure(error)).toBe(false);
+  });
+
+  it('should not match a look-alike error from another transport', () => {
+    const error = Object.assign(new Error('Failed to open SSE stream'), { code: 503 });
+
+    expect(isSseOpenFailure(error)).toBe(false);
+  });
+
+  it('should ignore non-object values', () => {
+    markSseOpenRejection('fetch failed');
+    markSseOpenRejection(undefined);
+
+    expect(isSseOpenFailure('fetch failed')).toBe(false);
+    expect(isSseOpenFailure(undefined)).toBe(false);
   });
 });
 

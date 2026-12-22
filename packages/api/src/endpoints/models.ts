@@ -25,7 +25,9 @@ import {
   inputSchema,
   applyAxiosProxyConfig,
 } from '~/utils';
+import { assertStoredAddress, guardStoredRequest, isOpenAIHost } from '~/endpoints/address';
 import { getModelCacheTokenConfigKey, isScopedTokenConfigKey } from '~/endpoints/keys';
+import { filterUnshadowedHeaders, mergeHeaders } from '~/utils/headers';
 import { createSSRFSafeAgents, validateEndpointURL } from '~/auth';
 import { standardCache, tokenConfigCache } from '~/cache';
 
@@ -75,12 +77,16 @@ export interface FetchModelsParams extends CatalogDiscoveryOptions {
   baseURL?: string;
   /** Whether the base URL came from a user-stored credential */
   baseURLIsUserProvided?: boolean;
-  /** Admin-approved internal host:port exemptions for user-provided base URLs */
+  /** Whether a stored config document decides the base URL, which is then checked */
+  baseURLIsStored?: boolean;
+  /** Internal host:port exemptions for user-provided and stored base URLs */
   allowedAddresses?: string[] | null;
   /** Endpoint name (defaults to 'openAI') */
   name?: string;
   /** Native provider configured on a custom endpoint. */
   provider?: TEndpoint['provider'];
+  /** Send the API key as `Authorization: Bearer` instead of `x-api-key` on native Anthropic custom endpoints. */
+  bearerAuth?: boolean;
   /** Whether directEndpoint was configured */
   direct?: boolean;
   /** Whether to fetch from Azure */
@@ -146,6 +152,8 @@ async function fetchOllamaModels(
   options: {
     headers?: Record<string, string> | null;
     ssrfAgents?: SSRFSafeAgents;
+    /** Guards the request to a stored address ({@link guardStoredRequest}). */
+    guard?: (options: AxiosRequestConfig, url: string) => void;
     user?: Partial<RequestUser>;
     timeout?: number;
   } = {},
@@ -154,7 +162,7 @@ async function fetchOllamaModels(
     return [];
   }
 
-  const ollamaEndpoint = deriveBaseURL(baseURL);
+  const url = `${deriveBaseURL(baseURL)}/api/tags`;
 
   const resolvedHeaders = resolveHeaders({
     headers: options.headers ?? undefined,
@@ -170,11 +178,9 @@ async function fetchOllamaModels(
     timeout: resolveModelFetchTimeout(options.timeout),
   };
   applyUserProvidedBaseURLProtection(requestOptions, options.ssrfAgents);
+  options.guard?.(requestOptions, url);
 
-  const response = await axios.get<{ models: Array<{ name: string }> }>(
-    `${ollamaEndpoint}/api/tags`,
-    requestOptions,
-  );
+  const response = await axios.get<{ models: Array<{ name: string }> }>(url, requestOptions);
 
   return response.data.models.map((tag) => tag.name);
 }
@@ -239,9 +245,11 @@ export async function fetchModels({
   apiKey,
   baseURL: _baseURL,
   baseURLIsUserProvided = false,
+  baseURLIsStored = false,
   allowedAddresses,
   name = EModelEndpoint.openAI,
   provider,
+  bearerAuth = false,
   direct = false,
   azure = false,
   userIdQuery = false,
@@ -274,7 +282,14 @@ export async function fetchModels({
   const ssrfAgents = baseURLIsUserProvided ? createSSRFSafeAgents(allowedAddresses) : undefined;
   if (baseURLIsUserProvided && baseURL) {
     await validateEndpointURL(baseURL, name, allowedAddresses);
+  } else if (baseURLIsStored && baseURL) {
+    await assertStoredAddress(name, [baseURL], allowedAddresses);
   }
+  const guard =
+    baseURLIsStored && !baseURLIsUserProvided
+      ? (options: AxiosRequestConfig, url: string) =>
+          void guardStoredRequest(options, url, allowedAddresses)
+      : undefined;
 
   // The MODEL_QUERIES cache is keyed by baseURL, apiKey, and native provider. That's safe
   // when the response is identical for every caller, but fails when callers
@@ -286,7 +301,9 @@ export async function fetchModels({
   // resolving headers against a specific user's identity.
   const hasUserScopedHeaders = !!headers && Object.keys(headers).length > 0 && !!userObject;
   const shouldCache = !skipCache && !(userIdQuery && user) && !hasUserScopedHeaders;
-  const cacheKey = shouldCache ? modelsCacheKey(baseURL ?? '', apiKey, provider) : '';
+  const cacheKey = shouldCache
+    ? modelsCacheKey(baseURL ?? '', apiKey, provider, bearerAuth, guard != null)
+    : '';
   const requestTimeout = resolveModelFetchTimeout(timeout);
   /** Include effective timeout so concurrent callers with different budgets do not starve each other. */
   const inFlightKey = cacheKey ? `${cacheKey}:${requestTimeout}` : '';
@@ -321,6 +338,7 @@ export async function fetchModels({
         fetchOllamaModels(baseURL ?? '', {
           headers,
           ssrfAgents,
+          guard,
           user: userObject,
           timeout: requestTimeout,
         }),
@@ -361,11 +379,20 @@ export async function fetchModels({
     if (isCustomAnthropic || name === EModelEndpoint.anthropic) {
       // Keep configured custom headers (e.g. gateway metadata) while the
       // provider-managed auth/version headers stay authoritative.
-      options.headers = {
-        ...resolvedHeaders,
-        'x-api-key': apiKey,
-        'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
-      };
+      const useBearerAuth = isCustomAnthropic && bearerAuth === true;
+      const baseHeaders = useBearerAuth
+        ? filterUnshadowedHeaders({ Authorization: '', 'x-api-key': '' }, resolvedHeaders)
+        : resolvedHeaders;
+      const providerHeaders: Record<string, string> = useBearerAuth
+        ? {
+            Authorization: `Bearer ${apiKey}`,
+            'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
+          }
+        : {
+            'x-api-key': apiKey,
+            'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
+          };
+      options.headers = mergeHeaders(baseHeaders, providerHeaders) ?? providerHeaders;
     } else {
       // Only fall back to the apiKey-based Bearer when the configured
       // headers did not already supply an Authorization. This lets
@@ -383,7 +410,8 @@ export async function fetchModels({
     if (
       !baseURLIsUserProvided &&
       process.env.OPENAI_ORGANIZATION &&
-      url.hostname.toLowerCase().includes('openai')
+      url.hostname.toLowerCase().includes('openai') &&
+      (!baseURLIsStored || isOpenAIHost(baseURL))
     ) {
       options.headers['OpenAI-Organization'] = process.env.OPENAI_ORGANIZATION;
     }
@@ -393,6 +421,7 @@ export async function fetchModels({
     }
     applyAxiosProxyConfig(options, url);
     applyUserProvidedBaseURLProtection(options, ssrfAgents);
+    guard?.(options, url.toString());
     /** Only the request is shared: each caller still derives and stores its own token config. */
     const res = await shareInFlight(modelsRequests, inFlightKey, async () =>
       axios.get(url.toString(), options),
@@ -430,8 +459,21 @@ export async function fetchModels({
   return models;
 }
 
-function modelsCacheKey(baseURL: string, apiKey: string, provider?: TEndpoint['provider']): string {
-  const key = JSON.stringify([baseURL, apiKey, provider ?? null]);
+/** A guarded request has a key of its own, so it never joins or reuses an unguarded one. */
+function modelsCacheKey(
+  baseURL: string,
+  apiKey: string,
+  provider?: TEndpoint['provider'],
+  bearerAuth = false,
+  guarded = false,
+): string {
+  const key = JSON.stringify([
+    baseURL,
+    apiKey,
+    provider ?? null,
+    bearerAuth === true,
+    ...(guarded ? ['stored'] : []),
+  ]);
   return crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
 }
 

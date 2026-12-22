@@ -95,7 +95,14 @@ describe('domainParser', () => {
     });
   });
 
-  describe('short hostname with a port', () => {
+  describe('hostname with a port', () => {
+    it('keeps both cached authorities when only their ports differ', async () => {
+      const first = await domainParser('https://api.example.com:8443', true);
+      const second = await domainParser('https://api.example.com:9443', true);
+      expect(await domainParser(first, false)).toBe('api.example.com:8443');
+      expect(await domainParser(second, false)).toBe('api.example.com:9443');
+    });
+
     it.each(['api:3000', 'db:81', 'api:1'])(
       'encodes %s to a key that is valid in a tool name and decodes back',
       async (host) => {
@@ -501,6 +508,7 @@ describe('createActionTool OAuth flow cancellation', () => {
       },
       streamId: 'action-oauth-stream',
       jobCreatedAt: 1234,
+      operatorDomains: ['auth.example.com'],
     });
 
     const signal = new AbortController().signal;
@@ -518,11 +526,13 @@ describe('createActionTool OAuth flow cancellation', () => {
       },
     );
 
-    const [sharedFlowId, sharedType, , sharedSignal] =
+    const [sharedFlowId, sharedType, sharedMetadata, sharedSignal] =
       mockActionFlowManager.createFlow.mock.calls[0];
     expect(sharedFlowId).toBe('action-user:action-1');
     expect(sharedType).toBe('oauth');
     expect(sharedSignal).toBeUndefined();
+    /** The browser callback exchanges the code with what the flow holds. */
+    expect(sharedMetadata.operatorDomains).toEqual(['auth.example.com']);
 
     const loginCall = mockActionFlowManager.createFlowWithHandler.mock.calls.find(
       ([, type]) => type === 'oauth_login',

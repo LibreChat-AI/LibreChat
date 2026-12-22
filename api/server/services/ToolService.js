@@ -103,10 +103,8 @@ const {
   openapiToFunction,
   AgentCapabilities,
   isEphemeralAgentId,
-  validateActionDomain,
   actionDomainSeparator,
   defaultAgentCapabilities,
-  validateAndParseOpenAPISpec,
   resolveMCPAppsPolicy,
 } = require('librechat-data-provider');
 const {
@@ -904,27 +902,18 @@ async function loadToolDefinitionsWrapper({
     });
 
     for (const [actionIndex, action] of actionSets.entries()) {
-      const { domain, isDomainAllowed } = domainResults[actionIndex];
+      const { domain, spec, refusal } = domainResults[actionIndex];
       const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
 
       const legacyDomain = legacyDomainEncode(action.metadata.domain);
       const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-      if (!isDomainAllowed) {
-        logger.warn(
-          `[Actions] Domain "${action.metadata.domain}" not in allowedDomains. ` +
-            `Add it to librechat.yaml actions.allowedDomains to enable this action.`,
-        );
+      if (!spec) {
+        logger.warn(refusal);
         continue;
       }
 
-      const validationResult = validateAndParseOpenAPISpec(action.metadata.raw_spec);
-      if (!validationResult.spec || !validationResult.serverUrl) {
-        logger.warn(`[Actions] Invalid OpenAPI spec for domain: ${domain}`);
-        continue;
-      }
-
-      const { functionSignatures } = openapiToFunction(validationResult.spec, true);
+      const { functionSignatures } = openapiToFunction(spec, true);
 
       for (const sig of functionSignatures) {
         const toolName = `${sig.name}${actionDelimiter}${normalizedDomain}`;
@@ -1608,34 +1597,13 @@ async function loadAgentTools({
   for (let index = 0; index < actionSets.length; index++) {
     const action = actionSets[index];
     const storedAction = storedActions[index];
-    const { domain, isDomainAllowed } = domainResults[index];
+    const { domain, spec } = domainResults[index];
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
     const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-    if (!isDomainAllowed) {
+    if (!spec) {
       continue;
-    }
-
-    // Validate and parse OpenAPI spec once per action set
-    const validationResult = validateAndParseOpenAPISpec(action.metadata.raw_spec);
-    if (!validationResult.spec || !validationResult.serverUrl) {
-      continue;
-    }
-
-    // SECURITY: Validate the domain from the spec matches the stored domain
-    // This is defense-in-depth to prevent any stored malicious actions
-    const domainValidation = validateActionDomain(
-      action.metadata.domain,
-      validationResult.serverUrl,
-    );
-    if (!domainValidation.isValid) {
-      logger.error(`Domain mismatch in stored action: ${domainValidation.message}`, {
-        userId: req.user.id,
-        agent_id: agent.id,
-        action_id: action.action_id,
-      });
-      continue; // Skip this action rather than failing the entire request
     }
 
     const encrypted = {
@@ -1644,10 +1612,7 @@ async function loadAgentTools({
     };
 
     // Process the OpenAPI spec once per action set
-    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(
-      validationResult.spec,
-      true,
-    );
+    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(spec, true);
 
     registerActionTools({
       toolToAction,
@@ -1694,6 +1659,7 @@ async function loadAgentTools({
       useSSRFProtection: true,
       allowedAddresses: _allowedAddresses,
       allowedDomains: appConfig?.actions?.allowedDomains,
+      operatorDomains: appConfig?.config?.actions?.allowedDomains,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
@@ -2161,7 +2127,6 @@ async function loadToolsForExecution({
     const actionTools = await loadActionToolsForExecution({
       req,
       res,
-      agent,
       appConfig,
       streamId,
       jobCreatedAt,
@@ -2206,7 +2171,6 @@ async function loadToolsForExecution({
  * @param {Object} params
  * @param {ServerRequest} params.req - The request object
  * @param {ServerResponse} params.res - The response object
- * @param {Object} params.agent - The agent object
  * @param {Object} params.appConfig - App configuration
  * @param {string|null} params.streamId - Stream ID
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted tool events
@@ -2217,7 +2181,6 @@ async function loadToolsForExecution({
 async function loadActionToolsForExecution({
   req,
   res,
-  agent,
   appConfig,
   streamId,
   jobCreatedAt,
@@ -2250,35 +2213,13 @@ async function loadActionToolsForExecution({
   for (let index = 0; index < actionSets.length; index++) {
     const action = actionSets[index];
     const storedAction = storedActions[index];
-    const { domain, isDomainAllowed } = domainResults[index];
+    const { domain, spec, refusal } = domainResults[index];
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
     const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-    if (!isDomainAllowed) {
-      logger.warn(
-        `[Actions] Domain "${action.metadata.domain}" not in allowedDomains. ` +
-          `Add it to librechat.yaml actions.allowedDomains to enable this action.`,
-      );
-      continue;
-    }
-
-    const validationResult = validateAndParseOpenAPISpec(action.metadata.raw_spec);
-    if (!validationResult.spec || !validationResult.serverUrl) {
-      logger.warn(`[Actions] Invalid OpenAPI spec for domain: ${domain}`);
-      continue;
-    }
-
-    const domainValidation = validateActionDomain(
-      action.metadata.domain,
-      validationResult.serverUrl,
-    );
-    if (!domainValidation.isValid) {
-      logger.error(`Domain mismatch in stored action: ${domainValidation.message}`, {
-        userId: req.user.id,
-        agent_id: agent.id,
-        action_id: action.action_id,
-      });
+    if (!spec) {
+      logger.warn(refusal);
       continue;
     }
 
@@ -2287,10 +2228,7 @@ async function loadActionToolsForExecution({
       oauth_client_secret: storedAction.metadata.oauth_client_secret,
     };
 
-    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(
-      validationResult.spec,
-      true,
-    );
+    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(spec, true);
 
     registerActionTools({
       toolToAction,
@@ -2329,6 +2267,7 @@ async function loadActionToolsForExecution({
       useSSRFProtection: true,
       allowedAddresses,
       allowedDomains,
+      operatorDomains: appConfig?.config?.actions?.allowedDomains,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });

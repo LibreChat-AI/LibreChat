@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { A2AQuestions } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { MessagePartsHost } from '../../../../react/host';
 import { emptyToolCallChrome, MessagePartsHostProvider } from '../../../../react/host';
@@ -48,6 +49,25 @@ const createHost = (autoExpand: boolean): MessagePartsHost => ({
 /** Settled records mount collapsed, exactly like every other tool card. */
 const renderCall = (ui: React.ReactElement, autoExpand = false) =>
   render(<MessagePartsHostProvider host={createHost(autoExpand)}>{ui}</MessagePartsHostProvider>);
+
+describe('the record of a remote agent\u2019s question', () => {
+  it('has our words in the language of the user', () => {
+    const item = {
+      id: A2AQuestions.SIGN_IN,
+      header: 'raw',
+      question: 'travel.example.com',
+      options: [{ label: 'raw', value: 'done' }],
+    };
+    const output = JSON.stringify({ answers: { [item.id]: 'done' } });
+    renderCall(
+      <AskUserQuestionCall args={{ questions: [item] }} output={output} toolCallId="a2a" />,
+      true,
+    );
+    expect(screen.getByText('The agent needs you to sign in somewhere else')).toBeInTheDocument();
+    expect(screen.getByText("I've done it")).toBeInTheDocument();
+    expect(screen.queryByText('raw')).not.toBeInTheDocument();
+  });
+});
 
 describe('AskUserQuestionCall', () => {
   const args = JSON.stringify({

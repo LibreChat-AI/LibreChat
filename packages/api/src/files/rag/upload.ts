@@ -117,7 +117,7 @@ export function createVectorFileUploader({
 }: {
   baseUrl?: string;
   httpClient: Pick<AxiosInstance, 'post'>;
-  generateToken: (userId: string) => string;
+  generateToken: (userId: string, entityId?: string) => string;
 }): (params: VectorUpload) => Promise<{
   bytes?: number;
   filename: string;
@@ -128,7 +128,7 @@ export function createVectorFileUploader({
     let stream: ReadStream | undefined;
     try {
       if (!baseUrl) throw new RagEmbeddingError('RAG_EMBEDDING_OUTCOME_UNKNOWN');
-      const token = generateToken(req.user.id);
+      const token = generateToken(req.user.id, entity_id);
       const body = new FormData();
       body.append('file_id', file_id);
       stream = createReadStream(file.path);

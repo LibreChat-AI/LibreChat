@@ -1,8 +1,15 @@
-import { Agent } from 'undici';
 import { isIP } from 'node:net';
+import { Agent, ProxyAgent } from 'undici';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport';
 import type { Dispatcher } from 'undici';
-import { createSSRFSafeUndiciConnect, isOAuthUrlAllowed, isSSRFTarget } from '~/auth';
+import {
+  isSSRFTarget,
+  isOAuthUrlAllowed,
+  createSSRFSafeProxyAgent,
+  createSSRFSafeUndiciConnect,
+} from '~/auth';
+import { isHttpProxy, reportUnresolvedTarget, usesCheckedAddress } from '../proxy';
+import { getProxyUrlForUrl } from '~/utils/proxy';
 import { getOAuthUrlPort } from './url';
 
 type FetchInitWithDispatcher = RequestInit & {
@@ -10,13 +17,13 @@ type FetchInitWithDispatcher = RequestInit & {
 };
 
 const MAX_OAUTH_DISPATCHERS = 64;
-const oauthDispatchers = new Map<string, Agent>();
+const oauthDispatchers = new Map<string, Agent | ProxyAgent>();
 
-function getDispatcherCacheKey(port: string, allowedAddresses?: string[] | null): string {
+function getDispatcherCacheKey(route: string, allowedAddresses?: string[] | null): string {
   const normalizedAddresses = Array.isArray(allowedAddresses)
     ? [...new Set(allowedAddresses)].sort().join('\n')
     : '';
-  return `${port}\0${normalizedAddresses}`;
+  return `${route}\0${normalizedAddresses}`;
 }
 
 function evictOldestDispatcher(): void {
@@ -30,11 +37,31 @@ function evictOldestDispatcher(): void {
   dispatcher?.destroy();
 }
 
+/** The HTTP(S) proxy of the environment for this URL. SOCKS does not carry OAuth requests. */
+function getOAuthProxy(url: URL): string | undefined {
+  const proxy = getProxyUrlForUrl(url);
+  return proxy && isHttpProxy(proxy) ? proxy : undefined;
+}
+
+function createOAuthDispatcher(
+  port: string,
+  allowedAddresses: string[] | null | undefined,
+  proxy: string | undefined,
+  checkedAddress: boolean,
+): Agent | ProxyAgent {
+  if (!proxy) {
+    return new Agent({ connect: createSSRFSafeUndiciConnect(allowedAddresses, port) });
+  }
+  return checkedAddress
+    ? createSSRFSafeProxyAgent(proxy, allowedAddresses, {}, null, reportUnresolvedTarget)
+    : new ProxyAgent(proxy);
+}
+
 function getOAuthDispatcher(
   url: string | URL,
   allowedDomains?: string[] | null,
   allowedAddresses?: string[] | null,
-): Agent {
+): Agent | ProxyAgent {
   const parsedUrl = url instanceof URL ? url : new URL(url);
   const port = getOAuthUrlPort(parsedUrl);
   const domainsRestricted = Array.isArray(allowedDomains) && allowedDomains.length > 0;
@@ -46,7 +73,10 @@ function getOAuthDispatcher(
   if (isIP(literalHost) && isSSRFTarget(literalHost, effectiveAddresses, port)) {
     throw new Error('OAuth endpoint targets a blocked address');
   }
-  const cacheKey = getDispatcherCacheKey(port, effectiveAddresses);
+  const proxy = getOAuthProxy(parsedUrl);
+  const checkedAddress = usesCheckedAddress(proxy, parsedUrl, effectiveAddresses);
+  const route = proxy ? `${proxy}\0${checkedAddress ? 'checked' : 'named'}` : port;
+  const cacheKey = getDispatcherCacheKey(route, effectiveAddresses);
   const cached = oauthDispatchers.get(cacheKey);
   if (cached) {
     oauthDispatchers.delete(cacheKey);
@@ -58,9 +88,7 @@ function getOAuthDispatcher(
     evictOldestDispatcher();
   }
 
-  const dispatcher = new Agent({
-    connect: createSSRFSafeUndiciConnect(effectiveAddresses, port),
-  });
+  const dispatcher = createOAuthDispatcher(port, effectiveAddresses, proxy, checkedAddress);
   oauthDispatchers.set(cacheKey, dispatcher);
   return dispatcher;
 }

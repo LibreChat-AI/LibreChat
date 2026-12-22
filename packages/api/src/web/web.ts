@@ -20,6 +20,7 @@ import type { TCustomConfig, TWebSearchConfig } from 'librechat-data-provider';
 import type { KeenableScraperConfig } from '@librechat/agents';
 import { isSSRFTarget, resolveHostnameSSRF, getEffectivePort } from '../auth';
 import { resolveStoredConfigSecret } from '~/admin/secrets';
+import { REFUSED_ADDRESS } from '~/endpoints/address';
 
 /**
  * URL keys that require explicit admin opt-in before user-provided values may pass through.
@@ -606,6 +607,14 @@ export async function loadWebSearchAuth({
     }
 
     const resolution = (async () => {
+      if (webSearchConfig?.keenableApiUrl === REFUSED_ADDRESS) {
+        return {
+          isUserProvided: false,
+          hasSystemApiKey: false,
+          rejectedUserApiUrl: true,
+          lookupFailed: false,
+        };
+      }
       let keenableUserProvided = false;
       let hasSystemApiKey = false;
       let rejectedUserApiUrl = false;

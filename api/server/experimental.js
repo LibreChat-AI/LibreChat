@@ -193,6 +193,7 @@ const flushRedisCache = async () => {
   const redisConfig = {
     host: process.env.REDIS_HOST || 'localhost',
     port: process.env.REDIS_PORT || 6379,
+    family: 0,
   };
 
   if (process.env.REDIS_PASSWORD) {
@@ -212,6 +213,7 @@ const flushRedisCache = async () => {
     const redis = new Redis.Cluster(uris, {
       redisOptions: {
         password: process.env.REDIS_PASSWORD,
+        family: 0,
       },
     });
 
@@ -557,6 +559,8 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    /** Merges the stored base config once, which reports the stored addresses that are refused. */
+    void getAppConfig().catch(() => undefined);
     configureGenerationStorage(appConfig);
     GenerationJobManager.initialize();
     checkDiscordWorkerStreams(

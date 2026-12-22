@@ -1,3 +1,4 @@
+const dns = require('node:dns');
 const express = require('express');
 const request = require('supertest');
 
@@ -8,7 +9,6 @@ const mockDomainParser = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
-  isActionDomainAllowed: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('~/server/services/ActionService', () => ({
   decryptMetadata: mockDecryptMetadata,
@@ -69,6 +69,8 @@ function createOverflowingValue(visible) {
 describe('agent action content filters', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    /** Saving an Action looks up its host, and these names are not real. */
+    jest.spyOn(dns.promises, 'lookup').mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
     mockEncryptMetadata.mockImplementation(async (metadata) => metadata);
     mockDecryptMetadata.mockImplementation(async (metadata) => metadata);
     mockDomainParser.mockResolvedValue('encoded');

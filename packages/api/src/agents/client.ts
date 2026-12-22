@@ -86,13 +86,19 @@ export function prepareTitleClientOptions({
    *  the SAME object reference, not a copy: the Vertex `createClient` closure from
    *  `getLLMConfig` closes over this object, so `resolveConfigHeaders` must mutate
    *  the very object the client is built from. */
-  const anthropicClientOptions = source.clientOptions as { defaultHeaders?: unknown } | undefined;
+  const anthropicClientOptions = source.clientOptions as
+    | { defaultHeaders?: unknown; fetchOptions?: unknown }
+    | undefined;
 
   const prepared: Record<string, unknown> = Object.fromEntries(
     Object.entries(source).filter(([key]) => !omitTitleOptions.has(key)),
   );
 
-  if (anthropicClientOptions?.defaultHeaders != null && prepared.clientOptions == null) {
+  if (
+    (anthropicClientOptions?.defaultHeaders != null ||
+      anthropicClientOptions?.fetchOptions != null) &&
+    prepared.clientOptions == null
+  ) {
     prepared.clientOptions = anthropicClientOptions;
   }
 

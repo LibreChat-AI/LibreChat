@@ -12,6 +12,8 @@ export type ToolFriendlyNameKey =
   | 'com_ui_tool_name_code'
   | 'com_ui_background_tasks'
   | 'com_ui_tool_name_web_search'
+  | 'com_ui_tool_name_save_files'
+  | 'com_ui_tool_name_a2a_step'
   | 'com_ui_tool_name_image_gen'
   | 'com_ui_tool_name_image_edit'
   | 'com_ui_tool_name_file_search'
@@ -35,6 +37,8 @@ let toolFriendlyNameKeys: Readonly<Record<string, ToolFriendlyNameKey>> | undefi
 /** Native tool id → translation key for a user-readable short name, built on first use. */
 export function getToolFriendlyNameKeys(): Readonly<Record<string, ToolFriendlyNameKey>> {
   toolFriendlyNameKeys ??= {
+    a2a_files: 'com_ui_tool_name_save_files',
+    a2a_step: 'com_ui_tool_name_a2a_step',
     execute_code: 'com_ui_tool_name_code',
     run_tools_with_code: 'com_ui_tool_name_code',
     run_tools_with_bash: 'com_ui_tool_name_code',

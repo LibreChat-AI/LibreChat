@@ -1,3 +1,5 @@
+import { HumanMessage } from '@langchain/core/messages';
+import { Providers, getChatModelClass } from '@librechat/agents';
 import { AuthType, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { BaseInitializeParams } from '~/types';
 
@@ -595,18 +597,20 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   });
 
   it('sets wildcard zero rates without context when freeOfCharge is true', async () => {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'LocalOllama',
       apiKey: 'ollama',
       baseURL: 'http://localhost:11434/v1',
       models: { default: ['llama3'] },
       freeOfCharge: true,
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
 
     const params: BaseInitializeParams = {
       req: {
         user: { id: 'user-1', email: 'user@example.com' },
         body: {},
-        config: {},
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'LocalOllama',
       model_parameters: { model: 'llama3' },
@@ -637,7 +641,8 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   });
 
   it('preserves static tokenConfig context limits while zeroing rates when freeOfCharge is true', async () => {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'openrouter',
       apiKey: 'ollama',
       baseURL: 'http://localhost:11434/v1',
       models: { fetch: true },
@@ -645,13 +650,14 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       tokenConfig: {
         'llama3-custom': { prompt: 1, completion: 2, context: 131072 },
       },
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
 
     const params: BaseInitializeParams = {
       req: {
         user: { id: 'user-1', email: 'user@example.com' },
         body: {},
-        config: {},
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'openrouter',
       model_parameters: { model: 'llama3-custom' },
@@ -1031,6 +1037,91 @@ describe('initializeCustom – native Anthropic provider', () => {
     );
     expect(options.useLegacyContent).toBe(true);
     expect(options.provider).toBeUndefined();
+  });
+
+  it('sends the user-selected key as x-api-key when bearerAuth is off and as Bearer when bearerAuth is true', async () => {
+    const captureHeaders = async (bearerAuth?: boolean) => {
+      const params = createAnthropicParams({
+        provider: 'anthropic',
+        apiKey: AuthType.USER_PROVIDED,
+        baseURL: 'https://gateway.example.com',
+        bearerAuth,
+        models: { default: ['claude-sonnet-4-5'] },
+      });
+
+      const options = await initializeCustom(params);
+      let capturedHeaders: Headers | undefined;
+      const mockFetch = jest.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        capturedHeaders = new Headers(init?.headers);
+        return new Response(
+          JSON.stringify({
+            id: 'msg_custom_auth',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-sonnet-4-5',
+            content: [{ type: 'text', text: 'ok' }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      const AnthropicModel = getChatModelClass(Providers.ANTHROPIC);
+      const llmConfig = options.llmConfig as Record<string, unknown> & {
+        clientOptions?: Record<string, unknown>;
+      };
+      const llm = new AnthropicModel({
+        ...llmConfig,
+        streaming: false,
+        maxTokens: 256,
+        clientOptions: { ...llmConfig.clientOptions, fetch: mockFetch },
+      });
+      await llm.invoke([new HumanMessage('Hello')]);
+      return capturedHeaders!;
+    };
+
+    const defaultHeaders = await captureHeaders(undefined);
+    expect(defaultHeaders.get('x-api-key')).toBe('sk-user-key');
+    expect(defaultHeaders.get('authorization')).toBeNull();
+
+    const bearerHeaders = await captureHeaders(true);
+    expect(bearerHeaders.get('authorization')).toBe('Bearer sk-user-key');
+    expect(bearerHeaders.get('x-api-key')).toBeNull();
+  });
+
+  it('preserves user-provided baseURL SSRF protection and withholds operator headers under bearerAuth', async () => {
+    const params = createAnthropicParams({
+      provider: 'anthropic',
+      apiKey: AuthType.USER_PROVIDED,
+      baseURL: AuthType.USER_PROVIDED,
+      bearerAuth: true,
+      headers: { 'X-Secret': 'operator-only' },
+      models: { default: ['claude-sonnet-4-5'] },
+    });
+
+    const options = await initializeCustom(params);
+
+    expect(options.llmConfig).not.toHaveProperty('apiKey');
+    expect(options.llmConfig).toHaveProperty(
+      'anthropicApiUrl',
+      'https://user-controlled.example.com',
+    );
+    const clientOptions = (
+      options.llmConfig as {
+        clientOptions?: {
+          defaultHeaders?: Record<string, string>;
+          fetchOptions?: { dispatcher?: unknown; redirect?: string };
+        };
+      }
+    ).clientOptions;
+    expect(clientOptions?.defaultHeaders?.['X-Secret']).toBeUndefined();
+    expect(clientOptions?.fetchOptions).toEqual(
+      expect.objectContaining({
+        dispatcher: expect.any(Object),
+        redirect: 'error',
+      }),
+    );
   });
 });
 

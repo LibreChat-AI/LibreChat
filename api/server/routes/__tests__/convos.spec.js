@@ -103,6 +103,7 @@ describe('Convos Routes', () => {
         req.user.tenantId = tenantId;
       }
       req.config = {
+        config: { conversationImports: { maxNodes: 5000 } },
         messageFilter: {
           pii: {
             starterPatterns: ['sk_prefix'],
@@ -357,7 +358,7 @@ describe('Convos Routes', () => {
   describe('POST /import', () => {
     const { importConversations } = require('~/server/utils/import');
 
-    it('passes source-aware filters into conversation import', async () => {
+    it('passes source-aware filters and configured limits into conversation import', async () => {
       importConversations.mockResolvedValue();
 
       const response = await request(app).post('/api/convos/import');
@@ -368,6 +369,7 @@ describe('Convos Routes', () => {
         requestUserId: 'test-user-123',
         userRole: 'USER',
         interfaceConfig: undefined,
+        limits: { maxNodes: 5000 },
         filters: {
           messages: {
             pii: {

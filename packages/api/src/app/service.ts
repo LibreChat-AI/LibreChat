@@ -31,6 +31,7 @@ import { resolveOverrideLayers, mergeOverrideLayersWithSource } from './override
 import { createEnvReferencePolicy, parseEnvAllowlist } from './allowlist';
 import { resolveRuntimeConfigSecrets } from '~/admin/secrets';
 import { normalizeEndpointReferences } from './references';
+import { reportRefusedReference } from './destinations';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getConfigLoadFailure } from './loader';
 import { checkAppConfigTheme } from './theme';
@@ -523,6 +524,9 @@ export interface AppConfigServiceDeps {
   loadBaseConfig: (mode?: CustomConfigLoadMode) => Promise<AppConfig | undefined>;
   /** Synchronous process-wide effects, after tools and the current base config publish. */
   onBaseConfigPublished?: (config: AppConfig) => void;
+  /** Checks a config merged from stored overrides, once per uncached merge: what it returns is
+   *  served and cached. */
+  onConfigMerged?: (config: AppConfig) => AppConfig | Promise<AppConfig>;
   /** Cache tools after base config is loaded. */
   setCachedTools: (tools: Record<string, unknown>) => Promise<boolean | void>;
   /** Get a cache store by key. */
@@ -677,7 +681,7 @@ function overrideCacheKey(
   const tenant = tenantId ? `${tenantId}:tenant` : '__default__:global';
   const principal =
     userId && role ? `${role}:${userId}` : userId || role || BASE_CONFIG_PRINCIPAL_ID;
-  return `_OVERRIDE_:${tenant}:${principal}:base-v3:${scopeVersion}`;
+  return `_OVERRIDE_:${tenant}:${principal}:base-v4:${scopeVersion}`;
 }
 
 /**
@@ -766,6 +770,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     augmentConfig,
     overrideCacheTtl = DEFAULT_OVERRIDE_CACHE_TTL,
     overrideEnvAllowlist,
+    onConfigMerged,
     rederiveEndpoints = false,
   } = deps;
 
@@ -1200,6 +1205,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
               settings = value;
             },
             onRebinding: warnRebinding,
+            onRefused: reportRefusedReference,
             rederiveEndpoints,
           },
         );
@@ -1221,6 +1227,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           raw.interface,
           getChangedSpecFields(scopedBaseConfig, scopedMerge, raw.interface),
         );
+        merged = (await onConfigMerged?.(merged)) ?? merged;
       }
       // Cached merges include role, group and user choices. Only the deployment
       // profile and YAML can change the tenant-wide collection interval.
@@ -1286,6 +1293,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     const resolution = resolveOverrideLayers(scopedBaseConfig, configs, {
       envPolicy: getEnvPolicy(baseConfig, scopedBaseConfig, effectiveTenantId),
       onRebinding: warnRebinding,
+      onRefused: reportRefusedReference,
       rederiveEndpoints,
     });
     const completed = completeEffectiveConfig(resolution.merged);

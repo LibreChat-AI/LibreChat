@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises';
+import { logger } from '@librechat/data-schemas';
 import {
   normalizePort,
   isAddressInAllowedSet,
@@ -55,21 +56,12 @@ export function isAddressAllowed(
   return isAddressInAllowedSet(hostnameOrIP, set, port);
 }
 
-/**
- * Checks if a hostname resolves to a private/reserved IP address.
- * Directly validates literal IPv4 and IPv6 addresses without DNS lookup.
- * For hostnames, resolves via DNS and checks all returned addresses.
- * Fails open on DNS errors (returns false), since the HTTP request would also fail.
- *
- * When `allowedAddresses` is provided, the hostname/port and any resolved
- * IP/port are matched against the list — a match short-circuits to `false`
- * so admin-exempted private services bypass the SSRF block.
- */
-export async function resolveHostnameSSRF(
+/** Whether any address of a host is private and not exempted, or `null` when it does not resolve. */
+async function hasPrivateAddress(
   hostname: string,
   allowedAddresses?: string[] | null,
   port?: string | number | null,
-): Promise<boolean> {
+): Promise<boolean | null> {
   const normalizedHost = hostname.toLowerCase().trim();
 
   if (isAddressAllowed(normalizedHost, allowedAddresses, port)) {
@@ -92,8 +84,26 @@ export async function resolveHostnameSSRF(
         isPrivateIP(entry.address) && !isAddressAllowed(entry.address, allowedAddresses, port),
     );
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * Checks if a hostname resolves to a private/reserved IP address.
+ * Directly validates literal IPv4 and IPv6 addresses without DNS lookup.
+ * For hostnames, resolves via DNS and checks all returned addresses.
+ * Fails open on DNS errors (returns false), since the HTTP request would also fail.
+ *
+ * When `allowedAddresses` is provided, the hostname/port and any resolved
+ * IP/port are matched against the list — a match short-circuits to `false`
+ * so admin-exempted private services bypass the SSRF block.
+ */
+export async function resolveHostnameSSRF(
+  hostname: string,
+  allowedAddresses?: string[] | null,
+  port?: string | number | null,
+): Promise<boolean> {
+  return (await hasPrivateAddress(hostname, allowedAddresses, port)) === true;
 }
 
 /**
@@ -289,41 +299,12 @@ export function getEffectivePort(
   return normalizePort(port ? port : defaultPortForProtocol(protocol));
 }
 
-/**
- * Core domain validation logic with configurable protocol support.
- * SECURITY: Applies the address policy even when a domain rule matches.
- * @param domain - The domain to check (can include protocol/port)
- * @param allowedDomains - List of allowed domain patterns
- * @param supportedProtocols - Protocols to accept (others are rejected)
- * @param allowedAddresses - Optional admin exemption list of host:port pairs
- *   that are exempt from the private-IP block
- */
-async function isDomainAllowedCore(
-  domain: string,
-  allowedDomains: string[] | null | undefined,
+/** Whether a rule of an allowed-domains list covers the domain, by host, protocol and port. */
+function matchesAllowedDomains(
+  inputSpec: ParsedDomainSpec,
+  allowedDomains: string[],
   supportedProtocols: SupportedProtocol[],
-  allowedAddresses?: string[] | null,
-): Promise<boolean> {
-  const inputSpec = parseDomainSpec(domain);
-  if (!inputSpec) {
-    return false;
-  }
-
-  // SECURITY: Reject unsupported protocols (e.g., WebSocket for OpenAPI Actions)
-  if (inputSpec.protocol !== null && !supportedProtocols.includes(inputSpec.protocol)) {
-    return false;
-  }
-
-  const effectivePort = getEffectivePort(inputSpec.protocol, inputSpec.port);
-  const safeAddress = async () =>
-    !isSSRFTarget(inputSpec.actualHostname, allowedAddresses, effectivePort) &&
-    !(await resolveHostnameSSRF(inputSpec.actualHostname, allowedAddresses, effectivePort));
-
-  if (!Array.isArray(allowedDomains) || !allowedDomains.length) {
-    return safeAddress();
-  }
-
-  /** When allowedDomains is configured, check against the list with protocol/port matching */
+): boolean {
   for (const allowedDomain of allowedDomains) {
     const allowedSpec = parseDomainSpec(allowedDomain);
     if (!allowedSpec) {
@@ -356,10 +337,75 @@ async function isDomainAllowedCore(
       }
     }
 
-    return safeAddress();
+    return true;
   }
 
   return false;
+}
+
+/**
+ * Core domain validation logic with configurable protocol support.
+ * SECURITY: Applies the address policy even when a domain rule matches.
+ * @param domain - The domain to check (can include protocol/port)
+ * @param allowedDomains - List of allowed domain patterns
+ * @param supportedProtocols - Protocols to accept (others are rejected)
+ * @param allowedAddresses - Optional admin exemption list of host:port pairs
+ *   that are exempt from the private-IP block
+ */
+async function isDomainAllowedCore(
+  domain: string,
+  allowedDomains: string[] | null | undefined,
+  supportedProtocols: SupportedProtocol[],
+  allowedAddresses?: string[] | null,
+): Promise<boolean> {
+  const refusal = await findRefusal(domain, allowedDomains, supportedProtocols, allowedAddresses);
+  return refusal == null || refusal === 'unresolved';
+}
+
+/** Why a destination cannot be used: the domain rules, or what the lookup of its host says. */
+export type DomainRefusal = 'domain' | 'blocked' | 'unresolved';
+
+async function findRefusal(
+  domain: string,
+  allowedDomains: string[] | null | undefined,
+  supportedProtocols: SupportedProtocol[],
+  allowedAddresses?: string[] | null,
+): Promise<DomainRefusal | null> {
+  const inputSpec = parseDomainSpec(domain);
+  if (!inputSpec) {
+    return 'domain';
+  }
+
+  // SECURITY: Reject unsupported protocols (e.g., WebSocket for OpenAPI Actions)
+  if (inputSpec.protocol !== null && !supportedProtocols.includes(inputSpec.protocol)) {
+    return 'domain';
+  }
+
+  /** When allowedDomains is configured, check against the list with protocol/port matching */
+  if (
+    Array.isArray(allowedDomains) &&
+    allowedDomains.length > 0 &&
+    !matchesAllowedDomains(inputSpec, allowedDomains, supportedProtocols)
+  ) {
+    return 'domain';
+  }
+
+  const port = getEffectivePort(inputSpec.protocol, inputSpec.port);
+  if (isSSRFTarget(inputSpec.actualHostname, allowedAddresses, port)) {
+    return 'blocked';
+  }
+  const isPrivate = await hasPrivateAddress(inputSpec.actualHostname, allowedAddresses, port);
+  if (isPrivate == null) {
+    return 'unresolved';
+  }
+  return isPrivate ? 'blocked' : null;
+}
+
+/** The one answer for an address that is private and for one that cannot be looked up. */
+export function getAddressRule(
+  setting: 'actions.allowedAddresses' | 'mcpSettings.allowedAddresses',
+): string {
+  return `The server must have a public address, or an administrator must allow its host and port in ${setting} in librechat.yaml`;
 }
 
 /**
@@ -378,6 +424,38 @@ export async function isActionDomainAllowed(
     return false;
   }
   return isDomainAllowedCore(domain, allowedDomains, HTTP_PROTOCOLS, allowedAddresses);
+}
+
+/** Why an Action origin cannot be saved; unlike {@link isActionDomainAllowed}, a failed lookup counts. */
+export async function findActionRefusal(
+  origin?: string | null,
+  allowedDomains?: string[] | null,
+  allowedAddresses?: string[] | null,
+): Promise<DomainRefusal | null> {
+  if (!origin || typeof origin !== 'string') return 'domain';
+  return findRefusal(origin, allowedDomains, HTTP_PROTOCOLS, allowedAddresses);
+}
+
+/** Whether a rule of the list names the Action origin. False without a list. No address check. */
+export function isActionDomainListed(origin: string, domains?: string[] | null): boolean {
+  const inputSpec = parseDomainSpec(origin);
+  return (
+    inputSpec != null &&
+    Array.isArray(domains) &&
+    matchesAllowedDomains(inputSpec, domains, HTTP_PROTOCOLS)
+  );
+}
+
+/**
+ * The setting that refused an Action origin `isActionDomainAllowed` turned down: the domain list
+ * when it has rules and none covers the origin, otherwise the private-address block. No DNS.
+ */
+export function getActionRefusalKey(
+  origin: string,
+  allowedDomains?: string[] | null,
+): 'actions.allowedDomains' | 'actions.allowedAddresses' {
+  const listed = !allowedDomains?.length || isActionDomainListed(origin, allowedDomains);
+  return listed ? 'actions.allowedAddresses' : 'actions.allowedDomains';
 }
 
 /**
@@ -423,6 +501,16 @@ export async function isMCPDomainAllowed(
   allowedDomains?: string[] | null,
   allowedAddresses?: string[] | null,
 ): Promise<boolean> {
+  const refusal = await findMCPRefusal(config, allowedDomains, allowedAddresses);
+  return refusal == null || refusal === 'unresolved';
+}
+
+/** Why {@link isMCPDomainAllowed} refuses a server, or that its name could not be looked up. */
+export async function findMCPRefusal(
+  config: Record<string, unknown>,
+  allowedDomains?: string[] | null,
+  allowedAddresses?: string[] | null,
+): Promise<DomainRefusal | null> {
   const domain = extractMCPServerDomain(config);
   const hasAllowlist = Array.isArray(allowedDomains) && allowedDomains.length > 0;
 
@@ -432,16 +520,16 @@ export async function isMCPDomainAllowed(
     config.url.trim().length > 0;
 
   if (!domain && hasExplicitUrl && hasAllowlist) {
-    return false;
+    return 'domain';
   }
 
   // Stdio transports (no URL) are always allowed
   if (!domain) {
-    return true;
+    return null;
   }
 
   // Use MCP_PROTOCOLS (HTTP/HTTPS/WS/WSS) for MCP server validation
-  return isDomainAllowedCore(String(config.url), allowedDomains, MCP_PROTOCOLS, allowedAddresses);
+  return findRefusal(String(config.url), allowedDomains, MCP_PROTOCOLS, allowedAddresses);
 }
 
 /**
@@ -527,14 +615,23 @@ export function isOAuthUrlAllowed(
 /** Matches ErrorTypes.INVALID_BASE_URL — string literal avoids build-time dependency on data-provider */
 const INVALID_BASE_URL_TYPE = 'invalid_base_url';
 
-function throwInvalidBaseURL(message: string): never {
-  throw new Error(JSON.stringify({ type: INVALID_BASE_URL_TYPE, message }));
+/** The user gets one message whatever the reason, which only the log names. */
+function refuseBaseURL(endpoint: string, reason: string): never {
+  logger.warn(
+    `[validateEndpointURL] Refused the base URL a user provided for ${JSON.stringify(endpoint)}: ${reason}`,
+  );
+  throw new Error(
+    JSON.stringify({
+      type: INVALID_BASE_URL_TYPE,
+      message: `The base URL for ${endpoint} cannot be used.`,
+    }),
+  );
 }
 
 /**
  * Validates that a user-provided endpoint URL does not target private/internal addresses.
- * Throws if the URL is unparseable, uses a non-HTTP(S) scheme, targets a known SSRF hostname,
- * or DNS-resolves to a private IP.
+ * Throws the same error if the URL is unparseable, uses a non-HTTP(S) scheme, targets a known
+ * SSRF hostname, DNS-resolves to a private IP or does not resolve; the log has the reason.
  *
  * When `allowedAddresses` is provided, hostname/IP + port pairs are matched
  * against the list — admin-exempted private services bypass the SSRF block.
@@ -544,8 +641,6 @@ function throwInvalidBaseURL(message: string): never {
  * @note DNS rebinding: validation performs a single DNS lookup. An adversary controlling
  *   DNS with TTL=0 could respond with a public IP at validation time and a private IP
  *   at request time. This is an accepted limitation of point-in-time DNS checks.
- * @note Fail-open on DNS errors: a resolution failure here implies a failure at request
- *   time as well, matching {@link resolveHostnameSSRF} semantics.
  */
 export async function validateEndpointURL(
   url: string,
@@ -561,18 +656,20 @@ export async function validateEndpointURL(
     protocol = parsed.protocol;
     port = getEffectivePort(protocol, parsed.port);
   } catch {
-    throwInvalidBaseURL(`Invalid base URL for ${endpoint}: unable to parse URL.`);
+    refuseBaseURL(endpoint, 'it is not a URL');
   }
 
   if (protocol !== 'http:' && protocol !== 'https:') {
-    throwInvalidBaseURL(`Invalid base URL for ${endpoint}: only HTTP and HTTPS are permitted.`);
+    refuseBaseURL(endpoint, 'only HTTP and HTTPS are permitted');
   }
 
   if (isSSRFTarget(hostname, allowedAddresses, port)) {
-    throwInvalidBaseURL(`Base URL for ${endpoint} targets a restricted address.`);
+    refuseBaseURL(endpoint, `${hostname}:${port} is a restricted address`);
   }
 
-  if (await resolveHostnameSSRF(hostname, allowedAddresses, port)) {
-    throwInvalidBaseURL(`Base URL for ${endpoint} resolves to a restricted address.`);
+  const isPrivate = await hasPrivateAddress(hostname, allowedAddresses, port);
+  if (isPrivate !== false) {
+    const reason = isPrivate ? 'resolves to a restricted address' : 'cannot be resolved';
+    refuseBaseURL(endpoint, `${hostname}:${port} ${reason}`);
   }
 }

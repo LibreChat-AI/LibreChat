@@ -7,6 +7,7 @@ import {
   useCallback,
   createContext,
 } from 'react';
+import { RESET } from 'jotai/utils';
 import debounce from 'lodash/debounce';
 import { getDefaultStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
@@ -39,6 +40,7 @@ import {
   withBasePath,
   isInstallResume,
   setTTSCacheOwner,
+  claimLocalStorage,
   getPostLoginRedirect,
   clearPostLoginRedirect,
   persistRedirectToSession,
@@ -58,10 +60,11 @@ import {
   useRefreshTokenMutation,
 } from '~/data-provider';
 import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
+import { resetCodeApprovalPreferenceAtom } from './Agents/codeApprovalPreference';
 import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
 import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { isPublicRoute, appBasePath } from '~/Providers/themeCache';
-import { resetMCPStateAtom } from '~/store/mcp';
+import { mcpPinnedAtom, resetMCPStateAtom } from '~/store/mcp';
 import Retry from '~/components/Auth/Retry';
 import useLocalize from './useLocalize';
 import useTimeout from './useTimeout';
@@ -165,12 +168,29 @@ const AuthContextProvider = ({
   );
 
   const navigate = useNavigate();
+  const clearConversations = store.useClearConvoState();
 
   /** Ends the session in the browser; Retry belongs to the session that is ending. */
   const endSession = useCallback(() => {
     endSessionClientState();
     setUnavailable(false);
   }, []);
+
+  /** Called where the server has just named the account, before anything reads its choices. A token
+   * update only repeats the user this tab already shows, so it never claims the storage. The
+   * refresh answer can carry the account's `_id` without the `id` a login answer has. */
+  const claimStorage = useCallback(
+    (account?: Partial<Pick<t.TUser, 'id'>> & { _id?: string }) => {
+      if (!claimLocalStorage(account?.id ?? account?._id)) {
+        return;
+      }
+      getDefaultStore().set(resetCodeApprovalPreferenceAtom);
+      getDefaultStore().set(mcpPinnedAtom, RESET);
+      /** A conversation still in memory would be written straight back to storage. */
+      void clearConversations();
+    },
+    [clearConversations],
+  );
 
   const setUserContext = useMemo(
     () =>
@@ -258,6 +278,7 @@ const AuthContextProvider = ({
       clearLogoutPending();
       signInRequiredRef.current = false;
       setError(undefined);
+      claimStorage(user);
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
       setUserContext({ token, isAuthenticated: true, user, redirect });
@@ -334,6 +355,7 @@ const AuthContextProvider = ({
       clearTwoFactorSetupToken();
       clearLogoutPending();
       signInRequiredRef.current = false;
+      claimStorage(authenticatedUser);
       setUser(authenticatedUser);
       setToken(authenticatedToken);
       setTokenHeader(authenticatedToken);
@@ -346,7 +368,7 @@ const AuthContextProvider = ({
       setPullRequestSessionOwner(authenticatedUser.id);
       navigate(redirect, { replace: true });
     },
-    [navigate, setQueriesEnabled, setUser],
+    [navigate, setQueriesEnabled, setUser, claimStorage],
   );
 
   /**
@@ -468,6 +490,7 @@ const AuthContextProvider = ({
           return;
         }
         if (token) {
+          claimStorage(user);
           const baseUrl = apiBaseUrl();
           const rawPath = window.location.pathname;
           const strippedPath =

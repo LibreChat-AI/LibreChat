@@ -4,6 +4,18 @@
 # Configuration version (required)
 version: 1.3.19
 
+# Where settings saved in the admin panel may use a variable (`${NAME}`). They may use it at the
+# addresses this file or the environment already sends it to, at the provider's own address for the
+# built-in names (OPENAI_API_KEY, ...; alone, if set, at the reverse proxy or the address
+# variable the provider's client reads, such as OPENAI_BASE_URL), and at the
+# ones listed here. An address covers the paths below it: same scheme, host and port. Settings a
+# platform admin saved, and everything in this file, are not limited. An entry saved elsewhere is
+# not available, with one log line that says what to add here. Names listed here need not be in
+# CONFIG_OVERRIDE_ENV_ALLOWLIST. Read at startup.
+# envDestinations:
+#   MY_GATEWAY_KEY:
+#     - "https://gateway.example.com/v1"
+
 # Cache settings: Set to true to enable caching
 cache: true
 
@@ -934,6 +946,7 @@ actions:
     - 'google.com'
     # - 'http://10.225.26.25:7894'  # Internal IP with protocol/port (uncomment if needed)
   # `allowedAddresses` is an SSRF exemption list, NOT a strict whitelist.
+  # Set these exemptions in librechat.yaml. Tenant, role, and user overrides do not apply.
   # Hostname/IP + port pairs listed here bypass the default-deny block for that
   # one private/loopback/link-local service. Public domains continue to work
   # normally — listing private targets here does not restrict access to anything else.
@@ -954,10 +967,12 @@ actions:
 
 # Custom endpoint baseURL exemption list
 # SECURITY: User-provided baseURLs (`baseURL: 'user_provided'`) are validated against
-# the same SSRF block as Actions and MCP. If your users legitimately point at private
-# services (self-hosted Ollama, internal LLM gateway, etc.), list those hostname/IP
-# + port pairs here so the validator allows them through. Public destinations are
-# unaffected.
+# the same SSRF block as Actions and MCP, and so are addresses saved in the admin panel
+# (custom endpoints, Azure OpenAI groups, summarization). If your users or administrators
+# legitimately point at private services (self-hosted Ollama, internal LLM gateway, etc.),
+# list those hostname/IP + port pairs here so the validator allows them through. Public
+# destinations are unaffected, and so is every baseURL set in this file.
+# Set these exemptions in librechat.yaml. Tenant, role, and user overrides do not apply.
 #
 # Entries must include a port: `host:port`, `private.ip:port`, or `[ipv6]:port`.
 # Do not use URLs, paths, CIDR ranges, bare hosts/IPs, or public IP literals.
@@ -1008,6 +1023,10 @@ actions:
 #   # include a port (`host:port`, `private.ip:port`, or `[ipv6]:port`) and must
 #   # not be URLs, paths, CIDR ranges, bare hosts/IPs, or public IP literals.
 #   # Hostname entries trust whatever IP they resolve to on the listed port.
+#   # Behind an HTTP(S) proxy, a server is looked up here and the proxy receives the checked
+#   # address. A hostname listed here is sent to the proxy by name instead, for a host that only
+#   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, every MCP
+#   # server hostname must be listed.
 #   allowedAddresses:
 #     - 'host.docker.internal:8080'
 #     - '127.0.0.1:8080'
@@ -1203,6 +1222,9 @@ endpoints:
   #   # at the start of the first user message sent on it. Defaults to false.
   #   # With Claude extended thinking (Anthropic, Bedrock) it also replays signed thinking; a reverse
   #   # proxy in front of the Anthropic API must forward the `anthropic-beta` header.
+  #   # With promptCacheKey enabled, GPT-5.6 Responses also marks the stable instructions
+  #   # while retaining implicit caching. For Azure Standard PAYG, set deploymentType: standard
+  #   # on the model entry in azureOpenAI.groups[].models. Omitted or provisioned skips markers.
   #   promptCache:
   #     stableContext: false
   #   # (optional) Prefix each user message sent to the model with the time it was sent
@@ -1357,6 +1379,9 @@ endpoints:
   #     principalWorkers:
   #       enabled: true
   #       maxPerUser: 25
+  #     # An environment saved in the admin panel is used only when this list has one with the
+  #     # same baseURL (CODEAPI_JWT_ENABLED=true), or else when its address is public or listed
+  #     # in endpoints.allowedAddresses.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
   #     # `remote-bridge` backend leases work to an outbound @librechat/code worker.
   #     environments:
@@ -1783,6 +1808,8 @@ endpoints:
   #     #   - "claude-fable-5-2"
   #     #   - "claude-fable-5-1"
   #     #   - "claude-fable-5"
+  #     #   - "claude-opus-5-6"
+  #     #   - "claude-sonnet-5-6"
   #     #   - "claude-opus-5-5"
   #     #   - "claude-opus-5"
   #     #   - "claude-opus-4-8"
@@ -1802,6 +1829,10 @@ endpoints:
   #         deploymentName: claude-fable-5-1
   #       claude-fable-5:
   #         deploymentName: claude-fable-5
+  #       claude-opus-5.6:
+  #         deploymentName: claude-opus-5-6
+  #       claude-sonnet-5.6:
+  #         deploymentName: claude-sonnet-5-6
   #       claude-opus-5.5:
   #         deploymentName: claude-opus-5-5
   #       claude-opus-5:
@@ -1851,6 +1882,9 @@ endpoints:
     # auto-fetch uses the OpenAI `/models` convention and is not used for this provider.
     - name: 'Claude-Compatible'
       provider: 'anthropic'
+      # (optional) send the resolved API key (operator or user_provided) as
+      # `Authorization: Bearer <key>` instead of `x-api-key` for Bearer-only gateways.
+      # bearerAuth: true
       apiKey: '${ANTHROPIC_API_KEY}'
       baseURL: 'https://api.anthropic.com'
       # (optional) headers forwarded on every request (e.g. for a reverse proxy);

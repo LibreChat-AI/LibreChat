@@ -245,3 +245,24 @@ describe('the line of an artifact call', () => {
     ).toBe('com_ui_failed_subject:com_ui_tool_name_update_artifact');
   });
 });
+
+describe("the lines of a remote agent's step", () => {
+  const named = (key: TranslationKeys, values?: TOptions): string =>
+    values ? `${key}:${String(values[0])}` : key;
+  const step = (call: Record<string, unknown>) =>
+    toPart({ name: 'a2a_step', args: '{"tool":"look"}', runStepStatus: 'completed', ...call }, 'a');
+
+  it('says that it ran only when its result came', () => {
+    expect(getLiveActivity([step({ output: 'found' })], named, []).text).toBe(
+      'com_ui_completed_function:look',
+    );
+    expect(getLiveActivity([step({})], named, []).text).toBe('look');
+  });
+
+  it('gives no remote words as the reason of a failure', () => {
+    const output = 'Error: tool call failed: sign in first';
+    expect(getFailedLines([step({ output })], localize, [])).toMatchObject([
+      { text: 'Failed: look', detail: '' },
+    ]);
+  });
+});
