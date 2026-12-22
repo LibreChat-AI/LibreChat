@@ -197,12 +197,13 @@ describe('applyModelAwareDefaults', () => {
     expect(hasSetting(result, 'temperature')).toBe(true);
   });
 
-  it('hides unsupported thinking and sampling controls for Opus 5.5', () => {
-    const result = applyModelAwareDefaults(
-      anthropicParams,
-      EModelEndpoint.anthropic,
-      'claude-opus-5-5',
-    );
+  it.each([
+    'claude-opus-5-5',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'global.anthropic.claude-sonnet-5-6',
+  ])('hides unsupported thinking and sampling controls for %s', (model) => {
+    const result = applyModelAwareDefaults(anthropicParams, EModelEndpoint.anthropic, model);
 
     expect(hasSetting(result, 'thinking')).toBe(false);
     expect(hasSetting(result, 'thinkingBudget')).toBe(false);
