@@ -343,7 +343,6 @@
         "re2js": "^2.9.1",
         "saxes": "^6.0.0",
         "tldts": "^6.1.86",
-        "ws": "^8.23.0",
       },
       "devDependencies": {
         "@babel/preset-env": "^7.29.5",
@@ -379,6 +378,7 @@
         "ts-node": "^10.9.2",
         "tsdown": "^0.22.2",
         "winston": "^3.17.0",
+        "ws": "^8.23.0",
         "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
         "yauzl": "^3.2.1",
         "zod-openapi": "^6.0.2",

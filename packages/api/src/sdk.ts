@@ -1,23 +1,24 @@
-export { createRemoteSdkServer } from './agents/remoteSdk/server';
-export { createRemoteSdkRun } from './agents/remoteSdk/client';
-export type { RemoteSdkServerOptions } from './agents/remoteSdk/server';
-export type { SdkAgentIdentity } from './agents/remoteSdk/identity';
-export type {
-  RemoteSdkHostServices,
-  RemoteSdkOptions,
-  RemoteSdkResumeState,
-  RemoteSdkFactoryInput,
-} from './agents/remoteSdk/types';
-
-export { createRedisRuntimeJournal } from './agents/remoteSdk/recovery/redis';
-export type { RuntimeJournalRedis, RuntimeJournalLimits } from './agents/remoteSdk/recovery/redis';
+/** The transport lives in `@librechat/agents/runtime`; this entry keeps existing workers running. */
+export {
+  createRemoteSdkRun,
+  createRemoteSdkServer,
+  createRedisRuntimeJournal,
+} from '@librechat/agents/runtime';
 export type {
   RuntimeJournal,
-  RuntimeJournalSession,
+  RemoteSdkOptions,
+  SdkAgentIdentity,
+  RuntimeJournalState,
+  RuntimeJournalRedis,
   RuntimeJournalLease,
   RuntimeJournalResult,
-  RuntimeJournalState,
+  RuntimeJournalLimits,
+  RemoteSdkResumeState,
+  RuntimeRecoveryOptions,
+  RuntimeJournalSession,
   RuntimeJournalFailure,
-} from './agents/remoteSdk/recovery/journal';
-export type { RuntimeRecoveryOptions } from './agents/remoteSdk/recovery/server';
-export type { RemoteSdkRecoveryOptions } from './agents/remoteSdk/types';
+  RemoteSdkHostServices,
+  RemoteSdkFactoryInput,
+  RemoteSdkServerOptions,
+  RemoteSdkRecoveryOptions,
+} from '@librechat/agents/runtime';

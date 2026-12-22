@@ -1,17 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { HostChatModel } from '@librechat/agents';
 import { CallbackManager, ensureHandler } from '@langchain/core/callbacks/manager';
 import {
   createInitialModelBoundAdmissionCallback,
   createModelBoundChatModelCallback,
 } from '../../middleware/modelBoundContent';
-import {
-  createHostModelLifecycle,
-  createWorkerModelLifecycle,
-  supportsModelInvocationContext,
-} from './admission';
+import { createHostModelLifecycle } from './admission';
 
 it('installs an SDK that exercises combined admission and output protection', () => {
-  expect(supportsModelInvocationContext).toBe(true);
+  expect(HostChatModel.invocationContextVersion).toBe(1);
 });
 
 function fixture() {
@@ -185,38 +182,4 @@ it('rejects concurrent root attempts instead of treating a sibling as the starti
   await host.invoke(attempt(), async () => {
     await expect(host.invoke(attempt(), async () => {})).rejects.toThrow();
   });
-});
-
-it('does not enroll summary or unrelated models into the starting graph admission', async () => {
-  const call = jest.fn();
-  const worker = createWorkerModelLifecycle('root', 16, { call });
-  const nodeId = randomUUID();
-  const callback = worker.callback;
-  await callback.handleChainStart?.(
-    { id: [], lc: 1, type: 'not_implemented' },
-    {},
-    nodeId,
-    undefined,
-    undefined,
-    { langgraph_node: 'agent=root' },
-    undefined,
-    'agent=root',
-  );
-  for (const metadata of [
-    { agentId: 'other', langgraph_node: 'agent=root' },
-    { agentId: 'root', langgraph_node: 'agent=root', summarization: true },
-  ]) {
-    await callback.handleChatModelStart?.(
-      { id: [], lc: 1, type: 'not_implemented' },
-      [],
-      randomUUID(),
-      nodeId,
-      undefined,
-      undefined,
-      metadata,
-    );
-  }
-  await callback.handleChainEnd?.({ messages: [{}] }, nodeId);
-  expect(call).not.toHaveBeenCalled();
-  expect(() => worker.current()).toThrow();
 });
