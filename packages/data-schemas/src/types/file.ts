@@ -163,6 +163,14 @@ export type RunArtifactClaim = {
   file?: RunArtifactFile;
 };
 
+/** The fields that decide who may read a stored blob. */
+export interface StoredBlobFile {
+  file_id: string;
+  user: string;
+  tenantId?: string;
+  filepath: string;
+}
+
 export interface IMongoFile extends Omit<Document, 'model'> {
   trashedAt?: Date;
   trashUploadExpiry?: Date;

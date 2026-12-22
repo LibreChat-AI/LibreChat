@@ -1,7 +1,7 @@
 import { FileSources } from 'librechat-data-provider';
 import type { TFile, TMessage } from 'librechat-data-provider';
-import { getAzureImageType, isPrivateAzureRead } from './azure-images';
 import { stripAzureAvatarURL, stripAzureBlobURL } from './azure-url';
+import { isAzureImage, isPrivateAzureRead } from './azure-images';
 
 type File = Partial<Pick<TFile, 'source' | 'filepath'>>;
 type Agent = { avatar?: { source?: string; filepath?: string } | null };
@@ -29,7 +29,7 @@ const toImagePath = (value: string, avatar: boolean, base?: string): string | un
   const name = new URL(value).pathname.slice(new URL(endpoint).pathname.length);
   const [folder, owner = '', encoded = '', ...rest] = name.split('/');
   const file = decodeURIComponent(encoded);
-  if (folder !== 'images' || rest.length > 0 || !getAzureImageType(owner, file)) {
+  if (rest.length > 0 || !isAzureImage(folder, owner, file)) {
     return undefined;
   }
   const path = `/images/${owner}/${encodeURIComponent(file)}`;
@@ -58,6 +58,31 @@ const isAzureURL = (value: string, endpoint: string): boolean => {
     return false;
   }
 };
+
+/** The response fields that hold an image a browser loads. */
+const LINK_KEYS = new Set(['avatar', 'avatarUrl', 'filepath', 'iconURL', 'preview']);
+
+function replaceAzureLink(key: string, value: unknown): unknown {
+  return typeof value === 'string' && LINK_KEYS.has(key) ? toClientImageURL(value) : value;
+}
+
+/** The link a browser can load for an image; any other value comes back unchanged. */
+export function toClientImageURL(value: string): string {
+  try {
+    return toImagePath(value, true) ?? value;
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * The `JSON.stringify` replacer for what the app sends to browsers. It gives a private container's
+ * images their `/images` route wherever they appear (messages, attachments, avatars), and leaves
+ * the serialized records alone, since the server still reads blobs by their stored URL.
+ */
+export function getAzureReplacer(): ((key: string, value: unknown) => unknown) | undefined {
+  return isPrivateAzureRead(process.env) ? replaceAzureLink : undefined;
+}
 
 /** Only Azure-sourced records are eligible; preserve stored records and other providers' URLs. */
 export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T {

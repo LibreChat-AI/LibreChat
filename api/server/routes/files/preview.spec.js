@@ -24,8 +24,7 @@ jest.mock('@librechat/api', () => ({
   refreshS3FileUrls: jest.fn(),
   resolveUploadErrorMessage: jest.fn(),
   verifyAgentUploadPermission: jest.fn(),
-  hasAgentBasedFileAccess: (...args) =>
-    jest.requireActual('@librechat/api').hasAgentBasedFileAccess(...args),
+  canReadFile: jest.requireActual('@librechat/api').canReadFile,
 }));
 
 const mockFindFileById = jest.fn();

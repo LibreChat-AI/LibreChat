@@ -3,6 +3,7 @@ const express = require('express');
 const { logger } = require('@librechat/data-schemas');
 const {
   inspectContent,
+  toClientImageURL,
   extractFileContent,
   hasActiveFileFieldPolicy,
   contentFilterBlockResponse,
@@ -57,7 +58,7 @@ router.post('/', async (req, res) => {
       tenantId: req.user.tenantId,
     });
 
-    res.json({ url });
+    res.json({ url: toClientImageURL(url) });
   } catch (error) {
     const message = 'An error occurred while uploading the profile picture';
     logger.error(message, error);

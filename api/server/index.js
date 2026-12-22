@@ -101,6 +101,7 @@ const {
   getAgentCheckpointer,
   parseTrustedProxyHops,
   publicPageHeaders,
+  getAzureReplacer,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -269,6 +270,7 @@ const startServer = async () => {
 
   app.disable('x-powered-by');
   app.set('trust proxy', trustedProxy);
+  app.set('json replacer', getAzureReplacer());
 
   /* Registered ahead of every route so health checks carry the headers too. */
   const securityHeaders = createSecurityHeaders();

@@ -13,6 +13,7 @@ const {
   checkTrashedCodeOutput,
   sendFileList,
   sendFileCatalog,
+  sanitizeAzureFile,
   sanitizeAzureFiles,
   refreshS3FileUrls,
   handleFilesUsageRequest,
@@ -565,12 +566,14 @@ const DOWNLOAD_METADATA_FIELDS = [
 
 const getDownloadFileMetadata = (file) => {
   const rawFile = typeof file.toObject === 'function' ? file.toObject() : file;
-  return DOWNLOAD_METADATA_FIELDS.reduce((metadata, field) => {
+  const metadata = {};
+  for (const field of DOWNLOAD_METADATA_FIELDS) {
     if (rawFile[field] !== undefined) {
       metadata[field] = rawFile[field];
     }
-    return metadata;
-  }, {});
+  }
+  /** The client caches this record, so its image link has to be one the browser can load. */
+  return sanitizeAzureFile(metadata);
 };
 
 const downloadArchive = createArchiveDownloadHandler({

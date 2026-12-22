@@ -1,6 +1,7 @@
 import type { Response as ServerResponse } from 'express';
 import type { ServerSentEvent } from '~/types';
 import { omitProviderItemsFromEvent } from './message';
+import { getAzureReplacer } from '~/cdn/response';
 
 /** Minimal writable transport; an Express response satisfies it. */
 export interface GuardedWriter {
@@ -45,7 +46,7 @@ export function sendEvent(res: ServerResponse, event: ServerSentEvent): void {
   }
   writeGuarded(
     res,
-    `event: message\ndata: ${JSON.stringify(omitProviderItemsFromEvent(event))}\n\n`,
+    `event: message\ndata: ${JSON.stringify(omitProviderItemsFromEvent(event), getAzureReplacer())}\n\n`,
   );
 }
 

@@ -1,12 +1,19 @@
 import { ContentTypes, FileSources } from 'librechat-data-provider';
+import type { Response } from 'express';
+import type { SseStreamTelemetry } from '~/telemetry/stream';
+import type { GenerationJob } from '~/types/stream';
+import type { ServerRequest } from '~/types';
 import {
   getAzureResponseEndpoint,
   sanitizeAzureAgent,
   sanitizeAzureAvatar,
+  getAzureReplacer,
   sanitizeAzureFile,
   sanitizeAzureMessages,
   sanitizeAzureUser,
 } from './response';
+import { createReplayWriter } from '~/stream/replay';
+import { sendEvent } from '~/utils/events';
 
 const base = 'https://account.blob.core.windows.net/files';
 const signed = `${base}/images/owner/avatar.png?sv=1&sig=placeholder&manual=true`;
@@ -97,7 +104,7 @@ test('keeps null and primitive stored files and attachments without breaking Azu
   });
 });
 
-describe('private SAS container responses', () => {
+describe('private container responses', () => {
   const env = process.env;
   const owner = '65cfb246f7ecadb8b1e8036c';
   const blob = `${base}/images/${owner}`;
@@ -121,12 +128,12 @@ describe('private SAS container responses', () => {
     process.env = env;
   });
 
-  test('points images and avatars at the authorized app route', () => {
-    process.env = {
-      ...env,
-      AZURE_STORAGE_CONNECTION_STRING: sas,
-      AZURE_STORAGE_PUBLIC_ACCESS: 'false',
-    };
+  test.each<[string, NodeJS.ProcessEnv]>([
+    ['SAS', { AZURE_STORAGE_CONNECTION_STRING: sas }],
+    ['account key', { AZURE_STORAGE_CONNECTION_STRING: 'AccountName=account;AccountKey=a2V5' }],
+    ['managed identity', { AZURE_STORAGE_ACCOUNT_NAME: 'account' }],
+  ])('points images and avatars at the authorized app route with %s', (_name, credential) => {
+    process.env = { ...env, ...credential, AZURE_STORAGE_PUBLIC_ACCESS: 'false' };
     expect(respond()).toEqual({
       file: `/images/${owner}/f1__my%20photo.webp`,
       upload: `${base}/uploads/${owner}/f2__doc.pdf`,
@@ -136,15 +143,78 @@ describe('private SAS container responses', () => {
     });
   });
 
-  test.each([
-    ['AccountKey', 'AccountName=account;AccountKey=a2V5', 'false'],
-    ['public SAS', sas, 'true'],
-  ])('keeps the blob URL for a %s container', (_name, connection, access) => {
+  test('gives every serialized reference the app route and leaves the records alone', () => {
     process.env = {
       ...env,
-      AZURE_STORAGE_CONNECTION_STRING: connection,
-      AZURE_STORAGE_PUBLIC_ACCESS: access,
+      AZURE_STORAGE_ACCOUNT_NAME: 'account',
+      AZURE_STORAGE_PUBLIC_ACCESS: 'false',
     };
+    const image = `${blob}/f1__my%20photo.webp`;
+    const record = {
+      text: image,
+      attachments: [{ filepath: `${base}/uploads/${owner}/f3__chart.png` }],
+      content: [{ image_file: { filepath: image } }, { files: [{ filepath: `${image}?v=1` }] }],
+      author: { avatar: `${blob}/avatar-1.png?manual=true` },
+      icons: [{ iconURL: image }, { avatarUrl: image }, { preview: image }],
+      others: [
+        { filepath: `${base}/uploads/${owner}/f2__doc.pdf` },
+        { filepath: 'https://other.blob.core.windows.net/files/images/a/b.png' },
+        { avatar: `${base}/images/${owner}/%E0%A4%A.png` },
+      ],
+    };
+    const before = structuredClone(record);
+
+    expect(JSON.parse(JSON.stringify(record, getAzureReplacer()))).toEqual({
+      text: image,
+      attachments: [{ filepath: `/images/${owner}/f3__chart.png` }],
+      content: [
+        { image_file: { filepath: `/images/${owner}/f1__my%20photo.webp` } },
+        { files: [{ filepath: `/images/${owner}/f1__my%20photo.webp` }] },
+      ],
+      author: { avatar: `/images/${owner}/avatar-1.png?manual=true` },
+      icons: ['iconURL', 'avatarUrl', 'preview'].map((key) => ({
+        [key]: `/images/${owner}/f1__my%20photo.webp`,
+      })),
+      others: record.others,
+    });
+    expect(record).toEqual(before);
+  });
+
+  test('gives live and replayed events the app route', () => {
+    process.env = {
+      ...env,
+      AZURE_STORAGE_ACCOUNT_NAME: 'account',
+      AZURE_STORAGE_PUBLIC_ACCESS: 'false',
+    };
+    const chunks: string[] = [];
+    const res = { write: (chunk: string) => chunks.push(chunk) > 0 } as unknown as Response;
+    const event = { event: 'attachment', data: { filepath: `${blob}/f1.png`, toolCallId: 't1' } };
+    const before = structuredClone(event);
+    const telemetry = { recordWrite: () => undefined };
+    const replay = createReplayWriter(
+      { user: { id: owner } } as unknown as ServerRequest,
+      res,
+      { metadata: { userId: owner } } as unknown as GenerationJob,
+      telemetry as unknown as SseStreamTelemetry,
+      2,
+    );
+
+    sendEvent(res, event);
+    replay(event);
+
+    const data = { ...event, data: { ...event.data, filepath: `/images/${owner}/f1.png` } };
+    const frame = `event: message\ndata: ${JSON.stringify(data)}\n\n`;
+    expect(chunks).toEqual([frame, frame]);
+    expect(event).toEqual(before);
+  });
+
+  test('keeps the blob URL for a public container', () => {
+    process.env = {
+      ...env,
+      AZURE_STORAGE_CONNECTION_STRING: sas,
+      AZURE_STORAGE_PUBLIC_ACCESS: 'true',
+    };
+    expect(getAzureReplacer()).toBeUndefined();
     expect(respond()).toEqual({
       file: `${blob}/f1__my%20photo.webp`,
       upload: `${base}/uploads/${owner}/f2__doc.pdf`,
