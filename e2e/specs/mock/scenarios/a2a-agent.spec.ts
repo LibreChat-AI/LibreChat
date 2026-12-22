@@ -80,7 +80,10 @@ async function remoteAgent(script: Script) {
     return script.status(COMPLETED);
   }
   script.artifact(`Remote turn ${turn}: `);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await new Promise<void>((resolve) => {
+    if (script.said === 'And back') finish = resolve;
+    else setTimeout(resolve, 200);
+  });
   script.artifact(script.said, { append: true, last: true });
   return script.status(COMPLETED);
 }
@@ -167,6 +170,9 @@ test('sends a message written during a run as the next turn @scenario:a2a-agent'
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('pending-steers')).toContainText('And back');
     expect(server.calls()).toEqual(['SendStreamingMessage']);
+    finish();
+    /** The next turn runs until the page has joined it, however long that takes. */
+    await expect(answer(page, 'Remote turn 2:')).toBeVisible();
     finish();
     await expect(answer(page, 'Remote turn 2: And back')).toBeVisible();
     await expect(answer(page, 'Started. Finished.')).toBeVisible();
