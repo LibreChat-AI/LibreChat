@@ -38,8 +38,8 @@ import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './cod
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
-import { isDeploymentSkillFileSource } from '~/skills/deployment';
 import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
+import { isDeploymentSkillFileSource } from '~/skills/deployment';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
