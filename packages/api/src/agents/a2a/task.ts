@@ -1,31 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { Role, TaskState } from '@a2a-js/sdk';
-import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
-import type { Message, Part, StreamResponse, Task, TaskStatus } from '@a2a-js/sdk';
+import type { Artifact, Message, Part, StreamResponse, Task, TaskStatus } from '@a2a-js/sdk';
 import type { A2ARuntimeOptions } from 'librechat-data-provider';
-import type { A2AReturnedFile, A2ASeenArtifact } from './artifacts';
+import type { A2APause, A2AQuestion } from './question';
+import type { A2AReturnedFile } from './artifacts';
 import type { A2AAgent } from './card';
+import type { A2AStep } from './parts';
+import { isADKEvent, readMessage, readParts } from './parts';
 import { ArtifactText, renderPart } from './artifacts';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { A2ARunError } from './errors';
-
-/** Where a task stands when it waits for the user. Plain data, since it outlives the process. */
-export interface A2APause {
-  runtimeId: string;
-  taskId: string;
-  contextId: string;
-  /** The remote agent waits for a sign-in that happens elsewhere, not for an answer. */
-  auth: boolean;
-  seen: A2ASeenArtifact[];
-}
 
 export type A2AOutput =
   | { type: 'context'; contextId: string }
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'file'; file: A2AReturnedFile }
-  | { type: 'question'; question: string; pause: A2APause }
+  | { type: 'question'; question: A2AQuestion }
   | { type: 'revised' };
 
 /** What starts this leg: a message, or a look at a task that was left waiting. */
@@ -53,18 +44,6 @@ const ENDED = new Set([
   TaskState.TASK_STATE_REJECTED,
 ]);
 
-export function textPart(value: string): Part {
-  return {
-    content: { $case: 'text', value },
-    mediaType: 'text/plain',
-    metadata: undefined,
-    filename: '',
-  };
-}
-
-const readMessage = (message: Message | undefined): string =>
-  message?.parts.map((part) => renderPart(part)).join('') ?? '';
-
 /** Settles with `work`, or fails as soon as the signal is aborted. */
 async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   let abort: (() => void) | undefined;
@@ -89,10 +68,10 @@ const pause = (ms: number, signal: AbortSignal): Promise<void> => {
 };
 
 /** Asks the remote agent to stop. Nothing waits for it, and it may already be done. */
-export function cancelA2ATask({ client }: A2AAgent, id: string, timeoutMs: number): void {
+export function cancelA2ATask({ client, log }: A2AAgent, id: string, timeoutMs: number): void {
   const signal = AbortSignal.timeout(timeoutMs);
   client.cancelTask({ id, tenant: '', metadata: undefined }, { signal }).catch((error) => {
-    logger.debug('[a2a] The remote task was not canceled', getSafeErrorMetadata(error));
+    log('debug', 'The remote task was not canceled', error);
   });
 }
 
@@ -103,6 +82,15 @@ class TaskLeg {
   private status?: TaskStatus;
   private message?: Message;
   private thought = '';
+  /** How much progress was shown, and the thoughts of each artifact so far. */
+  private thinking = 0;
+  private readonly thoughts = new Map<string, string>();
+  /**
+   * Google ADK sends each message as a status, and the last one once more as the artifact. A
+   * message is held back until the next event tells whether it was the answer.
+   */
+  private held = '';
+  private adk = false;
   /** Until when a snapshot that still waits for the sign-in is read as "not noticed yet". */
   private graceUntil = 0;
   /** Whether the next snapshot may still show the question that this leg's message answers. */
@@ -137,7 +125,7 @@ class TaskLeg {
       this.input.signal?.throwIfAborted();
       if (error instanceof A2ARunError) throw error;
       /** The remote agent's own words can be in the error, so neither it nor its text goes on. */
-      logger.warn('[a2a] The remote task was lost', getSafeErrorMetadata(error));
+      agent.log('warn', 'The remote task was lost', error);
       throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
     } finally {
       if (!settled && this.taskId) cancelA2ATask(agent, this.taskId, options.rpcTimeoutMs);
@@ -201,7 +189,7 @@ class TaskLeg {
     } catch (error) {
       this.signal.throwIfAborted();
       if (error instanceof A2ARunError) throw error;
-      logger.debug('[a2a] The stream was cut', getSafeErrorMetadata(error));
+      this.input.agent.log('debug', 'The stream was cut', error);
       return count;
     } finally {
       attempt.abort();
@@ -248,7 +236,7 @@ class TaskLeg {
       return await agent.client.getTask({ id: this.taskId, tenant: '' }, { signal });
     } catch (error) {
       this.signal.throwIfAborted();
-      logger.debug('[a2a] The task could not be read', getSafeErrorMetadata(error));
+      agent.log('debug', 'The task could not be read', error);
       return undefined;
     }
   }
@@ -260,7 +248,8 @@ class TaskLeg {
       return yield* this.learn('', payload.value.contextId);
     }
     if (payload?.$case === 'statusUpdate') {
-      const { taskId, contextId, status } = payload.value;
+      const { taskId, contextId, status, metadata } = payload.value;
+      this.adk ||= isADKEvent(metadata);
       yield* this.learn(taskId, contextId);
       this.graceUntil = 0;
       return yield* this.applyStatus(status);
@@ -268,15 +257,13 @@ class TaskLeg {
     if (payload?.$case !== 'artifactUpdate' || !payload.value.artifact) return;
     const { taskId, contextId, artifact, append, lastChunk } = payload.value;
     yield* this.learn(taskId, contextId);
-    for (const file of this.text.apply(artifact, append, lastChunk)) yield { type: 'file', file };
+    yield* this.applyArtifact(artifact, append, lastChunk);
     yield* this.flush();
   }
 
   private async *applyTask(task: Task): AsyncGenerator<A2AOutput, void, undefined> {
     yield* this.learn(task.id, task.contextId);
-    for (const artifact of task.artifacts) {
-      for (const file of this.text.apply(artifact, false, false)) yield { type: 'file', file };
-    }
+    for (const artifact of task.artifacts) yield* this.applyArtifact(artifact, false, false);
     const state = task.status?.state;
     const answered = this.stale && state === TaskState.TASK_STATE_INPUT_REQUIRED;
     const unnoticed =
@@ -289,15 +276,53 @@ class TaskLeg {
   private *applyStatus(status: TaskStatus | undefined): Generator<A2AOutput, void, undefined> {
     if (!status) return;
     this.status = status;
-    if (status.state !== TaskState.TASK_STATE_WORKING) return;
-    yield* this.think(readMessage(status.message));
+    if (status.state !== TaskState.TASK_STATE_WORKING || !status.message) return;
+    yield* this.release();
+    const { thoughts, text, steps } = readMessage(status.message, renderPart);
+    yield* this.think(thoughts);
+    if (this.adk && !steps.some(({ kind }) => kind === 'call')) this.held = text;
+    else yield* this.think(text);
+  }
+
+  private *applyArtifact(
+    artifact: Artifact,
+    append: boolean,
+    closed: boolean,
+  ): Generator<A2AOutput, void, undefined> {
+    const { artifactId: id, parts } = artifact;
+    const { text, thoughts } = readParts(parts, renderPart);
+    if (text && text === this.held) this.held = '';
+    yield* this.release();
+    if (thoughts) {
+      const before = this.thoughts.get(id) ?? '';
+      const now = append ? before + thoughts : thoughts;
+      this.thoughts.set(id, now);
+      if (append) yield* this.reason(thoughts);
+      else if (now !== before && now !== this.thought) {
+        yield* this.reason(now.startsWith(before) ? now.slice(before.length) : `\n${now}`);
+      }
+    }
+    for (const file of this.text.apply(artifact, append, closed)) yield { type: 'file', file };
+  }
+
+  /** Shows a message that was held back, now that it was not the answer. */
+  private *release(): Generator<A2AOutput, void, undefined> {
+    const text = this.held;
+    this.held = '';
+    yield* this.think(text);
+  }
+
+  private *reason(text: string): Generator<A2AOutput, void, undefined> {
+    const left = this.input.options.maxArtifactBytes - this.thinking;
+    if (!text || left <= 0) return;
+    this.thinking += text.length;
+    yield { type: 'thinking', text: text.slice(0, left) };
   }
 
   private *think(text: string): Generator<A2AOutput, void, undefined> {
     if (!text || text === this.thought) return;
     this.thought = text;
-    const { maxArtifactBytes } = this.input.options;
-    yield { type: 'thinking', text: `${text.slice(0, maxArtifactBytes)}\n` };
+    yield* this.reason(`${text}\n`);
   }
 
   private *learn(taskId: string, contextId: string): Generator<A2AOutput, void, undefined> {
@@ -317,29 +342,35 @@ class TaskLeg {
       const { messageId, parts } = this.message;
       const artifact = { artifactId: messageId, name: '', description: '', parts };
       const whole = { ...artifact, metadata: undefined, extensions: [] };
-      for (const file of this.text.apply(whole, false, true)) yield { type: 'file', file };
+      yield* this.applyArtifact(whole, false, true);
       return yield* this.flush(true);
     }
     const state = this.status?.state;
-    const said = readMessage(this.status?.message);
+    const { text: said, steps } = readMessage(this.status?.message, renderPart);
     yield* this.flush(!this.waiting);
     if (this.text.revised) yield { type: 'revised' };
-    if (this.waiting) return yield* this.ask(said, state === TaskState.TASK_STATE_AUTH_REQUIRED);
     if (state === TaskState.TASK_STATE_COMPLETED) {
-      if (!this.text.shown && said) yield { type: 'text', text: said };
+      const text = said || this.held;
+      if (!this.text.shown && text) yield { type: 'text', text };
       return;
     }
+    yield* this.release();
+    if (this.waiting) return yield* this.ask(said, steps);
     if (state !== TaskState.TASK_STATE_FAILED) throw new A2ARunError(ErrorTypes.A2A_REJECTED);
     yield* this.think(said);
     throw new A2ARunError(ErrorTypes.A2A_TASK_FAILED);
   }
 
-  private *ask(question: string, auth: boolean): Generator<A2AOutput, void, undefined> {
+  private *ask(text: string, steps: A2AStep[]): Generator<A2AOutput, void, undefined> {
     if (!this.input.canAsk) throw new A2ARunError(ErrorTypes.A2A_QUESTION_UNSUPPORTED);
     const { runtimeId } = this.input;
     const { taskId, contextId } = this;
     const seen = this.text.snapshot();
-    yield { type: 'question', question, pause: { runtimeId, taskId, contextId, auth, seen } };
+    const auth = this.status?.state === TaskState.TASK_STATE_AUTH_REQUIRED;
+    const call = steps.find(({ waits }) => waits);
+    const pause: A2APause = { runtimeId, taskId, contextId, auth, seen };
+    if (call) pause.call = { id: call.id, name: call.name };
+    yield { type: 'question', question: { text, call, pause } };
   }
 }
 

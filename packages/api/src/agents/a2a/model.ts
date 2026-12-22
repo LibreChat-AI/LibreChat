@@ -7,16 +7,19 @@ import type { A2ARuntimeOptions } from 'librechat-data-provider';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
 import type { Part } from '@a2a-js/sdk';
-import type { A2AOutput, A2APause, A2AStart } from './task';
 import type { A2AReturnedFile } from './artifacts';
+import type { A2AOutput, A2AStart } from './task';
+import type { A2AAgent, A2AHost } from './card';
+import type { A2APause } from './question';
 import type { A2AFiles } from './files';
-import type { A2AAgent } from './card';
+import { CANCEL, createCard, createReply, DONE, MAX_QUESTION_CHARS, REPLY } from './question';
 import { ASK_USER_QUESTION_TOOL_NAME } from '../hitl/askUserQuestionTool';
-import { cancelA2ATask, runA2ATask, textPart } from './task';
 import { receiveA2AFile, A2A_FILES_TOOL } from './files';
+import { cancelA2ATask, runA2ATask } from './task';
 import { renderLink } from './artifacts';
 import { connectA2AAgent } from './card';
 import { A2ARunError } from './errors';
+import { textPart } from './parts';
 
 /** What the user said, and the little that goes with it. Nothing else reaches the agent. */
 export interface A2ATurn {
@@ -29,6 +32,7 @@ export interface A2ATurn {
 export interface A2AModelInput {
   runtimeId: string;
   options: A2ARuntimeOptions;
+  host: A2AHost;
   /** Absent on a resumed run, which reads its question and answer from the conversation. */
   turn?: A2ATurn;
   canAsk: boolean;
@@ -38,12 +42,6 @@ export interface A2AModelInput {
   /** Called when a new turn begins, and not when a paused one goes on. */
   onStart?: () => void;
 }
-
-/** The limit of a question on the card. A longer one is shown in full above it. */
-const MAX_QUESTION_CHARS = 2000;
-const REPLY = 'reply';
-const DONE = 'done';
-const CANCEL = 'cancel';
 
 /** How many runs this process has with each remote agent. */
 const active = new Map<string, number>();
@@ -150,13 +148,13 @@ export class A2AChatModel extends BaseChatModel {
       return;
     }
     this.started = true;
-    const { runtimeId, options, files, canAsk } = this.input;
+    const { runtimeId, options, host, files, canAsk } = this.input;
     const signals = [this.input.signal, callSignal].filter((signal) => signal != null);
     const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
     signal?.throwIfAborted();
     const leave = enter(runtimeId, options.maxConcurrentRuns);
     try {
-      const agent = await connectA2AAgent(options);
+      const agent = await connectA2AAgent(options, host);
       signal?.throwIfAborted();
       const start = await this.getStart(messages, agent, signal);
       if (!start) {
@@ -172,8 +170,9 @@ export class A2AChatModel extends BaseChatModel {
       for (const file of received) yield* this.receive(file, agent, signal);
       if (files?.pending) {
         yield createCall(`a2a_files_${this.input.turn ? 'start' : 'resume'}`, A2A_FILES_TOOL, {});
-      } else if (this.question) {
-        yield this.question;
+      } else {
+        /** The graph takes a model that says nothing for a broken one. The task may just be done. */
+        yield this.question ?? new AIMessageChunk({ content: '' });
       }
     } catch (error) {
       this.failure = error;
@@ -215,8 +214,8 @@ export class A2AChatModel extends BaseChatModel {
       cancelA2ATask(agent, pause.taskId, options.rpcTimeoutMs);
       return undefined;
     }
-    const parts = [textPart(answer)];
-    this.assertSize(parts);
+    this.assertSize([textPart(answer)]);
+    const parts = createReply(pause, answer);
     return { type: 'send', parts, pause };
   }
 
@@ -242,26 +241,10 @@ export class A2AChatModel extends BaseChatModel {
       yield new AIMessageChunk({ content: '', additional_kwargs: { reasoning_content: text } });
     }
     if (output.type !== 'question') return;
-    const { pause, question } = output;
-    if (question.length > MAX_QUESTION_CHARS) {
-      yield new AIMessageChunk({ content: `\n\n${question}` });
-    }
-    const shown =
-      question.length > MAX_QUESTION_CHARS
-        ? `${question.slice(0, MAX_QUESTION_CHARS - 1)}…`
-        : question.trim() || 'The agent needs more information.';
-    const card = pause.auth
-      ? {
-          id: REPLY,
-          header: 'Sign-in needed',
-          question: `The agent at ${agent.host} needs you to sign in somewhere else.`,
-          ...(question.trim() && { description: shown }),
-          options: [
-            { label: "I've done it", value: DONE },
-            { label: 'Cancel', value: CANCEL },
-          ],
-        }
-      : { id: REPLY, question: shown };
+    const { question } = output;
+    const { pause, text } = question;
+    const card = createCard(question, agent.host);
+    if (text.length > MAX_QUESTION_CHARS) yield new AIMessageChunk({ content: `\n\n${text}` });
     const id = `a2a_${pause.taskId}_${Date.now().toString(36)}`;
     const call = createCall(id, ASK_USER_QUESTION_TOOL_NAME, { questions: [card] });
     call.additional_kwargs = { a2a: pause };

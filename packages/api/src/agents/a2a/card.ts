@@ -10,10 +10,15 @@ import {
 import type { A2ARuntimeOptions } from 'librechat-data-provider';
 import type { AgentCard, AgentInterface } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
-import type { A2AFetch } from './fetch';
+import type { A2AFetch, createA2AFetch } from './fetch';
 import { SdkAgentRuntimeError } from '../sdk';
-import { createA2AFetch } from './fetch';
 import { A2ARunError } from './errors';
+
+/** What the host lends: the only way out, and a log that keeps the remote side's words out. */
+export interface A2AHost {
+  createFetch: typeof createA2AFetch;
+  log: (level: 'debug' | 'warn', message: string, error: unknown) => void;
+}
 
 /** A remote agent whose card was read and accepted, and the client that talks to it. */
 export interface A2AAgent {
@@ -25,6 +30,7 @@ export interface A2AAgent {
   streaming: boolean;
   /** For files the agent returned by URL: any public address, and never our credentials. */
   download: A2AFetch;
+  log: A2AHost['log'];
 }
 
 type TrustedKeys = Exclude<A2ARuntimeOptions['trustedKeys'], string | undefined>;
@@ -48,12 +54,12 @@ function selectInterface(
   { binding }: A2ARuntimeOptions,
   origins: ReadonlySet<string>,
 ): AgentInterface {
-  const usable = card.supportedInterfaces.filter(
+  const usable = (card.supportedInterfaces ?? []).filter(
     ({ url, protocolVersion }) =>
       /^1(\.|$)/.test(protocolVersion) && URL.canParse(url) && origins.has(new URL(url).origin),
   );
   for (const name of binding === 'auto' ? BINDINGS : [binding]) {
-    const match = usable.find(({ protocolBinding }) => protocolBinding.toUpperCase() === name);
+    const match = usable.find(({ protocolBinding }) => protocolBinding?.toUpperCase() === name);
     if (match) return match;
   }
   throw new SdkAgentRuntimeError('sdk_runtime_invalid');
@@ -80,7 +86,10 @@ const withDeadline = (fetch: A2AFetch, signal: AbortSignal): A2AFetch =>
     { preconnect: () => undefined },
   );
 
-async function connect(options: A2ARuntimeOptions): Promise<A2AAgent> {
+async function connect(
+  options: A2ARuntimeOptions,
+  { createFetch, log }: A2AHost,
+): Promise<A2AAgent> {
   const { allowedAddresses, connectTimeoutMs, rpcTimeoutMs, maxFileBytes } = options;
   const shared = {
     allowedAddresses,
@@ -90,8 +99,8 @@ async function connect(options: A2ARuntimeOptions): Promise<A2AAgent> {
   const origins = new Set(
     [options.card, ...options.allowedOrigins].map((address) => new URL(address).origin),
   );
-  const fetchImpl = createA2AFetch({ ...shared, origins, credentials: getCredentials(options) });
-  const plain = createA2AFetch({ ...shared, maxResponseBytes: maxFileBytes });
+  const fetchImpl = createFetch({ ...shared, origins, credentials: getCredentials(options) });
+  const plain = createFetch({ ...shared, maxResponseBytes: maxFileBytes });
   const deadline = AbortSignal.timeout(rpcTimeoutMs);
   const cardResolver = new DefaultAgentCardResolver({
     fetchImpl: withDeadline(fetchImpl, deadline),
@@ -110,8 +119,11 @@ async function connect(options: A2ARuntimeOptions): Promise<A2AAgent> {
       throw new SdkAgentRuntimeError('sdk_runtime_invalid');
     }
   }
-  /** We implement no extension, so one the agent insists on cannot be honored. */
-  if (card.capabilities?.extensions.some(({ required }) => required)) {
+  /**
+   * We implement no extension, so one the agent insists on cannot be honored. The SDK passes the
+   * card on as it came, and an agent leaves out a list that is empty.
+   */
+  if (card.capabilities?.extensions?.some(({ required }) => required)) {
     throw new SdkAgentRuntimeError('sdk_runtime_extension_required');
   }
 
@@ -126,21 +138,22 @@ async function connect(options: A2ARuntimeOptions): Promise<A2AAgent> {
   return {
     client: await factory.createFromAgentCard({ ...card, supportedInterfaces: [selected] }),
     host: new URL(selected.url).host,
-    inputModes: card.defaultInputModes,
+    inputModes: card.defaultInputModes ?? [],
     streaming: card.capabilities?.streaming === true,
     download: plain,
+    log,
   };
 }
 
 /** Reads the agent's card, or reuses the one read less than `cardTtlMs` ago. */
-export function connectA2AAgent(options: A2ARuntimeOptions): Promise<A2AAgent> {
+export function connectA2AAgent(options: A2ARuntimeOptions, host: A2AHost): Promise<A2AAgent> {
   const key = createHash('sha256').update(JSON.stringify(options)).digest('hex');
   const now = Date.now();
   const known = agents.get(key);
   if (known && known.expiresAt > now) return known.agent;
   if (agents.size >= MAX_AGENTS) agents.clear();
 
-  const agent = connect(options);
+  const agent = connect(options, host);
   agents.set(key, { agent, expiresAt: now + options.cardTtlMs });
   agent.catch(() => {
     if (agents.get(key)?.agent === agent) agents.delete(key);

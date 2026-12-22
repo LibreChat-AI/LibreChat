@@ -10,7 +10,9 @@ import type { ServerRequest, StrategyFunctions } from '~/types';
 import type { TFilterFilesByAgentAccess } from '../resources';
 import type { A2AReturnedFile } from './artifacts';
 import type { A2AAgent } from './card';
+import { extractCodeArtifactText, getExtractedTextFormat } from '~/files/code/extract';
 import { createMCPFileTransferSaver } from '~/mcp/fileTransfer';
+import { classifyCodeArtifact } from '~/files/code/classify';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveDownloadPath } from '~/storage/path';
@@ -183,6 +185,16 @@ export interface A2AFileHostDeps
   getStrategyFunctions: (source: string) => StrategyFunctions;
 }
 
+/** The same preview that a file from a code run gets. A file policy has not seen this text. */
+async function readPreview(
+  { buffer, filename: name, mimeType: type }: Parameters<MCPFileTransferSaver>[0],
+  req: ServerRequest,
+): Promise<Pick<TFile, 'text' | 'textFormat'>> {
+  if (hasActiveFilePolicy(req.config?.filters)) return {};
+  const text = await extractCodeArtifactText(buffer, name, type, classifyCodeArtifact(name, type));
+  return text == null ? {} : { text, textFormat: getExtractedTextFormat(name, type, text) };
+}
+
 export function createA2AFileHost({
   req,
   agentId,
@@ -219,11 +231,17 @@ export function createA2AFileHost({
           { signal },
         ),
       ),
-    save: createMCPFileTransferSaver({
-      ...storage,
-      req,
-      getStrategyFunctions,
-      fileRecordExists: createRecordExists(findFileById),
-    }),
+    save: (input) => {
+      /** The text that the side panel opens a page, a component or a document with. */
+      const createFile: typeof storage.createFile = async (file, ...rest) =>
+        storage.createFile({ ...file, ...(await readPreview(input, req)) }, ...rest);
+      return createMCPFileTransferSaver({
+        ...storage,
+        req,
+        createFile,
+        getStrategyFunctions,
+        fileRecordExists: createRecordExists(findFileById),
+      })(input);
+    },
   };
 }

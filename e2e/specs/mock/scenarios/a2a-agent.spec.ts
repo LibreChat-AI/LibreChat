@@ -57,7 +57,17 @@ async function remoteAgent(script: Script) {
   if (raw?.content?.$case === 'raw') {
     const value = Buffer.from(`copy of ${raw.content.value}`);
     const file = { mediaType: 'text/csv', filename: 'ticket.csv', metadata: undefined };
-    const parts = [text(`Read ${raw.filename}.`), { ...file, content: { $case: 'raw', value } }];
+    const pages = Object.entries(PAGES).map(([filename, body]) => ({
+      filename,
+      mediaType: 'text/plain',
+      metadata: undefined,
+      content: { $case: 'raw', value: Buffer.from(body) },
+    }));
+    const parts = [
+      text(`Read ${raw.filename}.`),
+      { ...file, content: { $case: 'raw', value } },
+      ...pages,
+    ];
     script.artifact(parts as Parameters<Script['artifact']>[0], { last: true });
     return script.status(COMPLETED);
   }
@@ -67,6 +77,14 @@ async function remoteAgent(script: Script) {
   return script.status(COMPLETED);
 }
 
+/** Returned files that open in the side panel, like the ones that Run Code writes. */
+const PAGES = {
+  'report.html': '<!doctype html><html><body><h1>Remote report</h1></body></html>',
+  'Widget.tsx': 'export default function App() { return <h1>Remote widget</h1>; }',
+};
+
+/** The preview of a returned page is served by a service worker, which the mock profile blocks. */
+test.use({ serviceWorkers: 'allow' });
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async () => {
@@ -188,6 +206,14 @@ test('sends an attached file and shows the returned one @scenario:a2a-agent', as
     await expect(answer(page, 'ticket.csv')).toBeVisible();
     await page.reload();
     await expect(answer(page, 'ticket.csv')).toBeVisible();
+    for (const [name, heading] of [
+      ['report.html', 'Remote report'],
+      ['Widget.tsx', 'Remote widget'],
+    ]) {
+      await messagesView(page).getByRole('button', { name }).first().click();
+      const preview = page.locator('#artifact-viewer iframe').contentFrame();
+      await expect(preview.locator('h1')).toHaveText(heading, { timeout: 20000 });
+    }
     await page.screenshot({ path: info.outputPath('a2a-files.png') });
   });
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { Artifact, Part } from '@a2a-js/sdk';
 import { A2ARunError } from './errors';
+import { readParts } from './parts';
 
 /** What an earlier leg of the same task already showed of one artifact. */
 export interface A2ASeenArtifact {
@@ -49,7 +50,7 @@ export function renderLink(name: string, url: URL): string {
   return `\n[${cleanName(name) || 'File'}](${href}) (${url.host})\n`;
 }
 
-/** The text of a part, with structured data as JSON. A file has none. */
+/** The text of a part that is no step or thought, with data as JSON. A file has none. */
 export function renderPart({ content, filename }: Part, fetchUrls = false): string {
   if (content?.$case === 'text') return content.value;
   if (content?.$case === 'data') {
@@ -86,11 +87,13 @@ export class ArtifactText {
   }
 
   /** Records an artifact and returns the files in it that were not returned before. */
-  apply(artifact: Artifact, append: boolean, closed: boolean): A2AReturnedFile[] {
+  apply(artifact: Artifact, appended: boolean, closed: boolean): A2AReturnedFile[] {
     const { artifactId: id, name, parts } = artifact;
     const entry = this.entries.get(id) ?? { name, content: '', shown: '', closed: false };
     this.entries.set(id, entry);
-    const text = parts.map((part) => renderPart(part, this.fetchUrls)).join('');
+    const { text, steps } = readParts(parts, (part) => renderPart(part, this.fetchUrls));
+    /** A step that is reported on an artifact is no new version of its text. */
+    const append = appended || (steps.length > 0 && !text);
     this.bytes += Buffer.byteLength(text) - (append ? 0 : Buffer.byteLength(entry.content));
     if (this.bytes > this.limits.maxArtifactBytes) throw new A2ARunError(ErrorTypes.A2A_TOO_LARGE);
 

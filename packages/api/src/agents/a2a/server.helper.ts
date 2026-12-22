@@ -9,7 +9,7 @@ import {
   agentCardHandler,
 } from '@a2a-js/sdk/server/express';
 import type { AgentExecutor, ExecutionEventBus, RequestContext } from '@a2a-js/sdk/server';
-import type { AgentCard, Message, Part } from '@a2a-js/sdk';
+import type { AgentCard, Message, Part, StreamResponse } from '@a2a-js/sdk';
 import type { AddressInfo, Socket } from 'node:net';
 
 export interface RecordedRequest {
@@ -84,6 +84,15 @@ export class Script {
         },
       }),
     );
+  }
+
+  /** Sends a recorded event, as if it were about the task being executed. */
+  send({ payload }: StreamResponse): void {
+    const { taskId, contextId } = this.context;
+    if (payload?.$case === 'statusUpdate')
+      this.bus.publish(AgentEvent.statusUpdate({ ...payload.value, taskId, contextId }));
+    if (payload?.$case === 'artifactUpdate')
+      this.bus.publish(AgentEvent.artifactUpdate({ ...payload.value, taskId, contextId }));
   }
 
   get said(): string {

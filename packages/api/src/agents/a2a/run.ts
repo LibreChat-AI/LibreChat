@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { Providers, Run } from '@librechat/agents';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { A2ARuntimeOptions } from 'librechat-data-provider';
@@ -6,9 +7,12 @@ import type { GenericTool, RunConfig } from '@librechat/agents';
 import type { ToolInputValidationError } from '../toolValidation';
 import type { A2AFileHost } from './files';
 import type { A2ATurn } from './model';
+import type { A2AHost } from './card';
 import { createAskUserQuestionTool } from '../hitl/askUserQuestionTool';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { SdkAgentRuntimeError } from '../sdk';
 import { readA2AContext } from './context';
+import { createA2AFetch } from './fetch';
 import { A2ARunError } from './errors';
 import { A2AChatModel } from './model';
 import { A2AFiles } from './files';
@@ -34,6 +38,12 @@ export interface A2ARunInput {
   onContext?: () => void;
   onStart?: () => void;
 }
+
+/** The remote side's words can be in an error, so only what kind of error it is gets logged. */
+const host: A2AHost = {
+  createFetch: createA2AFetch,
+  log: (level, message, error) => logger[level](`[a2a] ${message}`, getSafeErrorMetadata(error)),
+};
 
 const models = new WeakMap<object, A2AChatModel>();
 const contexts = new WeakMap<object, IAgentA2AContext>();
@@ -105,8 +115,9 @@ export async function createA2ARun({
   };
   if (turn?.contextId) learn(turn.contextId);
   const model = new A2AChatModel({
-    onStart,
+    host,
     turn,
+    onStart,
     canAsk,
     signal,
     options,
