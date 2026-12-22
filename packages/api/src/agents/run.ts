@@ -180,6 +180,7 @@ import {
 } from './files/runtime';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
+import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
@@ -194,7 +195,6 @@ import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts'
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
-import { getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
 import { SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
@@ -3504,13 +3504,27 @@ export async function createRun({
       stableContext && !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
     /** Azure's wire model can be a deployment alias. Match the configured model there. */
     const cacheModel = agent.endpoint === EModelEndpoint.azureOpenAI ? agent.model : selfModel;
+    const staticFirst =
+      cacheOptions.firstPartyEndpoint === true &&
+      cacheOptions.promptCacheKeyEnabled === true &&
+      /^gpt-5\.6(?:-(?:sol|terra|luna|cyber))?(?:-\d{4}-\d{2}-\d{2})?$/.test(cacheModel ?? '');
+    delete cacheOptions.promptCacheBreakpoint;
+    if (stableContext && staticFirst && cacheOptions.promptCacheBreakpointAllowed === true) {
+      const endpoint = agent.endpoint ?? provider;
+      if (endpoint === EModelEndpoint.openAI) {
+        cacheOptions.promptCacheBreakpoint = 'openai';
+      } else if (endpoint === EModelEndpoint.azureOpenAI) {
+        const { config } = getAzureModelConfig(appConfig, endpoint, cacheModel ?? undefined);
+        if (typeof config === 'object' && config.deploymentType === 'standard') {
+          cacheOptions.promptCacheBreakpoint = 'azure-standard';
+        }
+      }
+    }
     const assembled = assembleSystemPrompt(agent, {
       stableContext,
       conversationBlock,
-      staticFirst:
-        cacheOptions.firstPartyEndpoint === true &&
-        cacheOptions.promptCacheKeyEnabled === true &&
-        /^gpt-5\.6(?:-(?:sol|terra|luna|cyber))?(?:-\d{4}-\d{2}-\d{2})?$/.test(cacheModel ?? ''),
+      staticFirst,
+      markStatic: cacheOptions.promptCacheBreakpoint != null && !grantExecution?.instructions,
     });
     const conversationInstructions = assembled.conversation_instructions;
     let systemContent = assembled.instructions;
