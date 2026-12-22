@@ -109,6 +109,15 @@ test.beforeEach(() => {
   server.requests.length = 0;
 });
 
+/** Lets a turn that a failed test left waiting end, so that it does not go on into the next one. */
+test.afterEach(() => finish());
+
+/**
+ * How many messages reached the remote agent. Not every call: the run of a failed try may still
+ * be reading its task when the next try starts.
+ */
+const countSent = () => server.calls().filter((call) => call === 'SendStreamingMessage').length;
+
 async function withAgent(page: Page, run: (id: string, token: string) => Promise<void>) {
   await page.goto(NEW_CHAT_PATH);
   const token = await getAccessToken(page);
@@ -169,14 +178,14 @@ test('sends a message written during a run as the next turn @scenario:a2a-agent'
     await expect(page.getByTestId('during-run-send-button')).toBeVisible();
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('pending-steers')).toContainText('And back');
-    expect(server.calls()).toEqual(['SendStreamingMessage']);
+    expect(countSent()).toBe(1);
     finish();
     /** The next turn runs until the page has joined it, however long that takes. */
     await expect(answer(page, 'Remote turn 2:')).toBeVisible();
     finish();
     await expect(answer(page, 'Remote turn 2: And back')).toBeVisible();
     await expect(answer(page, 'Started. Finished.')).toBeVisible();
-    expect(server.calls()).toEqual(['SendStreamingMessage', 'SendStreamingMessage']);
+    expect(countSent()).toBe(2);
   });
 });
 
@@ -208,7 +217,7 @@ test('names the host of a sign-in elsewhere and picks the task up again @scenari
     const submit = chat.getByRole('button', { name: 'Submit', exact: true });
     if (await submit.isVisible()) await submit.click();
     await expect(answer(page, 'Signed in and booked.')).toBeVisible();
-    expect(server.calls().filter((call) => call === 'SendStreamingMessage')).toHaveLength(1);
+    expect(countSent()).toBe(1);
   });
 });
 
