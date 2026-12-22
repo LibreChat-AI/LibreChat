@@ -428,6 +428,30 @@ describe('admin auth Google refresh route', () => {
     expect(applyAdminRefresh).not.toHaveBeenCalled();
   });
 
+  it.each(['google', 'openid'])(
+    'withholds %s tokens when the ban check cannot complete',
+    async (provider) => {
+      const middleware = require('~/server/middleware');
+      isEnabled.mockReturnValue(true);
+      getOpenIdConfig.mockReturnValue({});
+      openIdClient.refreshTokenGrant.mockResolvedValue({});
+      applyAdminRefresh.mockResolvedValue({ token: 'admin-jwt', user: { id: 'user-id' } });
+      middleware.checkBan.mockImplementation((req, res, next) =>
+        next(req.user ? new Error('store unavailable') : undefined),
+      );
+
+      const response = await request(app)
+        .post('/api/admin/oauth/refresh')
+        .send({ refresh_token: 'incoming-refresh', provider });
+
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({
+        error: 'Internal server error',
+        error_code: 'INTERNAL_ERROR',
+      });
+    },
+  );
+
   it('re-runs checkBan with the resolved user identity and blocks a banned user', async () => {
     const middleware = require('~/server/middleware');
     let banCheckCalls = 0;
