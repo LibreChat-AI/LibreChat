@@ -159,6 +159,7 @@ import { registerMemoryTools, memoryToolUsageGuard } from './memory';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
 import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
+import { prepareQueuedFileSearchContext } from '~/files/rag/queued';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -3381,15 +3382,16 @@ export async function initializeAgent(
   };
 
   prepareQueuedCodeFileContext(initializedAgent, [initializedAgent], user?.id);
+  const queuedSearchContext = prepareQueuedFileSearchContext(initializedAgent);
   const queuedFileContext = initializedAgent.dynamicToolContextMap?.queued_code_files;
   const oversizedFileContext = initializedAgent.dynamicToolContextMap?.oversized_code_files;
-  const modelBoundCodeNotes = [queuedFileContext, oversizedFileContext]
+  const modelBoundQueuedNotes = [queuedFileContext, oversizedFileContext, queuedSearchContext]
     .filter((note): note is string => typeof note === 'string')
     .map((content) => ({ content }));
-  if (modelBoundCodeNotes.length > 0) {
+  if (modelBoundQueuedNotes.length > 0) {
     assertModelBoundContent({
       filters: appConfig?.filters,
-      files: modelBoundCodeNotes,
+      files: modelBoundQueuedNotes,
     });
   }
 
