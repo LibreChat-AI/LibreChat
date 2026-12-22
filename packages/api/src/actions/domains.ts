@@ -1,3 +1,5 @@
+import { Constants, actionDomainSeparator } from 'librechat-data-provider';
+
 export interface ActionDomainDeps {
   allowedDomains?: string[] | null;
   allowedAddresses?: string[] | null;
@@ -34,4 +36,18 @@ export function resolveActionDomains(
       return { domain, isDomainAllowed };
     }),
   );
+}
+
+/**
+ * Encodes an action's host for use in a tool name, which allows only `[a-zA-Z0-9_-]`.
+ * `encoded` is set when the key cannot be decoded on its own, and the caller has to store it.
+ * A short host keeps its name with the periods replaced, unless it has a port: `:` is not valid
+ * in a tool name, and neither is the `=` that pads the shortest base64 values.
+ */
+export function encodeActionHost(host: string): { key: string; encoded?: string } {
+  if (host.length <= Constants.ENCODED_DOMAIN_LENGTH && !host.includes(':')) {
+    return { key: host.replace(/\./g, actionDomainSeparator) };
+  }
+  const encoded = Buffer.from(host).toString('base64');
+  return { key: encoded.substring(0, Constants.ENCODED_DOMAIN_LENGTH).replace(/=+$/, ''), encoded };
 }

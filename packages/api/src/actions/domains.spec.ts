@@ -1,4 +1,4 @@
-import { resolveActionDomains } from './domains';
+import { encodeActionHost, resolveActionDomains } from './domains';
 
 const actions = ['https://a.example', 'https://b.example', 'https://c.example'].map((domain) => ({
   metadata: { domain },
@@ -64,4 +64,20 @@ describe('resolveActionDomains', () => {
       resolveActionDomains(actions, { domainParser, isActionDomainAllowed }),
     ).rejects.toThrow('dns failure');
   });
+});
+
+describe('encodeActionHost', () => {
+  it('keeps a short host readable and stores nothing', () => {
+    expect(encodeActionHost('a.example')).toEqual({ key: 'a---example' });
+  });
+
+  it.each(['api.example.com', 'api.example.com:8443', 'api:3000', 'db:81', 'api:1'])(
+    'encodes %s to a valid tool-name key and returns the value to store',
+    (host) => {
+      const { key, encoded } = encodeActionHost(host);
+
+      expect(key).toMatch(/^[a-zA-Z0-9_-]{1,10}$/);
+      expect(Buffer.from(encoded ?? '', 'base64').toString('utf-8')).toBe(host);
+    },
+  );
 });

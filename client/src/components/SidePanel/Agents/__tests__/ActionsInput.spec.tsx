@@ -1,31 +1,10 @@
 import userEvent from '@testing-library/user-event';
-import { AuthTypeEnum } from 'librechat-data-provider';
-import { render, screen } from '@testing-library/react';
 import { useForm, FormProvider } from 'react-hook-form';
+import { AuthTypeEnum, request } from 'librechat-data-provider';
 import type { Action } from 'librechat-data-provider';
 import type { ActionAuthForm } from '~/common';
+import { render, screen, waitFor } from 'test/layout-test-utils';
 import ActionsInput from '../ActionsInput';
-
-const mockMutate = jest.fn();
-
-jest.mock('~/data-provider', () => ({
-  useUpdateAgentAction: () => ({ mutate: mockMutate, isLoading: false }),
-}));
-
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
-}));
-
-jest.mock('~/components/SidePanel/Agents/ActionCallback', () => ({
-  __esModule: true,
-  default: () => null,
-}));
-
-jest.mock('../ActionsTable', () => ({
-  columns: [],
-  ActionsTable: () => null,
-  ActionsTableSkeleton: () => null,
-}));
 
 const createSpec = (url: string) =>
   JSON.stringify({
@@ -56,8 +35,8 @@ function Form({ url }: { url: string }) {
 }
 
 describe('ActionsInput', () => {
-  beforeEach(() => {
-    mockMutate.mockClear();
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it.each([
@@ -66,11 +45,16 @@ describe('ActionsInput', () => {
     ['https://api.example.com:443', 'https://api.example.com'],
     ['https://api.example.com/v1', 'https://api.example.com'],
   ])('saves the origin of %s as the action domain', async (url, domain) => {
+    const post = jest.spyOn(request, 'post').mockResolvedValue([{ id: 'agent-1' }, {}]);
     render(<Form url={url} />);
 
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_update' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Update' }));
 
-    expect(mockMutate).toHaveBeenCalledTimes(1);
-    expect(mockMutate.mock.calls[0][0].metadata.domain).toBe(domain);
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        expect.stringContaining('/actions/agent-1'),
+        expect.objectContaining({ metadata: expect.objectContaining({ domain }) }),
+      ),
+    );
   });
 });
