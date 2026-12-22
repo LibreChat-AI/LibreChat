@@ -265,7 +265,9 @@ test.describe('undocked artifacts pane', () => {
 
     /* The app's toast viewport lives in the chat tab, which the user is not
      * looking at: the notice has to appear in the window they are. */
-    await expect(popup.getByText('Failed to copy to clipboard').first()).toBeVisible({ timeout: 15000 });
+    await expect(popup.getByText('Failed to copy to clipboard').first()).toBeVisible({
+      timeout: 15000,
+    });
   });
 
   /* The capability is a deployment choice, and a viewer must not be able to

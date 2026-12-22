@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useDirection } from '@radix-ui/react-direction';
 import * as RadixToast from '@radix-ui/react-toast';
+import { useDirection } from '@radix-ui/react-direction';
 import { CircleCheck, Info, OctagonAlert, TriangleAlert, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ToastState } from '~/store';
@@ -160,18 +160,16 @@ function ToastBody({
   }, [key, onMeasure]);
 
   return (
-    <div
-      ref={ref}
-      className="toast-content flex items-start gap-3 px-4 py-3"
-    >
+    <div ref={ref} data-toast="content" className="flex items-start gap-3 px-4 py-3">
       {toast.showIcon && (
-        <span key={severity} className="toast-icon flex shrink-0">
+        <span key={severity} data-toast="icon" className="flex shrink-0">
           <ToastIcon severity={severity} />
         </span>
       )}
       <RadixToast.Description
         tabIndex={persistent ? 0 : undefined}
-        className="toast-message min-w-0 flex-1 overflow-y-auto overscroll-contain text-start text-sm wrap-anywhere whitespace-pre-wrap"
+        data-toast="message"
+        className="min-w-0 flex-1 overflow-y-auto overscroll-contain text-start text-sm wrap-anywhere whitespace-pre-wrap"
       >
         {toast.message}
       </RadixToast.Description>
@@ -418,7 +416,8 @@ export function Toaster({
   const measure = React.useCallback((key: number, height: number | null) => {
     setHeights((prev) => {
       if (height == null) {
-        const { [key]: _removed, ...rest } = prev;
+        const rest = { ...prev };
+        delete rest[key];
         return rest;
       }
       return prev[key] === height ? prev : { ...prev, [key]: height };

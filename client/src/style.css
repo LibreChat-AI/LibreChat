@@ -586,22 +586,22 @@ html {
   height: var(--toast-height);
   transition: height var(--toast-move);
 }
-.toast-root .toast-content {
+.toast-root [data-toast='content'] {
   transition: opacity 200ms ease;
 }
-.toast-root[data-front='false'][data-fanned='false'] .toast-content {
+.toast-root[data-front='false'][data-fanned='false'] [data-toast='content'] {
   opacity: 0;
 }
-.toast-root .toast-message {
+.toast-root [data-toast='message'] {
   max-height: 50dvh;
 }
-.toast-root[data-fanned='true'] .toast-message {
+.toast-root[data-fanned='true'] [data-toast='message'] {
   max-height: 24dvh;
 }
-.toast-root[data-front='true']:only-child .toast-message {
+.toast-root[data-front='true']:only-child [data-toast='message'] {
   max-height: 50dvh;
 }
-.toast-root .toast-icon {
+.toast-root [data-toast='icon'] {
   animation: toast-icon 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -661,8 +661,8 @@ html {
   .toast-root,
   .toast-root[data-state],
   .toast-root .alert-root,
-  .toast-root .toast-content,
-  .toast-root .toast-icon {
+  .toast-root [data-toast='content'],
+  .toast-root [data-toast='icon'] {
     animation: none;
     transition: none;
   }
