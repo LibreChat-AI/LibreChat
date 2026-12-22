@@ -451,6 +451,45 @@ describe('resolveAskUserQuestionPart', () => {
     expect(getSubmittedAskAnswer(undefined)).toBeUndefined();
   });
 
+  it('stamps the answer and submitted cache for a dispatched ask_user_question call', () => {
+    const base = msg({
+      content: [
+        {
+          type: 'tool_call',
+          tool_call: {
+            id: 'tc_dispatched_ask',
+            name: 'call_tool',
+            args: JSON.stringify({
+              name: 'ask_user_question',
+              arguments: JSON.stringify({ question: 'Which environment?' }),
+            }),
+            dispatched: {
+              name: 'ask_user_question',
+              args: JSON.stringify({ question: 'Which environment?' }),
+            },
+            type: 'tool_call',
+          },
+        } as unknown as TMessageContentParts,
+      ],
+    });
+    const resolved = resolveAskUserQuestionPart(
+      applyPendingAction(
+        base,
+        askAction({ actionId: 'a_disp', tool_call_id: 'tc_dispatched_ask' }),
+      ),
+      'a_disp',
+      'staging',
+    );
+    const content = resolved.content as Array<{
+      type?: string;
+      tool_call?: Record<string, unknown>;
+    }>;
+    expect(content.some((part) => part?.type === 'ask_user_question')).toBe(false);
+    expect(content[0]?.tool_call?.output).toBe('staging');
+    expect(content[0]?.tool_call?.progress).toBe(1);
+    expect(getSubmittedAskAnswer('tc_dispatched_ask')).toBe('staging');
+  });
+
   it('stamps the exact tool_call when the payload carried tool_call_id (multi-ask turn)', () => {
     const askToolCallPart = (id: string) =>
       ({

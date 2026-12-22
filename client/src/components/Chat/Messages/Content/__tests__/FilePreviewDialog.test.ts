@@ -6,6 +6,7 @@ import {
   shouldUseSharedFileDownload,
 } from '@librechat/chat';
 import { getDownloadFilename } from '~/utils/downloadFile';
+import { getDisplayType } from '../FilePreviewDialog';
 
 describe('FilePreviewDialog text-source behavior', () => {
   it('previews extracted PDF content as text', () => {
@@ -52,5 +53,19 @@ describe('FilePreviewDialog text-source behavior', () => {
     expect(shouldUseSharedFileDownload('share-1', 'file-1')).toBe(true);
     expect(shouldUseSharedFileDownload('share-1', undefined)).toBe(false);
     expect(shouldUseSharedFileDownload(undefined, 'file-1')).toBe(false);
+  });
+
+  it('classifies OOXML spreadsheets and presentations before generic document MIME substrings', () => {
+    const ooxml = 'application/vnd.openxmlformats-officedocument';
+    const localize = ((key: string) => key) as Parameters<typeof getDisplayType>[0];
+    expect(getDisplayType(localize, `${ooxml}.spreadsheetml.sheet`, 'matrix.xlsx')).toBe(
+      'com_ui_file_type_spreadsheet',
+    );
+    expect(getDisplayType(localize, `${ooxml}.presentationml.presentation`, 'deck.pptx')).toBe(
+      'com_ui_file_type_presentation',
+    );
+    expect(getDisplayType(localize, `${ooxml}.wordprocessingml.document`, 'brief.docx')).toBe(
+      'com_ui_file_type_document',
+    );
   });
 });

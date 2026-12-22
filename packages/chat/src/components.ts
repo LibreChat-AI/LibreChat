@@ -21,6 +21,7 @@ export type {
   ContentPartsSlots,
   SubagentAttachmentCallsResult,
 } from './components/contentTypes';
+export type { ResourceSlotProps } from './react/parts/resources';
 export { partRenderers, extendPartRenderers } from './components/partRenderers';
 export { ParallelColumns, ParallelContentRenderer } from './components/Parallel';
 export { default as ColumnHeader } from './components/ColumnHeader';
@@ -63,8 +64,12 @@ export type {
   ToolRenderer,
   AgentToolCall,
   PartRenderers,
+  ToolInfoProps,
+  ToolInfoMatch,
+  ToolInfoMatcher,
   PartRenderProps,
   ToolRenderProps,
+  ToolInfo,
 } from './components/partTypes';
 
 export {
@@ -85,7 +90,10 @@ export { default as MentionItem } from './components/composer/MentionItem';
 export { default as MentionPopover } from './components/composer/popover/Mention';
 export { default as PromptsPopover } from './components/composer/popover/Prompts';
 export { default as SkillsPopover } from './components/composer/popover/Skills';
-export { default as ComposerField } from './components/composer/input/Field';
+export {
+  default as ComposerField,
+  ComposerFieldPlaceholder,
+} from './components/composer/input/Field';
 export { default as ComposerActions } from './components/composer/input/Actions';
 export {
   default as ComposerFrame,
@@ -96,6 +104,7 @@ export { default as ComposerPalette } from './components/composer/Palette';
 export type { ComposerPaletteProps } from './components/composer/Palette';
 export { default as CollapseChat } from './components/composer/CollapseChat';
 export { default as ComposerChip } from './components/composer/bar/Chip';
+export { default as ComposerTool } from './components/composer/bar/Tool';
 export { default as composerClearance } from './components/composer/clearance';
 export { default as SteerReceipt } from './components/composer/steering/Receipt';
 export { default as ComposerQueue } from './components/composer/steering/Queue';
@@ -123,6 +132,7 @@ export type {
   CommandDismissReason,
 } from './components/composer/popover/Command';
 export type { ChipProps as ComposerChipProps } from './components/composer/bar/Chip';
+export type { ToolProps as ComposerToolProps } from './components/composer/bar/Tool';
 export type { SteerReceiptState } from './components/composer/steering/Receipt';
 export { default as FileUpload } from './components/composer/files/FileUpload';
 export { default as RemoveFile } from './components/composer/files/RemoveFile';
@@ -161,6 +171,7 @@ export {
   isDocumentId,
   getHeaderModelName,
   getHeaderHoverLabel,
+  resolveHeaderHoverLabel,
 } from './components/messages/HeaderLabel';
 export { messageFooterClasses, revealOnRowHoverClasses } from './components/messages/styles';
 export { getRunStepDurationLabels, getElapsedDurationLabels } from './components/messages/duration';
@@ -183,6 +194,8 @@ export type { FlyoutProps } from './components/messages/Flyout';
 export { default as Feedback } from './components/messages/Feedback';
 export { default as MinimalHoverButtons } from './components/messages/MinimalHoverButtons';
 export { default as HoverButtons } from './components/messages/HoverButtons';
+export { EditorSurface } from './components/messages/Editor';
+export type { EditorSurfaceProps } from './components/messages/Editor';
 export { default as ContentRow } from './components/messages/ContentRow';
 export type { ContentRowProps } from './components/messages/ContentRow';
 export { default as MessageFooter } from './components/messages/MessageFooter';
@@ -275,6 +288,11 @@ export type { MarkdownErrorBoundaryProps } from './components/markdown/Boundary'
 export type { ImageProps } from './components/parts/Image';
 export { default as PendingSkillCall } from './components/parts/PendingSkillCall';
 export { default as ToolCallLimitNotice } from './components/parts/ToolCallLimitNotice';
+export {
+  default as ContentFilterNotice,
+  isContentFilteredMessage,
+  isContentFilterFinishReason,
+} from './components/parts/ContentFilterNotice';
 export { default as ToolCall } from './components/parts/ToolCall';
 export type { ToolCallProps } from './components/parts/ToolCall';
 export { default as ProgressText } from './components/parts/ProgressText';
@@ -375,7 +393,6 @@ export { default as ThreadMessage } from './components/messages/thread/Message';
 export { default as MessageContent } from './components/messages/MessageContent';
 export { default as ContentRender } from './components/messages/ContentRender';
 export { default as MessageRender } from './components/messages/MessageRender';
-export { default as MessageParts } from './components/messages/MessageParts';
 export { default as Message } from './components/messages/Message';
 export { default as useMessageActions } from './components/messages/useMessageActions';
 export type { TMessageActions, MessageActions } from './components/messages/useMessageActions';
@@ -477,6 +494,9 @@ export type {
   ToolApprovalDecisionDraft,
 } from './components/approval/context';
 export { default as ToolApproval } from './components/approval/ToolApproval';
+export { default as ApprovalCard } from './components/approval/Card';
+export { default as DiffBand } from './components/parts/DiffBand';
+export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
 export type {
   ApprovalRequestRenderProps,
@@ -531,3 +551,6 @@ export type { LiveActivity } from './components/parts/phase/activity';
 export { recordFold, useFoldParts, foldHolds } from './components/parts/fold';
 export { HeaderActionSlotContext } from './components/parts/slot';
 export { default as SearchVerticals } from './components/parts/verticals';
+
+export { default as ResourceCarousel } from './components/parts/ResourceCarousel';
+export type { ResourceCarouselProps } from './components/parts/ResourceCarousel';

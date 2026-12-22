@@ -146,7 +146,7 @@ export default function MessageRow({
         role="group"
         aria-label={ariaLabel}
         className={cn(
-          'message-render group font-theme-ui duration-theme-normal transition-max-width mx-auto flex min-w-0 flex-1 motion-reduce:transition-none',
+          'message-render group font-theme-ui mx-auto flex min-w-0 flex-1',
           'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden',
           OFFSCREEN_ROW_CLASSES,
           isUserSide ? 'justify-end' : 'items-start',

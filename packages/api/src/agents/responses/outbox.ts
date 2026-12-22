@@ -4,6 +4,8 @@ import type { BackgroundResponseQueue } from './queue';
 
 const terminal = (record: StoredResponseRecord) =>
   ['completed', 'failed', 'incomplete', 'cancelled'].includes(record.status);
+/** A live finisher needs far less than this between staging a result and publishing it. */
+const ABANDONED_AFTER_MS = 60_000;
 function report(handler: ((error: unknown) => void) | undefined, error: unknown): void {
   try {
     handler?.(error);
@@ -56,13 +58,48 @@ export function createResponseDispatchOutbox(deps: {
   resume?: Pick<BackgroundResponseQueue, 'enqueue'>;
   authorize: (record: StoredResponseRecord) => Promise<boolean>;
   retire: (record: StoredResponseRecord) => Promise<'stopped' | 'pending'>;
+  /** Publishes a staged result. Every step is repeatable, so a second finisher is harmless. */
+  finish: (record: StoredResponseRecord) => Promise<unknown>;
   onError: (error: unknown) => void;
   isReady: () => boolean;
 }) {
   let cursor: string | undefined;
+  let terminalCursor: string | undefined;
+  /** A server that stopped after staging a result leaves a response that no delivery returns to. */
+  async function finishAbandoned(limit: number, activity: { found: boolean }): Promise<number> {
+    let progress = 0;
+    try {
+      const page = await runAsSystem(() =>
+        deps.storage.listPendingTerminals(
+          terminalCursor,
+          limit,
+          new Date(Date.now() - ABANDONED_AFTER_MS),
+        ),
+      );
+      terminalCursor = page.next;
+      for (const owner of page.responses) {
+        activity.found = true;
+        await tenantStorage.run({ tenantId: owner.tenantId || undefined }, async () => {
+          try {
+            const record = await deps.storage.read(owner, owner.responseId);
+            if (!record?.pendingTerminal) return;
+            await deps.finish(record);
+            progress++;
+          } catch (error) {
+            report(deps.onError, error);
+          }
+        });
+      }
+    } catch (error) {
+      activity.found = true;
+      report(deps.onError, error);
+    }
+    return progress;
+  }
   return {
     async recoverPending(limit: number, activity: { found: boolean }): Promise<number> {
       if (!deps.isReady()) return 0;
+      let progress = await finishAbandoned(limit, activity);
       let page: Awaited<ReturnType<ResponseStorage['listPendingDispatches']>>;
       try {
         page = await runAsSystem(() =>
@@ -71,20 +108,24 @@ export function createResponseDispatchOutbox(deps: {
       } catch (error) {
         activity.found = true;
         report(deps.onError, error);
-        return 0;
+        return progress;
       }
       cursor = page.next;
       if (page.responses.length) activity.found = true;
-      let progress = 0;
       for (const owner of page.responses) {
         await tenantStorage.run({ tenantId: owner.tenantId || undefined }, async () => {
           try {
             const record = await deps.storage.read(owner, owner.responseId);
+            if (
+              !record?.deliveryKey &&
+              !(await deps.storage.confirmReservation(owner, owner.responseId))
+            )
+              return;
             if (!record) return;
             if (
               !record.dispatchOutbox ||
               !['create', 'resume'].includes(record.dispatchOutbox.kind) ||
-              !['pending', 'settled'].includes(record.dispatchOutbox.state)
+              !['reserved', 'pending', 'settled'].includes(record.dispatchOutbox.state)
             )
               return;
             const kind = record.dispatchOutbox.kind;

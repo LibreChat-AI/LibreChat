@@ -1,4 +1,5 @@
-import { Constants, EModelEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
+import { isContentFilterFinishReason } from '../../core/parts/contentFilter';
 
 export type TUseGenerations = {
   error?: boolean;
@@ -88,6 +89,7 @@ export default function useGenerationsByLatest({
     Boolean(finish_reason) &&
     finish_reason !== 'stop' &&
     finish_reason !== Constants.TOOL_CALL_LIMIT_FINISH_REASON &&
+    !isContentFilterFinishReason(finish_reason) &&
     !isEditing &&
     !isSubmitting &&
     !searchResult &&
@@ -133,7 +135,7 @@ export default function useGenerationsByLatest({
     !branchingSupported ||
     (!isEditableEndpoint && !isCreatedByUser);
 
-  const forkingSupported = !isAssistantsEndpoint(endpoint) && !searchResult;
+  const forkingSupported = !isRetiredEndpoint(endpoint) && !searchResult;
 
   return {
     forkingSupported,

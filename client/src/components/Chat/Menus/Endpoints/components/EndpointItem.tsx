@@ -1,8 +1,8 @@
 import { useCallback, useMemo } from 'react';
+import { Spinner } from '@librechat/client';
 import { VisuallyHidden } from '@ariakit/react';
-import { Spinner, TooltipAnchor } from '@librechat/client';
-import { CheckCircle2, MousePointerClick, SettingsIcon } from 'lucide-react';
-import { EModelEndpoint, isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import { CheckCircle2, SettingsIcon } from 'lucide-react';
+import { EModelEndpoint, isAgentsEndpoint } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint } from '~/common';
 import { CustomMenu as Menu, CustomMenuItem as MenuItem, CustomMenuSeparator } from '../CustomMenu';
@@ -72,13 +72,20 @@ const SettingsButton = ({
       <span
         aria-hidden="true"
         className={cn(
-          'grid overflow-hidden transition-all duration-150 ease-out',
-          'grid-cols-[0fr] opacity-0',
-          'group-hover/button:grid-cols-[1fr] group-hover/button:opacity-100',
-          'group-focus-visible/button:grid-cols-[1fr] group-focus-visible/button:opacity-100',
+          'duration-theme-fast transition-grid-cols grid grid-cols-[0fr] overflow-hidden ease-out motion-reduce:transition-none',
+          'no-touch:group-hover/button:grid-cols-[1fr]',
+          'group-focus-visible/button:grid-cols-[1fr]',
         )}
       >
-        <span className="min-w-0 truncate pe-0.5">{text}</span>
+        <span
+          className={cn(
+            'duration-theme-fast min-w-0 truncate pe-0.5 opacity-0 transition-opacity ease-out motion-reduce:transition-none',
+            'no-touch:group-hover/button:opacity-100',
+            'group-focus-visible/button:opacity-100',
+          )}
+        >
+          {text}
+        </span>
       </span>
     </button>
   );
@@ -98,8 +105,7 @@ function EndpointMenuContent({
   endpointIndex: number;
 }) {
   const localize = useLocalize();
-  const { agentsMap, assistantsMap, modelSpecs, selectedValues, endpointSearchValues } =
-    useModelSelectorContext();
+  const { agentsMap, modelSpecs, selectedValues, endpointSearchValues } = useModelSelectorContext();
   const { modelSpec: selectedSpec } = selectedValues;
   const searchValue = endpointSearchValues[endpoint.value] || '';
 
@@ -128,7 +134,6 @@ function EndpointMenuContent({
         (endpoint.models || []).map((model) => model.name),
         searchValue,
         agentsMap,
-        assistantsMap,
       )
     : null;
   const renderedModels = filteredModels ?? endpoint.models?.map((model) => model.name) ?? [];
@@ -283,9 +288,6 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
     [endpointRequiresUserKey, endpoint.value],
   );
 
-  const isAssistantsNotLoaded =
-    isAssistantsEndpoint(endpoint.value) && endpoint.models === undefined;
-
   const renderIconLabel = () => (
     <div className="flex min-w-0 items-center gap-2">
       {endpoint.icon && (
@@ -293,7 +295,9 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
           {endpoint.icon}
         </div>
       )}
-      <span className="truncate text-start">{endpoint.label}</span>
+      <span dir="auto" className="min-w-0 truncate">
+        {endpoint.label}
+      </span>
     </div>
   );
 
@@ -304,10 +308,9 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
   }
 
   if (endpoint.hasModels) {
-    const placeholder =
-      isAgentsEndpoint(endpoint.value) || isAssistantsEndpoint(endpoint.value)
-        ? localize('com_endpoint_search_var', { 0: endpoint.label })
-        : localize('com_endpoint_search_endpoint_models', { 0: endpoint.label });
+    const placeholder = isAgentsEndpoint(endpoint.value)
+      ? localize('com_endpoint_search_var', { 0: endpoint.label })
+      : localize('com_endpoint_search_endpoint_models', { 0: endpoint.label });
     return (
       <Menu
         id={`endpoint-${endpoint.value}-menu`}
@@ -351,18 +354,7 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
           {endpointRequiresUserKey(endpoint.value) && (
             <SettingsButton endpoint={endpoint} handleOpenKeyDialog={handleOpenKeyDialog} />
           )}
-          {isAssistantsNotLoaded && (
-            <TooltipAnchor
-              description={localize('com_ui_click_to_view_var', { 0: endpoint.label })}
-              side="top"
-              render={
-                <span className="flex items-center">
-                  <MousePointerClick className="text-text-secondary size-4" aria-hidden="true" />
-                </span>
-              }
-            />
-          )}
-          {isEndpointSelected && !isAssistantsNotLoaded && (
+          {isEndpointSelected && (
             <>
               <CheckCircle2 className="text-text-primary size-4 shrink-0" aria-hidden="true" />
               <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>

@@ -1,11 +1,13 @@
+import path from 'node:path';
 import FormData from 'form-data';
 import { createReadStream } from 'node:fs';
 import { logger } from '@librechat/data-schemas';
-import { FileSources } from 'librechat-data-provider';
+import { FileSources, inferMimeType } from 'librechat-data-provider';
 import type { AxiosInstance } from 'axios';
 import type { ReadStream } from 'node:fs';
 import type { FileStorageUploadObserver } from '../operations';
 import { dispatchFileStorageOperation } from '../dispatch';
+import { isStorageRefusalStatus } from '../operations';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RagEmbeddingError } from './errors';
 
@@ -18,6 +20,52 @@ type VectorUpload = {
   signal?: AbortSignal;
   onUploadStart?: FileStorageUploadObserver;
 };
+
+const SAFE_MIME_TYPE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
+
+export interface RagFileOptions {
+  filename?: string;
+  contentType?: string;
+}
+
+function stripControlChars(value: string): string {
+  let result = '';
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code > 0x1f && code !== 0x7f) {
+      result += char;
+    }
+  }
+  return result;
+}
+
+/**
+ * Resolves the multipart filename and Content-Type sent to the RAG API so
+ * temp storage paths and unknown `mime-types` extensions do not replace the
+ * original filename or resolved MIME type.
+ */
+export function getRagFileOptions(file: {
+  path?: string;
+  originalname?: string;
+  mimetype?: string;
+}): RagFileOptions {
+  const rawName = stripControlChars((file.originalname ?? '').split(/[\\/]/).pop() ?? '').trim();
+  let filename: string | undefined;
+  if (rawName && rawName !== '.' && rawName !== '..') {
+    filename = rawName;
+  } else if (file.path) {
+    filename = path.basename(file.path);
+  }
+
+  const inferred = inferMimeType(filename ?? '', file.mimetype ?? '');
+  const baseType = inferred.split(';', 1)[0].trim().toLowerCase();
+  const contentType = SAFE_MIME_TYPE.test(baseType) ? baseType : undefined;
+
+  return {
+    ...(filename ? { filename } : {}),
+    ...(contentType ? { contentType } : {}),
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);
@@ -47,6 +95,20 @@ function confirmEmbedding(data: unknown, fileId: string): void {
   throw new RagEmbeddingError('RAG_EMBEDDING_OUTCOME_UNKNOWN');
 }
 
+/**
+ * `/embed` answers with these statuses while it checks or reads the file, before it writes any
+ * vectors. A failure while writing comes back as a 5xx or as a 200 with `status: false`.
+ */
+function httpFailure(status: unknown): RagEmbeddingError {
+  return new RagEmbeddingError(
+    isStorageRefusalStatus(status) ? 'RAG_EMBEDDING_REFUSED' : 'RAG_EMBEDDING_OUTCOME_UNKNOWN',
+  );
+}
+
+function getResponseStatus(error: unknown): unknown {
+  return isRecord(error) && isRecord(error.response) ? error.response.status : undefined;
+}
+
 /** HTTP clients and credentials are supplied by the host, not application singletons. */
 export function createVectorFileUploader({
   baseUrl,
@@ -70,7 +132,7 @@ export function createVectorFileUploader({
       const body = new FormData();
       body.append('file_id', file_id);
       stream = createReadStream(file.path);
-      body.append('file', stream);
+      body.append('file', stream, getRagFileOptions(file));
       if (entity_id) body.append('entity_id', entity_id);
       if (storageMetadata) body.append('storage_metadata', JSON.stringify(storageMetadata));
 
@@ -89,7 +151,7 @@ export function createVectorFileUploader({
             response.status < 200 ||
             response.status >= 300
           ) {
-            throw new RagEmbeddingError('RAG_EMBEDDING_OUTCOME_UNKNOWN');
+            throw httpFailure(response.status);
           }
           confirmEmbedding(response.data, file_id);
           return {
@@ -101,9 +163,7 @@ export function createVectorFileUploader({
         } catch (error) {
           logger.error('[uploadVectors] Embedding was not confirmed', getSafeErrorMetadata(error));
           // Upstream errors can contain document text, credentials or SQL, including in causes.
-          throw error instanceof RagEmbeddingError
-            ? error
-            : new RagEmbeddingError('RAG_EMBEDDING_OUTCOME_UNKNOWN');
+          throw error instanceof RagEmbeddingError ? error : httpFailure(getResponseStatus(error));
         }
       });
     } catch (error) {

@@ -43,7 +43,8 @@ jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: jest.fn() }),
 }));
-jest.mock('~/Providers', () => ({ usePromptGroupsContext: () => ({ hasAccess: true }) }));
+/** The editor host sits outside the prompt groups provider, so the dialog must not need it. */
+jest.mock('~/Providers', () => ({ usePromptGroupsContext: () => null }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,

@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useState, useMemo, useEffect } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useLocation } from 'react-router-dom';
-import { EModelEndpoint } from 'librechat-data-provider';
 import type { MCP, Action, TPlugin } from 'librechat-data-provider';
 import type { AgentPanelContextType, MCPServerInfo } from '~/common';
 import {
@@ -10,14 +9,9 @@ import {
   useGetStartupConfig,
   useMCPToolsQuery,
 } from '~/data-provider';
-import {
-  useMCPServerManager,
-  useGetAgentsConfig,
-  activateCatalog,
-  useCatalogReady,
-  useLocalize,
-} from '~/hooks';
+import { useMCPServerManager, useGetAgentsConfig, activateCatalog, useCatalogReady } from '~/hooks';
 import { isMCPServerReadyForAgent } from '~/components/MCP/mcpServerUtils';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
@@ -44,7 +38,6 @@ export function AgentPanelProvider({
   observeToolAuthorization?: boolean;
   initialAgentId?: string;
 }) {
-  const localize = useLocalize();
   const location = useLocation();
   const revealChat = useRevealChat();
   /** The panel stays mounted while the sidebar is hidden (collapsed, mobile
@@ -52,7 +45,8 @@ export function AgentPanelProvider({
    * releases the MCP catalogs ahead of the background warmup schedule */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
   const workspace = useWorkspace();
-  const panelVisible = workspace || (sidebarExpanded && !location.pathname.startsWith('/insights'));
+  const panelVisible =
+    workspace || (sidebarExpanded && !isPagePath(location.pathname, INSIGHTS_PATH));
   useEffect(() => {
     if (panelVisible) {
       activateCatalog('mcpServers');
@@ -73,11 +67,11 @@ export function AgentPanelProvider({
     connectionViews,
   } = useMCPServerManager({ observeToolAuthorization: observeVisibleToolAuthorization });
   const { data: startupConfig } = useGetStartupConfig();
-  const { data: actions } = useGetActionsQuery(EModelEndpoint.agents, {
+  const { data: actions } = useGetActionsQuery({
     enabled: observeToolAuthorization,
   });
 
-  const { data: regularTools } = useAvailableToolsQuery(EModelEndpoint.agents);
+  const { data: regularTools } = useAvailableToolsQuery();
 
   /** The tools query keeps its own warmup gate: the servers list resolving
    * alone must not pull the heavier tools request ahead of its stagger. */
@@ -119,8 +113,7 @@ export function AgentPanelProvider({
         const serverConfig = availableMCPServersMap?.[serverName];
         const serverStatus = connectionStatus?.[serverName];
         const displayName = serverConfig?.title || serverName;
-        const displayDescription =
-          serverConfig?.description || `${localize('com_ui_tool_collection_prefix')} ${serverName}`;
+        const displayDescription = serverConfig?.description?.trim() ?? '';
 
         const metadata = {
           name: displayName,
@@ -154,7 +147,10 @@ export function AgentPanelProvider({
           ),
           requestScoped: serverConfig?.requestScoped,
           metadata,
+          dbId: serverConfig?.dbId,
           consumeOnly: serverConfig?.consumeOnly,
+          support_contact: serverConfig?.support_contact,
+          owner_contact: serverConfig?.owner_contact,
         });
       }
     }
@@ -168,9 +164,7 @@ export function AgentPanelProvider({
       const serverConfig = availableMCPServersMap?.[mcpServerName];
       const serverStatus = connectionStatus?.[mcpServerName];
       const displayName = serverConfig?.title || mcpServerName;
-      const displayDescription =
-        serverConfig?.description ||
-        `${localize('com_ui_tool_collection_prefix')} ${mcpServerName}`;
+      const displayDescription = serverConfig?.description?.trim() ?? '';
 
       const metadata = {
         icon: serverConfig?.iconPath || '',
@@ -192,19 +186,15 @@ export function AgentPanelProvider({
           connectionViews?.[mcpServerName],
         ),
         requestScoped: serverConfig?.requestScoped,
+        dbId: serverConfig?.dbId,
         consumeOnly: serverConfig?.consumeOnly,
+        support_contact: serverConfig?.support_contact,
+        owner_contact: serverConfig?.owner_contact,
       });
     }
 
     return serversMap;
-  }, [
-    mcpData,
-    localize,
-    mcpServerNames,
-    connectionStatus,
-    connectionViews,
-    availableMCPServersMap,
-  ]);
+  }, [mcpData, mcpServerNames, connectionStatus, connectionViews, availableMCPServersMap]);
 
   const value: AgentPanelContextType = {
     revealChat,

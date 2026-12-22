@@ -503,6 +503,27 @@ describe('createWatchContinueResolver', () => {
     });
   });
 
+  it.each([
+    ['legacy after an edit', undefined],
+    ['stale', 0],
+    ['malformed', '1'],
+  ])('refuses a %s revision before checking conversation readiness', async (_label, revision) => {
+    const watch = await stored();
+    const getGenerationJob = jest.fn();
+    const queued = envelope(watch);
+    queued.event.payload = {
+      watch: watch.id,
+      ...(revision !== undefined && { subscriptionRevision: revision }),
+    };
+    await expect(
+      resolver({
+        subscriptions: { get: async () => subscription({ revision: 1 }) },
+        getGenerationJob,
+      })(queued, context),
+    ).rejects.toMatchObject({ code: 'WATCH_STALE', retryable: false });
+    expect(getGenerationJob).not.toHaveBeenCalled();
+  });
+
   it('leaves other sources to their own adapters', async () => {
     const watch = await stored();
     const other = envelope(watch);

@@ -13,6 +13,7 @@ import type { Plugin, Rollup } from 'vite';
 import { sandpackConsoleIsolation } from './src/lib/sandpack.ts';
 import { bundledThemeBoot, injectThemeCacheVersion } from './src/Providers/bootVersion.ts';
 import { localeAliases, resolveLocale, supportedLocales } from './src/locales/resolve.ts';
+import { sharePointMock } from './dev/sharepoint/index.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -52,6 +53,10 @@ const QUERY_DEVTOOLS_CHUNK_MODULES = [
   'node_modules/is-what',
 ];
 
+/** Click UI and the packages only it uses. */
+const CLICK_UI_PACKAGES =
+  /node_modules[\\/](?:@clickhouse[\\/]click-ui|@h6s[\\/]calendar|@radix-ui[\\/]react-(?:avatar|context-menu|dropdown-menu|menu|tooltip)|react-sortablejs|sortablejs|react-syntax-highlighter|refractor|react-virtualized-auto-sizer)[\\/]/;
+
 export default defineConfig(({ command }) => ({
   base: '',
   server: {
@@ -75,6 +80,10 @@ export default defineConfig(({ command }) => ({
   envDir: '../',
   envPrefix: ['VITE_', 'SCRIPT_', 'DOMAIN_', 'ALLOW_', 'REACT_APP_THEME_'],
   plugins: [
+    /** A fake SharePoint tenant for working on the picker; dev server only, opt-in. */
+    ...(command === 'serve' && process.env.DEV_SHAREPOINT_MOCK === 'true'
+      ? [sharePointMock(backendURL)]
+      : []),
     sandpackConsoleIsolation(),
     react(),
     {
@@ -129,6 +138,7 @@ export default defineConfig(({ command }) => ({
           'assets/rum.*.js',
           'assets/locale-*.js',
           'assets/query-devtools*.js',
+          'assets/click-ui.*',
         ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         /**
@@ -265,6 +275,15 @@ export default defineConfig(({ command }) => ({
               priority: 1,
             },
             /**
+             * Click UI uses one function of it and mermaid many. In mermaid's chunk it would make the
+             * card for ClickHouse tools download mermaid.
+             */
+            {
+              name: 'lodash-es',
+              test: /node_modules[\\/]lodash-es[\\/]/,
+              priority: 1,
+            },
+            /**
              * The data layer imports zod at boot, and the MCP bridge chunk imports it too. Without
              * this claim the bridge chunk captured zod as a dependency and every page loaded it.
              */
@@ -319,6 +338,10 @@ export default defineConfig(({ command }) => ({
                 const normalizedId =
                   dependencyStart === -1 ? fullId : fullId.slice(dependencyStart);
                 if (dependencyStart !== -1) {
+                  /* The group after this one takes these. */
+                  if (CLICK_UI_PACKAGES.test(normalizedId)) {
+                    return null;
+                  }
                   if (normalizedId.includes('/node_modules/regenerator-runtime/')) {
                     return 'polyfills';
                   }
@@ -518,6 +541,15 @@ export default defineConfig(({ command }) => ({
               },
             },
             /**
+             * Loaded when a ClickHouse tool's card is opened. It has to come after the catch-all: a
+             * group takes the dependencies of its modules too, and ahead of it this one captured
+             * React, so boot loaded all of Click UI.
+             */
+            {
+              name: 'click-ui',
+              test: CLICK_UI_PACKAGES,
+            },
+            /**
              * `@librechat/chat` ships one file per module so the message list, which it loads
              * through `import()`, can stay out of boot. Left alone, Rolldown gives each module
              * a boot chunk shares with a different set of lazy chunks its own small file; this
@@ -627,7 +659,7 @@ function readLoadingLabels(): Record<string, string> {
  * build instead.
  */
 const LAZY_ONLY_PACKAGES =
-  /\/node_modules\/(?:@sentry|@hyperdx|@opentelemetry|katex|rehype-katex|highlight\.js|lowlight|rehype-highlight|mermaid|@codesandbox|@tanstack\/react-query-devtools|superjson|@mcp-ui|html-to-image|heic-to|monaco-editor)\//;
+  /\/node_modules\/(?:@sentry|@hyperdx|@opentelemetry|katex|rehype-katex|highlight\.js|lowlight|rehype-highlight|mermaid|@codesandbox|@tanstack\/react-query-devtools|superjson|@mcp-ui|@clickhouse\/click-ui|html-to-image|heic-to|monaco-editor)\//;
 
 /**
  * App modules that only message surfaces load. A static import of a barrel that registers them

@@ -1,9 +1,11 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
+import { Check, Copy } from 'lucide';
 import * as Ariakit from '@ariakit/react';
 import { CONNECTION_NAME_MAX_LENGTH } from 'librechat-data-provider';
-import { Check, Copy, Ellipsis, KeyRound, Trash, Undo2 } from 'lucide-react';
+import { Webhook, Ellipsis, KeyRound, Trash, Undo2 } from 'lucide-react';
 import {
+  EmptyState,
   Chip,
   Alert,
   Input,
@@ -11,6 +13,7 @@ import {
   Button,
   Spinner,
   OGDialog,
+  MorphIcon,
   DropdownPopup,
   OGDialogTemplate,
 } from '@librechat/client';
@@ -92,7 +95,7 @@ export default function Sources({ access }: { access: EventSetupAccess }) {
         </div>
       )}
       {list.data != null && sources.length === 0 && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_events_sources_empty')}</p>
+        <EmptyState icon={Webhook} title={localize('com_ui_events_sources_empty')} />
       )}
       {sources.length > 0 && (
         <ul className="flex flex-col gap-0.5">
@@ -201,11 +204,7 @@ function Field({ label, value }: { label: TranslationKeys; value: string }) {
           aria-label={`${localize('com_ui_copy')}: ${localize(label)}`}
           onClick={() => setCopied(copy(value, { format: 'text/plain' }))}
         >
-          {copied ? (
-            <Check className="size-3.5" aria-hidden="true" />
-          ) : (
-            <Copy className="size-3.5" aria-hidden="true" />
-          )}
+          <MorphIcon icon={copied ? Check : Copy} className="size-3.5" />
         </Button>
         <span aria-live="polite" className="sr-only">
           {copied ? localize('com_ui_copied') : ''}

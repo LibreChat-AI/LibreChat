@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
+import { Tools } from 'librechat-data-provider';
 import { Input, Label, Button, Spinner } from '@librechat/client';
-import type { ScheduleReauthorization } from 'librechat-data-provider';
+import type { ScheduleReauthorization, CodeWorkspaceSelection } from 'librechat-data-provider';
 import GrantTools, { useGrantChoice } from '~/components/MCP/GrantTools';
 import { useScheduleMCPOffer } from '~/data-provider/Schedules/consent';
 import { useLocalize } from '~/hooks';
@@ -8,6 +9,7 @@ import { useLocalize } from '~/hooks';
 /** What the form needs to know: the owner's choice, and whether one is owed before creating. */
 export interface Authorization {
   value: ScheduleReauthorization | null;
+  scope?: string;
   /** There is something to allow, so the schedule is not created until something is. */
   owed: boolean;
   /**
@@ -27,15 +29,19 @@ export interface Authorization {
 export default function Authorize({
   agentId,
   scheduleId,
+  proposedRoots,
+  scope,
   onChange,
 }: {
   agentId: string;
   scheduleId?: string;
+  proposedRoots?: CodeWorkspaceSelection[] | null;
+  scope?: string;
   onChange: (authorization: Authorization) => void;
 }) {
   const localize = useLocalize();
   const inputId = useId();
-  const query = useScheduleMCPOffer(agentId, scheduleId);
+  const query = useScheduleMCPOffer(agentId, scheduleId, proposedRoots);
   const state = useGrantChoice(query.data);
   const offer = query.data?.offer ?? null;
   /**
@@ -46,9 +52,14 @@ export default function Authorize({
   const [typed, setHours] = useState<number | null>(null);
   const hours = typed ?? offer?.maxLifetimeHours ?? 1;
   /** Not while the offer is being read again: its digest is the one just turned down. */
+  const needsCode =
+    query.data?.codeWorkspaces != null &&
+    !state.everything &&
+    !state.other.includes(Tools.execute_code);
   const valid =
     offer != null &&
     !query.isFetching &&
+    !needsCode &&
     state.some &&
     Number.isInteger(hours) &&
     hours >= 1 &&
@@ -57,6 +68,7 @@ export default function Authorize({
   const chosen = valid
     ? JSON.stringify({
         offerDigest: offer.digest,
+        ...(offer.workspaceDigest && { workspaceDigest: offer.workspaceDigest }),
         ...(scheduleId && { expectedRevision: query.data?.revision ?? null }),
         lifetimeHours: hours,
         ...state.request,
@@ -68,10 +80,11 @@ export default function Authorize({
   useEffect(() => {
     onChange({
       value: chosen ? (JSON.parse(chosen) as ScheduleReauthorization) : null,
+      scope,
       owed,
       unsaved,
     });
-  }, [chosen, owed, unsaved, onChange]);
+  }, [chosen, scope, owed, unsaved, onChange]);
 
   if (query.isLoading && query.fetchStatus !== 'idle') return <Spinner />;
   if (query.isError)
@@ -104,6 +117,11 @@ export default function Authorize({
           onChange={(event) => setHours(Number(event.target.value))}
         />
       </div>
+      {needsCode && (
+        <p className="text-text-secondary text-xs">
+          {localize('com_ui_schedule_workspaces_code_required')}
+        </p>
+      )}
       {!state.some && (
         <p className="text-text-secondary text-xs">
           {localize('com_ui_schedule_consent_none_selected')}

@@ -19,7 +19,10 @@ const envKeys = [
   'LANGFUSE_PROMPT_SYNC_TIMEOUT_MS',
 ];
 
-const mockAgentsRuntimeExports: { LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED?: boolean } = {};
+const mockAgentsRuntimeExports: {
+  LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED?: boolean;
+  LANGFUSE_MASKED_PRIVACY_SUPPORTED?: boolean;
+} = {};
 jest.mock('@librechat/agents', () => mockAgentsRuntimeExports);
 
 function clearEnv() {
@@ -270,6 +273,71 @@ describe('Langfuse settings availability', () => {
     await jest.isolateModulesAsync(async () => {
       const { isLangfusePrivacyMaskingSupported } = await import('./policy');
       expect(isLangfusePrivacyMaskingSupported()).toBe(false);
+    });
+  });
+
+  describe('protected traces', () => {
+    const pii = { action: 'audit' } as const;
+    const protect = (langfuse: Record<string, unknown> = {}, messages: object = pii) =>
+      ({ langfuse, filters: { messages: { pii: messages } } }) as unknown as AppConfig;
+    /** The runtime's exports are read when the policy module loads. */
+    const load = async (masks: boolean): Promise<typeof import('./policy')> => {
+      mockAgentsRuntimeExports.LANGFUSE_MASKED_PRIVACY_SUPPORTED = masks ? true : undefined;
+      jest.resetModules();
+      return import('./policy');
+    };
+
+    afterEach(() => {
+      mockAgentsRuntimeExports.LANGFUSE_MASKED_PRIVACY_SUPPORTED = undefined;
+      jest.resetModules();
+    });
+
+    it('defaults to masked and reads the two other modes', async () => {
+      const { resolveProtectedTraceMode, isLangfuseTraceAllowed } = await load(true);
+
+      expect(resolveProtectedTraceMode(protect())).toBe('masked');
+      expect(resolveProtectedTraceMode(protect({ protectedTraces: { mode: 'tenant' } }))).toBe(
+        'tenant',
+      );
+      expect(resolveProtectedTraceMode(protect({ protectedTraces: { mode: 'off' } }))).toBe('off');
+      expect(isLangfuseTraceAllowed(protect())).toBe(true);
+      expect(isLangfuseTraceAllowed(protect({ protectedTraces: { mode: 'off' } }))).toBe(false);
+    });
+
+    it.each([
+      ['an unknown mode', protect({ protectedTraces: { mode: 'full' } })],
+      ['a mode that is not a string', protect({ protectedTraces: { mode: true } })],
+      ['privacy.mode metricsOnly', protect({ privacy: { mode: 'metricsOnly' } })],
+      ['no active PII pattern', protect({}, { ...pii, starterPatterns: [] })],
+    ])('is off for %s', async (_name, appConfig) => {
+      const { resolveProtectedTraceMode, isLangfuseTraceAllowed } = await load(true);
+
+      expect(resolveProtectedTraceMode(appConfig)).toBe('off');
+      expect(isLangfuseTraceAllowed(appConfig)).toBe(false);
+    });
+
+    it('is off when the tracing runtime cannot mask', async () => {
+      const {
+        resolveProtectedTraceMode,
+        isLangfuseMaskedPrivacySupported,
+        isLangfuseTraceAllowed,
+      } = await load(false);
+
+      expect(isLangfuseMaskedPrivacySupported()).toBe(false);
+      expect(resolveProtectedTraceMode(protect())).toBe('off');
+      expect(isLangfuseTraceAllowed(protect())).toBe(false);
+      expect(isLangfuseTraceAllowed({} as AppConfig)).toBe(true);
+    });
+
+    it('keeps central export unless a protected deployment chose tenant mode', async () => {
+      const { allowsCentralTrace } = await load(true);
+      const tenant = { protectedTraces: { mode: 'tenant' } };
+
+      expect(allowsCentralTrace(undefined)).toBe(true);
+      expect(allowsCentralTrace(protect())).toBe(true);
+      expect(allowsCentralTrace(protect(), false)).toBe(false);
+      expect(allowsCentralTrace(protect(tenant))).toBe(false);
+      expect(allowsCentralTrace({ langfuse: tenant } as unknown as AppConfig)).toBe(true);
     });
   });
 });

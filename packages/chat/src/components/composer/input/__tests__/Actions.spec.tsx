@@ -64,8 +64,11 @@ describe('ComposerActions', () => {
     expect(sendButton()).toBeEnabled();
     unmount();
 
-    renderActions({ hasEndpoint: false, text: 'hello' });
+    const { container } = renderActions({ hasEndpoint: false, text: 'hello' });
     expect(sendButton()).toBeNull();
+    const spacer = container.querySelector('[aria-hidden="true"]');
+    expect(spacer).not.toBeNull();
+    expect(spacer).toHaveClass('size-theme-control', 'touch:size-theme-control-touch');
   });
 
   it('shows Stop while a run goes and the draft is empty', () => {

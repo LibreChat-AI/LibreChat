@@ -55,4 +55,16 @@ describe('useResourcePermissionState', () => {
       expect.objectContaining({ id: 'role-without-insights', viewInsights: false }),
     ]);
   });
+
+  it('loads at once, unless it is told to wait', () => {
+    const enabled = () => mockUseGetResourcePermissionsQuery.mock.lastCall[2].enabled;
+    const { rerender } = renderHook(
+      ({ load }: { load?: boolean }) =>
+        useResourcePermissionState(ResourceType.PROJECT, 'project-id', false, load),
+      { initialProps: {} },
+    );
+    expect(enabled()).toBe(true);
+    rerender({ load: false });
+    expect(enabled()).toBe(false);
+  });
 });

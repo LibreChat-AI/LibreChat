@@ -3,6 +3,9 @@ import { clickHouseTheme } from '../../../../packages/client/src/theme/themes/cl
 import { NEW_CHAT_PATH } from '../helpers';
 import { expect, test } from '../fixtures';
 
+/** Entries of the panel switcher that open a page of their own instead of a panel. */
+const PAGES = /Projects|Artifacts/;
+
 /**
  * The mobile drawer keeps one place for each control: new chat sits in the header strip beside
  * the panel switcher, the marketplace is a labelled row above the panel content, and the footer
@@ -170,9 +173,9 @@ test.describe('mobile drawer controls', () => {
     page,
   }) => {
     const drawer = await openDrawer(page);
-    const marketplace = drawer.getByRole('link', { name: 'Agent Marketplace' });
+    const marketplace = drawer.getByRole('link', { name: 'Marketplace', exact: true });
     await expect(marketplace).toBeVisible();
-    await expect(marketplace).toHaveText('Agent Marketplace');
+    await expect(marketplace).toHaveText('Marketplace');
 
     const nav = drawer.locator('#chat-history-nav');
     const before = await marketplace.boundingBox();
@@ -185,16 +188,18 @@ test.describe('mobile drawer controls', () => {
     await drawer.getByTestId('panel-switcher-button').click();
     const panels = page.getByRole('menuitemcheckbox');
     await expect(panels.first()).toBeVisible();
-    const choices = await panels.count();
+    /** Projects and Artifacts open their own pages and close the drawer: not panels to switch to. */
+    const switchable = panels.filter({ hasNotText: PAGES });
+    const choices = await switchable.count();
     expect(choices).toBeGreaterThan(1);
-    await panels.nth(1).click();
+    await switchable.nth(1).click();
     await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
 
     const after = await marketplace.boundingBox();
     expect(after).toEqual(before);
 
     await marketplace.click();
-    await expect(page).toHaveURL(/\/agents/);
+    await expect(page).toHaveURL(/\/workspace\/marketplace/);
     await expect(drawer).toHaveAttribute('inert', '');
   });
 
@@ -231,7 +236,7 @@ test.describe('mobile drawer controls', () => {
     await drawer.getByTestId('panel-switcher-button').click();
     const panels = page.getByRole('menuitemcheckbox');
     await expect(panels.first()).toBeVisible();
-    await panels.nth(1).click();
+    await panels.filter({ hasNotText: PAGES }).nth(1).click();
     await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
 
     /** No footer beyond the safe-area inset (zero here): the panel runs to the drawer's bottom. */

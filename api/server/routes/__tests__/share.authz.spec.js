@@ -36,6 +36,10 @@ jest.mock('~/models', () => ({
 jest.mock('~/server/services/Files/strategies', () => ({}));
 jest.mock('~/server/utils/files', () => ({}));
 jest.mock('~/server/utils/import/fork', () => ({ forkSharedConversation: jest.fn() }));
+jest.mock('~/server/services/Exhibits', () => ({
+  chatArtifacts: { mayShow: () => false },
+  chatArtifactHandlers: { view: jest.fn(), offer: jest.fn(), chosen: jest.fn() },
+}));
 jest.mock('~/server/middleware/roles/capabilities', () => ({}));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/middleware/config/app', () => mockNext);
@@ -87,10 +91,17 @@ const GATED_ROUTES = [
 const OWNER_ROUTES = [
   ['get', '/', '/api/share'],
   ['get', '/link/:conversationId', '/api/share/link/c1'],
+  ['get', '/link/:conversationId/artifacts', '/api/share/link/c1/artifacts'],
   ['post', '/:conversationId', '/api/share/c1'],
   ['patch', '/:shareId', '/api/share/s1'],
   ['delete', '/:shareId', '/api/share/s1'],
 ];
+
+/**
+ * Applies the rule of the gate by itself, because it needs the sharer as well and gives one answer
+ * to every refusal. Tested with the real rule in `packages/api/src/exhibit/chat.spec.ts`.
+ */
+const SELF_GATED_ROUTES = [['get', '/:shareId/artifacts/:artifactId/versions/:version']];
 
 const expectNothingRead = () => {
   for (const read of Object.values(models)) {
@@ -205,7 +216,7 @@ describe('share routes sit behind the shared-link gate', () => {
     },
   );
 
-  /** A new share route must be classified as gated or owner-scoped. */
+  /** A new share route must be classified as gated, gated by itself, or owner-scoped. */
   it('exposes exactly the classified routes', () => {
     const routes = shareRouter.stack
       .filter((layer) => layer.route)
@@ -215,7 +226,9 @@ describe('share routes sit behind the shared-link gate', () => {
       .sort();
 
     expect(routes).toEqual(
-      [...GATED_ROUTES, ...OWNER_ROUTES].map(([method, path]) => `${method} ${path}`).sort(),
+      [...GATED_ROUTES, ...SELF_GATED_ROUTES, ...OWNER_ROUTES]
+        .map(([method, path]) => `${method} ${path}`)
+        .sort(),
     );
   });
 });

@@ -1,7 +1,13 @@
-import { useState, useMemo, useCallback } from 'react';
-import { Plus } from 'lucide-react';
+import { useId, useState, useMemo, useCallback } from 'react';
+import { Wrench, Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Label, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
+import {
+  EmptyState,
+  InfoHoverCard,
+  OGDialog,
+  OGDialogTemplate,
+  useToastContext,
+} from '@librechat/client';
 import {
   PermissionTypes,
   Permissions,
@@ -23,15 +29,16 @@ import {
 import { useSkillsInfiniteQuery, useDeleteAgentAction } from '~/data-provider';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
+import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { computeToggleAction } from './items/mutations';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import ItemDialog from './ItemDialog/ItemDialog';
-import { mcpAllToken } from './items/selectors';
 import { isEphemeralAgent } from '~/common';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
@@ -57,13 +64,13 @@ export default function ToolsSection({ agentId }: Props) {
   const deleteAgentAction = useDeleteAgentAction({
     onSuccess: () => {
       showToast({
-        message: localize('com_assistants_delete_actions_success'),
+        message: localize('com_ui_delete_action_success'),
         status: 'success',
       });
     },
     onError: (error) => {
       showToast({
-        message: (error as Error).message || localize('com_assistants_delete_actions_error'),
+        message: (error as Error).message || localize('com_ui_delete_action_error'),
         status: 'error',
       });
     },
@@ -257,7 +264,20 @@ export default function ToolsSection({ agentId }: Props) {
    * the total the server exposes, so the count reflects what the agent can use. */
   const toolItems = useMemo(() => {
     const enabled = new Set(tools);
-    return [...selected, ...unlistedMcpItems]
+    const combined =
+      unlistedMcpItems.length === 0
+        ? selected
+        : [...selected, ...unlistedMcpItems].sort((a, b) => {
+            const kindDiff = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
+            if (kindDiff !== 0) {
+              return kindDiff;
+            }
+            if (a.kind === 'mcp' && b.kind === 'mcp') {
+              return compareMCPServerNames(a.name, a.id, b.name, b.id);
+            }
+            return 0;
+          });
+    return combined
       .filter((item) => item.kind !== 'skill')
       .map((item) =>
         item.kind === 'mcp'
@@ -310,9 +330,9 @@ export default function ToolsSection({ agentId }: Props) {
           title={localize('com_ui_delete_action')}
           className="max-w-[28.125rem]"
           main={
-            <Label className="text-start text-sm font-medium">
+            <p className="text-text-primary text-start text-sm font-medium">
               {localize('com_ui_delete_action_confirm')}
-            </Label>
+            </p>
           }
           selection={{
             selectHandler: confirmActionRemoval,
@@ -335,9 +355,9 @@ export default function ToolsSection({ agentId }: Props) {
           title={localize('com_ui_delete_tool')}
           className="max-w-[28.125rem]"
           main={
-            <Label className="text-start text-sm font-medium">
+            <p className="text-text-primary text-start text-sm font-medium">
               {localize('com_ui_delete_tool_confirm')}
-            </Label>
+            </p>
           }
           selection={{
             selectHandler: confirmMcpRemoval,
@@ -374,6 +394,7 @@ function SelectedSection({
 }: SelectedSectionProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
+  const headingId = useId();
   if (workspace) {
     /* A page row: the label, a line about it while it is empty, and Add at the end. */
     return (
@@ -394,31 +415,29 @@ function SelectedSection({
     );
   }
   return (
-    <div className="mb-3 flex flex-col">
-      <div className="mb-1 flex items-center justify-between">
-        <label className="text-text-secondary text-2xs block font-medium tracking-wide uppercase">
-          {title}
-        </label>
+    <section aria-labelledby={headingId} className="mb-3 flex flex-col">
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h3
+            id={headingId}
+            className="text-text-secondary text-2xs truncate font-medium tracking-wide uppercase"
+          >
+            {title}
+          </h3>
+          <InfoHoverCard text={emptyHint} />
+        </div>
         <button
           type="button"
           onClick={onAdd}
           aria-label={addLabel}
-          className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition focus:outline-hidden focus-visible:ring-2"
+          className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition focus:outline-hidden focus-visible:ring-2"
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           {localize('com_ui_add')}
         </button>
       </div>
       {items.length === 0 ? (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="border-border-medium text-text-secondary hover:border-border-heavy hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-2 py-4 transition-colors focus:outline-hidden focus-visible:ring-2"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span className="text-xs">{emptyLabel}</span>
-          <span className="text-text-secondary text-2xs">{emptyHint}</span>
-        </button>
+        <EmptyState icon={Wrench} title={emptyLabel} />
       ) : (
         <ul className="flex flex-col gap-1.5">
           {items.map((item) => (
@@ -428,6 +447,6 @@ function SelectedSection({
           ))}
         </ul>
       )}
-    </div>
+    </section>
   );
 }

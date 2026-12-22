@@ -1255,13 +1255,13 @@ describe('userGroup methods', () => {
       });
       const cache = createFakeCache();
       const cachedMethods = createCachedMethods(cache);
-      const pipelineUpdate = [{ $set: { memberIds: ['pipe-ext-2'] } }] as unknown as Record<
-        string,
-        unknown
-      >;
+      const pipelineUpdate = [{ $set: { memberIds: ['pipe-ext-2'] } }];
 
       await cachedMethods.bulkUpdateGroups({ idOnTheSource: 'pipe-grp-1' }, pipelineUpdate);
 
+      expect(await Group.findOne({ idOnTheSource: 'pipe-grp-1' }).lean()).toMatchObject({
+        memberIds: ['pipe-ext-2'],
+      });
       expect(cache.clear).toHaveBeenCalledTimes(1);
     });
 
@@ -1652,6 +1652,36 @@ describe('userGroup methods', () => {
     it('returns null when group does not exist', async () => {
       const updated = await methods.updateGroupById(new Types.ObjectId(), { name: 'X' });
       expect(updated).toBeNull();
+    });
+  });
+
+  describe('findGroupsByMemberId', () => {
+    it('returns only groups matching both memberId and source with _id and idOnTheSource', async () => {
+      const entraMember = await Group.create({
+        name: 'Entra Member',
+        source: 'entra',
+        idOnTheSource: 'entra-1',
+        memberIds: ['user-1', 'user-2'],
+      });
+      await Group.create([
+        {
+          name: 'Entra Other',
+          source: 'entra',
+          idOnTheSource: 'entra-2',
+          memberIds: ['user-2'],
+        },
+        {
+          name: 'Local Member',
+          source: 'local',
+          memberIds: ['user-1'],
+        },
+      ]);
+
+      const entraGroups = await methods.findGroupsByMemberId('user-1', 'entra');
+      expect(entraGroups).toEqual([{ _id: entraMember._id, idOnTheSource: 'entra-1' }]);
+
+      const empty = await methods.findGroupsByMemberId('', 'entra');
+      expect(empty).toEqual([]);
     });
   });
 

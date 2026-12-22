@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
-import { resolveProviderIcon } from '@librechat/chat';
+import { resolveProviderIcon, resolveFallbackProvider } from '@librechat/chat';
 import type { ProviderIconParams, ProviderIconResolution } from '@librechat/chat';
 
-export { resolveProviderIcon };
+export { resolveProviderIcon, resolveFallbackProvider };
 export type { ProviderIconParams, ProviderIconResolution };
 
 /** Memoized form of {@link resolveProviderIcon}, for use outside render callbacks. */

@@ -1,12 +1,15 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { QueryKeys } from 'librechat-data-provider';
 import { act, renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TSchedule, TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { resetTrackedRuns, trackedRunCount } from '~/data-provider/Schedules/admission';
+import { useGetMessagesByConvoId } from '~/data-provider/Messages/queries';
 import useRunSync from '../useRunSync';
 
+const mockGetMessagesByConvoId = jest.fn();
 const mockGetConversationById = jest.fn<Promise<TConversation>, [string]>();
 
 jest.mock('librechat-data-provider', () => {
@@ -15,6 +18,7 @@ jest.mock('librechat-data-provider', () => {
     ...actual,
     dataService: {
       ...actual.dataService,
+      getMessagesByConvoId: (...args: unknown[]) => mockGetMessagesByConvoId(...args),
       getConversationById: (id: string) => mockGetConversationById(id),
     },
   };
@@ -127,6 +131,61 @@ describe('useRunSync', () => {
     expect(listIds(queryClient)).toEqual(['run-convo-1', 'existing']);
     queryClient.clear();
   });
+
+  it('does not register a fixed occurrence as a foreground chat admission', async () => {
+    const queryClient = createQueryClient();
+    renderWith(queryClient, [running('existing', { target: 'fixed' })]);
+
+    await admit();
+
+    expect(mockGetConversationById).not.toHaveBeenCalled();
+    expect(trackedRunCount()).toBe(0);
+    expect(isStale(queryClient)).toBe(false);
+    queryClient.clear();
+  });
+
+  it.each(['observed running', 'between polls', 'edited while running'])(
+    'refreshes mounted fixed history after a completion: %s',
+    async (mode) => {
+      const queryClient = createQueryClient();
+      const id = 'existing';
+      const other = 'other';
+      const old = [{ messageId: 'old' }];
+      const updated = [...old, { messageId: 'scheduled-reply' }];
+      queryClient.setQueryData([QueryKeys.messages, id], old);
+      queryClient.setQueryData([QueryKeys.messages, other], old);
+      queryClient.setQueryData([QueryKeys.conversation, id], serverConversation(id));
+      mockGetMessagesByConvoId.mockResolvedValue(updated);
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={[`/c/${id}`]}>{children}</MemoryRouter>
+        </QueryClientProvider>
+      );
+      const { result } = renderHook(() => useGetMessagesByConvoId(id), { wrapper });
+      const target = { target: 'fixed' as const, targetConversationId: id };
+      const initial = mode === 'between polls' ? { ...schedule, ...target } : running(id, target);
+      const { rerender } = renderWith(queryClient, [initial]);
+      expect(result.current.data).toEqual(old);
+      expect(mockGetMessagesByConvoId).not.toHaveBeenCalled();
+      const finished = [
+        mode === 'edited while running'
+          ? { ...schedule, ...target, configRevision: 2 }
+          : settled(id, target),
+      ];
+      rerender(finished);
+      await act(async () => jest.advanceTimersByTimeAsync(0));
+      expect(result.current.data).toEqual(updated);
+      expect(queryClient.getQueryState([QueryKeys.conversation, id])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState([QueryKeys.messages, other])?.isInvalidated).toBe(false);
+      expect(isStale(queryClient)).toBe(true);
+      rerender(finished);
+      await admit();
+      expect(mockGetMessagesByConvoId).toHaveBeenCalledTimes(1);
+      expect(mockGetConversationById).not.toHaveBeenCalled();
+      expect(trackedRunCount()).toBe(0);
+      queryClient.clear();
+    },
+  );
 
   it('watches a run once, however many polls list it', async () => {
     const queryClient = createQueryClient();

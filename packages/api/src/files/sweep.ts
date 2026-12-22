@@ -1,9 +1,4 @@
-import {
-  FileSources,
-  EModelEndpoint,
-  checkOpenAIStorage,
-  defaultAssistantsVersion,
-} from 'librechat-data-provider';
+import { FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 
 const DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -28,10 +23,6 @@ type SweepRequest = {
   query: Record<string, unknown>;
   params: Record<string, unknown>;
   config?: AppConfig;
-  body: {
-    endpoint: string;
-    version: string;
-  };
   user: {
     id: string;
     tenantId?: string;
@@ -44,11 +35,6 @@ type SweepLogger = {
   error: (message: string, error?: unknown) => void;
 };
 
-type VersionedEndpointConfig = {
-  version?: unknown;
-  assistants?: { version?: unknown } | boolean;
-};
-
 type SweepDependencies = {
   getExpiredFiles: (limit: number) => Promise<ExpiredFile[] | null | undefined>;
   processDeleteRequest: (params: {
@@ -59,6 +45,7 @@ type SweepDependencies = {
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
   /** Releases the files a permanent holder was keeping once none is left; a bounded pass of `limit`. */
   releaseHeldFiles?: (limit: number) => Promise<{ examined: number; released: number }>;
+  isShuttingDown?: () => boolean;
   logger: SweepLogger;
 };
 
@@ -66,6 +53,7 @@ type StartSweepDependencies = {
   sweepExpiredFiles: (options?: ExpiredFileSweepOptions) => Promise<ExpiredFileSweepResult>;
   runAsSystem: <T>(fn: () => Promise<T>) => Promise<T>;
   isLeader: () => Promise<boolean>;
+  isShuttingDown?: () => boolean;
   logger: SweepLogger;
 };
 
@@ -79,6 +67,10 @@ export type ExpiredFileSweepResult = {
   scanned: number;
   deleted: number;
   failed: number;
+};
+
+export type FileSweepHandle = {
+  stop: () => Promise<void>;
 };
 
 export function getFileRetentionSweepInterval(
@@ -150,68 +142,6 @@ export function getExpiredFileRetryDelay(attempts: number, maxAttempts: number):
   return Math.min(base * 2 ** exponent, FILE_RETENTION_RETRY_MAX_MS);
 }
 
-export function getExpiredFileEndpoint(source?: string): string {
-  return source === FileSources.azure ? EModelEndpoint.azureAssistants : EModelEndpoint.assistants;
-}
-
-export function hasExpiredFileEndpointConfig(
-  appConfig: AppConfig | undefined,
-  source?: string,
-): boolean {
-  if (source === FileSources.azure) {
-    return Boolean(appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.assistants);
-  }
-
-  return Boolean(appConfig?.endpoints?.[EModelEndpoint.assistants]);
-}
-
-export function getConfiguredExpiredFileAssistantVersion({
-  appConfig,
-  source,
-  endpoint,
-}: {
-  appConfig?: AppConfig;
-  source?: string;
-  endpoint: string;
-}): unknown {
-  const endpoints = appConfig?.endpoints as
-    | Record<string, VersionedEndpointConfig | undefined>
-    | undefined;
-  const endpointVersion = endpoints?.[endpoint]?.version;
-  if (endpointVersion != null) {
-    return endpointVersion;
-  }
-
-  if (source === FileSources.azure) {
-    const azureAssistantsConfig = endpoints?.[EModelEndpoint.azureOpenAI]?.assistants;
-    if (typeof azureAssistantsConfig === 'object' && azureAssistantsConfig?.version != null) {
-      return azureAssistantsConfig.version;
-    }
-  }
-
-  return undefined;
-}
-
-export function getExpiredFileAssistantVersion({
-  appConfig,
-  source,
-  endpoint,
-}: {
-  appConfig?: AppConfig;
-  source?: string;
-  endpoint: string;
-}): string {
-  const configuredVersion = getConfiguredExpiredFileAssistantVersion({
-    appConfig,
-    source,
-    endpoint,
-  });
-  const assistantVersions = defaultAssistantsVersion as Record<string, number | undefined>;
-  const fallbackVersion = assistantVersions[endpoint] ?? defaultAssistantsVersion.assistants ?? 2;
-
-  return String(configuredVersion ?? fallbackVersion).replace(/^v/, '');
-}
-
 export function createExpiredFileSweepRequest({
   appConfig,
   file,
@@ -221,24 +151,15 @@ export function createExpiredFileSweepRequest({
   file: ExpiredFile;
   userId: string;
 }): SweepRequest {
-  const source = file.source ?? FileSources.local;
-  const endpoint = getExpiredFileEndpoint(source);
-  const version = getExpiredFileAssistantVersion({ appConfig, source, endpoint });
-  const baseUrl = `/api/assistants/v${version}`;
-
   return {
-    baseUrl,
-    originalUrl: `${baseUrl}/files`,
+    baseUrl: '/api/files',
+    originalUrl: '/api/files',
     path: '/files',
     method: 'DELETE',
     headers: {},
     query: {},
     params: {},
     config: appConfig,
-    body: {
-      endpoint,
-      version,
-    },
     user: {
       id: userId,
       tenantId: file.tenantId,
@@ -257,8 +178,8 @@ export async function resolveExpiredFileSweepConfig({
 }): Promise<AppConfig | undefined> {
   const source = file.source ?? FileSources.local;
   if (
-    !checkOpenAIStorage(source) ||
-    hasExpiredFileEndpointConfig(appConfig, source) ||
+    source !== FileSources.azure ||
+    appConfig?.endpoints?.azureOpenAI != null ||
     typeof loadAppConfig !== 'function'
   ) {
     return appConfig;
@@ -275,6 +196,7 @@ export async function sweepExpiredFiles(
     incrementFileDeletionAttempts,
     deferExpiredFile,
     releaseHeldFiles,
+    isShuttingDown = () => false,
     logger,
   }: SweepDependencies,
 ): Promise<ExpiredFileSweepResult> {
@@ -344,6 +266,9 @@ export async function sweepExpiredFiles(
   };
 
   for (const file of files) {
+    if (isShuttingDown()) {
+      break;
+    }
     const userId = typeof file.user === 'string' ? file.user : file.user?.toString?.();
     if (!userId) {
       logger.warn(`[sweepExpiredFiles] Skipping expired file without user: ${file.file_id}`);
@@ -390,15 +315,23 @@ export async function sweepExpiredFiles(
 /** Joins configuration readiness with distributed or primary-assigned ownership. */
 export function createClusteredFileSweep(
   distributed: boolean,
-  start: (options: ExpiredFileSweepOptions) => NodeJS.Timeout | null,
-): { configure: (options: ExpiredFileSweepOptions) => void; assign: () => void } {
+  start: (options: ExpiredFileSweepOptions) => FileSweepHandle | null | void,
+  isShuttingDown: () => boolean = () => false,
+): {
+  configure: (options: ExpiredFileSweepOptions) => void;
+  assign: () => void;
+  stop: () => Promise<void>;
+} {
   let eligible = distributed;
   let started = false;
+  let stopped = false;
   let options: ExpiredFileSweepOptions | undefined;
+  let handle: FileSweepHandle | undefined;
+  let stopPromise: Promise<void> | undefined;
   const maybeStart = () => {
-    if (!eligible || started || options == null) return;
+    if (stopped || isShuttingDown() || !eligible || started || options == null) return;
     started = true;
-    start(options);
+    handle = start(options) ?? undefined;
   };
   return {
     configure: (value) => {
@@ -409,40 +342,73 @@ export function createClusteredFileSweep(
       eligible = true;
       maybeStart();
     },
+    stop: () => {
+      stopped = true;
+      if (stopPromise == null) {
+        const current = handle;
+        stopPromise = current ? Promise.resolve(current.stop()) : Promise.resolve();
+      }
+      return stopPromise;
+    },
   };
 }
 
 export function startExpiredFileSweep(
   options: ExpiredFileSweepOptions | undefined = {},
-  { sweepExpiredFiles, runAsSystem, isLeader, logger }: StartSweepDependencies,
-): NodeJS.Timeout | null {
+  {
+    sweepExpiredFiles,
+    runAsSystem,
+    isLeader,
+    isShuttingDown = () => false,
+    logger,
+  }: StartSweepDependencies,
+): FileSweepHandle {
   const intervalMs = getFileRetentionSweepInterval();
   if (intervalMs === 0) {
     logger.info('[sweepExpiredFiles] Disabled by FILE_RETENTION_SWEEP_INTERVAL_MS=0');
-    return null;
+    return { stop: async () => {} };
+  }
+  if (isShuttingDown()) {
+    return { stop: async () => {} };
   }
 
-  let isSweeping = false;
-  const runSweep = async () => {
-    if (isSweeping) {
+  let stopped = false;
+  let active: Promise<void> | undefined;
+  let interval: NodeJS.Timeout | undefined;
+  const runSweep = () => {
+    if (stopped || isShuttingDown() || active != null) {
       return;
     }
 
-    isSweeping = true;
-    try {
-      if (!(await isLeader())) {
-        return;
+    const pass = (async () => {
+      try {
+        if (!(await isLeader())) {
+          return;
+        }
+        if (stopped || isShuttingDown()) {
+          return;
+        }
+        await runAsSystem(() => sweepExpiredFiles(options));
+      } catch (error) {
+        logger.error('[sweepExpiredFiles] Background sweep failed:', error);
+      } finally {
+        active = undefined;
       }
-      await runAsSystem(() => sweepExpiredFiles(options));
-    } catch (error) {
-      logger.error('[sweepExpiredFiles] Background sweep failed:', error);
-    } finally {
-      isSweeping = false;
-    }
+    })();
+    active = pass;
   };
 
   runSweep();
-  const interval = setInterval(runSweep, intervalMs);
+  interval = setInterval(runSweep, intervalMs);
   interval.unref?.();
-  return interval;
+  return {
+    stop: async () => {
+      stopped = true;
+      if (interval != null) {
+        clearInterval(interval);
+        interval = undefined;
+      }
+      await active;
+    },
+  };
 }

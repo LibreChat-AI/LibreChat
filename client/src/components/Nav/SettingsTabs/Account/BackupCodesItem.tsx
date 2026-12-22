@@ -2,11 +2,14 @@ import React, { useState } from 'react';
 import { RefreshCcw } from 'lucide-react';
 import { useSetRecoilState } from 'recoil';
 import { REGEXP_ONLY_DIGITS } from 'input-otp';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
   InputOTPSeparator,
   InputOTPGroup,
   InputOTPSlot,
+  Alert,
+  Chip,
+  labelVariants,
+  OGDialogHeader,
   OGDialogContent,
   OGDialogTitle,
   OGDialogTrigger,
@@ -28,7 +31,10 @@ import BackupCodeInput, { isBackupCode } from '~/components/Auth/BackupCodeInput
 import { useRegenerateBackupCodesMutation } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useTwoFactorError } from './errors';
+import { cn } from '~/utils';
 import store from '~/store';
+import './security.css';
+import Row from '~/components/Nav/Settings/Row';
 
 const BackupCodesItem: React.FC = () => {
   const localize = useLocalize();
@@ -39,6 +45,7 @@ const BackupCodesItem: React.FC = () => {
   const [isDialogOpen, setDialogOpen] = useState<boolean>(false);
   const [otpToken, setOtpToken] = useState('');
   const [useBackup, setUseBackup] = useState(false);
+  const [regenerationCount, setRegenerationCount] = useState(0);
 
   const { mutate: regenerateBackupCodes, isLoading } = useRegenerateBackupCodesMutation();
 
@@ -55,6 +62,7 @@ const BackupCodesItem: React.FC = () => {
         const newBackupCodes: TBackupCode[] = data.backupCodesHash;
 
         setUser((prev) => ({ ...prev, backupCodes: newBackupCodes }) as TUser);
+        setRegenerationCount((count) => count + 1);
         setOtpToken('');
         showToast({
           message: localize('com_ui_backup_codes_regenerated'),
@@ -83,175 +91,173 @@ const BackupCodesItem: React.FC = () => {
   const otpReady = !needs2FA || (useBackup ? isBackupCode(otpToken) : otpToken.length === 6);
 
   return (
-    <OGDialog open={isDialogOpen} onOpenChange={setDialogOpen}>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <Label className="font-light">{localize('com_ui_backup_codes')}</Label>
-        </div>
+    <OGDialog
+      open={isDialogOpen}
+      onOpenChange={(open) => {
+        setDialogOpen(open);
+        if (!open) {
+          setRegenerationCount(0);
+        }
+      }}
+    >
+      <Row label={localize('com_ui_backup_codes')}>
         <OGDialogTrigger asChild>
           <Button variant="outline">{localize('com_ui_manage')}</Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
 
       <OGDialogContent className="w-11/12 max-w-lg">
-        <OGDialogTitle className="mb-6 text-2xl font-semibold">
-          {localize('com_ui_backup_codes')}
-        </OGDialogTitle>
+        <OGDialogHeader>
+          <OGDialogTitle>{localize('com_ui_backup_codes')}</OGDialogTitle>
+        </OGDialogHeader>
 
-        <AnimatePresence>
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="mt-4"
-          >
-            {Array.isArray(user?.backupCodes) && user?.backupCodes.length > 0 ? (
-              <>
-                <div className="border-status-warning-border bg-status-warning-subtle mb-6 rounded-lg border p-4">
-                  <p className="text-text-secondary text-sm">
-                    {localize('com_ui_backup_codes_security_info')}
-                  </p>
-                </div>
+        <div>
+          {Array.isArray(user?.backupCodes) && user?.backupCodes.length > 0 ? (
+            <>
+              <Alert variant="warning" role="note" className="mb-6">
+                {localize('com_ui_backup_codes_security_info')}
+              </Alert>
 
-                <h3 className="mb-4 text-lg font-medium">
-                  {localize('com_ui_backup_codes_status')}
-                </h3>
+              <h3 className={labelVariants({ variant: 'section', className: 'mb-4' })}>
+                {localize('com_ui_backup_codes_status')}
+              </h3>
 
-                <div className="grid grid-cols-2 gap-4">
-                  {user?.backupCodes.map((code, index) => {
-                    const isUsed = code.used;
-                    const description = `Backup code number ${index + 1}, ${
-                      isUsed
-                        ? `used on ${code.usedAt ? new Date(code.usedAt).toLocaleDateString() : 'an unknown date'}`
-                        : 'not used yet'
-                    }`;
+              <div
+                key={regenerationCount}
+                role="list"
+                data-settings-security-motion={regenerationCount > 0 ? 'fade' : undefined}
+                className="grid grid-cols-2 gap-4"
+              >
+                {user?.backupCodes.map((code, index) => {
+                  const isUsed = code.used;
+                  const description = `Backup code number ${index + 1}, ${
+                    isUsed
+                      ? `used on ${code.usedAt ? new Date(code.usedAt).toLocaleDateString() : 'an unknown date'}`
+                      : 'not used yet'
+                  }`;
 
-                    return (
-                      <motion.div
-                        key={code.codeHash}
-                        role="listitem"
-                        tabIndex={0}
-                        aria-label={description}
-                        initial={{ opacity: 0, y: 20 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: index * 0.1 }}
-                        onFocus={() => {
-                          const announcement = new CustomEvent('announce', {
-                            detail: { message: description },
-                          });
-                          document.dispatchEvent(announcement);
-                        }}
-                        className={`focus-visible:ring-text-primary flex flex-col rounded-xl border p-4 backdrop-blur-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden ${
-                          isUsed
-                            ? 'border-status-error-border bg-status-error-subtle'
-                            : 'border-status-success-border bg-status-success-subtle'
-                        } `}
-                      >
-                        <div className="flex items-center justify-between" aria-hidden="true">
-                          <span className="text-text-secondary text-sm font-medium">
-                            {localize('com_ui_backup_code_number', { number: index + 1 })}
-                          </span>
-                          <TooltipAnchor
-                            description={
-                              code.usedAt ? new Date(code.usedAt).toLocaleDateString() : ''
-                            }
-                            disabled={!isUsed}
-                            focusable={false}
-                            className={isUsed ? 'cursor-pointer' : 'cursor-default'}
-                            render={
-                              <span
-                                className={`rounded-full px-3 py-1 text-sm font-medium ${
-                                  isUsed
-                                    ? 'bg-status-error-subtle text-status-error'
-                                    : 'bg-status-success-subtle text-status-success'
-                                }`}
-                              >
-                                {isUsed ? localize('com_ui_used') : localize('com_ui_not_used')}
-                              </span>
-                            }
-                          />
-                        </div>
-                      </motion.div>
-                    );
-                  })}
-                </div>
-                <div className="mt-6 flex justify-center">
-                  <Button
-                    onClick={handleRegenerate}
-                    disabled={isLoading || !otpReady}
-                    variant="default"
-                    size="wide"
-                  >
-                    {isLoading ? (
-                      <Spinner className="me-2" />
-                    ) : (
-                      <RefreshCcw className="me-2 h-4 w-4" aria-hidden="true" />
-                    )}
-                    {isLoading
-                      ? localize('com_ui_regenerating')
-                      : localize('com_ui_regenerate_backup')}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <div className="flex flex-col items-center gap-4 p-6 text-center">
+                  return (
+                    <div
+                      key={code.codeHash}
+                      role="listitem"
+                      tabIndex={0}
+                      aria-label={description}
+                      onFocus={() => {
+                        const announcement = new CustomEvent('announce', {
+                          detail: { message: description },
+                        });
+                        document.dispatchEvent(announcement);
+                      }}
+                      className={cn(
+                        'focus-visible:ring-text-primary flex flex-col rounded-xl border p-4 backdrop-blur-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden motion-reduce:transition-none',
+                        isUsed
+                          ? 'border-status-error-border bg-status-error-subtle'
+                          : 'border-status-success-border bg-status-success-subtle',
+                      )}
+                    >
+                      <div className="flex items-center justify-between" aria-hidden="true">
+                        <span className="text-text-secondary text-sm font-medium">
+                          {localize('com_ui_backup_code_number', { number: index + 1 })}
+                        </span>
+                        <TooltipAnchor
+                          description={
+                            code.usedAt ? new Date(code.usedAt).toLocaleDateString() : ''
+                          }
+                          disabled={!isUsed}
+                          focusable={false}
+                          className={isUsed ? 'cursor-pointer' : 'cursor-default'}
+                          render={
+                            <Chip tone={isUsed ? 'error' : 'success'}>
+                              {isUsed ? localize('com_ui_used') : localize('com_ui_not_used')}
+                            </Chip>
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="mt-6 flex justify-center">
                 <Button
                   onClick={handleRegenerate}
                   disabled={isLoading || !otpReady}
                   variant="default"
                   size="wide"
                 >
-                  {isLoading && <Spinner className="me-2" />}
-                  {localize('com_ui_regenerate_backup')}
-                </Button>
-              </div>
-            )}
-            {needs2FA && (
-              <div className="mt-6 space-y-3">
-                <Label className="text-sm font-medium">
-                  {localize('com_ui_2fa_verification_required')}
-                </Label>
-                <div className="flex justify-center">
-                  {useBackup ? (
-                    <BackupCodeInput value={otpToken} onChange={setOtpToken} />
+                  {isLoading ? (
+                    <Spinner className="me-2" />
                   ) : (
-                    <InputOTP
-                      value={otpToken}
-                      onChange={setOtpToken}
-                      maxLength={6}
-                      pattern={REGEXP_ONLY_DIGITS}
-                    >
-                      <>
-                        <InputOTPGroup>
-                          <InputOTPSlot index={0} />
-                          <InputOTPSlot index={1} />
-                          <InputOTPSlot index={2} />
-                        </InputOTPGroup>
-                        <InputOTPSeparator />
-                        <InputOTPGroup>
-                          <InputOTPSlot index={3} />
-                          <InputOTPSlot index={4} />
-                          <InputOTPSlot index={5} />
-                        </InputOTPGroup>
-                      </>
-                    </InputOTP>
+                    <RefreshCcw className="me-2 h-4 w-4" aria-hidden="true" />
                   )}
-                </div>
-                <Button
-                  type="button"
-                  variant="link"
-                  onClick={() => {
-                    setUseBackup(!useBackup);
-                    setOtpToken('');
-                  }}
-                  size="bare"
-                >
-                  {useBackup ? localize('com_ui_use_2fa_code') : localize('com_ui_use_backup_code')}
+                  {isLoading
+                    ? localize('com_ui_regenerating')
+                    : localize('com_ui_regenerate_backup')}
                 </Button>
               </div>
-            )}
-          </motion.div>
-        </AnimatePresence>
+            </>
+          ) : (
+            <div className="flex flex-col items-center gap-4 p-6 text-center">
+              <Button
+                aria-busy={isLoading}
+                onClick={handleRegenerate}
+                disabled={isLoading || !otpReady}
+                variant="default"
+                size="wide"
+              >
+                <span className="inline-grid place-items-center">
+                  <span className={isLoading ? 'opacity-0' : undefined}>
+                    {localize('com_ui_regenerate_backup')}
+                  </span>
+                  {isLoading && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
+              </Button>
+            </div>
+          )}
+          {needs2FA && (
+            <div className="mt-6 space-y-3">
+              <Label className="text-sm font-medium">
+                {localize('com_ui_2fa_verification_required')}
+              </Label>
+              <div className="flex justify-center">
+                {useBackup ? (
+                  <BackupCodeInput value={otpToken} onChange={setOtpToken} />
+                ) : (
+                  <InputOTP
+                    value={otpToken}
+                    onChange={setOtpToken}
+                    maxLength={6}
+                    pattern={REGEXP_ONLY_DIGITS}
+                  >
+                    <>
+                      <InputOTPGroup>
+                        <InputOTPSlot index={0} />
+                        <InputOTPSlot index={1} />
+                        <InputOTPSlot index={2} />
+                      </InputOTPGroup>
+                      <InputOTPSeparator />
+                      <InputOTPGroup>
+                        <InputOTPSlot index={3} />
+                        <InputOTPSlot index={4} />
+                        <InputOTPSlot index={5} />
+                      </InputOTPGroup>
+                    </>
+                  </InputOTP>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="link"
+                onClick={() => {
+                  setUseBackup(!useBackup);
+                  setOtpToken('');
+                }}
+                size="bare"
+              >
+                {useBackup ? localize('com_ui_use_2fa_code') : localize('com_ui_use_backup_code')}
+              </Button>
+            </div>
+          )}
+        </div>
       </OGDialogContent>
     </OGDialog>
   );

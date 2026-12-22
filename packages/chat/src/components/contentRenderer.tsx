@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { ContentPartsSlotProps } from '../react/host';
+import type { ContentPartsRenderer, ContentPartsSlotProps } from '../react/host';
 import type { ContentPartsSlots } from './contentTypes';
 import { ContentParts } from './ContentParts';
 
@@ -9,10 +9,8 @@ import { ContentParts } from './ContentParts';
  * last row, and latest while it is submitting. `slots` must stay the same object; see
  * `ContentPartsSlots`.
  */
-export function contentPartsRenderer(
-  slots?: ContentPartsSlots,
-): (props: ContentPartsSlotProps) => ReactNode {
-  return function renderContentParts({
+export function contentPartsRenderer(slots?: ContentPartsSlots): ContentPartsRenderer {
+  const render: ContentPartsRenderer = function renderContentParts({
     isCreatedByUser = false,
     isLast = true,
     isLatestMessage,
@@ -30,8 +28,9 @@ export function contentPartsRenderer(
       />
     );
   };
+  render.drawsResources = slots?.renderResource != null;
+  return render;
 }
 
 /** How a message's parts are drawn when the host names no renderer: `ContentParts`, no slots. */
-export const renderContentParts: (props: ContentPartsSlotProps) => ReactNode =
-  contentPartsRenderer();
+export const renderContentParts: ContentPartsRenderer = contentPartsRenderer();

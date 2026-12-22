@@ -181,6 +181,46 @@ export function mergeAttachments(
   return liveOnly.length > 0 ? [...merged, ...liveOnly] : merged;
 }
 
+/** Identity of a re-emitted web-search snapshot: its tool call, turn, agent,
+ *  and host step. Scoped to `web_search` because that is the flow whose server
+ *  helper rebuilds and rewrites the whole payload on each highlight. The
+ *  provider reuses ids such as `call_0` across turns and the host can reuse a
+ *  turn number within one message, so the SDK step is part of the identity. */
+function searchSnapshotKeyOf(attachment: TAttachment): string | undefined {
+  if (attachment.type !== Tools.web_search) {
+    return undefined;
+  }
+  const { toolCallId, stepId = '' } = attachment;
+  if (!toolCallId) {
+    return undefined;
+  }
+  const turn = attachment[Tools.web_search]?.turn ?? 0;
+  return `${agentIdOf(attachment) ?? ''}:${toolCallId}:${turn}:${stepId}`;
+}
+
+/**
+ * The live attachments with a search's newer snapshot in place of its last one, or `undefined` when
+ * `incoming` is no search held already. The server sends a search again in full after every
+ * highlight update, with the same call and turn and no file id, so appended each copy would draw
+ * its images, products and places once more, and dropped the later sources would never show.
+ */
+export function replaceSearchSnapshot(
+  held: TAttachment[],
+  incoming: TAttachment,
+): TAttachment[] | undefined {
+  const key = searchSnapshotKeyOf(incoming);
+  if (key == null) {
+    return undefined;
+  }
+  const index = held.findIndex((attachment) => searchSnapshotKeyOf(attachment) === key);
+  if (index === -1) {
+    return undefined;
+  }
+  const next = [...held];
+  next[index] = incoming;
+  return next;
+}
+
 function isNonFileAttachmentType(type: string | undefined): boolean {
   if (type == null) {
     return false;

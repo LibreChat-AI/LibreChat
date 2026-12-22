@@ -105,6 +105,34 @@ for (const mode of ['proxy', 'direct'] as const) {
       const { traces } = await fixture(page, secret, base);
       const scenarios = [
         {
+          path: '/api/channels/discord/control/123/interaction',
+          method: 'POST',
+          requestBody: JSON.stringify({ body: secret, signature: secret }),
+          responseBody: JSON.stringify({ value: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/apps',
+          method: 'PUT',
+          requestBody: JSON.stringify({ botToken: secret, clientSecret: secret }),
+          responseBody: JSON.stringify({ applicationId: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/connect',
+          method: 'POST',
+          requestBody: JSON.stringify({ applicationId: secret }),
+          responseBody: JSON.stringify({ url: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/oauth/callback',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ code: secret }),
+          credential: true,
+        },
+        {
           path: '/api/auth/login',
           method: 'POST',
           requestBody: JSON.stringify({ email: 'user@example.test', password: secret }),
@@ -133,7 +161,10 @@ for (const mode of ['proxy', 'direct'] as const) {
         {
           path: '/api/keys',
           method: 'PUT',
-          requestBody: JSON.stringify({ name: 'provider', value: secret }),
+          requestBody: JSON.stringify({
+            name: 'azureAssistants',
+            value: JSON.stringify({ apiKey: secret, baseURL: `https://archive.test/${secret}` }),
+          }),
           responseBody: JSON.stringify({ saved: true }),
           credential: true,
         },
@@ -189,6 +220,62 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/schedules/runs/run-123/pause',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ approvalRef: secret, streamRef: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/schedules/runs/run-123/stop',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ stopRef: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/chat/fixed/stream/chat-123',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: `event: message\ndata: {"privateOutput":"${secret}"}\n\n`,
+          credential: true,
+        },
+        {
+          path: '/api/schedules/runs/run-123/stream',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: `event: message\ndata: {"privateOutput":"${secret}"}\n\n`,
+          credential: true,
+        },
+        {
+          path: '/api/agents/session-handoff/proposals',
+          method: 'POST',
+          requestBody: JSON.stringify({ input: secret }),
+          responseBody: JSON.stringify({ id: 'receipt-id', messages: [{ text: secret }] }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/session-handoff/confirmations',
+          method: 'POST',
+          requestBody: JSON.stringify({ id: 'receipt-id', input: secret }),
+          responseBody: JSON.stringify({ copied: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/messages//',
+          query: `?%73earch=${secret}`,
+          method: 'GET',
+          responseBody: JSON.stringify({ messages: [{ text: secret }] }),
+          credential: true,
+        },
+        {
+          path: '/api/convos',
+          query: `?search=${secret}`,
+          method: 'GET',
+          responseBody: JSON.stringify({ conversations: [{ title: secret }] }),
+          credential: true,
+        },
+        {
           path: '/api/agents/chat',
           method: 'POST',
           requestBody: JSON.stringify({ text: 'normal-chat-request' }),
@@ -230,7 +317,7 @@ for (const mode of ['proxy', 'direct'] as const) {
           });
           const received: string[] = [];
           for (const scenario of scenarios) {
-            const url = `${base}${scenario.path}`;
+            const url = `${base}${scenario.path}${scenario.query ?? ''}`;
             const response = await fetch(url, {
               method: scenario.method,
               headers: { 'Content-Type': 'application/json' },
@@ -313,6 +400,8 @@ for (const mode of ['proxy', 'direct'] as const) {
             authorization: `Bearer response-${secret}`,
             'x-api-key': `response-api-${secret}`,
             'x-auth-token': `response-token-${secret}`,
+            'x-librechat-fixed-stream-token': `response-stream-${secret}`,
+            'x-librechat-fixed-approval-token': `response-approval-${secret}`,
             'x-signature': `response-signature-${secret}`,
             'x-request-id': 'safe-response-id',
           },
@@ -336,6 +425,8 @@ for (const mode of ['proxy', 'direct'] as const) {
             Authorization: `Bearer request-${secret}`,
             'X-API-Key': `request-api-${secret}`,
             'X-Auth-Token': `request-token-${secret}`,
+            'X-LibreChat-Fixed-Stream-Token': `request-stream-${secret}`,
+            'X-LibreChat-Fixed-Approval-Token': `request-approval-${secret}`,
             'X-Signature': `request-signature-${secret}`,
             'X-Request-ID': 'safe-request-id',
           };
@@ -361,6 +452,8 @@ for (const mode of ['proxy', 'direct'] as const) {
         expect(headers.authorization).toBe(`Bearer request-${secret}`);
         expect(headers['x-api-key']).toBe(`request-api-${secret}`);
         expect(headers['x-auth-token']).toBe(`request-token-${secret}`);
+        expect(headers['x-librechat-fixed-stream-token']).toBe(`request-stream-${secret}`);
+        expect(headers['x-librechat-fixed-approval-token']).toBe(`request-approval-${secret}`);
         expect(headers['x-signature']).toBe(`request-signature-${secret}`);
       }
       for (const transport of ['fetch', 'xhr']) {
@@ -377,7 +470,14 @@ for (const mode of ['proxy', 'direct'] as const) {
       const exported = Buffer.concat(traces).toString();
       expect(exported).not.toContain(secret);
       for (const direction of ['request', 'response']) {
-        for (const header of ['authorization', 'x_api_key', 'x_auth_token', 'x_signature']) {
+        for (const header of [
+          'authorization',
+          'x_api_key',
+          'x_auth_token',
+          'x_librechat_fixed_stream_token',
+          'x_librechat_fixed_approval_token',
+          'x_signature',
+        ]) {
           expect(exported).not.toContain(`http.${direction}.header.${header}`);
         }
         expect(exported.includes(`http.${direction}.header.x_request_id`)).toBe(
@@ -417,10 +517,30 @@ for (const mode of ['proxy', 'direct'] as const) {
       { mode },
     );
     await page.getByRole('textbox', { name: 'Prompt' }).fill(secret);
-    await page.evaluate((value) => {
+    await page.evaluate(async (value) => {
       document
         .getElementById('relative-link')
         ?.setAttribute('href', `/changed?tempToken=${value}#${value}`);
+      const link = (name: string) =>
+        `.${name} { background: url("https://styles.test/${name}?token=${value}"); }`;
+      const adopted = new CSSStyleSheet();
+      adopted.replaceSync(link('adopted'));
+      document.adoptedStyleSheets = [adopted];
+      adopted.replaceSync(link('replaced'));
+      adopted.insertRule(link('inserted'));
+      const style = document.createElement('style');
+      style.textContent = link('element');
+      document.head.append(style);
+      const late = document.createElement('style');
+      late.media = 'print';
+      document.head.append(late);
+      const frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', '');
+      document.body.append(frame);
+      // The recorder writes a change to a node it already knows in another shape than a new node.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      late.append(link('text'));
+      frame.setAttribute('src', `/framed?token=${value}`);
       window.RumPrivacyHarness.default.addAction('allowed-page-privacy-marker');
     }, secret);
     await expect.poll(() => replays.length, { timeout: 20_000 }).toBeGreaterThan(0);
@@ -433,6 +553,17 @@ for (const mode of ['proxy', 'direct'] as const) {
     expect(replays.some((body) => body.includes('http://librechat.test/c/new'))).toBe(true);
     expect(replays.some((body) => body.includes('https://example.test/resource'))).toBe(true);
     expect(replays.some((body) => body.includes('/changed'))).toBe(true);
+    for (const name of ['adopted', 'replaced', 'inserted', 'element', 'text']) {
+      await expect
+        .poll(() => replays.some((body) => body.includes(`https://styles.test/${name}`)), {
+          message: `the replay keeps the ${name} rule`,
+          timeout: 20_000,
+        })
+        .toBe(true);
+    }
+    await expect
+      .poll(() => replays.some((body) => body.includes('/framed')), { timeout: 20_000 })
+      .toBe(true);
 
     const batchesBeforeAuth = replays.length;
     await page.evaluate((value) => {
@@ -452,6 +583,7 @@ for (const mode of ['proxy', 'direct'] as const) {
     for (const body of [...traces, ...replays]) {
       expect(body.includes(secret)).toBe(false);
       expect(body.includes('auth-screen-must-not-be-recorded')).toBe(false);
+      expect(body.includes('Relative link')).toBe(false);
     }
   });
 

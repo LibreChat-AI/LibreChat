@@ -1,5 +1,9 @@
 import { useAtomValue } from 'jotai';
-import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
+import {
+  sidebarPresentationAtom,
+  resolveSidebarPresentation,
+  resolveConfiguredSidebarPresentation,
+} from '~/store/sidebarPresentation';
 import { useGetStartupConfig } from '~/data-provider';
 
 /**
@@ -9,8 +13,10 @@ import { useGetStartupConfig } from '~/data-provider';
  */
 export default function useWorkspacePresentation(): boolean {
   const preference = useAtomValue(sidebarPresentationAtom);
-  const { data: config } = useGetStartupConfig();
-  return (
-    resolveSidebarPresentation(preference, config?.interface?.sidebarPresentation) === 'workspace'
+  const { data: config, isSuccess } = useGetStartupConfig();
+  const configured = resolveConfiguredSidebarPresentation(
+    config?.interface?.sidebarPresentation,
+    isSuccess || config != null,
   );
+  return resolveSidebarPresentation(preference, configured) === 'workspace';
 }

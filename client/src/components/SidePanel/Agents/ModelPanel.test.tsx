@@ -22,7 +22,9 @@ const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
   Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
-  InfoHoverCard: () => null,
+  InfoHoverCard: ({ text, content }: { text?: string; content?: React.ReactNode }) => (
+    <div>{content ?? text}</div>
+  ),
   Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
     <div role={role}>{children}</div>
   ),
@@ -128,6 +130,7 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/utils', () => ({
   cn: (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(' '),
+  getModelLabel: jest.requireActual('~/utils/endpoints').getModelLabel,
 }));
 
 function TestForm({
@@ -260,17 +263,108 @@ describe('ModelPanel', () => {
     expect(formRef.current?.getValues('model_parameters')).toEqual(parameters);
   });
 
-  it('explains why native search is unavailable even before the agent requests it', () => {
+  it.each([
+    ['unset', {}],
+    ['explicitly false', { web_search: false }],
+  ])('does not show a search warning when web search is %s on the agent', (_label, params) => {
     mockWebSearchAllowed.mockReturnValue(false);
-    const { getByRole } = render(
+    const { queryByRole } = render(
       <TestForm
         defaultProvider={EModelEndpoint.openAI}
         defaultModel="gpt-4o"
+        defaultModelParameters={params}
         models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
         modelsReady={true}
       />,
     );
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('explains a denied search when endpoint addParams enable native search despite saved false', () => {
+    mockWebSearchAllowed.mockReturnValue(false);
+    mockEndpoints.mockReturnValue({
+      [EModelEndpoint.azureOpenAI]: {
+        order: 0,
+        nativeWebSearch: { 'gpt-4o': true, 'gpt-4o-mini': false },
+      },
+    });
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole, queryByRole, rerender } = render(
+      <TestForm
+        key="azure-on"
+        defaultProvider={EModelEndpoint.azureOpenAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={{ web_search: false }}
+        formRef={formRef}
+        models={{ [EModelEndpoint.azureOpenAI]: ['gpt-4o', 'gpt-4o-mini'] }}
+        modelsReady={true}
+      />,
+    );
     expect(getByRole('status')).toHaveTextContent('com_ui_native_web_search_denied');
+    expect(formRef.current?.getValues('model_parameters')).toEqual({ web_search: false });
+
+    rerender(
+      <TestForm
+        key="azure-off"
+        defaultProvider={EModelEndpoint.azureOpenAI}
+        defaultModel="gpt-4o-mini"
+        defaultModelParameters={{ web_search: true }}
+        models={{ [EModelEndpoint.azureOpenAI]: ['gpt-4o', 'gpt-4o-mini'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('explains a denied search when customParams default enables web_search unless explicitly false or dropped', () => {
+    mockWebSearchAllowed.mockReturnValue(false);
+    mockEndpoints.mockReturnValue({
+      custom: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        customParams: {
+          defaultParamsEndpoint: EModelEndpoint.openAI,
+          paramDefinitions: [{ key: 'web_search', default: true }],
+        },
+      },
+    });
+
+    const { getByRole, queryByRole, rerender } = render(
+      <TestForm
+        key="default-on"
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(getByRole('status')).toHaveTextContent('com_ui_native_web_search_denied');
+
+    rerender(
+      <TestForm
+        key="explicit-false"
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        defaultModelParameters={{ web_search: false }}
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(queryByRole('status')).toBeNull();
+
+    mockStartupConfig.mockReturnValue({
+      endpointsDropParamsMap: { custom: ['web_search'] },
+    });
+    rerender(
+      <TestForm
+        key="dropped"
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(queryByRole('status')).toBeNull();
   });
 
   it('does not show a search warning for a provider without native search', () => {
@@ -279,6 +373,27 @@ describe('ModelPanel', () => {
       <TestForm defaultProvider="removed-provider" models={{}} modelsReady={true} />,
     );
     expect(queryByRole('status')).toBeNull();
+  });
+
+  it('displays a configured model label in the workspace header while keeping the model id', () => {
+    mockEndpoints.mockReturnValue({
+      custom: { order: 0, modelLabels: { 'custom-model': ' Custom Model ' } },
+    });
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm
+          defaultProvider="custom"
+          defaultModel="custom-model"
+          formRef={formRef}
+          models={{ custom: ['custom-model'] }}
+          modelsReady={true}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(getByTestId('parameters-model')).toHaveTextContent('Custom Model');
+    expect(formRef.current?.getValues('model')).toBe('custom-model');
   });
 
   it('declares the agent text-only from the switch below the model', () => {
@@ -626,5 +741,64 @@ describe('ModelPanel', () => {
     await waitFor(() => {
       expect(formRef.current?.getValues('model_parameters')).toEqual({});
     });
+  });
+
+  it('shows the Responses API note when web search switches an OpenAI-compatible custom endpoint', () => {
+    mockEndpoints.mockReturnValue({
+      OVHcloud: { order: 0, type: EModelEndpoint.custom },
+    });
+
+    const { getByRole, queryByRole } = render(
+      <TestForm
+        defaultProvider="OVHcloud"
+        defaultModel="qwen3.5-397b"
+        models={{ OVHcloud: ['qwen3.5-397b'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(queryByRole('status')).toBeNull();
+    fireEvent.click(getByRole('switch', { name: 'com_ui_web_search' }));
+    expect(getByRole('status')).toHaveTextContent('com_ui_web_search_uses_responses_api');
+
+    fireEvent.click(getByRole('switch', { name: 'com_endpoint_use_responses_api' }));
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('hides the custom Responses API note when useResponsesApi is dropped or web search is role-denied', () => {
+    mockEndpoints.mockReturnValue({
+      OVHcloud: { order: 0, type: EModelEndpoint.custom },
+    });
+    mockStartupConfig.mockReturnValue({
+      endpointsDropParamsMap: { OVHcloud: ['useResponsesApi'] },
+    });
+
+    const { queryByRole, unmount } = render(
+      <TestForm
+        defaultProvider="OVHcloud"
+        defaultModel="qwen3.5-397b"
+        defaultModelParameters={{ web_search: true }}
+        models={{ OVHcloud: ['qwen3.5-397b'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(queryByRole('status')).toBeNull();
+    unmount();
+
+    mockStartupConfig.mockReturnValue({});
+    mockWebSearchAllowed.mockReturnValue(false);
+    const denied = render(
+      <TestForm
+        defaultProvider="OVHcloud"
+        defaultModel="qwen3.5-397b"
+        defaultModelParameters={{ web_search: true }}
+        models={{ OVHcloud: ['qwen3.5-397b'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(denied.getByRole('status')).toHaveTextContent('com_ui_native_web_search_denied');
+    expect(denied.queryByText('com_ui_web_search_uses_responses_api')).toBeNull();
   });
 });

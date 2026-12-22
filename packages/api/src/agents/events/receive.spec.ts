@@ -1190,7 +1190,10 @@ describe('a GitHub token connection', () => {
         fetch: github,
         secrets: connections.secrets,
         tokens: {
-          held: connections.held,
+          held: async (id) => {
+            const held = await connections.held(id);
+            return held?.token == null ? null : { ...held, token: held.token };
+          },
           settle: connections.settle,
           pending: connections.pending,
           wanted: subscriptions.listening,

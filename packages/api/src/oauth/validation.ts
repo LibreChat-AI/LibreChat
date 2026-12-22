@@ -1,6 +1,6 @@
 import { AuthTypeEnum } from 'librechat-data-provider';
 
-import { validateEndpointURL } from '~/auth';
+import { isActionDomainAllowed } from '~/auth';
 
 type ActionOAuthEndpointField = 'authorization_url' | 'client_url';
 
@@ -14,27 +14,16 @@ function invalidActionOAuth(fieldName: ActionOAuthEndpointField, message: string
   throw new Error(`Invalid action OAuth ${fieldName}: ${message}`);
 }
 
-function parseEndpointError(error: unknown): string {
-  if (!(error instanceof Error)) {
-    return 'endpoint URL is not permitted.';
-  }
-
-  try {
-    const parsed = JSON.parse(error.message) as { message?: unknown };
-    if (typeof parsed.message === 'string') {
-      return parsed.message;
-    }
-  } catch {
-    return error.message;
-  }
-
-  return error.message;
-}
-
+/**
+ * Holds an action OAuth endpoint to the same destination policy as the action's API host:
+ * `actions.allowedDomains` when it is set, and the private-address block with its
+ * `actions.allowedAddresses` exemptions either way.
+ */
 export async function validateActionOAuthEndpoint(
   url: string | null | undefined,
   fieldName: ActionOAuthEndpointField,
   allowedAddresses?: string[] | null,
+  allowedDomains?: string[] | null,
 ): Promise<void> {
   if (!url || typeof url !== 'string') {
     invalidActionOAuth(fieldName, 'endpoint URL is required.');
@@ -51,21 +40,30 @@ export async function validateActionOAuthEndpoint(
     invalidActionOAuth(fieldName, 'only HTTPS endpoint URLs are permitted.');
   }
 
-  try {
-    await validateEndpointURL(url, `action OAuth ${fieldName}`, allowedAddresses);
-  } catch (error) {
-    invalidActionOAuth(fieldName, parseEndpointError(error));
+  if (!(await isActionDomainAllowed(url, allowedDomains, allowedAddresses))) {
+    invalidActionOAuth(fieldName, 'endpoint URL is not allowed.');
   }
 }
 
 export async function validateActionOAuthMetadata(
   auth?: ActionOAuthAuthMetadata | null,
   allowedAddresses?: string[] | null,
+  allowedDomains?: string[] | null,
 ): Promise<void> {
   if (!auth || auth.type !== AuthTypeEnum.OAuth) {
     return;
   }
 
-  await validateActionOAuthEndpoint(auth.authorization_url, 'authorization_url', allowedAddresses);
-  await validateActionOAuthEndpoint(auth.client_url, 'client_url', allowedAddresses);
+  await validateActionOAuthEndpoint(
+    auth.authorization_url,
+    'authorization_url',
+    allowedAddresses,
+    allowedDomains,
+  );
+  await validateActionOAuthEndpoint(
+    auth.client_url,
+    'client_url',
+    allowedAddresses,
+    allowedDomains,
+  );
 }

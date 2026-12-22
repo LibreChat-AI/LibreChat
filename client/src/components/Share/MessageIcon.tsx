@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { UserIcon } from '@librechat/client';
-import type { TMessage, Assistant, Agent } from 'librechat-data-provider';
+import type { TMessage, Agent } from 'librechat-data-provider';
 import type { TMessageProps } from '~/common';
 import MessageEndpointIcon from '../Endpoints/MessageEndpointIcon';
 import ConvoIconURL from '~/components/Endpoints/ConvoIconURL';
@@ -9,11 +9,10 @@ import { isImageURL } from '~/utils/icons';
 
 export default function MessageIcon(
   props: Pick<TMessageProps, 'message' | 'conversation'> & {
-    assistant?: false | Assistant;
     agent?: false | Pick<Agent, 'name' | 'avatar'>;
   },
 ) {
-  const { message, conversation, assistant, agent } = props;
+  const { message, conversation, agent } = props;
 
   const messageSettings = useMemo(
     () => ({
@@ -29,24 +28,11 @@ export default function MessageIcon(
   const iconURL = messageSettings.iconURL ?? '';
   let endpoint = messageSettings.endpoint;
   endpoint = getIconEndpoint({ endpointsConfig: undefined, iconURL, endpoint });
-  const assistantName = (assistant ? assistant.name : '') ?? '';
-  const assistantAvatar = (assistant ? assistant.metadata?.avatar : '') ?? '';
   const agentName = (agent ? agent.name : '') ?? '';
   const agentAvatar = (agent ? agent?.avatar?.filepath : '') ?? '';
-  const avatarURL = useMemo(() => {
-    let result = '';
-    if (assistant) {
-      result = assistantAvatar;
-    } else if (agent) {
-      result = agentAvatar;
-    }
-    return result;
-  }, [assistant, agent, assistantAvatar, agentAvatar]);
   logger.log('MessageIcon', {
     endpoint,
     iconURL,
-    assistantName,
-    assistantAvatar,
     agentName,
     agentAvatar,
   });
@@ -56,8 +42,6 @@ export default function MessageIcon(
         iconURL={iconURL}
         modelLabel={messageSettings.chatGptLabel ?? messageSettings.modelLabel ?? ''}
         context="message"
-        assistantAvatar={assistantAvatar}
-        assistantName={assistantName}
         agentAvatar={agentAvatar}
         agentName={agentName}
       />
@@ -80,11 +64,11 @@ export default function MessageIcon(
 
   return (
     <MessageEndpointIcon
-      {...messageSettings}
+      isCreatedByUser={false}
+      error={messageSettings.error}
       endpoint={endpoint}
-      iconURL={avatarURL}
+      iconURL={agentAvatar}
       model={message?.model ?? conversation?.model}
-      assistantName={assistantName}
       agentName={agentName}
       size={28.8}
     />

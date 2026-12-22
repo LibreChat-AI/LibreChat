@@ -49,7 +49,7 @@ function Session({
   autoOpen?: boolean;
   /**
    * Whether the conversation's files are listed. Off where leaving one out would change nothing:
-   * an assistants thread keeps its own copy of every attachment upstream.
+   * historical conversations may carry attachments only in saved messages.
    */
   files?: boolean;
 }) {
@@ -150,7 +150,7 @@ function Session({
             aria-controls={open ? SESSION_RAIL_ID : undefined}
             data-testid="header-background-tasks-button"
             onClick={() => setOpen(!open)}
-            className="border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt aria-expanded:bg-surface-active-alt rounded-theme-control relative inline-flex size-9 flex-shrink-0 items-center justify-center border transition-all ease-in-out"
+            className="border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt aria-expanded:bg-surface-active-alt rounded-theme-control duration-theme-fast relative inline-flex size-9 flex-shrink-0 items-center justify-center border transition-colors ease-out motion-reduce:transition-none"
           >
             <ListTodo className="icon-md" aria-hidden="true" />
             {(activeCount > 0 || awaitingCount > 0 || failedCount > 0 || incomplete) && (

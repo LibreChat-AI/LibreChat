@@ -420,25 +420,6 @@ function ownerFilter(query: TraceQuery): LangfuseFilter[number] {
   return { type: 'stringOptions', column: 'userId', operator: 'any of', value: [query.userId] };
 }
 
-/**
- * Whether traces carry the internal user id. A deployment that exports another
- * user field as the trace `userId` has no immutable principal on its traces:
- * names and usernames repeat, and emails and provider ids repeat across
- * tenants. So its traces are never shown.
- */
-function keyedByInternalId(appConfig?: AppConfig): boolean {
-  const trace = appConfig?.langfuse?.trace;
-  if (exportsInternalTraceUserId(trace)) {
-    return true;
-  }
-  const field = trace?.userIdField;
-  warnOnce(
-    `user_id_field:${field}`,
-    `[traces] The trace viewer shows no traces while langfuse.trace.userIdField is "${field}": only the internal user id identifies who a trace belongs to.`,
-  );
-  return false;
-}
-
 function startTimeFilter(window: { from?: string; to: string }): LangfuseFilter {
   return [
     { type: 'datetime', column: 'startTime', operator: '<', value: window.to },
@@ -467,17 +448,6 @@ function statusError(status: number, hasCursor: boolean): TraceReadError {
   return new TraceReadError('upstream_error', `Langfuse responded with ${status}`);
 }
 
-/** Configuration problems already reported, so a per-request check cannot flood the log. */
-const reportedWarnings = new Set<string>();
-
-function warnOnce(key: string, message: string): void {
-  if (reportedWarnings.has(key)) {
-    return;
-  }
-  reportedWarnings.add(key);
-  logger.warn(message);
-}
-
 function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
 }
@@ -489,6 +459,36 @@ export function createLangfuseTraceReader({
   fetch: fetchImpl,
   now = Date.now,
 }: LangfuseTraceReaderDeps): TraceReader {
+  /** Configuration problems already reported by this reader, so per-request checks cannot flood the log. */
+  const reportedWarnings = new Set<string>();
+
+  function warnOnce(key: string, message: string): void {
+    if (reportedWarnings.has(key)) {
+      return;
+    }
+    reportedWarnings.add(key);
+    logger.warn(message);
+  }
+
+  /**
+   * Whether traces carry the internal user id. A deployment that exports another
+   * user field as the trace `userId` has no immutable principal on its traces:
+   * names and usernames repeat, and emails and provider ids repeat across
+   * tenants. So its traces are never shown.
+   */
+  function keyedByInternalId(appConfig?: AppConfig): boolean {
+    const trace = appConfig?.langfuse?.trace;
+    if (exportsInternalTraceUserId(trace)) {
+      return true;
+    }
+    const field = trace?.userIdField;
+    warnOnce(
+      `user_id_field:${field}`,
+      `[traces] The trace viewer shows no traces while langfuse.trace.userIdField is "${field}": only the internal user id identifies who a trace belongs to.`,
+    );
+    return false;
+  }
+
   async function readableDestinations(appConfig?: AppConfig): Promise<LangfuseScoreDestination[]> {
     const destinations = await resolveDestinations(appConfig);
     if (destinations.length === 0) {

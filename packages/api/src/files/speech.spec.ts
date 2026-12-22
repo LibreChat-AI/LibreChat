@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { PassThrough, Readable } from 'node:stream';
 import { ContentTypes } from 'librechat-data-provider';
-import { setTimeout as delay } from 'node:timers/promises';
+import timers, { setTimeout as delay } from 'node:timers/promises';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { SpeechMessageCache } from './speech';
@@ -10,11 +10,18 @@ import {
   capSpeechInput,
   streamSpeechChunks,
   getPublicTTSSettings,
+  getSpeechMessageCacheKey,
+  prepareOpenAITTSRequest,
   createSpeechChunkProcessor,
   DEFAULT_TTS_MAX_INPUT_CHARS,
   DEFAULT_TTS_PREFETCH_CHUNKS,
 } from './speech';
-import { isClientDisconnect, isPrefetchCancel, ClientDisconnectedError } from '~/utils';
+import {
+  isClientDisconnect,
+  isPrefetchCancel,
+  ClientDisconnectedError,
+  OpenIDReauthRequiredError,
+} from '~/utils';
 
 const messageId = 'message-id';
 
@@ -52,8 +59,22 @@ describe('createSpeechChunkProcessor', () => {
     const { cache, getMessage, processChunks } = setup();
 
     expect(await processChunks()).toEqual([]);
-    expect(cache.get).toHaveBeenCalledWith(messageId);
+    expect(cache.get).toHaveBeenCalledWith(getSpeechMessageCacheKey('user-id', messageId));
     expect(getMessage).toHaveBeenCalledWith({ user: 'user-id', messageId });
+  });
+
+  it('rejects legacy cached text and isolates new cached text by user', async () => {
+    const { cache } = setup();
+    cache.set(messageId, { text: 'Legacy private reply', complete: true });
+    const getMessage = jest.fn(async ({ user }: { user: string }) =>
+      user === 'owner' ? ({ text: 'Owner reply' } as TMessage) : null,
+    );
+    const owner = createSpeechChunkProcessor({ user: 'owner', messageId, cache, getMessage });
+    const viewer = createSpeechChunkProcessor({ user: 'viewer', messageId, cache, getMessage });
+
+    expect(await owner()).toEqual([{ text: 'Owner reply', isFinished: true }]);
+    expect(await viewer()).toEqual([]);
+    expect(getMessage).toHaveBeenCalledWith({ user: 'viewer', messageId });
   });
 
   it('gives up after the message stays missing', async () => {
@@ -215,7 +236,7 @@ function listener() {
 function message(stored?: Parameters<SpeechMessageCache['set']>[1], onRead?: () => void) {
   const { cache, processChunks } = setup();
   if (stored !== undefined) {
-    cache.set(messageId, stored);
+    cache.set(getSpeechMessageCacheKey('user-id', messageId), stored);
   }
   const read = cache.get.getMockImplementation();
   cache.get.mockImplementation(async (key: string) => {
@@ -291,8 +312,10 @@ describe('streamSpeech', () => {
     const synthesize = speaker();
     const { poll, reads } = message();
     const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    /** The polling waits resolve at once; the test needs the six reads, not the seconds between them. */
+    const wait = jest.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
     try {
-      /** Six reads find nothing, each after a full polling wait, before playback gives up. */
+      /** Six reads find nothing, each after a polling wait, before playback gives up. */
       await streamSpeech({ res: http, poll, signal: new AbortController().signal, synthesize });
 
       expect(reads).toHaveBeenCalledTimes(6);
@@ -303,6 +326,7 @@ describe('streamSpeech', () => {
         'Error processing audio stream updates: Message not found after 6 attempts',
       );
     } finally {
+      wait.mockRestore();
       error.mockRestore();
     }
   }, 20_000);
@@ -781,5 +805,70 @@ describe('streamSpeechChunks', () => {
     } finally {
       error.mockRestore();
     }
+  });
+
+  it('destroys an already-started stream when a later chunk hits OpenIDReauthRequiredError', async () => {
+    const { res, http } = listener();
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const first = Readable.from([Buffer.from('chunk-1')]);
+
+    try {
+      await streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['one', 'two']),
+        signal: new AbortController().signal,
+        prefetchChunks: 1,
+        synthesize: async (text) => {
+          if (text === 'one') {
+            return first;
+          }
+          throw new OpenIDReauthRequiredError('Session expired');
+        },
+      });
+
+      expect(res.destroyed).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Session expired'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('prepareOpenAITTSRequest', () => {
+  it('merges configured headers with user placeholders beneath provider headers', () => {
+    const [url, data, headers] = prepareOpenAITTSRequest(
+      {
+        url: 'https://gateway.test/v1/audio/speech',
+        apiKey: 'sk-test',
+        model: 'tts-1',
+        voices: ['alloy'],
+        headers: {
+          'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+          authorization: 'Bearer spoofed',
+          'content-type': 'text/plain',
+        },
+      },
+      'hello',
+      'alloy',
+      { id: 'u1', email: 'user@example.com' },
+    );
+
+    expect(url).toBe('https://gateway.test/v1/audio/speech');
+    expect(data).toEqual({ input: 'hello', model: 'tts-1', voice: 'alloy', backend: undefined });
+    expect(headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer sk-test',
+      'x-end-user': 'user@example.com',
+    });
+  });
+
+  it('rejects an unavailable voice when voices are restricted', () => {
+    expect(() =>
+      prepareOpenAITTSRequest(
+        { apiKey: 'sk-test', model: 'tts-1', voices: ['alloy'] },
+        'hi',
+        'onyx',
+      ),
+    ).toThrow('Voice onyx is not available.');
   });
 });

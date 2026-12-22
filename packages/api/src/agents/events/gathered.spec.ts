@@ -55,6 +55,7 @@ import { createDeadLetters } from '~/agents/triggers/dead';
 import { createWatchContinueResolver } from './watch';
 import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { describeEvent, toDetail } from './turn';
 import { createRoute } from './route';
 import { normalize } from './catalog';
@@ -146,7 +147,7 @@ async function place(request: Sent, conversationId: string): Promise<string> {
     body: Sent['body'] & { conversationId: string };
   } = {
     user: request.user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: { ...request.body, conversationId },
   };
   try {
@@ -751,7 +752,10 @@ describe('a batch that continues a watching conversation', () => {
       conversationId: WATCHING,
       parentMessageId: 'reply-2',
     });
-    expect(request.body.agentEvent?.detail?.watch).toBe(watch.id);
+    expect(request.body.agentEvent?.detail).toMatchObject({
+      watch: watch.id,
+      subscriptionRevision: subscription.revision,
+    });
     expect(carried(request)).toEqual([...events].sort());
     const [root] = all.filter((row) => row.batchRootId == null);
     expect(request.body.clientRequestId).toBe(root.deliveryKey);
@@ -849,6 +853,12 @@ describe('a batch that continues a watching conversation', () => {
       'WATCH_GONE',
       'the watch was stopped',
       (_subscription: Subscription, watch: Watch) => watches.remove(watch.id, OWNER),
+    ],
+    [
+      'WATCH_STALE',
+      'the subscription prompt changed',
+      (subscription: Subscription) =>
+        subscriptions.update(subscription.id, OWNER, { prompt: 'New instructions.' }),
     ],
     [
       'WATCH_NOT_ALLOWED',

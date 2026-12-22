@@ -7,9 +7,10 @@ const {
   PrincipalModel,
 } = require('librechat-data-provider');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { loadAgent, loadPrimaryAgent } = require('@librechat/api');
 const { canAccessAgentFromBody } = require('./canAccessAgentFromBody');
-const { User, Role, AclEntry } = require('~/db/models');
-const { createAgent } = require('~/models');
+const { Agent, User, Role, AclEntry } = require('~/db/models');
+const { createAgent, getAgentWithVersionCount } = require('~/models');
 
 describe('canAccessAgentFromBody middleware', () => {
   let mongoServer;
@@ -232,6 +233,48 @@ describe('canAccessAgentFromBody middleware', () => {
 
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(403);
+    });
+
+    test('removes one real agent aggregate without changing the loaded document', async () => {
+      const agent = await createAgent({
+        id: 'agent_query_count',
+        name: 'Query count',
+        provider: 'openai',
+        model: 'gpt-4',
+        author: otherUser._id,
+      });
+      await AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: testUser._id,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        permBits: 1,
+        grantedBy: otherUser._id,
+      });
+      // Match the production JWT principal shape.
+      req.user.id = testUser._id.toString();
+      req.body.agent_id = agent.id;
+      const middleware = canAccessAgentFromBody({ requiredPermission: 1 });
+      const deps = { getAgent: getAgentWithVersionCount };
+      const params = { req, agent_id: agent.id, endpoint: 'agents' };
+      const aggregate = jest.spyOn(Agent, 'aggregate');
+      try {
+        await middleware(req, res, next);
+        const baseline = await loadAgent(params, deps);
+        expect(aggregate).toHaveBeenCalledTimes(2);
+        expect(baseline).toMatchObject({ id: agent.id, version: expect.any(Number) });
+        expect(baseline).not.toHaveProperty('versions');
+
+        aggregate.mockClear();
+        await middleware(req, res, next);
+        const loaded = await loadPrimaryAgent(params, deps);
+        expect(loaded).toEqual(baseline);
+        expect(aggregate).toHaveBeenCalledTimes(1);
+        expect(next).toHaveBeenCalledTimes(2);
+      } finally {
+        aggregate.mockRestore();
+      }
     });
 
     test('permits an enforced model spec agent when the requester has access', async () => {

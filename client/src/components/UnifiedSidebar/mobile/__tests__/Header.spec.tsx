@@ -80,9 +80,11 @@ describe('mobile drawer header', () => {
       />,
       { wrapper: Wrapper },
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Account usage' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Usage/ }));
     const card = await screen.findByRole('dialog', { name: 'Account usage' });
-    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('3,100,000 credits');
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
+      '1,900,000 credits used',
+    );
     expect(harness.getBalance).toHaveBeenCalledTimes(1);
   });
   it('claims the close identity while the drawer is open', () => {

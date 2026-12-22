@@ -1,11 +1,12 @@
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, inputTokensIncludesCache } from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { TEndpoint } from 'librechat-data-provider';
 import type { ClientOptions } from '@librechat/agents';
-import type { EndpointDbMethods, OpenAIConfiguration, ServerRequest } from '~/types';
+import type { EndpointDbMethods, OpenAIConfiguration } from '~/types';
 import type { ActivityLabelLLM } from './runtime';
+import type { TurnSource } from '~/agents/scope';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { resolveRequestTenantId } from '~/middleware/tenant';
@@ -49,7 +50,7 @@ export interface CollectedMetadataEntry {
     cache_creation_input_tokens?: number;
     cache_read_input_tokens?: number;
     /** OpenAI raw usage. */
-    prompt_tokens_details?: { cached_tokens?: number };
+    prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   };
   tokenUsage?: { promptTokens?: number; completionTokens?: number };
   usage_metadata?: {
@@ -74,10 +75,17 @@ export interface ActivityLabelUsage {
  * them made Anthropic cache tokens vanish from billing and charged OpenAI
  * cache reads at the full input rate. Mirrors the title path's inline
  * mapping otherwise.
+ *
+ * Raw Anthropic usage reports input apart from its cache counts and raw OpenAI
+ * usage reports it with them inside, whichever provider served the call. The
+ * input total is returned the way `provider` is billed, so the provider stamped
+ * on the result must be the one passed here.
  */
 export function mapCollectedMetadataToUsage(
   collected: CollectedMetadataEntry[],
+  provider?: string,
 ): ActivityLabelUsage[] {
+  const subset = inputTokensIncludesCache(provider);
   return collected.map((item) => {
     let input_tokens: number | undefined;
     let output_tokens: number | undefined;
@@ -89,7 +97,16 @@ export function mapCollectedMetadataToUsage(
         item.usage.completion_tokens ?? item.usage.output_tokens ?? item.usage.outputTokens;
       cache_read =
         item.usage.cache_read_input_tokens ?? item.usage.prompt_tokens_details?.cached_tokens;
-      cache_creation = item.usage.cache_creation_input_tokens;
+      cache_creation =
+        item.usage.cache_creation_input_tokens ??
+        item.usage.prompt_tokens_details?.cache_write_tokens;
+      const separate =
+        item.usage.cache_read_input_tokens != null ||
+        item.usage.cache_creation_input_tokens != null;
+      const cached = (cache_read ?? 0) + (cache_creation ?? 0);
+      if (input_tokens != null && separate && subset) input_tokens += cached;
+      if (input_tokens != null && !separate && !subset)
+        input_tokens = Math.max(0, input_tokens - cached);
     } else if (item.tokenUsage) {
       input_tokens = item.tokenUsage.promptTokens;
       output_tokens = item.tokenUsage.completionTokens;
@@ -119,7 +136,7 @@ export interface ActivityLabelAgent {
 }
 
 export interface ResolveActivityLabelModelParams {
-  req: ServerRequest;
+  req: TurnSource;
   agent: ActivityLabelAgent;
   /** The PUBLIC endpoint the request came in on (e.g. `agents`) when it
    *  differs from the agent's rewritten provider endpoint — its config block

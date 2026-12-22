@@ -1,4 +1,4 @@
-import type { CodeEnvRef, CodeEnvRefMap } from 'librechat-data-provider';
+import type { CodeEnvRef, CodeEnvRefMap, SkillLearningMode } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
 /**
@@ -73,13 +73,16 @@ export interface ISkill {
    * - `inline` — authored inside LibreChat.
    * - `github` — mirrored from a configured GitHub skill sync source.
    * - `notion` — reserved for future external sync integrations.
+   * - `marketplace`: a copy installed from a Marketplace listing.
    */
-  source: 'inline' | 'github' | 'notion';
+  source: 'inline' | 'github' | 'notion' | 'marketplace';
   /**
    * Provenance payload keyed by `source`, including upstream identifiers
    * such as GitHub source id, path, and commit/blob SHAs.
    */
   sourceMetadata?: Record<string, unknown>;
+  /** Marketplace copies only: the listing it came from and whether a takedown disabled it. */
+  marketplace?: { listingId: Types.ObjectId; disabled?: boolean };
   /** Denormalized count of associated `SkillFile` rows. Kept in sync by skill methods. */
   fileCount: number;
   deletingAt?: Date;
@@ -92,6 +95,17 @@ export interface ISkill {
    * cheap as the catalog grows.
    */
   alwaysApply: boolean;
+  /**
+   * How agent edits to this skill are handled. Set only by the skill's author through the API,
+   * never derived from frontmatter or body, and absent on import and duplication. Absent means
+   * the admin default, which is `off`.
+   */
+  learning?: SkillLearningMode;
+  /**
+   * The revision attempt whose write produced the current version, set in the same update as the
+   * write. A revision left pending by a crash or a failed commit is committed from it later.
+   */
+  revisionAttempt?: string;
   tenantId?: string;
   createdAt?: Date;
   updatedAt?: Date;

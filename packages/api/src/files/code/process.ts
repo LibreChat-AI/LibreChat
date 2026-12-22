@@ -1,7 +1,13 @@
 import path from 'path';
 import { v4 } from 'uuid';
 import { createHash } from 'node:crypto';
-import { megabyte, fileConfig, imageExtRegex, inferMimeType } from 'librechat-data-provider';
+import {
+  megabyte,
+  fileConfig,
+  imageExtRegex,
+  inferMimeType,
+  hasModelReadableText,
+} from 'librechat-data-provider';
 import type { CodeEnvRef, FileSources, getEndpointFileConfig } from 'librechat-data-provider';
 import type { CodeFileCommitData } from '@librechat/data-schemas';
 import type {
@@ -20,15 +26,20 @@ import type { OfficeHtmlOptions } from '~/files/documents/html';
 import type { RetentionExpiry } from '~/files/retention';
 import type { extractCodeArtifactText } from './extract';
 import type { logAxiosError } from '~/utils/axios';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { withFileProvisioning, FileProvisionPersistenceError } from '../operations';
+import { resolveGeneratedFileDeliveryPath } from '../upload/routing';
 import { createCodeOutputPersistence } from './publication';
+
+type OutputCaller = TurnCaller & Required<Pick<TurnCaller, 'user' | 'config'>>;
 
 export type CodeOutputProcessorInput = Omit<
   ProcessPublishedCodeOutputInput,
   'publication' | 'agentId'
 > & {
-  req: ServerRequest & Required<Pick<ServerRequest, 'user' | 'config'>>;
+  req: OutputCaller;
+  /** When the run's files expire. Asked only when a file is saved. */
+  getExpiry: () => Promise<RetentionExpiry>;
   agentId?: string;
   toolCallId?: string;
   freshClaimAfter?: number;
@@ -56,15 +67,14 @@ type DownloadFallbackInput = Pick<
 
 export interface CodeOutputProcessorDeps {
   fileStorage: FileProvisionStorage;
-  getCodeOutputFileSettings: (req: ServerRequest) => {
+  getCodeOutputFileSettings: (req: TurnCaller) => {
     endpointFileConfig: ReturnType<typeof getEndpointFileConfig>;
     fileSizeLimit: number;
   };
   downloadCodeOutputBuffer: (input: DownloadInput) => Promise<Buffer>;
   createDownloadFallback: (input: DownloadFallbackInput) => CodeOutputDownloadFallback;
-  getRetentionExpiry: (req: ServerRequest) => Promise<RetentionExpiry>;
   convertImage: (
-    req: ServerRequest,
+    req: TurnCaller,
     buffer: Buffer,
     detail: 'high',
     filename: string,
@@ -115,6 +125,7 @@ export interface CodeOutputProcessorDeps {
 export async function processCodeOutput(
   {
     req,
+    getExpiry,
     id,
     name,
     toolCallId,
@@ -135,7 +146,6 @@ export async function processCodeOutput(
     getCodeOutputFileSettings,
     downloadCodeOutputBuffer,
     createDownloadFallback,
-    getRetentionExpiry,
     convertImage,
     getStrategyFunctions,
     determineFileType,
@@ -178,7 +188,7 @@ export async function processCodeOutput(
         }),
       };
     }
-    const retentionExpiryPromise = getRetentionExpiry(req);
+    const retentionExpiryPromise = getExpiry();
     const buffer =
       preparedBuffer ??
       (await downloadCodeOutputBuffer({
@@ -279,6 +289,13 @@ export async function processCodeOutput(
 
       if (isImage) {
         const usage = 1;
+        const imageMimeType = `image/${appConfig.imageOutputType}`;
+        const llmDeliveryPath = resolveGeneratedFileDeliveryPath({
+          mimeType: imageMimeType,
+          config: appConfig,
+          endpointConfig: endpointFileConfig,
+          codeInterpreterEnabled: true,
+        });
         onUploadStart();
         const _file = await convertImage(req, buffer, 'high', `${file_id}${fileExt}`);
         const filepath = _file.filepath;
@@ -294,7 +311,7 @@ export async function processCodeOutput(
           file_id,
           filepath: _file.filepath,
           filename: safeName,
-          type: `image/${appConfig.imageOutputType}`,
+          type: imageMimeType,
           user: req.user.id,
           tenantId: req.user.tenantId,
           conversationId,
@@ -312,11 +329,12 @@ export async function processCodeOutput(
           executionProfile,
           user: req.user.id,
           tenantId: req.user.tenantId,
-          type: `image/${appConfig.imageOutputType}`,
+          type: imageMimeType,
           createdAt: formattedDate,
           updatedAt: formattedDate,
           source: appConfig.fileStrategy,
           context: outputPersistence.context,
+          llmDeliveryPath,
           metadata: outputMetadata(_file.sha256),
           ...(await retentionExpiryPromise),
         };
@@ -421,6 +439,13 @@ export async function processCodeOutput(
        * without juggling a finalize step. */
       const expectsPreview = hasOfficeHtmlPath(leafName, mimeType);
 
+      const llmDeliveryPath = resolveGeneratedFileDeliveryPath({
+        mimeType,
+        config: appConfig,
+        endpointConfig: endpointFileConfig,
+        codeInterpreterEnabled: true,
+      });
+
       const baseFile: CodeOutputStoredFile = {
         file_id,
         filepath,
@@ -437,6 +462,7 @@ export async function processCodeOutput(
         metadata: outputMetadata(createHash('sha256').update(buffer).digest('hex')),
         source: appConfig.fileStrategy,
         context: outputPersistence.context,
+        llmDeliveryPath,
         usage: 1,
         createdAt: formattedDate,
         ...(await retentionExpiryPromise),
@@ -458,6 +484,7 @@ export async function processCodeOutput(
         const previewRevision = v4();
         const file = {
           ...baseFile,
+          llmDeliveryPath: llmDeliveryPath === 'text' ? 'none' : llmDeliveryPath,
           text: null,
           textFormat: null,
           status: 'pending',
@@ -499,8 +526,13 @@ export async function processCodeOutput(
        * (Codex P1 review on PR #12934). null on extract failure — the
        * client treats absence as 'text' for safety. */
       const textFormat = getExtractedTextFormat(leafName, mimeType, text);
+      const resolvedDeliveryPath =
+        llmDeliveryPath === 'text' && !hasModelReadableText({ text, textFormat })
+          ? 'none'
+          : llmDeliveryPath;
       const file: CodeOutputStoredFile = {
         ...baseFile,
+        llmDeliveryPath: resolvedDeliveryPath,
         // Always set explicitly so an update which produces a binary or
         // oversized artifact clears any previously cached text — createFile
         // uses findOneAndUpdate with $set semantics.

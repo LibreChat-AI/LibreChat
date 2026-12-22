@@ -1,6 +1,6 @@
 import {
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   resolveModelSpecEndpoint,
 } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
@@ -17,8 +17,8 @@ function select(spec: Spec | undefined, allowed?: ReadonlySet<string>): Selectio
     return;
   }
   const endpoint = resolveModelSpecEndpoint(spec);
-  // A copied conversation has no provider thread to resume on an assistants endpoint.
-  if (!endpoint || isAssistantsEndpoint(endpoint)) {
+  // Older shared links can still name an endpoint that no longer runs.
+  if (!endpoint || isRetiredEndpoint(endpoint)) {
     return;
   }
   const isAgent = isAgentsEndpoint(endpoint);
@@ -82,19 +82,21 @@ function selectSpec(
   throw new ConversationImportError('No model spec is available for this fork', 422);
 }
 
-export async function resolveSharedForkSelection({
-  modelSpecs,
-  spec,
-  getDefaultEndpoint,
-  getDefaultModel,
-  getAllowedAgents,
-}: {
+interface ForkSource {
   modelSpecs: Specs;
   spec?: string;
   getDefaultEndpoint: () => Promise<{ endpoint: string; model: string }>;
   getDefaultModel: (endpoint: string) => Promise<string>;
   getAllowedAgents: (ids: string[]) => Promise<ReadonlySet<string>>;
-}): Promise<Selection> {
+}
+
+async function chooseSelection({
+  modelSpecs,
+  spec,
+  getDefaultEndpoint,
+  getDefaultModel,
+  getAllowedAgents,
+}: ForkSource): Promise<Selection> {
   let selected = selectSpec(modelSpecs, spec);
   const agent = selected?.preset.agent_id;
   if (agent) {
@@ -124,4 +126,17 @@ export async function resolveSharedForkSelection({
     selected.model = await getDefaultModel(selected.endpoint);
   }
   return selected;
+}
+
+/** What the copy of a shared chat starts with. One shared with a project is filed in it. */
+export async function resolveSharedForkSelection({
+  projectId,
+  ...source
+}: ForkSource & { projectId?: string }): Promise<
+  Omit<Selection, 'preset'> & { preset: Selection['preset'] & { chatProjectId?: string } }
+> {
+  const selected = await chooseSelection(source);
+  return projectId
+    ? { ...selected, preset: { ...selected.preset, chatProjectId: projectId } }
+    : selected;
 }

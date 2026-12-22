@@ -1,7 +1,7 @@
 import { FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
-import { loadDefaultEndpointModels } from './defaults';
+import { createDefaultModelsLoader, loadDefaultEndpointModels } from './defaults';
 
 function loaders() {
   return {
@@ -25,9 +25,7 @@ describe('scoped default model discovery', () => {
     ['anthropic', 'getAnthropicModels', 'claude'],
     ['google', 'getGoogleModels', 'gemini'],
     ['bedrock', 'getBedrockModels', 'nova'],
-    ['assistants', 'getOpenAIModels', 'gpt'],
     ['azureOpenAI', 'getOpenAIModels', 'gpt'],
-    ['azureAssistants', 'getOpenAIModels', 'gpt'],
   ])('invokes only the %s source', async (endpoint, source, model) => {
     const deps = loaders();
     await expect(
@@ -133,10 +131,67 @@ describe('scoped default model discovery', () => {
     });
   });
 
-  it('never falls through to OpenAI discovery for Azure Assistants', async () => {
+  it('forwards endpoints.google.baseURL as reverseProxyUrl to Google model discovery', async () => {
+    const customFetch = jest.fn();
+    const deps = { ...loaders(), fetchModels: customFetch };
+    const configured = Object.assign({}, config, {
+      endpoints: {
+        google: { fetch: true, baseURL: '${GOOGLE_GATEWAY}/${GOOGLE_API_PATH}' },
+      },
+    });
+    await loadDefaultEndpointModels(
+      req,
+      configured,
+      'google',
+      {
+        env: {
+          GOOGLE_KEY: 'server-key',
+          GOOGLE_GATEWAY: 'https://yaml-google-proxy.example.test',
+          GOOGLE_API_PATH: 'gemini',
+          GOOGLE_REVERSE_PROXY: 'https://env-proxy.example.test',
+        },
+      },
+      deps,
+    );
+    expect(deps.getGoogleModels).toHaveBeenCalledWith({
+      configuredModels: undefined,
+      fetch: true,
+      apiKey: 'server-key',
+      reverseProxyUrl: 'https://yaml-google-proxy.example.test/gemini',
+      envModels: undefined,
+      fetchModels: customFetch,
+    });
+  });
+
+  it('orchestrates default model loading with injected env in createDefaultModelsLoader', async () => {
     const deps = loaders();
-    await loadDefaultEndpointModels(req, config, 'azureAssistants', undefined, deps);
-    expect(deps.getOpenAIModels).toHaveBeenCalledWith({ azure: true });
+    const customFetch = jest.fn();
+    const loadDefaultModels = createDefaultModelsLoader({
+      getAppConfig: jest.fn(),
+      fetchModels: customFetch,
+      ...deps,
+      env: {
+        GOOGLE_KEY: 'injected-key',
+        GOOGLE_GATEWAY: 'https://injected-gw.example.test',
+        GOOGLE_API_PATH: 'v1beta',
+      },
+    });
+    const configured = Object.assign({}, config, {
+      endpoints: {
+        google: { fetch: true, baseURL: '${GOOGLE_GATEWAY}/${GOOGLE_API_PATH}' },
+      },
+    });
+
+    await loadDefaultModels({ ...req, config: configured });
+
+    expect(deps.getGoogleModels).toHaveBeenCalledWith({
+      configuredModels: undefined,
+      fetch: true,
+      apiKey: 'injected-key',
+      reverseProxyUrl: 'https://injected-gw.example.test/v1beta',
+      envModels: undefined,
+      fetchModels: customFetch,
+    });
   });
 
   it('keeps the existing empty-list fallback when a provider fails', async () => {

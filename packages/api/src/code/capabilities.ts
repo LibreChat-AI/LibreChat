@@ -6,9 +6,11 @@ import {
   isCodeWorkspaceCheckoutAvailable,
 } from 'librechat-data-provider';
 import type { CodeWorkspaceSelection } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { createAppConfigService } from '~/app/service';
 import type { CodeBridgeWorkerStatus } from './bridge';
+import { resolveCodeExecutionContext } from '~/agents/execution';
 export type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 export { CodeWorkspaceSelectionError } from './errors';
 import { CodeWorkspaceSelectionError } from './errors';
@@ -56,6 +58,7 @@ async function readAuthorizedAttachedWorkerStatus(
   context: CodeExecutionContext,
   environments: readonly CodeEnvironmentConfig[] | undefined,
   getAppConfig: CodeCapabilityConfigLoader | undefined,
+  bypassCache?: boolean,
 ): Promise<CodeBridgeWorkerStatus> {
   if (context.environmentType !== 'attached' || !context.bridgeWorkerId) {
     throw new CodeWorkspaceSelectionError('worker_unavailable');
@@ -96,6 +99,7 @@ async function readAuthorizedAttachedWorkerStatus(
     baseURL: controlPlane.baseURL,
     workerId: context.bridgeWorkerId,
     token,
+    bypassCache,
   });
 }
 
@@ -105,6 +109,7 @@ export async function resolveCodeExecutionWorkspaceContext({
   requestedSelections,
   persistedSelections,
   requiresLiveCapabilities = true,
+  verifyAllRoots = false,
   environments,
   getAppConfig,
 }: {
@@ -113,6 +118,8 @@ export async function resolveCodeExecutionWorkspaceContext({
   persistedSelections?: unknown;
   /** Only host-side execution batches may skip discovery; initialization requires it. */
   requiresLiveCapabilities?: boolean;
+  /** Unattended admission verifies every selected source before sealing the decision. */
+  verifyAllRoots?: boolean;
   environments?: readonly CodeEnvironmentConfig[];
   getAppConfig?: CodeCapabilityConfigLoader;
 }): Promise<CodeExecutionContext> {
@@ -142,7 +149,12 @@ export async function resolveCodeExecutionWorkspaceContext({
 
   let status: CodeBridgeWorkerStatus;
   try {
-    status = await readAuthorizedAttachedWorkerStatus(context, environments, getAppConfig);
+    status = await readAuthorizedAttachedWorkerStatus(
+      context,
+      environments,
+      getAppConfig,
+      verifyAllRoots,
+    );
   } catch (error) {
     if (error instanceof CodeWorkspaceSelectionError) throw error;
     logger.warn(
@@ -211,11 +223,13 @@ export async function resolveCodeExecutionWorkspaceContext({
   const additional = selection.additionalWorkspaceIds;
   const allowed =
     context.codeEnvironmentConfigSchema?.workspaces?.allowAdditionalWorkspaces === true;
+  if (verifyAllRoots && additional?.length && !allowed)
+    throw new CodeWorkspaceSelectionError('unsupported');
   const additionalCodeWorkspaces = (allowed ? additional : undefined)?.flatMap((id) => {
     try {
       return [resolve(id)];
     } catch (error) {
-      if (error instanceof CodeWorkspaceSelectionError) return [];
+      if (!verifyAllRoots && error instanceof CodeWorkspaceSelectionError) return [];
       throw error;
     }
   });
@@ -226,6 +240,54 @@ export async function resolveCodeExecutionWorkspaceContext({
       ? { additionalCodeWorkspaces }
       : {}),
   };
+}
+
+/** Uses the same principal-scoped routing and live registry as interactive attached code. */
+export async function validateScheduleWorkspaceSources({
+  selections,
+  userId,
+  conversationId,
+  appConfig,
+  getAppConfig,
+  codeExecutionAvailable,
+  statefulSessionsAvailable,
+}: {
+  selections: CodeWorkspaceSelection[];
+  userId: string;
+  conversationId: string;
+  appConfig?: Pick<AppConfig, 'endpoints'>;
+  codeExecutionAvailable: boolean;
+  statefulSessionsAvailable: boolean;
+  getAppConfig: CodeCapabilityConfigLoader;
+}): Promise<void> {
+  if (!codeExecutionAvailable || !statefulSessionsAvailable)
+    throw new CodeWorkspaceSelectionError('unsupported');
+  const environments = appConfig?.endpoints?.agents?.statefulCodeSessions?.environments;
+  // One fail-closed base policy read for all selected environments.
+  const base = getAppConfig({ baseOnly: true, failClosed: true });
+  await Promise.all([
+    base,
+    ...selections.map(async (selection) => {
+      if (
+        !environments?.some(({ id, type }) => id === selection.environmentId && type === 'attached')
+      )
+        throw new CodeWorkspaceSelectionError('invalid');
+      const context = resolveCodeExecutionContext({
+        statefulSessions: true,
+        environmentId: selection.environmentId,
+        environments,
+        userId,
+        conversationId,
+      });
+      await resolveCodeExecutionWorkspaceContext({
+        context,
+        environments,
+        requestedSelections: [selection],
+        getAppConfig: () => base,
+        verifyAllRoots: true,
+      });
+    }),
+  ]);
 }
 
 /** Require explicit capability support for the selected execution route. */

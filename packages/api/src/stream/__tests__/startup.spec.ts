@@ -130,6 +130,60 @@ it('keeps a fresh terminal writer and its DONE subscription when cleanup reaps a
   }
 });
 
+it.each([
+  [
+    'a job read',
+    (manager: GenerationJobManagerClass, streamId: string) => manager.getJob(streamId),
+  ],
+  [
+    'a subscription',
+    (manager: GenerationJobManagerClass, streamId: string) =>
+      manager.subscribe(streamId, () => undefined),
+  ],
+])('keeps a claimed generation running when %s arrives before finish', async (_label, read) => {
+  const manager = createManager();
+  try {
+    const job = await manager.createJob('claimed-reader', 'owner');
+    const claim = await manager.claimTerminalJob(
+      job.streamId,
+      'complete',
+      undefined,
+      job.createdAt,
+      { persistencePending: true },
+    );
+    expect(claim).not.toBeNull();
+    await read(manager, job.streamId);
+    expect(job.abortController.signal.aborted).toBe(false);
+    await manager.publishTerminalClaim(claim!, { final: true });
+    await manager.finishTerminalJob(claim!);
+    expect(job.abortController.signal.aborted).toBe(true);
+  } finally {
+    await manager.destroy();
+  }
+});
+
+it('leaves a claimed generation to its claimant when the cleanup sweep runs before finish', async () => {
+  const manager = createManager();
+  try {
+    const job = await manager.createJob('claimed-sweep', 'owner');
+    const claim = await manager.claimTerminalJob(
+      job.streamId,
+      'complete',
+      undefined,
+      job.createdAt,
+    );
+    expect(claim).not.toBeNull();
+    /** A sweep inspects runtimes it does not own as another replica's retained terminal. */
+    manager['ownedJobs'].delete(job.streamId);
+    await manager['cleanup']();
+    expect(job.abortController.signal.aborted).toBe(false);
+    await manager.finishTerminalJob(claim!);
+    expect(job.abortController.signal.aborted).toBe(true);
+  } finally {
+    await manager.destroy();
+  }
+});
+
 describe('GenerationJobManager startup telemetry', () => {
   it('returns sanitized initial metadata from the atomic job creation', async () => {
     const jobStore = new InMemoryJobStore({ ttlAfterComplete: 60_000 });

@@ -10,6 +10,7 @@ export * from './adapters/chat';
 export * from './adapters/nested';
 export * from './adapters/messages';
 export * from './adapters/submissions';
+export { createPrivateTextCipher } from './private/crypto';
 export * from './private/submission';
 export * from './private/view';
 export * from './private/copy';
@@ -18,7 +19,16 @@ export {
   requiresAssistantProtection,
   allowsAssistantSideEffects,
   runAssistantSideEffect,
-  rejectLegacyAssistantOutput,
+  rejectProtectedAssistantSteer,
+  assistantBatchJob,
   admitAssistantRequest,
   isInteractiveAssistantRequest,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
+  assistantFailureNotice,
+  processAssistantStream,
+  authorizeAssistantResume,
+  authorizeAssistantFailureContent,
+  createAssistantReplayGuard,
+  projectAssistantReplayEvent,
 } from './assistant';

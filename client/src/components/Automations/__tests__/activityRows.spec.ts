@@ -1,0 +1,179 @@
+import type { EventActivity, TSchedule, TScheduleRunEntry } from 'librechat-data-provider';
+import type { LocalizeFunction } from '~/common';
+import { buildActivityRows, filterActivityRows, providerFromEventType } from '../activityRows';
+
+const localize = ((key: string, values?: Record<string, string | number>) => {
+  if (values == null) {
+    return key;
+  }
+  return `${key}:${JSON.stringify(values)}`;
+}) as unknown as LocalizeFunction;
+
+const schedulesById = new Map<string, TSchedule>([
+  [
+    'sched-1',
+    {
+      id: 'sched-1',
+      user: 'user-1',
+      name: 'Morning briefing',
+      prompt: 'Summarize updates',
+      agent_id: 'agent-1',
+      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      timezone: 'UTC',
+      target: 'new',
+      enabled: true,
+      runCount: 2,
+      failureCount: 0,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+  ],
+]);
+
+const scheduleRuns: TScheduleRunEntry[] = [
+  {
+    id: 'run-ok',
+    scheduleId: 'sched-1',
+    scheduledFor: '2026-12-05T08:00:00Z',
+    firedAt: '2026-12-05T08:00:02Z',
+    status: 'success',
+    conversationId: 'convo-1',
+  },
+  {
+    id: 'run-fail',
+    scheduleId: 'sched-deleted',
+    scheduledFor: '2026-12-05T07:00:00Z',
+    firedAt: '2026-12-05T07:00:01Z',
+    status: 'error',
+  },
+];
+
+const eventEntries: EventActivity[] = [
+  {
+    id: 'evt-1',
+    type: 'github.pull_request_review.submitted',
+    receivedAt: '2026-12-05T09:00:00Z',
+    label: 'acme/app#42',
+    url: 'https://github.com/acme/app/pull/42',
+    actor: 'alice',
+    outcome: 'queued',
+    subscription: 'sub-1',
+    agentId: 'agent-2',
+    run: {
+      status: 'success',
+      conversationId: 'convo-2',
+      reply: { status: 'sent' },
+    },
+  },
+  {
+    id: 'evt-2',
+    type: 'linear.issue.create',
+    receivedAt: '2026-12-05T06:00:00Z',
+    label: 'ENG-12',
+    outcome: 'skipped',
+    reason: 'condition',
+    rule: 1,
+    subscription: 'sub-2',
+    agentId: 'agent-2',
+  },
+];
+
+describe('activityRows', () => {
+  it('parses provider prefixes safely', () => {
+    expect(providerFromEventType('github.issues.opened')).toBe('github');
+    expect(providerFromEventType('linear.issue.create')).toBe('linear');
+    expect(providerFromEventType('webhook.custom')).toBe('webhook');
+    expect(providerFromEventType('unknown.event')).toBeUndefined();
+  });
+
+  it('merges schedule runs and event entries newest-first with status buckets and notes', () => {
+    const rows = buildActivityRows({
+      scheduleRuns,
+      schedulesById,
+      eventEntries,
+      nameOf: (id) => (id === 'agent-1' ? 'Daily Digest' : 'PR Reviewer'),
+      localize,
+    });
+
+    expect(rows.map((r) => r.id)).toEqual([
+      'event:evt-1',
+      'schedule:run-ok',
+      'schedule:run-fail',
+      'event:evt-2',
+    ]);
+    expect(rows[0]).toMatchObject({
+      automationKey: 'event:sub-1',
+      provider: 'github',
+      bucket: 'success',
+      tone: 'success',
+      conversationId: 'convo-2',
+      url: 'https://github.com/acme/app/pull/42',
+      linkLabel: 'acme/app#42',
+    });
+    expect(rows[1]).toMatchObject({
+      automationKey: 'schedule:sched-1',
+      name: 'Morning briefing',
+      bucket: 'success',
+      conversationId: 'convo-1',
+    });
+    expect(rows[2]).toMatchObject({
+      name: 'com_ui_automations_schedule_deleted',
+      bucket: 'failed',
+      tone: 'error',
+      conversationId: undefined,
+    });
+    expect(rows[3]).toMatchObject({
+      provider: 'linear',
+      bucket: 'skipped',
+      tone: 'warning',
+      extraNote: 'com_ui_events_activity_rule:{"0":2}',
+    });
+  });
+
+  it('labels manual activity without a provider and distinguishes an unconfirmed start', () => {
+    const [row] = buildActivityRows({
+      scheduleRuns: [],
+      schedulesById,
+      nameOf: () => 'Agent',
+      localize,
+      eventEntries: [
+        {
+          id: 'manual',
+          type: 'subscription.manual',
+          receivedAt: '2026-12-06T00:00:00Z',
+          outcome: 'failed',
+          reason: 'manual_unconfirmed',
+          subscription: 'sub-1',
+        },
+      ],
+    });
+    expect(row).toMatchObject({
+      name: 'com_ui_events_manual_activity',
+      provider: undefined,
+      statusLabel: 'com_ui_events_manual_start_unconfirmed',
+      automationKey: 'event:sub-1',
+      bucket: 'failed',
+      url: undefined,
+      conversationId: undefined,
+    });
+  });
+
+  it('filters by result bucket and automation key (qualified or bare)', () => {
+    const rows = buildActivityRows({
+      scheduleRuns,
+      schedulesById,
+      eventEntries,
+      nameOf: () => 'Agent',
+      localize,
+    });
+
+    expect(filterActivityRows(rows, 'failed', 'all').map((r) => r.id)).toEqual([
+      'schedule:run-fail',
+    ]);
+    expect(filterActivityRows(rows, 'skipped', 'all').map((r) => r.id)).toEqual(['event:evt-2']);
+    expect(filterActivityRows(rows, 'all', 'schedule:sched-1').map((r) => r.id)).toEqual([
+      'schedule:run-ok',
+    ]);
+    expect(filterActivityRows(rows, 'all', 'sub-1').map((r) => r.id)).toEqual(['event:evt-1']);
+  });
+});

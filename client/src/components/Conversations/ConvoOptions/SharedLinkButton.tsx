@@ -83,6 +83,7 @@ export default function SharedLinkButton({
   sharedLink,
   setSharedLink,
   snapshotFiles,
+  includeArtifacts,
 }: {
   share: TSharedLinkGetResponse | undefined;
   conversationId: string;
@@ -94,6 +95,7 @@ export default function SharedLinkButton({
   sharedLink: string;
   setSharedLink: (sharedLink: string) => void;
   snapshotFiles?: boolean;
+  includeArtifacts?: boolean;
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -165,7 +167,12 @@ export default function SharedLinkButton({
     setIsPublishing(true);
     try {
       const updateShare = await publishWithTailRetry(resolvePublicationTarget, (resolvedTargetId) =>
-        mutateAsync({ shareId, targetMessageId: resolvedTargetId, snapshotFiles }),
+        mutateAsync({
+          shareId,
+          targetMessageId: resolvedTargetId,
+          snapshotFiles,
+          includeArtifacts,
+        }),
       );
       setRefreshAnimationId((animationId) => animationId + 1);
       setSharedLink(generateShareLink(updateShare.shareId));
@@ -186,7 +193,12 @@ export default function SharedLinkButton({
     setIsPublishing(true);
     try {
       const share = await publishWithTailRetry(resolvePublicationTarget, (resolvedTargetId) =>
-        mutate({ conversationId, targetMessageId: resolvedTargetId, snapshotFiles }),
+        mutate({
+          conversationId,
+          targetMessageId: resolvedTargetId,
+          snapshotFiles,
+          includeArtifacts,
+        }),
       );
       setSharedLink(generateShareLink(share.shareId));
     } catch (error) {
@@ -402,6 +414,8 @@ export default function SharedLinkButton({
               <OGDialogTitle>{localize('com_ui_update_shared_link_confirm_title')}</OGDialogTitle>
               <OGDialogDescription>
                 {localize('com_ui_update_shared_link_confirm_description')}
+                {includeArtifacts === true &&
+                  ` ${localize('com_ui_share_artifacts_update_confirm')}`}
               </OGDialogDescription>
             </OGDialogHeader>
             <div className="flex justify-end gap-2 pt-4">

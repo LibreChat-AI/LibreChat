@@ -4,11 +4,14 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { HookCallback } from '@librechat/agents';
 import type { ExecutionPrincipal } from './principal';
 import {
+  isGranted,
+  grantExecution,
   asksEveryUse,
   createRunGrantExecution,
   narrowGrantedTools,
   collectApprovedToolCalls,
   withoutServers,
+  omittedSignInServers,
   bindRunGrantInvocation,
 } from './execution';
 import { SCHEDULE_TOOL_NOT_ALLOWED } from '~/schedules/authorization/subject';
@@ -469,6 +472,29 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
   expect(await decide(remembers.execution, 'set_memory')).toEqual({});
   expect(await decide(remembers.execution, 'delete_memory')).toEqual({});
   expect(await decide(f.execution, 'set_memory')).toEqual(refused);
+
+  // The Agent Builder marker allows its read tools, and no other name.
+  const builds = await executionFixture('invoke', readTool, undefined, {
+    tools: ['agent_builder', 'web_search'],
+    allowTools: ['agent_builder'],
+  });
+  expect(await decide(builds.execution, 'list_agents')).toEqual({});
+  expect(await decide(builds.execution, 'get_agent')).toEqual({});
+  expect(await decide(builds.execution, 'create_agent')).toEqual(refused);
+  expect(await decide(builds.execution, 'update_agent')).toEqual(refused);
+  expect(await decide(f.execution, 'get_agent')).toEqual(refused);
+
+  // So does the marker of the artifact tools.
+  const reads = await executionFixture('invoke', readTool, undefined, {
+    tools: ['artifact_tools', 'web_search'],
+    allowTools: ['artifact_tools'],
+  });
+  for (const name of ['read_artifact', 'list_artifacts', 'inspect_artifact', 'artifact_guide']) {
+    expect(await decide(reads.execution, name)).toEqual({});
+    expect(await decide(f.execution, name)).toEqual(refused);
+  }
+  expect(await decide(reads.execution, 'create_artifact')).toEqual(refused);
+  expect(await decide(reads.execution, 'update_artifact')).toEqual(refused);
 
   const without = await executionFixture('invoke', readTool, undefined, {
     tools: ['execute_code', 'web_search'],
@@ -1106,6 +1132,32 @@ describe('the tools a run loads under a grant', () => {
     ]);
   });
 
+  it('names the skipped servers an agent would need its owner to sign in for', async () => {
+    const without = {
+      skip: ['warehouse', 'notes'],
+      servers: ['warehouse', 'notes'],
+      signIn: ['warehouse'],
+    };
+    const bare = {};
+    const none = await executionFixture();
+    (none.storage.readRunGrant as jest.Mock).mockResolvedValueOnce(null);
+    await none.factory.attach(getMCPRequestContext(bare)!, none.identity, 'invoke', false, {
+      without,
+    });
+    const on = (req: object, ...keys: string[]) => omittedSignInServers(req, 'root', keys);
+    expect(on(bare, 'query_mcp_warehouse', 'search_mcp_notes')).toEqual(['warehouse']);
+    expect(on(bare, 'search_mcp_notes', 'web_search')).toEqual([]);
+    expect(on({}, 'query_mcp_warehouse')).toEqual([]);
+    // A server whose tools the owner left out of the grant is not mentioned.
+    const fixture = await executionFixture('invoke', readTool, undefined, { offered: ['export'] });
+    const req = {};
+    await fixture.factory.attach(getMCPRequestContext(req)!, fixture.identity, 'invoke', false, {
+      without,
+    });
+    expect(on(req, 'query_mcp_warehouse')).toEqual(['warehouse']);
+    expect(on(req, 'export_mcp_warehouse')).toEqual([]);
+  });
+
   it('drops every key on a skipped server, by its name and by its normalized name', () => {
     const keys = [
       'search_mcp_Notion',
@@ -1185,6 +1237,25 @@ describe('a tool the owner approves call by call', () => {
     expect(asks(['other_name', 'query_mcp_warehouse'])).toBe(true);
     expect(asks(['export_mcp_warehouse'])).toBe(false);
     expect(asksEveryUse(undefined)(['query_mcp_warehouse'])).toBe(false);
+  });
+
+  it('says a request runs under a grant only once its subject holds a saved one', async () => {
+    const fixture = await executionFixture();
+    const none = {};
+    const { snapshot } = fixture;
+    jest.mocked(fixture.storage.readRunGrant).mockResolvedValueOnce({
+      ...structuredClone(snapshot),
+      enrollment: null,
+    });
+    await fixture.factory.attach(getMCPRequestContext(none)!, fixture.identity, 'invoke');
+    const granted = {};
+    await fixture.factory.attach(getMCPRequestContext(granted)!, fixture.identity, 'invoke');
+
+    expect(grantExecution(getMCPRequestContext(none))?.enrolled).toBe(false);
+    expect(isGranted(none)).toBe(false);
+    expect(isGranted(granted)).toBe(true);
+    expect(isGranted({})).toBe(false);
+    expect(isGranted(undefined)).toBe(false);
   });
 
   it('runs the call the owner approved, and only that call', async () => {

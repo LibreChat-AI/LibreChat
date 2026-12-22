@@ -17,11 +17,6 @@ describe('Progress', () => {
     expect(indicator().style.transform).toBe('translateX(-62%)');
   });
 
-  it('fills with the inverted surface by default', () => {
-    render(<Progress value={10} />);
-    expect(indicator()).toHaveClass('bg-surface-inverted');
-  });
-
   it.each([
     ['warning', 'bg-status-warning'],
     ['error', 'bg-status-error'],

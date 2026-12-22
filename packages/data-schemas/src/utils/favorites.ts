@@ -1,4 +1,4 @@
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type { IAgent } from '~/types';
 import logger from '~/config/winston';
 
@@ -38,7 +38,7 @@ function tenantScope(tenantId: string | null | undefined): Record<string, unknow
  */
 async function invalidateCounts(
   Agent: Model<IAgent>,
-  filter: FilterQuery<IAgent>,
+  filter: QueryFilter<IAgent>,
   failure: unknown,
 ): Promise<void> {
   try {

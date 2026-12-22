@@ -56,6 +56,16 @@ describe('getMCPReinitializeErrorMessage', () => {
     });
   });
 
+  it('points to the saved credentials when the server refused them', () => {
+    const message = getMCPReinitializeErrorMessage(
+      createResponse({ failureReason: 'credentials_rejected' }),
+      localize,
+    );
+
+    expect(message).toBe('com_ui_mcp_credentials_rejected');
+    expect(localize).toHaveBeenCalledWith('com_ui_mcp_credentials_rejected', { 0: 'ClickHouse' });
+  });
+
   it('uses the localized fallback instead of exposing unknown backend messages', () => {
     const message = getMCPReinitializeErrorMessage(createResponse(), localize);
 

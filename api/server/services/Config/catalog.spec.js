@@ -36,8 +36,6 @@ const ENV_KEYS = [
   'GOOGLE_MODELS',
   'BEDROCK_AWS_MODELS',
   'AZURE_OPENAI_MODELS',
-  'ASSISTANTS_MODELS',
-  'ASSISTANTS_BASE_URL',
   'ENDPOINTS',
 ];
 
@@ -77,7 +75,6 @@ const providers = [
   'google',
   'vertexai',
   'azureOpenAI',
-  'assistants',
   'bedrock',
   'Ollama',
   'ollama',
@@ -101,7 +98,6 @@ const variants = [
       GOOGLE_MODELS: 'env-gemini',
       BEDROCK_AWS_MODELS: 'env-bedrock',
       AZURE_OPENAI_MODELS: 'env-azure',
-      ASSISTANTS_MODELS: 'env-assistant',
     },
     {
       openAI: ['env-gpt'],
@@ -109,7 +105,6 @@ const variants = [
       google: ['env-gemini'],
       bedrock: ['env-bedrock'],
       azureOpenAI: ['env-azure'],
-      assistants: ['env-assistant'],
     },
   ],
   [
@@ -225,11 +220,4 @@ describe('per-endpoint model catalog against the full catalog, with the real loa
       expect(scoped).toEqual(full);
     },
   );
-
-  it('is not reproduced for Azure Assistants without assistantModels, which keeps the Assistants middleware on the full catalog', async () => {
-    const full = await service.loadModels(requestFor({}));
-    const entry = await service.getEndpointModelsConfig(requestFor({}), 'azureAssistants');
-
-    expect(lookup(entry, 'azureAssistants')).not.toEqual(lookup(full, 'azureAssistants'));
-  });
 });

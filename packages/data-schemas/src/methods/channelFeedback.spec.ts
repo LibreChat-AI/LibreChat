@@ -10,7 +10,6 @@ import {
 } from './responseScope';
 import { createChannelFeedbackStorage, ChannelFeedbackAuthorityError } from './channelFeedback';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
-import { waitForPause } from './test-helpers';
 import { createModels } from '~/models';
 import { createMethods } from './index';
 
@@ -291,38 +290,21 @@ it('deletes channel feedback only after closing its canonical admission fence', 
     await assertRetired();
   }));
 
-it('serializes accepted projection against erasure and cannot recreate data on a delayed retry', () =>
+it('refuses a projection whose conversation is deleted meanwhile, without waiting for it', () =>
   scope(async () => {
     await storage.putChannelReply(mapping);
-    let enter!: () => void;
-    let release!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      enter = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const write = storage.withAuthority(mapping, async (active) => {
-      await active.ensureChannelFeedback(ledger());
-      enter();
-      await gate;
-      await active.admitChannelFeedbackEvent(event());
-    });
-    await waitForPause(entered, write);
-    const erase = (async () => {
-      await closeResponseScopes(mongoose, { userId, tenantId }, [mapping.conversationId]);
-      await eraseResponseRecords(mongoose, { userId, tenantId }, [mapping.conversationId]);
-    })();
-    const drained = Promise.allSettled([write, erase]);
-    release();
-    await drained;
-    await write;
-    await erase;
-    expect(await storage.isAuthorityCurrent(mapping)).toBe(false);
+    await expect(
+      storage.withAuthority(mapping, async (active) => {
+        await active.ensureChannelFeedback(ledger());
+        await closeResponseScopes(mongoose, { userId, tenantId }, [mapping.conversationId]);
+        await eraseResponseRecords(mongoose, { userId, tenantId }, [mapping.conversationId]);
+        await active.admitChannelFeedbackEvent(event());
+      }),
+    ).rejects.toBeInstanceOf(ChannelFeedbackAuthorityError);
     await assertRetired();
   }));
 
-it('rolls back a projection whose retained message expires before transaction completion', () =>
+it('removes a projection whose retained message expires before it is done', () =>
   scope(async () => {
     const expiresAt = Date.now() + 60000;
     await mongoose.models.Message.updateOne(

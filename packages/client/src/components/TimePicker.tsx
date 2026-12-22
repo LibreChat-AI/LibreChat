@@ -4,6 +4,7 @@ import { Root, Trigger, Content, Portal } from '@radix-ui/react-popover';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { fieldControl } from './Field';
 import { cn } from '~/utils';
+import Radio from './Radio';
 
 const HOURS_24 = Array.from({ length: 24 }, (_, value) => value);
 const HOURS_12 = Array.from({ length: 12 }, (_, index) => (index === 0 ? 12 : index));
@@ -68,11 +69,22 @@ export function TimeColumn({
   }, []);
 
   const focusValue = (value: number) => {
-    const node = listRef.current?.querySelector<HTMLButtonElement>(`[data-value="${value}"]`);
-    node?.focus();
-    // Optional call: scrolling is an enhancement, and not every environment
-    // rendering this (jsdom, older embedded webviews) implements it.
-    node?.scrollIntoView?.({ block: 'nearest' });
+    const list = listRef.current;
+    const node = list?.querySelector<HTMLButtonElement>(`[data-value="${value}"]`);
+    if (!list || !node) {
+      return;
+    }
+    node.focus({ preventScroll: true });
+    const top = node.offsetTop;
+    const bottom = top + node.offsetHeight;
+    if (top < list.scrollTop || bottom > list.scrollTop + list.clientHeight) {
+      list.scrollTo?.({
+        top: top - (list.clientHeight - node.offsetHeight) / 2,
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+          ? 'instant'
+          : 'smooth',
+      });
+    }
   };
 
   const handleKeyDown = (event: KeyboardEvent, index: number) => {
@@ -104,7 +116,7 @@ export function TimeColumn({
         aria-label={label}
         // `relative` so the selected row's `offsetTop` is measured against this
         // column and not whatever positioned ancestor the popover happens to have.
-        className="border-border-light relative max-h-52 overflow-y-auto rounded-lg border p-1"
+        className="border-border-light relative max-h-52 overflow-y-auto overscroll-contain rounded-lg border p-1"
       >
         {values.map((value, index) => {
           const isSelected = value === selected;
@@ -248,7 +260,7 @@ export interface TimePickerProps {
 }
 
 /**
- * Hour, minute and (where the locale uses one) meridiem columns behind a single
+ * Hour and minute columns with an optional AM/PM switch behind a single
  * trigger. Replaces `<input type="time">`, whose rendering the browser owns and
  * which cannot be brought in line with the rest of the form.
  */
@@ -300,19 +312,21 @@ export default function TimePicker({
           format={pad}
           onSelect={(value) => onChange({ hour, minute: value })}
         />
-        {hour12 && (
-          <TimeColumn
-            label={labels.meridiem}
-            values={[0, 1]}
-            selected={isPm ? 1 : 0}
-            format={(value) => (value === 1 ? labels.pm : labels.am)}
-            onSelect={(value) => {
-              const base = hour % 12;
-              onChange({ hour: value === 1 ? base + 12 : base, minute });
-            }}
-          />
-        )}
       </div>
+      {hour12 && (
+        <Radio
+          fullWidth
+          tone="raised"
+          className="mt-2 h-10"
+          aria-label={labels.meridiem}
+          options={[
+            { value: 'am', label: labels.am },
+            { value: 'pm', label: labels.pm },
+          ]}
+          value={isPm ? 'pm' : 'am'}
+          onChange={(value) => onChange({ hour: (hour % 12) + (value === 'pm' ? 12 : 0), minute })}
+        />
+      )}
     </PickerShell>
   );
 }

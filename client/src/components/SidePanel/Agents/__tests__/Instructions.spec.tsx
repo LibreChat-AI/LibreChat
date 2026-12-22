@@ -239,7 +239,9 @@ describe('Agent Instructions', () => {
     it('is visible in inline mode, beside the source toggle', () => {
       render(<InstructionsHarness instructionsSource="inline" />);
 
-      expect(screen.getByTestId('instructions-heading')).toHaveTextContent('com_ui_instructions');
+      const heading = screen.getByTestId('instructions-heading');
+      expect(heading.tagName).toBe('H3');
+      expect(heading).toHaveTextContent('com_ui_instructions');
       expect(
         screen.getByRole('radiogroup', { name: 'com_agents_instructions_source_toggle_aria' }),
       ).toBeInTheDocument();

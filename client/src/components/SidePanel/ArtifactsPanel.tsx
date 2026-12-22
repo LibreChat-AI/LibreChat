@@ -2,6 +2,7 @@ import { useEffect, memo } from 'react';
 import { usePanelRef } from 'react-resizable-panels';
 import { ResizableHandleAlt, ResizablePanel } from '@librechat/client';
 import useDirection from '~/hooks/Nav/useDirection';
+import { PanelTransition } from '~/components/ui';
 
 interface ArtifactsPanelProps {
   panel: React.ReactNode | null;
@@ -54,7 +55,13 @@ const ArtifactsPanel = memo(function ArtifactsPanel({
         id="artifacts-panel"
         dir={direction}
       >
-        <div className="h-full min-w-[min(25rem,100%)] overflow-hidden">{panel}</div>
+        <PanelTransition
+          id="pane"
+          from="end"
+          className="h-full min-w-[min(25rem,100%)] overflow-hidden"
+        >
+          {panel}
+        </PanelTransition>
       </ResizablePanel>
       {reversed && handle}
     </>

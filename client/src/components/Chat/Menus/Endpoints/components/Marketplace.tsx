@@ -1,6 +1,7 @@
-import { LayoutGrid } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { SectionIcons } from '@librechat/client';
 import type { LocalizeFunction } from '~/common';
+import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import { cn } from '~/utils';
 
@@ -35,7 +36,7 @@ export default function MarketplaceItem({
 
   return (
     <MenuItem
-      onClick={() => navigate('/agents')}
+      onClick={() => navigate(MARKETPLACE_PATH)}
       aria-label={label}
       aria-posinset={posInSet}
       aria-setsize={setSize}
@@ -47,7 +48,7 @@ export default function MarketplaceItem({
     >
       <div className="flex w-full min-w-0 items-center gap-2 px-1 py-1">
         <div className="flex h-5 w-5 shrink-0 items-center justify-center">
-          <LayoutGrid className="text-text-primary h-5 w-5" aria-hidden="true" />
+          <SectionIcons.marketplace className="text-text-primary h-5 w-5" aria-hidden="true" />
         </div>
         <span className="truncate text-start">{label}</span>
       </div>

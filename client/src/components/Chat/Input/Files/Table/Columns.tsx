@@ -1,15 +1,15 @@
-import { useMemo, useRef } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { FileIcon, Checkbox, TooltipAnchor } from '@librechat/client';
 import { ImagePreview, getFileType } from '@librechat/chat/components';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
-import { formatFileSize } from '~/utils';
+import { formatFileSize, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import { useLocalize } from '~/hooks';
 import { fileLabel } from './labels';
 
-function Filename({ file, detail }: { file: TFile; detail: string }) {
+const Filename = memo(function Filename({ file, detail }: { file: TFile; detail: string }) {
   const image = file.type?.startsWith('image/') ? file.preview || file.filepath : undefined;
   const failure = useMemo(() => atom<string | undefined>(undefined), []);
   const [failedImage, setFailedImage] = useAtom(failure);
@@ -17,25 +17,34 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
   const extension = index > 0 && index < file.filename.length - 1 ? file.filename.slice(index) : '';
   const stem = extension ? file.filename.slice(0, index) : file.filename;
   return (
-    <div className="flex min-w-0 items-center gap-3">
+    <div className="flex min-w-0 items-center gap-2 sm:gap-3">
       {image && image !== failedImage ? (
         <span className="shrink-0" onErrorCapture={() => setFailedImage(image)}>
-          <ImagePreview url={image} alt={file.filename} className="size-9 shrink-0" />
+          <ImagePreview url={image} alt={file.filename} className="size-7 shrink-0 sm:size-9" />
         </span>
       ) : (
-        <FileIcon fileType={getFileType(file.type || 'application/octet-stream')} />
+        <span className="shrink-0 max-sm:[&_svg]:size-7">
+          <FileIcon fileType={getFileType(file.type || 'application/octet-stream')} />
+        </span>
       )}
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <TooltipAnchor
           description={file.filename}
+          showOnHover={showTooltipOnOverflow}
+          onFocusVisible={suppressUnclippedFocusTooltip}
           render={
             <span
               tabIndex={0}
               aria-label={file.filename}
-              className="flex max-w-full items-baseline"
+              dir="auto"
+              className="flex w-fit max-w-full items-baseline"
             >
-              <span className="truncate">{stem}</span>
-              <span className="max-w-[45%] shrink-0 truncate">{extension}</span>
+              <span className="truncate [unicode-bidi:isolate]">{stem}</span>
+              {extension && (
+                <span className="max-w-[45%] shrink-0 truncate [unicode-bidi:isolate]">
+                  {extension}
+                </span>
+              )}
             </span>
           }
         />
@@ -43,7 +52,7 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
       </div>
     </div>
   );
-}
+});
 
 export type RowToggleHandler = (
   rowIndex: number,
@@ -74,7 +83,7 @@ export function useColumns(
     return [
       {
         id: 'select',
-        size: 44,
+        size: narrow ? 32 : 44,
         enableSorting: false,
         header: ({ table }) => {
           const hasRows = table.getRowModel().rows.length > 0;
@@ -156,9 +165,7 @@ export function useColumns(
         id: 'actions',
         enableSorting: false,
         header: () => (
-          <span className={narrow ? 'sr-only' : undefined}>
-            {localize('com_assistants_actions')}
-          </span>
+          <span className={narrow ? 'sr-only' : undefined}>{localize('com_files_actions')}</span>
         ),
       },
       {

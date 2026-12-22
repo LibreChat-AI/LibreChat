@@ -371,9 +371,7 @@ test.describe('passkeys', () => {
     await signInWithPasskey(page);
 
     await expect(page).toHaveURL(/\/login\/2fa\?tempToken=/, { timeout: 15000 });
-    await expect(
-      page.getByText('Check your preferred one-time password application for a code'),
-    ).toBeVisible();
+    await expect(page.getByText('From your authenticator app.')).toBeVisible();
     await expect(page.getByTestId('nav-user')).toHaveCount(0);
   });
 

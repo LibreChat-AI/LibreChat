@@ -3,20 +3,23 @@ import {
   ContentTypes,
   isOpaqueReasoning,
   readableReasoning,
+  resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type { Agents, TAttachment, PartMetadata, StoredContentPart } from 'librechat-data-provider';
 import type { TOptions } from 'i18next';
 import type { SpanOutcome, SpanSummary } from '../../../core/parts/outcome';
 import type { ToolFriendlyNameKey } from '../../../core/parts/toolLabels';
+import type { ArtifactLineKey } from '../../../core/parts/exhibit';
 import {
   getBatchActivityLabelPart,
   getActivityLabelText,
 } from '../../../core/parts/activityLabels';
 import { getToolIconName, getToolMeta, summarizeSpan } from '../../../core/parts/outcome';
-import { CLEANUP_REGEX, INVALID_CITATION_REGEX } from '../../../core/markdown/citations';
+import { withoutArrivingMarkers, withoutMarkers } from '../../../core/markdown/markers';
 import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../../core/pending';
 import { getToolDisplayLabel, parseToolName } from '../../../core/parts/toolLabels';
 import { boundIntentLabel, getToolCallIntent } from '../../../react/parts/intent';
+import { artifactLine, isArtifactWriter } from '../../../core/parts/exhibit';
 import { getSubmittedAskAnswer } from '../../../core/parts/questions';
 import { firstErrorLine } from '../../../core/parts/output';
 import { ASK_USER_QUESTION } from '../../../core/ask';
@@ -54,10 +57,12 @@ export type LiveActivity = {
 /** Every key a live header can say, so the host's typed `localize` fits. */
 type LiveActivityKey =
   | ToolFriendlyNameKey
-  | 'com_assistants_completed_function'
-  | 'com_assistants_preparing_action'
-  | 'com_assistants_running_action'
-  | 'com_assistants_running_var'
+  | ArtifactLineKey
+  | 'com_ui_exhibit_untitled'
+  | 'com_ui_completed_function'
+  | 'com_ui_preparing_action'
+  | 'com_ui_running_action'
+  | 'com_ui_running_var'
   | 'com_ui_background_finished'
   | 'com_ui_background_running'
   | 'com_ui_background_tasks_checked'
@@ -78,7 +83,7 @@ type LiveToolCall = Agents.ToolCall & { subagent_content?: StoredContentPart[] }
 
 /**
  * The agents-shaped call — the only variant a live header can name. The
- * legacy Assistants variants (code interpreter, retrieval, function) carry no
+ * historical tool variants (code interpreter, retrieval, function) carry no
  * top-level `args`; a span made only of those is left unfolded.
  */
 export const getStandardToolCall = (part: StoredContentPart): LiveToolCall | undefined => {
@@ -86,7 +91,10 @@ export const getStandardToolCall = (part: StoredContentPart): LiveToolCall | und
     return undefined;
   }
   const toolCall = part[ContentTypes.TOOL_CALL];
-  return toolCall != null && 'args' in toolCall ? (toolCall as LiveToolCall) : undefined;
+  /** A dispatcher call is named and counted as the tool it ran. */
+  return toolCall != null && 'args' in toolCall
+    ? resolveDisplayToolCall(toolCall as LiveToolCall)
+    : undefined;
 };
 
 /**
@@ -156,11 +164,17 @@ function toolCallLine(
       generic: false,
     };
   }
+  /** Ahead of the preparation line: the arguments are the artifact, so they are the whole wait. */
+  if (isArtifactWriter(toolCall.name)) {
+    const line = artifactLine(toolCall.name, toolCall.args, toolCall.output);
+    const title = line.title ?? localize('com_ui_exhibit_untitled');
+    return { text: intent ?? localize(line.key, { 0: title }), generic: false };
+  }
   if (meta?.preparing === true) {
     return {
       text: label
         ? localize('com_ui_tool_preparing', { 0: label })
-        : localize('com_assistants_preparing_action'),
+        : localize('com_ui_preparing_action'),
       generic: true,
     };
   }
@@ -178,13 +192,12 @@ function toolCallLine(
     };
   }
   if (!label) {
-    return { text: localize('com_assistants_running_action'), generic: true };
+    return { text: localize('com_ui_running_action'), generic: true };
   }
   return {
-    text: localize(
-      meta?.hasOutput === true ? 'com_assistants_completed_function' : 'com_assistants_running_var',
-      { 0: label },
-    ),
+    text: localize(meta?.hasOutput === true ? 'com_ui_completed_function' : 'com_ui_running_var', {
+      0: label,
+    }),
     generic: true,
   };
 }
@@ -236,13 +249,8 @@ function lastReasoningSentence(reasoning: string): string | undefined {
     .replace(/^\s*<think>\s*/, '')
     .replace(/\s*<\/think>\s*$/, '');
   /** Anchors sit right after the mark they cite, so they are removed before
-   *  the marks are read. Every anchor opens with a marker character, so a
-   *  thought without one skips both passes. */
-  const tail = (
-    text.search(CLEANUP_REGEX) === -1
-      ? text
-      : text.replace(INVALID_CITATION_REGEX, '').replace(CLEANUP_REGEX, '')
-  ).trimEnd();
+   *  the marks are read. */
+  const tail = withoutMarkers(text).trimEnd();
   if (!tail) {
     return undefined;
   }
@@ -417,7 +425,7 @@ function newestLine(
        *  leaving it unnamed would hold a stale call on screen while new prose
        *  piles up behind the disclosure. */
       const value = typeof part.text === 'string' ? part.text : (part.text?.value ?? '');
-      const commentary = preferLabels ? undefined : boundIntentLabel(value);
+      const commentary = preferLabels ? undefined : boundIntentLabel(withoutArrivingMarkers(value));
       if (commentary != null) {
         return { text: commentary, source: `text:${position}`, comboCount: 1 };
       }

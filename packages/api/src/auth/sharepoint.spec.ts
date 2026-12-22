@@ -1,4 +1,5 @@
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { Agent, ProxyAgent, Response } from 'undici';
 import type { OpenIDUser } from './openid/types';
@@ -29,6 +30,7 @@ function setup(options = config, sessionBacked = false) {
     .mockResolvedValue({ access_token: 'opaque-graph-token', expires_in: 60 });
   const assertGeneration = jest.fn().mockResolvedValue(undefined);
   const log = jest.fn();
+  const warn = jest.fn();
   const clear = jest.fn();
   const getConfig = jest.fn().mockResolvedValue(undefined);
   const authorize = jest.fn().mockResolvedValue(undefined);
@@ -48,10 +50,23 @@ function setup(options = config, sessionBacked = false) {
     clear,
     getConfig,
     log,
+    warn,
     proxy: getProxyDispatcherForUrl,
     request: fetch,
   });
   const app = express();
+  app.get('/api/auth/graph-token', (req, res) => {
+    void handlers.picker(
+      {
+        query: req.query,
+        user,
+        session: sessionBacked
+          ? { openidTokens: { accessToken: 'upstream-assertion' } }
+          : undefined,
+      },
+      res,
+    );
+  });
   app.get('/api/auth/sharepoint-download', (req, res) => {
     void handlers.download(
       {
@@ -72,6 +87,7 @@ function setup(options = config, sessionBacked = false) {
     authorize,
     getConfig,
     log,
+    warn,
     clear,
   };
 }
@@ -219,5 +235,74 @@ describe('SharePoint download', () => {
     expect(response.text).not.toContain('private file');
     expect(response.headers).not.toHaveProperty('content-disposition');
     expect(clear).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SharePoint picker', () => {
+  const pickerEndpoint = '/api/auth/graph-token';
+  const sharePointAud = '00000003-0000-0ff1-ce00-000000000000';
+
+  it('accepts a SharePoint token carrying the configured scope plus extra read-only scopes', async () => {
+    const { client, exchange, warn } = setup();
+    const token = jwt.sign(
+      {
+        aud: sharePointAud,
+        scp: 'AllSites.Read Files.Read.All Group.Read.All GroupMember.Read.All People.Read User.Read User.ReadBasic.All',
+      },
+      'test-key',
+    );
+    exchange.mockResolvedValueOnce({ access_token: token, expires_in: 3600 });
+
+    const response = await client
+      .get(pickerEndpoint)
+      .query({ scopes: config.pickerScope })
+      .expect(200);
+    expect(response.body).toEqual({
+      access_token: token,
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: config.pickerScope,
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['AllSites.Read AllSites.Write', ['AllSites.Write']],
+    ['AllSites.Read Files.ReadWrite.All', ['Files.ReadWrite.All']],
+    ['AllSites.Read AllSites.Manage', ['AllSites.Manage']],
+    ['AllSites.Read AllSites.FullControl', ['AllSites.FullControl']],
+    ['AllSites.Read Sites.Selected', ['Sites.Selected']],
+    ['AllSites.Read Write.Read', ['Write.Read']],
+  ])(
+    'withholds picker token with disallowed scope %s and logs only reason and unexpected scope names',
+    async (scp, unexpectedScopes) => {
+      const { client, exchange, warn } = setup();
+      const token = jwt.sign({ aud: sharePointAud, scp, sub: 'secret-subject' }, 'test-key');
+      exchange.mockResolvedValueOnce({ access_token: token, expires_in: 3600 });
+
+      const response = await client
+        .get(pickerEndpoint)
+        .query({ scopes: config.pickerScope })
+        .expect(403);
+      expect(response.body).toEqual({
+        message: 'Entra did not issue the configured SharePoint picker permissions',
+      });
+      expect(warn).toHaveBeenCalledWith({
+        reason: 'disallowed_scopes',
+        unexpectedScopes,
+      });
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain(token);
+      expect(logged).not.toContain('secret-subject');
+    },
+  );
+
+  it('withholds a read-only token that omits the configured picker scope', async () => {
+    const { client, exchange, warn } = setup();
+    const token = jwt.sign({ aud: sharePointAud, scp: 'MyFiles.Read User.Read' }, 'test-key');
+    exchange.mockResolvedValueOnce({ access_token: token, expires_in: 3600 });
+
+    await client.get(pickerEndpoint).query({ scopes: config.pickerScope }).expect(403);
+    expect(warn).toHaveBeenCalledWith({ reason: 'missing_configured_scopes' });
   });
 });

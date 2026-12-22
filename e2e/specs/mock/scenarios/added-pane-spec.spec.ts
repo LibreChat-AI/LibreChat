@@ -1,5 +1,3 @@
-import { resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
@@ -8,7 +6,6 @@ import {
   selectMockEndpoint,
   sendMessage,
 } from '../helpers';
-import { inOneProject, repoRoot } from './lint.helpers';
 
 /**
  * A second conversation pane on a model spec runs with that spec's preset, as the main pane does:
@@ -55,113 +52,5 @@ test.describe('added pane model spec', () => {
       timeout: 30_000,
     });
     await expect(messagesView(page).getByText(FAILED)).toHaveCount(1);
-  });
-});
-
-type JestAssertion = { fullName: string; status: string };
-type JestReport = { testResults: { assertionResults: JestAssertion[] }[] };
-
-const SPECS = [
-  'src/agents/__tests__/added.spec.ts',
-  'src/agents/__tests__/added.tools.spec.ts',
-  'src/protection/adapters/chat.spec.ts',
-  'src/middleware/openid.spec.ts',
-];
-const JEST = resolve(repoRoot, 'node_modules/.bin/jest');
-
-let report: JestAssertion[] | undefined;
-
-/**
- * Runs the server specs once per worker and keeps every verdict they report. The rules below
- * depend on process-wide settings (`modelSpecs.enforce`, content filters, an OpenID session) the
- * shared harness cannot vary per test. The run is bounded on its own, since a synchronous child
- * blocks the test timeout, and a nonzero exit fails the scenario even when every assertion passed.
- */
-function serverResults(): JestAssertion[] {
-  if (report) {
-    return report;
-  }
-  const result = spawnSync(JEST, [...SPECS, '--json', '--maxWorkers=1'], {
-    cwd: resolve(repoRoot, 'packages/api'),
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 150_000,
-  });
-  const stdout = result.stdout ?? '';
-  const output = `${stdout}${result.stderr ?? ''}`;
-  if (result.error || result.status !== 0) {
-    throw new Error(`jest did not pass (${result.error?.message ?? result.status}):\n${output}`);
-  }
-  const start = stdout.indexOf('{');
-  if (start === -1) {
-    throw new Error(`jest printed no JSON report:\n${output}`);
-  }
-  const parsed = JSON.parse(stdout.slice(start)) as JestReport;
-  report = parsed.testResults.flatMap((file) => file.assertionResults);
-  return report;
-}
-
-const expectPassed = (fullName: string) => {
-  const assertion = serverResults().find((entry) => entry.fullName === fullName);
-  expect(assertion, `no server spec named "${fullName}"`).toBeDefined();
-  expect(assertion?.status).toBe('passed');
-};
-
-const LOADER = 'loadAddedAgent model spec preset';
-
-test.describe('added pane model spec rules on the server', () => {
-  test.beforeEach(() => {
-    inOneProject();
-    test.setTimeout(180_000);
-  });
-
-  test('a second pane keeps the model settings it was sent with @scenario:added-pane-keeps-its-own-model-settings', () => {
-    expectPassed(
-      `${LOADER} keeps the provider settings the pane carries beside an ephemeral primary`,
-    );
-    expectPassed(
-      `${LOADER} keeps the provider settings the pane carries beside a saved primary agent`,
-    );
-    expectPassed(`${LOADER} keeps the pane's own prompt over its spec's without enforcement`);
-    expectPassed(`${LOADER} parses a pane stored without its endpoint type as its custom endpoint`);
-    expectPassed(`${LOADER} parses a custom endpoint with the parameters of its provider`);
-  });
-
-  test('a pane on another spec resolves its own tools and shares explicit badges @scenario:added-pane-resolves-own-tools', () => {
-    const suite = 'an added pane on another spec';
-    expectPassed(`${suite} spec A pins a hidden server`);
-    expectPassed(`${suite} spec B pins a hidden server`);
-    expectPassed(`${suite} badge toggles still drive both panes`);
-  });
-
-  test('enforced model specs govern the second pane as they govern the main one @scenario:enforced-specs-govern-the-added-pane', () => {
-    expectPassed(`${LOADER} lets an enforced spec's preset replace what the pane sends`);
-    expectPassed(`${LOADER} refuses a spec for another endpoint`);
-    expectPassed(`${LOADER} refuses a spec for another endpoint when enforced`);
-    expectPassed(`${LOADER} refuses no spec when enforced`);
-    expectPassed(`${LOADER} refuses an unknown spec when enforced`);
-    expectPassed(
-      `${LOADER} under enforcement, loads an agent pane naming the agent its spec presets`,
-    );
-    expectPassed(
-      `${LOADER} under enforcement, loads an agent pane naming another agent than its spec presets`,
-    );
-    expectPassed(`${LOADER} under enforcement, loads an agent pane naming no spec`);
-  });
-
-  test("content filters inspect the second pane's own settings @scenario:content-filters-inspect-the-added-pane-settings", () => {
-    expectPassed(
-      "extractChatContent extracts the added conversation's own provider-bound settings",
-    );
-    expectPassed(
-      "extractChatContent blocks a filtered value in the added conversation's stop sequences",
-    );
-  });
-
-  test("the OpenID refresh before a turn covers the second pane's model @scenario:openid-refresh-covers-the-added-pane-model", () => {
-    expectPassed(`${LOADER} predicts the model it runs when specs are enforced`);
-    expectPassed(
-      'createOpenIDTokenRefresh refreshes for the model an enforced spec gives the added conversation',
-    );
   });
 });

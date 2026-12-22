@@ -1,16 +1,18 @@
-import { forwardRef, useState } from 'react';
+import { forwardRef, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ForwardRefExoticComponent,
   KeyboardEvent,
   ReactNode,
   Ref,
   RefAttributes,
+  TextareaHTMLAttributes,
 } from 'react';
 import type { SendAction } from './SendActions';
 import {
   composerSubmitClasses,
   composerSurfaceClasses,
   composerSurfaceShadow,
+  hasCoarsePointer,
 } from '~/utils/composer';
 import { TextareaAutosize } from './TextareaAutosize';
 import { SendActions } from './SendActions';
@@ -22,6 +24,12 @@ import { cn } from '~/utils';
  *  verdicts: `block` is "swallow it, do nothing", `newline` and `none` both
  *  leave the key to the field. */
 export type ComposerKeyVerdict = 'submit' | 'block' | 'newline' | 'none';
+
+/** What a list that follows the caret needs on the field it belongs to. */
+export type ComposerFieldAttributes = Pick<
+  TextareaHTMLAttributes<HTMLTextAreaElement>,
+  'onBlur' | 'onSelect' | 'aria-autocomplete' | 'aria-controls' | 'aria-activedescendant'
+>;
 
 export interface ComposerProps {
   value: string;
@@ -37,6 +45,7 @@ export interface ComposerProps {
   ariaLabel: string;
   placeholder?: string;
   disabled?: boolean;
+  readOnly?: boolean;
   maxLength?: number;
   minRows?: number;
   maxRows?: number;
@@ -69,6 +78,10 @@ export interface ComposerProps {
     event: KeyboardEvent<HTMLTextAreaElement>,
     isComposing: boolean,
   ) => ComposerKeyVerdict;
+  /** Further attributes for the text field, such as those of a list of suggestions. */
+  field?: ComposerFieldAttributes;
+  /** Floats above the surface, such as that list; it places itself against the surface. */
+  popover?: ReactNode;
   className?: string;
 }
 
@@ -110,6 +123,7 @@ const Composer: ForwardRefExoticComponent<
     ariaLabel,
     placeholder,
     disabled = false,
+    readOnly,
     maxLength,
     minRows = 1,
     maxRows = 6,
@@ -120,6 +134,8 @@ const Composer: ForwardRefExoticComponent<
     stopLabel,
     submitOnEnter = true,
     resolveKeyVerdict,
+    field,
+    popover,
     className,
   }: ComposerPropsWithStop,
   ref: Ref<HTMLTextAreaElement>,
@@ -128,6 +144,14 @@ const Composer: ForwardRefExoticComponent<
   /** Nothing to send and something to stop: main chat swaps the same slot
    *  rather than standing a second control beside it. */
   const showStop = onStop != null && value.trim() === '';
+  const surface = useRef<HTMLDivElement>(null);
+  /** Whether Stop has the focus. Its blur is not told when React removes it. */
+  const stopFocused = useRef(false);
+  useLayoutEffect(() => {
+    if (showStop || !stopFocused.current) return;
+    stopFocused.current = false;
+    if (!hasCoarsePointer()) surface.current?.querySelector('textarea')?.focus();
+  }, [showStop]);
   const offeredActions = canSubmit ? (submitActions ?? []) : [];
   const sendButton = (
     <button
@@ -175,14 +199,18 @@ const Composer: ForwardRefExoticComponent<
 
   return (
     <div
+      ref={surface}
       className={cn(
         'rounded-theme-surface-lg flex w-full flex-col gap-1.5 p-2.5',
         composerSurfaceClasses(),
         composerSurfaceShadow.within,
+        popover != null && 'relative',
         className,
       )}
     >
+      {popover}
       <TextareaAutosize
+        {...field}
         ref={ref}
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -195,6 +223,7 @@ const Composer: ForwardRefExoticComponent<
         minRows={minRows}
         maxRows={maxRows}
         disabled={disabled}
+        readOnly={readOnly}
         /** Main chat's own field metrics (`ChatForm`'s `baseClasses`), so the
          *  two composers stand the same height and their surfaces line up
          *  when this panel is open beside the thread. */
@@ -213,6 +242,8 @@ const Composer: ForwardRefExoticComponent<
                 type="button"
                 aria-label={stopLabel}
                 onClick={onStop}
+                onFocus={() => (stopFocused.current = true)}
+                onBlur={() => (stopFocused.current = false)}
                 data-testid="composer-stop-button"
                 className={CONTROL_CLASS}
               >

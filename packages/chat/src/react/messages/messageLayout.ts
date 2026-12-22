@@ -1,5 +1,7 @@
 const MESSAGE_SCROLL_CONTAINER_SELECTOR = '.scrollbar-gutter-stable';
-const MESSAGE_LAYOUT_RECONCILE_DURATION_MS = 350;
+/** Matches the tightened 200ms `EXPAND_TRANSITION` collapse plus one settle
+ *  frame for `transitionend`-driven lazy body unmount. */
+const MESSAGE_LAYOUT_RECONCILE_DURATION_MS = 240;
 
 function getNow(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();

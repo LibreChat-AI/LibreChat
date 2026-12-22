@@ -6,13 +6,11 @@ import {
   useEffect,
   forwardRef,
   useCallback,
-  RefAttributes,
   useLayoutEffect,
-  ForwardRefExoticComponent,
 } from 'react';
 import DOMPurify from 'dompurify';
 import * as Ariakit from '@ariakit/react';
-import { AnimatePresence, motion } from 'framer-motion';
+import type { RefAttributes, ForwardRefExoticComponent } from 'react';
 import type { FocusOutline } from './Focus';
 import { useDialogDepth, usePopoverZIndex } from './OriginalDialog';
 import { focusOutlineVariants } from './Focus';
@@ -30,6 +28,9 @@ interface TooltipAnchorProps extends Omit<Ariakit.TooltipAnchorProps, 'store'> {
   /** Overrides the popup's z-index, for anchors inside a host layer above the default. */
   zIndex?: number;
   side?: 'top' | 'bottom' | 'left' | 'right';
+  /** Off for an anchor whose own visible text already says what the tooltip would. The anchor
+   *  stays the same element, so it can switch back without remounting. */
+  enabled?: boolean;
 }
 
 type Sanitizer = ReturnType<typeof DOMPurify>;
@@ -102,6 +103,8 @@ type TooltipHandle = {
   hover: (anchor: HTMLElement) => void;
   /** Keyboard focus is on the anchor: show now. */
   focus: (anchor: HTMLElement) => void;
+  /** Focus left the anchor: drop any pending show and hide unless focus moved into the popup. */
+  blur: (relatedTarget: EventTarget | null) => void;
   /** The pointer left or pressed: drop a show that has not happened yet. */
   cancel: () => void;
 };
@@ -129,8 +132,8 @@ const TooltipPopup = memo(function TooltipPopup({
   onHidden: () => void;
 }) {
   const store = Ariakit.useTooltipStore({ placement: side, hideTimeout: 0 });
-  const mounted = Ariakit.useStoreState(store, (state) => state.mounted);
-  const placement = Ariakit.useStoreState(store, (state) => state.placement);
+  const open = Ariakit.useStoreState(store, (state) => state.open);
+  const currentPlacement = Ariakit.useStoreState(store, (state) => state.currentPlacement);
 
   /** `side` is physical; resolve it against the anchor's own direction so `right` stays the
    *  inline-end side in an RTL layout without every caller having to know. The selector re-runs
@@ -156,8 +159,9 @@ const TooltipPopup = memo(function TooltipPopup({
           return;
         }
         store.setAnchorElement(anchor);
-        /** Moving from one tooltip to the next shows it without the wait. */
+        /** Moving from one tooltip to the next shows it without the wait, and still enters. */
         if (active != null && active !== store) {
+          store.setState('animated', true);
           store.show();
           return;
         }
@@ -168,14 +172,29 @@ const TooltipPopup = memo(function TooltipPopup({
           if (!mouseMoving || !anchor.isConnected) {
             return;
           }
+          store.setState('animated', true);
           store.setAnchorElement(anchor);
           store.show();
           queueMicrotask(() => store.setDisclosureElement(anchor));
         }, showTimeout ?? timeout);
       },
       focus: (anchor) => {
+        store.setState('animated', true);
         store.setAnchorElement(anchor);
         store.show();
+      },
+      blur: (relatedTarget) => {
+        cancel();
+        const content = store.getState().contentElement;
+        if (relatedTarget instanceof Node && content?.contains(relatedTarget)) {
+          return;
+        }
+        store.setState('animated', false);
+        store.setState('animating', false);
+        store.hide();
+        if (active === store) {
+          active = null;
+        }
       },
       cancel,
     });
@@ -190,7 +209,7 @@ const TooltipPopup = memo(function TooltipPopup({
 
   const shown = useRef(false);
   useEffect(() => {
-    if (mounted) {
+    if (open) {
       shown.current = true;
       if (active != null && active !== store && !replacing.has(store)) {
         const previous = active;
@@ -213,7 +232,7 @@ const TooltipPopup = memo(function TooltipPopup({
       }
     }, store.getState().skipTimeout);
     return () => window.clearTimeout(id);
-  }, [mounted, store, onHidden]);
+  }, [open, store, onHidden]);
 
   /** Tooltips portal to body at z-150, which nested dialogs (z 200+) cover —
    * inside a dialog, borrow the popover's depth-aware z-index; outside, keep
@@ -239,53 +258,29 @@ const TooltipPopup = memo(function TooltipPopup({
     }
   }, [enableHTML, description]);
 
-  const { x, y } = useMemo(() => {
-    const dir = placement.split('-')[0];
-    switch (dir) {
-      case 'top':
-        return { x: 0, y: -8 };
-      case 'bottom':
-        return { x: 0, y: 8 };
-      case 'left':
-        return { x: -8, y: 0 };
-      case 'right':
-        return { x: 8, y: 0 };
-      default:
-        return { x: 0, y: 0 };
-    }
-  }, [placement]);
+  const currentSide = currentPlacement.split('-')[0];
 
   return (
-    <AnimatePresence>
-      {mounted === true && (
-        <Ariakit.Tooltip
-          store={store}
-          gutter={4}
-          alwaysVisible
-          portalElement={portalElement}
-          className="tooltip"
-          render={
-            <motion.div
-              style={resolvedZIndex != null ? { zIndex: resolvedZIndex } : undefined}
-              initial={{ opacity: 0, x, y }}
-              animate={{ opacity: 1, x: 0, y: 0 }}
-              exit={{ opacity: 0, x, y }}
-            />
-          }
-        >
-          <Ariakit.TooltipArrow />
-          {enableHTML ? (
-            <div
-              dangerouslySetInnerHTML={{
-                __html: sanitizedHTML,
-              }}
-            />
-          ) : (
-            description
-          )}
-        </Ariakit.Tooltip>
+    <Ariakit.Tooltip
+      store={store}
+      gutter={4}
+      unmountOnHide
+      portalElement={portalElement}
+      className="tooltip"
+      data-side={currentSide}
+      style={resolvedZIndex != null ? { zIndex: resolvedZIndex } : undefined}
+    >
+      <Ariakit.TooltipArrow />
+      {enableHTML ? (
+        <div
+          dangerouslySetInnerHTML={{
+            __html: sanitizedHTML,
+          }}
+        />
+      ) : (
+        description
       )}
-    </AnimatePresence>
+    </Ariakit.Tooltip>
   );
 });
 
@@ -294,6 +289,19 @@ function isDisabled(props: { disabled?: boolean; 'aria-disabled'?: boolean | 'tr
   return (
     props.disabled === true || props['aria-disabled'] === true || props['aria-disabled'] === 'true'
   );
+}
+
+/** Whether the anchor holds DOM focus or virtual focus via `aria-activedescendant`. */
+function hasAnchorFocus(element: HTMLElement): boolean {
+  const activeElement = element.ownerDocument.activeElement;
+  if (!activeElement) {
+    return false;
+  }
+  if (activeElement === element) {
+    return true;
+  }
+  const activeDescendant = activeElement.getAttribute('aria-activedescendant');
+  return Boolean(activeDescendant) && activeDescendant === element.id;
 }
 
 /**
@@ -320,6 +328,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
     onKeyDown,
     tabIndex,
     showOnHover = true,
+    enabled = true,
     onMouseEnter,
     onMouseMove,
     onMouseLeave,
@@ -351,13 +360,19 @@ export const TooltipAnchor: ForwardRefExoticComponent<
     if (next == null) {
       return;
     }
-    if (focusedAnchor && focusedAnchor.ownerDocument.activeElement === focusedAnchor) {
+    if (focusedAnchor && hasAnchorFocus(focusedAnchor)) {
       next.focus(focusedAnchor);
     }
     if (hoveredAnchor) {
       next.hover(hoveredAnchor);
     }
   }, []);
+  /** Switched off while a tooltip is pending or open: drop it rather than let it finish. */
+  useEffect(() => {
+    if (!enabled) {
+      handle.current?.blur(null);
+    }
+  }, [enabled]);
   const onHidden = useCallback(() => {
     entered.current = false;
   }, []);
@@ -408,7 +423,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
         }}
         onMouseMove={(event) => {
           onMouseMove?.(event);
-          if (disabled || event.defaultPrevented || !entered.current) {
+          if (disabled || !enabled || event.defaultPrevented || !entered.current) {
             return;
           }
           if (showOnHover === false || (typeof showOnHover === 'function' && !showOnHover(event))) {
@@ -432,7 +447,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
         }}
         onFocusVisible={(event) => {
           onFocusVisible?.(event);
-          if (event.defaultPrevented) {
+          if (!enabled || event.defaultPrevented) {
             return;
           }
           if (handle.current) {
@@ -449,6 +464,9 @@ export const TooltipAnchor: ForwardRefExoticComponent<
           }
           entered.current = false;
           focused.current = null;
+          if (event.target === event.currentTarget) {
+            handle.current?.blur(event.relatedTarget);
+          }
         }}
       />
       {used && (

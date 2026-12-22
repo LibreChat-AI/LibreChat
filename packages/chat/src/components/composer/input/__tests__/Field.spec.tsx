@@ -4,8 +4,8 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { ComposerFieldProps } from '../Field';
+import ComposerField, { ComposerFieldPlaceholder } from '../Field';
 import { initEnglish } from '../../../../__fixtures__/i18n';
-import ComposerField from '../Field';
 
 beforeAll(initEnglish);
 
@@ -113,5 +113,51 @@ describe('ComposerField', () => {
     })) as unknown as typeof window.matchMedia;
     renderField({ listening: true, value: '' });
     expect(screen.getByRole('textbox')).toHaveAttribute('data-listening', 'true');
+  });
+
+  it('hides collapse while the draft is empty even when scrollHeight exceeds three rows, and clears it when emptied', () => {
+    const { rerender } = renderField({
+      value: '',
+      textareaProps: { placeholder: 'Long agent name' },
+    });
+    const textarea = screen.getByRole('textbox', { name: 'Message input' });
+
+    expect(textarea.closest('[data-composer-field]')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Collapse Chat' })).toBeNull();
+
+    rerender(
+      <ComposerField
+        textAreaRef={{ current: null }}
+        ariaLabel="Message input"
+        textareaProps={{}}
+        value={'a\nb\nc\nd\ne'}
+        listening={false}
+        dictationActive={false}
+        locked={false}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Collapse Chat' })).toBeInTheDocument();
+
+    rerender(
+      <ComposerField
+        textAreaRef={{ current: null }}
+        ariaLabel="Message input"
+        textareaProps={{}}
+        value=""
+        listening={false}
+        dictationActive={false}
+        locked={false}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Collapse Chat' })).toBeNull();
+  });
+
+  it('renders ComposerFieldPlaceholder as a non-interactive spacer without mounting a textarea', () => {
+    render(<ComposerFieldPlaceholder />);
+    const placeholder = screen.getByTestId('composer-field-placeholder');
+
+    expect(placeholder).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(placeholder.querySelector('[data-composer-field-placeholder]')).not.toBeNull();
   });
 });

@@ -194,6 +194,11 @@ describe('isSSRFTarget', () => {
       expect(isSSRFTarget('fea0.api.io')).toBe(false);
       expect(isSSRFTarget('febf.service.net')).toBe(false);
     });
+
+    it('should NOT false-positive on hostnames whose first label resembles a unique-local prefix', () => {
+      expect(isSSRFTarget('fdstatmcp.firstdata.io')).toBe(false);
+      expect(isSSRFTarget('fcdn.example.com')).toBe(false);
+    });
   });
 
   describe('internal hostnames', () => {

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Alert } from '@librechat/client';
 import { LockKeyhole } from 'lucide-react';
 import { FormProvider } from 'react-hook-form';
+import { isUserEditableSkillSource } from 'librechat-data-provider';
 import type { TSkill } from 'librechat-data-provider';
 import {
   WorkspaceActions,
@@ -9,21 +10,24 @@ import {
   WorkspaceSearchContext,
   useWorkspace,
 } from '~/components/Workspace/presentation';
+import { useLocalize, useClockFormat, useSkillPermissions } from '~/hooks';
 import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
 import SkillState from '~/components/Skills/display/SkillState';
 import { Section } from '~/components/Workspace/Page/Section';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
-import { useLocalize, useSkillPermissions } from '~/hooks';
+import ItemUsage from '~/components/Insights/Items/Item';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
 import { useGetSkillQuery } from '~/data-provider';
+import Suggestions from './Suggestions';
 import useSkillForm from './form';
 import Settings from './Settings';
 import Details from './Details';
 import Loading from './Loading';
+import History from './History';
 import Fields from './Fields';
 import Files from './Files';
 import Menu from './Menu';
@@ -135,6 +139,7 @@ function SkillForm({
   onRefetch: () => void;
 }) {
   const localize = useLocalize();
+  const hour12 = useClockFormat();
   const workspace = useWorkspace();
   const f = useSkillForm({ skill, permissions, onOpen, onRefetch });
   const { formId, isNew, readOnly, openFile, saving, failed, warnings, saveLabel, saveDisabled } =
@@ -210,6 +215,7 @@ function SkillForm({
               <Section title={localize('com_ui_skill')} data-page-fill="">
                 <div className="mb-4">
                   <Fields readOnly={f.locked} />
+                  {skill && <ItemUsage kind="skill" itemId={skill._id} />}
                 </div>
                 <div data-page-field="">
                   {/* A file opens in the instructions' place: the same wide, tall box, so
@@ -219,7 +225,7 @@ function SkillForm({
                       key={openFile}
                       skillId={skill._id}
                       path={openFile}
-                      canEdit={permissions.canEdit && skill.source === 'inline'}
+                      canEdit={permissions.canEdit && isUserEditableSkillSource(skill.source)}
                       onBack={() => f.setFile(null)}
                     />
                   ) : (
@@ -236,11 +242,18 @@ function SkillForm({
                 <Files
                   skillId={skill._id}
                   active={openFile}
-                  editable={permissions.canEdit && skill.source === 'inline'}
+                  editable={permissions.canEdit && isUserEditableSkillSource(skill.source)}
                   onOpen={f.setFile}
                 />
               )}
               {skill != null && <Details skill={skill} />}
+              {/* Revisions keep earlier copies of the skill, which only its author may read. */}
+              {skill != null && permissions.isOwner && !readOnly && (
+                <>
+                  <Suggestions skill={skill} hour12={hour12} />
+                  <History skill={skill} hour12={hour12} />
+                </>
+              )}
             </div>
           </div>
         </form>

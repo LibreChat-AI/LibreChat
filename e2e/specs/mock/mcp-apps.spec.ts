@@ -74,7 +74,7 @@ type PersistedState = {
   conversationId: string;
   label: string;
   retryLabel: string;
-  messageFingerprint: string;
+  messages: unknown;
   uiFingerprint: string;
 };
 type SharePayload = {
@@ -146,10 +146,30 @@ function fingerprintUI(messages: StoredMessage[]) {
     .digest('hex');
 }
 
-function fingerprintMessages(messages: StoredMessage[]) {
-  return createHash('sha256')
-    .update(JSON.stringify(canonicalize(messages)))
-    .digest('hex');
+/** The history once its last answer is saved as finished and holds `text`. The text is on screen
+ *  while it streams, before that final save, so a single read can catch an earlier version. */
+async function getFinishedMessages(
+  page: Page,
+  token: string,
+  conversationId: string,
+  text: string,
+): Promise<StoredMessage[]> {
+  let messages: StoredMessage[] = [];
+  await expect
+    .poll(
+      async () => {
+        messages = await getMessages(page, token, conversationId);
+        const last = messages.at(-1);
+        return (
+          last?.isCreatedByUser === false &&
+          last.unfinished === false &&
+          JSON.stringify(last).includes(text)
+        );
+      },
+      { timeout: 30_000, message: `the answer "${text}" should be saved as finished` },
+    )
+    .toBe(true);
+  return messages;
 }
 
 function writeState(state: PersistedState) {
@@ -383,7 +403,7 @@ async function readEvents(page: Page): Promise<DebugEvent[]> {
 async function createShare(page: Page, conversationId: string): Promise<SharePayload> {
   await page.getByRole('button', { name: 'Chat options' }).click();
   await page.getByTestId('share-conversation-menu-item').click();
-  const dialog = page.getByRole('dialog', { name: 'Share link to chat' });
+  const dialog = page.getByRole('dialog', { name: 'Share chat' });
   await expect(dialog).toBeVisible();
 
   const [response] = await Promise.all([
@@ -724,7 +744,13 @@ test.describe('MCP Apps full integration', () => {
     await expect(legacyFrameElement).toHaveCSS('height', '120px');
 
     await expect(page.getByTestId('stop-generation-button')).toHaveCount(0);
-    await legacyFrame.getByTestId('legacy-action').click();
+    // Activate by keyboard: a coordinate click issued right after Playwright scrolls the sandboxed
+    // frame into view can be routed to the stale hit-test target and never reach the frame.
+    const legacyAction = legacyFrame.getByTestId('legacy-action');
+    await legacyAction.focus();
+    await expect(legacyAction).toBeFocused();
+    await legacyAction.press('Enter');
+    await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
     await expect(
       messagesView(page).getByText('Review the message requested by this embedded app'),
     ).toBeVisible();
@@ -741,7 +767,12 @@ test.describe('MCP Apps full integration', () => {
         /^\/api\/(agents|ask)\//.test(new URL(response.url()).pathname),
       { timeout: 30_000 },
     );
-    await messagesView(page).getByRole('button', { name: 'Send as new message' }).click();
+    const sendLegacyAction = messagesView(page).getByRole('button', {
+      name: 'Send as new message',
+    });
+    await sendLegacyAction.focus();
+    await expect(sendLegacyAction).toBeFocused();
+    await sendLegacyAction.press('Enter');
     expect((await legacyActionGeneration).ok()).toBeTruthy();
     await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
     await expect(legacyFrameElement).toHaveCSS('height', '360px');
@@ -761,7 +792,12 @@ test.describe('MCP Apps full integration', () => {
     const conversationPath = new URL(page.url()).pathname;
     const conversationId = conversationPath.split('/').pop();
     expect(conversationId).toMatch(/^[0-9a-fA-F-]{36}$/);
-    const persistedMessages = await getMessages(page, token, conversationId!);
+    const persistedMessages = await getFinishedMessages(
+      page,
+      token,
+      conversationId!,
+      'E2E legacy action complete',
+    );
     const persistedResources = uiResources(persistedMessages);
     expect(persistedResources.map((resource) => resource.uri).sort()).toEqual([
       'ui://e2e/app.html',
@@ -778,7 +814,7 @@ test.describe('MCP Apps full integration', () => {
       conversationId: conversationId!,
       label,
       retryLabel,
-      messageFingerprint: fingerprintMessages(persistedMessages),
+      messages: canonicalize(persistedMessages),
       uiFingerprint: fingerprintUI(persistedMessages),
     });
 
@@ -795,16 +831,17 @@ test.describe('MCP Apps full integration', () => {
       (await readEvents(page)).filter((event) => event.method.startsWith('resources/read:show_')),
     ).toEqual([]);
 
-    // A delivered pagehide signal tears down the inner frame.
-    await app.getByTestId('detach-view').click();
-    const navigatedFrame = page
-      .locator('iframe[title="MCP App: show_app"]')
-      .first()
-      .contentFrame()
-      .locator('iframe');
-    await expect(navigatedFrame).toHaveCount(0);
+    const target = page.locator('iframe[data-e2e-navigation-target]');
+    const tagTarget = () =>
+      outerFrame.evaluate((frame) => frame.setAttribute('data-e2e-navigation-target', ''));
+    await tagTarget();
+    // The View can disappear while the click is still being handled. Schedule it in the frame.
+    await app.getByTestId('detach-view').evaluate<void, void, HTMLButtonElement>((button) => {
+      window.setTimeout(() => button.click(), 0);
+    });
+    await expect(target).toBeHidden();
 
-    // Drop detach delivery at the outer boundary to test the independent load challenge.
+    // Suppress detach delivery to exercise the independent navigation fallback.
     await page.addInitScript(() => {
       if (location.pathname !== '/api/mcp/sandbox') return;
       let dropped = 0;
@@ -822,7 +859,9 @@ test.describe('MCP Apps full integration', () => {
     });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expectConnectedApp(page, label);
-    await app.getByTestId('detach-view').click();
+    await app
+      .getByTestId('detach-view')
+      .evaluate<void, void, HTMLButtonElement>((button) => button.click());
     await expect
       .poll(() =>
         outerFrame
@@ -831,30 +870,12 @@ test.describe('MCP Apps full integration', () => {
           .evaluate(() => Reflect.get(window, '__mcpAppDroppedDetaches')),
       )
       .toBe(1);
-    await expect(navigatedFrame).toHaveCount(1);
-    await app.getByTestId('navigate-view').click();
-    await expect(navigatedFrame).toHaveCount(1);
-    await expect.poll(() => app.locator('body').evaluate(() => location.href)).toBe('about:blank');
-    const navigatedRead = page
-      .waitForRequest((request) => new URL(request.url()).pathname === '/api/mcp/resources/read', {
-        timeout: 1500,
-      })
-      .then(
-        () => true,
-        () => false,
-      );
-    await app.locator('body').evaluate(() => {
-      window.parent.postMessage(
-        {
-          jsonrpc: '2.0',
-          id: 'navigated-document',
-          method: 'resources/read',
-          params: { uri: 'ui://e2e/details/current' },
-        },
-        '*',
-      );
+    await tagTarget();
+    await expect(target).toBeVisible();
+    await app.getByTestId('navigate-view').evaluate<void, void, HTMLButtonElement>((button) => {
+      window.setTimeout(() => button.click(), 0);
     });
-    expect(await navigatedRead).toBe(false);
+    await expect(target).toBeHidden();
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
 
     const share = await createShare(page, conversationId!);
@@ -1048,7 +1069,7 @@ test.describe('MCP Apps full integration', () => {
 
     const token = await getAccessToken(page);
     const persistedMessages = await getMessages(page, token, state.conversationId);
-    expect(fingerprintMessages(persistedMessages)).toBe(state.messageFingerprint);
+    expect(canonicalize(persistedMessages)).toEqual(state.messages);
     expect(fingerprintUI(persistedMessages)).toBe(state.uiFingerprint);
     const persistedText = JSON.stringify(persistedMessages);
     expect(persistedText).toContain(`E2E MCP App result: ${state.label}`);

@@ -1,5 +1,11 @@
+import { createHash } from 'node:crypto';
 import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
-import type { AgentTriggerDeliveryMethods, TriggerRuns } from '@librechat/data-schemas';
+import type {
+  AgentTriggerDeliveryMethods,
+  EventStops,
+  Subscriptions,
+  TriggerRuns,
+} from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
 import type { StopGenerationDeps, StopGenerationInput, StopGenerationResult } from '~/agents/stop';
 import type { EventsConfigSource } from './settings';
@@ -22,6 +28,8 @@ export interface Cancelled {
 }
 
 export interface CancelDeps {
+  receipts: Pick<EventStops, 'record' | 'applied'>;
+  subjects: Subscriptions['stopSubjects'];
   runs: Pick<TriggerRuns, 'requestStop' | 'skip' | 'settled'>;
   /** The trigger store's deliveries about an item that have not begun a run. */
   queued: AgentTriggerDeliveryMethods['listAgentEventItemDeliveries'];
@@ -57,18 +65,38 @@ export interface CancelDeps {
  * written, and so flagged, or finds that row and never starts.
  *
  * With no turn running, the item is told it stopped here: when a delivery was withdrawn, or
- * unless it was already answered. Never throws: a stop that cannot be done is logged by code.
+ * unless it was already answered. Storage failures leave the receipt open for redelivery.
  */
 export function createCancel(
   deps: CancelDeps,
-): (connection: Connection, occurrence: Occurrence, source: Source) => Promise<Cancelled> {
+): (
+  connection: Connection,
+  occurrence: Occurrence,
+  source: Source,
+  delivery: { identity: string; expiresAt: Date },
+) => Promise<Cancelled> {
   const stop = deps.stopGeneration ?? stopGeneration;
-  return async (connection, occurrence, source) => {
+  return async (connection, occurrence, source, delivery) => {
     const item = itemKey(occurrence.item);
     const done: Cancelled = { withdrawn: 0, stopped: 0, over: 0, failed: 0 };
-    // A delivery carries no tenant; its deliveries and runs are found by the item, whichever
-    // tenant holds them, and each row is written in its owner's tenant.
-    const queued = await runAsSystem(() => deps.queued(item, occurrence.occurredAt));
+    const key = createHash('sha256')
+      .update(JSON.stringify([connection.id, connection.tenantId ?? null, item, delivery.identity]))
+      .digest('hex');
+    const receipt = await deps.receipts.record(
+      connection,
+      key,
+      item,
+      occurrence.occurredAt,
+      delivery.expiresAt,
+    );
+    if (receipt.applied) return done;
+    const scope = {
+      subjects: await deps.subjects(connection),
+      ...(connection.tenantId != null && { tenantId: connection.tenantId }),
+      item,
+      cutoff: receipt.cutoff,
+    };
+    const queued = await deps.queued(scope);
     for (const delivery of queued) {
       const ref = {
         subject: { kind: 'subscription' as const, id: delivery.subscription },
@@ -81,39 +109,37 @@ export function createCancel(
           ...(delivery.revision != null && { configRevision: delivery.revision }),
           status: 'refused',
           error: 'stopped',
+          stopItem: item,
         });
-        if (written == null || 'conflict' in written) return false;
+        if (written != null && 'conflict' in written) {
+          throw new Error('Subscription run store is not ready');
+        }
+        if (written == null) return false;
         // Nothing of the subscription's own is owed for a run that never was.
         await deps.runs.settled(ref);
         return true;
       };
-      try {
-        const withdrawn =
-          delivery.tenantId != null
-            ? await tenantStorage.run({ tenantId: delivery.tenantId }, withdraw)
-            : await runAsSystem(withdraw);
-        if (withdrawn) done.withdrawn += 1;
-      } catch (error) {
-        logger.warn(
-          "[events] a stopped item's queued delivery could not be withdrawn",
-          getSafeErrorMetadata(error),
-        );
-      }
+      const withdrawn = connection.tenantId
+        ? await tenantStorage.run({ tenantId: connection.tenantId }, withdraw)
+        : await runAsSystem(withdraw);
+      if (withdrawn) done.withdrawn += 1;
     }
-    const { running, answered } = await runAsSystem(() => deps.runs.requestStop(item));
+    const { running, answered } = await deps.runs.requestStop(scope);
     if (running.length === 0) {
+      await deps.receipts.applied(connection, key);
       if (!answered || done.withdrawn > 0) {
-        const posted = await source.reply
-          ?.post(
-            String(connection.installation),
-            { item },
-            STOPPED_REPLY,
-            `${item}@stop:${occurrence.occurredAt}`,
-            'answer',
-          )
-          .catch(() => undefined);
-        if (posted != null && !posted.ok)
-          logger.warn(`[events] a stopped item could not be told so: ${posted.code}`);
+        void source.reply
+          ?.post(connection, { item }, STOPPED_REPLY, key, 'answer')
+          .then((posted) => {
+            if (!posted.ok)
+              logger.warn(`[events] a stopped item could not be told so: ${posted.code}`);
+          })
+          .catch((error: unknown) => {
+            logger.warn(
+              '[events] a stopped item could not be told so',
+              getSafeErrorMetadata(error),
+            );
+          });
       }
       return done;
     }
@@ -157,7 +183,11 @@ export function createCancel(
             ? await tenantStorage.run({ tenantId: run.tenantId }, stopping)
             : await stopping();
         if (result.ok) done.stopped += 1;
-        else if (result.error.code === 'already_settled' || result.error.code === 'job_not_found')
+        else if (
+          result.error.code === 'already_settled' ||
+          result.error.code === 'job_not_found' ||
+          result.error.code === 'run_replaced'
+        )
           done.over += 1;
         else {
           done.failed += 1;
@@ -171,6 +201,8 @@ export function createCancel(
         );
       }
     }
+    if (done.failed > 0) throw new Error('A Stop could not be applied');
+    await deps.receipts.applied(connection, key);
     return done;
   };
 }

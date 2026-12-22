@@ -352,7 +352,11 @@ describe('spreadsheet process lifecycle', () => {
       const heapLimit = Number(await parser('heap'));
       expect(heapLimit).toBeGreaterThan(SPREADSHEET_LIMITS.heapMb);
       expect(heapLimit).toBeLessThan(200);
-      await expect(parser('allocate')).rejects.toThrow(/^Spreadsheet processing failed\.$/);
+      // The aborted child is reaped only after the host's core-dump handler returns, which can
+      // outlast the default deadline. Either rejection means the allocation did not complete.
+      await expect(parser('allocate')).rejects.toThrow(
+        /^Spreadsheet (processing failed|exceeds the safe processing limits)\.$/,
+      );
       await expect(parser('normal')).resolves.toBe('recovered');
     } finally {
       if (original === undefined) delete process.env.NODE_OPTIONS;

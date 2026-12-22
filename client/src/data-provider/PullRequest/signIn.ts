@@ -69,6 +69,12 @@ export function watchOAuthSettlements(
 const watches = new Map<QueryClient, Watch>();
 /** Counts ended sessions, so work started in one session can tell it has ended. */
 let session = 0;
+const signIns = new Set<() => void>();
+
+export function onSignInSessionEnd(stop: () => void): () => void {
+  signIns.add(stop);
+  return () => signIns.delete(stop);
+}
 
 /** The current session; a sign-in started now is watched only while this stays current. */
 export function pullRequestSignInSession(): number {
@@ -266,6 +272,7 @@ export function watchPullRequestSignIn(
 /** Ends every sign-in watch, as the session ending does: none may ask for the next user. */
 export function stopPullRequestSignIns(): void {
   session += 1;
+  for (const stop of signIns) stop();
   for (const watch of [...watches.values()]) {
     watch.stop();
   }

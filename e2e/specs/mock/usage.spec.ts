@@ -352,7 +352,7 @@ test.describe('context usage gauge', () => {
 
     await page.setViewportSize({ width: 1280, height: 900 });
     await expect(dialog).toHaveCSS('opacity', '1');
-    await expect(dialog).toHaveCSS('transition-duration', '0.36s, 0.36s');
+    await expect(dialog).toHaveCSS('transition-duration', '0.18s, 0.18s');
     await disclosure.focus();
     await page.keyboard.press('Space');
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');

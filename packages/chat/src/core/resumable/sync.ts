@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   Agents,
+  TAttachment,
   ChatSyncFrame,
   TPendingSteer,
   TTokenUsageEvent,
@@ -19,6 +20,7 @@ import type {
 } from 'librechat-data-provider';
 import type { StreamContext } from './terminal';
 import type { StepEvent } from '../reducer';
+import { hasConcreteConversationId, isInitialNewConversation } from './messages';
 import { recordCompaction, recordCompactionStep } from './compaction';
 import { getStepEventId, isOAuthStepEvent } from './events';
 import { buildResumeEventSubmission } from './resume';
@@ -42,15 +44,29 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
   /** Kept so the snapshot can replace this run's optimistic rows in place if it assigns the
    *  turn its durable ids. */
   const previous = sub.submission;
-  const resumeSubmission = buildResumeEventSubmission(
-    sub.submission,
-    sub.userMessage,
-    data.resumeState,
-  );
+  const { resumeState } = data;
+  const resumeSubmission = buildResumeEventSubmission(sub.submission, sub.userMessage, resumeState);
   sub.replaceSubmission(resumeSubmission);
   sub.userMessage = resumeSubmission.userMessage;
-  if (data.resumeState?.userMessage != null) {
+  if (resumeState?.userMessage != null) {
     run.identityConfirmed = true;
+    const snapshotId = resumeState.conversationId ?? resumeState.userMessage.conversationId;
+    const mounted = run.mountedSubmission;
+    if (
+      sub.startedAsNewConversation &&
+      !run.createdStreamIds.has(currentStreamId) &&
+      snapshotId === currentStreamId &&
+      mounted != null &&
+      isInitialNewConversation(mounted) &&
+      host.pane.ownsSubmission?.(mounted) !== false
+    ) {
+      // The start already moved the URL and cache. If CREATED was lost, the pane
+      // still reads the draft key until it adopts the server's conversation id.
+      host.pane.updateConversation?.((current) => {
+        if (current == null || hasConcreteConversationId(current.conversationId)) return current;
+        return { ...current, conversationId: currentStreamId };
+      });
+    }
   }
   /**
    * Totals rebuild from the persisted backfill at sync. Replayed or
@@ -128,7 +144,6 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
       run.editPrefixCleared = true;
     }
     host.messages.set(placement.messages);
-    host.events.resetContentHandler();
     host.events.syncStepMessage(response);
     host.logger.log('ResumableSSE', 'SYNC complete, handlers synced');
   }
@@ -232,15 +247,6 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
     host.logger.log('ResumableSSE', `Replaying ${pendingEvents.length} pending events`);
     for (const pendingEvent of pendingEvents) {
       if (!('event' in pendingEvent)) {
-        if ('type' in pendingEvent) {
-          /** Gap output streamed past the resume snapshot must reach the
-           *  live estimate too, not just the message UI */
-          host.usage.tapContent(
-            'text' in pendingEvent ? pendingEvent.text : undefined,
-            resumeSubmission,
-          );
-          host.events.contentHandler({ data: pendingEvent, submission: resumeSubmission });
-        }
         continue;
       }
       if (pendingEvent.event === 'title') {
@@ -263,6 +269,12 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
         patcher.applyActivityLabel(pendingEvent.data as TActivityLabelEvent);
       } else if (pendingEvent.event === ReasoningLabelEvents.ON_REASONING_LABEL) {
         patcher.applyReasoningLabel(pendingEvent.data as TReasoningLabelEvent);
+      } else if (pendingEvent.event === 'attachment') {
+        host.events.attachmentHandler({
+          data: pendingEvent.data as TAttachment,
+          submission: resumeSubmission,
+          replayed: true,
+        });
       } else if (pendingEvent.event === ReasoningLabelEvents.ON_REASONING_LABEL_ATTEMPT) {
         // Durable provider-call budget reservations never render.
       } else if (pendingEvent.event != null) {

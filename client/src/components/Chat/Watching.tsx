@@ -6,6 +6,7 @@ import { Constants, Permissions, PermissionTypes } from 'librechat-data-provider
 import type { WatchPause } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { useEventWatches, useStopWatch } from '~/data-provider/Events';
+import { setupErrorCode } from '~/components/Events/errors';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -54,7 +55,7 @@ function Watching({
     }
   }, [isSubmitting, allowed, routed, refetch]);
 
-  if (!allowed || !routed) {
+  if (!allowed || !routed || setupErrorCode(list.error) === 'AGENT_EVENTS_NOT_SUPPORTED') {
     return null;
   }
   /* A conversation that follows pull requests must not look like one that follows none when

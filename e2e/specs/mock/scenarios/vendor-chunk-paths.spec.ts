@@ -41,6 +41,7 @@ const MODULES = [
   '@radix-ui/react-dialog/dist/index.mjs',
   'katex/dist/katex.mjs',
   '@tanstack/react-query/build/lib/index.mjs',
+  '@clickhouse/click-ui/dist/esm/index.js',
 ];
 
 test.describe('vendor chunk rules', () => {

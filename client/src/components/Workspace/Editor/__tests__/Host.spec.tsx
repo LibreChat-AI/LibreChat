@@ -35,9 +35,18 @@ jest.mock('~/components/Skills/dialogs/SkillDialog', () => ({
 }));
 jest.mock('~/components/Prompts/dialogs/PromptDialog', () => ({
   __esModule: true,
-  default: ({ promptId, onClose }: { promptId: string; onClose: () => void }) => (
-    <div role="dialog" aria-label={`prompt ${promptId}`}>
+  default: ({
+    promptId,
+    onClose,
+    onCreated,
+  }: {
+    promptId?: string;
+    onClose: () => void;
+    onCreated?: (id: string) => void;
+  }) => (
+    <div role="dialog" aria-label={`prompt ${promptId ?? 'new'}`}>
       <button type="button" aria-label="close" onClick={onClose} />
+      <button type="button" aria-label="created" onClick={() => onCreated?.('made')} />
     </div>
   ),
 }));
@@ -116,5 +125,25 @@ describe('EditorHost', () => {
     mount('/c/abc?skill=new');
     fireEvent.click(await screen.findByRole('button', { name: 'created' }));
     expect(screen.getByTestId('where')).toHaveTextContent('/c/abc?skill=made');
+  });
+
+  it('opens the prompt dialog in its new mode for ?promptId=new', async () => {
+    mount('/c/new?promptId=new');
+    expect(await screen.findByRole('dialog', { name: 'prompt new' })).toBeInTheDocument();
+  });
+
+  it('does not open a new prompt for someone who cannot create', () => {
+    mockUseHasAccess.mockImplementation((...args: unknown[]) => {
+      const [options] = args as [{ permission: string }];
+      return options.permission !== 'create';
+    });
+    mount('/c/new?promptId=new');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens the prompt that was just created in place of the new one', async () => {
+    mount('/c/abc?promptId=new');
+    fireEvent.click(await screen.findByRole('button', { name: 'created' }));
+    expect(screen.getByTestId('where')).toHaveTextContent('/c/abc?promptId=made');
   });
 });

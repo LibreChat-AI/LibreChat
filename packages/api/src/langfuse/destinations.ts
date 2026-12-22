@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { logger, type AppConfig } from '@librechat/data-schemas';
 import {
+  allowsCentralTrace,
   hasLangfuseEnvCredentials,
   isLangfuseFanoutEnabled,
+  isLangfuseRunAllowed,
   isLangfuseTenantExportEnabled,
   isLangfuseTracingEnabled,
-  isLangfuseTraceAllowed,
   isLangfuseTraceSampled,
   usesLangfuseMultiTenantRouting,
 } from './policy';
@@ -85,6 +86,12 @@ export type LangfuseScoreDestinationOptions = {
    * from resolution without disturbing tenant or connection destinations.
    */
   centralTraceExportEnabled?: boolean;
+  /**
+   * The score is being deleted from where it was sent. `centralTraceExportEnabled` then decides
+   * alone, as the trace recorded it: a protected-trace mode set since sends nothing there, and
+   * keeping what was already sent would not serve it.
+   */
+  removal?: boolean;
 };
 
 let warnedAmbiguousOrigins = false;
@@ -366,6 +373,7 @@ export async function getScoreDestinations(
   {
     waitForCentralProjectId = true,
     centralTraceExportEnabled = true,
+    removal = false,
   }: LangfuseScoreDestinationOptions = {},
 ): Promise<LangfuseScoreDestination[]> {
   if (
@@ -377,6 +385,9 @@ export async function getScoreDestinations(
   }
 
   const headers = resolveLangfuseHeaders(appConfig?.langfuse?.headers);
+  if (!removal) {
+    centralTraceExportEnabled = allowsCentralTrace(appConfig, centralTraceExportEnabled);
+  }
 
   if (!usesLangfuseMultiTenantRouting()) {
     /** Mirrors `resolveLangfuseExportPlan`: without fanout there is no tenant
@@ -465,9 +476,12 @@ export async function getLangfuseTraceMessageFields(
     centralTraceExportEnabled = true,
     runId = messageId,
     isTemporary,
+    agentId,
   }: Pick<LangfuseScoreDestinationOptions, 'centralTraceExportEnabled'> & {
     runId?: string;
     isTemporary?: boolean;
+    /** The run's primary agent. A run outside `langfuse.trace.scope` has no trace to score. */
+    agentId?: string | null;
   } = {},
 ): Promise<{
   langfuseCentralTraceExportEnabled?: boolean;
@@ -477,7 +491,10 @@ export async function getLangfuseTraceMessageFields(
 }> {
   const traceId = traceIdForMessage(runId);
   const langfuseSampled =
-    isLangfuseTraceAllowed(appConfig, isTemporary) && isLangfuseTraceSampled(traceId);
+    isLangfuseRunAllowed(appConfig, isTemporary, agentId) && isLangfuseTraceSampled(traceId);
+  // The record carries what the run did, so later feedback follows it even
+  // after the deployment's protected-trace mode changes.
+  centralTraceExportEnabled = allowsCentralTrace(appConfig, centralTraceExportEnabled);
   return {
     langfuseCentralTraceExportEnabled: centralTraceExportEnabled,
     langfuseSampled,
@@ -504,13 +521,24 @@ export async function getFailedTurnTraceFields(
     runId,
     runCreated,
     isTemporary,
-  }: { messageId: string; runId?: string | null; runCreated: boolean; isTemporary?: boolean },
+    agentId,
+  }: {
+    messageId: string;
+    runId?: string | null;
+    runCreated: boolean;
+    isTemporary?: boolean;
+    agentId?: string | null;
+  },
 ): Promise<LangfuseTraceMessageFields> {
   if (!runCreated || typeof runId !== 'string' || runId.length === 0) {
     return {};
   }
   try {
-    return await getLangfuseTraceMessageFields(appConfig, messageId, { runId, isTemporary });
+    return await getLangfuseTraceMessageFields(appConfig, messageId, {
+      runId,
+      isTemporary,
+      agentId,
+    });
   } catch (error) {
     logger.warn('[langfuse] Could not record the failed run trace:', error);
     return {};

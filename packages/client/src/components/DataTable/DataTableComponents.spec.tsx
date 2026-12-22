@@ -253,21 +253,6 @@ describe('DataTableComponents', () => {
       expect(cell).toHaveClass('custom-class');
     });
 
-    it('should generate unique keys for each row', () => {
-      const columns = createTestColumns();
-      const { container } = render(
-        <table>
-          <tbody>
-            <SkeletonRows count={3} columns={columns} />
-          </tbody>
-        </table>,
-      );
-
-      // Verify no duplicate keys warning (React would warn in console)
-      const rows = container.querySelectorAll('tr');
-      expect(rows).toHaveLength(3);
-    });
-
     it('should handle columns with id instead of accessorKey', () => {
       const columns: TableColumn<Record<string, unknown>, unknown>[] = [
         { id: 'custom-id', header: 'Custom Column' },

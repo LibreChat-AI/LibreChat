@@ -3,9 +3,9 @@ import { useStore, useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, isAssistantsEndpoint } from 'librechat-data-provider';
+import { QueryKeys, isRetiredEndpoint } from 'librechat-data-provider';
 import { sideChatAtom, sideChatBesideAtom, sideChatRequestAtom } from '@librechat/chat/react';
-import type { TConversation, TMessage } from 'librechat-data-provider';
+import type { TConversation } from 'librechat-data-provider';
 import type { MouseEvent, MutableRefObject } from 'react';
 import {
   useDeleteConversationMutation,
@@ -109,16 +109,9 @@ function ConvoMenuController({
       if (!convoId) {
         return;
       }
-      const messages = queryClient.getQueryData<TMessage[]>([QueryKeys.messages, convoId]);
-      const thread_id = messages?.[messages.length - 1]?.thread_id;
-      const endpoint = messages?.[messages.length - 1]?.endpoint;
-      run(
-        () =>
-          deleteMutation.mutate({ conversationId: convoId, thread_id, endpoint, source: 'button' }),
-        convoId,
-      );
+      run(() => deleteMutation.mutate({ conversationId: convoId, source: 'button' }), convoId);
     },
-    [conversationId, deleteMutation, queryClient, run],
+    [conversationId, deleteMutation, run],
   );
 
   const archive = useCallback(
@@ -270,8 +263,11 @@ function ConvoMenuController({
             settle();
             return;
           }
-          /** Assistants conversations run over their own routes, which a side chat does not drive. */
-          if (conversation == null || isAssistantsEndpoint(conversation.endpoint)) {
+          if (
+            conversation == null ||
+            isRetiredEndpoint(conversation.endpoint) ||
+            isRetiredEndpoint(conversation.endpointType)
+          ) {
             settle();
             refuse(localize('com_ui_side_chat_unsupported'));
             return;
@@ -282,7 +278,11 @@ function ConvoMenuController({
             if (!stillWanted) return;
             // A newer detail may have landed while the drawer was closing.
             const record = queryClient.getQueryData<TConversation | null>(key);
-            if (record?.conversationId === convoId && !isAssistantsEndpoint(record.endpoint)) {
+            if (
+              record?.conversationId === convoId &&
+              !isRetiredEndpoint(record.endpoint) &&
+              !isRetiredEndpoint(record.endpointType)
+            ) {
               setSideChat({ conversation: applyDraftApproval(queryClient, record) });
             }
           };

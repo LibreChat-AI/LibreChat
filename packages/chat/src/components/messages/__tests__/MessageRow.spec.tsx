@@ -367,9 +367,30 @@ describe('MessageRow', () => {
     );
   });
 
-  it('allows the maximized preference to use the full conversation width', () => {
-    renderRow({ isCreatedByUser: false, fullWidth: true });
+  it('allows the maximized preference to use the full conversation width without max-width transitions', () => {
+    const { rerender } = renderRow({ isCreatedByUser: false, fullWidth: false });
+    const row = screen.getByLabelText('Assistant message');
+    expect(row).not.toHaveClass('transition-max-width', 'duration-theme-normal');
 
-    expect(screen.getByLabelText('Assistant message')).toHaveClass('max-w-full');
+    rerender(
+      <MessagesHostProvider host={host}>
+        <MessageRow
+          id="message-1"
+          label="Assistant"
+          hoverLabel="gpt-5.6"
+          icon={<span data-testid="message-icon" />}
+          footer={<div data-testid="message-actions" />}
+          ariaLabel="Assistant message"
+          headerPrefix="Message from "
+          isCreatedByUser={false}
+          fullWidth
+        >
+          <p>{MESSAGE_BODY}</p>
+        </MessageRow>
+      </MessagesHostProvider>,
+    );
+
+    expect(row).toHaveClass('max-w-full');
+    expect(row).not.toHaveClass('transition-max-width', 'duration-theme-normal');
   });
 });

@@ -1,7 +1,6 @@
 import type { AppConfig } from '@librechat/data-schemas';
 import {
   getChatProjectTurnFailure,
-  resolveAssistantProjectTurn,
   assertChatProjectInstructions,
   resolveApiConversationProject,
   ChatProjectResourcesChangedError,
@@ -9,6 +8,7 @@ import {
 } from './turn';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { CHAT_PROJECT_CONTEXT_UNAVAILABLE } from './context';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const pattern = { id: 'secret', label: 'secret code', regex: 'SECRET-[0-9]+' };
 const filters = {
@@ -19,6 +19,7 @@ const filters = {
 const legacyPii = { customPatterns: [pattern] };
 const project = {
   _id: 'project-a',
+  user: 'user-a',
   instructions: 'Use the project policy.',
   contextRevision: 2,
   file_ids: [],
@@ -48,7 +49,13 @@ describe('getChatProjectTurnFailure', () => {
     let rejection: unknown;
     try {
       assertChatProjectInstructions({
-        context: { ...project, projectId: 'project-a', instructions: 'SECRET-42', resources: [] },
+        context: {
+          projectId: 'project-a',
+          contextRevision: 2,
+          instructions: 'SECRET-42',
+          files: [],
+          resources: [],
+        },
         filters,
       });
     } catch (error) {
@@ -65,7 +72,7 @@ describe('assertChatProjectInstructions', () => {
     projectId: 'project-a',
     contextRevision: 1,
     instructions,
-    file_ids: [],
+    files: [],
     resources: [],
   });
 
@@ -158,77 +165,6 @@ describe('resolveApiConversationProject', () => {
   });
 });
 
-describe('resolveAssistantProjectTurn', () => {
-  it('seeds membership for a new conversation and formats guidance', async () => {
-    const turn = await resolveAssistantProjectTurn(
-      { userId: 'user-a', requestedProjectId: 'project-a' },
-      {
-        getConvo: jest.fn(),
-        getChatProject: jest.fn().mockResolvedValue(project),
-        getProjectFiles,
-      },
-    );
-    expect(turn.rejection).toBeUndefined();
-    if (turn.rejection) {
-      return;
-    }
-    expect(turn.conversation).toBeNull();
-    expect(turn.membershipProjectId).toBe('project-a');
-    expect(turn.instructions).toContain(project.instructions);
-  });
-
-  it('keeps stored membership for an existing conversation', async () => {
-    const getConvo = jest.fn().mockResolvedValue({ conversationId: 'c', chatProjectId: null });
-    const turn = await resolveAssistantProjectTurn(
-      { userId: 'user-a', conversationId: 'c', requestedProjectId: 'project-a' },
-      { getConvo, getChatProject: jest.fn(), getProjectFiles },
-    );
-    expect(getConvo).toHaveBeenCalledWith('user-a', 'c');
-    expect(turn).toEqual(
-      expect.objectContaining({ context: null, instructions: '', membershipProjectId: null }),
-    );
-  });
-
-  it('returns a not-found rejection for an unavailable requested project', async () => {
-    const turn = await resolveAssistantProjectTurn(
-      { userId: 'user-a', requestedProjectId: 'project-a' },
-      { getConvo: jest.fn(), getChatProject: jest.fn().mockResolvedValue(null), getProjectFiles },
-    );
-    expect(turn.rejection).toEqual({
-      status: 404,
-      body: { error: 'Conversation context unavailable' },
-    });
-  });
-
-  it('returns the policy rejection when guidance matches the instruction filters', async () => {
-    const turn = await resolveAssistantProjectTurn(
-      { userId: 'user-a', requestedProjectId: 'project-a', filters },
-      {
-        getConvo: jest.fn(),
-        getChatProject: jest.fn().mockResolvedValue({ ...project, instructions: 'SECRET-7' }),
-        getProjectFiles,
-      },
-    );
-    expect(turn.rejection).toEqual({
-      status: 400,
-      body: expect.objectContaining({ error: 'content_filter_block' }),
-    });
-  });
-
-  it('propagates unexpected read failures', async () => {
-    await expect(
-      resolveAssistantProjectTurn(
-        { userId: 'user-a', requestedProjectId: 'project-a' },
-        {
-          getConvo: jest.fn(),
-          getChatProject: jest.fn().mockRejectedValue(new Error('database down')),
-          getProjectFiles,
-        },
-      ),
-    ).rejects.toThrow('database down');
-  });
-});
-
 describe('resolveInitializationProjectContext', () => {
   it('reuses an already-resolved context without reading', async () => {
     const getChatProject = jest.fn();
@@ -247,8 +183,7 @@ describe('resolveInitializationProjectContext', () => {
     const req = {
       user: { id: 'user-a', tenantId: 'tenant-user' },
       body: { chatProjectId: 'project-a' },
-      _agentEventBindingParentConversationId: 'parent',
-      _agentEventBindingTenantId: 'tenant-binding',
+      ...asTurn({ eventBinding: { parentConversationId: 'parent', tenantId: 'tenant-binding' } }),
     };
     const context = await resolveInitializationProjectContext(
       { req, endpointOption: {}, conversationPromise: Promise.resolve(null) },

@@ -181,6 +181,13 @@ export async function openAppearanceSettings(page: Page) {
   await expect(decreaseButton(page)).toBeVisible();
 }
 
+/** Open Settings on the Memories tab; below the drawer breakpoint the tab list is shown first. */
+export async function openMemoriesSettings(page: Page) {
+  await openSettings(page);
+  await page.getByRole('tab', { name: 'Memories', exact: true }).click();
+  await expect(page.getByLabel('Search memories').first()).toBeVisible({ timeout: 10_000 });
+}
+
 export const closeSettingsButton = (page: Page) =>
   page.getByRole('button', { name: 'Close Settings', exact: true });
 

@@ -32,6 +32,8 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useHasAccess: () => true,
+  useShareScopes: () => ({ canShare: true }),
+  useClockFormat: () => false,
   useSkillPermissions: () => ({
     isLoading: false,
     canEdit: mockCanEdit,
@@ -69,6 +71,7 @@ jest.mock('~/components/Skills/page/Details', () => ({
   __esModule: true,
   default: () => <div data-testid="details" />,
 }));
+jest.mock('~/components/Skills/page/History', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/components/Skills/page/File', () => ({
   __esModule: true,
   default: () => <div data-testid="file" />,

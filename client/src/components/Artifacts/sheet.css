@@ -1,0 +1,22 @@
+[data-artifact-sheet] {
+  transition-property: transform, translate, opacity;
+  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+[data-artifact-panel] {
+  transition-property: transform, translate, opacity;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-artifact-backdrop] {
+  transition-property: opacity;
+  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-artifact-sheet],
+  [data-artifact-panel],
+  [data-artifact-backdrop] {
+    transition: none;
+  }
+}

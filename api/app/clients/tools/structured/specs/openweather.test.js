@@ -360,4 +360,30 @@ describe('OpenWeather Tool', () => {
     expect(result).not.toContain('test-api-key');
     expect(result).not.toContain('ENOTFOUND');
   });
+
+  test('rejected credentials and a city carrying a key or an email return approved text', async () => {
+    fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ message: 'PRIVATE-PROVIDER-DETAIL' }),
+    });
+    const unauthorized = await tool.call({ action: 'current_forecast', lat: 1, lon: 2 });
+
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => [] });
+    const city = await tool.call({
+      action: 'current_forecast',
+      city: 'sk-proj-PRIVATEKEY123 owner@example.com',
+    });
+
+    expect(unauthorized).toBe(
+      'Error: OpenWeather rejected the configured credentials (status 401).',
+    );
+    expect(city).toMatch(/^Error: Could not find coordinates for city: /);
+    for (const result of [unauthorized, city]) {
+      expect(result).not.toContain('PRIVATE-PROVIDER-DETAIL');
+      expect(result).not.toContain('PRIVATEKEY123');
+      expect(result).not.toContain('owner@example.com');
+      expect(result).not.toContain('test-api-key');
+    }
+  });
 });

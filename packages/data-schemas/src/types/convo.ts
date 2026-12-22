@@ -2,10 +2,13 @@ import type {
   CodeApprovalMode,
   CodeEnvironmentMode,
   CodeWorkspaceSelection,
+  TConversationChannel,
   TSubagentThreadLineage,
 } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 import type { ICompactionSemanticIndexProjection } from './compaction';
+import type { ManagedLane } from '~/methods/restoreAdmission';
+import type { IContextEntry } from './context';
 
 export const MAX_AGENT_EVENT_ACTOR_SKILLS = 64;
 export const MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS = 128;
@@ -275,6 +278,13 @@ export interface PlaygroundPublication {
 
 // @ts-ignore
 export interface IConversation extends Document {
+  sessionStarted?: boolean;
+  importState?: 'pending' | 'cleaning';
+  importDigest?: string;
+  chatWriteReservations?: string[];
+  chatPublishedTickets?: string[];
+  chatMembershipRevision?: number;
+  generationWriteEpoch?: number;
   playgroundSequence?: number;
   playgroundPublication?: PlaygroundPublication;
   playgroundReceipt?: {
@@ -285,6 +295,8 @@ export interface IConversation extends Document {
     action: string;
     base: string | null;
   };
+  fixedScheduleHold?: string;
+  fixedScheduleClaim?: string;
   messageHistoryRevision?: string;
   messageDeletionInProgress?: string;
   conversationId: string;
@@ -323,6 +335,8 @@ export interface IConversation extends Document {
   imageDetail?: string;
   agent_id?: string;
   codeApprovalMode?: CodeApprovalMode;
+  /** When the owner last chose `codeApprovalMode` outside a turn; server-written only. */
+  codeApprovalModeChangedAt?: Date;
   /** Private fence advanced when an admitted generation reads its decision. */
   codeEnvironmentRevision?: number;
   codeEnvironmentMode?: CodeEnvironmentMode;
@@ -331,15 +345,24 @@ export interface IConversation extends Document {
   toolApprovalAllows?: string[];
   /** Last lane branch and head a command reported; server-written only and excluded from reads. */
   laneGit?: IConversationLaneGit;
+  /** Server-written anchor of the conversation's first context segment; excluded from reads. */
+  contextAnchor?: IContextEntry[];
   /** Counter behind `laneGit.seq`; server-written only and excluded from reads. */
   laneGitSeq?: number;
   /** Moves and detaches of the workspace; fences lane reports from an earlier attachment. */
   codeAttachmentEpoch?: number;
+  /** Private state used only by the opt-in managed restore binding contract. */
+  codeRestoredLane?: ManagedLane & { environmentId: string };
+  codeRestoreGrant?: { token: string; fingerprint: string };
+  codeRunGrant?: { token: string; fingerprint: string };
+  codeRestoreCommit?: string;
   /** Immutable primary persisted-agent attribution for Insights. */
   initial_agent_id?: string | null;
   subagentThread?: TSubagentThreadLineage;
   /** Internal execution fence. Excluded from ordinary conversation reads. */
   subagentThreadLease?: ISubagentThreadLease;
+  /** Where a channel run started the conversation. Only the channel service writes it. */
+  channel?: TConversationChannel;
   /** Internal event-source identity. Excluded from ordinary conversation reads. */
   agentEventBinding?: IAgentEventBinding;
   /** Internal event-actor checkpoint head. Excluded from ordinary conversation reads. */
@@ -354,7 +377,6 @@ export interface IConversation extends Document {
   agentEventActorLegacyTurn?: IAgentEventActorLegacyTurn;
   /** Private current suspended invocation; see {@link IAgentEventActorSuspension}. */
   agentEventActorSuspension?: IAgentEventActorSuspension;
-  assistant_id?: string;
   instructions?: string;
   stop?: string[];
   isArchived?: boolean;
@@ -407,3 +429,10 @@ export interface IConversation extends Document {
   /** Read acknowledgement; epoch is the explicit unseen-reply watermark. */
   lastSeenAt?: Date;
 }
+
+/**
+ * A stored conversation's own fields as plain data, without Mongoose document members or its
+ * message references. New contracts take and return this rather than the `IConversation` document
+ * type. `model` is named by both and is the conversation's.
+ */
+export type ConversationRecord = Omit<IConversation, Exclude<keyof Document, 'model'> | 'messages'>;

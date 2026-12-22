@@ -100,11 +100,21 @@ export default function useQueuedTurnReveal(
           generationCreatedAt = boundary;
         }
       }
+      /** After job expiry only the retained outcome identifies the completed run. */
+      const outcome = status?.terminalOutcome;
+      const createdAt = status?.createdAt ?? outcome?.createdAt;
+      const terminal =
+        status?.createdAt == null
+          ? outcome != null
+          : status.status === 'complete' ||
+            status.status === 'error' ||
+            status.status === 'aborted';
+      const responseId =
+        status?.resumeState?.responseMessageId ??
+        (outcome?.createdAt === createdAt ? outcome?.responseMessageId : undefined);
       /** The revealed request was admitted before the run whose terminal status this is. */
       const admittedBeforeResponse =
-        ownAdmissionCreatedAt != null &&
-        status?.createdAt != null &&
-        ownAdmissionCreatedAt < status.createdAt;
+        ownAdmissionCreatedAt != null && createdAt != null && ownAdmissionCreatedAt < createdAt;
       return {
         generationCreatedAt,
         admittedPredecessorCreatedAt,
@@ -115,15 +125,13 @@ export default function useQueuedTurnReveal(
             ((submitting && activeEpoch != null && activeEpoch > generationCreatedAt) ||
               (!waiting &&
                 status?.active === false &&
-                (status.status === 'complete' ||
-                  status.status === 'error' ||
-                  status.status === 'aborted') &&
-                status.createdAt != null &&
-                (status.createdAt > generationCreatedAt ||
+                terminal &&
+                createdAt != null &&
+                (createdAt > generationCreatedAt ||
                   (admittedBeforeResponse &&
                     admittedPredecessorCreatedAt != null &&
-                    admittedPredecessorCreatedAt < status.createdAt &&
-                    status.resumeState?.responseMessageId === intent.parentMessageId))))),
+                    admittedPredecessorCreatedAt < createdAt &&
+                    responseId === intent.parentMessageId))))),
       };
     },
     [readCache, jotaiStore, index, activeEpoch],

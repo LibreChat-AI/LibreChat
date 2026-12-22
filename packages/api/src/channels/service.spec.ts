@@ -2,13 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import {
-  createModels,
-  createMethods,
-  tenantStorage,
-  runAsSystem,
-  TransactionUnavailableError,
-} from '@librechat/data-schemas';
+import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
 import type { ChannelDependencies } from './service';
 import { acceptsChannelServiceToken, createChannelHandlers, publicChannel } from './service';
 
@@ -64,6 +58,7 @@ beforeEach(async () => {
   app.post('/ui/:agentId/channels', handlers.create);
   app.patch('/ui/:agentId/channels/:channelId', handlers.update);
   app.delete('/ui/:agentId/channels/:channelId', handlers.remove);
+  app.get('/ui/:agentId/channels/:channelId/manifest', handlers.manifest);
   app.get('/service/slack/:tenantId/:channelId', handlers.bundle);
   app.put('/service/:channelId/threads/:externalThreadKey', handlers.putThread);
   app.get('/service/:channelId/threads/:externalThreadKey', handlers.getThread);
@@ -84,6 +79,13 @@ function activation(channelId: string) {
       slack: { botToken: 'xoxb-local-test', appId: 'ATEST' },
     });
 }
+
+it('rejects a Discord service credential on the Slack bundle route', async () => {
+  const response = await request(app)
+    .get('/service/slack/acme/channel')
+    .set('Authorization', 'Bearer ' + 'd'.repeat(40));
+  expect(response.status).toBe(401);
+});
 
 it('requires an adequately sized service secret and compares the complete bearer', () => {
   expect(acceptsChannelServiceToken(`Bearer ${serviceToken}`, serviceToken)).toBe(true);
@@ -115,6 +117,44 @@ it('persists encrypted credentials and returns them only through the authenticat
   expect(bundle.body.credentials).not.toHaveProperty('sharedApiKey');
   expect(bundle.headers['cache-control']).toBe('no-store');
 });
+
+it('keeps unsupported providers out of Slack service and setup endpoints', async () => {
+  const id = await createChannel();
+  await activation(id).expect(200);
+  await mongoose.models.AgentChannel.collection.updateOne(
+    { channelId: id },
+    { $set: { type: 'discord' } },
+  );
+  await request(app)
+    .get(`/service/slack/${tenantId}/${id}`)
+    .set('Authorization', `Bearer ${serviceToken}`)
+    .expect(404, { error: 'channel_not_found' });
+  await request(app)
+    .get(`/service/${id}/threads/CTEST:123.456`)
+    .set('Authorization', `Bearer ${serviceToken}`)
+    .set('x-tenant-id', tenantId)
+    .expect(404, { error: 'channel_not_found' });
+  await request(app)
+    .get(`/ui/agent-test/channels/${id}/manifest`)
+    .expect(404, { error: 'channel_not_found' });
+  await activation(id).expect(404, { error: 'channel_not_found' });
+  await request(app).delete(`/ui/agent-test/channels/${id}`).expect(204);
+  expect(await tenantStorage.run({ tenantId }, () => db.getAgentChannel(id))).toBeNull();
+});
+
+it.each([false, true])(
+  'generates the manifest under the deployment native-sessions setting (%s)',
+  async (nativeSessions) => {
+    deps.config = async () => ({ enabled: true, nativeSessions });
+    const id = await createChannel();
+    const { body } = await request(app).get(`/ui/agent-test/channels/${id}/manifest`).expect(200);
+    expect(Boolean(body.features.agent_view)).toBe(nativeSessions);
+    expect(body.oauth_config.scopes.bot.includes('assistant:write')).toBe(nativeSessions);
+    expect(body.settings.event_subscriptions.bot_events.includes('agent_session_stopped')).toBe(
+      nativeSessions,
+    );
+  },
+);
 
 it('rejects creator changes and unsupported credential modes before activation', async () => {
   await request(app)
@@ -175,6 +215,30 @@ it('requires disabled state and exact revision to change credential mode', async
     .patch(`/ui/agent-test/channels/${id}`)
     .send({ credentialMode: 'shared', revision: disabled.body.revision })
     .expect(409);
+});
+
+it('sets whose thread messages an agent reads without ending account links', async () => {
+  const created = await request(app)
+    .post('/ui/agent-test/channels')
+    .send({ type: 'slack', credentialMode: 'per_user', threadContext: 'own' })
+    .expect(201);
+  expect(created.body.threadContext).toBe('own');
+  expect(await db.getAgentChannel(await createChannel())).not.toHaveProperty('threadContext');
+
+  const path = `/ui/agent-test/channels/${created.body.channelId}`;
+  const active = await activation(created.body.channelId).expect(200);
+  await request(app).patch(path).send({ threadContext: 'some' }).expect(400);
+  const changed = await request(app).patch(path).send({ threadContext: 'off' }).expect(200);
+  expect(changed.body).toMatchObject({
+    threadContext: 'off',
+    status: 'active',
+    revision: active.body.revision,
+  });
+  const bundle = await request(app)
+    .get(`/service/slack/${tenantId}/${created.body.channelId}`)
+    .set('Authorization', `Bearer ${serviceToken}`)
+    .expect(200);
+  expect(bundle.body.channel.threadContext).toBe('off');
 });
 
 it('isolates durable thread mappings and denies disabled channels', async () => {
@@ -330,8 +394,20 @@ it('uses one policy snapshot and supplies the verified webhook credentials only 
     lifecycleReactions: true,
     signatureToleranceSeconds: 60,
     socketReconnectDelayMs: 100,
+    workerConcurrency: 16,
   });
-  expect(result.body.delivery).toEqual({ maxDeliveryParts: 1 });
+  expect(result.body.delivery).toEqual({
+    maxDeliveryParts: 1,
+    preview: {
+      mode: 'auto',
+      taskDisplayMode: 'timeline',
+      intervalMs: 1000,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    },
+    telemetryFooter: false,
+  });
   expect(result.body.gateway).not.toHaveProperty('enabled');
 });
 
@@ -347,16 +423,9 @@ it('fails closed if an existing socket-mode channel is switched to webhook trans
   expect(JSON.stringify(result.body)).not.toContain('xoxb-');
 });
 
-it('returns an actionable transaction code without disclosing operational diagnostics', async () => {
+it('answers a storage failure without disclosing operational diagnostics', async () => {
   const write = jest.spyOn(deps.db, 'createAgentChannel');
   try {
-    write.mockRejectedValueOnce(new TransactionUnavailableError());
-    const unsupported = await request(app)
-      .post('/ui/agent-test/channels')
-      .send({ type: 'slack', credentialMode: 'shared' })
-      .expect(503);
-    expect(unsupported.body).toEqual({ error: 'transactions_unavailable' });
-    expect(deps.logError).not.toHaveBeenCalled();
     write.mockRejectedValueOnce(new Error('mongodb://private-host/secret'));
     const outage = await request(app)
       .post('/ui/agent-test/channels')
@@ -373,11 +442,11 @@ it('uses the same setup error contract for an authenticated service operation', 
   const id = await createChannel();
   await activation(id).expect(200);
   deps.config = async () => {
-    throw new TransactionUnavailableError();
+    throw new Error('mongodb://private-host/secret');
   };
   const result = await request(app)
     .get(`/service/slack/${tenantId}/${id}`)
     .set('Authorization', `Bearer ${serviceToken}`)
     .expect(503);
-  expect(result.body).toEqual({ error: 'transactions_unavailable' });
+  expect(result.body).toEqual({ error: 'channel_operation_failed' });
 });

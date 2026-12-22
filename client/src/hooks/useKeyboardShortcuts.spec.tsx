@@ -1261,3 +1261,33 @@ describe('delete shortcut confirmation', () => {
     expect(getByTestId('delete-target').textContent).toBe('none');
   });
 });
+
+describe('scroll shortcuts', () => {
+  it('scrolls instantly with behavior auto on Ctrl+Shift+ArrowUp and ArrowDown', () => {
+    const conversation = buildConversation('test-convo', 'My Chat');
+    renderHarness(conversation, '/c/test-convo');
+
+    const scroller = document.createElement('div');
+    scroller.setAttribute('role', 'log');
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2400, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true });
+    const scrollTo = jest.fn();
+    scroller.scrollTo = scrollTo;
+    document.body.append(scroller);
+
+    const windowScrollTo = jest.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    try {
+      dispatchKey({ key: 'ArrowUp', ctrlKey: true, shiftKey: true });
+      dispatchKey({ key: 'ArrowDown', ctrlKey: true, shiftKey: true });
+
+      const calls =
+        scrollTo.mock.calls.length > 0 ? scrollTo.mock.calls : windowScrollTo.mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[0][0]).toEqual(expect.objectContaining({ top: 0, behavior: 'auto' }));
+      expect(calls[1][0]).toEqual(expect.objectContaining({ behavior: 'auto' }));
+    } finally {
+      windowScrollTo.mockRestore();
+      scroller.remove();
+    }
+  });
+});

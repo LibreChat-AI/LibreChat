@@ -60,6 +60,42 @@ test('an upload error toast stays open past five seconds until it is dismissed @
   await expect(toast).toBeHidden();
 });
 
+test('a long upload error stays readable and dismissible on a narrow viewport @scenario:a-long-upload-error-stays-dismissible', async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  await page.setViewportSize({ width: 320, height: 568 });
+  const names = Array.from(
+    { length: 30 },
+    (_, i) => `quarterly financial review and consolidated operations report appendix ${i + 1}.pdf`,
+  );
+  names.push(`${'a'.repeat(200)}.pdf`);
+  const message = `Files must be smaller than 5 MB: ${names.join(', ')}`;
+  await page.route('**/api/files', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({ status: 400, json: { message } });
+  });
+
+  await openComposer(page);
+  await attachFile(page, { name: 'report.md', mimeType: 'text/markdown', content: '# report' });
+
+  const toast = page.locator('.toast-root[data-state="open"]');
+  const close = toast.getByRole('button', { name: 'Close' });
+  await expect(close).toBeInViewport({ ratio: 1 });
+
+  const text = toast.getByText(message, { exact: true });
+  await text.focus();
+  await expect(text).toBeFocused();
+  await page.keyboard.press('End');
+  await expect.poll(() => text.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(close).toBeInViewport({ ratio: 1 });
+  await close.click();
+  await expect(toast).toBeHidden();
+});
+
 test('a delayed upload notice does not replace an open upload error toast @scenario:a-delayed-upload-notice-does-not-replace-an-open-upload-error-toast', async ({
   page,
 }) => {

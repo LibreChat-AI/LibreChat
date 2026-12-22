@@ -72,6 +72,26 @@ test('loads current server-owned settings without inheriting the primary prompt 
   expect(req.body.ephemeralAgent?.mcp).toEqual(['wrong']);
 });
 
+test('resolves localized spec labels to strings for handoff targets and loaded handoff agents', async () => {
+  const localizedSpec: TModelSpec = {
+    ...spec,
+    label: { en: 'Research Assistant', de: 'Forschungsassistent' },
+  };
+  const emptyLabelSpec: TModelSpec = {
+    ...spec,
+    label: {},
+  };
+
+  expect(getModelSpecHandoffTargets([localizedSpec])[0]?.name).toBe('Research Assistant');
+  expect(getModelSpecHandoffTargets([emptyLabelSpec])[0]?.name).toBe(spec.name);
+
+  const agent = await loadModelSpecHandoff(id, {
+    ...req,
+    config: { ...req.config, modelSpecs: { list: [localizedSpec] } },
+  });
+  expect(agent?.name).toBe('Research Assistant');
+});
+
 test('fails closed after a target is disabled, removed, or absent from the viewer config', async () => {
   expect(
     await loadModelSpecHandoff(id, { ...req, config: { ...req.config, modelSpecs: { list: [] } } }),

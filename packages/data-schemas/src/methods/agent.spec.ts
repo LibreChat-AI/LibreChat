@@ -13,13 +13,6 @@ import {
   actionDelimiter,
 } from 'librechat-data-provider';
 import type {
-  UpdateWithAggregationPipeline,
-  RootFilterQuery,
-  QueryOptions,
-  UpdateQuery,
-  Model,
-} from 'mongoose';
-import type {
   CodeEnvironmentDocument,
   IAccessRole,
   IAclEntry,
@@ -27,11 +20,13 @@ import type {
   IAgent,
   IUser,
 } from '..';
+import type { QueryFilter, UpdateQuery, Model } from 'mongoose';
 import {
   createAgentMethods,
   AGENT_OWNER_CONTACT_RESOLVED_FIELD,
   EDGE_CLEANUP_BATCH,
   EDGE_CLEANUP_MAX_SWEEPS,
+  AgentRevisionConflictError,
   type AgentMethods,
 } from './agent';
 import { withCodeEnvironmentReference, withCodeEnvironmentReferences } from './codeEnvironment';
@@ -85,7 +80,7 @@ const getActions = jest.fn().mockResolvedValue([]);
 const externalSkillIds = new Set<string>();
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   const mongoUri = mongoServer.getUri();
 
   const models = createModels(mongoose);
@@ -102,7 +97,10 @@ beforeAll(async () => {
     resourceType: string;
     resourceId: unknown;
   }) => {
-    await AclEntry.deleteMany({ resourceType, resourceId });
+    await AclEntry.deleteMany({
+      resourceType: resourceType as ResourceType,
+      resourceId: resourceId as mongoose.Types.ObjectId,
+    });
   };
 
   const aclEntryMethods = createAclEntryMethods(mongoose);
@@ -113,7 +111,7 @@ beforeAll(async () => {
     getActions,
     getSoleOwnedResourceIds,
     getUserPrincipals: async ({ userId }) => [
-      { principalType: 'user', principalId: new mongoose.Types.ObjectId(userId) },
+      { principalType: PrincipalType.USER, principalId: new mongoose.Types.ObjectId(userId) },
     ],
     findAccessibleResources,
     isExternalSkillId: (id) => externalSkillIds.has(id),
@@ -135,10 +133,17 @@ beforeAll(async () => {
   getAgentManagementListByAccess = methods.getAgentManagementListByAccess;
   generateActionMetadataHash = methods.generateActionMetadataHash;
 
-  await mongoose.connect(mongoUri);
+  /** Connecting builds the indexes of all registered models, over 500, which keeps a busy
+   * machine occupied past the hook timeouts. Only the models used here get theirs. */
+  await mongoose.connect(mongoUri, { autoIndex: false });
+  await Promise.all(
+    ['User', 'File', 'Agent', 'Skill', 'AclEntry', 'AccessRole', 'CodeEnvironment'].map((name) =>
+      mongoose.models[name].createIndexes(),
+    ),
+  );
 
   await AccessRole.create({
-    accessRoleId: AccessRoleIds.AGENT_OWNER,
+    accessRoleId: String(AccessRoleIds.AGENT_OWNER),
     name: 'Owner',
     description: 'Full control over agents',
     resourceType: ResourceType.AGENT,
@@ -170,6 +175,35 @@ describe('Agent Methods', () => {
       await Agent.deleteMany({});
       await User.deleteMany({});
     });
+
+    test('keeps a resource link tied to the authorized document', async () => {
+      const agent = await createBasicAgent();
+      const id = agent._id.toString();
+      await Agent.deleteOne({ _id: agent._id });
+      const other = await createBasicAgent({ id: agent.id });
+      await expect(
+        addAgentResourceFile({
+          agent_id: agent.id,
+          authorizedAgentObjectId: id,
+          tool_resource: 'file_search',
+          file_id: 'new-file',
+        }),
+      ).rejects.toThrow('Agent not found for adding resource file');
+      expect((await Agent.findById(other._id))?.tool_resources?.file_search).toBeUndefined();
+    });
+
+    test.each(['unknown', 'file_search.other'])(
+      'rejects an unsupported resource without changing the agent',
+      async (tool_resource) => {
+        const agent = await createBasicAgent();
+        await expect(
+          addAgentResourceFile({ agent_id: agent.id, tool_resource, file_id: 'new-file' }),
+        ).rejects.toThrow('Invalid agent resource link');
+        const stored = await Agent.findById(agent._id);
+        expect(stored?.tools ?? []).not.toContain(tool_resource);
+        expect(stored?.tool_resources).toEqual({});
+      },
+    );
 
     test('should add tool_resource to tools if missing', async () => {
       const agent = await createBasicAgent();
@@ -791,7 +825,7 @@ describe('Agent Methods', () => {
 
         expect(candidates).toHaveLength(1);
         expect(candidates[0].mcpServerNames).toEqual(['server-a', 'server-b']);
-        expect(Object.keys(candidates[0]).sort()).toEqual(['_id', 'mcpServerNames']);
+        expect(Object.keys(candidates[0]).sort()).toEqual(['_id', 'author', 'mcpServerNames']);
       });
 
       test('getAgentsWithMCPServerNames returns empty when no agent references MCP servers', async () => {
@@ -843,7 +877,7 @@ describe('Agent Methods', () => {
         expect(inB.map((agent) => agent._id.toString())).toEqual([agentB._id.toString()]);
       });
 
-      test('getAgentIdsByMCPServerName returns ids of agents referencing the server', async () => {
+      test('getAgentsByMCPServerName returns the agents referencing the server', async () => {
         const { agentId, authorId } = createTestIds();
         const withServer = await createAgent({
           id: agentId,
@@ -870,13 +904,15 @@ describe('Agent Methods', () => {
           mcpServerNames: ['not-gitlab'],
         });
 
-        const ids = (await methods.getAgentIdsByMCPServerName('gitlab')).map((id) => id.toString());
+        const ids = (await methods.getAgentsByMCPServerName('gitlab')).map(({ _id }) =>
+          _id.toString(),
+        );
 
         expect(ids).toHaveLength(2);
         expect(ids).toContain(withServer._id.toString());
       });
 
-      test('getAgentIdsByMCPServerName returns empty when no agent references the server', async () => {
+      test('getAgentsByMCPServerName returns empty when no agent references the server', async () => {
         const { agentId, authorId } = createTestIds();
         await createAgent({
           id: agentId,
@@ -887,7 +923,7 @@ describe('Agent Methods', () => {
           mcpServerNames: ['other-server'],
         });
 
-        expect(await methods.getAgentIdsByMCPServerName('gitlab')).toEqual([]);
+        expect(await methods.getAgentsByMCPServerName('gitlab')).toEqual([]);
       });
     });
 
@@ -987,7 +1023,7 @@ describe('Agent Methods', () => {
       );
 
       expect(updated!.mcpServerNames).toEqual([]);
-      expect(await methods.getAgentIdsByMCPServerName('private-server')).toEqual([]);
+      expect(await methods.getAgentsByMCPServerName('private-server')).toEqual([]);
     });
 
     test('an Action write preserves existing MCP access without adding a new server', async () => {
@@ -1014,7 +1050,7 @@ describe('Agent Methods', () => {
       );
 
       expect(updated!.mcpServerNames).toEqual([server]);
-      expect(await methods.getAgentIdsByMCPServerName('private-server')).toEqual([]);
+      expect(await methods.getAgentsByMCPServerName('private-server')).toEqual([]);
     });
 
     test('an Action write fails closed for a legacy agent without an MCP index', async () => {
@@ -1107,13 +1143,80 @@ describe('Agent Methods', () => {
               { tools: [...tools, 'lookup_action_api---example---com'] },
               { preserveMCPAccess: true },
             ),
-          ).rejects.toThrow('Agent changed during Action update');
+          ).rejects.toThrow('Agent changed during update; reload and try again');
         } finally {
           read.mockRestore();
         }
         expect((await getAgent({ id: agentId }))!.mcpServerNames).toEqual([]);
       },
     );
+
+    describe('with expectedTools', () => {
+      async function createToolAgent(tools: string[]) {
+        const { agentId, authorId } = createTestIds();
+        await createAgent({
+          id: agentId,
+          name: 'Tool Agent',
+          provider: 'test',
+          model: 'test-model',
+          author: authorId,
+          tools,
+        });
+        return agentId;
+      }
+
+      test('saves while the stored tool list equals the one read', async () => {
+        const agentId = await createToolAgent(['web_search']);
+
+        const updated = await updateAgent(
+          { id: agentId },
+          { tools: ['web_search', 'calculator'] },
+          { expectedTools: ['web_search'] },
+        );
+
+        expect(updated!.tools).toEqual(['web_search', 'calculator']);
+      });
+
+      test('refuses the write and saves nothing after the stored tool list changed', async () => {
+        const agentId = await createToolAgent(['web_search', 'file_search']);
+
+        await expect(
+          updateAgent(
+            { id: agentId },
+            { tools: ['web_search', 'calculator'], description: 'Changed' },
+            { expectedTools: ['web_search'] },
+          ),
+        ).rejects.toThrow(AgentRevisionConflictError);
+
+        expect(await getAgent({ id: agentId })).toMatchObject({
+          tools: ['web_search', 'file_search'],
+        });
+        expect((await getAgent({ id: agentId }))!.description).toBeUndefined();
+      });
+
+      test.each([
+        ['an empty', { $set: { tools: [] } }],
+        ['a null', { $set: { tools: null } }],
+        ['a missing', { $unset: { tools: 1 } }],
+      ])('matches an empty read against %s stored list', async (_label, storedTools) => {
+        const agentId = await createToolAgent([]);
+        await Agent.updateOne({ id: agentId }, storedTools, { timestamps: false });
+
+        const updated = await updateAgent(
+          { id: agentId },
+          { tools: ['calculator'] },
+          { expectedTools: [] },
+        );
+
+        expect(updated!.tools).toEqual(['calculator']);
+      });
+
+      test('throws for an agent that no longer exists', async () => {
+        await expect(
+          updateAgent({ id: 'agent_missing' }, { tools: ['calculator'] }, { expectedTools: [] }),
+        ).rejects.toThrow(AgentRevisionConflictError);
+      });
+    });
 
     test('should prune nonexistent skill ids from the allowlist on create', async () => {
       const { agentId, authorId } = createTestIds();
@@ -1432,7 +1535,7 @@ describe('Agent Methods', () => {
         resourceId: agent._id,
         accessRoleId: AccessRoleIds.AGENT_OWNER,
         grantedBy: authorId,
-      });
+      } as Partial<IAclEntry>);
 
       // Verify ACL entry exists
       const aclEntriesBefore = await AclEntry.find({
@@ -2903,6 +3006,27 @@ describe('Agent Methods', () => {
       expect(agent!.versions).toBeUndefined();
     });
 
+    test('getAgentWithVersionCount omits the favorite counters', async () => {
+      const agentId = `agent_${uuidv4()}`;
+      await createAgent({
+        id: agentId,
+        name: 'Favorite',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await mongoose.models.Agent.updateOne(
+        { id: agentId },
+        { $set: { favoriteCount: 3, favoriteRaisedAt: new Date() } },
+      );
+
+      const agent = await getAgentWithVersionCount({ id: agentId });
+
+      expect(agent).not.toBeNull();
+      expect(agent).not.toHaveProperty('favoriteCount');
+      expect(agent).not.toHaveProperty('favoriteRaisedAt');
+    });
+
     test('getAgentWithVersionCount returns null for a non-existent agent', async () => {
       const agent = await getAgentWithVersionCount({ id: `agent_${uuidv4()}` });
       expect(agent).toBeNull();
@@ -3706,7 +3830,7 @@ describe('Agent Methods', () => {
 
       const realFindOne = Agent.findOne.bind(Agent);
       const spy = jest.spyOn(Agent, 'findOne').mockImplementationOnce(((
-        filter: RootFilterQuery<IAgent>,
+        filter: QueryFilter<IAgent>,
       ) =>
         realFindOne(filter).then(async (agent) => {
           await new Promise((resolve) => setTimeout(resolve, 5));
@@ -5867,21 +5991,18 @@ describe('Agent Methods', () => {
           updateOneCalled = true;
           return Promise.reject(new Error('Database error'));
         }
-        return originalUpdateOne.apply(
-          Agent,
-          args as [update: UpdateQuery<IAgent> | UpdateWithAggregationPipeline],
-        );
+        return Reflect.apply(originalUpdateOne, Agent, args);
       });
 
       try {
         const result = await addAgentResourceFile({
           agent_id: agentId,
-          tool_resource: 'new_tool',
+          tool_resource: 'context',
           file_id: 'file123',
         });
 
         expect(result).toBeDefined();
-        expect(result.tools).toContain('new_tool');
+        expect(result.tools).toContain('context');
       } catch (error: unknown) {
         expect((error as Error).message).toBe('Database error');
       }
@@ -6336,7 +6457,9 @@ describe('Support Contact Field', () => {
           authorName: 'Test Author',
         },
       ]);
-      const targetSkillIds = skillDocs.map((doc) => doc._id.toString());
+      const targetSkillIds = skillDocs.map((doc: { _id: mongoose.Types.ObjectId }) =>
+        doc._id.toString(),
+      );
       const scopedAgent = await createAgent({
         id: `agent_${uuidv4().slice(0, 12)}`,
         name: 'Scoped Agent',
@@ -6373,7 +6496,9 @@ describe('Support Contact Field', () => {
           authorName: 'Test Author',
         },
       ]);
-      const targetSkillIds = skillDocs.map((doc) => doc._id.toString());
+      const targetSkillIds = skillDocs.map((doc: { _id: mongoose.Types.ObjectId }) =>
+        doc._id.toString(),
+      );
       const scopedAgent = await createAgent({
         id: `agent_${uuidv4().slice(0, 12)}`,
         name: 'Scoped Agent',
@@ -8283,6 +8408,7 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
           resourceId: agentImported._id,
           permBits: OWNER_ACL_BITS,
           grantedBy: nullGranted._id,
+          // @ts-expect-error Mongoose create rejects null; this fixture covers legacy ACL data.
           grantedAt: null,
         });
         const imported = await AclEntry.create({
@@ -9278,14 +9404,7 @@ function mockFindOneAndUpdateError(errorOnCall = 1) {
     if (callCount === errorOnCall) {
       throw new Error('Database connection lost');
     }
-    return original.apply(
-      Agent,
-      args as [
-        filter?: RootFilterQuery<IAgent> | undefined,
-        update?: UpdateQuery<IAgent> | undefined,
-        options?: QueryOptions<IAgent> | null | undefined,
-      ],
-    );
+    return Reflect.apply(original, Agent, args);
   });
 
   return () => {

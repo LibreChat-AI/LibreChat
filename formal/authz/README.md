@@ -46,17 +46,17 @@ an untenanted query is unfiltered (default) or rejected (strict) before any vect
 
 ## Model ↔ code
 
-| Model                      | Code                                                                                          |
-| -------------------------- | --------------------------------------------------------------------------------------------- |
-| `Scope.sees`               | `tenantFilter` (`data-schemas/src/tenant/policy.ts`) via `models/plugins/tenantIsolation.ts`  |
-| `principals`               | `getUserPrincipals` (`data-schemas/src/methods/userGroup.ts`)                                 |
-| `covers`, `hasPermission`  | `permissionBitSupersets`, `hasPermission` (`data-schemas/src/methods/aclEntry.ts`)            |
-| `effective`                | `getEffectivePermissions` (same file; not conformance-tested)                                 |
-| `checkPermission`          | `AccessControlService.checkPermission`, `PermissionService.checkPermission`                   |
-| `viewerRole`, `decideView` | `createSharedLinkAccessMiddleware` (`api/src/shared-links/access.ts`), `findActiveSharedLink` |
-| `Request.context`          | `getTenantId()`, set by `tenantContextMiddleware` or a trusted `X-Tenant-Id` header           |
-| `decideFork`               | the `POST /:shareId/fork` chain in `api/server/routes/share.js` (ordering only)               |
-| `decideResource`           | `canAccessResource` (`api/server/middleware/accessResources/canAccessResource.js`)            |
+| Model                      | Code                                                                                         |
+| -------------------------- | -------------------------------------------------------------------------------------------- |
+| `Scope.sees`               | `tenantFilter` (`data-schemas/src/tenant/policy.ts`) via `models/plugins/tenantIsolation.ts` |
+| `principals`               | `getUserPrincipals` (`data-schemas/src/methods/userGroup.ts`)                                |
+| `covers`, `hasPermission`  | `permissionBitSupersets`, `hasPermission` (`data-schemas/src/methods/aclEntry.ts`)           |
+| `effective`                | `getEffectivePermissions` (same file; not conformance-tested)                                |
+| `checkPermission`          | `AccessControlService.checkPermission`, `PermissionService.checkPermission`                  |
+| `viewerRole`, `decideView` | `createSharedLinkRules` (`api/src/shared-links/access.ts`), `findActiveSharedLink`           |
+| `Request.context`          | `getTenantId()`, set by `tenantContextMiddleware` or a trusted `X-Tenant-Id` header          |
+| `decideFork`               | the `POST /:shareId/fork` chain in `api/server/routes/share.js` (ordering only)              |
+| `decideResource`           | `canAccessResource` (`api/server/middleware/accessResources/canAccessResource.js`)           |
 
 ### Gate wrappers
 

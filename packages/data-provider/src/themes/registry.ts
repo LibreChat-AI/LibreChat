@@ -373,9 +373,9 @@ export const defaultAppearance: IThemeAppearance = Object.freeze({
   iconButtonSizeSm: '2rem',
   fieldHeight: '2.5rem',
   fieldHeightLg: '3rem',
-  authFieldHeight: '2.75rem',
+  authFieldHeight: '3.25rem',
   authButtonHeight: '3rem',
-  authControlRadius: '1rem',
+  authControlRadius: '0.75rem',
   authActionHeight: '2.5rem',
   authActionRadius: '0.5rem',
   fieldPaddingY: '0.5rem',
@@ -395,10 +395,10 @@ export const defaultAppearance: IThemeAppearance = Object.freeze({
   spaceCompact: '0.375rem',
   spaceNormal: '0.75rem',
   disabledStyle: 'dim',
-  fontFamily: 'Inter, sans-serif',
+  fontFamily: "Inter, 'Inter Fallback', sans-serif",
   monoFontFamily:
     "'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, 'Cascadia Mono', 'Liberation Mono', Consolas, monospace",
-  displayFontFamily: 'Inter, sans-serif',
+  displayFontFamily: "Inter, 'Inter Fallback', sans-serif",
   textXs: '0.75rem',
   textSm: '0.875rem',
   textBase: '1rem',
@@ -423,7 +423,7 @@ export const defaultAppearance: IThemeAppearance = Object.freeze({
   dialogTitleSize: '1.125rem',
   dialogTitleLeading: '1',
   dialogTitleFontWeight: '600',
-  dialogTitleFontFamily: 'Inter, sans-serif',
+  dialogTitleFontFamily: "Inter, 'Inter Fallback', sans-serif",
   scrimOpacity: '0.8',
   alertScrimOpacity: '0.9',
   modalScrimOpacity: '0.65',
@@ -626,7 +626,7 @@ function withFloorableLengths(appearance: IThemeAppearance): IThemeAppearance {
 /**
  * Roles split out of a broader one, each paired with the role it read before. Headings drew the UI
  * family before the display role existed, theme-sized controls were padded by the shared spacing,
- * and dialog titles were set in the `text-lg` step and the display family, the composer's popovers, the model selector, the date range picker and the send button drew `rounded-2xl`, `rounded-xl`, `rounded-lg` and the round control corner, and the sign-in controls drew `rounded-2xl` and the other sign-in actions the default Button's height and corner, and the checkbox `rounded-sm`, so a theme that names
+ * and dialog titles were set in the `text-lg` step and the display family, the composer's popovers, the model selector, the date range picker and the send button drew `rounded-2xl`, `rounded-xl`, `rounded-lg` and the round control corner, and the sign-in controls draw `rounded-xl` and the other sign-in actions the default Button's height and corner, and the checkbox `rounded-sm`, so a theme that names
  * the broader role and not the split one keeps what it drew. Pairs resolve in order, so a role can
  * follow one that is itself inherited; the other sign-in actions resolve before the sign-in corner
  * is derived, so they follow only a corner the theme names and otherwise keep `radiusLg`.
@@ -644,7 +644,7 @@ const inheritedAppearance: ReadonlyArray<[keyof IThemeAppearance, keyof IThemeAp
   ['composerActionRadius', 'roundControlRadius'],
   ['authActionRadius', 'authControlRadius'],
   ['authActionRadius', 'radiusLg'],
-  ['authControlRadius', 'radius2xl'],
+  ['authControlRadius', 'radiusXl'],
   ['authActionHeight', 'authButtonHeight'],
   ['authActionHeight', 'buttonHeight'],
   ['checkboxRadius', 'radiusSm'],

@@ -10,6 +10,7 @@ import {
 import type { TCustomEndpoints, TEndpoint } from 'librechat-data-provider';
 import type { TCustomEndpointsConfig } from '~/types/endpoints';
 import { resolveEndpointProviderId, providerFromBaseURL } from './providers';
+import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { isUserProvided } from '~/utils';
 
 /**
@@ -143,12 +144,63 @@ export function resolveServedCustomEndpoints(
   return served;
 }
 
+function* selectCustomEndpoint(
+  endpoints: readonly Partial<TEndpoint>[],
+  name: string,
+): Generator<[string, ServedCustomEndpoint]> {
+  for (let index = endpoints.length - 1; index >= 0; index--) {
+    const endpoint = endpoints[index];
+    if (isServedCustomEndpoint(endpoint) && normalizeEndpointName(endpoint.name) === name) {
+      yield [name, endpoint];
+      return;
+    }
+  }
+}
+
+/**
+ * Evaluates the same OpenAI request shaper used at execution to determine whether enabling
+ * `web_search` with `useResponsesApi` unset switches this custom endpoint to the Responses API.
+ * Publishes only a boolean so `addParams`, `directEndpoint`, and URLs stay server-side.
+ */
+function resolveWebSearchResponsesApi(
+  endpoint: Pick<TEndpoint, 'provider' | 'directEndpoint' | 'addParams' | 'dropParams'>,
+  name: string,
+  resolvedBaseURL: string,
+  resolvedCustomParams: TEndpoint['customParams'],
+): boolean {
+  if (endpoint.provider === EModelEndpoint.anthropic) {
+    return false;
+  }
+  const baseURL = isUserProvided(resolvedBaseURL) ? 'https://user-url.invalid/v1' : resolvedBaseURL;
+  const probe = (webSearch: boolean) =>
+    getOpenAIConfig(
+      'route-policy',
+      {
+        streaming: true,
+        silent: true,
+        reverseProxyUrl: baseURL,
+        directEndpoint: endpoint.directEndpoint,
+        addParams: endpoint.addParams,
+        dropParams: endpoint.dropParams,
+        customParams: resolvedCustomParams,
+        modelOptions: { model: '', web_search: webSearch },
+      },
+      name,
+    ).llmConfig.useResponsesApi === true;
+  try {
+    return !probe(false) && probe(true);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Load config endpoints from the cached configuration object
  * @param customEndpointsConfig - The configuration object
  */
 export function loadCustomEndpointsConfig(
   customEndpoints?: TCustomEndpoints,
+  name?: string,
 ): TCustomEndpointsConfig | undefined {
   if (!customEndpoints) {
     return;
@@ -157,9 +209,22 @@ export function loadCustomEndpointsConfig(
   const customEndpointsConfig: TCustomEndpointsConfig = {};
 
   if (Array.isArray(customEndpoints)) {
-    for (const [name, endpoint] of resolveServedCustomEndpoints(customEndpoints)) {
-      const { baseURL, apiKey, iconURL, modelDisplayLabel, customParams, provider, dropParams } =
-        endpoint;
+    const served =
+      name == null
+        ? resolveServedCustomEndpoints(customEndpoints)
+        : selectCustomEndpoint(customEndpoints, name);
+    for (const [name, endpoint] of served) {
+      const {
+        baseURL,
+        apiKey,
+        iconURL,
+        modelDisplayLabel,
+        modelLabels,
+        customParams,
+        provider,
+        addParams,
+        dropParams,
+      } = endpoint;
 
       const resolvedApiKey = extractEnvVariable(apiKey);
       const resolvedBaseURL = extractEnvVariable(baseURL);
@@ -176,13 +241,28 @@ export function loadCustomEndpointsConfig(
         resolvedBaseURL,
       );
 
+      let nativeWebSearch: boolean | undefined;
+      if (dropParams?.includes('web_search')) {
+        nativeWebSearch = false;
+      } else if (typeof addParams?.web_search === 'boolean') {
+        nativeWebSearch = addParams.web_search;
+      }
+
       customEndpointsConfig[name] = {
         type: EModelEndpoint.custom,
         userProvide: isUserProvided(resolvedApiKey) || userProvideURL,
         userProvideURL,
         customParams: resolvedCustomParams,
+        webSearchResponsesApi: resolveWebSearchResponsesApi(
+          endpoint,
+          name,
+          resolvedBaseURL,
+          resolvedCustomParams,
+        ),
         modelDisplayLabel,
+        modelLabels,
         iconURL,
+        ...(nativeWebSearch !== undefined && { nativeWebSearch }),
         providerId: resolveEndpointProviderId({
           name,
           baseURL: resolvedBaseURL,

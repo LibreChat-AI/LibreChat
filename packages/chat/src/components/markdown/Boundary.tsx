@@ -53,7 +53,7 @@ class Boundary extends React.Component<BoundaryProps, BoundaryState> {
     /* A class component cannot wait on the loader; highlight only if it already arrived. Both
        plugins are typed against an older `unified`, hence the cast. */
     const loaded = getLoadedRehypeModules();
-    const rehypePlugins = (loaded
+    const rehypePlugins = (loaded?.rehypeHighlight
       ? [[loaded.rehypeHighlight, MESSAGE_HIGHLIGHT]]
       : []) as unknown as PluggableList;
 

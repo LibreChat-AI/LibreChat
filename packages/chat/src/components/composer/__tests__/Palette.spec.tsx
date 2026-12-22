@@ -10,6 +10,11 @@ import { ComposerHostProvider } from '../../../react/input';
 import { NO_HOST_BINDINGS } from '../../../core/shortcuts';
 import ComposerPalette from '../Palette';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: () => '/apps/chat',
+}));
+
 /**
  * Keyboard and list contract of the package palette. The app host supplies real rows; here the
  * host is a fixture, and the list is the unwindowed fallback so every row is mounted.
@@ -105,6 +110,34 @@ describe('ComposerPalette', () => {
     expect(document.querySelector('[aria-selected="true"]')).toHaveTextContent(
       'Upload to Provider',
     );
+  });
+
+  it('loads saved image thumbnails under the deployment base', () => {
+    const filename = 'photo.png';
+    const filepath = `/images/user/${filename}`;
+    renderPalette(
+      {},
+      hostWith({
+        ...sources,
+        recentFiles: [
+          {
+            user: 'user',
+            file_id: 'saved-image',
+            filename,
+            filepath,
+            type: 'image/png',
+            bytes: 128,
+            embedded: false,
+            object: 'file',
+            usage: 0,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      screen.getByText(filename).closest('[role="row"]')?.querySelector('img'),
+    ).toHaveAttribute('src', `/apps/chat${filepath}`);
   });
 
   it('chooses the active row on Enter and says when a search matches nothing', () => {
@@ -454,6 +487,92 @@ describe('ComposerPalette', () => {
       } finally {
         window.matchMedia = originalMatchMedia;
       }
+    });
+  });
+
+  describe('upload disclosure collapse interruption and reduced motion', () => {
+    const multiAttachHost = hostWith({
+      ...emptyPaletteSources(),
+      attachEntries: [
+        {
+          id: 'local:provider',
+          label: 'Upload to Provider',
+          primary: true,
+          icon: null,
+          onSelect: jest.fn(),
+        },
+        {
+          id: 'local:search',
+          label: 'Upload for File Search',
+          primary: false,
+          icon: null,
+          onSelect: jest.fn(),
+        },
+      ],
+    });
+
+    const originalMatchMedia = window.matchMedia;
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+      jest.useRealTimers();
+    });
+
+    it('cancels an in-flight collapse when reopened before the row fade finishes', () => {
+      jest.useFakeTimers();
+      renderPalette({}, multiAttachHost);
+
+      const moreRow = () => document.querySelector('[data-row-key="attach:more"]') as HTMLElement;
+      expect(screen.queryByText('Upload for File Search')).not.toBeInTheDocument();
+
+      fireEvent.click(moreRow());
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+
+      // Begin collapsing (110ms fade-out)
+      fireEvent.click(moreRow());
+      const departingRow = document.querySelector('[data-row-key="local:search"]');
+      expect(departingRow).toHaveClass('animate-composer-palette-row-out');
+
+      // Interrupt mid-collapse to reopen
+      act(() => {
+        jest.advanceTimersByTime(40);
+      });
+      fireEvent.click(moreRow());
+
+      // Advance well past the original 110ms collapse timer
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+      expect(document.querySelector('[data-row-key="local:search"]')).not.toHaveClass(
+        'animate-composer-palette-row-out',
+      );
+      expect(document.querySelector('.composer-palette-rows')).toBeNull();
+      expect(document.querySelector('.composer-palette-instant')).toBeNull();
+    });
+
+    it('collapses secondary upload options immediately under prefers-reduced-motion', () => {
+      window.matchMedia = jest.fn((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })) as unknown as typeof window.matchMedia;
+
+      renderPalette({}, multiAttachHost);
+      const moreRow = () => document.querySelector('[data-row-key="attach:more"]') as HTMLElement;
+
+      fireEvent.click(moreRow());
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+
+      fireEvent.click(moreRow());
+      expect(screen.queryByText('Upload for File Search')).not.toBeInTheDocument();
+      expect(document.querySelector('.animate-composer-palette-row-out')).toBeNull();
     });
   });
 });

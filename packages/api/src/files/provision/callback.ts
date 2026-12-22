@@ -1,18 +1,29 @@
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { EToolResources, mergeCodeEnvRef, canToolResourceConsume } from 'librechat-data-provider';
+import { EToolResources, mergeCodeEnvRef } from 'librechat-data-provider';
 import type { CodeEnvFile, SubagentExecutionContext } from '@librechat/agents';
 import type { TFile } from 'librechat-data-provider';
 import type { CodeEnvRefUpdate, ProvisionService, ProvisionedCodeFile } from './service';
 import type { ProvisionToolContext } from '../code/queued';
 import type { FileProvisionStorage } from '../operations';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { UploadBatchMember } from './batch';
 import type { ServerRequest } from '~/types';
-import { createCodeApiRateLimitBudget, isCodeApiRateLimitError } from '~/utils';
+import {
+  createCodeApiRateLimitBudget,
+  getCodeApiTooLargeCacheOptions,
+  isCodeApiFileTooLarge,
+  isCodeApiPayloadTooLargeError,
+  isCodeApiRateLimitError,
+  markCodeApiFileTooLarge,
+} from '~/utils';
+import { formatOversizedCodeFilesNote } from '../code/priming';
 import { planCodeUploadBatches } from '../code/batch';
 import { withFileProvisioning } from '../operations';
 import { planCodeFileUploads } from '../code/queued';
 import { isCodeFileToolName } from '~/agents/tools';
+import { getProjectFileOwner } from '../rag/owner';
+import { canConsumeCodeFile } from '../consumers';
 import { createUploadBatch } from './batch';
 
 /** Deferred database write produced by a successful provisioning call. */
@@ -27,6 +38,8 @@ export type { ProvisionToolContext } from '../code/queued';
 export interface ProvisionCallbackDeps {
   req: ServerRequest;
   fileStorage: FileProvisionStorage;
+  /** Shared Code API upload registry (or lazy getter), including the bounded HTTP 413 rejection cache. */
+  uploadRegistry?: CodeApiUploadRegistry | (() => CodeApiUploadRegistry | undefined);
   agentToolContexts: Map<string, ProvisionToolContext>;
   resolvePrimaryAgentId?: () => string | undefined;
   /** A child routed per call keeps its own context, keyed by its execution. */
@@ -180,7 +193,7 @@ async function queueGeneratedFiles(
       unsaved.push(new Error('The generated file has no stored record'));
       continue;
     }
-    if (!canToolResourceConsume(EToolResources.execute_code, file.type ?? '')) {
+    if (!canConsumeCodeFile(file)) {
       continue;
     }
     ctx.provisionState ??= {
@@ -215,6 +228,28 @@ function getRetryAfterMs(reason: unknown): number {
     typeof reason.retryAfterMs === 'number'
     ? reason.retryAfterMs
     : 0;
+}
+
+const OVERSIZED_CODE_FILES_NOTE = Symbol('oversizedCodeFilesNote');
+
+function attachProvisionedCodeFileNotice(files: CodeEnvFile[], note: string): void {
+  Object.defineProperty(files, OVERSIZED_CODE_FILES_NOTE, {
+    value: note,
+    enumerable: false,
+    configurable: true,
+  });
+}
+
+/**
+ * Reads any model-facing notice attached to a `provisionFiles` result (for example,
+ * files skipped because the Code API rejected them with HTTP 413).
+ */
+export function getProvisionedCodeFileNotice(files: unknown): string | undefined {
+  if (!Array.isArray(files)) {
+    return undefined;
+  }
+  const note = (files as { [OVERSIZED_CODE_FILES_NOTE]?: unknown })[OVERSIZED_CODE_FILES_NOTE];
+  return typeof note === 'string' && note.length > 0 ? note : undefined;
 }
 
 /**
@@ -254,6 +289,7 @@ function createCodeProvisionError(reasons: unknown[], failed: number): unknown {
 export function createProvisionFilesCallback({
   req,
   fileStorage,
+  uploadRegistry,
   agentToolContexts,
   resolvePrimaryAgentId,
   resolveExecutionContext,
@@ -358,10 +394,17 @@ export function createProvisionFilesCallback({
         ? resolvedAgentId
         : undefined;
 
+    /** A project file added by somebody else is embedded for that person, so that it is found by
+     *  them and by every member, and not just by whoever happened to search first. */
+    const vectorEntityForFile = (file: TFile) => {
+      const owner = getProjectFileOwner(file);
+      return entityIdForFile(file) ?? (owner !== userId ? owner : undefined);
+    };
+
     /** Which vector namespace holds the file after this upload. Unscoped uploads are
      *  partitioned by the requesting user, so recording only agent namespaces would leave
      *  a foreign setup file looking unembedded here forever, re-embedding every turn. */
-    const namespaceForFile = (file: TFile) => entityIdForFile(file) ?? req?.user?.id;
+    const namespaceForFile = (file: TFile) => vectorEntityForFile(file) ?? userId;
 
     /** Two agents may resolve different code deployments, where the same file genuinely
      *  needs uploading to each, so the destination is part of the sharing key. */
@@ -415,6 +458,16 @@ export function createProvisionFilesCallback({
     const failedCodeFiles: TFile[] = [];
     const codeFailureReasons: unknown[] = [];
     const failedVectorFiles: TFile[] = [];
+    const oversizedCodeFiles: TFile[] = needsCode ? [...(ctx.pendingOversizedCodeFiles ?? [])] : [];
+    const recordOversized = (file: TFile): void => {
+      if (!oversizedCodeFiles.some((existing) => existing.file_id === file.file_id)) {
+        oversizedCodeFiles.push(file);
+      }
+      provisionState.tooLargeCodeFiles ??= [];
+      if (!provisionState.tooLargeCodeFiles.some((existing) => existing.file_id === file.file_id)) {
+        provisionState.tooLargeCodeFiles.push(file);
+      }
+    };
     /* The graph seeded each tool call's code-session context from the sessions that
      * existed at run start, which predate this upload. Returning the refs lets the
      * caller fold them into the current batch, since the sandbox receives files only
@@ -423,7 +476,7 @@ export function createProvisionFilesCallback({
       ? [...(ctx.pendingProvisionedCodeFiles ?? [])]
       : [];
     if (needsCode && provisionState.codeEnvFiles.length > 0) {
-      const uploads = planCodeFileUploads({
+      const plannedUploads = planCodeFileUploads({
         context: ctx,
         contexts: agentToolContexts.values(),
         agentId: resolvedAgentId,
@@ -431,8 +484,26 @@ export function createProvisionFilesCallback({
         useAdvertisedNames: true,
       });
       provisionState.codeEnvDestinations ??= new Map();
-      for (const { file, destination } of uploads) {
+      for (const { file, destination } of plannedUploads) {
         provisionState.codeEnvDestinations.set(file.file_id, destination);
+      }
+      const resolvedUploadRegistry =
+        typeof uploadRegistry === 'function' ? uploadRegistry() : uploadRegistry;
+      const tooLargeCacheOptions = getCodeApiTooLargeCacheOptions(req);
+      const uploads: typeof plannedUploads = [];
+      for (const upload of plannedUploads) {
+        if (
+          isCodeApiFileTooLarge(
+            resolvedUploadRegistry,
+            codeRouteKey,
+            upload.file,
+            tooLargeCacheOptions,
+          )
+        ) {
+          recordOversized(upload.file);
+          continue;
+        }
+        uploads.push(upload);
       }
       const queuedCodeFiles = uploads.map(({ file }) => file);
       /** Every file in this tool-load batch shares one wait allowance. */
@@ -441,7 +512,7 @@ export function createProvisionFilesCallback({
       );
       /** Files sharing a request, keyed by file. One request carries one resource identity. */
       const batchMembers = new Map<string, UploadBatchMember<ProvisionedCodeFile>>();
-      if (provisionBatchToCodeEnv) {
+      if (provisionBatchToCodeEnv && uploads.length > 0) {
         const byScope = new Map<string | undefined, typeof uploads>();
         for (const upload of uploads) {
           const scope = entityIdForFile(upload.file);
@@ -542,49 +613,79 @@ export function createProvisionFilesCallback({
       signal?.throwIfAborted();
       /* Files sharing one refused request fail for one reason; it is logged once. */
       const loggedReasons = new Set<unknown>();
+      const succeededCodeFileIds = new Set<string>();
       results.forEach((result, index) => {
-        if (result.status === 'rejected') {
-          if (!loggedReasons.has(result.reason)) {
-            loggedReasons.add(result.reason);
-            logger.error('[provisionFiles] Code env provisioning failed', result.reason);
-          }
-          failedCodeFiles.push(queuedCodeFiles[index]);
-          codeFailureReasons.push(result.reason);
+        const file = queuedCodeFiles[index];
+        if (result.status === 'fulfilled') {
+          succeededCodeFileIds.add(file.file_id);
+          return;
         }
+        if (isCodeApiPayloadTooLargeError(result.reason)) {
+          logger.warn(
+            `[provisionFiles] Skipping "${file.filename}" (${file.file_id}): rejected by Code API as too large (HTTP 413)`,
+          );
+          markCodeApiFileTooLarge(resolvedUploadRegistry, codeRouteKey, file, tooLargeCacheOptions);
+          recordOversized(file);
+          return;
+        }
+        if (!loggedReasons.has(result.reason)) {
+          loggedReasons.add(result.reason);
+          logger.error('[provisionFiles] Code env provisioning failed', result.reason);
+        }
+        failedCodeFiles.push(file);
+        codeFailureReasons.push(result.reason);
       });
       provisionState.codeEnvFiles = failedCodeFiles;
+      if (succeededCodeFileIds.size > 0) {
+        for (let i = oversizedCodeFiles.length - 1; i >= 0; i--) {
+          if (succeededCodeFileIds.has(oversizedCodeFiles[i].file_id)) {
+            oversizedCodeFiles.splice(i, 1);
+          }
+        }
+        if (provisionState.tooLargeCodeFiles?.length) {
+          const remainingTooLarge = provisionState.tooLargeCodeFiles.filter(
+            (file) => !succeededCodeFileIds.has(file.file_id),
+          );
+          provisionState.tooLargeCodeFiles =
+            remainingTooLarge.length > 0 ? remainingTooLarge : undefined;
+        }
+      }
       if (provisionedCodeFiles.length > 0) {
         ctx.pendingProvisionedCodeFiles = provisionedCodeFiles;
       }
+      ctx.pendingOversizedCodeFiles =
+        oversizedCodeFiles.length > 0 ? oversizedCodeFiles : undefined;
     }
 
     if (needsSearch && provisionState.vectorDBFiles.length > 0) {
       const queuedVectorFiles = provisionState.vectorDBFiles;
       const results = await Promise.allSettled(
         queuedVectorFiles.map(async (file) => {
-          const result = await shareProvisioning(shareKey('search', file), () =>
-            withFileProvisioning({
-              file,
-              userId,
-              storage: fileStorage,
-              destination: JSON.stringify(['search', namespaceForFile(file)]),
-              operation: async (_claim, onUploadStart) => {
-                const provisioned = await provisionToVectorDB({
-                  req,
-                  file,
-                  entity_id: entityIdForFile(file),
-                  signal,
-                  onUploadStart,
-                });
-                if (!provisioned.embedded || !provisioned.fileUpdate) {
-                  throw new Error('Vector store did not confirm file provisioning');
-                }
-                return {
-                  value: provisioned,
-                  commit: { embedded: true, entityId: namespaceForFile(file) },
-                };
-              },
-            }),
+          const result = await shareProvisioning(
+            shareKey('search', file, namespaceForFile(file)),
+            () =>
+              withFileProvisioning({
+                file,
+                userId,
+                storage: fileStorage,
+                destination: JSON.stringify(['search', namespaceForFile(file)]),
+                operation: async (_claim, onUploadStart) => {
+                  const provisioned = await provisionToVectorDB({
+                    req,
+                    file,
+                    entity_id: vectorEntityForFile(file),
+                    signal,
+                    onUploadStart,
+                  });
+                  if (!provisioned.embedded || !provisioned.fileUpdate) {
+                    throw new Error('Vector store did not confirm file provisioning');
+                  }
+                  return {
+                    value: provisioned,
+                    commit: { embedded: true, entityId: namespaceForFile(file) },
+                  };
+                },
+              }),
           );
           if (result.embedded) {
             file.embedded = true;
@@ -637,6 +738,13 @@ export function createProvisionFilesCallback({
      * keeps the handoff for the code call that follows instead of claiming it. */
     if (toolNames.some((name) => name !== Constants.READ_FILE && isCodeFileToolName(name))) {
       ctx.pendingProvisionedCodeFiles = undefined;
+    }
+    if (needsCode && oversizedCodeFiles.length > 0) {
+      const note = formatOversizedCodeFilesNote(oversizedCodeFiles);
+      if (note) {
+        attachProvisionedCodeFileNotice(provisionedCodeFiles, note);
+      }
+      ctx.pendingOversizedCodeFiles = undefined;
     }
     return provisionedCodeFiles;
   };

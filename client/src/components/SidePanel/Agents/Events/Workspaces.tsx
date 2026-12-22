@@ -6,6 +6,7 @@ import {
   isCodeWorkspaceCheckoutAvailable,
 } from 'librechat-data-provider';
 import type { CodeWorkspaceSelection, TConversation } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import CodeWorkspaceMenu from '~/components/Chat/Input/CodeWorkspaceMenu';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { useLocalize } from '~/hooks';
@@ -144,6 +145,7 @@ export function WorkspaceFields({
   disabled = false,
   saving = false,
   persists = false,
+  note,
 }: {
   agentId: string;
   selections: CodeWorkspaceSelection[] | null;
@@ -154,6 +156,7 @@ export function WorkspaceFields({
   disabled?: boolean;
   saving?: boolean;
   persists?: boolean;
+  note?: TranslationKeys;
 }) {
   const localize = useLocalize();
   const title = useId();
@@ -173,7 +176,8 @@ export function WorkspaceFields({
       </h3>
       <p className="text-text-secondary text-xs">
         {localize(
-          persists ? 'com_ui_events_workspaces_grant_note' : 'com_ui_events_workspaces_note',
+          note ??
+            (persists ? 'com_ui_events_workspaces_grant_note' : 'com_ui_events_workspaces_note'),
         )}
       </p>
       {(selections != null || persists) && (

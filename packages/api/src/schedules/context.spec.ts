@@ -9,6 +9,7 @@ import {
   createScheduleExecutionContext,
 } from '~/agents/authority/context';
 import { createLazyOboUpstreamTokenProvider } from '../mcp/oauth/obo';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const user = { id: 'owner', tenantId: 'tenant' } as IUser;
 const context: ScheduledTokenContext = {
@@ -23,7 +24,7 @@ const target = { mcpServer: 'warehouse', scopes: 'api://warehouse/.default' };
 function request(manual = false) {
   return {
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true, scheduled: true, manual }),
     body: {
       agent_id: 'root-agent',
       scheduleId: 'spoofed',
@@ -60,7 +61,7 @@ it.each([false, true])('captures verified root identity for manual=%s', async (m
 
 it('ignores copied schedule metadata on an ordinary interactive request', () => {
   const resolve = jest.fn();
-  const req = { ...request(), _isAgentTrigger: false };
+  const req = { ...request(), ...asTurn({ triggered: false, scheduled: false }) };
   expect(
     createScheduleUpstreamTokenProviderResolver(
       req,
@@ -74,7 +75,7 @@ it('ignores copied schedule metadata on an ordinary interactive request', () => 
 
 it('leaves context absent for legacy schedule classification without verified metadata', async () => {
   const resolve = jest.fn().mockResolvedValue(jest.fn());
-  const req = { ...request(), _isAgentTrigger: false, _isScheduledFire: true };
+  const req = { ...request(), ...asTurn({ triggered: false, scheduled: true }, request()) };
   const bound = createScheduleUpstreamTokenProviderResolver(
     req,
     resolve,
@@ -124,7 +125,7 @@ it('isolates provider caches between schedules and retries only the failed targe
 it('restores a paused run from job identity without trusting resume body fields', async () => {
   const req = {
     user,
-    _isScheduledFire: true,
+    ...asTurn({ scheduled: true }),
     body: { scheduleId: 'spoofed', agent_id: 'spoofed' },
   };
   const restored = restoreExecutionContext(req, {
@@ -160,7 +161,7 @@ it.each([{ userId: 'different' }, { tenantId: 'different' }])(
 it.each([{ agent_id: undefined }, { tenantId: undefined }])(
   'leaves legacy job context absent for %j',
   async (override) => {
-    const req = { user, _isScheduledFire: true };
+    const req = { user, ...asTurn({ scheduled: true }) };
     const restored = restoreExecutionContext(req, {
       userId: 'owner',
       tenantId: 'tenant',

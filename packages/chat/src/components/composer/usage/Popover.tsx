@@ -11,12 +11,10 @@ const SHOW_DELAY_MS = 100;
 const HIDE_DELAY_MS = 150;
 
 /** `--usage-card-wide` is the wide card's width, less the popover's padding and
- *  border when the viewport caps it: room for the context legend's two columns.
- *  Each direction borrows the pacing of the collapsible roll it travels with. */
-const CARD =
-  '[--usage-card-wide:min(24rem,calc(100vw_-_2.5rem_-_2px))] max-w-full transition-width motion-reduce:transition-none';
-const CARD_WIDE = 'w-(--usage-card-wide) duration-300 ease-out';
-const CARD_NARROW = 'w-72 duration-200 ease-in';
+ *  border when the viewport caps it: room for the context legend's two columns. */
+const CARD = '[--usage-card-wide:min(24rem,calc(100vw_-_2.5rem_-_2px))] max-w-full';
+const CARD_WIDE = 'w-(--usage-card-wide)';
+const CARD_NARROW = 'w-72';
 
 export interface UsagePopoverProps {
   /** Pending hover work is dropped when this changes (the viewed conversation) */
@@ -179,7 +177,7 @@ export default function UsagePopover({
         }}
         className={cn(
           triggerVariant == null &&
-            'animate-in fade-in zoom-in-95 duration-300 motion-reduce:animate-none',
+            'animate-in fade-in zoom-in-95 duration-150 ease-out motion-reduce:animate-none',
         )}
       >
         {trigger(popoverOpen)}

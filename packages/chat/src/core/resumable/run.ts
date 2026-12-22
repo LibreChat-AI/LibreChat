@@ -41,6 +41,8 @@ export class ResumableRun {
   /** The submission this pane serves; a subscription whose submission is no longer this one is
    *  stale. */
   submission: TSubmission | null = null;
+  /** The original submission the host still holds, before stream frames revise it. */
+  mountedSubmission: TSubmission | null = null;
   /** Suppresses the normal close/cleanup idle transition while a stale generation is being
    *  atomically handed off to its live replacement. */
   replacementHandoff = false;

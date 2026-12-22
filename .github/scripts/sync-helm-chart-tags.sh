@@ -11,7 +11,10 @@ GITHUB_SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
 DISPATCH_WORKFLOW="${DISPATCH_WORKFLOW:-}"
 RELEASE_EXISTING_TAG="${RELEASE_EXISTING_TAG:-}"
 CHART_REGISTRY="${CHART_REGISTRY:-ghcr.io}"
+# The repository the charts sit under, as helmcharts.yml names it; derived from the owner when unset.
 CHART_REPOSITORY="${CHART_REPOSITORY:-}"
+# Every chart helmcharts.yml publishes under one version.
+RELEASE_CHARTS=(librechat librechat-rag-api)
 # GitHub refuses a ref created by a token without the `workflows` permission when the commit holds
 # workflow file changes; in practice, a workflow file version found at no branch or tag tip.
 # GITHUB_TOKEN can never hold that permission, so a chart version bumped in the middle of a
@@ -78,8 +81,9 @@ dispatch_release() {
 }
 
 chart_repository() {
+  chart="$1"
   if [ -n "$CHART_REPOSITORY" ]; then
-    printf '%s' "$CHART_REPOSITORY"
+    printf '%s/%s' "$CHART_REPOSITORY" "$chart"
     return
   fi
 
@@ -89,14 +93,15 @@ chart_repository() {
 
   # Must match the repository helmcharts.yml publishes to; OCI names are lowercase.
   owner="${GITHUB_REPOSITORY%%/*}"
-  printf '%s/librechat-chart/librechat' "${owner,,}"
+  printf '%s/librechat-chart/%s' "${owner,,}" "$chart"
 }
 
 # Succeeds when the registry holds the chart version and returns 1 when it does not. Anything
 # else is an outage, and failing keeps it from being read as either answer.
 chart_published() {
-  version="$1"
-  repository="$(chart_repository)" || exit 1
+  chart="$1"
+  version="$2"
+  repository="$(chart_repository "$chart")" || exit 1
   token_url="https://${CHART_REGISTRY}/token?service=${CHART_REGISTRY}&scope=repository:${repository}:pull"
   credentials=()
   if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -120,6 +125,14 @@ chart_published() {
   esac
 }
 
+# helmcharts.yml publishes the charts of a version one after the other and skips those already out,
+# so a run that stopped in between is finished by releasing the version again.
+release_published() {
+  for chart_name in "${RELEASE_CHARTS[@]}"; do
+    chart_published "$chart_name" "$1" || return 1
+  done
+}
+
 # The chart is the deliverable, so a version GitHub will not let this token tag is still released,
 # once, from its commit. The tag is left for a maintainer whose credential can create it.
 release_untagged() {
@@ -135,7 +148,7 @@ release_untagged() {
     return
   fi
 
-  if chart_published "$version"; then
+  if release_published "$version"; then
     printf 'Chart %s is already published; only %s is missing.\n' "$version" "$tag"
     return
   fi

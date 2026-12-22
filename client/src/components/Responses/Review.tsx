@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Provider } from 'jotai';
 import { isAxiosError } from 'axios';
 import { Button } from '@librechat/client';
-import { ToolApproval } from '@librechat/chat/components';
+import { buildApprovalPreviews } from '@librechat/chat';
+import { ViolationTypes } from 'librechat-data-provider';
+import { ApprovalCard, ToolApproval } from '@librechat/chat/components';
 import type { ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
 import type { ResumeSubmitTransport } from '~/components/Chat/Messages/Content/ApprovalContext';
 import ApprovalProvider, {
@@ -14,11 +16,19 @@ import { useResponseInteraction } from './Controls';
 import useDeadline from './useDeadline';
 import { useLocalize } from '~/hooks';
 
+/** Why a submission failed, as the page says it. */
+const FAILURES = {
+  unconfirmed: 'com_ui_response_review_decision_error',
+  invalid: 'com_ui_response_review_decision_invalid',
+  balance: 'com_error_token_balance_hidden',
+} as const;
+
 interface ReviewProps {
   review: ResponseReviewView;
   userId: string;
   tenantId?: string;
   refresh: () => Promise<{ data?: ResponseReviewView; isError: boolean }>;
+  pending?: boolean;
 }
 
 export default function Review(props: ReviewProps) {
@@ -38,12 +48,11 @@ export default function Review(props: ReviewProps) {
   );
 }
 
-function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
+function Decision({ review, userId, tenantId, refresh, pending = false }: ReviewProps) {
   const localize = useLocalize();
   const mutation = useResponseReviewDecision(review.responseId, userId, tenantId);
   const [attempt, setAttempt] = useState<ResponseReviewDecision>();
-  const [failed, setFailed] = useState(false);
-  const [correctable, setCorrectable] = useState(false);
+  const [failure, setFailure] = useState<keyof typeof FAILURES>();
   const [submitted, setSubmitted] = useState(false);
   const inFlight = useRef(false);
   const enabled = useResponseInteraction();
@@ -61,6 +70,7 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
   const running = review.status === 'queued' || review.status === 'in_progress';
   const actionAvailable = running && review.canSubmitDecision === true && !expired;
   const available = enabled && actionAvailable;
+  const showUnavailable = !actionAvailable || (!enabled && !pending);
   const saved = review.pendingDecision?.decision ?? attempt;
   const submit = useCallback(
     async (decision: ResponseReviewDecision) => {
@@ -78,8 +88,7 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
       )
         throw new Error('Response review is unavailable');
       inFlight.current = true;
-      setFailed(false);
-      setCorrectable(false);
+      setFailure(undefined);
       setSubmitted(false);
       setAttempt(decision);
       try {
@@ -88,12 +97,15 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
         setSubmitted(true);
       } catch (error) {
         if (!mounted.current) throw error;
-        setFailed(true);
+        const response = isAxiosError<{ error?: string }>(error) ? error.response : undefined;
+        const exhausted =
+          response?.status === 429 && response.data?.error === ViolationTypes.TOKEN_BALANCE;
+        setFailure(exhausted ? 'balance' : 'unconfirmed');
         // The request may already have reserved a durable decision. Keep the exact
         // attempt immutable until the owner's refreshed view confirms its state.
         const refreshed = await refresh().catch(() => undefined);
-        const response = isAxiosError<{ error?: string }>(error) ? error.response : undefined;
         const rejected =
+          exhausted ||
           (response?.status === 400 && response.data?.error === 'invalid_response_decision') ||
           (response?.status === 403 && response.data?.error === 'response_decision_rejected');
         if (
@@ -107,7 +119,7 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
           !refreshed.data.pendingDecision
         ) {
           setAttempt(undefined);
-          setCorrectable(true);
+          if (!exhausted) setFailure('invalid');
         }
         throw error;
       } finally {
@@ -133,20 +145,12 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
   if (!action && !saved) return null;
   return (
     <section aria-label={localize('com_ui_response_review_decision')} className="space-y-3">
-      {!available && (
+      {showUnavailable && (
         <p role="status">
           {localize(expired ? 'com_ui_approval_expired' : 'com_ui_response_review_disabled')}
         </p>
       )}
-      {failed && (
-        <p role="alert">
-          {localize(
-            correctable
-              ? 'com_ui_response_review_decision_invalid'
-              : 'com_ui_response_review_decision_error',
-          )}
-        </p>
-      )}
+      {failure && <p role="alert">{localize(FAILURES[failure])}</p>}
       {saved && (
         <>
           <p>{localize('com_ui_response_review_saved')}</p>
@@ -197,27 +201,32 @@ function Requests({ action }: { action: NonNullable<ResponseReviewView['pendingA
   ) {
     return <p role="alert">{localize('com_ui_response_review_disabled')}</p>;
   }
+  const previews = buildApprovalPreviews(payload.action_requests);
+  const batch = payload.action_requests.length > 1;
   return (
-    <>
-      {payload.action_requests.map((request) => {
+    <div className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
+      {payload.action_requests.map((request, index) => {
         const config = configs.get(request.tool_call_id);
         if (!config) return null;
         return (
-          <div key={request.tool_call_id} className="space-y-2">
-            <h2 className="font-semibold">{request.name}</h2>
-            <pre className="bg-surface-secondary overflow-auto rounded-lg p-3 text-sm break-words whitespace-pre-wrap">
-              {typeof request.arguments === 'string'
-                ? request.arguments
-                : JSON.stringify(request.arguments, null, 2)}
-            </pre>
+          <ApprovalCard
+            key={request.tool_call_id}
+            actionId={action.actionId}
+            toolCallId={request.tool_call_id}
+            toolName={request.name}
+            preview={previews[index]}
+            localize={localize}
+            index={batch ? index : undefined}
+          >
             <ToolApproval
+              framed
               toolCallId={request.tool_call_id}
               args={request.arguments}
               approval={{ ...config, actionId: action.actionId, description: request.description }}
             />
-          </div>
+          </ApprovalCard>
         );
       })}
-    </>
+    </div>
   );
 }

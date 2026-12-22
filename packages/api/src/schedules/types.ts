@@ -1,6 +1,8 @@
 import type {
+  FixedScheduleDrain,
   ScheduleMethods,
   ISchedule,
+  IScheduleRun,
   AgentTriggerDeliveryStatus,
   AgentTriggerDeliveryFailure,
 } from '@librechat/data-schemas';
@@ -14,6 +16,9 @@ import type { SlotClaimResult } from './capacity';
 export interface ScheduleLimits {
   /** Feature-level switch: when false the engine claims/fires nothing. */
   enabled: boolean;
+  /** Owner approval and replay of existing fixed pauses. Does not enable dispatch. */
+  fixed?: boolean;
+  fixedDispatch?: boolean;
   mcpConsent?: {
     enabled: boolean;
     maxLifetimeHours: number;
@@ -199,6 +204,8 @@ export interface ScheduleEngineDeps {
   /** Retried even when Mongo has no active/unbookkept run left to enumerate. Resolves how many
    *  retained jobs it examined when it reports one. */
   reconcileRetainedJobs?: () => Promise<number | void>;
+  reconcileFixedHolds?: (olderThan: Date, limit: number) => Promise<void>;
+  drainFixedRun?: (run: IScheduleRun, userId: string) => Promise<boolean>;
   /** Host erasure fence for exact-generation receipt acknowledgements. */
   eraseSettledSchedule?: ScheduleMethods['eraseScheduleIfDrained'];
   preflightMCP: ScheduleMCPPreflight;
@@ -215,10 +222,10 @@ export interface ScheduleEngineDeps {
     user: ScheduleUserContext,
   ) => Promise<'ok' | 'missing' | 'forbidden'>;
   /**
-   * Whether the owner still owns the schedule's destination chat project. Projects
-   * are user-owned, so 'missing' covers both deletion and a pinned id belonging to
-   * someone else — the fire path treats them identically because the observable
-   * outcome is the same: the conversation would be filed nowhere.
+   * Whether the schedule's owner may open its destination chat project: their own, or one
+   * shared with them. 'missing' covers deletion, lost access and a pinned id never shared
+   * with them — the fire path treats them identically because the observable outcome is the
+   * same: the conversation would be filed nowhere.
    */
   projectAccess: (projectId: string, user: ScheduleUserContext) => Promise<'ok' | 'missing'>;
   /** Whether the owning user's current role still grants SCHEDULES access. */
@@ -292,6 +299,10 @@ export interface ScheduleEngineDeps {
    * unchecked.
    */
   isTermsBlocked: (user: ScheduleUserContext) => Promise<boolean>;
+  /** Told when the owner no longer may use schedules, before theirs is turned off. */
+  onAccessLost?: (user: ScheduleUserContext) => Promise<void>;
+  /** Whether the owner must sign in again before a run may act for them. Throws on an outage. */
+  isSignInRequired?: (user: ScheduleUserContext) => Promise<boolean>;
   /**
    * Runs `claim` against the lowest free GLOBAL capacity slot, retrying the next slot
    * when the unique partial index rejects a collision. Enforces fireConcurrency in the
@@ -307,6 +318,8 @@ export interface ScheduleEngineDeps {
 
 /** The immutable scheduled identity of a generation job, for reconcile/abort fencing. */
 export interface JobIdentity {
+  fixedSchedule?: true;
+  fixedDrain?: FixedScheduleDrain;
   createdAt?: number;
   scheduleId: string;
   scheduledFor: string | Date;
@@ -314,6 +327,7 @@ export interface JobIdentity {
 
 /** Job-store state plus the job's scheduled identity (absent on a replacement turn). */
 export interface JobState {
+  fixedTerminal?: FixedScheduleDrain;
   providerDrained?: boolean;
   terminalPersistencePending?: boolean;
   terminalHostActionPending?: boolean;
@@ -353,7 +367,9 @@ export interface FireResult {
     | 'permission_revoked'
     | 'project_deleted'
     | 'project_required'
+    | 'sign_in_required'
     | 'rate_limited'
+    | 'workspace_enable_required'
     | 'disabled';
   error?: string;
 }

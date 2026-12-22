@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useStore, useAtomValue } from 'jotai';
-import { Constants, isAssistantsEndpoint } from 'librechat-data-provider';
+import { Constants, isRetiredEndpoint } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { ChatContract } from './contract';
 import {
@@ -10,14 +10,11 @@ import {
 import { stopRequestedByConvoId, drainAfterAbortByIndex, runEndByIndex } from '../steer/queue';
 import { resolveAbortSteerTarget, supportsGenerationProtocolV2 } from '../../core';
 import useSteerConvert from '../steering/useSteerConvert';
-import { useClearSubmissions } from '../submission';
 import { useAbortCleanup } from './abort';
 import { useChatHost } from './host';
 
 /**
- * Stops the pane's generation. A resumable run is aborted through the host's transport, and the
- * stream's own terminal event cleans up the view; an Assistants run, which has its own abort
- * path in the stream handlers, only clears the pane's submissions.
+ * Stops the pane's generation; its terminal stream event reconciles the view.
  */
 export function useStopGenerating(
   index: number,
@@ -27,7 +24,6 @@ export function useStopGenerating(
   const host = useChatHost();
   const abortStream = host.useAbortStream();
   const cache = host.useMessageCache();
-  const clearAllSubmissions = useClearSubmissions();
   const convertSteersToQueued = useSteerConvert();
   const { captureSubmission, clearSubmissionsUnlessReplaced } = useAbortCleanup(index);
   const activeGenerationCreatedAt = useAtomValue(
@@ -79,25 +75,8 @@ export function useStopGenerating(
     [index, queueStore],
   );
 
-  /**
-   * Stop generation - for non-assistants endpoints, calls abort endpoint first.
-   * The abort endpoint will cause the backend to emit a `done` event with `aborted: true`,
-   * which will be handled by the SSE event handler to clean up UI.
-   * Assistants endpoint has its own abort mechanism via useEventHandlers.abortConversation.
-   */
   return useCallback(async () => {
-    const actualEndpoint = endpointType ?? endpoint;
-    const isAssistants = isAssistantsEndpoint(actualEndpoint);
-    console.log('[useChatHelpers] stopGenerating called', {
-      conversationId,
-      endpoint,
-      endpointType,
-      actualEndpoint,
-      isAssistants,
-    });
-
-    // For non-assistants endpoints (using resumable streams), call abort endpoint first
-    if (conversationId && !isAssistants) {
+    if (conversationId && !isRetiredEndpoint(endpoint) && !isRetiredEndpoint(endpointType)) {
       /** Stop is a generation-scoped mutation. `isSubmitting` becomes true
        * before the start POST returns, so a stale/missing epoch must make this
        * path inert instead of aborting whichever conversation job is current. */
@@ -206,10 +185,6 @@ export function useStopGenerating(
         cache.refetchActiveJobs();
         cache.refetchStreamStatus(conversationId);
       }
-    } else {
-      // For assistants endpoints, just clear submissions (existing behavior)
-      console.log('[useChatHelpers] Assistants endpoint, just clearing submissions');
-      clearAllSubmissions();
     }
   }, [
     conversationId,
@@ -223,7 +198,6 @@ export function useStopGenerating(
     convertSteersToQueued,
     signalInterruptDrain,
     clearSubmissionsUnlessReplaced,
-    clearAllSubmissions,
     cache,
     clearInterruptDrain,
   ]);

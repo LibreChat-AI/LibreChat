@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, resolveDisplayToolCall } from 'librechat-data-provider';
 import type {
   Agents,
   StoredContentPart,
@@ -216,7 +216,11 @@ export function resolveAskUserQuestionPart(
   for (let i = nextContent.length - 1; i >= 0; i--) {
     const part = nextContent[i] as { type?: string; tool_call?: Agents.ToolCall } | undefined;
     const toolCall = part?.tool_call;
-    if (part?.type !== ContentTypes.TOOL_CALL || toolCall?.name !== ASK_USER_QUESTION) {
+    if (
+      part?.type !== ContentTypes.TOOL_CALL ||
+      toolCall == null ||
+      resolveDisplayToolCall(toolCall).name !== ASK_USER_QUESTION
+    ) {
       continue;
     }
     if (
