@@ -1,12 +1,14 @@
-const { webcrypto, timingSafeEqual } = require('node:crypto');
+const { webcrypto } = require('node:crypto');
 const { decryptV3, decryptV2 } = require('@librechat/data-schemas');
 const {
   generateTwoFactorLoginChallengeToken,
   generateTOTPSecret,
   createBackupCodeGenerator,
   createBackupCodeVerifier,
+  createTOTPStepMatcher,
+  acceptTOTP,
 } = require('@librechat/api');
-const { consumeBackupCode } = require('~/models');
+const { consumeBackupCode, consumeTOTPStep } = require('~/models');
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const verifyBackupCode = createBackupCodeVerifier(consumeBackupCode);
@@ -76,51 +78,18 @@ const generateTOTP = async (secret, forTime = Date.now()) => {
   return code;
 };
 
-/**
- * Constant-time comparison of a candidate 2FA code against the expected value.
- * A plain `===` comparison short-circuits at the first differing character, so
- * an attacker submitting codes to the 2FA verification endpoint could, in
- * principle, learn how many leading digits are correct from the response time.
- * Codes are of a fixed, public length, so returning early on a length mismatch
- * (or a non-string input) leaks nothing secret while keeping the match path
- * timing-independent. Mirrors the `crypto.timingSafeEqual(Buffer.from(...))`
- * pattern already used for CSRF token checks in `packages/api`.
- * @param {string} expected
- * @param {string} candidate
- * @returns {boolean}
- */
-const constantTimeEqual = (expected, candidate) => {
-  if (typeof expected !== 'string' || typeof candidate !== 'string') {
-    return false;
-  }
-  const expectedBuffer = Buffer.from(expected, 'utf8');
-  const candidateBuffer = Buffer.from(candidate, 'utf8');
-  if (expectedBuffer.length !== candidateBuffer.length) {
-    return false;
-  }
-  return timingSafeEqual(expectedBuffer, candidateBuffer);
-};
+const matchTOTPStep = createTOTPStepMatcher(generateTOTP);
 
 /**
- * Verifies a TOTP token by checking a ±1 time step window.
+ * Checks a TOTP token without marking it as used.
  * @param {string} secret
  * @param {string} token
  * @returns {Promise<boolean>}
  */
-const verifyTOTP = async (secret, token) => {
-  const timeStepMS = 30 * 1000;
-  const currentTime = Date.now();
-  for (let offset = -1; offset <= 1; offset++) {
-    const expected = await generateTOTP(secret, currentTime + offset * timeStepMS);
-    if (constantTimeEqual(expected, token)) {
-      return true;
-    }
-  }
-  return false;
-};
+const verifyTOTP = async (secret, token) => (await matchTOTPStep(secret, token)) !== null;
 
 /**
- * Verifies a user's identity via TOTP token or backup code.
+ * Verifies a user's identity via TOTP token or backup code. A TOTP token is accepted once.
  * @param {Object} params
  * @param {Object} params.user - The user document (must include totpSecret and backupCodes).
  * @param {string} [params.token] - A 6-digit TOTP token.
@@ -138,7 +107,10 @@ const verifyOTPOrBackupCode = async ({ user, token, backupCode, persistBackupUse
     if (!secret) {
       return { verified: false, status: 400, message: '2FA secret is missing or corrupted' };
     }
-    const ok = await verifyTOTP(secret, token);
+    const ok = await acceptTOTP(
+      { matchTOTPStep, consumeTOTPStep },
+      { userId: String(user._id), storedSecret: user.totpSecret, secret, token },
+    );
     return ok
       ? { verified: true }
       : { verified: false, status: 401, message: 'Invalid token or backup code' };
@@ -194,5 +166,6 @@ module.exports = {
   verifyBackupCode,
   getTOTPSecret,
   generateTOTP,
+  matchTOTPStep,
   verifyTOTP,
 };

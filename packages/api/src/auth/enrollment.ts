@@ -12,6 +12,7 @@ import type {
   StoredTwoFactorAccount,
 } from './twoFactor';
 import type { UserDocumentId } from '~/auth/verification';
+import type { ConsumeTOTPStep } from './totp';
 import {
   TOKEN_RETIREMENT_FIELDS,
   hasPasswordResetSince,
@@ -36,6 +37,7 @@ import { getAuthorizingCredential } from './gates';
 import { getRefreshGraceMs } from './localRefresh';
 import { sanitizeUserForResponse } from './user';
 import { clearCloudFrontCookies } from '~/cdn';
+import { acceptTOTP } from './totp';
 
 type LoginChallengeBody = { tempToken?: string; token?: string; backupCode?: string };
 type SetupBody = { token?: string };
@@ -130,7 +132,7 @@ export type EnrollmentUserWrite = (
 ) => Promise<StoredTwoFactorAccount | null>;
 
 export interface EnrollmentControllerDependencies
-  extends Omit<TwoFactorEnrollmentDependencies, 'getUserById' | 'getTOTPSecret' | 'verifyTOTP'> {
+  extends Omit<TwoFactorEnrollmentDependencies, 'getUserById' | 'getTOTPSecret'> {
   endpoint?: string;
   getAppConfig?: TwoFactorConfigReader;
   updateUser: EnrollmentUserWrite;
@@ -138,7 +140,7 @@ export interface EnrollmentControllerDependencies
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
   getUserById: (userId: string, projection: string) => Promise<StoredTwoFactorAccount | null>;
   getTOTPSecret: (storedSecret: string | null | undefined) => Promise<string | null>;
-  verifyTOTP: (secret: string | null, token: string) => Promise<boolean>;
+  consumeTOTPStep: ConsumeTOTPStep;
   verifyBackupCode: (input: {
     user: StoredTwoFactorAccount;
     backupCode: string;
@@ -261,7 +263,12 @@ export function createEnrollmentControllers(
       const secret = await deps.getTOTPSecret(user.totpSecret);
       let isVerified = false;
       if (token) {
-        isVerified = await deps.verifyTOTP(secret, token);
+        isVerified = await acceptTOTP(deps, {
+          userId: credential.userId,
+          storedSecret: user.totpSecret,
+          secret,
+          token,
+        });
       } else if (backupCode) {
         isVerified = await deps.verifyBackupCode({ user, backupCode });
       }
@@ -500,7 +507,8 @@ export interface OptInConfirmationDependencies
     EnrollmentControllerDependencies,
     | 'getUserById'
     | 'getTOTPSecret'
-    | 'verifyTOTP'
+    | 'matchTOTPStep'
+    | 'consumeTOTPStep'
     | 'updateUser'
     | 'findSession'
     | 'clearCloudFrontCookies'
@@ -582,7 +590,12 @@ export function createOptInTwoFactorConfirmation(deps: OptInConfirmationDependen
       }
 
       const secret = await deps.getTOTPSecret(secretSource);
-      if (!(await deps.verifyTOTP(secret, req.body?.token ?? ''))) {
+      const step = await deps.matchTOTPStep(secret, req.body?.token ?? '');
+      /** A staged secret starts its own step below; only the live one has a step to move past. */
+      if (
+        step === null ||
+        (!user.pendingTotpSecret && !(await deps.consumeTOTPStep(userId, secretSource, step)))
+      ) {
         return res.status(400).json({ message: 'Invalid token.' });
       }
 
@@ -595,6 +608,7 @@ export function createOptInTwoFactorConfirmation(deps: OptInConfirmationDependen
           twoFactorEnrolledAt: enrolledAt,
           pendingTotpSecret: null,
           pendingBackupCodes: [],
+          ...(user.pendingTotpSecret ? { totpLastStep: step } : {}),
           ...(user.pendingBackupCodes?.length ? { backupCodes: user.pendingBackupCodes } : {}),
         }),
         user.pendingTotpSecret

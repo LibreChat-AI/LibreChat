@@ -14,6 +14,7 @@ import type {
 import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { UserDocumentId } from '~/auth/verification';
+import type { MatchTOTPStep } from './totp';
 import { isEnabled, math } from '~/utils';
 
 type Lifetimes = AppConfig['twoFactor'];
@@ -99,6 +100,7 @@ export interface TwoFactorAccount extends TokenRetirementSignals {
   password?: string;
   twoFactorEnabled?: boolean;
   totpSecret?: string;
+  totpLastStep?: number;
   backupCodes?: TwoFactorBackupCode[];
   pendingTotpSecret?: string;
   twoFactorSetupCancelledAt?: Date | null;
@@ -166,7 +168,7 @@ export type TwoFactorSetupUser = Pick<
 export interface TwoFactorEnrollmentDependencies {
   getUserById: (userId: string, projection: string) => Promise<TwoFactorSetupUser | null>;
   getTOTPSecret: (storedSecret: string) => Promise<string | null>;
-  verifyTOTP: (secret: string, token: string) => Promise<boolean>;
+  matchTOTPStep: MatchTOTPStep;
   generateBackupCodes: () => Promise<{
     plainCodes: string[];
     codeObjects: TwoFactorBackupCode[];
@@ -861,7 +863,8 @@ export async function confirmTwoFactorSetup(
   if (!secret) {
     return fail(TWO_FACTOR_SETUP_NOT_INITIATED);
   }
-  if (!(await deps.verifyTOTP(secret, token))) {
+  const step = await deps.matchTOTPStep(secret, token);
+  if (step === null) {
     return fail(TWO_FACTOR_INVALID_TOKEN);
   }
 
@@ -879,6 +882,8 @@ export async function confirmTwoFactorSetup(
       pendingBackupCodes: user.pendingBackupCodes,
     },
     {
+      /** Kept through finalization, which promotes this secret without another code. */
+      totpLastStep: step,
       pendingBackupCodes: codeObjects,
       twoFactorAcknowledgementNonceHash: hashEnrollmentNonce(acknowledgementNonce),
       twoFactorFinalizationNonceHash: null,
