@@ -80,7 +80,7 @@ const App = () => {
                     that silently rots as call sites are added. Nothing in the
                     app reads route data through router loaders or renders
                     pending UI from `useNavigation`, so the transition buys no
-                    interstitial on any route — it only defers the commit. And
+                    interstitial on any route; it only defers the commit. And
                     conversation state still lives in Recoil, whose
                     transition-safe reads are gated behind
                     `_TRANSITION_SUPPORT_UNSTABLE` hooks this app does not use.

@@ -2,6 +2,7 @@ import { Provider } from 'jotai';
 import '@testing-library/jest-dom';
 import { render, act, fireEvent, screen, within } from '@testing-library/react';
 import type { TShowToast } from '~/common';
+import { Button } from '../Button';
 import { useToast } from '~/hooks';
 import { Toaster } from '../Toast';
 
@@ -16,7 +17,7 @@ function Trigger({ showDelay }: { showDelay?: number }): null {
 function setup(showDelay = 0): void {
   render(
     <Provider>
-      <button type="button">Composer</button>
+      <Button>Composer</Button>
       <Trigger showDelay={showDelay} />
       <Toaster />
     </Provider>,
