@@ -195,6 +195,9 @@
     "url": "https://github.com/LibreChat-AI/LibreChat/issues"
   },
   "homepage": "https://librechat.ai/",
+  "dependencies": {
+    "cross-env": "^7.0.3"
+  },
   "devDependencies": {
     "@antithesishq/bombadil": "0.6.1",
     "@axe-core/playwright": "^4.10.1",
@@ -213,7 +216,6 @@
     "@typescript/native": "npm:typescript@^7.1.2",
     "brace-expansion": "^2.1.2",
     "caniuse-lite": "^1.0.30001741",
-    "cross-env": "^7.0.3",
     "elliptic": "^6.6.1",
     "eslint": "^9.39.1",
     "eslint-config-prettier": "^10.0.1",
