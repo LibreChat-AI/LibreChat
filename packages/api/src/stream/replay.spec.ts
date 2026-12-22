@@ -10,6 +10,9 @@ import {
   createReplayWriter,
   closeReconnectableStream,
 } from './replay';
+import { InMemoryEventTransport } from './implementations/InMemoryEventTransport';
+import { InMemoryJobStore } from './implementations/InMemoryJobStore';
+import { GenerationJobManagerClass } from './GenerationJobManager';
 import { SSE_KEEPALIVE_FRAME } from './keepalive';
 
 describe('stream replay helpers', () => {
@@ -128,6 +131,64 @@ describe('stream replay helpers', () => {
       expect(write(delta)).toBe(true);
       expect(res.writableEnded).toBe(false);
       expect(unsubscribe).not.toHaveBeenCalled();
+      /** An open stream has no idle timer, so a quiet run never closes it. */
+      expect(res.socket?.timeout ?? 0).toBe(0);
+
+      let live = 1;
+      while (live < 3000 && write(delta)) live += 1;
+      expect(live * delta.data.text.length).toBeLessThan(5 * MB);
+    });
+
+    test('leaves the run going and gets the full reply after reconnecting', async () => {
+      const manager = new GenerationJobManagerClass();
+      manager.configure({
+        jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+        eventTransport: new InMemoryEventTransport(),
+        isRedis: false,
+      });
+      manager.initialize();
+      const job = await manager.createJob('stream-1', 'user-1');
+      const reply = { type: 'text' as const, text: '' };
+      manager.setContentParts('stream-1', [reply]);
+      const say = async (text: string) => {
+        reply.text += text;
+        await manager.emitChunk('stream-1', {
+          event: 'on_message_delta',
+          data: { delta: { content: [{ type: 'text', text }] } },
+        });
+      };
+      const attach = (isResume: boolean, writeEvent: typeof write) =>
+        attachReplayStream({
+          jobs: manager,
+          streamId: 'stream-1',
+          isResume,
+          res: isResume ? { writableEnded: false } : (res as unknown as Response),
+          signal: new AbortController().signal,
+          expectedCreatedAt: job.createdAt,
+          writeEvent,
+          onDone: () => undefined,
+          onError: () => undefined,
+        });
+
+      const stalled = await attach(false, write);
+      for (let i = 0; i < 3000 && !res.writableEnded; i++) await say('x'.repeat(10 * 1024));
+      expect(res.writableEnded).toBe(true);
+      stalled?.unsubscribe();
+      await say(' said while away');
+
+      expect(job.abortController.signal.aborted).toBe(false);
+      expect((await manager.getJob('stream-1'))?.status).toBe('running');
+
+      const frames: unknown[] = [];
+      const resumed = await attach(true, (frame) => frames.push(frame) > 0);
+      expect(frames).toMatchObject([
+        { sync: true, resumeState: { aggregatedContent: [{ text: reply.text }] } },
+      ]);
+      await say(' and live again');
+      expect(JSON.stringify(frames[1])).toContain(' and live again');
+
+      resumed?.unsubscribe();
+      await manager.destroy();
     });
   });
 

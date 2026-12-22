@@ -56,7 +56,7 @@ export function createReplayWriter(
     if (!options.replay && backlog.closeIfFull()) return false;
     const payload = `event: ${options.eventName ?? 'message'}\ndata: ${JSON.stringify(omitProviderItemsFromEvent(event), getReplacer(res))}\n\n`;
     res.write(payload);
-    if (options.replay) backlog.allow();
+    if (!options.replay) backlog.add(payload);
     telemetry.recordWrite(payload, { final: options.final });
     res.flush?.();
     return true;
@@ -86,14 +86,21 @@ export function closeReconnectableStream(res: ReconnectableStreamResponse): void
   res.end();
 }
 
-/** How much a client may leave unread before its stream is closed for a reconnect. */
-export const STREAM_BACKLOG_MAX_BYTES = 4 * 1024 * 1024;
-/** How long a closed stream may go without the client reading anything. */
+/**
+ * How much a client may leave unread before its stream is closed for a reconnect. A constant like
+ * the early event buffer limit in `GenerationJobManager`: it protects the process's memory, and
+ * reaching it only costs the client a reconnect, so no operator needs to tune it.
+ */
+const STREAM_BACKLOG_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * How long a stream closed by that limit may go without the client reading anything. A constant
+ * for the same reason: it only frees the unread data. An open stream has no such timer.
+ */
 const STREAM_DRAIN_TIMEOUT_MS = 30_000;
 
 export interface StreamBacklog {
-  /** Lets what is queued now, such as a snapshot of any size, drain without counting. */
-  allow(): void;
+  /** Counts a written live frame. A snapshot is left out, so one of any size can drain. */
+  add(frame: string): void;
   /** Closes the stream for a reconnect when the client is too far behind to write more. */
   closeIfFull(): boolean;
 }
@@ -106,15 +113,15 @@ export interface StreamBacklog {
 export function createStreamBacklog(
   res: ReconnectableStreamResponse & Pick<Response, 'writableLength' | 'setTimeout' | 'destroy'>,
 ): StreamBacklog {
-  let allowed = 0;
+  let live = 0;
   return {
-    allow() {
-      allowed = res.writableLength;
+    add(frame) {
+      live += Buffer.byteLength(frame);
     },
     closeIfFull() {
-      allowed = Math.min(allowed, res.writableLength);
-      const full = res.writableLength - allowed > STREAM_BACKLOG_MAX_BYTES;
-      if (!full) return false;
+      /** Snapshots go out first, so the unread end of the queue is live frames. */
+      const unread = Math.min(live, res.writableLength);
+      if (!(unread > STREAM_BACKLOG_MAX_BYTES)) return false;
       closeReconnectableStream(res);
       res.setTimeout(STREAM_DRAIN_TIMEOUT_MS, () => res.destroy());
       return true;

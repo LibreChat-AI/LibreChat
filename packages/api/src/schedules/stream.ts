@@ -183,11 +183,12 @@ export function createFixedStreamHandler(deps: {
           : '/api/agents/chat/fixed/stream/:conversationId',
       });
       const backlog = createStreamBacklog(res);
-      const write = (event: object, name = 'message', final = false) => {
+      const write = (event: object, name = 'message', final = false, replay = false) => {
         if (!active || res.writableEnded || abort.signal.aborted) return;
         if (backlog.closeIfFull()) return;
         const frame = `event: ${name}\ndata: ${JSON.stringify(event)}\n\n`;
         res.write(frame);
+        if (!replay) backlog.add(frame);
         sse.recordWrite(frame, { final });
         if ('flush' in res && typeof res.flush === 'function') res.flush();
       };
@@ -271,12 +272,16 @@ export function createFixedStreamHandler(deps: {
       res.flushHeaders();
       sse.recordHeadersFlushed();
       startSseKeepalive(res, deps.loadKeepalive(request));
-      write({
-        sync: true,
-        resumeState: projectSync(attached.resumeState, conversationId),
-        pendingEvents: attached.pendingEvents.flatMap((event) => projectDelta(event) ?? []),
-      });
-      backlog.allow();
+      write(
+        {
+          sync: true,
+          resumeState: projectSync(attached.resumeState, conversationId),
+          pendingEvents: attached.pendingEvents.flatMap((event) => projectDelta(event) ?? []),
+        },
+        'message',
+        false,
+        true,
+      );
       deps.jobs.markSyncSent(streamId, createdAt);
       subscription?.activate();
     } catch {
