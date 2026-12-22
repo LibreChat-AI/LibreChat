@@ -1247,6 +1247,14 @@ export type TImportResponse = {
    * The message associated with the response.
    */
   message: string;
+  /**
+   * Number of conversations written to the database.
+   */
+  imported?: number;
+  /**
+   * Number of conversations in the file that could not be read and were skipped.
+   */
+  failed?: number;
 };
 
 export type ConversationExportFormat = 'ChatGPT' | 'Claude' | 'Grok' | 'LibreChat' | 'Chatbot UI';

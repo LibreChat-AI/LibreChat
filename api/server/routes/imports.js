@@ -9,7 +9,10 @@ const {
 const { distributedLock } = require('~/cache/distributedLock');
 const { createImportBatchBuilder } = require('~/server/utils/import/importBatchBuilder');
 const { getImporter, processConversation } = require('~/server/utils/import');
-const { resolveImportDefaultModel } = require('~/server/utils/import/defaults');
+const {
+  resolveImportDefaultModel,
+  resolveImportEndpoint,
+} = require('~/server/utils/import/defaults');
 const { createStorage } = require('~/server/routes/files/multer');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
@@ -34,6 +37,7 @@ module.exports = createConversationImportHandlers({
   getImporter,
   processConversation,
   resolveImportDefaultModel,
+  resolveImportEndpoint,
   prepareConversationImport,
   findImportAttachment,
   claimImportRollback,

@@ -6,18 +6,21 @@ const {
   sanitizeUIResourceContent,
   stripMessageUIResourceMarkers,
 } = require('@librechat/data-schemas');
-const { EModelEndpoint, Constants, Tools, openAISettings } = require('librechat-data-provider');
+const { EModelEndpoint, Constants, Tools } = require('librechat-data-provider');
 const {
   importDates,
+  toImportedDate,
   withoutServerRecords,
-  orderMessageLineage,
-  createChatGptLineage,
   linkChatGptCitations,
   stripProviderItems,
+  normalizeImportedTitle,
+  detectArrayImportFormat,
+  buildChatGptConversation,
+  runIsolatedConversationImports,
 } = require('@librechat/api');
 const { getEndpointsConfig } = require('~/server/services/Config');
 const { createImportBatchBuilder } = require('./importBatchBuilder');
-const { resolveImportDefaultModel } = require('./defaults');
+const { resolveImportDefaultModel, resolveImportEndpoint } = require('./defaults');
 const { cloneMessagesWithTimestamps } = require('./fork');
 
 const castImportedBoolean = mongoose.Schema.Types.Boolean.cast();
@@ -98,13 +101,12 @@ function sanitizeImportedMessage(message) {
 function getImporter(jsonData) {
   // For array-based formats (ChatGPT or Claude)
   if (Array.isArray(jsonData)) {
-    // Claude format has chat_messages array in each conversation
-    if (jsonData.length > 0 && jsonData[0]?.chat_messages) {
+    const format = detectArrayImportFormat(jsonData);
+    if (format === 'claude') {
       logger.info('Importing Claude conversation');
       return importClaudeConvo;
     }
-    // ChatGPT format has mapping object in each conversation
-    if (jsonData.length === 0 || jsonData[0]?.mapping) {
+    if (format === 'chatgpt') {
       logger.info('Importing ChatGPT conversation');
       return importChatGptConvo;
     }
@@ -145,25 +147,40 @@ async function importChatBotUiConvo(
   try {
     /** @type {ImportBatchBuilder} */
     const importBatchBuilder = builderFactory(requestUserId);
-    const defaultModel = await resolveImportDefaultModel({
-      endpoint: EModelEndpoint.openAI,
+    const { endpoint, model: defaultModel } = await resolveImportEndpoint({
+      preferredEndpoint: EModelEndpoint.openAI,
       requestUserId,
       userRole,
     });
 
-    for (const historyItem of jsonData.history) {
-      importBatchBuilder.startConversation(EModelEndpoint.openAI);
-      for (const message of historyItem.messages) {
-        if (message.role === 'assistant') {
-          importBatchBuilder.addGptMessage(message.content, historyItem.model.id);
-        } else if (message.role === 'user') {
-          importBatchBuilder.addUserMessage(message.content);
+    const summary = runIsolatedConversationImports({
+      conversations: jsonData.history,
+      batch: importBatchBuilder,
+      requestUserId,
+      onSkip: (message, meta) => logger.warn(message, meta),
+      stage: (historyItem) => {
+        if (!Array.isArray(historyItem?.messages)) {
+          throw new Error('Conversation has no messages list');
         }
-      }
-      importBatchBuilder.finishConversation(historyItem.name, new Date(), {}, defaultModel);
-    }
+        importBatchBuilder.startConversation(endpoint);
+        for (const message of historyItem.messages) {
+          if (message?.role === 'assistant') {
+            importBatchBuilder.addGptMessage(message.content, historyItem.model?.id);
+          } else if (message?.role === 'user') {
+            importBatchBuilder.addUserMessage(message.content);
+          }
+        }
+        importBatchBuilder.finishConversation(
+          normalizeImportedTitle(historyItem.name),
+          new Date(),
+          {},
+          defaultModel,
+        );
+      },
+    });
     await importBatchBuilder.saveBatch();
     logger.info(`user: ${requestUserId} | ChatbotUI conversation imported`);
+    return summary;
   } catch (error) {
     logger.error(`user: ${requestUserId} | Error creating conversation from ChatbotUI file`, error);
     throw error;
@@ -212,76 +229,91 @@ async function importClaudeConvo(
 ) {
   try {
     const importBatchBuilder = builderFactory(requestUserId);
-    const defaultModel = await resolveImportDefaultModel({
-      endpoint: EModelEndpoint.anthropic,
+    const { endpoint, model: defaultModel } = await resolveImportEndpoint({
+      preferredEndpoint: EModelEndpoint.anthropic,
       requestUserId,
       userRole,
     });
 
-    for (const conv of jsonData) {
-      importBatchBuilder.startConversation(EModelEndpoint.anthropic);
-
-      let lastMessageId = Constants.NO_PARENT;
-      let lastTimestamp = null;
-
-      for (const msg of conv.chat_messages || []) {
-        const isCreatedByUser = msg.sender === 'human';
-        const messageId = uuidv4();
-
-        const { textContent, thinkingContent } = extractClaudeContent(msg);
-
-        // Skip empty messages
-        if (!textContent && !thinkingContent) {
-          continue;
+    const summary = runIsolatedConversationImports({
+      conversations: jsonData,
+      batch: importBatchBuilder,
+      requestUserId,
+      onSkip: (message, meta) => logger.warn(message, meta),
+      stage: (conv) => {
+        if (!Array.isArray(conv?.chat_messages)) {
+          throw new Error('Conversation has no chat_messages list');
         }
 
-        // Parse timestamp, fallback to conversation create_time or current time
-        const messageTime = msg.created_at || conv.created_at;
-        let createdAt = messageTime ? new Date(messageTime) : new Date();
+        importBatchBuilder.startConversation(endpoint);
 
-        // Ensure timestamp is after the previous message.
-        // Messages are sorted by createdAt and buildTree expects parents to appear before children.
-        // This guards against any potential ordering issues in exports.
-        if (lastTimestamp && createdAt <= lastTimestamp) {
-          createdAt = new Date(lastTimestamp.getTime() + 1);
+        let lastMessageId = Constants.NO_PARENT;
+        let lastTimestamp = null;
+
+        for (const msg of conv.chat_messages) {
+          const isCreatedByUser = msg.sender === 'human';
+          const messageId = uuidv4();
+
+          const { textContent, thinkingContent } = extractClaudeContent(msg);
+
+          // Skip empty messages
+          if (!textContent && !thinkingContent) {
+            continue;
+          }
+
+          // Parse timestamp, fallback to conversation create_time or current time
+          const messageTime = msg.created_at || conv.created_at;
+          let createdAt = messageTime ? toImportedDate(messageTime) : new Date();
+
+          // Ensure timestamp is after the previous message.
+          // Messages are sorted by createdAt and buildTree expects parents to appear before children.
+          // This guards against any potential ordering issues in exports.
+          if (lastTimestamp && createdAt <= lastTimestamp) {
+            createdAt = new Date(lastTimestamp.getTime() + 1);
+          }
+          lastTimestamp = createdAt;
+
+          const message = {
+            messageId,
+            parentMessageId: lastMessageId,
+            text: textContent,
+            sender: isCreatedByUser ? 'user' : 'Claude',
+            isCreatedByUser,
+            isUserSubmitted: true,
+            user: requestUserId,
+            endpoint,
+            createdAt,
+          };
+
+          // Add content array with thinking if present
+          if (thinkingContent && !isCreatedByUser) {
+            message.content = [
+              { type: 'think', think: thinkingContent },
+              { type: 'text', text: textContent },
+            ];
+          }
+
+          importBatchBuilder.saveMessage(message);
+          lastMessageId = messageId;
         }
-        lastTimestamp = createdAt;
 
-        const message = {
-          messageId,
-          parentMessageId: lastMessageId,
-          text: textContent,
-          sender: isCreatedByUser ? 'user' : 'Claude',
-          isCreatedByUser,
-          isUserSubmitted: true,
-          user: requestUserId,
-          endpoint: EModelEndpoint.anthropic,
+        if (lastMessageId === Constants.NO_PARENT) {
+          return;
+        }
+
+        const createdAt = conv.created_at ? toImportedDate(conv.created_at) : new Date();
+        importBatchBuilder.finishConversation(
+          normalizeImportedTitle(conv.name) || 'Imported Claude Chat',
           createdAt,
-        };
-
-        // Add content array with thinking if present
-        if (thinkingContent && !isCreatedByUser) {
-          message.content = [
-            { type: 'think', think: thinkingContent },
-            { type: 'text', text: textContent },
-          ];
-        }
-
-        importBatchBuilder.saveMessage(message);
-        lastMessageId = messageId;
-      }
-
-      const createdAt = conv.created_at ? new Date(conv.created_at) : new Date();
-      importBatchBuilder.finishConversation(
-        conv.name || 'Imported Claude Chat',
-        createdAt,
-        {},
-        defaultModel,
-      );
-    }
+          {},
+          defaultModel,
+        );
+      },
+    });
 
     await importBatchBuilder.saveBatch();
     logger.info(`user: ${requestUserId} | Claude conversation imported`);
+    return summary;
   } catch (error) {
     logger.error(`user: ${requestUserId} | Error creating conversation from Claude file`, error);
     throw error;
@@ -377,6 +409,7 @@ async function importLibreChatConvo(
     );
     await importBatchBuilder.saveBatch();
     logger.debug(`user: ${requestUserId} | Conversation "${jsonData.title}" imported`);
+    return { imported: 1, failed: 0 };
   } catch (error) {
     logger.error(`user: ${requestUserId} | Error creating conversation from LibreChat file`, error);
     throw error;
@@ -400,15 +433,28 @@ async function importChatGptConvo(
 ) {
   try {
     const importBatchBuilder = builderFactory(requestUserId);
-    const defaultModel = await resolveImportDefaultModel({
-      endpoint: EModelEndpoint.openAI,
+    const {
+      endpoint,
+      model: defaultModel,
+      configuredModels,
+    } = await resolveImportEndpoint({
+      preferredEndpoint: EModelEndpoint.openAI,
       requestUserId,
       userRole,
     });
-    for (const conv of jsonData) {
-      processConversation(conv, importBatchBuilder, requestUserId, defaultModel);
-    }
+    const summary = runIsolatedConversationImports({
+      conversations: jsonData,
+      batch: importBatchBuilder,
+      requestUserId,
+      onSkip: (message, meta) => logger.warn(message, meta),
+      stage: (conv) =>
+        processConversation(conv, importBatchBuilder, requestUserId, defaultModel, {
+          endpoint,
+          configuredModels,
+        }),
+    });
     await importBatchBuilder.saveBatch();
+    return summary;
   } catch (error) {
     logger.error(`user: ${requestUserId} | Error creating conversation from imported file`, error);
     throw error;
@@ -416,115 +462,42 @@ async function importChatGptConvo(
 }
 
 /**
- * Processes a single conversation, adding messages to the batch builder based on author roles and handling text content.
- * It directly manages the addition of messages for different roles and handles citations for assistant messages.
+ * Processes a single ChatGPT conversation, staging visible messages and finishing the
+ * conversation on the batch builder.
  *
- * @param {ChatGPTConvo} conv - A single conversation object that contains multiple messages and other details.
- * @param {ImportBatchBuilder} importBatchBuilder - The batch builder instance used to manage and batch conversation data.
+ * @param {ChatGPTConvo} conv - A single conversation object from a ChatGPT export.
+ * @param {ImportBatchBuilder} importBatchBuilder - The batch builder managing staged data.
  * @param {string} requestUserId - The ID of the user who initiated the import process.
- * @param {string} [defaultModel] - Resolved default model for the openAI endpoint.
+ * @param {string} [defaultModel] - Resolved default model for the target endpoint.
+ * @param {{ endpoint?: string, configuredModels?: readonly string[], assetNodeIds?: ReadonlySet<string> }} [options]
  * @returns {Map<string, string>} Original to imported message IDs.
  */
-function processConversation(conv, importBatchBuilder, requestUserId, defaultModel) {
-  importBatchBuilder.startConversation(EModelEndpoint.openAI);
+function processConversation(conv, importBatchBuilder, requestUserId, defaultModel, options = {}) {
+  const built = buildChatGptConversation(conv, {
+    requestUserId,
+    defaultModel,
+    endpoint: options.endpoint,
+    configuredModels: options.configuredModels,
+    assetNodeIds: options.assetNodeIds,
+    createId: uuidv4,
+  });
 
-  // Map all message IDs to new UUIDs
-  const messageMap = new Map();
-  for (const [id, mapping] of Object.entries(conv.mapping)) {
-    if (mapping.message?.content?.content_type) {
-      const newMessageId = uuidv4();
-      messageMap.set(id, newMessageId);
-    }
+  if (built.messages.length === 0) {
+    return built.messageMap;
   }
 
-  const lineage = createChatGptLineage(conv.mapping, messageMap);
-
-  // Create and save messages using the mapped IDs
-  const messages = [];
-  for (const [id, mapping] of Object.entries(conv.mapping)) {
-    const role = mapping.message?.author?.role;
-    if (!mapping.message) {
-      messageMap.delete(id);
-      continue;
-    } else if (role === 'system') {
-      // Skip system messages but keep their ID in messageMap for parent references
-      continue;
-    }
-
-    const contentType = mapping.message.content?.content_type;
-
-    // Skip thoughts messages - they will be merged into the response message
-    if (contentType === 'thoughts') {
-      continue;
-    }
-
-    // Skip reasoning_recap messages (just summaries like "Thought for 44s")
-    if (contentType === 'reasoning_recap') {
-      continue;
-    }
-
-    const newMessageId = messageMap.get(id);
-    if (!newMessageId) {
-      continue;
-    }
-    const parentMessageId = lineage.findValidParent(mapping.parent);
-
-    const messageText = formatMessageText(mapping.message);
-
-    const isCreatedByUser = role === 'user';
-    let sender = isCreatedByUser ? 'user' : 'assistant';
-    const model =
-      mapping.message.metadata?.model_slug || defaultModel || openAISettings.model.default;
-
-    if (!isCreatedByUser) {
-      /** Extracted model name from model slug */
-      const gptMatch = model.match(/gpt-(.+)/i);
-      if (gptMatch) {
-        sender = `GPT-${gptMatch[1]}`;
-      } else {
-        sender = model || 'assistant';
-      }
-    }
-
-    // Use create_time from ChatGPT export to ensure proper message ordering
-    // For null timestamps, use the conversation's create_time as fallback, or current time as last resort
-    const messageTime = mapping.message.create_time || conv.create_time;
-    const createdAt = messageTime ? new Date(messageTime * 1000) : new Date();
-
-    const message = {
-      messageId: newMessageId,
-      parentMessageId,
-      text: messageText,
-      sender,
-      isCreatedByUser,
-      isUserSubmitted: true,
-      model,
-      user: requestUserId,
-      endpoint: EModelEndpoint.openAI,
-      createdAt,
-    };
-
-    // For assistant messages, check if there's thinking content in the parent chain
-    if (!isCreatedByUser) {
-      const thinkingContent = lineage.findThinkingContent(mapping.parent);
-      if (thinkingContent.length > 0) {
-        // Combine thinking content with the text response
-        message.content = [...thinkingContent, { type: 'text', text: messageText }];
-      }
-    }
-
-    messages.push(message);
-  }
-
-  const { createdAt, updatedAt } = importDates(messages, conv);
-  orderMessageLineage(messages);
-
-  for (const message of messages) {
+  importBatchBuilder.startConversation(built.endpoint);
+  for (const message of built.messages) {
     importBatchBuilder.saveMessage(message);
   }
-
-  importBatchBuilder.finishConversation(conv.title, createdAt, {}, defaultModel, updatedAt);
-  return messageMap;
+  importBatchBuilder.finishConversation(
+    built.title,
+    built.createdAt,
+    built.conversationModel ? { model: built.conversationModel } : {},
+    defaultModel,
+    built.updatedAt,
+  );
+  return built.messageMap;
 }
 
 /**
@@ -541,42 +514,6 @@ function processAssistantMessage(messageData, messageText) {
   }
 
   return linkChatGptCitations(messageText, messageData.metadata?.citations);
-}
-
-/**
- * Formats the text content of a message based on its content type and author role.
- * @param {ChatGPTMessage} messageData - The message data.
- * @returns {string} - The formatted message text.
- */
-function formatMessageText(messageData) {
-  const contentType = messageData.content.content_type;
-  const isText = contentType === 'text';
-  let messageText = '';
-
-  if (isText && messageData.content.parts) {
-    messageText = messageData.content.parts.join(' ');
-  } else if (contentType === 'code') {
-    messageText = `\`\`\`${messageData.content.language}\n${messageData.content.text}\n\`\`\``;
-  } else if (contentType === 'execution_output') {
-    messageText = `Execution Output:\n> ${messageData.content.text}`;
-  } else if (messageData.content.parts) {
-    for (const part of messageData.content.parts) {
-      if (typeof part === 'string') {
-        messageText += part + ' ';
-      } else if (typeof part === 'object') {
-        messageText = `\`\`\`json\n${JSON.stringify(part, null, 2)}\n\`\`\`\n`;
-      }
-    }
-    messageText = messageText.trim();
-  } else {
-    messageText = `\`\`\`json\n${JSON.stringify(messageData.content, null, 2)}\n\`\`\``;
-  }
-
-  if (isText && messageData.author?.role !== 'user') {
-    messageText = processAssistantMessage(messageData, messageText);
-  }
-
-  return messageText;
 }
 
 module.exports = { getImporter, processAssistantMessage, processConversation };
