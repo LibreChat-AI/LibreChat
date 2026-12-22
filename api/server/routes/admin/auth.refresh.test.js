@@ -340,6 +340,19 @@ describe('admin auth Google refresh route', () => {
     );
   });
 
+  it('mints tokens with a SESSION_EXPIRY expression', async () => {
+    process.env.SESSION_EXPIRY = '1000 * 60 * 5';
+    const { generateToken } = require('~/models');
+
+    await request(app)
+      .post('/api/admin/oauth/refresh')
+      .send({ refresh_token: 'incoming-google-refresh', provider: 'google' });
+    const [deps] = applyGoogleAdminRefresh.mock.calls[0];
+    await deps.mintToken({ id: 'user-id' });
+
+    expect(generateToken).toHaveBeenCalledWith({ id: 'user-id' }, 300000);
+  });
+
   it('forwards the tenant id from getTenantId() to the helper', async () => {
     const { getTenantId } = require('@librechat/data-schemas');
     getTenantId.mockReturnValueOnce('tenant-x');

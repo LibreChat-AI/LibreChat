@@ -1,6 +1,7 @@
 const { CacheKeys } = require('librechat-data-provider');
-const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
+const { logger } = require('@librechat/data-schemas');
 const {
+  getSessionExpiry,
   isEnabled,
   getAdminPanelUrl,
   isAdminPanelRedirect,
@@ -42,7 +43,7 @@ function createOAuthHandler(redirectUri = domains.client) {
       if (isAdminPanelRedirect(redirectUri, getAdminPanelUrl(), domains.client)) {
         /** For admin panel, generate exchange code instead of setting cookies */
         const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
-        const sessionExpiry = Number(process.env.SESSION_EXPIRY) || DEFAULT_SESSION_EXPIRY;
+        const sessionExpiry = getSessionExpiry(process.env.SESSION_EXPIRY);
         const token = await generateToken(req.user, sessionExpiry);
 
         let refreshToken;
