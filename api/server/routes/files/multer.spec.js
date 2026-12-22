@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const multer = require('multer');
 const express = require('express');
 const request = require('supertest');
+const { Readable } = require('stream');
 const { ErrorController, removeStagedUpload } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const {
@@ -768,6 +769,21 @@ describe('Multer Configuration', () => {
 
       const oversized = await send('more than eight bytes');
       expect(oversized.body).toEqual({ code: 'LIMIT_FILE_SIZE' });
+      expect(fs.readdirSync(path.join(tempDir, 'temp', 'test-user-123'))).toEqual([]);
+    });
+
+    it('removes a partly written upload when staging it fails', async () => {
+      const stream = Readable.from(
+        (async function* () {
+          yield Buffer.from('partial');
+          throw new Error('write failed');
+        })(),
+      );
+      const error = await new Promise((resolve) =>
+        storage._handleFile(mockReq, { ...mockFile, stream }, resolve),
+      );
+
+      expect(error.message).toBe('write failed');
       expect(fs.readdirSync(path.join(tempDir, 'temp', 'test-user-123'))).toEqual([]);
     });
 

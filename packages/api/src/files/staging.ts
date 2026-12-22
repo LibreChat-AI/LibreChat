@@ -56,12 +56,15 @@ export function withStagingCleanup<T extends StagingEngine>(engine: T): T {
 
   engine._handleFile = (req, file, callback) =>
     handleFile(req, file, (error, info) => {
-      /** With a path, multer calls `_removeFile`; without one, nothing was written. */
-      if (!error || file.path || !file.destination) {
+      if (!error) {
         callback(error, info);
         return;
       }
-      void removeStagingDir(file.destination).then(() => callback(error));
+      /** Multer keeps what a failed write left behind. A missing path means nothing was written. */
+      const cleanup = file.path
+        ? removeStagedUpload(file.path).catch(() => undefined)
+        : removeStagingDir(file.destination ?? '');
+      void cleanup.then(() => callback(error));
     });
 
   engine._removeFile = (req, file, callback) => {
