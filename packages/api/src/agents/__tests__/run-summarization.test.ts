@@ -799,6 +799,17 @@ describe('summarizationEnabled resolution', () => {
 // Suite 4: summarizationConfig field passthrough
 // ---------------------------------------------------------------------------
 describe('summarizationConfig field passthrough', () => {
+  it("sends the summary endpoint's own tool name limit when it differs", async () => {
+    const agents = await callAndCapture({
+      summarizationConfig: { enabled: true, provider: 'anthropic', model: 'claude-3-haiku' },
+      appConfig: {
+        endpoints: { anthropic: { toolNameMaxLength: 128 } },
+      } as unknown as AppConfig,
+    });
+    const config = agents[0].summarizationConfig as Record<string, unknown>;
+    expect(config.parameters).toEqual({ toolNameMaxLength: 128 });
+  });
+
   it('all fields pass through to agentInputs', async () => {
     const agents = await callAndCapture({
       summarizationConfig: {
