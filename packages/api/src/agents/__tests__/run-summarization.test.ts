@@ -3914,6 +3914,65 @@ describe('where a credential in `summarization.parameters` is sent', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
+  describe('once a profile entered it for a named endpoint', () => {
+    const MOVED = 'https://moved.example.com';
+    const entry = (baseURL: string, apiKey: string) => custom({ baseURL: `${baseURL}/v1`, apiKey });
+
+    /** Merges the profiles as a request does, and summarizes with what they give. */
+    const send = async (
+      base: AppConfig['endpoints'],
+      profiles: Record<string, unknown>[],
+      agent = makeAgent(),
+    ) => {
+      const appConfig: AppConfig = {
+        ...makeAppConfig([]),
+        endpoints: base,
+        config: { endpoints: base as never },
+      };
+      const layers = profiles.map((overrides, index) => ({
+        principalType: PrincipalType.ROLE,
+        principalId: `profile-${index}`,
+        priority: index,
+        overrides,
+      })) as unknown as ConfigOverrideLayer[];
+      const merged = mergeOverrideLayers(appConfig, layers, {
+        envPolicy: createEnvReferencePolicy({ config: {} }),
+      });
+      const { requests } = await summarize({
+        agent,
+        served: merged.endpoints,
+        configured: base as never,
+        summarization: merged.summarization as SummarizationConfig,
+        configuredSummarization: {},
+      });
+      return requests.map(({ origin, headers }) => [origin, headers.get('authorization')]);
+    };
+    const summarization = {
+      provider: 'Gateway',
+      model: 'm',
+      parameters: { apiKey: 'typed-key', streaming: false },
+    };
+
+    it.each<[string, AppConfig['endpoints'], Record<string, unknown>]>([
+      ['librechat.yaml', entry(GATEWAY, 'endpoint-key'), { summarization }],
+      ['that profile', {}, { summarization, endpoints: entry(GATEWAY, 'endpoint-key') }],
+    ])('goes only to the address the endpoint has in %s', async (_label, base, profile) => {
+      expect(await send(base, [profile])).toEqual([[GATEWAY, 'Bearer typed-key']]);
+
+      const moved = { endpoints: entry(MOVED, 'moved-key') };
+      expect(await send(base, [profile, moved])).toEqual([[MOVED, 'Bearer moved-key']]);
+      expect(await send(base, [profile, moved], onGateway('openAI', 'Gateway'))).toEqual([
+        [GATEWAY, 'Bearer agent-key'],
+      ]);
+
+      const own = {
+        ...moved,
+        summarization: { ...summarization, parameters: { apiKey: 'own-key' } },
+      };
+      expect(await send(base, [profile, own])).toEqual([[MOVED, 'Bearer own-key']]);
+    });
+  });
+
   it('covers headers, which go out with the key of the environment', async () => {
     const openAI = await summarize({
       ...stored,
