@@ -133,6 +133,7 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/ocr'),
     ...jest.requireActual('../../../../packages/api/src/files/mistral/auth'),
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
+    ...jest.requireActual('../../../../packages/api/src/files/upload/code'),
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
@@ -4134,5 +4135,136 @@ describe('stored upload cleanup across storage-before-record paths', () => {
       embedded: true,
       metadata: { embeddedEntities: ['agent-abc'] },
     });
+  });
+});
+
+describe('spreadsheet uploads with Code Interpreter', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    checkCapability.mockResolvedValue(true);
+    db.createFile.mockImplementation(async (info) => info);
+    db.addAgentResourceFile.mockResolvedValue({});
+  });
+
+  const setupStorage = (docParserText = 'col1,col2\n1,2') => {
+    const handleFileUpload = jest.fn().mockResolvedValue({
+      bytes: 2048,
+      filename: 'sales.xlsx',
+      filepath: '/uploads/user-123/sheet__sales.xlsx',
+      embedded: false,
+    });
+    const documentParserUpload = jest.fn().mockResolvedValue({ text: docParserText });
+    const codeUpload = jest.fn();
+    getStrategyFunctions.mockImplementation((source) => {
+      if (source === FileSources.execute_code) {
+        return { handleFileUpload: codeUpload };
+      }
+      if (source === FileSources.document_parser) {
+        return { handleFileUpload: documentParserUpload };
+      }
+      return { handleFileUpload };
+    });
+    return { handleFileUpload, documentParserUpload, codeUpload };
+  };
+
+  it('skips text extraction and defers code-env upload when Code Interpreter is enabled on the agent', async () => {
+    const { documentParserUpload, codeUpload } = setupStorage();
+    const req = makeReq({ mimetype: XLSX_MIME, originalname: 'sales.xlsx', ocrConfig: null });
+
+    await processAgentFileUpload({
+      req,
+      res: mockRes,
+      metadata: {
+        agent_id: 'agent-abc',
+        file_id: 'sheet-ci-on',
+        message_file: 'true',
+        agentTools: [EToolResources.file_search, EToolResources.execute_code],
+      },
+    });
+
+    expect(documentParserUpload).not.toHaveBeenCalled();
+    expect(codeUpload).not.toHaveBeenCalled();
+    expect(db.createFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file_id: 'sheet-ci-on',
+        llmDeliveryPath: 'none',
+        metadata: expect.objectContaining({ destinationChosen: false }),
+      }),
+      true,
+    );
+  });
+
+  it('files a permanent spreadsheet upload under execute_code ahead of file_search', async () => {
+    const { documentParserUpload } = setupStorage();
+    const req = makeReq({ mimetype: XLSX_MIME, originalname: 'sales.xlsx', ocrConfig: null });
+
+    await processAgentFileUpload({
+      req,
+      res: mockRes,
+      metadata: {
+        agent_id: 'agent-abc',
+        file_id: 'sheet-perm',
+        agentTools: [EToolResources.file_search, EToolResources.execute_code],
+      },
+    });
+
+    expect(documentParserUpload).not.toHaveBeenCalled();
+    expect(db.addAgentResourceFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file_id: 'sheet-perm',
+        tool_resource: EToolResources.execute_code,
+      }),
+    );
+  });
+
+  it('skips text extraction for ephemeral spreadsheet uploads when execute_code is enabled', async () => {
+    const { documentParserUpload } = setupStorage();
+    const req = makeReq({ mimetype: XLSX_MIME, originalname: 'sales.xlsx', ocrConfig: null });
+    req.body.endpoint = EModelEndpoint.openAI;
+
+    await processAgentFileUpload({
+      req,
+      res: mockRes,
+      metadata: {
+        file_id: 'sheet-ephemeral-on',
+        message_file: 'true',
+        execute_code: 'true',
+      },
+    });
+
+    expect(documentParserUpload).not.toHaveBeenCalled();
+    expect(db.createFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file_id: 'sheet-ephemeral-on',
+        llmDeliveryPath: 'none',
+      }),
+      true,
+    );
+  });
+
+  it('keeps text extraction when Code Interpreter is off', async () => {
+    const { documentParserUpload } = setupStorage('col1,col2\n1,2');
+    const req = makeReq({ mimetype: XLSX_MIME, originalname: 'sales.xlsx', ocrConfig: null });
+
+    await processAgentFileUpload({
+      req,
+      res: mockRes,
+      metadata: {
+        agent_id: 'agent-abc',
+        file_id: 'sheet-ci-off',
+        message_file: 'true',
+        agentTools: [],
+      },
+    });
+
+    expect(documentParserUpload).toHaveBeenCalled();
+    expect(db.createFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file_id: 'sheet-ci-off',
+        llmDeliveryPath: 'text',
+        text: 'col1,col2\n1,2',
+      }),
+      true,
+    );
   });
 });

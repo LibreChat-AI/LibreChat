@@ -6399,6 +6399,65 @@ describe('initializeAgent — authorized run file snapshots', () => {
     expect(result.dynamicToolContextMap?.queued_code_files).toBeUndefined();
   });
 
+  it('routes spreadsheets to Code Interpreter and announces them when enabled, while keeping text extraction when off', async () => {
+    const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const promotedSheet = inputFile({
+      file_id: 'sheet-promoted',
+      filename: 'sales.xlsx',
+      type: xlsxMime,
+      llmDeliveryPath: 'none',
+      metadata: { destinationChosen: false },
+    });
+    const extractedSheet = inputFile({
+      file_id: 'sheet-extracted',
+      filename: 'summary.xlsx',
+      type: xlsxMime,
+      text: 'region,total\nwest,42',
+      llmDeliveryPath: 'text',
+      metadata: { destinationChosen: false },
+    });
+
+    const withCode = setup();
+    withCode.agent.tools = [Tools.execute_code];
+    withCode.loadTools.mockResolvedValue({ toolDefinitions: [{ name: Tools.execute_code }] });
+    const enabled = await initializeAgent(
+      {
+        req: withCode.req,
+        agent: withCode.agent,
+        loadTools: withCode.loadTools,
+        authorizedRunFiles: [promotedSheet, extractedSheet],
+        allowedProviders: new Set([Providers.OPENAI]),
+        codeEnvAvailable: true,
+      },
+      withCode.db,
+    );
+
+    expect(enabled.requestAttachments.map((f) => f.llmDeliveryPath)).toEqual(['none', 'none']);
+    expect(enabled.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual([
+      'sheet-promoted',
+      'sheet-extracted',
+    ]);
+    expect(enabled.dynamicToolContextMap?.queued_code_files).toContain('/mnt/data/sales.xlsx');
+    expect(enabled.dynamicToolContextMap?.queued_code_files).toContain('/mnt/data/summary.xlsx');
+
+    const withoutCode = setup();
+    const disabled = await initializeAgent(
+      {
+        req: withoutCode.req,
+        agent: withoutCode.agent,
+        loadTools: withoutCode.loadTools,
+        authorizedRunFiles: [extractedSheet],
+        allowedProviders: new Set([Providers.OPENAI]),
+        codeEnvAvailable: false,
+      },
+      withoutCode.db,
+    );
+
+    expect(disabled.requestAttachments[0].llmDeliveryPath).toBe('text');
+    expect(disabled.provisionState?.codeEnvFiles ?? []).toEqual([]);
+    expect(disabled.dynamicToolContextMap?.queued_code_files).toBeUndefined();
+  });
+
   it.each([undefined, 'Extracted document contents'])(
     'advertises an earlier upload after code is toggled back on with extracted text %p',
     async (text) => {

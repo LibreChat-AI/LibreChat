@@ -3,7 +3,7 @@ import { v4 } from 'uuid';
 import debounce from 'lodash/debounce';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { useSetRecoilState, useRecoilCallback } from 'recoil';
+import { useRecoilValue, useSetRecoilState, useRecoilCallback } from 'recoil';
 import {
   megabyte,
   QueryKeys,
@@ -288,6 +288,9 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   }, [files, conversation?.conversationId, composerRoute, tracksReservations]);
 
   const setFilesLoading = fileState.setFilesLoading ?? noop;
+  const ephemeralAgent = useRecoilValue(
+    ephemeralAgentByConvoId(conversation?.conversationId ?? Constants.NEW_CONVO),
+  );
   const setEphemeralAgent = useSetRecoilState(
     ephemeralAgentByConvoId(conversation?.conversationId ?? Constants.NEW_CONVO),
   );
@@ -646,6 +649,17 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     }
     if (conversation?.agent_id != null && formData.get('agent_id') == null) {
       formData.append('agent_id', conversation.agent_id);
+    }
+    const targetAgentId = agent_id || conversation?.agent_id;
+    const isSavedAgent =
+      targetAgentId != null && targetAgentId !== '' && !isEphemeralAgentId(targetAgentId);
+    if (
+      isConversationUpload &&
+      !isSavedAgent &&
+      extendedFile.tool_resource == null &&
+      ephemeralAgent?.[EToolResources.execute_code] === true
+    ) {
+      formData.append('execute_code', 'true');
     }
     uploadWithRecovery(formData, extendedFile, uploadLifecycle);
   };

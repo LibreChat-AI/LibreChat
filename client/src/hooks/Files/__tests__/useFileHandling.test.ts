@@ -113,6 +113,7 @@ jest.mock('@librechat/client', () => ({
 
 jest.mock('recoil', () => ({
   ...jest.requireActual('recoil'),
+  useRecoilValue: jest.fn(() => mockEphemeralAgent),
   useRecoilCallback: jest.fn((callback) =>
     callback({ set: (atom, update) => mockSetEphemeralAgent(update, atom.key) }),
   ),
@@ -3162,6 +3163,40 @@ describe('useFileHandling', () => {
       expect(uploadBody.get('tool_resource')).toBe('execute_code');
       expect(uploadBody.get('width')).toBeNull();
       expect(uploadBody.get('height')).toBeNull();
+    });
+
+    it('sends execute_code on ephemeral unified uploads only when Run Code is enabled', async () => {
+      const useFileHandling = await loadHook();
+      const sheet = new File(['a,b\n1,2'], 'sales.csv', { type: 'text/csv' });
+
+      mockConversation = { conversationId: 'convo-1', endpoint: EModelEndpoint.openAI };
+      mockEphemeralAgent = { execute_code: true };
+      const { result, rerender } = renderHook(() => useFileHandling());
+      await act(async () => {
+        await result.current.handleFiles([sheet]);
+      });
+      expect((mockMutate.mock.calls[0][0] as FormData).get('execute_code')).toBe('true');
+
+      mockMutate.mockClear();
+      mockEphemeralAgent = { execute_code: false };
+      rerender();
+      await act(async () => {
+        await result.current.handleFiles([sheet]);
+      });
+      expect((mockMutate.mock.calls[0][0] as FormData).get('execute_code')).toBeNull();
+
+      mockMutate.mockClear();
+      mockEphemeralAgent = { execute_code: true };
+      mockConversation = {
+        conversationId: 'convo-2',
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'agent_saved',
+      };
+      rerender();
+      await act(async () => {
+        await result.current.handleFiles([sheet]);
+      });
+      expect((mockMutate.mock.calls[0][0] as FormData).get('execute_code')).toBeNull();
     });
   });
 });
