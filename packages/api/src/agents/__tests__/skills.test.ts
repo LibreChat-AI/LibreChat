@@ -52,6 +52,7 @@ CONSTRAINTS:
 
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
+import { formatAgentMessages } from '@librechat/agents';
 import { SkillsScope, agentsEndpointSchema } from 'librechat-data-provider';
 import { HumanMessage, AIMessage } from '@librechat/agents/langchain/messages';
 import {
@@ -1872,9 +1873,10 @@ describe('buildSkillPrimeMessage', () => {
 
     it('ends every guided prime with the footer, once, and leaves the others alone', () => {
       const guided = formatSkillInstructions(skill, undefined, { guidance: true });
-      expect(guided.startsWith(formatSkillInstructions(skill))).toBe(true);
+      const close = '\n</skill_instructions>';
+      expect(guided.startsWith(formatSkillInstructions(skill).slice(0, -close.length))).toBe(true);
       expect(guided).toContain('make one targeted `edit_file` to `skills/docx/SKILL.md`');
-      expect(guided.endsWith('Do not edit for one-off preferences.')).toBe(true);
+      expect(guided.endsWith(`Do not edit for one-off preferences.${close}`)).toBe(true);
       expect(
         formatSkillInstructions({ name: 'docx', body: guided }, undefined, { guidance: true }),
       ).toBe(guided);
