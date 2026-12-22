@@ -597,18 +597,20 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   });
 
   it('sets wildcard zero rates without context when freeOfCharge is true', async () => {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'LocalOllama',
       apiKey: 'ollama',
       baseURL: 'http://localhost:11434/v1',
       models: { default: ['llama3'] },
       freeOfCharge: true,
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
 
     const params: BaseInitializeParams = {
       req: {
         user: { id: 'user-1', email: 'user@example.com' },
         body: {},
-        config: {},
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'LocalOllama',
       model_parameters: { model: 'llama3' },
@@ -639,7 +641,8 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   });
 
   it('preserves static tokenConfig context limits while zeroing rates when freeOfCharge is true', async () => {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'openrouter',
       apiKey: 'ollama',
       baseURL: 'http://localhost:11434/v1',
       models: { fetch: true },
@@ -647,13 +650,14 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       tokenConfig: {
         'llama3-custom': { prompt: 1, completion: 2, context: 131072 },
       },
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
 
     const params: BaseInitializeParams = {
       req: {
         user: { id: 'user-1', email: 'user@example.com' },
         body: {},
-        config: {},
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'openrouter',
       model_parameters: { model: 'llama3-custom' },

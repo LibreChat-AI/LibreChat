@@ -149,6 +149,8 @@ export type ConfigIssueParams = {
   multipleOf?: number;
   /** `custom`: the stable reason a refinement names (`missing_port`), never its message. */
   reason?: string;
+  /** `custom` with `reason` `private_address`: the `host:port` an operator would exempt. */
+  address?: string;
 };
 
 /** One validation issue as the admin API returns it: a location, a stable code, safe params. */
@@ -638,14 +640,17 @@ export type AdminEffectiveConfigResponse = {
  * - `not_listed`: `ENDPOINTS` names the endpoints to serve, without this one;
  * - `missing_credentials`: no credential for a built-in endpoint in the environment (`envVars`);
  * - `missing_api_key`, `missing_base_url`, `missing_models`: a custom endpoint without an
- *   `apiKey` (or one the merge dropped), a `baseURL`, or `models.default` or `models.fetch`.
+ *   `apiKey` (or one the merge dropped), a `baseURL`, or `models.default` or `models.fetch`;
+ * - `private_address`: a stored address that is private, which `endpoints.allowedAddresses` in
+ *   librechat.yaml does not exempt.
  */
 export type AdminCatalogEndpointReason =
   | 'not_listed'
   | 'missing_credentials'
   | 'missing_api_key'
   | 'missing_base_url'
-  | 'missing_models';
+  | 'missing_models'
+  | 'private_address';
 
 export type AdminCatalogEndpoint = {
   /** Whether the scope's users are served the endpoint (`GET /api/endpoints` lists it). */
@@ -913,7 +918,8 @@ export type AdminConfigEnvStatusResponse = {
  *   A secret the layer writes counts as entered, a `${VAR}` reference included: restating the
  *   reference librechat.yaml uses beside a new destination keeps it, so for allowlisted names
  *   (`envAllowlist`) the rule stops a destination change that leaves the reference out, not one
- *   that restates it. Header maps are not covered.
+ *   that restates it. Inherited `headers` of a custom endpoint and `additionalHeaders` of an Azure
+ *   group are dropped the same way; other header maps are not covered.
  * - `resolvedApi`: `GET /resolved/:principalType/:principalId` returns what a profile resolves to
  *   over librechat.yaml and the Base document (`AdminResolvedConfigResponse`), and
  *   `GET /effective?userId=` what one user resolves to over every profile that applies to them
@@ -982,7 +988,11 @@ export type AdminConfigEnvStatusResponse = {
  *   accepted options, numeric bounds with `inclusive`, `exact` and `type`, the failed string
  *   check, the multiple, or a refinement's stable `reason`; never a submitted value or a
  *   message. Each refused `allowedAddresses` entry is one `custom` issue with `reason` `empty`,
- *   `format`, `missing_port` or `public_ip`.
+ *   `format`, `missing_port` or `public_ip`. A model endpoint address (a custom endpoint's or
+ *   Azure group's, or one in `summarization.parameters`) that is private as written is one with
+ *   `reason` `private_address` and the `host:port` in `address`, unless librechat.yaml gives that
+ *   entry the same address or lists it in `endpoints.allowedAddresses`. Names are not resolved:
+ *   one that only turns out to be private is refused when it is used, not here.
  * - `adminTermsExempt`: the admin config API (`/api/admin/config`, its reads and writes and
  *   `POST /reload`) stays open to an admin who has not accepted the terms of service
  *   (`interface.termsOfService.modalAcceptance`), so they can turn the setting off. Every other

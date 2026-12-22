@@ -82,6 +82,27 @@ function createDeps(overrides = {}) {
 
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {
+    it('hands a config merged from stored overrides on once, and not the base config', async () => {
+      const onConfigMerged = jest.fn();
+      const deps = createDeps({ onConfigMerged });
+      const { getAppConfig } = createAppConfigService(deps);
+      await getAppConfig();
+      expect(onConfigMerged).not.toHaveBeenCalled();
+
+      deps.getApplicableConfigs.mockResolvedValue([
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'USER',
+          priority: 10,
+          overrides: { interface: { modelSelect: false } },
+        },
+      ]);
+      const merged = await getAppConfig({ role: 'USER' });
+      await getAppConfig({ role: 'USER' });
+      expect(onConfigMerged).toHaveBeenCalledTimes(1);
+      expect(onConfigMerged).toHaveBeenCalledWith(merged);
+    });
+
     it('keeps tenant usage coverage independent of user and role overrides', async () => {
       const deps = createDeps();
       const deployment = {

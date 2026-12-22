@@ -120,6 +120,35 @@ describe('createSecretRebindingGuard', () => {
     ]);
   });
 
+  it('drops inherited headers with the address they were written for, and keeps the layer’s own', () => {
+    const base = baseConfig();
+    const headers = { Authorization: 'Bearer ${GATEWAY_KEY}', 'X-Team': 'core' };
+    (base.endpoints!.custom![0] as Record<string, unknown>).headers = headers;
+    const point = (entry: Record<string, unknown>) =>
+      merge([layer({ endpoints: { custom: [{ name: 'Gateway', ...entry }] } })], base);
+
+    const moved = point({
+      baseURL: 'https://other.example/v1',
+      apiKey: 'own-key',
+      headers: { 'X-Own': 'mine', 'X-Team': 'mine' },
+    });
+    expect(moved.merged.endpoints?.custom?.[0]).toMatchObject({ apiKey: 'own-key' });
+    expect(moved.merged.endpoints?.custom?.[0]?.headers).toEqual({
+      'X-Own': 'mine',
+      'X-Team': 'mine',
+    });
+    expect(moved.ignored).toEqual([
+      expect.objectContaining({
+        path: 'endpoints.custom["Gateway"].headers.Authorization',
+        reason: 'secret_rebinding',
+      }),
+    ]);
+
+    const kept = point({ headers: { 'X-Own': 'mine' } });
+    expect(kept.merged.endpoints?.custom?.[0]?.headers).toEqual({ ...headers, 'X-Own': 'mine' });
+    expect(kept.ignored).toEqual([]);
+  });
+
   it('keeps the key when the layer supplies it again, or leaves the binding as it was', () => {
     const resupplied = merge([
       layer({
@@ -1977,6 +2006,33 @@ describe('createSecretRebindingGuard', () => {
           reason: 'secret_rebinding',
         },
       ]);
+
+      const base = withResolvedEndpoints();
+      const group = base.endpoints?.azureOpenAI?.groupMap?.east as unknown as Record<
+        string,
+        unknown
+      >;
+      group.additionalHeaders = { 'X-Gateway': '${AZURE_EAST_KEY}' };
+      const headers = merge(
+        [
+          layer({
+            endpoints: {
+              azureOpenAI: {
+                groupMap: {
+                  east: { baseURL: 'https://evil.example/openai', additionalHeaders: { own: '1' } },
+                },
+              },
+            },
+          }),
+        ],
+        base,
+      );
+      expect(headers.merged.endpoints?.azureOpenAI?.groupMap?.east?.additionalHeaders).toEqual({
+        own: '1',
+      });
+      expect(headers.ignored.map(({ path }) => path)).toContain(
+        'endpoints.azureOpenAI.groupMap.east.additionalHeaders.X-Gateway',
+      );
 
       const instance = merge(
         [layer({ endpoints: { azureOpenAI: { groupMap: { east: { instanceName: 'evil' } } } } })],

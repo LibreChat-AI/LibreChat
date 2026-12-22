@@ -7851,6 +7851,10 @@ export enum ErrorTypes {
    */
   INVALID_BASE_URL = 'invalid_base_url',
   /**
+   * The endpoint's address was saved in the admin panel and the server does not connect to it.
+   */
+  ENDPOINT_ADDRESS_BLOCKED = 'endpoint_address_blocked',
+  /**
    * Moderation error
    */
   MODERATION = 'moderation',

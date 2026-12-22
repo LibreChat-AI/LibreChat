@@ -1355,6 +1355,7 @@
   "com_error_details_provider": "Provider response",
   "com_error_details_filter": "Content protection details",
   "com_error_empty_messages": "Your messages do not fit in the current context window, so there was nothing left to send to the model.",
+  "com_error_endpoint_address_blocked": "This endpoint is not available. Contact your administrator.",
   "com_error_endpoint_models_not_loaded": "Models for {{0}} could not be loaded. Please refresh the page and try again.",
   "com_error_expired_user_key": "Your {{0}} API key expired on {{1}}.",
   "com_error_expired_user_key_generic": "Your API key expired on {{0}}.",
