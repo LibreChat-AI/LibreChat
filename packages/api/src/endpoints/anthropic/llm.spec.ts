@@ -2664,3 +2664,81 @@ describe('assistant prefill', () => {
     expect(await sendAndCaptureMessages('claude-haiku-4-5')).toEqual(['user', 'assistant']);
   });
 });
+
+describe('requests after an administrator drops thinking or client options', () => {
+  const MODELS = [
+    'claude-opus-5-5',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'claude-haiku-5-5',
+    'claude-fable-5-2',
+  ];
+
+  const sendAndCapture = async (model: string, dropParams?: string[]) => {
+    const { llmConfig } = getLLMConfig('test-key', {
+      modelOptions: { model },
+      reverseProxyUrl: 'https://proxy.test',
+      dropParams,
+    });
+    const sent: { body: Record<string, unknown>; beta: string }[] = [];
+    const fetch = jest.fn(async (_url: unknown, init?: RequestInit) => {
+      sent.push({
+        body: JSON.parse(String(init?.body)),
+        beta: new Headers(init?.headers).get('anthropic-beta') ?? '',
+      });
+      return new Response(
+        JSON.stringify({
+          id: 'msg_test',
+          type: 'message',
+          role: 'assistant',
+          model,
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    const Anthropic = getChatModelClass(Providers.ANTHROPIC);
+    const llm = new Anthropic({
+      ...llmConfig,
+      streaming: false,
+      maxTokens: 1024,
+      clientOptions: { ...llmConfig.clientOptions, fetch },
+    });
+    await llm.invoke([new HumanMessage('Hello')]);
+    expect(sent).toHaveLength(1);
+    return sent[0];
+  };
+
+  it.each(MODELS)('binds thinking for %s when nothing is dropped', async (model) => {
+    const { body, beta } = await sendAndCapture(model);
+
+    expect(body.thinking).toMatchObject({
+      type: 'adaptive',
+      block_binding: { prefix_mismatch_behavior: 'drop_block' },
+    });
+    expect(beta.split(',')).toContain(THINKING_BINDING_BETA);
+  });
+
+  it.each(MODELS)('sends no binding or beta header for %s without clientOptions', async (model) => {
+    const { body, beta } = await sendAndCapture(model, ['clientOptions']);
+
+    expect(body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(beta).toBe('');
+  });
+
+  it.each(MODELS)('sends no thinking field for %s without thinking', async (model) => {
+    const { body } = await sendAndCapture(model, ['thinking']);
+
+    expect(body).not.toHaveProperty('thinking');
+  });
+
+  it.each(MODELS)('sends neither for %s when both are dropped', async (model) => {
+    const { body, beta } = await sendAndCapture(model, ['clientOptions', 'thinking']);
+
+    expect(body).not.toHaveProperty('thinking');
+    expect(beta).toBe('');
+  });
+});

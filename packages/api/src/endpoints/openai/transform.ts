@@ -4,7 +4,11 @@ import type { ClientOptions } from '@librechat/agents';
 import type * as t from '~/types';
 import { knownOpenAIParams, applyResponsesTextFormat } from './llm';
 
-const anthropicExcludeParams = new Set(['anthropicApiUrl', 'outputConfig']);
+const anthropicExcludeParams = new Set([
+  'anthropicApiUrl',
+  'outputConfig',
+  'dropMismatchedThinkingBlocks',
+]);
 const googleExcludeParams = new Set([
   'safetySettings',
   'location',
