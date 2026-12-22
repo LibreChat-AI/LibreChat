@@ -1,5 +1,7 @@
 import { Bookmark } from 'lucide-react';
 import type { TConversationTag } from 'librechat-data-provider';
+import type { MutableRefObject } from 'react';
+import type { PendingFocus } from './useBookmarkReorder';
 import BookmarkCardActions from './BookmarkCardActions';
 import useBookmarkReorder from './useBookmarkReorder';
 import { Tile } from '~/components/Workspace/Tile';
@@ -13,16 +15,19 @@ export default function BookmarkTile({
   bookmark,
   rows,
   moveRow,
+  pending,
 }: {
   bookmark: TConversationTag;
   rows: TConversationTag[];
   moveRow: (dragIndex: number, hoverIndex: number) => void;
+  pending: MutableRefObject<PendingFocus | null>;
 }) {
   const localize = useLocalize();
   const { ref, isOver, isDragging, onMoveEarlier, onMoveLater } = useBookmarkReorder(
     bookmark,
     rows,
     moveRow,
+    pending,
   );
   return (
     <div
