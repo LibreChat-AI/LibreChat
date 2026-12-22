@@ -55,7 +55,7 @@ export default function ProviderKeyRow({
             {savedExpiry !== undefined && (
               <div
                 className={cn(
-                  'truncate text-xs',
+                  'text-xs',
                   status?.expired ? 'text-text-destructive' : 'text-text-secondary',
                 )}
               >
