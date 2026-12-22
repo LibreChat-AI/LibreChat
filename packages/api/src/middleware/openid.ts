@@ -17,12 +17,12 @@ import type {
   TEndpointOption,
   TEphemeralAgent,
 } from 'librechat-data-provider';
-import type { AppConfig, IUser } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { OpenIDSessionRefreshService } from '~/auth/openid/session';
+import type { RequestUser, ServerRequest } from '~/types/http';
 import type { OpenIDRequest } from '~/auth/openid/types';
 import type { LoadAddedAgentDeps } from '~/agents/added';
-import type { ServerRequest } from '~/types/http';
 import {
   extractOpenIDTokenInfo,
   isOpenIDTokenValid,
@@ -75,7 +75,7 @@ async function refreshSessionAccessToken({
 }: {
   req: ServerRequest;
   res: Response;
-  user: IUser;
+  user: RequestUser;
   createOpenIDSessionTokenProvider: OpenIDSessionRefreshService['createOpenIDSessionTokenProvider'];
   logMessage: string;
   reauthMessage: string;

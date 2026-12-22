@@ -1,15 +1,16 @@
-import type { IMongoFile, IUser } from '@librechat/data-schemas';
+import type { IMongoFile } from '@librechat/data-schemas';
 import type { Readable } from 'stream';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
 import type { DownloadURLParams } from '~/storage/types';
 import type { TurnCaller } from '~/agents/scope';
+import type { RequestUser } from './http';
 export interface STTService {
   getInstance(): Promise<STTService>;
   getProviderSchema(req: TurnCaller): Promise<[string, object, string[] | undefined]>;
   sttRequest(
     provider: string,
     schema: object,
-    params: { audioBuffer: Buffer; audioFile: AudioFileInfo; user?: Partial<IUser> },
+    params: { audioBuffer: Buffer; audioFile: AudioFileInfo; user?: Partial<RequestUser> },
     allowedAddresses?: string[],
   ): Promise<string>;
 }

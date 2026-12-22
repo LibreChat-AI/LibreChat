@@ -10,12 +10,12 @@ const mockBlockResponse = {
 
 jest.mock('@librechat/api', () => ({
   createPlaybackHandler: jest.requireActual('@librechat/api').createPlaybackHandler,
+  OpenIDReauthRequiredError: jest.requireActual('@librechat/api').OpenIDReauthRequiredError,
   inspectContent: jest.fn(),
   extractStoredMessageContent: jest.fn((input) => [input]),
   contentFilterBlockResponse: jest.fn(() => mockBlockResponse),
   restoreTenantContextFromReq: (req, res, next) => next(),
   rejectNonStringUploadFields: (req, res, next) => next(),
-  handleStreamAudioRouteError: jest.fn(),
 }));
 
 jest.mock('~/server/services/Files/Audio', () => ({
@@ -30,6 +30,7 @@ jest.mock('~/cache', () => ({
 
 const {
   inspectContent,
+  OpenIDReauthRequiredError,
   extractStoredMessageContent,
   contentFilterBlockResponse,
 } = require('@librechat/api');
@@ -140,6 +141,13 @@ describe('automatic TTS playback', () => {
     streamAudio.mockRejectedValueOnce(new Error('private provider details'));
     const response = await post().expect(500);
     expect(response.body).toEqual({ error: 'Failed to stream audio' });
+    await post().expect(200);
+  });
+
+  it('preserves 401 OpenID reauth responses and releases the playback lock', async () => {
+    streamAudio.mockRejectedValueOnce(new OpenIDReauthRequiredError('Session expired'));
+    const response = await post().expect(401);
+    expect(response.body).toEqual({ error: 'invalid_token', message: 'Session expired' });
     await post().expect(200);
   });
 

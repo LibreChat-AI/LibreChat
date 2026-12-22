@@ -2,6 +2,7 @@ import { Time, CacheKeys } from 'librechat-data-provider';
 import { logger, getTenantId } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { DistributedLock } from '~/cache/lock';
+import { sendOpenIDReauthResponse } from '~/utils/oidc';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 interface PlaybackRequest extends Request {
@@ -85,14 +86,20 @@ export function createPlaybackHandler(
         res.end();
       }
     } catch (error) {
-      logger.error('[TTS] Failed to stream audio', getSafeErrorMetadata(error));
       if (!res.destroyed && !res.writableEnded) {
         if (res.headersSent) {
+          logger.error('[TTS] Failed to stream audio', getSafeErrorMetadata(error));
           res.destroy();
           return;
         }
+        if (sendOpenIDReauthResponse(error, res)) {
+          return;
+        }
+        logger.error('[TTS] Failed to stream audio', getSafeErrorMetadata(error));
         res.status(500).json({ error: 'Failed to stream audio' });
+        return;
       }
+      logger.error('[TTS] Failed to stream audio', getSafeErrorMetadata(error));
     }
   };
 }

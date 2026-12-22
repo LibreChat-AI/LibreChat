@@ -130,7 +130,7 @@ export function filterUnshadowedHeaders(
 export function addConfiguredHeaders(
   headers: Record<string, string>,
   configured: Record<string, string> | undefined,
-  user?: Partial<IUser>,
+  user?: Partial<RequestUser>,
 ): Record<string, string> {
   const filtered = filterUnshadowedHeaders(headers, configured);
   if (filtered == null) {

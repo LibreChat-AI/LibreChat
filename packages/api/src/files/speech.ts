@@ -9,9 +9,9 @@ import {
   DEFAULT_TTS_PREFETCH_CHUNKS,
 } from 'librechat-data-provider';
 import type { TMessage, TCustomConfig } from 'librechat-data-provider';
-import type { IUser } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
 import type { Response } from 'express';
+import type { RequestUser } from '~/types';
 import {
   isClientDisconnect,
   logAxiosError,
@@ -53,7 +53,7 @@ export function prepareOpenAITTSRequest(
   schema: OpenAITTSSchema | undefined,
   input: string,
   voice?: string,
-  user?: Partial<IUser>,
+  user?: Partial<RequestUser>,
 ): [string, OpenAITTSRequestData, OpenAITTSHeaders] {
   const url = schema?.url || DEFAULT_OPENAI_TTS_URL;
 
@@ -91,19 +91,6 @@ export function handleTTSServiceError(error: unknown, res: Response, message: st
   logAxiosError({ message, error });
   if (!res.headersSent) {
     res.status(500).send('An error occurred');
-  }
-}
-
-/** Sends a 401 reauth response or logs and replies 500 JSON for streamAudio route failures. */
-export function handleStreamAudioRouteError(error: unknown, res: Response, userId?: string): void {
-  if (sendOpenIDReauthResponse(error, res)) {
-    return;
-  }
-  logger.error(
-    `[streamAudio] user: ${userId ?? 'UNDEFINED_USER'} | Failed to stream audio: ${error}`,
-  );
-  if (!res.headersSent) {
-    res.status(500).json({ error: 'Failed to stream audio' });
   }
 }
 

@@ -3,9 +3,9 @@ import {
   STT_LANGUAGE_LOCALE_REGEX,
   STT_OPENAI_RESERVED_EXTRA_PARAMS,
 } from 'librechat-data-provider';
-import type { IUser } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
 import type { Response } from 'express';
+import type { RequestUser } from '~/types';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from '~/utils/oidc';
 import { getBlockedUninspectableFileField } from '~/protection/files';
 import { addConfiguredHeaders, getSafeErrorMetadata } from '~/utils';
@@ -123,7 +123,7 @@ export function prepareOpenAISTTRequest(
   schema: OpenAISTTSchema,
   audio: Readable | Buffer,
   language?: unknown,
-  user?: Partial<IUser>,
+  user?: Partial<RequestUser>,
 ): [string, OpenAISTTRequestData, OpenAISTTHeaders] {
   const url = schema?.url || DEFAULT_OPENAI_STT_URL;
   const apiKey = schema?.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
