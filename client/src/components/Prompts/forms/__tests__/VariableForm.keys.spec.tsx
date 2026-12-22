@@ -1,20 +1,15 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
+import { useForm } from 'react-hook-form';
 import '@testing-library/jest-dom/extend-expect';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TPromptGroup } from 'librechat-data-provider';
+import type { ChatFormValues } from '~/common';
+import { ChatContext, ChatFormProvider, AddedChatContext } from '~/Providers';
+import { AuthContext } from '~/hooks/AuthContext';
 import VariableForm from '../VariableForm';
-
-const mockSubmitPrompt = jest.fn();
-jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: { id: 'user-1', name: 'Tester' } }),
-  useLocalize: () => (key: string) => key,
-  useSubmitMessage: () => ({ submitPrompt: mockSubmitPrompt }),
-}));
-
-jest.mock('~/data-provider', () => ({
-  useRecordPromptUsage: () => ({ mutate: jest.fn() }),
-}));
+import store from '~/store';
 
 const group = {
   _id: 'group-1',
@@ -22,10 +17,42 @@ const group = {
   productionPrompt: { prompt: 'Greet {{name}}' },
 } as unknown as TPromptGroup;
 
+const ask = jest.fn();
+
+/* The usage count is the one request the form makes itself. */
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      recordPromptGroupUsage: jest.fn().mockResolvedValue({ numberOfGenerations: 1 }),
+    },
+  };
+});
+
+function Chat({ children }: { children: React.ReactNode }) {
+  const methods = useForm<ChatFormValues>({ defaultValues: { text: '' } });
+  const chat = { ask, index: 0, getMessages: () => [], setMessages: jest.fn() };
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      <RecoilRoot initializeState={({ set }) => set(store.autoSendPrompts, true)}>
+        <AuthContext.Provider value={{ user: { id: 'user-1' } } as never}>
+          <ChatContext.Provider value={chat as never}>
+            <AddedChatContext.Provider value={{} as never}>
+              <ChatFormProvider {...methods}>{children}</ChatFormProvider>
+            </AddedChatContext.Provider>
+          </ChatContext.Provider>
+        </AuthContext.Provider>
+      </RecoilRoot>
+    </QueryClientProvider>
+  );
+}
+
 describe('VariableForm keyboard', () => {
-  it('submits on Enter, but not on Shift+Enter, IME composition or a held key', async () => {
+  it('sends on Enter, but not on Shift+Enter, IME composition or a held key', async () => {
     const onClose = jest.fn();
-    render(<VariableForm group={group} onClose={onClose} />, { wrapper: RecoilRoot });
+    render(<VariableForm group={group} onClose={onClose} enterToSend />, { wrapper: Chat });
     const field = screen.getByRole('textbox');
     fireEvent.change(field, { target: { value: 'Ada' } });
 
@@ -36,6 +63,6 @@ describe('VariableForm keyboard', () => {
     fireEvent.keyDown(field, { key: 'Enter' });
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(mockSubmitPrompt.mock.calls).toEqual([['Greet Ada']]);
+    expect(ask.mock.calls.map(([message]) => message)).toEqual([{ text: 'Greet Ada' }]);
   });
 });

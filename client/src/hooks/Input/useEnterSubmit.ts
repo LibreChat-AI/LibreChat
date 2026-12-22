@@ -1,15 +1,12 @@
 import { useCallback } from 'react';
-import { useRecoilValue } from 'recoil';
 import { isReboundSubmitChord, resolveComposerKeyDown } from '@librechat/chat';
 import type { KeyboardEvent } from 'react';
 import useComposerBindings from './useComposerBindings';
 import { insertTextAtCursor } from '~/utils';
-import store from '~/store';
 
 /** Submits the surrounding form from a textarea by the composer's Enter table, so Enter-to-send,
  *  a rebound submit chord and IME composition behave there as they do in the chat input. */
-export default function useEnterSubmit() {
-  const enterToSend = useRecoilValue(store.enterToSend);
+export default function useEnterSubmit(enterToSend: boolean) {
   const { shortcutsEnabled, submitOverride, yieldedChords } = useComposerBindings();
 
   return useCallback(

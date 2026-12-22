@@ -70,11 +70,13 @@ export default function VariableForm({
   group,
   onClose,
   promptText,
+  enterToSend,
 }: {
   group: TPromptGroup;
   onClose: () => void;
   /** Resolved prompt text; falls back to the production prompt when absent. */
   promptText?: string;
+  enterToSend: boolean;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -91,7 +93,7 @@ export default function VariableForm({
 
   const { submitPrompt } = useSubmitMessage();
   const recordUsage = useRecordPromptUsage();
-  const handleKeyDown = useEnterSubmit();
+  const handleKeyDown = useEnterSubmit(enterToSend);
   const { control, handleSubmit } = useForm<FormValues>({
     defaultValues: {
       fields: uniqueVariables.map((variable) => ({
