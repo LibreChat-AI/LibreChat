@@ -315,6 +315,7 @@ function writeRuntimeMockConfig() {
     );
   }
   config = config.replace('http://127.0.0.1:8765/mcp', httpMcpPlaceholder);
+  config = config.replace('- 127.0.0.1:8765', `- 127.0.0.1:${MCP_HTTP_PORT}`);
   if (process.env.E2E_MCP_CONNECTION_STATUS === 'true') {
     config = config.replace(
       '  allowedDomains:\n',
