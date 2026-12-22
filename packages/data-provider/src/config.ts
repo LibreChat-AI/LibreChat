@@ -253,6 +253,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'fileConfig.pptxMetafile': 'operator',
   'langfuse.protectedTraces': 'operator',
   'registration.openidDiscovery': 'startup',
+  'registration.entraGroupIds': 'startup',
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
   'server.readiness.checks.redis': 'startup',
@@ -7123,6 +7124,8 @@ export const configSchema = z.object({
       samlPendingRequests: z.number().int().min(1).max(100_000).optional(),
       /** OpenID discovery retries; an unset field falls back to its `OPENID_DISCOVERY_RETRY_*` env var, then the schema default. */
       openidDiscovery: partialWithoutDefaults(openIdDiscoverySchema).optional(),
+      /** Only sync these Entra group object IDs on sign-in. Omit for all groups, [] for none. */
+      entraGroupIds: z.array(z.guid()).optional(),
     })
     .default({ socialLogins: defaultSocialLogins }),
   nameChange: z.object({ enabled: z.boolean().optional() }).optional(),

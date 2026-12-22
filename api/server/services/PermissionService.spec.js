@@ -2446,6 +2446,45 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     expect(groups[2].memberIds).toContain(userEntraId);
   });
 
+  it('syncs only listed groups and preserves earlier memberships outside the list', async () => {
+    const { configSchema } = require('librechat-data-provider');
+    const { createEntraGroupFilter } = require('@librechat/api');
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const managed = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const previous = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    const excluded = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const sync = (entraGroupIds) => {
+      const { registration } = configSchema.parse({
+        version: '1.3.18',
+        registration: { entraGroupIds },
+      });
+      return syncUserEntraGroupMemberships(
+        user,
+        'token',
+        null,
+        createEntraGroupFilter(registration.entraGroupIds),
+      );
+    };
+    getEntraGroupDetailsBatch.mockImplementation(async (_token, _sub, ids) =>
+      ids.map((id) => ({ id, name: id })),
+    );
+    getUserEntraGroups.mockResolvedValue([previous]);
+    await sync(undefined);
+
+    getUserEntraGroups.mockResolvedValue([managed, excluded]);
+    await sync([managed.toUpperCase()]);
+    const memberships = () => Group.distinct('idOnTheSource', { memberIds: userEntraId });
+    expect((await memberships()).sort()).toEqual([managed, previous]);
+    expect(await Group.exists({ idOnTheSource: excluded })).toBeNull();
+
+    getUserEntraGroups.mockResolvedValue([excluded]);
+    await sync([]);
+    expect((await memberships()).sort()).toEqual([managed, previous]);
+    await sync([managed]);
+    expect(await memberships()).toEqual([previous]);
+    getEntraGroupDetailsBatch.mockResolvedValue([]);
+  });
+
   it('establishes the user tenant context for the sync when tenantId is present', async () => {
     const { getTenantId } = require('@librechat/data-schemas');
     const observed = [];

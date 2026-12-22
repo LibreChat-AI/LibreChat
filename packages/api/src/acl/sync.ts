@@ -1,4 +1,16 @@
+import { logger } from '@librechat/data-schemas';
 import { runInBatches } from '~/utils/promises';
+
+/** Capture the deployment's sync scope once, independently of user and group overrides. */
+export function createEntraGroupFilter(ids?: string[]): ReadonlySet<string> | undefined {
+  if (ids === undefined) {
+    return undefined;
+  }
+  logger.warn(
+    '[Entra] registration.entraGroupIds limits sign-in sync. Excluded groups retain their memberships and grants. Review existing access when narrowing the list.',
+  );
+  return new Set(ids.map((id) => id.toLowerCase()));
+}
 
 /** Max concurrent group upserts while syncing a user's Entra groups. */
 export const ENTRA_GROUP_UPSERT_BATCH_SIZE = 5;
@@ -82,9 +94,15 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
     user: EntraSyncUser,
     accessToken: string,
     session?: TSession | null,
+    allowed?: ReadonlySet<string>,
   ): Promise<void> {
     try {
-      if (!deps.isFeatureEnabled(user) || !accessToken || !user.idOnTheSource) {
+      if (
+        !deps.isFeatureEnabled(user) ||
+        !accessToken ||
+        !user.idOnTheSource ||
+        allowed?.size === 0
+      ) {
         return;
       }
 
@@ -92,7 +110,7 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
       const desired = new Set<string>();
       for (const id of memberGroupIds || []) {
         if (id) {
-          desired.add(id);
+          desired.add(allowed ? id.toLowerCase() : id);
         }
       }
 
@@ -100,7 +118,7 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
         const ownedGroupIds = await deps.getUserOwnedEntraGroups(accessToken, user.openidId);
         for (const id of ownedGroupIds || []) {
           if (id) {
-            desired.add(id);
+            desired.add(allowed ? id.toLowerCase() : id);
           }
         }
       }
@@ -111,7 +129,8 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
         return;
       }
 
-      const allGroupIds = [...desired];
+      // Filter after the empty-response guard so zero matches can still revoke listed memberships.
+      const allGroupIds = allowed ? [...desired].filter((id) => allowed.has(id)) : [...desired];
       const activeSession = session ?? undefined;
       const sessionOptions = activeSession ? { session: activeSession } : {};
 
@@ -127,8 +146,12 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
       const removeGroupIds: unknown[] = [];
 
       for (const group of currentGroups) {
-        if (group.idOnTheSource && desired.has(group.idOnTheSource)) {
-          currentMemberIds.add(group.idOnTheSource);
+        const id = allowed ? group.idOnTheSource?.toLowerCase() : group.idOnTheSource;
+        if (allowed && (!id || !allowed.has(id))) {
+          continue;
+        }
+        if (id && desired.has(id)) {
+          currentMemberIds.add(id);
         } else {
           removeGroupIds.push(group._id);
         }
@@ -179,12 +202,15 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
             `${LOG_PREFIX} Found ${missingGroupIds.length} groups that don't exist, fetching details...`,
           );
 
-          const groupDetails = await deps.getEntraGroupDetailsBatch(
+          const fetched = await deps.getEntraGroupDetailsBatch(
             accessToken,
             user.openidId,
             missingGroupIds,
           );
 
+          const groupDetails = allowed
+            ? fetched?.filter(({ id }) => allowed.has(id.toLowerCase()))
+            : fetched;
           if (Array.isArray(groupDetails) && groupDetails.length > 0) {
             deps.logger.info(`${LOG_PREFIX} Creating ${groupDetails.length} new groups`);
 
