@@ -32,7 +32,7 @@ export function projectAssistantPendingAction(
 
 type Write = (
   event: AssistantReplayFrame,
-  options?: { eventName?: string; final?: boolean },
+  options?: { eventName?: string; final?: boolean; replay?: boolean },
 ) => boolean;
 
 export function createReplayWriter(
@@ -43,6 +43,7 @@ export function createReplayWriter(
   protocol: number,
 ): Write {
   const authorize = createAssistantReplayGuard(req, job);
+  const backlog = createStreamBacklog(res);
   return (raw, options = {}) => {
     if (res.writableEnded) return false;
     const event = projectAssistantReplayEvent(req, job, raw);
@@ -52,8 +53,10 @@ export function createReplayWriter(
       return false;
     }
     if (protocol < 2 && 'event' in event && event.event === 'on_steer_updated') return true;
+    if (!options.replay && backlog.closeIfFull()) return false;
     const payload = `event: ${options.eventName ?? 'message'}\ndata: ${JSON.stringify(omitProviderItemsFromEvent(event), getReplacer(res))}\n\n`;
     res.write(payload);
+    if (options.replay) backlog.allow();
     telemetry.recordWrite(payload, { final: options.final });
     res.flush?.();
     return true;
@@ -83,6 +86,42 @@ export function closeReconnectableStream(res: ReconnectableStreamResponse): void
   res.end();
 }
 
+/** How much a client may leave unread before its stream is closed for a reconnect. */
+export const STREAM_BACKLOG_MAX_BYTES = 4 * 1024 * 1024;
+/** How long a closed stream may go without the client reading anything. */
+const STREAM_DRAIN_TIMEOUT_MS = 30_000;
+
+export interface StreamBacklog {
+  /** Lets what is queued now, such as a snapshot of any size, drain without counting. */
+  allow(): void;
+  /** Closes the stream for a reconnect when the client is too far behind to write more. */
+  closeIfFull(): boolean;
+}
+
+/**
+ * Bounds what a response holds in memory for a client that reads slower than the run writes.
+ * The client gets what is queued, reconnects and continues from a fresh snapshot. The timeout
+ * restarts while bytes still leave, so only a client that stopped reading is cut off.
+ */
+export function createStreamBacklog(
+  res: ReconnectableStreamResponse & Pick<Response, 'writableLength' | 'setTimeout' | 'destroy'>,
+): StreamBacklog {
+  let allowed = 0;
+  return {
+    allow() {
+      allowed = res.writableLength;
+    },
+    closeIfFull() {
+      allowed = Math.min(allowed, res.writableLength);
+      const full = res.writableLength - allowed > STREAM_BACKLOG_MAX_BYTES;
+      if (!full) return false;
+      closeReconnectableStream(res);
+      res.setTimeout(STREAM_DRAIN_TIMEOUT_MS, () => res.destroy());
+      return true;
+    },
+  };
+}
+
 export function activateReplay(
   { subscription, resumeState, pendingEvents, createdEvent }: SubscribeWithResumeResult,
   res: Pick<Response, 'writableEnded'>,
@@ -97,13 +136,13 @@ export function activateReplay(
     subscription.unsubscribe();
     return subscription;
   }
-  if (includeCreated && createdEvent && !write(createdEvent)) {
+  if (includeCreated && createdEvent && !write(createdEvent, { replay: true })) {
     subscription.unsubscribe();
     return subscription;
   }
   const written = resumeState
-    ? write({ sync: true, resumeState, pendingEvents })
-    : pendingEvents.every((event) => write(event));
+    ? write({ sync: true, resumeState, pendingEvents }, { replay: true })
+    : pendingEvents.every((event) => write(event, { replay: true }));
   if (!written) {
     subscription.unsubscribe();
     return subscription;

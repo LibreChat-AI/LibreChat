@@ -6,10 +6,10 @@ import type { FixedPauseTarget, FixedStopTarget } from './reference';
 import type { ServerSentEvent } from '~/types/events';
 import type { ServerRequest } from '~/types/http';
 import { TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream/GenerationJobManager';
+import { closeReconnectableStream, createStreamBacklog } from '~/stream/replay';
 import { FIXED_STOP_HEADER, isPrivateScheduleStream } from './private';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { createSseStreamTelemetry } from '~/telemetry/stream';
-import { closeReconnectableStream } from '~/stream/replay';
 import { createFixedPauseReferences } from './reference';
 import { startSseKeepalive } from '~/stream/keepalive';
 import { loadFixedStopTarget } from './occurrence';
@@ -182,8 +182,10 @@ export function createFixedStreamHandler(deps: {
           ? '/api/schedules/runs/:runId/stream'
           : '/api/agents/chat/fixed/stream/:conversationId',
       });
+      const backlog = createStreamBacklog(res);
       const write = (event: object, name = 'message', final = false) => {
         if (!active || res.writableEnded || abort.signal.aborted) return;
+        if (backlog.closeIfFull()) return;
         const frame = `event: ${name}\ndata: ${JSON.stringify(event)}\n\n`;
         res.write(frame);
         sse.recordWrite(frame, { final });
@@ -274,6 +276,7 @@ export function createFixedStreamHandler(deps: {
         resumeState: projectSync(attached.resumeState, conversationId),
         pendingEvents: attached.pendingEvents.flatMap((event) => projectDelta(event) ?? []),
       });
+      backlog.allow();
       deps.jobs.markSyncSent(streamId, createdAt);
       subscription?.activate();
     } catch {

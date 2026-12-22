@@ -1,7 +1,15 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { SubscribeWithResumeResult } from '~/types/stream';
-import { activateReplay, attachReplayStream, closeReconnectableStream } from './replay';
+import type { Response } from 'express';
+import type { GenerationJob, SubscribeWithResumeResult } from '~/types/stream';
+import type { SseStreamTelemetry } from '~/telemetry/stream';
+import type { ServerRequest } from '~/types';
+import {
+  activateReplay,
+  attachReplayStream,
+  createReplayWriter,
+  closeReconnectableStream,
+} from './replay';
 import { SSE_KEEPALIVE_FRAME } from './keepalive';
 
 describe('stream replay helpers', () => {
@@ -45,6 +53,82 @@ describe('stream replay helpers', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  describe('a client that stops reading', () => {
+    const MB = 1024 * 1024;
+    const delta = { event: 'on_message_delta', data: { text: 'x'.repeat(10 * 1024) } };
+    let server: http.Server;
+    let client: http.IncomingMessage;
+    let res: http.ServerResponse;
+    let write: ReturnType<typeof createReplayWriter>;
+
+    beforeEach(async () => {
+      server = http.createServer((req, response) => {
+        res = response;
+        const job = { metadata: { userId: 'user-1' } } as unknown as GenerationJob;
+        const telemetry = { recordWrite: () => undefined } as unknown as SseStreamTelemetry;
+        write = createReplayWriter(
+          req as unknown as ServerRequest,
+          response as unknown as Response,
+          job,
+          telemetry,
+          2,
+        );
+        response.flushHeaders();
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      client = await new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port }, resolve).on('error', reject);
+      });
+      client.pause();
+    });
+
+    afterEach(async () => {
+      client.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    test('gets what is queued and a clean end instead of an ever larger queue', async () => {
+      let written = 0;
+      while (written < 3000 && write(delta)) written += 1;
+
+      expect(written).toBeLessThan(3000);
+      expect(res.writableLength).toBeLessThan(5 * MB);
+      expect(write(delta)).toBe(false);
+
+      let body = '';
+      client.setEncoding('utf8').on('data', (chunk) => (body += chunk));
+      client.resume();
+      await new Promise((resolve) => client.once('end', resolve));
+      expect(client.complete).toBe(true);
+      expect(body.split('event: message').length - 1).toBe(written);
+    });
+
+    test('keeps receiving live events behind a snapshot larger than the limit', () => {
+      const unsubscribe = jest.fn();
+      activateReplay(
+        {
+          subscription: { activate: jest.fn(), unsubscribe },
+          resumeState: {
+            runSteps: [],
+            aggregatedContent: [{ type: 'text', text: 'x'.repeat(20 * MB) }],
+          },
+          pendingEvents: [],
+        } as unknown as SubscribeWithResumeResult,
+        res,
+        new AbortController().signal,
+        write,
+        () => undefined,
+        'stream-1',
+      );
+
+      expect(res.writableLength).toBeGreaterThan(5 * MB);
+      expect(write(delta)).toBe(true);
+      expect(res.writableEnded).toBe(false);
+      expect(unsubscribe).not.toHaveBeenCalled();
+    });
   });
 
   test('activateReplay with includeCreated writes created before sync and stops if write fails', () => {
