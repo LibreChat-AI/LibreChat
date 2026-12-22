@@ -21,7 +21,7 @@ import {
 } from '@librechat/client';
 import type { TDialogProps } from '~/common';
 import { useUserKey, useLocalize, useClockFormat } from '~/hooks';
-import { required, formatKeyExpiryLabel } from './utils';
+import { required, getKeyStatus } from './utils';
 import { NotificationSeverity } from '~/common';
 import InputWithLabel from './InputWithLabel';
 import CustomConfig from './CustomEndpoint';
@@ -280,17 +280,7 @@ const SetKeyDialog = ({
 
   const EndpointComponent = endpointComponents[configuredEndpoint] ?? endpointComponents['default'];
   const hour12 = useClockFormat();
-  const expired = savedExpiry != null && new Date(savedExpiry) < new Date();
-  let savedLabel = '';
-  if (savedExpiry === 'never') {
-    savedLabel = localize('com_endpoint_config_key_never_expires');
-  } else if (savedExpiry != null) {
-    savedLabel = expired
-      ? localize('com_error_expired_user_key_generic', {
-          0: new Date(savedExpiry).toLocaleString(undefined, { hour12 }),
-        })
-      : formatKeyExpiryLabel(localize, savedExpiry, hour12);
-  }
+  const status = getKeyStatus(localize, savedExpiry, hour12);
 
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange}>
@@ -309,9 +299,9 @@ const SetKeyDialog = ({
           className="grid w-full items-center gap-2 py-2"
           noValidate
         >
-          {savedLabel && (
-            <small className={expired ? 'text-text-destructive' : 'text-text-secondary'}>
-              {savedLabel}
+          {status && (
+            <small className={status.expired ? 'text-text-destructive' : 'text-text-secondary'}>
+              {status.label}
             </small>
           )}
           <Dropdown
@@ -369,9 +359,7 @@ const SetKeyDialog = ({
           <HelpText endpoint={endpoint} />
         </form>
         <OGDialogFooter>
-          {savedExpiry != null && (
-            <RevokeKeysButton endpoint={endpoint} setDialogOpen={handleOpenChange} />
-          )}
+          {status && <RevokeKeysButton endpoint={endpoint} setDialogOpen={handleOpenChange} />}
           <Button type="submit" form={formId} variant="submit" disabled={isSaving}>
             {localize('com_ui_submit')}
           </Button>

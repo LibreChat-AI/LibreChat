@@ -54,8 +54,10 @@ describe('ProviderKeys', () => {
 
     await user.click(screen.getByRole('button', { name: 'Provider API keys' }));
     expect(screen.getByText('Azure OpenAI archived files')).toBeVisible();
-    expect(await screen.findByText('No key set')).toBeVisible();
-    expect(keyStatus.mock.calls.map(([url]) => url)).toContain('/api/keys?name=azureAssistants');
+    await waitFor(() =>
+      expect(keyStatus.mock.calls.map(([url]) => url)).toContain('/api/keys?name=azureAssistants'),
+    );
+    expect(screen.queryByText(/current key/i)).not.toBeInTheDocument();
     const button = screen.getByRole('button', { name: /set.*key/i });
     await user.click(button);
     const dialog = screen.getByRole('dialog', { name: /Azure OpenAI archived files/ });

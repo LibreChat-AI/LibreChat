@@ -24,14 +24,17 @@ const BedrockConfig = ({
     userProvideAccessKeyId && {
       name: 'bedrockAccessKeyId',
       label: localize('com_endpoint_config_bedrock_access_key_id'),
+      secret: false,
     },
     userProvideSecretAccessKey && {
       name: 'bedrockSecretAccessKey',
       label: localize('com_endpoint_config_bedrock_secret_access_key'),
+      secret: true,
     },
     userProvideSessionToken && {
       name: 'bedrockSessionToken',
       label: localize('com_endpoint_config_bedrock_session_token'),
+      secret: true,
     },
   ].filter((field) => !!field);
   const bearerLabel = localize('com_endpoint_config_bedrock_bearer_token');
@@ -40,7 +43,7 @@ const BedrockConfig = ({
 
   return (
     <div>
-      {accessFields.map(({ name, label }) => (
+      {accessFields.map(({ name, label, secret }) => (
         <div key={name}>
           <Controller
             name={name}
@@ -56,6 +59,7 @@ const BedrockConfig = ({
                 id={name}
                 {...field}
                 label={label}
+                secret={secret}
                 labelClassName="mb-1"
                 error={fieldState.error?.message}
               />
@@ -78,6 +82,7 @@ const BedrockConfig = ({
                 id="bedrockBearerToken"
                 {...field}
                 label={bearerLabel}
+                secret
                 labelClassName="mb-1"
                 error={fieldState.error?.message}
               />
