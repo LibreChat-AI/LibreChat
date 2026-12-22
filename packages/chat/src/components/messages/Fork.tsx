@@ -107,12 +107,8 @@ function Fork({
       return;
     }
     const id = `fork-${request.messageId}`;
-    showToast({
-      id,
-      message: localize('com_ui_fork_processing'),
-      status: 'loading',
-      duration: 60000,
-    });
+    /** Leaving an unsaved draft can call the fork off without an answer, so this one times out. */
+    showToast({ id, message: localize('com_ui_fork_processing'), status: 'info' });
     forkConversation(request, {
       onSuccess: () =>
         showToast({ id, message: localize('com_ui_fork_success'), status: 'success' }),
