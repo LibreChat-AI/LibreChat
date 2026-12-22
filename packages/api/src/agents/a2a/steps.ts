@@ -23,6 +23,9 @@ const IDENTITY = new Set(['id', 'name', 'group_id', 'title']);
 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 
+/** Which call a result belongs to: the first open one with the same id or, without one, name. */
+const getKey = ({ id, name }: A2AStep): string => id || name;
+
 /** The end of a card that waits for the user is told by the answer, and not by the first result. */
 function readAwaited({ id, name, data }: A2AStep): string[] {
   const args = isRecord(data.args) ? data.args : {};
@@ -40,7 +43,7 @@ const isQuestion = ({ name, waits }: A2AStep): boolean =>
  */
 export class StepFilter {
   private readonly seen: Set<string>;
-  private readonly open = new Set<string>();
+  private readonly open: string[] = [];
   private readonly awaited = new Set<string>();
 
   constructor(
@@ -63,12 +66,15 @@ export class StepFilter {
     if (kind === 'result' && id && this.awaited.has(id)) return false;
     const hash = digest(JSON.stringify([kind, id || data]));
     if (this.seen.has(hash)) return false;
-    const closes = kind === 'result' && this.open.delete(id);
-    if (!closes) {
+    const key = getKey(step);
+    const at = kind === 'result' ? this.open.indexOf(key) : -1;
+    if (at >= 0) {
+      this.open.splice(at, 1);
+    } else {
       if (this.left <= 0) return false;
       this.left -= 1;
     }
-    if (kind === 'call') this.open.add(id);
+    if (kind === 'call') this.open.push(key);
     this.seen.add(hash);
     return true;
   }
@@ -128,7 +134,7 @@ export class StepCards {
   }
 
   async show(step: A2AStep, host: string): Promise<void> {
-    const key = step.id || step.name;
+    const key = getKey(step);
     const at = step.kind === 'result' ? this.open.findIndex((card) => card.key === key) : -1;
     if (at >= 0) {
       const [card] = this.open.splice(at, 1);

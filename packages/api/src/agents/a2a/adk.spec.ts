@@ -410,6 +410,50 @@ describe('A2A agents that report their steps', () => {
       expect(parts()).toEqual([['a', '', '1'], ['b', '', '2'], expect.stringContaining('Done.')]);
     });
 
+    it('completes the card of a code run, which has neither an id nor a name', async () => {
+      const { start, parts } = await talk((script) => {
+        say(script, mark('executable_code', { code: 'print(1)', language: 'PYTHON' }));
+        say(script, mark('code_execution_result', { outcome: 'OUTCOME_OK', output: '1' }));
+        script.artifact('Done.', { last: true });
+        done(script);
+      });
+      await start();
+      expect(parts()).toEqual([
+        [
+          'executable_code',
+          '{"code":"print(1)","language":"PYTHON"}',
+          '{"outcome":"OUTCOME_OK","output":"1"}',
+        ],
+        expect.stringContaining('Done.'),
+      ]);
+    });
+
+    it.each([
+      ['different names', 'weather', 'search'],
+      ['one name', 'look', 'look'],
+    ])('closes every call without an id at maxSteps, with %s', async (_names, one, two) => {
+      const { start, parts } = await talk(
+        (script) => {
+          say(
+            script,
+            mark('function_call', { name: one, args: 'a' }),
+            mark('function_call', { name: two, args: 'b' }),
+          );
+          say(
+            script,
+            mark('function_response', { name: one, response: '1' }),
+            mark('function_response', { name: two, response: '2' }),
+          );
+          script.artifact('Done.', { last: true });
+          done(script);
+        },
+        'conversation-adk-idless',
+        { options: { maxSteps: 2 } },
+      );
+      await start();
+      expect(parts()).toEqual([[one, 'a', '1'], [two, 'b', '2'], expect.stringContaining('Done.')]);
+    });
+
     it.each([
       ['the operator turned them off', { options: { showSteps: false } }],
       ['there is no chat to show them in', { a2aSteps: undefined }],
