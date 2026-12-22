@@ -30,6 +30,7 @@ export * from './upload/fallback';
 export * from './rag';
 export * from './embeddingRecovery';
 export * from './rag/context';
+export * from './rag/queued';
 export * from './rag/search';
 export * from './rag/errors';
 export * from './rag/upload';

@@ -6445,6 +6445,68 @@ describe('initializeAgent — authorized run file snapshots', () => {
     },
   );
 
+  it('advertises an unembedded attachment queued for file_search instead of the empty-state prompt', async () => {
+    const { agent, req, loadTools, db } = setup();
+    agent.tools = [Tools.file_search];
+    loadTools.mockResolvedValue({
+      toolDefinitions: [{ name: Tools.file_search }],
+      dynamicToolContextMap: {
+        [Tools.file_search]:
+          '- Note: Semantic search is available through the file_search tool but no files are currently loaded. Request the user to upload documents to search through.',
+      },
+    });
+    const pptx = inputFile({
+      file_id: 'pptx-1',
+      filename: 'deck.pptx',
+      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      llmDeliveryPath: 'none',
+      embedded: false,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        agent,
+        loadTools,
+        authorizedRunFiles: [pptx],
+        allowedProviders: new Set([Providers.OPENAI]),
+        fileSearchAvailable: true,
+      },
+      db,
+    );
+
+    expect(result.provisionState?.vectorDBFiles.map((entry) => entry.file_id)).toEqual(['pptx-1']);
+    expect(result.dynamicToolContextMap?.[Tools.file_search]).toBe(
+      '- Note: Use the file_search tool to find relevant information within:\n\t- deck.pptx (just attached by user)',
+    );
+  });
+
+  it('does not advertise queued search files when file_search is unavailable', async () => {
+    const { agent, req, loadTools, db } = setup();
+    agent.tools = [Tools.file_search];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const pptx = inputFile({
+      file_id: 'pptx-disabled',
+      filename: 'deck.pptx',
+      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      llmDeliveryPath: 'none',
+      embedded: false,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        agent,
+        loadTools,
+        authorizedRunFiles: [pptx],
+        allowedProviders: new Set([Providers.OPENAI]),
+        fileSearchAvailable: false,
+      },
+      db,
+    );
+
+    expect(result.fileConsumers?.fileSearch).toBe(false);
+    expect(result.dynamicToolContextMap?.[Tools.file_search]).toBeUndefined();
+  });
+
   it('reuses current inputs without reading parent history or counting their usage again', async () => {
     const { agent, req, loadTools, db } = setup();
     const file = inputFile();
