@@ -249,16 +249,25 @@ const pathSegments = (path: string) => path.split(/[?#]/, 1)[0].split('/');
 
 /**
  * Throws when substituted values turn a segment of `template` into `.` or `..`, which URL parsing
- * resolves away. Values are encoded, so both paths always have the same number of segments.
+ * resolves away, or leave it empty, which can turn an item path into the parent path. A segment may
+ * be empty when every parameter in it sets `allowEmptyValue`. Values are encoded, so both paths
+ * always have the same number of segments.
  */
-function assertPathSegments(template: string, path: string): void {
+function assertPathSegments(template: string, path: string, emptyAllowed?: Set<string>): void {
   const declared = pathSegments(template);
-  const invalid = pathSegments(path).some(
-    (segment, index) => (segment === '.' || segment === '..') && segment !== declared[index],
-  );
-  if (invalid) {
-    throw new Error('Invalid path parameter: a path segment cannot be "." or ".."');
-  }
+  pathSegments(path).forEach((segment, index) => {
+    const source = declared[index];
+    if (segment === source) {
+      return;
+    }
+    if (segment === '.' || segment === '..') {
+      throw new Error('Invalid path parameter: a path segment cannot be "." or ".."');
+    }
+    const names = source.match(/[^{}]+(?=})/g) ?? [];
+    if (segment === '' && !names.every((name) => emptyAllowed?.has(name))) {
+      throw new Error('Invalid path parameter: a path segment cannot be empty');
+    }
+  });
 }
 
 type Location = 'query' | 'path' | 'header' | 'body';
@@ -274,8 +283,8 @@ class RequestConfig {
     readonly parameterLocations?: Record<string, Location>,
     readonly aliases?: Map<string, string>,
     readonly bodyPolicy?: z.ZodTypeAny,
-    /** Path keys whose parameter sets `allowEmptyValue`. */
-    readonly emptyValueKeys?: ReadonlySet<string>,
+    /** Names of the path parameters that set `allowEmptyValue`. */
+    readonly emptyAllowed?: Set<string>,
   ) {}
 }
 
@@ -336,15 +345,6 @@ class RequestExecutor {
     this.path = config.basePath;
   }
 
-  /** An empty value removes its segment, which can turn an item path into the parent path. */
-  private encodePathValue(key: string, value: unknown): string {
-    const text = String(value);
-    if (text === '' && !this.config.emptyValueKeys?.has(key)) {
-      throw new Error('Invalid path parameter: a path segment cannot be empty');
-    }
-    return encodeURIComponent(text);
-  }
-
   setParams(params: Record<string, unknown>) {
     this.params = { ...params } as Record<string, unknown>;
     if (this.config.parameterLocations) {
@@ -353,7 +353,7 @@ class RequestExecutor {
         if (this.config.parameterLocations[key] === 'path') {
           const paramPattern = `{${this.config.aliases?.get(key) ?? key}}`;
           if (this.path.includes(paramPattern)) {
-            this.path = this.path.replace(paramPattern, this.encodePathValue(key, value));
+            this.path = this.path.replace(paramPattern, encodeURIComponent(String(value)));
             delete this.params[key];
           }
         }
@@ -363,12 +363,12 @@ class RequestExecutor {
       for (const [key, value] of Object.entries(params)) {
         const paramPattern = `{${key}}`;
         if (this.path.includes(paramPattern)) {
-          this.path = this.path.replace(paramPattern, this.encodePathValue(key, value));
+          this.path = this.path.replace(paramPattern, encodeURIComponent(String(value)));
           delete this.params[key];
         }
       }
     }
-    assertPathSegments(this.config.basePath, this.path);
+    assertPathSegments(this.config.basePath, this.path, this.config.emptyAllowed);
     return this;
   }
 
@@ -573,7 +573,7 @@ export class ActionRequest {
     parameterLocations?: Record<string, Location>,
     aliases?: Map<string, string>,
     bodyPolicy?: z.ZodTypeAny,
-    emptyValueKeys?: ReadonlySet<string>,
+    emptyAllowed?: Set<string>,
   ) {
     this.config = new RequestConfig(
       domain,
@@ -585,7 +585,7 @@ export class ActionRequest {
       parameterLocations,
       aliases,
       bodyPolicy,
-      emptyValueKeys,
+      emptyAllowed,
     );
   }
 
@@ -757,7 +757,7 @@ export function openapiToFunction(
       }
       const paramLocations: Record<string, Location> = Object.create(null);
       const aliases = new Map<string, string>();
-      const emptyValueKeys = new Set<string>();
+      const emptyAllowed = new Set<string>();
       let bodyPolicy: z.ZodTypeAny | undefined;
       const operationObj = operation as OpenAPIV3.OperationObject & {
         'x-openai-isConsequential'?: boolean;
@@ -929,8 +929,8 @@ export function openapiToFunction(
           parametersSchema.required.push(key);
         }
         paramLocations[key] = field.location;
-        if (field.allowEmptyValue) {
-          emptyValueKeys.add(key);
+        if (field.location === 'path' && field.allowEmptyValue) {
+          emptyAllowed.add(field.name);
         }
       }
 
@@ -952,7 +952,7 @@ export function openapiToFunction(
         paramLocations,
         aliases,
         bodyPolicy,
-        emptyValueKeys,
+        emptyAllowed,
       );
 
       requestBuilders[operationId] = actionRequest;

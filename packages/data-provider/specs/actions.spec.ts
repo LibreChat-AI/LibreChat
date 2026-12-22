@@ -266,6 +266,14 @@ describe('ActionRequest', () => {
         expect(() => build(path).setParams(params)).toThrow('Invalid path parameter');
       });
 
+      it('keeps an empty value that leaves its segment non-empty', async () => {
+        await build('/files/{group}.json').setParams({ group: '' }).execute();
+        expect(mockedAxios.get).toHaveBeenCalledWith(
+          'https://example.com/v1/files/.json',
+          expect.anything(),
+        );
+      });
+
       it('sends an empty value the spec allows', async () => {
         const { requestBuilders } = openapiToFunction({
           openapi: '3.0.0',
