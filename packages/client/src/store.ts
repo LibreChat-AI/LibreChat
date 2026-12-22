@@ -5,11 +5,15 @@ export const fontSizeAtom: PrimitiveAtom<string> & {
   init: string;
 } = atom<string>('text-base');
 
+export type ToastOwner = {
+  call: number;
+  /** The caller's name for the toast, which lets a later call update it in place. */
+  id?: string;
+};
+
 export type ToastState = {
   /** Identifies this toast for as long as it is mounted, closing included. */
   key: number;
-  /** The caller's name for the toast, which lets a later call update it in place. */
-  id?: string;
   open: boolean;
   message: string;
   severity: NotificationSeverity;
@@ -19,7 +23,7 @@ export type ToastState = {
   /** The latest call that showed, repeated or updated this toast. The newest is in front. */
   shown: number;
   /** Calls that still want it on screen. A dismissal from one leaves it up for the others. */
-  owners: readonly number[];
+  owners: readonly ToastOwner[];
 };
 
 /** Every mounted toast in the order it appeared. One list feeds each window's `Toaster`. */

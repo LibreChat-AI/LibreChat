@@ -62,6 +62,17 @@ describe('Toast lifetime', () => {
     expect(messages()).toEqual([]);
   });
 
+  test('gives a toast that had no room its full time once there is some', () => {
+    setup();
+    ['One', 'Two', 'Three', 'Four'].forEach((message) => request({ message, duration: 3000 }));
+    advance(3100);
+    expect(messages()).toEqual(['One']);
+    advance(2800);
+    expect(messages()).toEqual(['One']);
+    advance(200);
+    expect(messages()).toEqual([]);
+  });
+
   test.each([Infinity, 0])('stays until it is closed with a duration of %s', (duration) => {
     setup();
     request({ message: 'Too large', status: 'error', duration });
@@ -150,6 +161,18 @@ describe('Repeated and updated toasts', () => {
     fireEvent.pointerLeave(screen.getByRole('region'));
     advance(3100);
     expect(messages()).toEqual([]);
+  });
+
+  test('keeps one job loading when another with the same message finishes', () => {
+    setup();
+    request({ id: 'a', message: 'Duplicating', status: 'loading' });
+    request({ id: 'b', message: 'Duplicating', status: 'loading' });
+    expect(messages()).toEqual(['Duplicating']);
+
+    request({ id: 'b', message: 'Duplicated', status: 'success' });
+    expect(messages()).toEqual(['Duplicating', 'Duplicated']);
+    request({ id: 'a', message: 'Duplicated', status: 'success' });
+    expect(messages()).toEqual(['Duplicated']);
   });
 
   test('never shows a toast dismissed before it appeared', () => {

@@ -1,7 +1,7 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import type { TShowToast } from '~/common';
-import type { ToastState } from '~/store';
+import type { ToastOwner, ToastState } from '~/store';
 import { NotificationSeverity } from '~/common';
 import { toastsAtom } from '~/store';
 
@@ -14,36 +14,48 @@ let calls = 0;
 
 /**
  * Puts a toast in the list. It updates the open toast with the same id, or else the one that
- * already says the same thing, so a message is never on screen twice.
+ * already says the same thing, so a message is never on screen twice. Work under different ids can
+ * share a card while its message is the same, and leaves it for a card of its own once it differs.
  */
-function present(toasts: Toasts, next: Omit<ToastState, 'key' | 'open' | 'owners'>): Toasts {
+function present(
+  toasts: Toasts,
+  { id, ...next }: Omit<ToastState, 'key' | 'open' | 'owners'> & { id?: string },
+): Toasts {
+  const owner: ToastOwner = { call: next.shown, id };
+  const others = ({ owners }: ToastState) =>
+    id == null ? owners : owners.filter((entry) => entry.id !== id);
   const repeats = (toast: ToastState) =>
     toast.open && toast.message === next.message && toast.severity === next.severity;
-  const named = toasts.find((toast) => toast.open && next.id != null && toast.id === next.id);
-  const current = named ?? toasts.find(repeats);
 
-  if (current == null) {
-    return [...toasts, { ...next, key: next.shown, open: true, owners: [next.shown] }];
-  }
+  const named = toasts.find((toast) => toast.open && others(toast).length < toast.owners.length);
+  const renamed = named != null && others(named).length === 0 ? named : undefined;
+  const current = renamed ?? toasts.find(repeats);
+  const merged = toasts.filter((toast) => repeats(toast) && toast !== renamed);
 
-  const updated: ToastState = {
-    ...current,
+  const shown: ToastState = {
     ...next,
-    id: next.id ?? current.id,
-    duration: named ? next.duration : Math.max(current.duration, next.duration),
-    owners: named ? [next.shown] : [...current.owners, next.shown],
+    key: current?.key ?? next.shown,
+    open: true,
+    duration: Math.max(next.duration, ...merged.map(({ duration }) => duration)),
+    owners: [...merged.flatMap(others), owner],
   };
-  return toasts
-    .filter((toast) => toast === current || !repeats(toast))
-    .map((toast) => (toast === current ? updated : toast));
+  const rest = toasts
+    .filter((toast) => toast === current || !merged.includes(toast))
+    .map((toast) => {
+      if (toast === current) {
+        return shown;
+      }
+      return toast === named ? { ...toast, owners: others(toast) } : toast;
+    });
+  return current == null ? [...rest, shown] : rest;
 }
 
 function dismiss(toasts: Toasts, call: number): Toasts {
   return toasts.map((toast) => {
-    if (!toast.owners.includes(call)) {
+    const owners = toast.owners.filter((owner) => owner.call !== call);
+    if (owners.length === toast.owners.length) {
       return toast;
     }
-    const owners = toast.owners.filter((owner) => owner !== call);
     return { ...toast, owners, open: toast.open && owners.length > 0 };
   });
 }

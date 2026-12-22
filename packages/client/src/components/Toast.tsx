@@ -12,7 +12,7 @@ import { useLocalize } from '~/hooks';
 import { Spinner } from '~/svgs';
 import { cn } from '~/utils';
 
-/** Toasts on screen at once. Older ones wait behind them until there is room. */
+/** Toasts on screen at once. Older ones wait behind them, their time stopped, for room. */
 const VISIBLE = 3;
 /** Space between fanned out toasts, and how far each stacked one shows below the next. */
 const GAP = 12;
@@ -221,7 +221,7 @@ function ToastCard({
   }, [shown, duration]);
 
   React.useEffect(() => {
-    if (!open || paused || duration === Infinity) {
+    if (!open || paused || hidden || duration === Infinity) {
       return;
     }
     const started = Date.now();
@@ -230,7 +230,7 @@ function ToastCard({
       window.clearTimeout(timer);
       remaining.current -= Date.now() - started;
     };
-  }, [key, open, paused, shown, duration, onClose]);
+  }, [key, open, paused, hidden, shown, duration, onClose]);
 
   React.useEffect(() => {
     if (open) {
