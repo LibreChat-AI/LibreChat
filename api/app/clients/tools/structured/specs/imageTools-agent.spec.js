@@ -181,6 +181,90 @@ describe('image tools - agent mode ToolMessage format', () => {
       );
     });
 
+    it.each([
+      ['generate', { prompt: 'a box', endpoint: '/v1/flux-dev' }],
+      [
+        'generate_finetuned',
+        {
+          action: 'generate_finetuned',
+          prompt: 'a box',
+          finetune_id: 'ft-abc123',
+          endpoint: '/v1/flux-pro-finetuned',
+        },
+      ],
+    ])(
+      'routes direct %s Flux outputs through uploadImageBuffer when watermark is enabled',
+      async (_label, args) => {
+        const processFileURL = jest.fn();
+        const uploadImageBuffer = jest
+          .fn()
+          .mockResolvedValue({ filepath: '/images/watermarked.png' });
+        const imageGeneration = { watermark: { enabled: true, text: 'AI-generated' } };
+        const req = {
+          user: { id: 'user-1', tenantId: 'tenant-a' },
+          body: { conversationId: 'convo-1', isTemporary: 'true' },
+          config: {
+            interfaceConfig: { retentionMode: 'all' },
+            fileConfig: { imageGeneration },
+          },
+        };
+        const flux = new FluxAPI({
+          isAgent: false,
+          processFileURL,
+          uploadImageBuffer,
+          req,
+          userId: 'user-1',
+          fileStrategy: 'local',
+        });
+
+        const invokePromise = flux.invoke(makeToolCall('flux', args));
+        await jest.runAllTimersAsync();
+        await invokePromise;
+
+        expect(processFileURL).not.toHaveBeenCalled();
+        expect(uploadImageBuffer).toHaveBeenCalledWith(
+          expect.objectContaining({
+            context: 'image_generation',
+            resize: false,
+            toolName: 'flux',
+            req: expect.objectContaining({
+              user: { id: 'user-1', tenantId: 'tenant-a' },
+              config: expect.objectContaining({
+                fileStrategy: 'local',
+                fileConfig: { imageGeneration },
+              }),
+            }),
+            metadata: expect.objectContaining({
+              buffer: Buffer.from(FAKE_BASE64, 'base64'),
+            }),
+          }),
+        );
+      },
+    );
+
+    it('fails closed when direct Flux watermarking is enabled without uploadImageBuffer', async () => {
+      const processFileURL = jest.fn();
+      const flux = new FluxAPI({
+        isAgent: false,
+        processFileURL,
+        req: {
+          user: { id: 'user-1' },
+          config: { fileConfig: { imageGeneration: { watermark: { enabled: true } } } },
+        },
+        userId: 'user-1',
+        fileStrategy: 'local',
+      });
+
+      const invokePromise = flux.invoke(
+        makeToolCall('flux', { prompt: 'a box', endpoint: '/v1/flux-dev' }),
+      );
+      await jest.runAllTimersAsync();
+      const result = await invokePromise;
+
+      expect(processFileURL).not.toHaveBeenCalled();
+      expect(String(result.content)).toBe('Error: The tool request failed.');
+    });
+
     it('invoke() returns ToolMessage with base64 in artifact, not serialized in content', async () => {
       const flux = new FluxAPI({ isAgent: true });
       const invokePromise = flux.invoke(

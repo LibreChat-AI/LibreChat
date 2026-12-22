@@ -324,6 +324,68 @@ export async function encodeResizedImageBuffer(
 }
 
 /**
+ * Whether a direct URL-based image tool (such as legacy non-agent Flux) must buffer and
+ * watermark its downloaded bytes instead of streaming the provider URL straight to storage.
+ * Also enforces the `keepOriginal: true` + `watermark.enabled: true` conflict check.
+ */
+export function shouldBufferGeneratedImageUrl(
+  setting?: ImageGenerationSetting,
+  toolName?: string,
+): boolean {
+  const output = resolveImageGenerationOutput(setting);
+  return shouldWatermarkImageTool(toolName, output.watermark);
+}
+
+export type DirectImageUploadRequest = {
+  fileRetentionSource?: unknown;
+  user: { id?: string; tenantId?: string };
+  body?: { conversationId?: string; isTemporary?: unknown };
+  config: {
+    interfaceConfig?: unknown;
+    paths?: unknown;
+    fileStrategy?: string;
+    fileStrategies?: Record<string, string>;
+    fileConfig: {
+      imageGeneration?: ImageGenerationSetting;
+    };
+  };
+};
+
+/**
+ * Builds the minimal request context needed by `uploadImageBuffer` for legacy non-agent tools
+ * that avoid retaining the full Express `req` object.
+ */
+export function buildDirectImageUploadRequest(options: {
+  retentionRequest?: {
+    fileRetentionSource?: unknown;
+    user?: { id?: string; tenantId?: string };
+    body?: { conversationId?: string; isTemporary?: unknown };
+    config?: { interfaceConfig?: unknown; paths?: unknown };
+  };
+  userId?: string;
+  tenantId?: string;
+  fileStrategy?: string;
+  fileStrategies?: Record<string, string>;
+  imageGeneration?: ImageGenerationSetting;
+}): DirectImageUploadRequest {
+  return {
+    ...options.retentionRequest,
+    user: options.retentionRequest?.user ?? {
+      id: options.userId,
+      tenantId: options.tenantId,
+    },
+    config: {
+      ...options.retentionRequest?.config,
+      fileStrategy: options.fileStrategy,
+      ...(options.fileStrategies ? { fileStrategies: options.fileStrategies } : {}),
+      fileConfig: {
+        imageGeneration: options.imageGeneration,
+      },
+    },
+  };
+}
+
+/**
  * Applies watermarking to buffered image uploads when `context` is `FileContext.image_generation`
  * and watermarking is enabled for `toolName`; leaves non-generated uploads untouched.
  */

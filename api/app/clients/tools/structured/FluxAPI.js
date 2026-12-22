@@ -5,11 +5,13 @@ const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const {
   applyAxiosProxyConfig,
+  buildDirectImageUploadRequest,
   createMinimalRetentionRequest,
   formatToolError,
   getHttpsProxyAgent,
   resolveFluxResultRequest,
   createImageToolArtifact,
+  shouldBufferGeneratedImageUrl,
 } = require('@librechat/api');
 const { FileContext, ContentTypes } = require('librechat-data-provider');
 
@@ -122,6 +124,8 @@ class FluxAPI extends Tool {
     this.tenantId = fields.req?.user?.tenantId;
     this.retentionRequest = createMinimalRetentionRequest(fields.req);
     this.fileStrategy = fields.fileStrategy;
+    this.fileStrategies = fields.req?.config?.fileStrategies;
+    this.imageGeneration = fields.req?.config?.fileConfig?.imageGeneration;
 
     /** @type {boolean} **/
     this.isAgent = fields.isAgent;
@@ -134,6 +138,9 @@ class FluxAPI extends Tool {
     if (fields.processFileURL) {
       /** @type {processFileURL} Necessary for output to contain all image metadata. */
       this.processFileURL = fields.processFileURL.bind(this);
+    }
+    if (fields.uploadImageBuffer) {
+      this.uploadImageBuffer = fields.uploadImageBuffer.bind(this);
     }
 
     this.apiKey = fields.FLUX_API_KEY || this.getApiKey();
@@ -333,16 +340,7 @@ class FluxAPI extends Tool {
 
     try {
       logger.debug('[FluxAPI] Saving image:', imageUrl);
-      const result = await this.processFileURL({
-        fileStrategy: this.fileStrategy,
-        userId: this.userId,
-        URL: imageUrl,
-        fileName: imageName,
-        basePath: 'images',
-        context: FileContext.image_generation,
-        tenantId: this.tenantId,
-        req: this.retentionRequest,
-      });
+      const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Image saved to path:', result.filepath);
 
@@ -550,16 +548,7 @@ class FluxAPI extends Tool {
 
     try {
       logger.debug('[FluxAPI] Saving finetuned image:', imageUrl);
-      const result = await this.processFileURL({
-        fileStrategy: this.fileStrategy,
-        userId: this.userId,
-        URL: imageUrl,
-        fileName: imageName,
-        basePath: 'images',
-        context: FileContext.image_generation,
-        tenantId: this.tenantId,
-        req: this.retentionRequest,
-      });
+      const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Finetuned image saved to path:', result.filepath);
 
@@ -568,6 +557,54 @@ class FluxAPI extends Tool {
     } catch (error) {
       return this.returnValue(formatToolError(error, 'Flux'));
     }
+  }
+
+  async saveDirectImage(imageUrl, imageName) {
+    if (shouldBufferGeneratedImageUrl(this.imageGeneration, this.name)) {
+      if (!this.uploadImageBuffer) {
+        throw new Error('Watermarking direct Flux image output requires uploadImageBuffer.');
+      }
+      const fetchOptions = {};
+      const agent = getHttpsProxyAgent(imageUrl);
+      if (agent) {
+        fetchOptions.agent = agent;
+      }
+      const imageResponse = await fetch(imageUrl, fetchOptions);
+      if (imageResponse.ok === false) {
+        throw new Error(`Failed to fetch generated Flux image (${imageResponse.status})`);
+      }
+      const buffer = Buffer.from(await imageResponse.arrayBuffer());
+      return this.uploadImageBuffer({
+        req: buildDirectImageUploadRequest({
+          retentionRequest: this.retentionRequest,
+          userId: this.userId,
+          tenantId: this.tenantId,
+          fileStrategy: this.fileStrategy,
+          fileStrategies: this.fileStrategies,
+          imageGeneration: this.imageGeneration,
+        }),
+        context: FileContext.image_generation,
+        resize: false,
+        toolName: this.name,
+        metadata: {
+          buffer,
+          bytes: buffer.length,
+          filename: imageName,
+          file_id: uuidv4(),
+        },
+      });
+    }
+
+    return this.processFileURL({
+      fileStrategy: this.fileStrategy,
+      userId: this.userId,
+      URL: imageUrl,
+      fileName: imageName,
+      basePath: 'images',
+      context: FileContext.image_generation,
+      tenantId: this.tenantId,
+      req: this.retentionRequest,
+    });
   }
 }
 

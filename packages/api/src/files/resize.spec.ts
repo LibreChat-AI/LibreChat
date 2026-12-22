@@ -10,6 +10,8 @@ import {
   writeGeneratedImageFile,
   getImageAttachmentContent,
   resolveImageGenerationOutput,
+  buildDirectImageUploadRequest,
+  shouldBufferGeneratedImageUrl,
 } from './resize';
 import { MODEL_ONLY_ARTIFACT_KEY, isModelOnlyArtifact } from '~/agents/tools';
 
@@ -374,5 +376,30 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('buffers direct URL image outputs only when watermarking applies and rejects keepOriginal conflict', () => {
+    expect(shouldBufferGeneratedImageUrl(undefined, 'flux')).toBe(false);
+    expect(shouldBufferGeneratedImageUrl({ watermark: { enabled: false } }, 'flux')).toBe(false);
+    expect(shouldBufferGeneratedImageUrl({ watermark: { enabled: true } }, 'flux')).toBe(true);
+    expect(() =>
+      shouldBufferGeneratedImageUrl({ keepOriginal: true, watermark: { enabled: true } }, 'flux'),
+    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+
+    const directReq = buildDirectImageUploadRequest({
+      userId: 'user-1',
+      tenantId: 'tenant-a',
+      fileStrategy: 'local',
+      fileStrategies: { image: 's3' },
+      imageGeneration: { watermark: { enabled: true } },
+    });
+    expect(directReq).toEqual({
+      user: { id: 'user-1', tenantId: 'tenant-a' },
+      config: {
+        fileStrategy: 'local',
+        fileStrategies: { image: 's3' },
+        fileConfig: { imageGeneration: { watermark: { enabled: true } } },
+      },
+    });
   });
 });
