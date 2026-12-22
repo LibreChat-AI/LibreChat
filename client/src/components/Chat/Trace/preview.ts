@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, isFailurePart } from 'librechat-data-provider';
 import {
   hasParallelLanes,
   getActivityLabelPart,
@@ -201,9 +201,7 @@ export function buildMessagePreview(message: TMessage | undefined): MessagePrevi
   }
   /** A run that failed or never finished kept its early text, not a final answer. */
   const endedEarly =
-    message?.error === true ||
-    message?.unfinished === true ||
-    parts.some((part) => part?.type === ContentTypes.ERROR);
+    message?.error === true || message?.unfinished === true || parts.some(isFailurePart);
   /** A failed turn's row stores the failure as its text; the model never wrote it. */
   if (steps.length === 0 && message?.text && !endedEarly) {
     return {

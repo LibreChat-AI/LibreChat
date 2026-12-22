@@ -860,6 +860,22 @@ describe('Message Operations', () => {
     expect((await saveMessage(mockCtx, { ...mockMessageData, tokenCount: 1 }))?.error).toBe(true);
   });
 
+  it('records no failure for a note of a remote agent, or for what its last step returned', async () => {
+    const revised = { type: 'error', error: JSON.stringify({ type: 'a2a_answer_revised' }) };
+    const step = {
+      type: 'tool_call',
+      tool_call: { name: 'a2a_step', output: 'Error processing tool: timeout' },
+    };
+    for (const content of [[{ type: 'text', text: 'Done.' }, revised], [step]]) {
+      const saved = await saveMessage(mockCtx, {
+        ...mockMessageData,
+        isCreatedByUser: false,
+        content,
+      });
+      expect(saved?.error).toBe(false);
+    }
+  });
+
   describe('stopped compaction response', () => {
     it.each(['before write', 'after write', 'never'])(
       'saves a response only with its anchor when deletion occurs %s @scenario:abort-anchor',

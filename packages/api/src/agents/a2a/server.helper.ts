@@ -28,6 +28,14 @@ export const text = (value: string): Part => ({
   filename: '',
 });
 
+/** A part as Google ADK writes a tool call and its result. */
+export const mark = (type: string, value: object): Part => ({
+  content: { $case: 'data', value },
+  metadata: { type },
+  mediaType: '',
+  filename: '',
+});
+
 /** What a test writes its agent with: one call per event, on the task being executed. */
 export class Script {
   constructor(

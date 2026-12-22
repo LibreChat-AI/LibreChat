@@ -1,6 +1,6 @@
 import {
   ErrorTypes,
-  ContentTypes,
+  isFailurePart,
   decideDestinationWrite,
   destinationPolicyVersion,
 } from 'librechat-data-provider';
@@ -682,7 +682,7 @@ export function settlePrivateTextCompletion(
     run?.Graph?.signal?.aborted ||
     run?.getHaltReason?.() != null ||
     run?.getInterrupt?.() != null ||
-    content.some((part) => part?.type === ContentTypes.ERROR)
+    content.some(isFailurePart)
   ) {
     capture.admit(false);
     cancel?.();

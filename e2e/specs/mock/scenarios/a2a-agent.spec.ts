@@ -1,6 +1,6 @@
 import { TaskState } from '@a2a-js/sdk';
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import type { A2AServer, Script } from '../../../../packages/api/src/agents/a2a/server.helper';
 import {
   NEW_CHAT_PATH,
@@ -8,9 +8,11 @@ import {
   requestJson,
   messagesView,
   getAccessToken,
+  MOCK_ENDPOINTS,
+  selectMockEndpoint,
   uploadViaUnifiedButton,
 } from '../helpers';
-import { startA2AServer, text } from '../../../../packages/api/src/agents/a2a/server.helper';
+import { mark, startA2AServer, text } from '../../../../packages/api/src/agents/a2a/server.helper';
 import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
 
 /**
@@ -46,6 +48,20 @@ async function remoteAgent(script: Script) {
       signIn = resolve;
     });
     script.artifact('Signed in and booked.', { last: true });
+    return script.status(COMPLETED);
+  }
+  if (script.said.includes('use tools')) {
+    const work = (...parts: Parameters<typeof mark>[]) =>
+      script.artifact(
+        parts.map((part) => mark(...part)),
+        { id: 'work' },
+      );
+    work(['function_call', { id: 'c1', name: 'get_weather', args: { city: 'Lisbon' } }]);
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    work(['function_response', { id: 'c1', name: 'get_weather', response: STEP_RESULT }]);
+    script.artifact('It is sunny.', { last: true });
     return script.status(COMPLETED);
   }
   if (script.said.includes('take time')) {
@@ -87,6 +103,9 @@ async function remoteAgent(script: Script) {
   script.artifact(script.said, { append: true, last: true });
   return script.status(COMPLETED);
 }
+
+/** The result of a remote step: text, whatever it looks like. */
+const STEP_RESULT = '<b>REMOTE-RESULT</b> **21** [map](javascript:alert(1))';
 
 /** Returned files that open in the side panel, like the ones that Run Code writes. */
 const PAGES = {
@@ -218,6 +237,60 @@ test('names the host of a sign-in elsewhere and picks the task up again @scenari
     if (await submit.isVisible()) await submit.click();
     await expect(answer(page, 'Signed in and booked.')).toBeVisible();
     expect(countSent()).toBe(1);
+  });
+});
+
+/** The step is in a fold, as any tool call is. The card in it says where the agent runs. */
+async function openStep(chat: Locator) {
+  await chat.getByRole('button', { name: /get_weather/i }).click();
+  const card = chat.getByRole('button', { name: /get_weather/ }).last();
+  await expect(chat.getByText(`from 127.0.0.1:${PORT}`)).toBeVisible();
+  if ((await card.getAttribute('aria-expanded')) === 'false') await card.click();
+}
+
+test('shows the steps of the remote agent, and keeps them from our models @scenario:a2a-agent', async ({
+  page,
+}, info) => {
+  await withAgent(page, async () => {
+    await sendMessage(page, 'Please use tools');
+    const chat = messagesView(page);
+    await expect(chat.getByText('Running get_weather').last()).toBeVisible();
+    await openStep(chat);
+    finish();
+    await expect(answer(page, 'It is sunny.')).toBeVisible();
+    await expect(stopButton(page)).toBeHidden();
+    await page.reload();
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.evaluate((theme) => localStorage.setItem('color-theme', theme), scheme);
+      await page.reload();
+      await openStep(chat);
+      await expect(chat.getByText(STEP_RESULT)).toBeVisible();
+      await expect(chat.getByText('Lisbon').last()).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`a2a-step-${scheme}.png`) });
+    }
+
+    const ask = async (words: string) => {
+      await sendMessage(page, `E2E_ASSERT_HISTORY:${words}`);
+      return expect(answer(page, `E2E history assertion`));
+    };
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+    await (await ask('sunny.')).toHaveText(/present: sunny\./);
+    await (await ask('REMOTE-RESULT')).toHaveText(/absent: REMOTE-RESULT/);
+    await (await ask('get_weather')).toHaveText(/absent: get_weather/);
+  });
+});
+
+test('closes an open step on Stop @scenario:a2a-agent', async ({ page }) => {
+  await withAgent(page, async () => {
+    await sendMessage(page, 'Please use tools');
+    const chat = messagesView(page);
+    await expect(chat.getByText('Running get_weather').last()).toBeVisible();
+    await stopButton(page).click();
+    await expect(stopButton(page)).toBeHidden();
+    await expect(chat.getByText('Cancelled').first()).toBeVisible();
+    await page.reload();
+    await expect(chat.getByText('Cancelled').first()).toBeVisible();
+    await expect(chat.getByText('Running get_weather')).toHaveCount(0);
   });
 });
 

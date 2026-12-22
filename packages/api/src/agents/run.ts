@@ -3022,6 +3022,7 @@ export async function createRun({
   sdkResumeState,
   a2aTurn,
   a2aFiles,
+  a2aSteps,
   onA2AContext,
   streaming = true,
   streamUsage = true,
@@ -3226,6 +3227,8 @@ export async function createRun({
   /** What a remote A2A agent is sent. Such a run reads nothing from `messages`. */
   a2aTurn?: A2ATurn;
   a2aFiles?: A2AFileHost;
+  /** Shows the steps that a remote agent reports, which only a chat can. */
+  a2aSteps?: boolean;
   onA2AContext?: () => void;
 } & Pick<
   RunConfig,
@@ -3351,6 +3354,7 @@ export async function createRun({
       signal,
       turn: a2aTurn,
       files: a2aFiles,
+      showSteps: a2aSteps,
       agentId: agent.id,
       options: registration.a2a,
       onContext: onA2AContext,

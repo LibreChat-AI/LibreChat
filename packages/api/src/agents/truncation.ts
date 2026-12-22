@@ -1,5 +1,5 @@
 import { GraphNodeKeys } from '@librechat/agents';
-import { Constants, ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import { A2A_STEP_TOOL, Constants, ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import type { AssistantRun } from '../protection/assistant';
 
 /**
@@ -426,6 +426,13 @@ function isUnresolvedClosedToolCall(part: unknown): boolean {
   return status === 'failed' || status === 'cancelled';
 }
 
+/**
+ * Whether a stored call is for our own models to see. The steps of a remote agent are not: they are
+ * its words, and a model would take them for the results of tools of ours.
+ */
+const isWithheldToolCall = (part: unknown): boolean =>
+  readToolCall(part)?.name === A2A_STEP_TOOL || isUnresolvedClosedToolCall(part);
+
 export function getToolCallId(part: unknown): string | undefined {
   const id = readToolCall(part)?.id;
   return typeof id === 'string' && id.length > 0 ? id : undefined;
@@ -464,7 +471,7 @@ function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
   const droppedIds = new Set<string>();
   let hasDrop = false;
   for (const part of content) {
-    if (!isUnresolvedClosedToolCall(part)) {
+    if (!isWithheldToolCall(part)) {
       continue;
     }
     hasDrop = true;
@@ -478,7 +485,7 @@ function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
   }
   const filtered: unknown[] = [];
   for (const part of content) {
-    if (isUnresolvedClosedToolCall(part)) {
+    if (isWithheldToolCall(part)) {
       continue;
     }
     if (droppedIds.size > 0 && part != null && typeof part === 'object') {
@@ -492,7 +499,8 @@ function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
 
 /**
  * Points a model-facing message copy at content free of unresolved failed/cancelled `tool_call`
- * parts without mutating the stored content array or its parts. Mirrors `dropUnusableSummaryParts`.
+ * parts, and of the steps of a remote agent, without mutating the stored content array or its
+ * parts. Mirrors `dropUnusableSummaryParts`.
  */
 export function dropUnresolvedToolCallParts(message: { content?: unknown }): boolean {
   const content = message?.content;
@@ -508,8 +516,9 @@ export function dropUnresolvedToolCallParts(message: { content?: unknown }): boo
 }
 
 /**
- * Returns a payload of messages free of unresolved failed/cancelled `tool_call` parts, leaving the
- * input untouched and returning the same reference when nothing needed dropping.
+ * Returns a payload of messages free of unresolved failed/cancelled `tool_call` parts and of the
+ * steps of a remote agent, leaving the input untouched and returning the same reference when
+ * nothing needed dropping.
  */
 export function stripUnresolvedToolCallParts<T extends { content?: unknown }>(payload: T[]): T[] {
   if (!Array.isArray(payload)) {

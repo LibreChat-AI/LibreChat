@@ -6,7 +6,8 @@ import type { Message, Part } from '@a2a-js/sdk';
  * this is the convention that is read here. Everything about it is in this file.
  */
 export interface A2AStep {
-  kind: 'call' | 'result';
+  /** A note is a step of its own, already done. */
+  kind: 'call' | 'result' | 'note';
   id: string;
   name: string;
   /** The part as the remote agent sent it: untrusted, and not limited in size. */
@@ -20,6 +21,9 @@ export interface A2AContent {
   thoughts: string;
   steps: A2AStep[];
 }
+
+/** Where AgentStack puts what its agents did: on a message, and not on a part. */
+const TRAJECTORY = 'https://a2a-extensions.agentstack.beeai.dev/ui/trajectory/v1';
 
 /** ADK's own calls for a person: approve a tool, or hand over a credential. */
 export const ADK_CONFIRMATION = 'adk_request_confirmation';
@@ -80,10 +84,21 @@ export function readParts(
   return content;
 }
 
-export const readMessage = (
+function readTrajectory({ messageId, metadata }: Message): A2AStep | undefined {
+  const data: unknown = metadata?.[TRAJECTORY];
+  if (!isRecord(data) || !(readString(data.title) || readString(data.content))) return undefined;
+  return { kind: 'note', data, id: messageId, name: readString(data.title), waits: false };
+}
+
+export function readMessage(
   message: Message | undefined,
   render: (part: Part) => string,
-): A2AContent => readParts(message?.parts, render);
+): A2AContent {
+  const content = readParts(message?.parts, render);
+  const note = message && readTrajectory(message);
+  if (note) content.steps.push(note);
+  return content;
+}
 
 export function textPart(value: string): Part {
   return {

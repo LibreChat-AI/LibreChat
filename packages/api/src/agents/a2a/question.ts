@@ -16,6 +16,8 @@ export interface A2APause {
   /** The remote agent waits for a sign-in that happens elsewhere, not for an answer. */
   auth: boolean;
   seen: A2ASeenArtifact[];
+  /** The hashes of the steps that were shown. */
+  steps?: string[];
   /** The remote agent's own call that the answer is the result of. */
   call?: Pick<A2AStep, 'id' | 'name'>;
 }

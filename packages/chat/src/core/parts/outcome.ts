@@ -3,6 +3,7 @@ import {
   Constants,
   ContentTypes,
   ToolCallTypes,
+  A2A_STEP_TOOL,
   resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type {
@@ -22,6 +23,7 @@ import { filterAttachmentsForPart } from '../files';
 import { isToolCallPreparing } from './preparation';
 import { isMemoryFailureOutput } from './memory';
 import { parseCommandOutput } from './command';
+import { readA2AStep } from './steps';
 import { isError } from './output';
 
 /**
@@ -34,6 +36,8 @@ import { isError } from './output';
  */
 export interface ToolMeta {
   name: string;
+  /** The remote agent's name for its own step. Every other call is labeled by `name`. */
+  label?: string;
   iconName: string;
   hasOutput: boolean;
   failed: boolean;
@@ -147,6 +151,7 @@ export function getToolMeta(
     const completed = !!tc.output || tc.progress === 1;
     const name = tc.name ?? '';
     const iconName = getToolIconName(name, tc.args, tc.output);
+    const label = name === A2A_STEP_TOOL ? readA2AStep(tc.args).tool : '';
     /** Memory tools report failure in prose ("Invalid key ...") that generic
      *  `isError` parsing does not recognize, so `MemoryCall` classifies it with
      *  its own predicate. Reuse that here or a persisted call with no terminal
@@ -196,6 +201,7 @@ export function getToolMeta(
     return {
       name,
       iconName,
+      ...(label && { label }),
       ...(backgroundHandle != null && {
         background: backgroundSettled ? ('finished' as const) : ('running' as const),
       }),

@@ -12,6 +12,7 @@ import type { A2AReturnedFile } from './artifacts';
 import type { A2AOutput, A2AStart } from './task';
 import type { A2AAgent, A2AHost } from './card';
 import type { A2APause } from './question';
+import type { StepCards } from './steps';
 import type { A2AFiles } from './files';
 import { CANCEL, createCard, createReply, DONE, MAX_QUESTION_CHARS } from './question';
 import { ASK_USER_QUESTION_TOOL_NAME } from '../hitl/askUserQuestionTool';
@@ -38,6 +39,7 @@ export interface A2AModelInput {
   turn?: A2ATurn;
   canAsk: boolean;
   files?: A2AFiles;
+  steps?: StepCards;
   signal?: AbortSignal;
   onContext?: (contextId: string) => void;
   /** Called when a new turn begins, and not when a paused one goes on. */
@@ -153,7 +155,7 @@ export class A2AChatModel extends BaseChatModel {
       return;
     }
     this.started = true;
-    const { runtimeId, options, host, files, canAsk } = this.input;
+    const { runtimeId, options, host, files, steps, canAsk } = this.input;
     const signals = [this.input.signal, callSignal].filter((signal) => signal != null);
     const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
     signal?.throwIfAborted();
@@ -167,11 +169,17 @@ export class A2AChatModel extends BaseChatModel {
         return;
       }
       const received: A2AReturnedFile[] = [];
-      const task = runA2ATask({ agent, start, options, runtimeId, canAsk, signal });
+      const maxSteps = steps ? options.maxSteps : 0;
+      const task = runA2ATask({ agent, start, options, runtimeId, canAsk, maxSteps, signal });
       for await (const output of task) {
         if (output.type === 'file') received.push(output.file);
-        else yield* this.project(output, agent);
+        else if (output.type === 'step') {
+          /** Asked for the next chunk, the graph is done with the last one, and the card follows it. */
+          yield new AIMessageChunk({ content: '' });
+          await steps?.show(output.step, agent.host);
+        } else yield* this.project(output, agent);
       }
+      await steps?.close();
       for (const file of received) yield* this.receive(file, agent, signal);
       if (files?.pending) {
         yield createCall(createCallId(), A2A_FILES_TOOL, {});
@@ -238,7 +246,7 @@ export class A2AChatModel extends BaseChatModel {
   }
 
   private *project(
-    output: Exclude<A2AOutput, { type: 'file' }>,
+    output: Exclude<A2AOutput, { type: 'file' | 'step' }>,
     agent: A2AAgent,
   ): Generator<AIMessageChunk> {
     if (output.type === 'text') yield new AIMessageChunk({ content: output.text });

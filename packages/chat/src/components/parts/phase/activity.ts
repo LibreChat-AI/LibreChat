@@ -138,11 +138,11 @@ function toolCallLine(
   span: SpanSummary,
 ): ToolLine {
   const intent = getToolCallIntent(toolCall.args);
-  const label = getToolDisplayLabel(toolCall.name ?? '', localize, serverNames);
   /** The verdict comes from the resolver the group header uses, so a collapsed
    *  row can never read as a success while the card it hides shows a failure
    *  or a stop — whichever channel reported it. */
   const meta = span.metaOf(part);
+  const label = meta?.label ?? getToolDisplayLabel(toolCall.name ?? '', localize, serverNames);
   if (meta?.cancelled === true) {
     return { text: localize('com_ui_cancelled'), generic: false };
   }
@@ -537,6 +537,7 @@ export function getFailedLines(
     const parsed = parseToolName(toolCall.name ?? '', serverNames);
     const subject =
       getToolCallIntent(toolCall.args) ??
+      meta.label ??
       (parsed.mcpServer ? parsed.toolName : getToolDisplayLabel(parsed.raw, localize, serverNames));
     const failedAt =
       toolCall.backgroundTask?.settledAt ??

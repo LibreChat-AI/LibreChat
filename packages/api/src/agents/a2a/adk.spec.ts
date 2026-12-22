@@ -1,9 +1,11 @@
 import mongoose from 'mongoose';
 import { StreamResponse, TaskState } from '@a2a-js/sdk';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createContentAggregator } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   A2AQuestions,
+  A2A_STEP_TOOL,
   agentsEndpointSchema,
   ErrorTypes,
   EModelEndpoint,
@@ -11,7 +13,7 @@ import {
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentCard, Part } from '@a2a-js/sdk';
 import type { A2AServer, Script } from './server.helper';
-import { startA2AServer, text } from './server.helper';
+import { mark, startA2AServer, text } from './server.helper';
 import recorded from './__fixtures__/adk.json';
 import { createRun } from '../run';
 
@@ -45,6 +47,7 @@ const replay = (name: Recording) => (script: Script) =>
 async function talk(
   execute: (script: Script) => Promise<void> | void,
   thread = 'conversation-adk',
+  { options, ...extra }: Partial<RunInput> & { options?: object } = {},
 ) {
   /** The card as ADK writes it, which leaves out what is empty. */
   server = await startA2AServer(execute, (origin) => ({
@@ -54,14 +57,22 @@ async function talk(
     ],
   }));
   const deltas: string[] = [];
+  const closed: string[][] = [];
   const reasoning: string[] = [];
-  const steps: Array<{ name: string }> = [];
+  /** What the chat stores, and everything that it tells the browser. */
+  const stored = createContentAggregator();
+  const events: unknown[] = [];
+  const keep = (event: string, data: unknown) => {
+    events.push(data);
+    stored.aggregateContent({ event, data } as Parameters<typeof stored.aggregateContent>[0]);
+  };
   const record =
     (target: string[]) =>
-    (_event: string, data: { delta: { content?: Array<Record<string, string>> } }) => {
+    (event: string, data: { delta: { content?: Array<Record<string, string>> } }) => {
+      keep(event, data);
       for (const part of data.delta.content ?? []) target.push(part.text ?? part.think ?? '');
     };
-  const runtime = { card: server.card, allowedAddresses: [server.address] };
+  const runtime = { card: server.card, allowedAddresses: [server.address], ...options };
   const agents = agentsEndpointSchema.parse({ sdkRuntimes: { travel: { a2a: runtime } } });
   const input: RunInput = {
     runId: 'response-1',
@@ -81,12 +92,17 @@ async function talk(
     user: { id: 'user-7', role: 'ADMIN' } as IUser,
     appConfig: { endpoints: { agents } } as unknown as AppConfig,
     a2aTurn: { text: 'Hello' },
+    a2aSteps: true,
+    ...extra,
     customHandlers: {
       on_message_delta: { handle: record(deltas) },
       on_reasoning_delta: { handle: record(reasoning) },
-      on_run_step: {
-        handle: (_event: string, data: { stepDetails: { tool_calls?: Array<{ name: string }> } }) =>
-          void steps.push(...(data.stepDetails.tool_calls ?? [])),
+      on_run_step: { handle: keep },
+      on_run_step_delta: { handle: keep },
+      on_run_step_completed: { handle: keep },
+      on_run_step_closed: {
+        handle: (_event: string, data: { id: string; status: string }) =>
+          void closed.push([data.id, data.status]),
       },
     } as unknown as RunInput['customHandlers'],
   };
@@ -98,7 +114,18 @@ async function talk(
   };
   return {
     run,
-    steps,
+    closed,
+    events,
+    /** The stored answer in short: its text, and each step as its name, input and result. */
+    parts: () =>
+      stored.contentParts.map((part) => {
+        if (part?.type !== 'tool_call') return part?.type === 'text' ? part.text : part?.type;
+        const call = 'tool_call' in part ? part.tool_call : undefined;
+        if (call?.name !== A2A_STEP_TOOL) return call?.name;
+        const { args } = call;
+        const { tool, input, cut } = typeof args === 'string' ? JSON.parse(args) : Object(args);
+        return [tool, input, call.output, ...(cut ?? [])];
+      }),
     answer: () => deltas.join(''),
     reasoning: () => reasoning.join(''),
     start: () => run.processStream({ messages: [new HumanMessage('Hello')] }, config),
@@ -117,25 +144,28 @@ async function talk(
 
 const done = (script: Script) => script.status(TaskState.TASK_STATE_COMPLETED);
 
-const mark = (type: string, value: object): Part => ({
-  content: { $case: 'data', value },
-  metadata: { type },
-  mediaType: '',
-  filename: '',
-});
-
 describe('A2A agents that report their steps', () => {
   it('shows the last status of an ADK agent once, as the answer', async () => {
-    const { start, answer, reasoning, steps } = await talk(replay('weather'));
+    const { start, answer, reasoning, parts } = await talk(replay('weather'));
     await start();
     expect(answer()).toBe('It is 21 degrees in Paris.');
     expect(reasoning()).toBe('The user wants the weather.\nLet me check. \n');
-    expect(steps).toEqual([]);
+    expect(parts()).toEqual([
+      'think',
+      ['get_weather', '{"city":"Paris"}', '{"city":"Paris","temperature":21}'],
+      'It is 21 degrees in Paris.',
+    ]);
   });
 
   it('keeps steps and thoughts out of the answer when they come as artifacts', async () => {
-    const { start, answer, reasoning } = await talk(replay('weatherWithExtension'));
+    const { start, answer, reasoning, parts } = await talk(replay('weatherWithExtension'));
     await start();
+    expect(parts()).toEqual([
+      'think',
+      'Let me check. ',
+      ['get_weather', '{"city":"Paris"}', '{"city":"Paris","temperature":21}'],
+      '\n\nIt is 21 degrees in Paris.',
+    ]);
     expect(answer()).toBe('Let me check. \n\nIt is 21 degrees in Paris.');
     expect(reasoning()).toBe('The user wants the weather.');
   });
@@ -222,5 +252,252 @@ describe('A2A agents that report their steps', () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     expect(server?.canceled).toHaveLength(1);
     expect(answer()).toBe('');
+  });
+
+  describe('as cards', () => {
+    const call = (id: string, name: string, args: unknown = {}) =>
+      mark('function_call', { id, name, args });
+    const result = (id: string, name: string, response: unknown) =>
+      mark('function_response', { id, name, response });
+    const say = (script: Script, ...parts: Part[]) => script.artifact(parts, { id: 'work' });
+
+    it('gives each of two parallel calls its own result', async () => {
+      const { start, parts, closed } = await talk((script) => {
+        say(
+          script,
+          call('c1', 'weather', { city: 'Paris' }),
+          call('c2', 'weather', { city: 'Rome' }),
+        );
+        say(script, result('c2', 'weather', { degrees: 30 }));
+        say(script, result('c1', 'weather', { degrees: 21 }));
+        script.artifact('Done.', { last: true });
+        done(script);
+      });
+      await start();
+      expect(parts()).toEqual([
+        ['weather', '{"city":"Paris"}', '{"degrees":21}'],
+        ['weather', '{"city":"Rome"}', '{"degrees":30}'],
+        expect.stringContaining('Done.'),
+      ]);
+      expect(closed.map(([, status]) => status)).toEqual(['completed', 'completed', 'completed']);
+    });
+
+    it('keeps text on both sides of a card apart', async () => {
+      const { start, parts } = await talk((script) => {
+        script.artifact('Before. ', { id: 'one', last: true });
+        say(script, call('c1', 'look'), result('c1', 'look', 'found'));
+        script.artifact('After.', { id: 'two', last: true });
+        done(script);
+      });
+      await start();
+      expect(parts()).toEqual([
+        'Before. ',
+        ['look', '', 'found'],
+        expect.stringContaining('After.'),
+      ]);
+    });
+
+    it('keeps thoughts on both sides of a card apart', async () => {
+      const { start, parts } = await talk((script) => {
+        script.status(TaskState.TASK_STATE_WORKING, 'One');
+        say(script, call('c1', 'look'), result('c1', 'look', 'found'));
+        script.status(TaskState.TASK_STATE_WORKING, 'Two');
+        script.artifact('Done.', { last: true });
+        done(script);
+      });
+      await start();
+      expect(parts()).toEqual([
+        'think',
+        ['look', '', 'found'],
+        'think',
+        expect.stringContaining('Done.'),
+      ]);
+    });
+
+    it('says nothing of a result that never came, and closes the card', async () => {
+      const { start, parts, closed } = await talk((script) => {
+        say(script, call('c1', 'look'));
+        script.artifact('Done.', { last: true });
+        done(script);
+      });
+      await start();
+      expect(parts()).toEqual([['look', '', undefined], expect.stringContaining('Done.')]);
+      expect(closed.map(([, status]) => status)).toContain('completed');
+    });
+
+    it('closes an open card as failed with the task', async () => {
+      const { start, closed } = await talk((script) => {
+        say(script, call('c1', 'look'));
+        script.status(TaskState.TASK_STATE_FAILED, 'internal words');
+      });
+      await expect(start()).rejects.toMatchObject({ code: ErrorTypes.A2A_TASK_FAILED });
+      expect(closed.map(([, status]) => status)).toEqual(['failed']);
+    });
+
+    it('closes an open card as cancelled on Stop', async () => {
+      const controller = new AbortController();
+      const { start, closed, events } = await talk(
+        async (script) => {
+          say(script, call('c1', 'look'));
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        },
+        'conversation-adk-stop',
+        { signal: controller.signal },
+      );
+      const running = start().catch(() => undefined);
+      for (let i = 0; i < 200 && events.length === 0; i += 1)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      controller.abort();
+      await running;
+      expect(closed.map(([, status]) => status)).toEqual(['cancelled']);
+    });
+
+    it.each(['execute_code', 'web_search', 'ask_user_question', 'x_mcp_y', 'a2a_files'])(
+      'shows a remote tool called %s as a step, and runs nothing',
+      async (name) => {
+        const execute = jest.fn();
+        const { start, parts, events, run } = await talk((script) => {
+          say(script, call('c1', name, { code: '1' }), result('c1', name, 'ok'));
+          script.artifact('Done.', { last: true });
+          done(script);
+        });
+        run.Graph?.handlerRegistry?.register('on_tool_execute', { handle: execute });
+        await start();
+        expect(parts()).toEqual([[name, '{"code":"1"}', 'ok'], expect.stringContaining('Done.')]);
+        expect(run.getInterrupt()).toBeUndefined();
+        expect(execute).not.toHaveBeenCalled();
+        expect(JSON.stringify(events)).not.toContain(`"name":"${name}"`);
+      },
+    );
+
+    it('keeps the remote ids and says where the agent runs', async () => {
+      const { start, events } = await talk(replay('weather'));
+      await start();
+      expect(JSON.stringify(events)).not.toContain('adk-');
+      expect(JSON.stringify(events)).toContain(`"host":"${server?.address}"`);
+    });
+
+    it('cuts what is too long, and never through a character', async () => {
+      const long = 'é'.repeat(300);
+      const { start, parts } = await talk(
+        (script) => {
+          say(script, call('c1', 'look', `a\u0000${long}`), result('c1', 'look', 'short'));
+          say(script, call('c2', 'look', 'short'), result('c2', 'look', long));
+          done(script);
+        },
+        'conversation-adk-cut',
+        { options: { maxStepBytes: 256 } },
+      );
+      await start();
+      expect(parts()).toEqual([
+        ['look', `a${'é'.repeat(127)}`, 'short', 'input'],
+        ['look', 'short', 'é'.repeat(128), 'output'],
+      ]);
+    });
+
+    it('shows no more than maxSteps, and still closes those it shows', async () => {
+      const { start, parts } = await talk(
+        (script) => {
+          say(script, call('c1', 'a'), call('c2', 'b'), call('c3', 'c'));
+          say(script, result('c3', 'c', '3'), result('c2', 'b', '2'), result('c1', 'a', '1'));
+          script.artifact('Done.', { last: true });
+          done(script);
+        },
+        'conversation-adk-many',
+        { options: { maxSteps: 2 } },
+      );
+      await start();
+      expect(parts()).toEqual([['a', '', '1'], ['b', '', '2'], expect.stringContaining('Done.')]);
+    });
+
+    it.each([
+      ['the operator turned them off', { options: { showSteps: false } }],
+      ['there is no chat to show them in', { a2aSteps: undefined }],
+    ])('shows none when %s', async (_reason, input) => {
+      const { start, parts } = await talk(replay('weather'), 'conversation-adk-off', input);
+      await start();
+      expect(parts()).toEqual(['think', 'It is 21 degrees in Paris.']);
+    });
+
+    it('shows what an AgentStack agent did, which it says on the message', async () => {
+      /** Written after `TrajectoryExtensionServer` in its Python SDK. No recording. */
+      const uri = 'https://a2a-extensions.agentstack.beeai.dev/ui/trajectory/v1';
+      const { start, parts } = await talk((script) => {
+        const { taskId, contextId } = script.context;
+        for (const title of ['Search', 'Read'])
+          script.send(
+            StreamResponse.fromJSON({
+              statusUpdate: {
+                taskId,
+                contextId,
+                status: {
+                  state: 'TASK_STATE_WORKING',
+                  message: {
+                    messageId: `m-${title}`,
+                    role: 'ROLE_AGENT',
+                    parts: [],
+                    metadata: { [uri]: { title, content: '**two** pages', group_id: null } },
+                  },
+                },
+              },
+            }),
+          );
+        script.artifact('Done.', { last: true });
+        done(script);
+      });
+      await start();
+      expect(parts()).toEqual([
+        ['Search', '', '**two** pages'],
+        ['Read', '', '**two** pages'],
+        'Done.',
+      ]);
+    });
+
+    it('keeps a step before a question, and does not repeat it after the answer', async () => {
+      const work = (script: Script) =>
+        say(script, call('c1', 'look', 'x'), result('c1', 'look', 'found'), call('c2', 'book'));
+      const execute = jest.fn((script: Script) => {
+        work(script);
+        script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which city?');
+      });
+      const { start, resume, parts, card, closed } = await talk(execute, 'conversation-adk-pause');
+      await start();
+      expect(card()).toContain('Which city?');
+      expect(parts()).toEqual([
+        ['look', 'x', 'found'],
+        ['book', '', undefined],
+        'ask_user_question',
+      ]);
+      expect(closed.slice(0, 2).map(([, status]) => status)).toEqual(['completed', 'completed']);
+      execute.mockImplementation((script) => {
+        work(script);
+        say(script, result('c2', 'book', 'booked'));
+        script.artifact('Booked.', { last: true });
+        done(script);
+      });
+      await resume('Lisbon');
+      expect(parts().slice(3)).toEqual([
+        ['book', '', 'booked'],
+        expect.stringContaining('Booked.'),
+      ]);
+    });
+
+    it('shows a tool that waits for approval once with its call, and once with its result', async () => {
+      const execute = jest
+        .fn(replay('confirmation'))
+        .mockImplementationOnce(replay('confirmation'));
+      const { start, resume, parts } = await talk(execute, 'conversation-adk-approved');
+      await start();
+      expect(parts()).toEqual([['refund', '{"amount":40}', undefined], 'ask_user_question']);
+      execute.mockImplementation(replay('confirmed'));
+      await resume('approve', A2AQuestions.APPROVAL);
+      expect(parts()[2]).toEqual(['refund', '', '{"refunded":40}']);
+    });
+
+    it('shows no card for the call that a question is', async () => {
+      const { start, parts } = await talk(replay('question'), 'conversation-adk-asks');
+      await start();
+      expect(parts().filter(Array.isArray)).toEqual([]);
+    });
   });
 });

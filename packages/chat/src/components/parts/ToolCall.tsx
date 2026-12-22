@@ -47,6 +47,12 @@ export type ToolCallProps = {
   toolCallId?: string;
   stepId?: string;
   name: string;
+  /** Shown in place of the name, which is then not read for a server, an action or a label. */
+  title?: string;
+  /** What the row says beside it, unless an error takes the place. */
+  subtitle?: string;
+  /** A line of ours below the parameters and output. */
+  note?: string;
   args: string | Record<string, unknown>;
   output?: string | null;
   attachments?: TAttachment[];
@@ -73,6 +79,9 @@ export default function ToolCall({
   toolCallId,
   stepId,
   name,
+  title,
+  subtitle: ownSubtitle,
+  note,
   args: _args = '',
   output,
   attachments,
@@ -117,8 +126,13 @@ export default function ToolCall({
     if (typeof name !== 'string') {
       return { function_name: '', domain: null, isMCPToolCall: false, mcpServerName: '' };
     }
-    if (clientToolCall) {
-      return { function_name: name, domain: null, isMCPToolCall: false, mcpServerName: '' };
+    if (title != null || clientToolCall) {
+      return {
+        function_name: title ?? name,
+        domain: null,
+        isMCPToolCall: false,
+        mcpServerName: '',
+      };
     }
     if (name.includes(Constants.mcp_delimiter)) {
       const [func, server = ''] = splitToolCallName(name, mcpServerNames);
@@ -153,7 +167,7 @@ export default function ToolCall({
       isMCPToolCall: false,
       mcpServerName: '',
     };
-  }, [name, clientToolCall, parsedAuthUrl, mcpServerNames]);
+  }, [name, title, clientToolCall, parsedAuthUrl, mcpServerNames]);
 
   const Info = useMemo(
     () =>
@@ -167,10 +181,10 @@ export default function ToolCall({
        *  above, so re-parsing it would classify an MCP function that happens to
        *  share a built-in's name (`read_file`, `set_memory`) as that native
        *  tool and show, and announce, an unrelated label. */
-      isMCPToolCall || clientToolCall
+      title != null || isMCPToolCall || clientToolCall
         ? function_name
         : getToolDisplayLabel(function_name, localize, mcpServerNames),
-    [function_name, isMCPToolCall, clientToolCall, localize, mcpServerNames],
+    [function_name, title, isMCPToolCall, clientToolCall, localize, mcpServerNames],
   );
   const mcpIconUrl = isMCPToolCall ? iconUrlForServer(mcpServerName) : undefined;
 
@@ -233,8 +247,8 @@ export default function ToolCall({
   }, [_args, logError]) as string | undefined;
 
   const hasInfo = useMemo(
-    () => (args?.length ?? 0) > 0 || (output?.length ?? 0) > 0,
-    [args, output],
+    () => (args?.length ?? 0) > 0 || (output?.length ?? 0) > 0 || note != null,
+    [args, output, note],
   );
   /** The preference opens a card once it has output; a sole call opens on
    *  its arguments too, so a call that returned nothing still shows them. */
@@ -290,12 +304,13 @@ export default function ToolCall({
   );
   /** A generated title can replace even a named MCP or action row. */
   const generatedLabel = useContext(GeneratedToolLabelContext);
-  const intent = useToolCallIntent(_args);
+  const intent = useToolCallIntent(title == null ? _args : undefined);
   const isActionCall = domain != null && domain !== '';
   const loneGroup = useContext(LoneGroupContext);
   /** The cheap, identity and phase checks run first: a streaming call re-renders
    *  on every argument delta, and the panel check parses its payload. */
   const bare =
+    title == null &&
     (phase === 'completed' || (generatedLabel && phase === 'failed')) &&
     (generatedLabel ||
       ((soleTool || loneGroup) && !isMCPToolCall && !isActionCall && intent == null)) &&
@@ -401,6 +416,9 @@ export default function ToolCall({
     if (errorLine.length > 0) {
       return errorLine;
     }
+    if (ownSubtitle != null) {
+      return ownSubtitle;
+    }
     if (isMCPToolCall && mcpServerName) {
       return localize('com_ui_via_server', { 0: mcpServerName });
     }
@@ -408,7 +426,7 @@ export default function ToolCall({
       return localize('com_ui_via_server', { 0: domain });
     }
     return undefined;
-  }, [phase, output, isMCPToolCall, mcpServerName, domain, localize]);
+  }, [phase, output, ownSubtitle, isMCPToolCall, mcpServerName, domain, localize]);
 
   /** Model-authored live label, streamed as the first args key (injected by
    *  the `tool_intents` capability); persists as the settled label.
@@ -416,6 +434,7 @@ export default function ToolCall({
   const preparationText = useToolPreparation();
   const preparing = useMemo(
     () =>
+      title == null &&
       isToolCallPreparing({
         args: _args,
         output,
@@ -424,7 +443,15 @@ export default function ToolCall({
         toolDispatchedAt,
         runStepStatus,
       }),
-    [_args, output, initialProgress, toolPreparationStartedAt, toolDispatchedAt, runStepStatus],
+    [
+      title,
+      _args,
+      output,
+      initialProgress,
+      toolPreparationStartedAt,
+      toolDispatchedAt,
+      runStepStatus,
+    ],
   );
   const subject = intent ?? displayFunctionName;
   let inProgressText =
@@ -465,6 +492,10 @@ export default function ToolCall({
     }
     if (intent != null) {
       return intent;
+    }
+    /** Nothing says that it ran: a remote agent can report a call that still waits for approval. */
+    if (title != null && !output) {
+      return title;
     }
     if (isMCPToolCall === true) {
       return localize('com_ui_completed_function', { 0: displayFunctionName });
@@ -528,7 +559,7 @@ export default function ToolCall({
             phaseStepId={stepId}
             icon={
               <ToolIcon
-                type={getToolIconType(clientToolCall ? '' : name)}
+                type={getToolIconType(title != null || clientToolCall ? '' : name)}
                 iconUrl={mcpIconUrl}
                 isAnimating={phase === 'running'}
               />
@@ -564,6 +595,7 @@ export default function ToolCall({
               ) : (
                 <ToolCallInfo input={args ?? ''} output={output} />
               )}
+              {note && <p className="text-text-secondary px-3 pb-3 text-xs">{note}</p>}
             </div>
           )}
         </div>
