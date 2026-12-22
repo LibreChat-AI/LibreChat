@@ -20,6 +20,8 @@ import { IConversation } from '~/types';
 
 const convoSchema: Schema<IConversation> = new Schema(
   {
+    importState: { type: String, select: false, enum: ['pending', 'cleaning'] },
+    importDigest: { type: String, select: false },
     chatWriteReservations: { type: [String], select: false, default: undefined },
     chatPublishedTickets: { type: [String], select: false, default: undefined },
     chatMembershipRevision: { type: Number, select: false },
@@ -514,6 +516,10 @@ const convoSchema: Schema<IConversation> = new Schema(
   { timestamps: true },
 );
 
+convoSchema.index(
+  { user: 1, tenantId: 1, importDigest: 1 },
+  { unique: true, partialFilterExpression: { importDigest: { $type: 'string' } } },
+);
 convoSchema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
 convoSchema.index({ createdAt: 1, updatedAt: 1 });
 convoSchema.index({ conversationId: 1, user: 1, tenantId: 1 }, { unique: true });

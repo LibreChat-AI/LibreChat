@@ -6,6 +6,7 @@ export * from './acl/middleware';
 export * from './acl/principals';
 export * from './acl/directory';
 export * from './acl/search';
+export * from './acl/sync';
 export * from './credentials';
 /* Artifacts */
 export * from './artifacts';
@@ -103,6 +104,8 @@ export type { SearchKey } from './search/replacement';
 export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
+export * from './import/importers';
+export * from './import/routes';
 /* Memory */
 export * from './memory';
 /* Model Specs */

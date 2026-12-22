@@ -15,6 +15,7 @@ const {
   rejectClientOrigin,
   admitAssistantRequest,
   createOpenIDTokenRefresh,
+  createQueuedSessionMiddleware,
   createKeyRunResume,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
@@ -40,6 +41,7 @@ const {
   getRoleByName,
   getAgentWithVersionCount,
   getFixedScheduleJob,
+  getQueuedOpenIDSession,
 } = require('~/models');
 
 const router = express.Router();
@@ -85,6 +87,13 @@ router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
 router.use(validateChatConvoAccess);
 router.use(guardSubagentThreadTurn);
+router.use(
+  createQueuedSessionMiddleware({
+    getKey: () => process.env.CREDS_KEY,
+    getQueuedOpenIDSession,
+    createOpenIDSessionTokenProvider,
+  }),
+);
 router.use(backgroundSignIn.attach);
 router.use(buildEndpointOption);
 router.use(

@@ -5,6 +5,7 @@ import type { NamedExoticComponent } from 'react';
 import type { TMessageProps, TMessageChatContext } from '../../react/messages/types';
 import type { MessageIconData } from '../../react/messages/host';
 import PromptCacheResetNotice, { hasPromptCacheReset } from '../parts/PromptCacheResetNotice';
+import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentFilterNotice';
 import { areMessageFieldsEqual, isSameTailRelation } from '../../react/messages/equal';
 import useContentMetadata from '../../react/messages/useContentMetadata';
 import ToolCallLimitNotice from '../parts/ToolCallLimitNotice';
@@ -200,13 +201,15 @@ const ContentRender: NamedExoticComponent<ContentRenderProps> = memo(function Co
           msg.unfinished === true &&
           !isSubmitting &&
           msg.finish_reason === Constants.TOOL_CALL_LIMIT_FINISH_REASON;
-        if (!showReset && !showLimit) {
+        const showFiltered = msg.content != null && !isSubmitting && isContentFilteredMessage(msg);
+        if (!showReset && !showLimit && !showFiltered) {
           return undefined;
         }
         return (
           <>
             {showReset && <PromptCacheResetNotice message={msg} />}
             {showLimit && <ToolCallLimitNotice message={msg} />}
+            {showFiltered && <ContentFilterNotice message={msg} />}
           </>
         );
       })()}

@@ -1,23 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import {
-  MAX_CHAT_PROJECT_NAME_LENGTH,
-  MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
-} from 'librechat-data-provider';
+import { MAX_CHAT_PROJECT_DESCRIPTION_LENGTH } from 'librechat-data-provider';
 import {
   cn,
   Button,
-  Input,
-  Label,
   OGDialog,
   OGDialogTemplate,
   Spinner,
-  Textarea,
   useToastContext,
 } from '@librechat/client';
 import type { FormEvent, MutableRefObject, ReactNode } from 'react';
 import type { TChatProject } from 'librechat-data-provider';
 import { useCreateProjectMutation, useGetStartupConfig } from '~/data-provider';
 import { getResponseErrorCode } from '~/utils/errors';
+import ProjectFields from './ProjectFields';
 import { useLocalize } from '~/hooks';
 
 type ProjectCreateDialogProps = {
@@ -126,36 +121,20 @@ export default function ProjectCreateDialog({
             aria-busy={isBusy}
             className="flex flex-col gap-4"
           >
-            <div className="grid gap-2">
-              <Label htmlFor={`${formId}-name`} className="text-sm font-normal">
-                {localize('com_ui_name')}
-              </Label>
-              <Input
-                id={`${formId}-name`}
-                ref={inputRef}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                readOnly={isBusy}
-                maxLength={MAX_CHAT_PROJECT_NAME_LENGTH}
-                className="w-full min-w-0"
-              />
-            </div>
-            <div className="grid gap-2" hidden={!hasDescription}>
-              <Label htmlFor={`${formId}-description`} className="text-sm font-normal">
-                {localize('com_ui_description')}
-              </Label>
-              <Textarea
-                id={`${formId}-description`}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder={localize('com_ui_optional_placeholder')}
-                rows={3}
-                readOnly={isBusy}
-                maxLength={descriptionLimit}
-                variant="transparent"
-                className="min-h-[5rem] w-full min-w-0 resize-none"
-              />
-            </div>
+            <ProjectFields
+              formId={formId}
+              busy={isBusy}
+              descriptionLimit={descriptionLimit}
+              name={{
+                ref: inputRef,
+                value: name,
+                onChange: (event) => setName(event.target.value),
+              }}
+              description={{
+                value: description,
+                onChange: (event) => setDescription(event.target.value),
+              }}
+            />
           </form>
         }
         buttons={

@@ -1567,6 +1567,18 @@ export const importConversationsFile = (data: FormData): Promise<t.TImportRespon
   return request.postMultiPart(endpoints.importConversation(), data);
 };
 
+export const inspectConversationExport = (data: FormData): Promise<t.ConversationImportJob> =>
+  request.postMultiPart(endpoints.conversationImportJobs(), data);
+
+export const getConversationImport = (): Promise<{ job: t.ConversationImportJob | null }> =>
+  request.get(endpoints.conversationImportJobs());
+
+export const updateConversationImport = (
+  id: string,
+  action: t.ConversationImportAction,
+): Promise<{ job: t.ConversationImportJob | null }> =>
+  request.post(endpoints.conversationImportJob(id), { action });
+
 export const uploadAvatar = (data: FormData): Promise<f.AvatarUploadResponse> => {
   return request.postMultiPart(endpoints.avatar(), data);
 };
@@ -2504,6 +2516,12 @@ export function uploadSkillFile(skillId: string, formData: FormData): Promise<sk
  * archive, creates the skill from SKILL.md, and persists all additional files.
  * Single HTTP request — no client-side zip processing needed.
  */
+export function importGitHubSkill(
+  input: sk.GitHubSkillSource,
+): Promise<sk.TSkill | sk.GitHubSkillChoices> {
+  return request.post(endpoints.importGitHubSkill(), input);
+}
+
 export function importSkill(formData: FormData): Promise<sk.TSkill> {
   return request.postMultiPart(endpoints.importSkill(), formData);
 }

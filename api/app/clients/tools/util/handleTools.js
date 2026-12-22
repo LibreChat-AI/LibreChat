@@ -27,13 +27,11 @@ const {
   getCodeApiAuthHeaders,
   buildImageToolContext,
   SET_MEMORY_TOOL_NAME,
-  buildWebSearchContext,
+  setWebSearchContext,
   DELETE_MEMORY_TOOL_NAME,
   createAskUserQuestionTool,
   ASK_USER_QUESTION_TOOL_NAME,
   resolveWebSearchSSRFAgents,
-  buildWebSearchDynamicContext,
-  getPromptTime,
   codeExecutionAuthHeaders,
   getCodeFileLocation,
   withRequestCodeInputs,
@@ -286,6 +284,7 @@ const loadTools = async ({
     processFileURL: options.processFileURL,
     returnMetadata: options.returnMetadata,
     uploadImageBuffer: options.uploadImageBuffer,
+    readRemoteFileBuffer: options.readRemoteFileBuffer,
   };
 
   const timeoutOptions = { timeouts: options.req?.config?.timeouts };
@@ -481,10 +480,7 @@ const loadTools = async ({
         webSearch?.allowedAddresses,
       );
       requestedTools[tool] = async () => {
-        toolContextMap[tool] = buildWebSearchContext();
-        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(
-          getPromptTime(options.req?.config, options.req),
-        );
+        setWebSearchContext(options.req, toolContextMap, dynamicToolContextMap);
         return createSearchTool({
           ...result.authResult,
           httpAgent,

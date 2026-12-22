@@ -566,6 +566,65 @@ it('recovers only its refused claim when release acknowledgement is lost', async
   ).toEqual([]);
 });
 
+const httpError = (status: number) =>
+  Object.assign(new Error('private upstream payload'), { response: { status } });
+
+it('releases the claim on HTTP 400 so File Search can try again', async () => {
+  const { options, post } = ragProvision({ status: true, known_type: true, file_id: file.file_id });
+  post.mockRejectedValueOnce(httpError(400));
+  await expect(withFileProvisioning(options)).rejects.toMatchObject({
+    code: 'RAG_EMBEDDING_REFUSED',
+  });
+  const refused = await File.findOne({ file_id: file.file_id }).lean();
+  expect(refused?.storageOperations?.provisioning).toEqual([]);
+  expect(refused?.embedded).not.toBe(true);
+
+  await expect(withFileProvisioning(options)).resolves.toMatchObject({ embedded: true });
+  expect(post).toHaveBeenCalledTimes(2);
+  const stored = await File.findOne({ file_id: file.file_id }).lean();
+  expect(stored?.storageOperations?.provisioning).toEqual([]);
+  expect(stored?.embedded).toBe(true);
+});
+
+it('allows deletion after HTTP 400', async () => {
+  const { options, storage, post } = ragProvision(null);
+  post.mockRejectedValueOnce(httpError(400));
+  await expect(withFileProvisioning(options)).rejects.toMatchObject({
+    code: 'RAG_EMBEDDING_REFUSED',
+  });
+  const stored = await File.findOne({ file_id: file.file_id }).lean();
+  const remove = jest.fn(async () => 'deleted');
+  await expect(
+    withFileDeletion({
+      file: { ...file, updatedAt: stored?.updatedAt },
+      userId: scope.userId,
+      storage,
+      operation: remove,
+    }),
+  ).resolves.toBe('deleted');
+  expect(remove).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the claim on HTTP 500 and blocks retry and deletion', async () => {
+  const { options, storage, post } = ragProvision(null);
+  post.mockRejectedValueOnce(httpError(500));
+  await expect(withFileProvisioning(options)).rejects.toThrow('outcome is unknown');
+  const stored = await File.findOne({ file_id: file.file_id }).lean();
+  expect(stored?.storageOperations?.provisioning).toHaveLength(1);
+  await expect(withFileProvisioning(options)).rejects.toThrow('outcome is unknown');
+  const remove = jest.fn();
+  await expect(
+    withFileDeletion({
+      file: { ...file, updatedAt: stored?.updatedAt },
+      userId: scope.userId,
+      storage,
+      operation: remove,
+    }),
+  ).rejects.toThrow('outcome is unknown');
+  expect(remove).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
 it.each(['ETIMEDOUT', 'ECONNRESET', 'ERR_CANCELED'])(
   'keeps the durable claim on RAG transport uncertainty: %s',
   async (code) => {

@@ -18,6 +18,8 @@ const {
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
   getBlockedUninspectableFileField,
+  getBlockedUninspectableSTTErrorField,
+  handleSTTServiceError,
 } = require('@librechat/api');
 const {
   STTProviders,
@@ -176,14 +178,15 @@ class STTService {
 
   /**
    * Prepares the request for the OpenAI STT provider.
-   * @param {Object} sttSchema - The STT schema for OpenAI (includes optional language and extraParams).
+   * @param {Object} sttSchema - The STT schema for OpenAI (includes optional language, extraParams, and headers).
    * @param {Stream} audioReadStream - The audio data to be transcribed.
    * @param {Object} audioFile - The audio file object (unused in OpenAI provider).
    * @param {string} language - The language code for the transcription.
+   * @param {IUser} [user] - The requesting user, for resolving config header placeholders.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    */
-  openAIProvider(sttSchema, audioReadStream, audioFile, language) {
-    return prepareOpenAISTTRequest(sttSchema, audioReadStream, language);
+  openAIProvider(sttSchema, audioReadStream, audioFile, language, user) {
+    return prepareOpenAISTTRequest(sttSchema, audioReadStream, language, user);
   }
 
   /**
@@ -248,6 +251,7 @@ class STTService {
    * @param {Buffer} requestData.audioBuffer - The audio data to be transcribed.
    * @param {Object} requestData.audioFile - The audio file object containing originalname, mimetype, and size.
    * @param {string} requestData.language - The language code for the transcription.
+   * @param {IUser} [requestData.user] - The requesting user, for resolving config header placeholders.
    * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
    * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<string>} A promise that resolves to the transcribed text.
@@ -256,7 +260,7 @@ class STTService {
   async sttRequest(
     provider,
     sttSchema,
-    { audioBuffer, audioFile, language },
+    { audioBuffer, audioFile, language, user },
     allowedAddresses,
     requestOptions,
   ) {
@@ -276,6 +280,7 @@ class STTService {
       audioReadStream,
       audioFile,
       language,
+      user,
     );
 
     const options = { headers, ...requestOptions };
@@ -344,14 +349,12 @@ class STTService {
         text = await this.sttRequest(
           provider,
           sttSchema,
-          { audioBuffer, audioFile, language },
+          { audioBuffer, audioFile, language, user: req.user },
           allowedAddresses,
           configuredRequestBudget(req.config, 'speechMs'),
         );
       } catch (error) {
-        const uninspectableField = getBlockedUninspectableFileField(req.config?.filters, [
-          'transcript',
-        ]);
+        const uninspectableField = getBlockedUninspectableSTTErrorField(error, req.config?.filters);
         if (uninspectableField != null) {
           res.status(400).json(contentFilterUninspectableResponse(uninspectableField));
           return;
@@ -376,11 +379,7 @@ class STTService {
       }
       res.json({ text });
     } catch (error) {
-      logger.error(
-        '[STT] An error occurred while processing the audio:',
-        getSafeErrorMetadata(error),
-      );
-      res.sendStatus(500);
+      handleSTTServiceError(error, res);
     } finally {
       try {
         await fs.unlink(req.file.path);

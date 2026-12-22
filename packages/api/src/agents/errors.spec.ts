@@ -14,6 +14,7 @@ import {
   getAgentErrorMetadata,
   AgentNotFoundError,
   AgentModelPolicyError,
+  CodeInterpreterSpreadsheetUnavailableError,
   AGENT_ATTACHMENT_LIMIT_EXCEEDED,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
   isStepLimitError,
@@ -71,6 +72,7 @@ describe('isFatalAgentInitializationError', () => {
       ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
       ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
       ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+      ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
       AGENT_ATTACHMENT_LIMIT_EXCEEDED,
       AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
     ].filter((code): code is string => typeof code === 'string'),
@@ -397,6 +399,19 @@ describe('getAgentErrorMetadata', () => {
       code: ErrorTypes.AGENT_NOT_FOUND,
     });
     expect(error.message).toBe('Agent not found');
+  });
+
+  it('keeps the code of an unextracted spreadsheet refusal even under content protection', () => {
+    const error = new CodeInterpreterSpreadsheetUnavailableError();
+
+    expect(getAgentErrorMetadata(error)).toEqual({
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
+    expect(getAgentErrorMetadata(error, true)).toEqual({
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
   });
 
   it('keeps status precedence and code-only provider failures', () => {

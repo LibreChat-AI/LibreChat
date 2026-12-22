@@ -14,7 +14,7 @@ import {
 } from '../helpers';
 
 const SERVERS = ['e2e-oauth', 'e2e-oauth-second'] as const;
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SIGN_IN_BUTTON = /^Sign-in to E2E OAuth( Second)?$/i;
 const SIGN_IN_TOOL_PREFIX = 'oauth_mcp_';
 
 type GenerationStatus = {

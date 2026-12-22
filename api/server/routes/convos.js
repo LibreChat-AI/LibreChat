@@ -85,6 +85,7 @@ const {
 const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
 
+const imports = require('./imports');
 const router = express.Router();
 const archiveAllHandler = createArchiveAllHandler({ archiveAllConvos: db.archiveAllConvos });
 const archiveHandler = createArchiveHandler({
@@ -776,6 +777,18 @@ router.post(
 );
 
 const { importIpLimiter, importUserLimiter } = createImportLimiters();
+router.get('/import/jobs', imports.status);
+router.post(
+  '/import/jobs',
+  importIpLimiter,
+  importUserLimiter,
+  configMiddleware,
+  imports.upload,
+  restoreTenantContextFromReq,
+  imports.inspect,
+);
+router.post('/import/jobs/:id', imports.update);
+
 /** Fork and duplicate share one rate-limit budget (same "clone" operation class) */
 const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
 const importMaxFileSize = resolveImportMaxFileSize();
@@ -814,7 +827,7 @@ router.post(
   async (req, res) => {
     try {
       /* TODO: optimize to return imported conversations and add manually */
-      await importConversations({
+      const summary = await importConversations({
         filepath: req.file.path,
         requestUserId: req.user.id,
         userRole: req.user.role,
@@ -824,7 +837,7 @@ router.post(
           ? {}
           : { legacyPii: req.config.messageFilter.pii }),
       });
-      res.status(201).json({ message: 'Conversation(s) imported successfully' });
+      res.status(201).json({ message: 'Conversation(s) imported successfully', ...summary });
     } catch (error) {
       if (isContentFilterError(error)) {
         return res.status(error.statusCode).json(error.body);

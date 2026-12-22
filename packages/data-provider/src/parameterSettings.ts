@@ -20,19 +20,20 @@ import {
   anthropicSettings,
 } from './types';
 import {
+  isGeminiHelium,
+  isGeminiCarbon,
+  isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  supportsGoogleThinkingLevel,
+  supportsGeminiXHighThinking,
+} from './gemini';
+import {
   hasAlwaysOnThinking,
   hasAdaptiveHaikuThinking,
   hasBetweenToolsThinkingFloor,
   supportsPromptCache,
   supportsAdaptiveThinking,
 } from './bedrock';
-import {
-  isGeminiHelium,
-  supportsGoogleThinkingLevel,
-  isGeminiCarbon,
-  getGeminiForegroundLimits,
-  supportsGeminiXHighThinking,
-} from './gemini';
 import {
   getModelKey,
   getSettingsKeys,
@@ -1911,12 +1912,15 @@ function applyModelFamilyDefaults(
           )
           .map((setting) => {
             if (setting.key === 'maxOutputTokens') {
-              const max = googleSettings.maxOutputTokens.reset(model);
+              const defaultOutput = googleSettings.maxOutputTokens.reset(model);
+              const maxOutput = googleSettings.maxOutputTokens.limit(model);
               return {
                 ...setting,
-                default: max,
-                ...(getGeminiForegroundLimits(model) &&
-                  setting.range && { range: { ...setting.range, max, modelSpecific: true } }),
+                default: defaultOutput,
+                ...((isGeminiLongDecodeModel(model) || getGeminiForegroundLimits(model)) &&
+                  setting.range && {
+                    range: { ...setting.range, max: maxOutput, modelSpecific: true },
+                  }),
               };
             }
             if (setting.key === 'thinkingLevel' && levelsOnly) {

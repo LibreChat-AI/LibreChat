@@ -5,9 +5,20 @@ import type * as t from '~/types';
 import {
   getGoogleConfig,
   getGoogleInputTokenLimit,
+  getGoogleOutputReserve,
   getSafetySettings,
   knownGoogleParams,
 } from './llm';
+
+describe('getGoogleOutputReserve', () => {
+  it('reserves only one foreground segment for long-decode models', () => {
+    expect(getGoogleOutputReserve('gemini-4-carbon', 524288)).toBe(65536);
+    expect(getGoogleOutputReserve('gemini-4-carbon', 262144)).toBe(65536);
+    expect(getGoogleOutputReserve('gemini-4-carbon', 4096)).toBe(4096);
+    expect(getGoogleOutputReserve('gemini-4-carbon')).toBe(65536);
+    expect(getGoogleOutputReserve('gemini-4-carbon', 0)).toBe(65536);
+  });
+});
 
 describe('getGoogleConfig', () => {
   const originalEnv = process.env;
@@ -153,12 +164,22 @@ describe('getGoogleConfig', () => {
       });
     });
 
-    it('rejects unsupported Helium locations without routing outside the configured geography', () => {
-      process.env.GOOGLE_LOC = 'europe-west1';
-      expect(() =>
-        getGoogleConfig(vertexCredentials, { modelOptions: { model: 'gemini-helium' } }),
-      ).toThrow('Gemini Helium on Vertex AI requires a global or US location.');
-    });
+    it.each([
+      ['eu', 'eu', 'aiplatform.eu.rep.googleapis.com'],
+      ['europe-west1', 'eu', 'aiplatform.eu.rep.googleapis.com'],
+      ['us-central1', 'us', 'aiplatform.us.rep.googleapis.com'],
+      ['asia-northeast1', 'asia-northeast1', undefined],
+    ])(
+      'keeps Helium in the configured Vertex geography for %s',
+      (configured, location, endpoint) => {
+        process.env.GOOGLE_LOC = configured;
+        const { llmConfig } = getGoogleConfig(vertexCredentials, {
+          modelOptions: { model: 'gemini-helium' },
+        });
+        expect(llmConfig).toHaveProperty('location', location);
+        expect('endpoint' in llmConfig ? llmConfig.endpoint : undefined).toBe(endpoint);
+      },
+    );
 
     it('defaults current Gemini models to 65535 when unset', () => {
       const result = getGoogleConfig(credentials, {
@@ -201,6 +222,13 @@ describe('getGoogleConfig', () => {
         modelOptions: { model: 'gemini-2.5-pro', maxOutputTokens: 1024 },
       });
       expect(result.llmConfig).toHaveProperty('maxOutputTokens', 1024);
+    });
+
+    it('uses the shared settings limit for Gemini 4 output budgets', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-4-neon', maxOutputTokens: 524289 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 524288);
     });
 
     it('lets a configured defaultParams maxOutputTokens take precedence over the model default', () => {

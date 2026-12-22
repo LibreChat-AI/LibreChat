@@ -208,11 +208,11 @@ const Dropdown: React.FC<DropdownProps> = ({
         store={selectProps}
         disabled={disabled}
         className={cn(
-          'border-border-control text-text-primary hover:bg-surface-hover min-h-theme-target min-w-theme-target duration-theme-fast relative inline-flex items-center justify-between border bg-transparent py-2 text-sm transition-colors ease-out motion-reduce:transition-none',
+          'border-border-control text-text-primary hover:bg-surface-hover popup-open:bg-surface-hover min-h-theme-target min-w-theme-target duration-theme-fast relative inline-flex items-center justify-between border bg-transparent py-2 text-sm transition-colors ease-out motion-reduce:transition-none',
           /** A field-variant trigger keeps the field ink from `fieldControl` in every state. */
           variant !== 'field' && [
             shapeClasses[shape],
-            'hover:text-text-primary disabled:hover:text-text-primary',
+            'hover:text-text-primary popup-open:text-text-primary disabled:hover:text-text-primary',
             focusOutlineRole,
           ],
           'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',

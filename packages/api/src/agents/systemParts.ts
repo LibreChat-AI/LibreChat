@@ -270,7 +270,8 @@ export function assembleSystemPrompt(
   {
     stableContext = false,
     conversationBlock = false,
-  }: { stableContext?: boolean; conversationBlock?: boolean } = {},
+    staticFirst = false,
+  }: { stableContext?: boolean; conversationBlock?: boolean; staticFirst?: boolean } = {},
 ): {
   instructions: string;
   conversation_instructions: string;
@@ -292,6 +293,24 @@ export function assembleSystemPrompt(
   const instructions = [mapText(ContextPartKeys.toolPrefix), agent.instructions ?? '']
     .join('\n')
     .trim();
+  /**
+   * The turn ledger already orders the catalog before dated context. Outside it, keep
+   * static parts ahead of the first date or retrieval without introducing a conversation
+   * block where there was none (its presence changes where the SDK places summaries).
+   */
+  if (stableContext && staticFirst && !agent.runtimeInLedger && agent.contextParts != null) {
+    const fixed =
+      assembleAdditionalInstructions(agent, (part) => part.kind === 'static')?.trim() ?? '';
+    const rest = assembleAdditionalInstructions(agent, (part) => part.kind !== 'static') ?? '';
+    return {
+      instructions,
+      conversation_instructions: conversation ? joinBlocks([fixed, conversation]) : '',
+      additional_instructions: joinBlocks([
+        conversation ? '' : fixed,
+        [rest, mapText(ContextPartKeys.runtimePrefix)].join('\n').trim(),
+      ]),
+    };
+  }
   const tail = currentTail(agent);
   if (!stableContext) {
     return {

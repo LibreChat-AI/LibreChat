@@ -285,6 +285,15 @@ describe('createLangfuseTraceReader', () => {
       expect(hasSampledTraceMessage).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(logger.warn.mock.calls[0][0]).toContain('no destination with read credentials');
+
+      // A separate reader instance should not be suppressed by the previous instance's state.
+      const { reader: secondReader } = setup({ destinations: [] });
+      logger.warn.mockClear();
+
+      await expect(secondReader.isAvailable(createQuery())).resolves.toEqual({ available: false });
+      await expect(secondReader.isAvailable(createQuery())).resolves.toEqual({ available: false });
+
+      expect(logger.warn).toHaveBeenCalledTimes(1);
     });
 
     it('answers from one existence query without loading every response or reading Langfuse', async () => {

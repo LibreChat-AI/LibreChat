@@ -47,6 +47,12 @@ jest.mock('~/models', () => ({ ...require(MOCKS).sharedModels(), getConvoForDisp
 jest.mock('~/server/services/Config', () => require(MOCKS).appConfig());
 jest.mock('~/server/middleware/requireJwtAuth', () => require(MOCKS).requireJwtAuth());
 jest.mock('~/server/middleware', () => require(MOCKS).middlewarePassthrough());
+jest.mock('../imports', () => ({
+  status: jest.fn(),
+  upload: jest.fn(),
+  inspect: jest.fn(),
+  update: jest.fn(),
+}));
 jest.mock('~/server/utils/import/fork', () => require(MOCKS).forkUtils());
 jest.mock('~/server/utils/import', () => require(MOCKS).importUtils());
 jest.mock('~/cache/getLogStores', () => require(MOCKS).logStores());
@@ -373,6 +379,19 @@ describe('Convos Routes', () => {
         legacyPii: {
           starterPatterns: ['sk_prefix'],
         },
+      });
+    });
+
+    it('reports imported and failed counts from the importer summary', async () => {
+      importConversations.mockResolvedValue({ imported: 12, failed: 2 });
+
+      const response = await request(app).post('/api/convos/import');
+
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual({
+        message: 'Conversation(s) imported successfully',
+        imported: 12,
+        failed: 2,
       });
     });
 

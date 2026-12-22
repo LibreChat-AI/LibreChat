@@ -26,6 +26,8 @@ export interface IChatProject {
   conversationCount: number;
   lastConversationAt?: Date | null;
   lastConversationId?: string | null;
+  /** Soonest `expiredAt` among the owner's visible chats, or `null` when none expire. */
+  nextConversationExpiryAt?: Date | null;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;

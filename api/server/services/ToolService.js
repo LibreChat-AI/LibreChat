@@ -18,7 +18,7 @@ const {
   GenerationJobManager,
   isActionDomainAllowed,
   resolveActionDomains,
-  buildWebSearchContext,
+  setWebSearchContext,
   buildImageToolContext,
   hasOpenAIImageEditTool,
   hasImageEditResourceTool,
@@ -26,8 +26,6 @@ const {
   supportsProgrammaticCodeExecution,
   getCodeFileLocation,
   getMissingCustomUserVars,
-  buildWebSearchDynamicContext,
-  getPromptTime,
   getCodeApiAuthHeaders,
   getReplayablePendingMCPOAuthStart,
   getReplayablePendingMCPOAuthStarts,
@@ -119,7 +117,11 @@ const {
   domainParser,
 } = require('./ActionService');
 const { getAppConfig, getEndpointsConfig, getMCPServerTools } = require('~/server/services/Config');
-const { processFileURL, uploadImageBuffer } = require('~/server/services/Files/process');
+const {
+  processFileURL,
+  uploadImageBuffer,
+  readRemoteFileBuffer,
+} = require('~/server/services/Files/process');
 const { primeFiles: primeSearchFiles } = require('~/app/clients/tools/util/fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
 const { manifestToolMap, toolkits } = require('~/app/clients/tools/manifest');
@@ -1119,10 +1121,7 @@ async function loadToolDefinitionsWrapper({
   const hasExecuteCode = filteredTools.includes(Tools.execute_code);
 
   if (hasWebSearch) {
-    toolContextMap[Tools.web_search] = buildWebSearchContext();
-    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(
-      getPromptTime(req.config, req),
-    );
+    setWebSearchContext(req, toolContextMap, dynamicToolContextMap);
   }
 
   /**
@@ -1472,6 +1471,7 @@ async function loadAgentTools({
       tool_resources,
       processFileURL,
       uploadImageBuffer,
+      readRemoteFileBuffer,
       returnMetadata: true,
       mcpPermissionContext,
       requestScopedConnections: getMCPRequestContext(req, res),
@@ -2130,6 +2130,7 @@ async function loadToolsForExecution({
         tool_resources,
         processFileURL,
         uploadImageBuffer,
+        readRemoteFileBuffer,
         returnMetadata: true,
         mcpAvailableTools,
         /** Initialization's COMPLETE audit snapshot — reused so a transient

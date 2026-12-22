@@ -17,6 +17,7 @@ const { bulkSaveMessages, bulkSaveConvos: _bulkSaveConvos } = require('~/models'
 
 const mockGetEndpointsConfig = jest.fn().mockResolvedValue({
   [EModelEndpoint.openAI]: { userProvide: false },
+  [EModelEndpoint.anthropic]: { userProvide: false },
 });
 
 const mockGetModelsConfig = jest.fn().mockResolvedValue({});
@@ -35,6 +36,14 @@ jest.mock('~/models', () => ({
   bulkSaveMessages: jest.fn(),
   bulkIncrementTagCounts: jest.fn(),
 }));
+
+beforeEach(() => {
+  mockGetEndpointsConfig.mockResolvedValue({
+    [EModelEndpoint.openAI]: { userProvide: false },
+    [EModelEndpoint.anthropic]: { userProvide: false },
+  });
+  mockGetModelsConfig.mockResolvedValue({});
+});
 
 afterEach(() => {
   jest.clearAllMocks();
@@ -99,7 +108,7 @@ it.each([2000, 8000])('bounds replay of %i imported inline document blocks', asy
 
 describe('importChatGptConvo', () => {
   it('should import conversation correctly', async () => {
-    const expectedNumberOfMessages = 19;
+    const expectedNumberOfMessages = 10;
     const jsonData = JSON.parse(
       fs.readFileSync(path.join(__dirname, '__data__', 'chatgpt-export.json'), 'utf8'),
     );
@@ -119,6 +128,22 @@ describe('importChatGptConvo', () => {
     expect(importBatchBuilder.saveMessage).toHaveBeenCalledTimes(expectedNumberOfMessages);
     expect(importBatchBuilder.finishConversation).toHaveBeenCalledTimes(jsonData.length);
     expect(importBatchBuilder.saveBatch).toHaveBeenCalled();
+
+    // Parent lineage must stay connected across skipped browser tool calls and tool outputs
+    const firstConvoId = importBatchBuilder.conversations[0].conversationId;
+    const firstConvoMessages = importBatchBuilder.messages.filter(
+      (msg) => msg.conversationId === firstConvoId,
+    );
+    const firstConvoIds = new Set(firstConvoMessages.map((msg) => msg.messageId));
+    expect(firstConvoMessages).toHaveLength(6);
+    expect(
+      firstConvoMessages.filter((msg) => msg.parentMessageId === Constants.NO_PARENT),
+    ).toHaveLength(1);
+    for (const msg of firstConvoMessages) {
+      if (msg.parentMessageId !== Constants.NO_PARENT) {
+        expect(firstConvoIds.has(msg.parentMessageId)).toBe(true);
+      }
+    }
   });
 
   it('should maintain correct message hierarchy (tree parent/children relationship)', async () => {
@@ -912,6 +937,157 @@ describe('importChatGptConvo', () => {
       'db unavailable',
     );
   });
+
+  describe('modern ChatGPT export format and endpoint resolution', () => {
+    const modernExport = () =>
+      JSON.parse(
+        fs.readFileSync(path.join(__dirname, '__data__', 'chatgpt-modern-export.json'), 'utf8'),
+      );
+
+    const importModernExport = async (jsonData) => {
+      const requestUserId = 'user-123';
+      const importBatchBuilder = new ImportBatchBuilder(requestUserId);
+      const importer = getImporter(jsonData);
+      const summary = await importer(jsonData, requestUserId, () => importBatchBuilder);
+      return {
+        summary,
+        importBatchBuilder,
+        savedMessages: importBatchBuilder.messages,
+      };
+    };
+
+    it('honors default_model_slug, prefers per-message model_slug, filters hidden/tool/empty nodes, and isolates malformed entries', async () => {
+      const { summary, importBatchBuilder, savedMessages } =
+        await importModernExport(modernExport());
+
+      expect(summary).toEqual({ imported: 2, failed: 1 });
+      expect(importBatchBuilder.conversations).toHaveLength(2);
+      expect(importBatchBuilder.conversations[0]).toMatchObject({
+        title: 'Deploying the staging cluster',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-5-thinking',
+      });
+
+      expect(savedMessages).toHaveLength(6);
+      expect(
+        savedMessages.some(
+          (msg) =>
+            msg.text.includes('user_editable_context') ||
+            msg.text.includes('The user is an SRE.') ||
+            msg.text.includes('checking helm releases') ||
+            msg.text.includes('image_asset_pointer'),
+        ),
+      ).toBe(false);
+
+      const firstQuestion = savedMessages.find(
+        (msg) => msg.text === 'How do I roll back the deploy?',
+      );
+      const firstReply = savedMessages.find((msg) => msg.text === 'Run `helm rollback staging`.');
+      const secondQuestion = savedMessages.find((msg) => msg.text === 'And if that fails?');
+      const secondReply = savedMessages.find(
+        (msg) => msg.text === 'Restore from the last known-good chart.',
+      );
+
+      expect(firstQuestion.parentMessageId).toBe(Constants.NO_PARENT);
+      expect(firstReply.parentMessageId).toBe(firstQuestion.messageId);
+      expect(firstReply.model).toBe('gpt-5-thinking');
+      expect(firstReply.sender).toBe('GPT-5-thinking');
+      expect(secondQuestion.parentMessageId).toBe(firstReply.messageId);
+      expect(secondReply.parentMessageId).toBe(secondQuestion.messageId);
+      expect(secondReply.model).toBe('o4-mini');
+    });
+
+    it('resolves ChatGPT imports onto a served custom endpoint when openAI is not configured', async () => {
+      mockGetEndpointsConfig.mockResolvedValueOnce({
+        [EModelEndpoint.agents]: {},
+        LiteLLM: { type: 'custom' },
+      });
+      mockGetModelsConfig.mockResolvedValueOnce({
+        LiteLLM: ['litellm-default'],
+      });
+
+      const { importBatchBuilder, savedMessages } = await importModernExport(modernExport());
+
+      expect(importBatchBuilder.conversations[0]).toMatchObject({
+        endpoint: 'LiteLLM',
+        model: 'litellm-default',
+      });
+      expect(savedMessages.every((msg) => msg.endpoint === 'LiteLLM')).toBe(true);
+    });
+
+    it('skips a malformed first entry, normalizes invalid title/dates, and rolls back mid-conversation failures', async () => {
+      const [readable, corrupt, alsoReadable] = modernExport();
+      readable.title = { bad: true };
+      readable.create_time = 'not-a-timestamp';
+      readable.mapping['user-1'].message.create_time = 'bad-timestamp';
+
+      const { summary, importBatchBuilder, savedMessages } = await importModernExport([
+        corrupt,
+        readable,
+        alsoReadable,
+      ]);
+
+      expect(summary).toEqual({ imported: 2, failed: 1 });
+      expect(importBatchBuilder.conversations[0].title).toBe('Imported Chat');
+      expect(Number.isNaN(importBatchBuilder.conversations[0].createdAt.getTime())).toBe(false);
+      expect(savedMessages.every((msg) => !Number.isNaN(msg.createdAt.getTime()))).toBe(true);
+
+      const builder = new ImportBatchBuilder('user-123');
+      const realFinish = builder.finishConversation.bind(builder);
+      jest
+        .spyOn(builder, 'finishConversation')
+        .mockImplementationOnce(() => {
+          throw new Error('rejected mid-conversation');
+        })
+        .mockImplementation(realFinish);
+
+      const rollbackSummary = await getImporter(modernExport())(
+        modernExport(),
+        'user-123',
+        () => builder,
+      );
+      expect(rollbackSummary).toEqual({ imported: 1, failed: 2 });
+      expect(builder.conversations).toHaveLength(1);
+      expect(builder.messages).toHaveLength(2);
+      expect(
+        builder.messages.every(
+          (msg) => msg.conversationId === builder.conversations[0].conversationId,
+        ),
+      ).toBe(true);
+    });
+
+    it('rejects with a 400 ConversationImportError when no readable conversation can be imported', async () => {
+      const builder = new ImportBatchBuilder('user-123');
+      jest.spyOn(builder, 'saveBatch');
+
+      const allHidden = [
+        {
+          title: 'Only hidden',
+          mapping: {
+            h1: {
+              parent: null,
+              message: {
+                author: { role: 'tool' },
+                content: { content_type: 'execution_output', text: 'internal' },
+              },
+            },
+          },
+        },
+      ];
+
+      await expect(
+        getImporter(allHidden)(allHidden, 'user-123', () => builder),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'None of the 1 conversation(s) in this file could be imported',
+      });
+      await expect(getImporter([])([], 'user-123', () => builder)).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'No conversations found in this file',
+      });
+      expect(builder.saveBatch).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('importLibreChatConvo', () => {
@@ -1537,6 +1713,15 @@ describe('getImporter', () => {
 
   it('should route empty arrays to the ChatGPT importer without throwing', () => {
     expect(() => getImporter([])).not.toThrow();
+  });
+
+  it('should recognize array exports whose first entry is malformed', () => {
+    expect(getImporter([{ title: 'Bad' }, { title: 'Good', mapping: {} }])).toBe(
+      getImporter([{ mapping: {} }]),
+    );
+    expect(getImporter([{ name: 'Bad' }, { name: 'Good', chat_messages: [] }])).toBe(
+      getImporter([{ chat_messages: [] }]),
+    );
   });
 });
 
@@ -2219,5 +2404,44 @@ describe('importClaudeConvo', () => {
       {},
       expect.any(String),
     );
+  });
+
+  it('resolves Claude imports onto a served endpoint when anthropic is not configured and isolates malformed entries', async () => {
+    mockGetEndpointsConfig.mockResolvedValueOnce({
+      'my-custom': { type: 'custom' },
+    });
+    mockGetModelsConfig.mockResolvedValueOnce({
+      'my-custom': ['custom-claude'],
+    });
+
+    const jsonData = [
+      { uuid: 'conv-missing', name: 'Missing list', created_at: '2025-01-15T10:00:00.000Z' },
+      { uuid: 'conv-bad-type', name: 'Bad list', chat_messages: 'not-an-array' },
+      {
+        uuid: 'conv-ok',
+        name: 'Readable',
+        created_at: 'not-a-date',
+        chat_messages: [
+          {
+            uuid: 'msg-1',
+            sender: 'human',
+            created_at: 'also-not-a-date',
+            content: [{ type: 'text', text: 'Still here' }],
+          },
+        ],
+      },
+    ];
+
+    const importBatchBuilder = new ImportBatchBuilder('user-123');
+    const summary = await getImporter(jsonData)(jsonData, 'user-123', () => importBatchBuilder);
+
+    expect(summary).toEqual({ imported: 1, failed: 2 });
+    expect(importBatchBuilder.conversations[0]).toMatchObject({
+      endpoint: 'my-custom',
+      model: 'custom-claude',
+    });
+    expect(importBatchBuilder.messages[0].endpoint).toBe('my-custom');
+    expect(Number.isNaN(importBatchBuilder.messages[0].createdAt.getTime())).toBe(false);
+    expect(Number.isNaN(importBatchBuilder.conversations[0].createdAt.getTime())).toBe(false);
   });
 });

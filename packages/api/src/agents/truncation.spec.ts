@@ -127,6 +127,73 @@ describe('getModelCallEnding', () => {
   });
 
   it.each([
+    [
+      'OpenAI finish_reason content_filter',
+      { content: 'We the People...', response_metadata: { finish_reason: 'content_filter' } },
+    ],
+    [
+      'OpenAI Responses incomplete_details content_filter',
+      {
+        content: 'Partial answer',
+        response_metadata: {
+          status: 'incomplete',
+          incomplete_details: { reason: 'content_filter' },
+        },
+      },
+    ],
+    [
+      'Azure content_filter_results with a filtered category',
+      {
+        content: 'Partial answer',
+        response_metadata: {
+          finish_reason: 'stop',
+          content_filter_results: {
+            hate: { filtered: false, severity: 'safe' },
+            protected_material_text: { filtered: true, detected: true },
+          },
+        },
+      },
+    ],
+    [
+      'Google partial answer stopped by SAFETY',
+      { content: 'Partial answer', response_metadata: { finishReason: 'SAFETY' } },
+    ],
+    [
+      'Google partial answer with promptFeedback blockReason',
+      {
+        content: 'Partial answer',
+        response_metadata: { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } },
+      },
+    ],
+  ])('judges %s as filtered', (_label, output) => {
+    expect(getModelCallEnding(output)).toBe('filtered');
+  });
+
+  it('ignores Azure content_filter_results when no category was filtered', () => {
+    expect(
+      getModelCallEnding({
+        content: 'Normal answer',
+        response_metadata: {
+          finish_reason: 'stop',
+          content_filter_results: {
+            hate: { filtered: false, severity: 'safe' },
+            violence: { filtered: false, severity: 'safe' },
+          },
+        },
+      }),
+    ).toBe('complete');
+  });
+
+  it('judges an answerless Google blockReason as refused', () => {
+    expect(
+      getModelCallEnding({
+        content: '',
+        response_metadata: { promptFeedback: { blockReason: 'SAFETY' } },
+      }),
+    ).toBe('refused');
+  });
+
+  it.each([
     ['a normal stop', { content: '', response_metadata: { finishReason: 'STOP' } }],
     [
       'an unspecified reason',
@@ -247,6 +314,14 @@ describe('settleOutputTruncation', () => {
       finish_reason: 'length',
     });
     expect(parts).toHaveLength(2);
+  });
+
+  it('finishes a content-filtered reply as content_filter without touching the content', () => {
+    const parts: TruncationContentPart[] = [{ type: 'text', text: 'We the People...' }];
+    expect(settleOutputTruncation({ calls: { 'agent=a': 'filtered' } }, parts)).toEqual({
+      finish_reason: 'content_filter',
+    });
+    expect(parts).toHaveLength(1);
   });
 
   it('leaves a run that was not truncated unstamped', () => {

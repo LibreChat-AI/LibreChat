@@ -98,8 +98,7 @@ html {
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
 }
-/* An icon's parts move past its 24-unit frame (the Chats bubble swings out of the top-left
-   corner), so inside a scope the frame stops clipping them. Nothing at rest reaches past it. */
+/* Leave room for moving parts such as the magnifier pivoting around its handle. */
 [data-icon-motion-scope] svg[class*='lucide'] {
   overflow: visible;
 }

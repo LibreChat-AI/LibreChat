@@ -5,6 +5,7 @@ import {
   PrincipalType,
   PrincipalModel,
   PermissionBits,
+  RetentionMode,
 } from 'librechat-data-provider';
 import type { IAclEntry, IChatProject, IConversation, IGroup, IUser } from '~/types';
 import type { AllMethods } from '~/methods';
@@ -200,6 +201,62 @@ describe('getChatProjectGrant', () => {
       throw new Error('grants down');
     });
     await expect(methods.getChatProjectGrant(viewer, id)).rejects.toThrow('grants down');
+  });
+
+  it('reconciles expired conversations on owner grant reads after RetentionMode.ALL backfill, but not for members', async () => {
+    const t0 = new Date('2026-06-01T00:00:00.000Z');
+    jest.useFakeTimers({
+      now: t0,
+      doNotFake: [
+        'nextTick',
+        'setImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'queueMicrotask',
+      ],
+    });
+    try {
+      const created = await methods.createChatProject(owner, { name: 'Retained' });
+      const id = created._id!.toString();
+      await share(id, VIEW);
+
+      await methods.saveConvo(
+        { userId: owner },
+        { conversationId: 'chat-1', endpoint: 'openAI', chatProjectId: id },
+      );
+
+      // Enabling RetentionMode.ALL backfills expiredAt even when preserveUpdatedAt is true (e.g. pin).
+      await methods.saveConvo(
+        {
+          userId: owner,
+          interfaceConfig: { retentionMode: RetentionMode.ALL, generalChatRetention: 1 },
+        },
+        { conversationId: 'chat-1', pinned: true },
+        { preserveUpdatedAt: true },
+      );
+
+      // Advance past the 1-hour retention deadline and simulate MongoDB TTL removal.
+      jest.setSystemTime(new Date(t0.getTime() + 2 * 60 * 60_000));
+      await Conversation.deleteOne({ user: owner, conversationId: 'chat-1' });
+
+      // A shared member does not trigger owner stats reconciliation.
+      const memberGrant = await methods.getChatProjectGrant(viewer, id);
+      expect(memberGrant?.owner).toBe(false);
+      expect(memberGrant?.project).not.toHaveProperty('nextConversationExpiryAt');
+      const stillStale = await ChatProject.findById(id).lean<IChatProject>();
+      expect(stillStale?.conversationCount).toBe(1);
+
+      // The owner's grant read reconciles the stale count to 0.
+      const ownerGrant = await methods.getChatProjectGrant({ id: owner }, id);
+      expect(ownerGrant?.owner).toBe(true);
+      expect(ownerGrant?.project.conversationCount).toBe(0);
+      expect(ownerGrant?.project.lastConversationId).toBeNull();
+      expect(ownerGrant?.project).not.toHaveProperty('nextConversationExpiryAt');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

@@ -172,11 +172,6 @@ function FileContext({
           Wrapper={({ children }) => <div className="flex flex-wrap gap-2">{children}</div>}
         />
       )}
-      {!agent_id && (
-        <p className="text-text-secondary text-2xs leading-snug">
-          {localize('com_agents_file_context_disabled')}
-        </p>
-      )}
       <input
         multiple={true}
         type="file"

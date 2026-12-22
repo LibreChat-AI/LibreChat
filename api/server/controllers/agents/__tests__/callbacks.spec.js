@@ -6,6 +6,7 @@ jest.mock('nanoid', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  getReplacer: jest.requireActual('@librechat/api').getReplacer,
   collectGoogleThoughtSignatures: (...args) =>
     jest.requireActual('@librechat/api').collectGoogleThoughtSignatures(...args),
   captureResponseAccountingUsage: (...args) =>
@@ -804,7 +805,7 @@ describe('createToolEndCallback', () => {
       await Promise.all(artifactPromises);
       expect(saveBase64Image).toHaveBeenCalledWith(
         'data:image/png;base64,original',
-        expect.objectContaining({ req, endpoint: 'anthropic' }),
+        expect.objectContaining({ req, endpoint: 'anthropic', toolName: 'flux' }),
       );
       expect(artifact.content).toBe(content);
     },
@@ -934,6 +935,10 @@ describe('createToolEndCallback', () => {
         messageId: 'run-mcp',
         conversationId: 'thread-mcp',
       });
+      expect(saveBase64Image).toHaveBeenCalledWith(
+        'data:image/png;base64,image',
+        expect.objectContaining({ toolName: 'download_mcp_docs' }),
+      );
       expect(settled[1]).toMatchObject({ file_id: 'img-1' });
     },
   );

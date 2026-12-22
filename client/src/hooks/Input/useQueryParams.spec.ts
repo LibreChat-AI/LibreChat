@@ -58,7 +58,13 @@ jest.mock('~/hooks/Conversations/useDefaultConvo', () => ({
 }));
 
 jest.mock('~/hooks/AuthContext', () => ({
+  AuthContext: { _currentValue: undefined },
   useAuthContext: jest.fn(),
+}));
+
+jest.mock('~/hooks/Roles/useHasAccess', () => ({
+  __esModule: true,
+  default: jest.fn(() => false),
 }));
 
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({
@@ -90,6 +96,11 @@ jest.mock('~/data-provider', () => {
       data: null,
       isLoading: false,
       error: null,
+    })),
+    useMCPServersQuery: jest.fn(() => ({
+      data: undefined,
+      isLoading: false,
+      isError: false,
     })),
     useListAgentsQuery: jest.fn(() => ({
       data: null,

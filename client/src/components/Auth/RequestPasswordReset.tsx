@@ -3,13 +3,14 @@ import { Mail } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { useOutletContext } from 'react-router-dom';
 import { loginPage } from 'librechat-data-provider';
+import { FieldMessage, Spinner, Button, Alert } from '@librechat/client';
 import { useRequestPasswordResetMutation } from 'librechat-data-provider/react-query';
-import { FieldMessage, Spinner, Button, Alert, Input, floatingLabel } from '@librechat/client';
 import type { TRequestPasswordReset } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import { AUTH_EMAIL_MAX_LENGTH } from '~/utils/email';
 import AuthStatus, { AuthLink } from './Status';
 import { useLocalize } from '~/hooks';
+import AuthField from './AuthField';
 
 function RequestPasswordReset() {
   const localize = useLocalize();
@@ -71,37 +72,30 @@ function RequestPasswordReset() {
       onSubmit={handleSubmit(onSubmit)}
     >
       <div className="w-full">
-        <div className="relative">
-          <Input
-            colorTransition
-            type="email"
-            id="email"
-            autoComplete="off"
-            aria-label={localize('com_auth_email')}
-            {...register('email', {
-              required: localize('com_auth_email_required'),
-              minLength: {
-                value: 3,
-                message: localize('com_auth_email_min_length'),
-              },
-              maxLength: {
-                value: AUTH_EMAIL_MAX_LENGTH,
-                message: localize('com_auth_email_max_length_limit', { 0: AUTH_EMAIL_MAX_LENGTH }),
-              },
-              pattern: {
-                value: /\S+@\S+\.\S+/,
-                message: localize('com_auth_email_pattern'),
-              },
-            })}
-            aria-invalid={!!errors.email}
-            aria-describedby={errors.email ? 'email-error' : undefined}
-            variant="floating"
-            placeholder=" "
-          />
-          <label htmlFor="email" className={floatingLabel}>
-            {localize('com_auth_email_address')}
-          </label>
-        </div>
+        <AuthField
+          type="email"
+          id="email"
+          autoComplete="email"
+          aria-label={localize('com_auth_email')}
+          {...register('email', {
+            required: localize('com_auth_email_required'),
+            minLength: {
+              value: 3,
+              message: localize('com_auth_email_min_length'),
+            },
+            maxLength: {
+              value: AUTH_EMAIL_MAX_LENGTH,
+              message: localize('com_auth_email_max_length_limit', { 0: AUTH_EMAIL_MAX_LENGTH }),
+            },
+            pattern: {
+              value: /\S+@\S+\.\S+/,
+              message: localize('com_auth_email_pattern'),
+            },
+          })}
+          aria-invalid={!!errors.email}
+          aria-describedby={errors.email ? 'email-error' : undefined}
+          label={localize('com_auth_email_address')}
+        />
         <FieldMessage id="email-error" message={errors.email?.message} className="mt-1" />
       </div>
       <Button

@@ -288,6 +288,11 @@ export type { MarkdownErrorBoundaryProps } from './components/markdown/Boundary'
 export type { ImageProps } from './components/parts/Image';
 export { default as PendingSkillCall } from './components/parts/PendingSkillCall';
 export { default as ToolCallLimitNotice } from './components/parts/ToolCallLimitNotice';
+export {
+  default as ContentFilterNotice,
+  isContentFilteredMessage,
+  isContentFilterFinishReason,
+} from './components/parts/ContentFilterNotice';
 export { default as ToolCall } from './components/parts/ToolCall';
 export type { ToolCallProps } from './components/parts/ToolCall';
 export { default as ProgressText } from './components/parts/ProgressText';

@@ -1620,3 +1620,333 @@ describe('files an editor adds', () => {
     expect(projectFileRefs(project!)).toEqual([{ file_id: 'same-id', user: owner }]);
   });
 });
+
+describe('reconciling stale project stats after conversation TTL expiry', () => {
+  const owner = 'retention-owner';
+  const FAKE_DATE_ONLY: Parameters<typeof jest.useFakeTimers>[0] = {
+    doNotFake: [
+      'nextTick',
+      'setImmediate',
+      'setTimeout',
+      'clearTimeout',
+      'setInterval',
+      'clearInterval',
+      'queueMicrotask',
+    ],
+  };
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('reconciles counts on read after conversations expire or are removed by TTL without scanning before expiry', async () => {
+    const t0 = new Date('2026-06-01T00:00:00.000Z');
+    const t1 = new Date('2026-06-01T01:00:00.000Z');
+    const t2 = new Date('2026-06-01T02:00:00.000Z');
+    jest.useFakeTimers({ ...FAKE_DATE_ONLY, now: t0 });
+
+    const created = await methods.createChatProject(owner, { name: 'Retention Project' });
+    const projectId = created._id!.toString();
+    expect(created).not.toHaveProperty('nextConversationExpiryAt');
+
+    await Conversation.collection.insertMany([
+      {
+        conversationId: 'perm-1',
+        title: 'Permanent',
+        user: owner,
+        endpoint: 'openAI',
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: t0,
+        updatedAt: t0,
+      },
+      {
+        conversationId: 'exp-1',
+        title: 'Expiring First',
+        user: owner,
+        endpoint: 'openAI',
+        isTemporary: false,
+        expiredAt: t1,
+        createdAt: new Date(t0.getTime() + 60_000),
+        updatedAt: new Date(t0.getTime() + 60_000),
+      },
+      {
+        conversationId: 'exp-2',
+        title: 'Expiring Second',
+        user: owner,
+        endpoint: 'openAI',
+        isTemporary: false,
+        expiredAt: t2,
+        createdAt: new Date(t0.getTime() + 120_000),
+        updatedAt: new Date(t0.getTime() + 120_000),
+      },
+    ]);
+
+    for (const convoId of ['perm-1', 'exp-1', 'exp-2']) {
+      await methods.assignConversationToProject(owner, convoId, projectId);
+    }
+
+    const beforeExpiry = await ChatProject.findById(projectId).lean<IChatProject>();
+    const countSpy = jest.spyOn(Conversation, 'countDocuments');
+
+    // Before the first expiry: reads stay accurate and do not recount.
+    jest.setSystemTime(new Date(t0.getTime() + 30 * 60_000));
+    const readEarly = await methods.getOwnedChatProject(owner, projectId);
+    const listEarly = await methods.listChatProjects(owner);
+    expect(readEarly?.conversationCount).toBe(3);
+    expect(readEarly?.lastConversationId).toBe('exp-2');
+    expect(readEarly).not.toHaveProperty('nextConversationExpiryAt');
+    expect(listEarly.projects[0]?.conversationCount).toBe(3);
+    expect(listEarly.projects[0]).not.toHaveProperty('nextConversationExpiryAt');
+    expect(countSpy).not.toHaveBeenCalled();
+
+    // Past t1 (exp-1 expired but not yet deleted by MongoDB TTL): reconciles once and preserves updatedAt.
+    jest.setSystemTime(new Date(t1.getTime() + 60_000));
+    const afterFirstExpiry = await methods.getOwnedChatProject(owner, projectId);
+    expect(afterFirstExpiry?.conversationCount).toBe(2);
+    expect(afterFirstExpiry?.lastConversationId).toBe('exp-2');
+    expect(afterFirstExpiry?.updatedAt).toEqual(beforeExpiry?.updatedAt);
+
+    // Steady state between t1 and t2: watermark moved to t2, so no recount happens.
+    countSpy.mockClear();
+    jest.setSystemTime(new Date(t1.getTime() + 30 * 60_000));
+    const steadyRead = await methods.getOwnedChatProject(owner, projectId);
+    expect(steadyRead?.conversationCount).toBe(2);
+    expect(countSpy).not.toHaveBeenCalled();
+
+    // Past t2 and MongoDB TTL removes expired rows directly: listChatProjects reconciles to the remaining chat.
+    jest.setSystemTime(new Date(t2.getTime() + 60_000));
+    await Conversation.deleteMany({ conversationId: { $in: ['exp-1', 'exp-2'] } });
+
+    const listAfterTtl = await methods.listChatProjects(owner);
+    expect(listAfterTtl.projects[0]).toMatchObject({
+      conversationCount: 1,
+      lastConversationId: 'perm-1',
+      lastConversationAt: t0,
+    });
+    expect(listAfterTtl.projects[0]).not.toHaveProperty('nextConversationExpiryAt');
+
+    // No expiring chats remain: watermark is null, so later reads do not recount.
+    countSpy.mockClear();
+    const afterReconcile = await methods.getOwnedChatProject(owner, projectId);
+    expect(afterReconcile?.conversationCount).toBe(1);
+    expect(afterReconcile?.updatedAt).toEqual(beforeExpiry?.updatedAt);
+    expect(countSpy).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a legacy project without an expiry watermark once on read', async () => {
+    const keptAt = new Date('2026-09-25T08:33:28.000Z');
+    const staleAt = new Date('2026-12-10T10:00:00.000Z');
+    const { insertedId } = await ChatProject.collection.insertOne({
+      name: 'PESSOAL IA',
+      user: owner,
+      conversationCount: 16,
+      lastConversationAt: staleAt,
+      lastConversationId: 'ttl-deleted-chat-16',
+      createdAt: keptAt,
+      updatedAt: staleAt,
+    });
+    const projectId = insertedId.toString();
+
+    await Conversation.collection.insertMany([
+      {
+        conversationId: 'kept-1',
+        title: 'Bom Dia Greeting',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: projectId,
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: new Date('2026-09-25T08:32:13.000Z'),
+        updatedAt: new Date('2026-09-25T08:32:13.000Z'),
+      },
+      {
+        conversationId: 'kept-2',
+        title: 'Fluxo de Caixa Pessoal',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: projectId,
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: keptAt,
+        updatedAt: keptAt,
+      },
+    ]);
+
+    const reconciled = await methods.getOwnedChatProject(owner, projectId);
+    expect(reconciled).toMatchObject({
+      conversationCount: 2,
+      lastConversationId: 'kept-2',
+      lastConversationAt: keptAt,
+      updatedAt: staleAt,
+    });
+
+    const countSpy = jest.spyOn(Conversation, 'countDocuments');
+    const secondRead = await methods.getOwnedChatProject(owner, projectId);
+    expect(secondRead?.conversationCount).toBe(2);
+    expect(countSpy).not.toHaveBeenCalled();
+  });
+
+  it('maintains global lastConversationAt order and pagination across more than three pages of stale projects', async () => {
+    const activeOld = new Date('2026-05-01T00:00:00.000Z');
+    const activeNew = new Date('2026-05-02T00:00:00.000Z');
+    const expiredAt = new Date('2026-05-10T00:00:00.000Z');
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    jest.useFakeTimers({ ...FAKE_DATE_ONLY, now });
+
+    const freshA = await methods.createChatProject(owner, { name: 'Active Newer' });
+    const freshB = await methods.createChatProject(owner, { name: 'Active Older' });
+    await Conversation.collection.insertMany([
+      {
+        conversationId: 'active-a',
+        title: 'A',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: freshA._id!.toString(),
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: activeNew,
+        updatedAt: activeNew,
+      },
+      {
+        conversationId: 'active-b',
+        title: 'B',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: freshB._id!.toString(),
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: activeOld,
+        updatedAt: activeOld,
+      },
+    ]);
+    await refreshChatProjectStatsForUser(mongoose, owner, freshA._id!.toString());
+    await refreshChatProjectStatsForUser(mongoose, owner, freshB._id!.toString());
+
+    // Seven projects whose chats were deleted by TTL, with newer stale timestamps than the active pair.
+    for (let i = 1; i <= 7; i++) {
+      const stale = await methods.createChatProject(owner, { name: `Expired ${i}` });
+      await ChatProject.updateOne(
+        { _id: stale._id },
+        {
+          $set: {
+            conversationCount: 1,
+            lastConversationAt: new Date(`2026-05-2${i}T00:00:00.000Z`),
+            lastConversationId: `gone-${i}`,
+            nextConversationExpiryAt: expiredAt,
+          },
+        },
+      );
+    }
+
+    const collected: IChatProject[] = [];
+    let cursor: string | null | undefined = null;
+    do {
+      const page = await methods.listChatProjects(owner, {
+        sortBy: 'lastConversationAt',
+        sortDirection: 'desc',
+        limit: 2,
+        cursor,
+      });
+      collected.push(...page.projects);
+      cursor = page.nextCursor;
+    } while (cursor);
+
+    expect(collected).toHaveLength(9);
+    expect(new Set(collected.map((project) => project._id!.toString())).size).toBe(9);
+    expect(collected.slice(0, 2).map((project) => project.name)).toEqual([
+      'Active Newer',
+      'Active Older',
+    ]);
+    expect(collected.slice(2).every((project) => project.conversationCount === 0)).toBe(true);
+    expect(collected.slice(2).every((project) => project.lastConversationAt == null)).toBe(true);
+  });
+
+  it('reconciles later stale projects before ascending lastConversationAt pagination so none are skipped', async () => {
+    const activeOld = new Date('2026-05-01T00:00:00.000Z');
+    const activeMid = new Date('2026-05-02T00:00:00.000Z');
+    const expiredAt = new Date('2026-05-10T00:00:00.000Z');
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    jest.useFakeTimers({ ...FAKE_DATE_ONLY, now });
+
+    const freshA = await methods.createChatProject(owner, { name: 'Active First' });
+    const freshB = await methods.createChatProject(owner, { name: 'Active Second' });
+    const staleLate = await methods.createChatProject(owner, { name: 'Expired Later' });
+    await Conversation.collection.insertMany([
+      {
+        conversationId: 'asc-a',
+        title: 'A',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: freshA._id!.toString(),
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: activeOld,
+        updatedAt: activeOld,
+      },
+      {
+        conversationId: 'asc-b',
+        title: 'B',
+        user: owner,
+        endpoint: 'openAI',
+        chatProjectId: freshB._id!.toString(),
+        isTemporary: false,
+        expiredAt: null,
+        createdAt: activeMid,
+        updatedAt: activeMid,
+      },
+    ]);
+    await refreshChatProjectStatsForUser(mongoose, owner, freshA._id!.toString());
+    await refreshChatProjectStatsForUser(mongoose, owner, freshB._id!.toString());
+    await ChatProject.updateOne(
+      { _id: staleLate._id },
+      {
+        $set: {
+          conversationCount: 1,
+          lastConversationAt: new Date('2026-05-20T00:00:00.000Z'),
+          lastConversationId: 'gone-asc',
+          nextConversationExpiryAt: expiredAt,
+        },
+      },
+    );
+
+    const collected: IChatProject[] = [];
+    let cursor: string | null | undefined = null;
+    do {
+      const page = await methods.listChatProjects(owner, {
+        sortBy: 'lastConversationAt',
+        sortDirection: 'asc',
+        limit: 1,
+        cursor,
+      });
+      collected.push(...page.projects);
+      cursor = page.nextCursor;
+    } while (cursor);
+
+    expect(collected.map((project) => project.name)).toEqual([
+      'Expired Later',
+      'Active First',
+      'Active Second',
+    ]);
+    expect(collected[0]).toMatchObject({ conversationCount: 0, lastConversationAt: null });
+  });
+
+  it('propagates database errors during read reconciliation instead of returning stale counts', async () => {
+    const project = await methods.createChatProject(owner, { name: 'DB Down' });
+    const projectId = project._id!.toString();
+    await ChatProject.updateOne(
+      { _id: project._id },
+      {
+        $set: {
+          conversationCount: 5,
+          nextConversationExpiryAt: new Date(Date.now() - 60_000),
+        },
+      },
+    );
+
+    jest.spyOn(Conversation, 'countDocuments').mockRejectedValueOnce(new Error('db unavailable'));
+
+    await expect(methods.getOwnedChatProject(owner, projectId)).rejects.toThrow('db unavailable');
+  });
+});

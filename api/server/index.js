@@ -67,7 +67,7 @@ const {
   mountImages,
   requestContextMiddleware,
   registerShutdownTask,
-  runStartupCleanup,
+  runFailureShutdown,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -96,11 +96,13 @@ const {
   warnOnUnreachableDeliveryPaths,
   createSdkModelHost,
   createSdkFileHost,
+  createEntraGroupFilter,
   createRequestSanitizer,
   reportEndpointOverrides,
   getAgentCheckpointer,
   parseTrustedProxyHops,
   publicPageHeaders,
+  createAzureReplacer,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -269,6 +271,7 @@ const startServer = async () => {
 
   app.disable('x-powered-by');
   app.set('trust proxy', trustedProxy);
+  app.set('json replacer', createAzureReplacer(process.env));
 
   /* Registered ahead of every route so health checks carry the headers too. */
   const securityHeaders = createSecurityHeaders();
@@ -367,6 +370,7 @@ const startServer = async () => {
     }),
     { priority: 50 },
   );
+  app.locals.entraGroupFilter = createEntraGroupFilter(appConfig?.registration?.entraGroupIds);
   app.locals.sdkFileHost = createSdkFileHost(appConfig?.endpoints?.agents?.sdkHostFiles);
   app.locals.sdkModelHost = createSdkModelHost(appConfig?.endpoints?.agents?.sdkHostModels);
   await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
@@ -684,7 +688,12 @@ const startServer = async () => {
   const server = app.listen(port, host, async (err) => {
     if (err) {
       logger.error('Failed to start server:', err);
+      await runFailureShutdown({
+        server,
+        fallbackCleanup: [closeArtifactChecker, closeFavorites],
+      });
       process.exit(1);
+      return;
     }
 
     if (host === '0.0.0.0') {
@@ -769,6 +778,10 @@ const startServer = async () => {
     } catch (initErr) {
       serverReady = false;
       logger.error('Post-listen initialization failed:', initErr);
+      await runFailureShutdown({
+        server,
+        fallbackCleanup: [closeArtifactChecker, closeFavorites],
+      });
       process.exit(1);
     }
   });
@@ -793,8 +806,10 @@ const startServer = async () => {
  * `experimental.js`.
  */
 startServer().catch(async (err) => {
-  await runStartupCleanup([closeArtifactChecker, closeFavorites]);
   logger.error('Failed to start server:', err);
+  await runFailureShutdown({
+    fallbackCleanup: [closeArtifactChecker, closeFavorites],
+  });
   process.exit(1);
 });
 

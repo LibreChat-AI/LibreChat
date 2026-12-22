@@ -1992,11 +1992,22 @@ describe('Cyber direct endpoint summary routing', () => {
 describe('Cyber summary target shaping', () => {
   it.each([
     { sourceModel: 'gpt-6-sol', baseURL: undefined, endpoint: EModelEndpoint.openAI },
+    {
+      sourceModel: 'gpt-6-sol',
+      baseURL: 'https://api.openai.com/v1',
+      endpoint: EModelEndpoint.openAI,
+    },
     { sourceModel: 'gpt-4.1-mini', baseURL: undefined, endpoint: EModelEndpoint.openAI },
     { sourceModel: 'gpt-6-sol', baseURL: 'https://api.openai.com/v1', endpoint: 'Daybreak' },
   ])(
     'shapes a Cyber summary while preserving $sourceModel transport',
     async ({ sourceModel, baseURL, endpoint }) => {
+      if (baseURL) {
+        jest.replaceProperty(process, 'env', {
+          ...process.env,
+          OPENAI_API_BASE: 'https://gateway.example/v1',
+        });
+      }
       const user = { id: 'summary-user', tenantId: 'summary-tenant' } as IUser;
       const { llmConfig, configOptions } = getOpenAIConfig(
         'resolved-user-key',
@@ -2009,7 +2020,7 @@ describe('Cyber summary target shaping', () => {
         },
         endpoint,
       );
-      const before = { ...llmConfig.modelKwargs };
+      const before = llmConfig.modelKwargs && { ...llmConfig.modelKwargs };
       const agents = await callAndCapture({
         agents: [
           makeReasoningAgent({
@@ -2038,8 +2049,12 @@ describe('Cyber summary target shaping', () => {
         model: 'gpt-6-cyber',
         access_programs: { cyber: 'daybreak_red' },
         safety_identifier: expect.stringMatching(/^[a-f0-9]{64}$/),
-        prompt_cache_options: { ttl: '12h' },
       });
+      if (sourceModel === 'gpt-6-sol' && endpoint === EModelEndpoint.openAI) {
+        expect(requests[0].body.prompt_cache_options).toEqual({ ttl: '12h' });
+      } else {
+        expect(requests[0].body).not.toHaveProperty('prompt_cache_options');
+      }
       expect(requests[0].body).not.toHaveProperty('reasoning');
       expect(llmConfig.modelKwargs).toEqual(before);
       expect((agents[0].clientOptions as Record<string, unknown>).modelKwargs).toEqual(before);
@@ -2703,6 +2718,7 @@ describe('Azure deployment alias', () => {
       {
         modelOptions: { model: 'gpt-5.6' },
         promptCacheKeyEnabled: true,
+        addParams: { prompt_cache_options: { ttl: '12h' } },
       },
       EModelEndpoint.openAI,
     );
@@ -2723,6 +2739,8 @@ describe('Azure deployment alias', () => {
     const parameters = summaryConfig.parameters as Record<string, unknown>;
     /** The key names the agent's stable prefix, which a summary request does not send. */
     expect(parameters).toHaveProperty('promptCacheKey', undefined);
+    expect(llmConfig.modelKwargs?.prompt_cache_options).toEqual({ ttl: '12h' });
+    expect(parameters).toHaveProperty('modelKwargs.prompt_cache_options', undefined);
   });
 
   it('keeps the deployment alias when the summarizer runs the agent model', async () => {
@@ -5477,6 +5495,21 @@ describe('Langfuse run config', () => {
       },
       librechatTraceAttributes: exportTelemetry('central_only', 'fanout_disabled'),
     });
+  });
+
+  it.each([
+    { scope: undefined, id: 'ephemeral_abc', traced: true },
+    { scope: 'all', id: 'ephemeral_abc', traced: true },
+    { scope: 'agents', id: 'ephemeral_abc', traced: false },
+    { scope: 'agents', id: 'agent_abc123', traced: true },
+  ])('traces $id under scope $scope: $traced', async ({ scope, id, traced }) => {
+    process.env.LANGFUSE_PUBLIC_KEY = 'pk-central';
+    process.env.LANGFUSE_SECRET_KEY = 'sk-central';
+    const { langfuse } = await callAndCaptureRunConfig({
+      overrides: { id },
+      appConfig: { langfuse: { trace: { scope } } } as AppConfig,
+    });
+    expect(langfuse).toMatchObject(traced ? { publicKey: 'pk-central' } : { enabled: false });
   });
 
   it('adds tenant Langfuse credentials from tenant-scoped app config', async () => {

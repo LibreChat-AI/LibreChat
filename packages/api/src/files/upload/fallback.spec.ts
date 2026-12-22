@@ -5,10 +5,12 @@ import type { FiltersConfig } from 'librechat-data-provider';
 import type { UploadFallbackTextExtractors } from './fallback';
 import type { ServerRequest } from '~/types';
 import {
+  UPLOAD_FALLBACK_WARNINGS,
   UPLOAD_FALLBACK_TEXT_PLANS,
   getUploadFallbackTextPlan,
   resolveUploadFallbackText,
 } from './fallback';
+import { SpreadsheetLimitError } from '~/files/documents/workbook';
 import { MAX_STORED_EXTRACTED_TEXT_BYTES } from '~/files/extract';
 import { parseDocument } from '~/files/documents/crud';
 import { parseTextNative } from '~/files/text';
@@ -241,5 +243,144 @@ describe('resolveUploadFallbackText', () => {
         filters,
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it('invokes onWarning only when extraction fails, leaving successful and skipped routes silent', async () => {
+    const onWarning = jest.fn();
+
+    await expect(
+      resolveUploadFallbackText({
+        ...route,
+        file: csvUpload('ok.csv', 'a,b\n1,2'),
+        fileId: 'file-ok',
+        onWarning,
+      }),
+    ).resolves.toBe('a,b\n1,2');
+    await expect(
+      resolveUploadFallbackText({
+        ...route,
+        isMessageAttachment: false,
+        file: csvUpload('agent-only.csv', ''),
+        fileId: 'file-agent',
+        onWarning,
+      }),
+    ).resolves.toBeUndefined();
+    expect(onWarning).not.toHaveBeenCalled();
+
+    const cases: Array<{
+      name: string;
+      expected: string;
+      run: () => Promise<string | undefined>;
+    }> = [
+      {
+        name: 'empty text',
+        expected: UPLOAD_FALLBACK_WARNINGS.empty,
+        run: () =>
+          resolveUploadFallbackText({
+            ...route,
+            file: csvUpload('blank.csv', '  \n '),
+            fileId: 'file-blank',
+            onWarning,
+          }),
+      },
+      {
+        name: 'scanned document',
+        expected: UPLOAD_FALLBACK_WARNINGS.empty,
+        run: () =>
+          resolveUploadFallbackText({
+            ...route,
+            file: { ...csvUpload('scan.pdf', ''), mimetype: 'application/pdf' },
+            fileId: 'file-scan',
+            extractors: {
+              parseDocument: async () => {
+                throw new Error('No text found in document');
+              },
+              parseTextNative,
+            },
+            onWarning,
+          }),
+      },
+      {
+        name: 'parser size limit',
+        expected: UPLOAD_FALLBACK_WARNINGS.parserLimit,
+        run: () =>
+          resolveUploadFallbackText({
+            ...route,
+            file: { ...csvUpload('big.pdf', ''), mimetype: 'application/pdf' },
+            fileId: 'file-big',
+            extractors: {
+              parseDocument: async () => {
+                throw new Error('File "big.pdf" exceeds the 15MB document parser limit (18MB).');
+              },
+              parseTextNative,
+            },
+            onWarning,
+          }),
+      },
+      {
+        name: 'spreadsheet limit error',
+        expected: UPLOAD_FALLBACK_WARNINGS.parserLimit,
+        run: () =>
+          resolveUploadFallbackText({
+            ...route,
+            file: { ...csvUpload('huge.xlsx', ''), mimetype: XLSX_MIME },
+            fileId: 'file-xlsx',
+            extractors: {
+              parseDocument: async () => {
+                throw new SpreadsheetLimitError();
+              },
+              parseTextNative,
+            },
+            onWarning,
+          }),
+      },
+      {
+        name: 'storage limit',
+        expected: UPLOAD_FALLBACK_WARNINGS.storageLimit,
+        run: () =>
+          resolveUploadFallbackText({
+            ...route,
+            file: csvUpload('huge.csv', 'a'),
+            fileId: 'file-storage',
+            extractors: {
+              parseDocument,
+              parseTextNative: async () => ({
+                text: 'a'.repeat(MAX_STORED_EXTRACTED_TEXT_BYTES + 1),
+              }),
+            },
+            onWarning,
+          }),
+      },
+      {
+        name: 'content policy',
+        expected: UPLOAD_FALLBACK_WARNINGS.contentPolicy,
+        run: () =>
+          resolveUploadFallbackText({
+            ...route,
+            file: csvUpload('flagged.csv', 'token,PRIVATE-SECRET'),
+            fileId: 'file-policy',
+            filters: privateTokenFilters,
+            onWarning,
+          }),
+      },
+      {
+        name: 'generic extraction failure',
+        expected: UPLOAD_FALLBACK_WARNINGS.failed,
+        run: () =>
+          resolveUploadFallbackText({
+            ...route,
+            file: csvUpload('missing.csv'),
+            fileId: 'file-missing',
+            onWarning,
+          }),
+      },
+    ];
+
+    for (const testCase of cases) {
+      onWarning.mockClear();
+      await expect(testCase.run()).resolves.toBeUndefined();
+      expect(onWarning).toHaveBeenCalledTimes(1);
+      expect(onWarning).toHaveBeenCalledWith(testCase.expected);
+    }
   });
 });

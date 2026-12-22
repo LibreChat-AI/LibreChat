@@ -14,8 +14,8 @@ import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys } from 'librechat-data-provider';
+import { ChevronDown, Ellipsis, Pencil, Trash2, Users } from 'lucide-react';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
-import { ChevronDown, Ellipsis, FolderPlus, Pencil, Trash2, Users } from 'lucide-react';
 import {
   Button,
   EmptyState,
@@ -42,16 +42,14 @@ import {
   useConversationsInfiniteQuery,
 } from '~/data-provider';
 import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
-import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
 import { formatSharedBy, getProjectErrorStatus } from '~/components/Projects/format';
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import ProjectSettingsDialog from '~/components/Projects/ProjectSettingsDialog';
-import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
-import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { ProjectIcon } from '~/components/Projects/icon';
 import { getSessionPrincipal } from '~/utils/session';
 import { withBasePath } from '~/utils/redirect';
@@ -476,13 +474,12 @@ const ProjectItem = memo(
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => setExpanded((prev) => !prev)}
             aria-expanded={expanded}
-            data-icon-motion-scope="sidebar"
             aria-label={project.name}
             aria-describedby={shared ? sharedId : undefined}
             className="focus-visible:ring-text-primary flex w-full max-w-full min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 ps-1.5 pe-16 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           >
             <span className="text-text-secondary size-4 shrink-0" aria-hidden="true">
-              <SidebarIcon icon={ProjectIcon} className="size-4" />
+              <ProjectIcon className="size-4" aria-hidden="true" />
             </span>
             <span className="max-w-full min-w-0 truncate wrap-anywhere">{project.name}</span>
             {shared && (
@@ -561,7 +558,7 @@ const ProjectItem = memo(
                   onClick={startChat}
                 >
                   <span className="text-text-primary flex" aria-hidden="true">
-                    <SidebarIcon icon={SectionIcons.newChat} className="h-4 w-4" enabled={false} />
+                    <SectionIcons.newChat className="h-4 w-4" aria-hidden="true" />
                   </span>
                 </a>
               }
@@ -609,12 +606,10 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const askBeforeLeaving = useAskBeforeLeaving();
   const location = useLocation();
   const [isExpanded, setIsExpanded] = useLocalStorage('projectsSectionExpanded', true);
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [dialog, setDialog] = useState<SidebarProjectDialog | null>(null);
   const dialogRef = useRef<SidebarProjectDialog | null>(null);
   dialogRef.current = dialog;
   const sectionToggleRef = useRef<HTMLButtonElement>(null);
-  const { canCreate } = useProjectsAccess();
   const conversation = useRecoilValue(store.conversationByIndex(0));
   const conversationProjectId = conversation?.chatProjectId ?? null;
   /** A project workspace route wins so a leftover conversation scope cannot
@@ -816,45 +811,26 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_projects')}</span>
-          {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
           <span
             aria-hidden="true"
             className={cn(
-              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0',
               isExpanded ? '' : '-rotate-90 rtl:rotate-90',
             )}
           >
-            <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+            <ChevronDown className="h-3 w-3" />
           </span>
         </button>
-        {canCreate && (
-          <TooltipAnchor
-            description={localize('com_ui_new_project')}
-            render={
-              <Button
-                type="button"
-                variant="section-action"
-                size="icon-xs"
-                aria-label={localize('com_ui_new_project')}
-                data-icon-motion-scope="sidebar"
-                onClick={() => setIsCreateOpen(true)}
-              >
-                <SidebarIcon icon={FolderPlus} className="size-4" />
-              </Button>
-            }
-          />
-        )}
         <TooltipAnchor
           description={localize('com_ui_all_projects')}
           render={
             <button
               type="button"
               aria-label={localize('com_ui_all_projects')}
-              data-icon-motion-scope="sidebar"
               className={iconButtonClassName}
               onClick={openProjects}
             >
-              <SidebarIcon icon={ProjectIcon} className="size-4" />
+              <ProjectIcon className="size-4" aria-hidden="true" />
             </button>
           }
         />
@@ -884,19 +860,6 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           triggerRef={dialog.triggerRef}
           fallbackTriggerRef={dialog.menuTriggerRef}
           deletedFallbackRef={sectionToggleRef}
-        />
-      )}
-
-      {canCreate && (
-        <ProjectCreateDialog
-          open={isCreateOpen}
-          onOpenChange={setIsCreateOpen}
-          onCreated={(project) =>
-            askBeforeLeaving(() => {
-              navigate(projectPath(project._id));
-              toggleNav();
-            })
-          }
         />
       )}
     </div>

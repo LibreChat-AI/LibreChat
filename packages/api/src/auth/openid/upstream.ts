@@ -1,3 +1,4 @@
+import type { Agent } from 'librechat-data-provider';
 import type { UpstreamTokenProvider } from '~/mcp/oauth/obo';
 
 /**
@@ -10,6 +11,7 @@ const UPSTREAM: unique symbol = Symbol.for('librechat.openid.upstream');
 interface UpstreamSource {
   readonly userId: string;
   readonly provide: UpstreamTokenProvider;
+  readonly prepare?: (agent: Agent) => Promise<void>;
 }
 
 interface UpstreamCarrier {
@@ -21,17 +23,25 @@ export function bindUpstreamTokens(
   req: object,
   userId: string,
   provide: UpstreamTokenProvider,
+  prepare?: UpstreamSource['prepare'],
 ): void {
-  Object.assign(req, { [UPSTREAM]: Object.freeze({ userId, provide }) });
+  Object.assign(req, { [UPSTREAM]: Object.freeze({ userId, provide, prepare }) });
 }
 
 /** The source bound to this request, and only for the user it was bound for. */
+export function readUpstreamSource(
+  req: UpstreamCarrier | object | null | undefined,
+  user: { id?: string; _id?: unknown } | null | undefined,
+): UpstreamSource | undefined {
+  const source: UpstreamSource | undefined =
+    req != null && UPSTREAM in req ? req[UPSTREAM] : undefined;
+  if (!source || !user) return undefined;
+  return String(user._id ?? user.id) === source.userId ? source : undefined;
+}
+
 export function readUpstreamTokens(
   req: UpstreamCarrier | object | null | undefined,
   user: { id?: string; _id?: unknown } | null | undefined,
 ): UpstreamTokenProvider | undefined {
-  const source: UpstreamSource | undefined =
-    req != null && UPSTREAM in req ? req[UPSTREAM] : undefined;
-  if (!source || !user) return undefined;
-  return String(user._id ?? user.id) === source.userId ? source.provide : undefined;
+  return readUpstreamSource(req, user)?.provide;
 }

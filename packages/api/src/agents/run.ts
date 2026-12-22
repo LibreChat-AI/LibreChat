@@ -117,6 +117,7 @@ import {
   limitsSamplingToNoEffort,
   getOpenAILLMConfig,
   isNativeCyberRequest,
+  supportsCacheLifetime,
   resolveReasoningParams,
   applyReasoningOnlyConstraints,
 } from '~/endpoints/openai/llm';
@@ -1008,11 +1009,11 @@ function expandSummarizationTransport(
 }
 
 /** The base URL and API key a summarization target's own parameters set, which replace the resolved ones. */
-function summarizationTransportOverrides(parameters: SummarizationConfig['parameters']): {
+function summarizationTransportOverrides(parameters?: Record<string, unknown>): {
   baseURL?: string;
   apiKey?: string;
 } {
-  const configuration = (parameters as Record<string, unknown> | undefined)?.configuration;
+  const configuration = parameters?.configuration;
   const configurationBaseURL =
     isPlainObject(configuration) && typeof configuration.baseURL === 'string'
       ? configuration.baseURL
@@ -1882,6 +1883,24 @@ function shapeSummarizationConfig(
       ...kwargs
     } = effectiveKwargs;
     parameters = { ...parameters, modelKwargs: kwargs };
+  }
+
+  // Same-provider summaries can inherit the agent's kwargs while changing model or transport.
+  if (
+    effectiveKwargs?.prompt_cache_options != null &&
+    (agentEndpoint !== EModelEndpoint.openAI ||
+      targetsAzure ||
+      clientOverrides != null ||
+      (parameters?.useResponsesApi ?? inheritedParameters?.useResponsesApi) !== true ||
+      !supportsCacheLifetime(
+        model,
+        transportOverrides.baseURL ?? summarizationTransportOverrides(inheritedParameters).baseURL,
+      ))
+  ) {
+    const kwargs = isPlainObject(parameters?.modelKwargs)
+      ? parameters.modelKwargs
+      : effectiveKwargs;
+    parameters = { ...parameters, modelKwargs: { ...kwargs, prompt_cache_options: undefined } };
   }
 
   /**
@@ -3480,7 +3499,16 @@ export async function createRun({
      */
     const conversationBlock =
       stableContext && !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
-    const assembled = assembleSystemPrompt(agent, { stableContext, conversationBlock });
+    /** Azure's wire model can be a deployment alias. Match the configured model there. */
+    const cacheModel = agent.endpoint === EModelEndpoint.azureOpenAI ? agent.model : selfModel;
+    const assembled = assembleSystemPrompt(agent, {
+      stableContext,
+      conversationBlock,
+      staticFirst:
+        cacheOptions.firstPartyEndpoint === true &&
+        cacheOptions.promptCacheKeyEnabled === true &&
+        /^gpt-5\.6(?:-(?:sol|terra|luna|cyber))?(?:-\d{4}-\d{2}-\d{2})?$/.test(cacheModel ?? ''),
+    });
     const conversationInstructions = assembled.conversation_instructions;
     let systemContent = assembled.instructions;
     if (!isSubagent && grantExecution?.instructions != null) {
@@ -4383,6 +4411,7 @@ export async function createRun({
     langfuse: buildLangfuseConfig({
       appConfig,
       runId: resolvedRunId,
+      agentId: agents[0]?.id,
       tenantId: tenantId ?? user?.tenantId,
       centralTraceExportEnabled,
       isTemporary,

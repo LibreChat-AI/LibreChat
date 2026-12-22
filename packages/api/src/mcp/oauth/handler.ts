@@ -643,6 +643,62 @@ export class MCPOAuthHandler {
     return config?.send_resource_parameter !== false;
   }
 
+  private static shouldSkipOfflineAccessConsentPrompt(config?: MCPOptions['oauth']): boolean {
+    return config?.skip_offline_access_consent_prompt === true;
+  }
+
+  private static readConfiguredPrompts(authorizationEndpoint?: string): string[] {
+    if (!authorizationEndpoint) {
+      return [];
+    }
+    try {
+      return new URL(authorizationEndpoint).searchParams.getAll('prompt');
+    } catch {
+      return [];
+    }
+  }
+
+  private static sameStringSequence(a: string[], b: string[]): boolean {
+    return a.length === b.length && a.every((value, index) => value === b[index]);
+  }
+
+  /**
+   * Prevents `@modelcontextprotocol/sdk`'s `startAuthorization` from duplicating `prompt`
+   * when `scope` includes `offline_access` and the authorization endpoint already declares one,
+   * and omits the SDK-injected `prompt=consent` when `skip_offline_access_consent_prompt` is set.
+   */
+  private static reconcilePromptParameter(
+    authorizationUrl: URL,
+    configuredPrompts: string[],
+    config: MCPOptions['oauth'] | undefined,
+    serverName: string,
+  ): void {
+    if (configuredPrompts.length > 0) {
+      const currentPrompts = authorizationUrl.searchParams.getAll('prompt');
+      if (this.sameStringSequence(currentPrompts, configuredPrompts)) {
+        return;
+      }
+      authorizationUrl.searchParams.delete('prompt');
+      for (const value of configuredPrompts) {
+        authorizationUrl.searchParams.append('prompt', value);
+      }
+      logger.debug(
+        `[MCPOAuth] Preserved configured prompt parameter on authorization URL for ${serverName}`,
+      );
+      return;
+    }
+
+    if (
+      this.shouldSkipOfflineAccessConsentPrompt(config) &&
+      authorizationUrl.searchParams.has('prompt')
+    ) {
+      authorizationUrl.searchParams.delete('prompt');
+      logger.debug(
+        `[MCPOAuth] Removed offline_access prompt parameter from authorization URL for ${serverName}; disabled by skip_offline_access_consent_prompt`,
+      );
+    }
+  }
+
   /**
    * Removes a `resource` parameter that came from the authorization endpoint itself.
    * {@link startAuthorization} copies the endpoint's query string verbatim, so a `resource`
@@ -711,6 +767,37 @@ export class MCPOAuthHandler {
     return (
       (flowMetadata?.sendResourceParameter !== false) === this.shouldSendResourceParameter(config)
     );
+  }
+
+  /**
+   * Whether a pending flow's captured OAuth `prompt` configuration still matches the live config.
+   *
+   * Stored tokens survive changes to these settings, but replaying a pending flow whose
+   * authorization URL was built under the previous `skip_offline_access_consent_prompt` or
+   * `authorization_url` `prompt` query parameters would reissue the failing authorization request.
+   */
+  public static matchesPromptParameterDecision(
+    flowMetadata:
+      | Pick<MCPOAuthFlowMetadata, 'skipOfflineAccessConsentPrompt' | 'metadata'>
+      | undefined,
+    config?: MCPOptions['oauth'],
+  ): boolean {
+    const flowSkipped = flowMetadata?.skipOfflineAccessConsentPrompt === true;
+    if (flowSkipped !== this.shouldSkipOfflineAccessConsentPrompt(config)) {
+      return false;
+    }
+    if (config?.authorization_url && config?.token_url && config?.client_id) {
+      const currentPrompts = this.readConfiguredPrompts(config.authorization_url);
+      const storedEndpoint = flowMetadata?.metadata?.authorization_endpoint;
+      if (!storedEndpoint) {
+        return currentPrompts.length === 0;
+      }
+      const storedPrompts = this.readConfiguredPrompts(storedEndpoint);
+      if (!this.sameStringSequence(storedPrompts, currentPrompts)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static appendResourceParameter(
@@ -1000,6 +1087,9 @@ export class MCPOAuthHandler {
           token_endpoint_auth_method: tokenEndpointAuthMethod,
         };
 
+        const configuredPrompts = this.readConfiguredPrompts(metadata.authorization_endpoint);
+        const skipOfflineAccessConsentPrompt = this.shouldSkipOfflineAccessConsentPrompt(config);
+
         logger.debug(`[MCPOAuth] Starting authorization with pre-configured settings`);
         const { authorizationUrl, codeVerifier } = await startAuthorization(serverUrl, {
           metadata: metadata as unknown as SDKOAuthMetadata,
@@ -1007,6 +1097,8 @@ export class MCPOAuthHandler {
           redirectUrl: redirectUri,
           scope: config.scope,
         });
+
+        this.reconcilePromptParameter(authorizationUrl, configuredPrompts, config, serverName);
 
         /** Add cryptographic state parameter to the authorization URL */
         authorizationUrl.searchParams.set('state', state);
@@ -1047,6 +1139,7 @@ export class MCPOAuthHandler {
           metadata,
           resourceMetadata,
           ...(!sendResourceParameter && { sendResourceParameter: false }),
+          ...(skipOfflineAccessConsentPrompt && { skipOfflineAccessConsentPrompt: true }),
           ...(allowedDomains !== undefined && { allowedDomains }),
           ...(allowedAddresses !== undefined && { allowedAddresses }),
           oauthHeaders,
@@ -1185,8 +1278,10 @@ export class MCPOAuthHandler {
 
       let authorizationUrl: URL;
       let codeVerifier: string;
+      const skipOfflineAccessConsentPrompt = this.shouldSkipOfflineAccessConsentPrompt(config);
 
       try {
+        const configuredPrompts = this.readConfiguredPrompts(metadata.authorization_endpoint);
         logger.debug(`[MCPOAuth] Calling startAuthorization...`);
         const authResult = await startAuthorization(serverUrl, {
           metadata: metadata as unknown as SDKOAuthMetadata,
@@ -1197,6 +1292,8 @@ export class MCPOAuthHandler {
 
         authorizationUrl = authResult.authorizationUrl;
         codeVerifier = authResult.codeVerifier;
+
+        this.reconcilePromptParameter(authorizationUrl, configuredPrompts, config, serverName);
 
         logger.debug(`[MCPOAuth] startAuthorization completed successfully`);
 
@@ -1261,6 +1358,7 @@ export class MCPOAuthHandler {
         metadata,
         resourceMetadata,
         ...(!sendResourceParameter && { sendResourceParameter: false }),
+        ...(skipOfflineAccessConsentPrompt && { skipOfflineAccessConsentPrompt: true }),
         ...(allowedDomains !== undefined && { allowedDomains }),
         ...(allowedAddresses !== undefined && { allowedAddresses }),
         oauthHeaders,

@@ -724,9 +724,10 @@ describe('ToolService - Action Capability Gating', () => {
       expect(callArgs.tools).not.toContain(actionToolName);
     });
 
-    it('dates the web search context by the turn start as upstream without stableContext', async () => {
+    it('puts the local turn date in the web search instructions by default', async () => {
       const capabilities = [AgentCapabilities.tools, AgentCapabilities.web_search];
       const req = createMockReq(capabilities);
+      req.body = { timezone: 'America/Los_Angeles' };
       req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
       req.turnStartedAt = Date.parse('2026-08-31T06:20:00.000Z');
       mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
@@ -738,12 +739,10 @@ describe('ToolService - Action Capability Gating', () => {
         definitionsOnly: true,
       });
 
-      expect(result.dynamicToolContextMap).toMatchInlineSnapshot(`
-        {
-          "web_search": "# \`web_search\` Runtime Context
-        Conversation Date & Time: 2026-08-31T06:20:00.000Z",
-        }
-      `);
+      expect(result.toolContextMap[Tools.web_search]).toContain(
+        'Current Date: 2026-08-30 (Sunday)',
+      );
+      expect(result.dynamicToolContextMap?.[Tools.web_search]).toBeUndefined();
     });
 
     it('dates the web search context by the conversation start with stableContext', async () => {

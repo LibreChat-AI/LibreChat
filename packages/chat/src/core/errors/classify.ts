@@ -45,6 +45,8 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.RESOURCE_RECOVERY_REQUIRED]: 'com_error_resource_recovery_required',
     [ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED]:
       'com_error_stateful_code_environment_not_allowed',
+    [ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE]:
+      'com_error_code_interpreter_spreadsheet_unavailable',
     [ErrorTypes.STREAM_EXPIRED]: 'com_error_stream_expired',
     [ErrorTypes.SUBSCRIPTION_RUN_REFUSED]: 'com_error_subscription_run_refused',
     [ErrorTypes.MODEL_STREAM_CLOSED]: 'com_error_model_stream_closed',

@@ -526,6 +526,56 @@ describe('createAdminConfigHandlers', () => {
       expect(deps.writeConfigDocument).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['nested tts headers', { speech: { tts: { openai: { headers: { 'X-Key': 'secret' } } } } }],
+      ['nested stt headers', { speech: { stt: { openai: { headers: { 'X-Key': 'secret' } } } } }],
+      ['nested dotted header key', { speech: { tts: { openai: { 'headers.X-Key': 'secret' } } } }],
+      ['root dotted tts path', { 'speech.tts.openai.headers': { 'X-Key': 'secret' } }],
+      ['root dotted stt header path', { 'speech.stt.openai.headers.X-Key': 'secret' }],
+    ])('rejects OpenAI speech headers supplied as a %s', async (_label, overrides) => {
+      const { handlers, deps } = createHandlers();
+      const res = mockRes();
+
+      await handlers.upsertConfigOverrides(
+        mockReq({ params: { principalType: 'user', principalId: 'u1' }, body: { overrides } }),
+        res,
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toEqual({
+        error: 'Speech request headers can only be configured in librechat.yaml',
+        code: 'SPEECH_HEADERS_CONFIG',
+      });
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+
+    it('rejects speech OpenAI headers via ancestor field patch while allowing non-header fields', async () => {
+      const { handlers, deps } = createHandlers();
+      const res = mockRes();
+
+      await handlers.patchConfigField(
+        mockReq({
+          params: { principalType: 'user', principalId: 'u1' },
+          body: {
+            entries: [
+              {
+                fieldPath: 'speech.tts.openai',
+                value: { model: 'tts-1', headers: { 'X-Key': 'secret' } },
+              },
+            ],
+          },
+        }),
+        res,
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toEqual({
+        error: 'Speech request headers can only be configured in librechat.yaml',
+        code: 'SPEECH_HEADERS_CONFIG',
+      });
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+
     it('rejects process-backed MCP servers supplied through the runtime config alias', async () => {
       const { handlers, deps } = createHandlers();
       const req = mockReq({

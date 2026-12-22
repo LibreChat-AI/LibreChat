@@ -1,4 +1,5 @@
 export { langSubset } from './languages';
+export { countBreaks, trimBreakWhitespace } from './breaks';
 export { normalizeApproxTildes, remarkApproxTilde } from './tilde';
 export { singleDollarMath, remarkSingleDollarMath } from './latex';
 export { artifactDirective, remarkArtifactDirective } from './artifact';

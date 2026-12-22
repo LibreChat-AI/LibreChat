@@ -139,7 +139,9 @@ export default function useAttachItems({
   const toolResourceRef = useRef<EToolResources | undefined>();
   const [sharePointResource, setSharePointResource] = useState<EToolResources | undefined>();
   const [isSharePointDialogOpen, setIsSharePointDialogOpen] = useState(false);
+  const ephemeralAgent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
   const [, setEphemeralAgent] = useRecoilState(ephemeralAgentByConvoId(conversationId));
+  const executeCode = ephemeralAgent?.[EToolResources.execute_code] === true;
 
   const { handleFileChange } = useFileHandlingNoChatContext(undefined, {
     index,
@@ -147,13 +149,13 @@ export default function useAttachItems({
     setFiles,
     setFilesLoading,
     conversation,
+    executeCode,
   });
   const { handleSharePointFiles } = useSharePointFileHandlingNoChatContext(
     { toolResource: sharePointResource },
-    { index, files, setFiles, setFilesLoading, conversation },
+    { index, files, setFiles, setFilesLoading, conversation, executeCode },
   );
 
-  const ephemeralAgent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
   const { agentsConfig } = useGetAgentsConfig();
   const sharePointEnabled = useSharePointEnabled();
 

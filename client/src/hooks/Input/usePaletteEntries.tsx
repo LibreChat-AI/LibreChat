@@ -12,6 +12,7 @@ import {
   PermissionTypes,
   hasPermissions,
   SkillsScope,
+  resolveAppUrl,
   isEphemeralAgentId,
   defaultAgentCapabilities,
   resolveAgentSkillsScope,
@@ -578,7 +579,7 @@ export default function usePaletteEntries({
           icon:
             server.config?.iconPath != null && server.config.iconPath !== '' ? (
               <img
-                src={server.config.iconPath}
+                src={resolveAppUrl(server.config.iconPath)}
                 alt=""
                 aria-hidden="true"
                 className="h-4 w-4 rounded-sm object-contain"

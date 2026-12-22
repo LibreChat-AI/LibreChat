@@ -1,203 +1,102 @@
-/** Timelines operate on canonical SVG parts, never the containing control. */
-export interface Part {
+/** All parts share a clock and return to rest, even if the pointer stays on the control. */
+interface Part {
   selector: string;
   frames: Keyframe[];
   origin?: string;
-  duration?: number;
-  /** A complete turn can finish at the resting appearance with a different transform value. */
-  endsAtRest?: boolean;
 }
-const p = (index: number): string => `:scope > :nth-child(${index})`;
 
-// Hold the hover pose so leaving reverses from the current playhead, even after a long hover.
-const move = (selector: string, transform: string, origin?: string): Part => ({
-  selector,
-  origin,
-  duration: 480,
-  frames: [{ transform: 'none' }, { transform }],
-});
+const p = (...indices: number[]) => indices.map((i) => `:scope > :nth-child(${i})`).join(', ');
+const center = '12px 12px';
+
+/** A window within the gesture, so one part can answer another without a separate timer. */
+function pulse(selector: string, transform: string, origin?: string, [start, end] = [0, 1]): Part {
+  return {
+    selector,
+    origin,
+    frames: [
+      { transform: 'none', offset: start },
+      { transform, offset: start + (end - start) * 0.44 },
+      { transform: 'none', offset: end },
+    ],
+  };
+}
+
+// The plugs pull together. Shorten the span of the cord by the same amount at each end.
+const cable = [
+  pulse(p(5, 6, 7), 'translateX(1.4px)'),
+  pulse(p(3), 'scaleX(0.8)', center),
+  pulse(p(1, 2, 4), 'translateX(-1.4px)'),
+];
 
 export const recipes: Readonly<Record<string, readonly Part[]>> = {
-  'panel-left-open': [move(p(3), 'translateX(2px)')],
-  'panel-left-close': [move(p(3), 'translateX(-2px)')],
-  'square-pen': [move(p(2), 'translate(-2px, 2px) rotate(-8deg)', '9px 15px')],
-  search: [move(':scope > *', 'translate(1px, -1px) scale(1.08)', '11px 11px')],
-  'messages-square': [move(p(1), 'translate(2px, 2px)'), move(p(2), 'translate(-1px, -1px)')],
-  bot: [move(p(1), 'rotate(24deg)', '12px 8px'), move(`${p(5)}, ${p(6)}`, 'translateX(1.5px)')],
-  'book-open': [move(':scope > path', 'scaleX(0.82)', '12px 12px')],
-  blocks: [move(p(2), 'translate(-1px, 1px) rotate(25deg)', '18px 6px')],
-  cable: [move(':scope > path', 'rotate(12deg)', '12px 12px')],
-  store: [move(p(5), 'scaleY(0.62)', '12px 7px')],
-  'chart-no-axes-column': [1.35, 0.65, 1.8].map((scale, index) =>
-    move(p(index + 1), `scaleY(${scale})`, '12px 20px'),
-  ),
-  'folder-plus': [move(`${p(1)}, ${p(2)}`, 'rotate(60deg)', '12px 13px')],
-  folders: [move(p(1), 'translate(-2px, 2px)')],
-  shapes: [move(p(1), 'rotate(30deg)', '12px 7px'), move(p(2), 'rotate(-20deg)', '6.5px 17.5px')],
-  workflow: [move(p(1), 'rotate(30deg)', '7px 7px'), move(p(3), 'rotate(-30deg)', '17px 17px')],
-  bookmark: [move(p(1), 'translateY(-2px)')],
+  'panel-left-open': [
+    pulse(p(2), 'translateX(2px)'),
+    pulse(p(3), 'translateX(1px)', undefined, [0.12, 1]),
+  ],
+  'panel-left-close': [
+    pulse(p(2), 'translateX(-2px)'),
+    pulse(p(3), 'translateX(-1px)', undefined, [0.12, 1]),
+  ],
+  'square-pen': [
+    {
+      selector: p(2),
+      origin: '8px 16px',
+      frames: [
+        { transform: 'none' },
+        { transform: 'translate(-1px, -1px) rotate(-5deg)' },
+        { transform: 'translate(1.5px, 0.5px) rotate(4deg)' },
+        { transform: 'none' },
+      ],
+    },
+  ],
+  search: [pulse(':scope > *', 'rotate(11deg)', '20px 20px')],
+  store: [pulse(p(3), 'scaleX(0.56)', '9px 22px')],
+  'messages-square': [
+    pulse(p(1), 'scale(1.14)', '2px 15px', [0, 0.72]),
+    pulse(p(2), 'scale(1.14)', '22px 22px', [0.28, 1]),
+  ],
+  folders: [pulse(p(1), 'skewX(-7deg) scaleY(0.86)', '6px 17px')],
+  shapes: [
+    pulse(p(2), 'translateY(-2px)', undefined, [0, 0.65]),
+    pulse(p(1), 'translateY(-2px)', undefined, [0.18, 0.83]),
+    pulse(p(3), 'translateY(-2px)', undefined, [0.35, 1]),
+  ],
+  bot: [pulse(p(5, 6), 'scaleY(0.16)', '12px 14px', [0.12, 0.84])],
+  blocks: [
+    pulse(p(2), 'translateY(3px)', undefined, [0, 0.8]),
+    pulse(p(1), 'scaleY(0.92)', '10px 22px', [0.24, 1]),
+  ],
+  workflow: [
+    pulse(p(1), 'scale(1.25)', '7px 7px', [0, 0.7]),
+    pulse(p(3), 'scale(1.25)', '17px 17px', [0.3, 1]),
+  ],
+  'book-open': [pulse(':scope > path', 'rotate(-8deg)', '12px 21px')],
+  bookmark: [pulse(p(1), 'scaleY(0.84)', '12px 3px')],
+  // Move the middle slider with both halves of its track anchored to the outer edges.
   'sliders-horizontal': [
-    move(`${p(7)}, ${p(9)}`, 'translateX(-3px)'),
-    move(p(8), 'translateX(3px)'),
+    pulse(p(3), 'scaleX(0.67)', '21px 12px'),
+    pulse(p(4), 'scaleX(1.6)', '3px 12px'),
+    pulse(p(8), 'translateX(3px)'),
   ],
-  'arrow-right-to-line': [move(`${p(1)}, ${p(2)}`, 'translateX(2px)')],
+  cable,
+  'chart-no-axes-column': [
+    pulse(p(3), 'scaleY(1.5)', '6px 20px', [0, 0.64]),
+    pulse(p(2), 'scaleY(1.16)', '12px 20px', [0.18, 0.82]),
+    pulse(p(1), 'scaleY(1.3)', '18px 20px', [0.36, 1]),
+  ],
+  'arrow-right-to-line': [pulse(p(1, 2), 'scaleX(0.8)', '3px 12px')],
+
+  usage: [pulse(':scope > svg > circle', 'scale(0.86)', '10px 10px')],
+  avatar: [pulse(p(1), 'translateY(-1px) scale(1.06)')],
   'circle-question-mark': [
-    {
-      selector: p(2),
-      origin: '12px 13px',
-      duration: 1000,
-      frames: [
-        { transform: 'none', offset: 0 },
-        { transform: 'translateY(-0.5px) rotate(-10deg)', offset: 0.36 },
-        { transform: 'translateY(-0.5px) rotate(-10deg)', offset: 0.5 },
-        { transform: 'none', offset: 1 },
-      ],
-    },
-    {
-      selector: p(3),
-      duration: 1000,
-      frames: [
-        { transform: 'none', offset: 0 },
-        { transform: 'none', offset: 0.14 },
-        { transform: 'translateY(-0.55px)', offset: 0.44 },
-        { transform: 'none', offset: 0.86 },
-        { transform: 'none', offset: 1 },
-      ],
-    },
+    pulse(p(2), 'translateY(-1.5px)'),
+    pulse(p(3), 'translateY(-2px)', undefined, [0.2, 1]),
   ],
-  'shield-check': [
-    {
-      selector: ':scope > path:last-child',
-      origin: '11.5px 12.5px',
-      duration: 950,
-      frames: [
-        { transform: 'scale(1)', opacity: 1, offset: 0 },
-        { transform: 'scale(0.82)', opacity: 0.55, offset: 0.28 },
-        { transform: 'scale(1.06)', opacity: 1, offset: 0.82 },
-        { transform: 'scale(1)', opacity: 1, offset: 1 },
-      ],
-    },
-  ],
-  archive: [
-    {
-      selector: ':scope > rect',
-      origin: '3px 8px',
-      duration: 1000,
-      frames: [
-        { transform: 'rotate(0deg)', offset: 0 },
-        { transform: 'rotate(-5deg)', offset: 0.38 },
-        { transform: 'rotate(-5deg)', offset: 0.52 },
-        { transform: 'rotate(0deg)', offset: 1 },
-      ],
-    },
-  ],
-  keyboard: [`${p(6)}, ${p(8)}`, `${p(1)}, ${p(2)}`, `${p(3)}, ${p(4)}, ${p(5)}`, p(7)].map(
-    (selector, index): Part => ({
-      selector,
-      duration: 1100,
-      frames: [
-        { transform: 'none', opacity: 1, offset: 0 },
-        { transform: 'none', opacity: 1, offset: 0.04 + index * 0.14 },
-        { transform: 'translateY(0.65px)', opacity: 0.6, offset: 0.18 + index * 0.14 },
-        { transform: 'none', opacity: 1, offset: 0.36 + index * 0.14 },
-        { transform: 'none', opacity: 1, offset: 1 },
-      ],
-    }),
-  ),
-  'custom-gear': [
-    {
-      selector: ':scope > path',
-      origin: '12px 12px',
-      duration: 1000,
-      endsAtRest: true,
-      frames: [
-        { transform: 'rotate(0deg)', easing: 'cubic-bezier(0.45, 0, 0.2, 1)' },
-        { transform: 'rotate(60deg)' },
-      ],
-    },
-  ],
-  'log-out': [
-    {
-      selector: p(1),
-      duration: 950,
-      frames: [
-        { transform: 'translateX(0px)', offset: 0 },
-        { transform: 'translateX(1.5px)', offset: 0.4 },
-        { transform: 'translateX(1.5px)', offset: 0.54 },
-        { transform: 'translateX(0px)', offset: 1 },
-      ],
-    },
-    {
-      selector: p(2),
-      origin: '9px 12px',
-      duration: 950,
-      frames: [
-        { transform: 'scaleX(1)', offset: 0 },
-        { transform: 'scaleX(1.125)', offset: 0.4 },
-        { transform: 'scaleX(1.125)', offset: 0.54 },
-        { transform: 'scaleX(1)', offset: 1 },
-      ],
-    },
-  ],
-  files: [
-    {
-      selector: `${p(1)}, ${p(2)}`,
-      origin: '13.5px 10px',
-      duration: 1000,
-      frames: [
-        { transform: 'none', offset: 0 },
-        { transform: 'translate(1px, -0.2px) rotate(3deg)', offset: 0.38 },
-        { transform: 'translate(1px, -0.2px) rotate(3deg)', offset: 0.52 },
-        { transform: 'none', offset: 1 },
-      ],
-    },
-    {
-      selector: p(3),
-      duration: 1000,
-      frames: [
-        { transform: 'none', offset: 0 },
-        { transform: 'translate(-0.6px, 0.4px)', offset: 0.38 },
-        { transform: 'translate(-0.6px, 0.4px)', offset: 0.52 },
-        { transform: 'none', offset: 1 },
-      ],
-    },
-  ],
-  'life-buoy': [
-    {
-      selector: ':scope > path',
-      origin: '12px 12px',
-      duration: 1000,
-      endsAtRest: true,
-      frames: [
-        { transform: 'rotate(0deg)', easing: 'cubic-bezier(0.45, 0, 0.2, 1)' },
-        { transform: 'rotate(90deg)' },
-      ],
-    },
-  ],
-  scale: [
-    {
-      selector: p(5),
-      origin: '12px 5px',
-      duration: 1100,
-      frames: [
-        { transform: 'rotate(0deg)', offset: 0 },
-        { transform: 'rotate(6deg)', offset: 0.4 },
-        { transform: 'rotate(6deg)', offset: 0.5 },
-        { transform: 'rotate(0deg)', offset: 1 },
-      ],
-    },
-    // Pan translations follow their suspension points around the beam's pivot.
-    ...['translate(-0.3519px, 0.7153px)', 'translate(-0.2752px, -0.7481px)'].map(
-      (transform, index): Part => ({
-        selector: p(index + 1),
-        duration: 1100,
-        frames: [
-          { transform: 'translate(0px, 0px)', offset: 0 },
-          { transform, offset: 0.4 },
-          { transform, offset: 0.5 },
-          { transform: 'translate(0px, 0px)', offset: 1 },
-        ],
-      }),
-    ),
-  ],
+  files: [pulse(p(1, 2), 'rotate(10deg)', '7px 18px')],
+  'custom-gear': [pulse(':scope > path', 'rotate(-24deg)', center)],
+  'log-out': [pulse(p(1, 2), 'translateX(-2.5px) scale(0.9)', '9px 12px')],
+  'life-buoy': [pulse(':scope > *', 'scaleY(0.84) rotate(-8deg)', center)],
+  keyboard: [pulse(p(7), 'translateY(1.75px)', undefined, [0, 0.8])],
+  scale: [pulse(p(1, 2, 5), 'translateY(-2px)')],
+  'shield-check': [pulse(p(1), 'scale(0.87)', center)],
 };

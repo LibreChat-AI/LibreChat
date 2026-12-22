@@ -21,6 +21,7 @@ import {
   AlertDialogDescription,
 } from '@librechat/client';
 import type { ConfigureSlackApp, SlackAppRegistration } from 'librechat-data-provider';
+import { ManifestView } from '~/components/SidePanel/Agents/ChannelSetup';
 import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { ErrorCard } from '~/components/ui';
@@ -87,6 +88,21 @@ function Url({ label, value }: { label: string; value: string }) {
   );
 }
 
+function Manifest({ text }: { text: string }) {
+  const id = useId();
+  const [copied, setCopied] = useState(false);
+  const copy = useCopyToClipboard({ text });
+  return (
+    <ManifestView
+      id={id}
+      text={text}
+      copied={copied}
+      onCopy={() => copy(setCopied)}
+      defaultOpen={false}
+    />
+  );
+}
+
 /**
  * Edit app: the Slack app's connection URLs, and its credentials for rotation. A blank secret
  * keeps the stored one; the save carries the app's revision so a concurrent edit is refused.
@@ -118,10 +134,9 @@ export default function App({
     ({ pageParam }: { pageParam?: string }) => dataService.getSlackApps(pageParam),
     { getNextPageParam: (page) => page.next },
   );
-  const app: SlackAppRegistration | undefined = apps.data?.pages
-    .flatMap((page) => page.apps)
-    .find((one) => one.appId === appId);
-  const setup = apps.data?.pages[0]?.setup;
+  const page = apps.data?.pages.find((page) => page.apps.some((app) => app.appId === appId));
+  const app = page?.apps.find((app) => app.appId === appId);
+  const setup = page?.setup;
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
   /** A failed page stops the search; Retry refetches the loaded pages and lets it resume. */
   const failed = apps.isError;
@@ -200,6 +215,7 @@ export default function App({
       values.clientSecret !== '' ||
       values.signingSecret !== '');
   const disabled = busy || save.isLoading || remove.isLoading;
+  const manifest = app.manifest ? JSON.stringify(app.manifest, null, 2) : '';
   const suffix = `/${encodeURIComponent(user?.tenantId || '_')}/${encodeURIComponent(app.appId)}`;
 
   return (
@@ -215,8 +231,16 @@ export default function App({
             label={localize('com_ui_slack_apps_interactions')}
             value={setup.interactionsBaseUrl + suffix}
           />
+          {setup.commandsBaseUrl && (
+            <Url
+              key={setup.commandsBaseUrl}
+              label={localize('com_ui_slack_apps_commands')}
+              value={setup.commandsBaseUrl.replace(/\/+$/, '') + suffix}
+            />
+          )}
         </section>
       )}
+      {manifest !== '' && <Manifest key={manifest} text={manifest} />}
       <form
         className="flex flex-col gap-3"
         onSubmit={(event) => {

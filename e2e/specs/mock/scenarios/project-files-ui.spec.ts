@@ -211,14 +211,14 @@ async function expectUploadStoredAs(
     }
 
     const row = page.getByRole('listitem').filter({ hasText: storedName });
-    const detailsButton = row.getByRole('button', {
-      name: `View details for ${storedName}`,
+    const previewButton = row.getByRole('button', {
+      name: `Preview ${storedName}`,
       exact: true,
     });
-    await expect(detailsButton).toBeVisible({ timeout: 30000 });
+    await expect(previewButton).toBeVisible({ timeout: 30000 });
     await expect(row).not.toContainText('Unavailable');
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(detailsButton).toBeVisible({ timeout: 30000 });
+    await expect(previewButton).toBeVisible({ timeout: 30000 });
     await expect(row).not.toContainText('Unavailable');
   } finally {
     await cleanupProjectAndFiles(page, request, projectId, fileIds, [storedName]);
@@ -293,7 +293,7 @@ test.describe('project file workspace UI', () => {
       const acceptedRow = filesRegion.getByRole('listitem').filter({ hasText: acceptedName });
       await expect(
         acceptedRow.getByRole('button', {
-          name: `View details for ${acceptedName}`,
+          name: `Preview ${acceptedName}`,
           exact: true,
         }),
       ).toBeVisible({ timeout: 30000 });
@@ -499,7 +499,7 @@ test.describe('project file workspace UI', () => {
       await row.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect(row.getByRole('alert')).toHaveCount(0);
       await expect(
-        row.getByRole('button', { name: `View details for ${fileName}`, exact: true }),
+        row.getByRole('button', { name: `Preview ${fileName}`, exact: true }),
       ).toBeVisible({ timeout: 30000 });
       await expect(row).not.toContainText('Unavailable');
     } finally {

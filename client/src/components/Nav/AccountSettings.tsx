@@ -133,6 +133,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             ref={accountSettingsButtonRef}
             aria-label={localize('com_nav_account_settings')}
             data-testid="nav-user"
+            data-icon-motion="avatar"
             className="hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected duration-theme-fast relative flex h-9 w-9 items-center rounded-lg ps-1 transition-colors ease-out motion-reduce:transition-none"
           >
             <div className="size-7 shrink-0">

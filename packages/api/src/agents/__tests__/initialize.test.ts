@@ -37,7 +37,7 @@ jest.mock('@librechat/agents', () => ({
     enableToolOutputReferences === true ? 'bash {{tool<idx>turn<turn>}}' : 'bash',
 }));
 
-import { Providers } from '@librechat/agents';
+import { Providers, initializeModel } from '@librechat/agents';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import {
@@ -177,6 +177,10 @@ jest.mock('../../middleware/modelBoundContent', () => {
 });
 
 import { initializeAgent } from '../initialize';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '../chat/origin';
+import { createOpenIDTokenRefresh } from '~/middleware/openid';
+import { bindUpstreamTokens } from '~/auth/openid/upstream';
+import { resolveHeaders } from '~/utils/env';
 import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
@@ -190,7 +194,7 @@ import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
-import type { LCTool } from '@librechat/agents';
+import type { GoogleClientOptions, LCTool } from '@librechat/agents';
 import type { MCPSignIn } from '~/mcp/signin';
 import { getMCPSignInRunner } from '~/mcp/signin';
 
@@ -528,6 +532,66 @@ describe('initializeAgent: allowed providers', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
+
+  it.each(['child model', 'skill tool'])(
+    'loads the queued source when only a %s needs a bearer',
+    async (consumer) => {
+      const skill = consumer === 'skill tool';
+      const skillId = new Types.ObjectId();
+      const { agent, req, res, loadTools, db } = createMocks();
+      const headers = { 'X-User-Token': 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' };
+      Object.assign(req, {
+        config: { endpoints: skill ? {} : { openAI: { headers } } },
+        body: { endpointOption: { agent: Promise.resolve({ provider: 'plain' }) } },
+      });
+      Object.assign(req.user!, { provider: 'openid', openidId: 'subject' });
+      captureChatTurnOrigin(req, {
+        triggered: true,
+        body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
+      });
+      bindUpstreamTokens(req, req.user!.id, async () => ({ access_token: 'queued-access' }));
+      const refresh = createOpenIDTokenRefresh({
+        getAgent: async () => null,
+        getAccessibleMCPServers: async () => ({
+          warehouse: {
+            source: 'yaml',
+            type: 'streamable-http',
+            url: 'https://warehouse.test',
+            headers,
+          },
+        }),
+        createOpenIDSessionTokenProvider: () => async () => null,
+      });
+      await refresh(req, res, jest.fn());
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([agent.provider]),
+          isInitialAgent: skill,
+          accessibleSkillIds: skill ? [skillId] : undefined,
+          manualSkills: skill ? ['query'] : undefined,
+        },
+        {
+          ...db,
+          listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+          getSkillByName: jest.fn().mockResolvedValue({
+            _id: skillId,
+            name: 'query',
+            body: 'Query the warehouse',
+            author: req.user!.id,
+            allowedTools: ['read_mcp_warehouse'],
+          }),
+        },
+      );
+      expect(resolveHeaders({ headers, user: req.user })).toEqual({
+        'X-User-Token': 'Bearer queued-access',
+      });
+    },
+  );
 
   /** The effective config serves `endpoints.agents.allowedProviders` in served names, so a
    *  YAML `Ollama` arrives as `ollama`. The chat path's model check before this is covered in
@@ -3417,6 +3481,55 @@ describe('initializeAgent — maxContextTokens', () => {
     );
 
     expect(result.baseContextTokens).toBe(983_040);
+  });
+
+  it('reserves one foreground segment for Gemini 4 long decode', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: Providers.VERTEXAI,
+      model: 'gemini-4-carbon',
+      modelDefault: 1048576,
+      maxOutputTokens: 524288,
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.VERTEXAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.baseContextTokens).toBe(983040);
+    expect(result.maxContextTokens).toBe(933888);
+  });
+
+  it('keeps a small explicit output budget in the input reserve', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: Providers.VERTEXAI,
+      model: 'gemini-4-carbon',
+      modelDefault: 1048576,
+      maxOutputTokens: 4096,
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.VERTEXAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.baseContextTokens).toBe(1044480);
   });
 
   it('clamps maxContextTokens to at least 1024 for tiny models', async () => {
@@ -6399,6 +6512,87 @@ describe('initializeAgent — authorized run file snapshots', () => {
     expect(result.dynamicToolContextMap?.queued_code_files).toBeUndefined();
   });
 
+  it('routes spreadsheets to Code Interpreter and announces them when enabled, while keeping text extraction when off', async () => {
+    const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const promotedSheet = inputFile({
+      file_id: 'sheet-promoted',
+      filename: 'sales.xlsx',
+      type: xlsxMime,
+      llmDeliveryPath: 'none',
+      metadata: { destinationChosen: false },
+    });
+    const extractedSheet = inputFile({
+      file_id: 'sheet-extracted',
+      filename: 'summary.xlsx',
+      type: xlsxMime,
+      text: 'region,total\nwest,42',
+      llmDeliveryPath: 'text',
+      metadata: { destinationChosen: false },
+    });
+
+    const withCode = setup();
+    withCode.agent.tools = [Tools.execute_code];
+    withCode.loadTools.mockResolvedValue({ toolDefinitions: [{ name: Tools.execute_code }] });
+    const enabled = await initializeAgent(
+      {
+        req: withCode.req,
+        agent: withCode.agent,
+        loadTools: withCode.loadTools,
+        authorizedRunFiles: [promotedSheet, extractedSheet],
+        allowedProviders: new Set([Providers.OPENAI]),
+        codeEnvAvailable: true,
+      },
+      withCode.db,
+    );
+
+    expect(enabled.requestAttachments.map((f) => f.llmDeliveryPath)).toEqual(['none', 'none']);
+    expect(enabled.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual([
+      'sheet-promoted',
+      'sheet-extracted',
+    ]);
+    expect(enabled.dynamicToolContextMap?.queued_code_files).toContain('/mnt/data/sales.xlsx');
+    expect(enabled.dynamicToolContextMap?.queued_code_files).toContain('/mnt/data/summary.xlsx');
+
+    const withoutCode = setup();
+    const disabled = await initializeAgent(
+      {
+        req: withoutCode.req,
+        agent: withoutCode.agent,
+        loadTools: withoutCode.loadTools,
+        authorizedRunFiles: [extractedSheet],
+        allowedProviders: new Set([Providers.OPENAI]),
+        codeEnvAvailable: false,
+      },
+      withoutCode.db,
+    );
+
+    expect(disabled.requestAttachments[0].llmDeliveryPath).toBe('text');
+    expect(disabled.provisionState?.codeEnvFiles ?? []).toEqual([]);
+    expect(disabled.dynamicToolContextMap?.queued_code_files).toBeUndefined();
+
+    /* Uploading with Run Code enabled skips text extraction. Disabling Run Code before
+     * sending that spreadsheet must fail with an actionable error instead of silently
+     * delivering an empty text attachment. */
+    const disabledAfterCodeUpload = setup();
+    await expect(
+      initializeAgent(
+        {
+          req: disabledAfterCodeUpload.req,
+          agent: disabledAfterCodeUpload.agent,
+          loadTools: disabledAfterCodeUpload.loadTools,
+          authorizedRunFiles: [promotedSheet],
+          allowedProviders: new Set([Providers.OPENAI]),
+          codeEnvAvailable: false,
+        },
+        disabledAfterCodeUpload.db,
+      ),
+    ).rejects.toMatchObject({
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+      status: 400,
+      message: expect.stringContaining('Enable Run Code'),
+    });
+  });
+
   it.each([undefined, 'Extracted document contents'])(
     'advertises an earlier upload after code is toggled back on with extracted text %p',
     async (text) => {
@@ -6444,6 +6638,68 @@ describe('initializeAgent — authorized run file snapshots', () => {
       );
     },
   );
+
+  it('advertises an unembedded attachment queued for file_search instead of the empty-state prompt', async () => {
+    const { agent, req, loadTools, db } = setup();
+    agent.tools = [Tools.file_search];
+    loadTools.mockResolvedValue({
+      toolDefinitions: [{ name: Tools.file_search }],
+      dynamicToolContextMap: {
+        [Tools.file_search]:
+          '- Note: Semantic search is available through the file_search tool but no files are currently loaded. Request the user to upload documents to search through.',
+      },
+    });
+    const pptx = inputFile({
+      file_id: 'pptx-1',
+      filename: 'deck.pptx',
+      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      llmDeliveryPath: 'none',
+      embedded: false,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        agent,
+        loadTools,
+        authorizedRunFiles: [pptx],
+        allowedProviders: new Set([Providers.OPENAI]),
+        fileSearchAvailable: true,
+      },
+      db,
+    );
+
+    expect(result.provisionState?.vectorDBFiles.map((entry) => entry.file_id)).toEqual(['pptx-1']);
+    expect(result.dynamicToolContextMap?.[Tools.file_search]).toBe(
+      '- Note: Use the file_search tool to find relevant information within:\n\t- deck.pptx (just attached by user)',
+    );
+  });
+
+  it('does not advertise queued search files when file_search is unavailable', async () => {
+    const { agent, req, loadTools, db } = setup();
+    agent.tools = [Tools.file_search];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const pptx = inputFile({
+      file_id: 'pptx-disabled',
+      filename: 'deck.pptx',
+      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      llmDeliveryPath: 'none',
+      embedded: false,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        agent,
+        loadTools,
+        authorizedRunFiles: [pptx],
+        allowedProviders: new Set([Providers.OPENAI]),
+        fileSearchAvailable: false,
+      },
+      db,
+    );
+
+    expect(result.fileConsumers?.fileSearch).toBe(false);
+    expect(result.dynamicToolContextMap?.[Tools.file_search]).toBeUndefined();
+  });
 
   it('reuses current inputs without reading parent history or counting their usage again', async () => {
     const { agent, req, loadTools, db } = setup();
@@ -9934,4 +10190,62 @@ describe('initializeAgent skill authoring on temporary turns', () => {
       available: offered,
     });
   });
+});
+
+describe('initializeAgent Google baseURL propagation', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env = { ...originalEnv };
+    process.env.GOOGLE_KEY = 'test-google-key';
+    delete process.env.GOOGLE_REVERSE_PROXY;
+  });
+
+  afterAll(() => {
+    process.env = originalEnv;
+  });
+
+  it.each<[string, string, EModelEndpoint]>([
+    ['chat', String(Constants.EPHEMERAL_AGENT_ID), EModelEndpoint.google],
+    ['agents', 'agent_google_1', EModelEndpoint.agents],
+  ])(
+    'propagates endpoints.google.baseURL to the built Google client on the %s path',
+    async (_label, agentId, endpoint) => {
+      const configuredBaseURL = 'https://google-gateway.example.test';
+      const { agent, req, res, loadTools, db } = createMocks({
+        provider: Providers.GOOGLE,
+        model: 'gemini-2.5-flash',
+      });
+      agent.id = agentId;
+      req.config = {
+        endpoints: {
+          [EModelEndpoint.google]: { baseURL: configuredBaseURL },
+        },
+      } as AppConfig;
+      mockGetProviderConfig.mockImplementationOnce(
+        jest.requireActual<typeof import('~/endpoints')>('~/endpoints').getProviderConfig,
+      );
+
+      const initialized = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint },
+          allowedProviders: new Set([Providers.GOOGLE]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+
+      expect(initialized.model_parameters).toHaveProperty('baseUrl', configuredBaseURL);
+      const client = initializeModel({
+        provider: Providers.GOOGLE,
+        clientOptions: initialized.model_parameters as GoogleClientOptions,
+      }) as { transport?: { options?: { baseUrl?: string } } };
+      expect(client.transport?.options?.baseUrl).toBe(configuredBaseURL);
+    },
+  );
 });

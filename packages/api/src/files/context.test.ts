@@ -61,6 +61,33 @@ describe('extractFileContext', () => {
     expect(result).toContain('# "stored.txt"');
     expect(result).toContain('stored extracted text');
   });
+
+  it('should skip HTML preview documents stored on generated files', async () => {
+    const htmlPreview = {
+      filename: 'table.csv',
+      source: FileSources.local,
+      text: '<!DOCTYPE html><html><head><title>Preview</title></head><body><table></table></body></html>',
+      textFormat: 'html' as const,
+      llmDeliveryPath: 'text',
+    } as IMongoFile;
+    const plainText = {
+      filename: 'notes.txt',
+      source: FileSources.local,
+      text: 'actual file text',
+      textFormat: 'text' as const,
+      llmDeliveryPath: 'text',
+    } as IMongoFile;
+
+    const result = await extractFileContext({
+      attachments: [htmlPreview, plainText],
+      req: makeReq(),
+      tokenCountFn: countTokens,
+    });
+
+    expect(result).toContain('actual file text');
+    expect(result).not.toContain('Preview');
+    expect(result).not.toContain('table.csv');
+  });
 });
 
 describe('resolveFileTokenLimit', () => {

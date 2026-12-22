@@ -145,7 +145,13 @@ async function share(projectId: string, user: string, permBits: number) {
 }
 
 async function sharedProject(fields: Partial<IChatProject> = {}) {
-  const project = await ChatProject.create({ name: 'Shared', user: owner, tenantId, ...fields });
+  const project = await ChatProject.create({
+    name: 'Shared',
+    user: owner,
+    tenantId,
+    nextConversationExpiryAt: null,
+    ...fields,
+  });
   const projectId = project._id.toString();
   await share(projectId, editor, PermissionBits.VIEW | PermissionBits.EDIT);
   await share(projectId, viewer, PermissionBits.VIEW);

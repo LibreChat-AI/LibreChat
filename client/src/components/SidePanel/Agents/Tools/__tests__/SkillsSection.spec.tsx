@@ -652,4 +652,14 @@ describe('SkillsSection accessibility', () => {
     expect(screen.getAllByRole('radio')).toHaveLength(3);
     expect(screen.getByRole('radiogroup')).toHaveAttribute('aria-labelledby', 'skills-mode-label');
   });
+
+  test('moves the empty hint into an info button beside the Skills heading', () => {
+    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: [] };
+
+    renderSection();
+
+    expect(screen.getByText('com_ui_skills_empty')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_skills_empty_hint')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_skills_empty_hint' })).toBeInTheDocument();
+  });
 });
