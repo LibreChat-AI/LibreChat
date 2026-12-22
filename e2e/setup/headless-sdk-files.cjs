@@ -1,4 +1,4 @@
-const { createRemoteSdkServer } = require('@librechat/api/sdk');
+const { createRemoteSdkServer } = require('@librechat/agents/runtime');
 const { FakeChatModel } = require('@librechat/agents');
 const {
   Annotation,

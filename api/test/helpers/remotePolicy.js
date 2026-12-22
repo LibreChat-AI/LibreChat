@@ -9,7 +9,7 @@ const { agentsEndpointSchema } = require('librechat-data-provider');
 async function createRemotePolicyFixture({ blocked = false, beforeProvider, usage } = {}) {
   const api = jest.requireActual('@librechat/api');
   const { Run } = jest.requireActual('@librechat/agents');
-  const { createRemoteSdkServer } = jest.requireActual('@librechat/api/sdk');
+  const { createRemoteSdkServer } = jest.requireActual('@librechat/agents/runtime');
   const secret = randomBytes(32).toString('hex');
   const provider = jest.fn(async (_messages) => {
     await beforeProvider?.();
