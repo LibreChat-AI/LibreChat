@@ -13,6 +13,8 @@ interface Segment {
 export interface A2ASeenArtifact {
   id: string;
   segments: Segment[];
+  /** The hashes of the files that were returned with it. */
+  files: string[];
 }
 
 export interface A2AReturnedFile {
@@ -29,11 +31,21 @@ interface Entry {
   closed: boolean;
   /** What earlier legs showed. `content` and `shown` begin after it until the whole text comes. */
   earlier: Segment[];
+  files: Set<string>;
 }
 
 const MAX_NAME_CHARS = 200;
 
 const digest = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex');
+
+const createEntry = ({ segments, files }: Omit<A2ASeenArtifact, 'id'>): Entry => ({
+  name: '',
+  content: '',
+  shown: '',
+  closed: false,
+  earlier: segments,
+  files: new Set(files),
+});
 
 /** The start of `content` that earlier legs showed, or nothing when it says something else now. */
 function matchEarlier(content: string, segments: Segment[]): string | undefined {
@@ -86,7 +98,6 @@ export class ArtifactText {
   /** Whether this leg has shown anything. */
   shown = false;
   private bytes = 0;
-  private readonly files = new Set<string>();
   private readonly entries = new Map<string, Entry>();
 
   constructor(
@@ -94,27 +105,13 @@ export class ArtifactText {
     private readonly fetchUrls: boolean,
     seen: readonly A2ASeenArtifact[] = [],
   ) {
-    for (const { id, segments } of seen) {
-      this.entries.set(id, {
-        name: '',
-        content: '',
-        shown: '',
-        closed: false,
-        earlier: segments,
-      });
-    }
+    for (const { id, ...earlier } of seen) this.entries.set(id, createEntry(earlier));
   }
 
   /** Records an artifact and returns the files in it that were not returned before. */
   apply(artifact: Artifact, appended: boolean, closed: boolean): A2AReturnedFile[] {
     const { artifactId: id, name, parts } = artifact;
-    const entry = this.entries.get(id) ?? {
-      name,
-      content: '',
-      shown: '',
-      closed: false,
-      earlier: [],
-    };
+    const entry = this.entries.get(id) ?? createEntry({ segments: [], files: [] });
     this.entries.set(id, entry);
     const { text, steps } = readParts(parts, (part) => renderPart(part, this.fetchUrls));
     /** A step that is reported on an artifact is no new version of its text. */
@@ -131,31 +128,28 @@ export class ArtifactText {
       /** Text that differs from what was shown stays unmatched, and counts as revised. */
       entry.shown = start == null ? `${entry.content}\0` : start + entry.shown;
     }
-    return this.collectFiles(id, parts);
+    return this.collectFiles(entry, parts);
   }
 
-  private collectFiles(id: string, parts: readonly Part[]): A2AReturnedFile[] {
+  private collectFiles({ files }: Entry, parts: readonly Part[]): A2AReturnedFile[] {
     const found: A2AReturnedFile[] = [];
+    const add = (file: A2AReturnedFile, content: Buffer | string) => {
+      const hash = digest(content);
+      if (!files.has(hash)) found.push(file);
+      files.add(hash);
+    };
     for (const { content, filename, mediaType } of parts) {
       const file = { name: cleanName(filename), type: mediaType || 'application/octet-stream' };
       if (content?.$case === 'raw') {
         if (content.value.byteLength > this.limits.maxFileBytes) {
           throw new A2ARunError(ErrorTypes.A2A_TOO_LARGE);
         }
-        if (this.remember(id, digest(content.value)))
-          found.push({ ...file, source: content.value });
+        add({ ...file, source: content.value }, content.value);
       }
       const url = content?.$case === 'url' && this.fetchUrls && parseWebUrl(content.value);
-      if (url && this.remember(id, url.href)) found.push({ ...file, source: url });
+      if (url) add({ ...file, source: url }, url.href);
     }
     return found;
-  }
-
-  private remember(id: string, file: string): boolean {
-    const key = `${id}\0${file}`;
-    if (this.files.has(key)) return false;
-    this.files.add(key);
-    return true;
   }
 
   /** The text to add now. One artifact is shown at a time, so a later one waits for an open one. */
@@ -191,8 +185,9 @@ export class ArtifactText {
 
   /** What to carry over a pause, so that the next leg does not repeat it. */
   snapshot(): A2ASeenArtifact[] {
-    return [...this.entries].map(([id, { earlier, shown }]) => ({
+    return [...this.entries].map(([id, { earlier, shown, files }]) => ({
       id,
+      files: [...files],
       segments: shown ? [...earlier, { length: shown.length, hash: digest(shown) }] : earlier,
     }));
   }

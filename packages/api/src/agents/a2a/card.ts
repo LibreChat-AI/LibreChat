@@ -12,6 +12,7 @@ import type { AgentCard, AgentInterface } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
 import type { A2AFetch, createA2AFetch } from './fetch';
 import { SdkAgentRuntimeError } from '../sdk';
+import { withReadableEvents } from './events';
 import { A2ARunError } from './errors';
 
 /** What the host lends: the only way out, and a log that keeps the remote side's words out. */
@@ -65,6 +66,15 @@ function selectInterface(
   throw new SdkAgentRuntimeError('sdk_runtime_invalid');
 }
 
+/** The key that a signature says it was made with. */
+function readKeyId(header: string): unknown {
+  try {
+    return JSON.parse(Buffer.from(header, 'base64url').toString())?.kid;
+  } catch {
+    return undefined;
+  }
+}
+
 async function verifyCard(
   card: AgentCard,
   trusted: NonNullable<A2ARuntimeOptions['trustedKeys']>,
@@ -72,12 +82,20 @@ async function verifyCard(
 ): Promise<void> {
   const { keys }: TrustedKeys =
     typeof trusted === 'string' ? await (await fetch(trusted)).json() : trusted;
+  /** The SDK prints a signature that fails, so it is given none but those that name our keys. */
+  const signatures = (card.signatures ?? [])
+    .filter(
+      ({ protected: header, signature }) =>
+        /^[\w-]+$/.test(`${header}${signature}`) &&
+        keys.some(({ kid }) => kid === readKeyId(header)),
+    )
+    .map((entry) => ({ ...entry, header: undefined }));
   /** The card may name an address for its key (`jku`). It is ignored: only our keys count. */
   await verifyAgentCardSignature(async (kid) => {
     const key = keys.find((candidate) => candidate.kid === kid);
     if (!key) throw new SdkAgentRuntimeError('sdk_runtime_invalid');
     return key;
-  })(card);
+  })({ ...card, signatures });
 }
 
 const withDeadline = (fetch: A2AFetch, signal: AbortSignal): A2AFetch =>
@@ -90,9 +108,11 @@ async function connect(
   options: A2ARuntimeOptions,
   { createFetch, log }: A2AHost,
 ): Promise<A2AAgent> {
-  const { allowedAddresses, connectTimeoutMs, rpcTimeoutMs, maxFileBytes } = options;
+  const { allowedAddresses, allowInsecureHttp, connectTimeoutMs, rpcTimeoutMs, maxFileBytes } =
+    options;
   const shared = {
     allowedAddresses,
+    allowInsecureHttp,
     connectTimeoutMs,
     maxResponseBytes: 4 * (options.maxArtifactBytes + maxFileBytes),
   };
@@ -132,7 +152,7 @@ async function connect(
     cardResolver,
     transports: [
       new JsonRpcTransportFactory({ fetchImpl }),
-      new RestTransportFactory({ fetchImpl }),
+      new RestTransportFactory({ fetchImpl: withReadableEvents(fetchImpl) }),
     ],
   });
   return {

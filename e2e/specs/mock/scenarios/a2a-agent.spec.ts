@@ -28,6 +28,7 @@ const { COMPLETED, FAILED, AUTH, INPUT } = {
 
 let server: A2AServer;
 let signIn: () => void = () => undefined;
+let finish: () => void = () => undefined;
 /** The remote agent's own memory: how often each context was used. */
 const turns = new Map<string, number>();
 
@@ -46,6 +47,14 @@ async function remoteAgent(script: Script) {
       signIn = resolve;
     });
     script.artifact('Signed in and booked.', { last: true });
+    return script.status(COMPLETED);
+  }
+  if (script.said.includes('take time')) {
+    script.artifact('Started. ');
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    script.artifact('Finished.', { append: true, last: true });
     return script.status(COMPLETED);
   }
   if (script.said.includes('wait')) {
@@ -144,6 +153,24 @@ test('streams, remembers the context, and sends only the message @scenario:a2a-a
     const { parts } = JSON.parse(sent[1].body).params.message;
     expect(parts.map((part: { text: string }) => part.text)).toEqual(['Second message']);
     expect(JSON.stringify(server.requests)).not.toContain('SECRET INSTRUCTIONS');
+  });
+});
+
+test('sends a message written during a run as the next turn @scenario:a2a-agent', async ({
+  page,
+}) => {
+  await withAgent(page, async () => {
+    await sendMessage(page, 'Please take time');
+    await expect(answer(page, 'Started.')).toBeVisible();
+    await page.getByRole('textbox', { name: 'Message input' }).fill('And back');
+    await expect(page.getByTestId('during-run-send-button')).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('pending-steers')).toContainText('And back');
+    expect(server.calls()).toEqual(['SendStreamingMessage']);
+    finish();
+    await expect(answer(page, 'Remote turn 2: And back')).toBeVisible();
+    await expect(answer(page, 'Started. Finished.')).toBeVisible();
+    expect(server.calls()).toEqual(['SendStreamingMessage', 'SendStreamingMessage']);
   });
 });
 

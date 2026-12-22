@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
-import { TaskState } from '@a2a-js/sdk';
+import { generateKeyPairSync } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { generateAgentCardSignature, TaskState } from '@a2a-js/sdk';
 import { HumanMessage, SystemMessage } from '@librechat/agents/langchain/messages';
 import { agentsEndpointSchema, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
@@ -9,6 +10,7 @@ import type { A2AServer, Script } from './server.helper';
 import type { A2AFileHost } from './files';
 import { hasRevisedA2AAnswer, getA2ARunContext } from './run';
 import { startA2AServer, text } from './server.helper';
+import { createA2AFileHost } from './files';
 import { resolveA2ATools } from './context';
 import { createRun } from '../run';
 
@@ -88,6 +90,9 @@ async function build(harness: Harness, input: Partial<RunInput> = {}) {
   const deltas: string[] = [];
   const reasoning: string[] = [];
   const toolEnds: unknown[] = [];
+  /** Everything the browser is told. */
+  const events: unknown[] = [];
+  const keep = { handle: (_event: string, data: unknown) => void events.push(data) };
   const controller = new AbortController();
   const record =
     (target: string[]) =>
@@ -106,6 +111,9 @@ async function build(harness: Harness, input: Partial<RunInput> = {}) {
     customHandlers: {
       on_message_delta: { handle: record(deltas) },
       on_reasoning_delta: { handle: record(reasoning) },
+      on_run_step: keep,
+      on_run_step_delta: keep,
+      on_run_step_completed: keep,
       on_tool_end: { handle: (_event: string, data: unknown) => void toolEnds.push(data) },
     } as unknown as RunInput['customHandlers'],
     ...input,
@@ -123,6 +131,7 @@ async function build(harness: Harness, input: Partial<RunInput> = {}) {
   ];
   return {
     run,
+    events,
     deltas,
     toolEnds,
     reasoning,
@@ -165,14 +174,14 @@ describe('A2A run', () => {
     expect(getA2ARunContext(run)).toEqual({ runtimeId: 'travel', contextId: expect.any(String) });
   });
 
-  it('uses a blocking call when the card does not stream', async () => {
+  it('looks at the task until it is done when the card does not stream', async () => {
     const server = await serve(answering(), () => ({
       capabilities: { streaming: false, extensions: [] },
     }));
     const { start, answer } = await build({ server });
     await start();
     expect(answer()).toBe('Booked.');
-    expect(server.calls()).toEqual(['SendMessage']);
+    expect([...new Set(server.calls())]).toEqual(['SendMessage', 'GetTask']);
   });
 
   it('sends the message and nothing else of ours', async () => {
@@ -218,16 +227,36 @@ describe('A2A run', () => {
     expect(server.requests[server.requests.length - 1]?.body).not.toContain('Book me a train');
   });
 
-  it('puts a question to the user and answers on the same task in a rebuilt run', async () => {
+  it('keeps the ids of the remote task out of what the browser gets', async () => {
+    const ids: string[] = [];
     const server = await serve((script) => {
-      if (script.said !== 'Lisbon') {
-        script.artifact('Checking. ');
-        return script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which city?');
-      }
-      script.artifact('Booked for Lisbon.', { append: true });
-      return script.status(TaskState.TASK_STATE_COMPLETED);
+      ids.push(script.context.taskId, script.context.contextId);
+      script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which city?');
     });
-    const conversationId = 'conversation-question';
+    const { run, start, events } = await build({ server, conversationId: 'conversation-ids' });
+    const content = await start();
+    const told = JSON.stringify([content, events, run.getInterrupt()]);
+    expect(told).toContain('Which city?');
+    for (const id of ids) expect(told).not.toContain(id);
+  });
+
+  it.each([
+    ['', true],
+    [', without a stream', false],
+  ])('answers a question on the same task in a rebuilt run%s', async (_name, streaming) => {
+    const capabilities = { streaming, extensions: [] };
+    const server = await serve(
+      (script) => {
+        if (script.said !== 'Lisbon') {
+          script.artifact('Checking. ');
+          return script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which city?');
+        }
+        script.artifact('Booked for Lisbon.', { append: true });
+        return script.status(TaskState.TASK_STATE_COMPLETED);
+      },
+      () => ({ capabilities }),
+    );
+    const conversationId = `conversation-question-${streaming}`;
     const first = await build({ server, conversationId });
     await first.start();
     expect(first.run.getInterrupt()?.payload).toMatchObject({
@@ -241,7 +270,7 @@ describe('A2A run', () => {
     expect(first.answer()).toBe('Checking. ');
     expect(second.answer()).toBe('Booked for Lisbon.');
     const sent = server.requests
-      .filter(({ call }) => call === 'SendStreamingMessage')
+      .filter(({ call }) => call.startsWith('Send'))
       .map(({ body }) => JSON.parse(body).params.message);
     expect(sent).toHaveLength(2);
     expect(sent[1].taskId).toEqual(expect.any(String));
@@ -316,6 +345,49 @@ describe('A2A run', () => {
     await until(() => server.canceled.length > 0);
     expect(server.canceled).toHaveLength(1);
     release();
+  });
+
+  it('cancels the remote task on Stop when the card does not stream', async () => {
+    let release: () => void = () => undefined;
+    const server = await serve(
+      async (script) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        answering()(script);
+      },
+      () => ({ capabilities: { streaming: false, extensions: [] } }),
+    );
+    const { start, controller } = await build({ server });
+    const running = start().catch((error) => error);
+    await until(() => server.calls().includes('GetTask'));
+    controller.abort();
+    await running;
+    await until(() => server.canceled.length > 0);
+    expect(server.canceled).toHaveLength(1);
+    release();
+  });
+
+  it.each([
+    ['is no JSON', 'REMOTE WORDS'],
+    [
+      'has the wrong shape',
+      '{"artifactUpdate":{"artifact":{"parts":[{"raw":5,"filename":"REMOTE WORDS"}]}}}',
+    ],
+  ])('prints nothing of an event that %s', async (_name, data) => {
+    const levels = ['error', 'warn', 'debug', 'info', 'log'] as const;
+    const spies = levels.map((level) => jest.spyOn(console, level).mockImplementation());
+    try {
+      const server = await serve(answering());
+      server.stream = `data: ${data}\n\n`;
+      const { start } = await build({ server, options: { binding: 'HTTP+JSON' } });
+      await expect(start()).rejects.toMatchObject({ code: ErrorTypes.A2A_UNAVAILABLE });
+      expect(server.calls()).toEqual(['/rest/message:stream']);
+      const printed = spies.flatMap(({ mock }) => mock.calls.flat().map(String));
+      expect(printed.join()).not.toContain('REMOTE WORDS');
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
   });
 
   it('attaches again after a cut stream and ends with the whole text', async () => {
@@ -428,6 +500,69 @@ describe('A2A run', () => {
       expect(parts[1]).toMatchObject({ raw: Buffer.from('a,b').toString('base64') });
       const off = await build({ server }, { a2aFiles: host([file]) });
       await expect(off.start()).rejects.toMatchObject({ code: ErrorTypes.A2A_FILES_UNSUPPORTED });
+    });
+
+    it('sends them without words, but not a message that is empty', async () => {
+      const server = await serve(answering(), csv);
+      const options = { sendFiles: true };
+      const a2aTurn = { text: ' ' };
+      const { start } = await build({ server, options }, { a2aTurn, a2aFiles: host([file]) });
+      await start();
+      const { parts } = JSON.parse(server.requests[server.requests.length - 1]?.body ?? '{}').params
+        .message;
+      expect(parts).toEqual([expect.objectContaining({ filename: 'a.csv' })]);
+      server.requests.length = 0;
+      const unsupported = { code: ErrorTypes.A2A_FILES_UNSUPPORTED };
+      const empty = await build({ server, options }, { a2aTurn, a2aFiles: host() });
+      await expect(empty.start()).rejects.toMatchObject(unsupported);
+      const off = await build({ server }, { a2aTurn, a2aFiles: host([file]) });
+      await expect(off.start()).rejects.toMatchObject(unsupported);
+      expect(server.calls()).toEqual([]);
+    });
+
+    it('refuses one whose store cannot give it back', async () => {
+      const { read } = createA2AFileHost({
+        getStrategyFunctions: () => ({ getDownloadStream: null }),
+      } as unknown as Parameters<typeof createA2AFileHost>[0]);
+      await expect(read(file)).rejects.toMatchObject({ code: ErrorTypes.A2A_FILES_UNSUPPORTED });
+    });
+
+    /** Each leg of the task returns its files, and all but the last one end with a question. */
+    async function converse(conversationId: string, legs: string[][]) {
+      let leg = 0;
+      const server = await serve((script) => {
+        const files = legs[leg].map((filename) => ({
+          content: { $case: 'raw' as const, value: Buffer.from(filename) },
+          mediaType: 'text/csv',
+          metadata: undefined,
+          filename,
+        }));
+        leg += 1;
+        if (files.length > 0) script.artifact(files, { id: `files-${leg}`, last: true });
+        const more = leg < legs.length;
+        script.status(
+          more ? TaskState.TASK_STATE_INPUT_REQUIRED : TaskState.TASK_STATE_COMPLETED,
+          more ? 'And then?' : undefined,
+        );
+      });
+      const a2aFiles = host();
+      const harness = { server, conversationId };
+      await (await build(harness, { a2aFiles })).start();
+      for (let next = 1; next < legs.length; next += 1) {
+        const input = { a2aFiles, a2aTurn: undefined, sessionStartSource: 'resume' as const };
+        await (await build(harness, input)).resume(`answer ${next}`);
+      }
+      return a2aFiles.save.mock.calls.map(([{ filename }]) => filename);
+    }
+
+    it('stores the ones that come after each of several questions', async () => {
+      const saved = await converse('conversation-files-legs', [[], ['a.csv'], ['b.csv']]);
+      expect(saved).toEqual(['a.csv', 'b.csv']);
+    });
+
+    it('stores one that came before a question once', async () => {
+      const saved = await converse('conversation-files-once', [['a.csv'], []]);
+      expect(saved).toEqual(['a.csv']);
     });
 
     const returning = (parts: (server: string) => object[]) => {
@@ -569,6 +704,36 @@ describe('A2A run', () => {
       const trustedKeys = { keys: [{ kid: 'k1', kty: 'EC' }] };
       const { start } = await build({ server, options: { trustedKeys } });
       await expect(start()).rejects.toMatchObject({ code: 'sdk_runtime_invalid' });
+    });
+
+    it('accepts a card signed by a trusted key, and prints nothing of any other', async () => {
+      const debug = jest.spyOn(console, 'debug').mockImplementation();
+      try {
+        const [ours, theirs] = ['ours', 'theirs'].map((kid) => {
+          const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+          const protectedHeader = { alg: 'ES256', typ: 'JOSE', kid };
+          const key = { ...publicKey.export({ format: 'jwk' }), kid };
+          return {
+            key,
+            sign: generateAgentCardSignature(privateKey, protectedHeader, {
+              words: 'REMOTE WORDS',
+            }),
+          };
+        });
+        const trustedKeys = { keys: [ours.key] };
+        const signed = await serve(answering(), undefined, 0, (card) =>
+          theirs.sign(card).then(ours.sign),
+        );
+        const accepted = await build({ server: signed, options: { trustedKeys } });
+        await accepted.start();
+        expect(accepted.answer()).toBe('Booked.');
+        const other = await serve(answering(), undefined, 0, theirs.sign);
+        const refused = await build({ server: other, options: { trustedKeys } });
+        await expect(refused.start()).rejects.toMatchObject({ code: 'sdk_runtime_invalid' });
+        expect(JSON.stringify(debug.mock.calls)).not.toContain('REMOTE WORDS');
+      } finally {
+        debug.mockRestore();
+      }
     });
 
     it('refuses a compaction, a caller with tools, and a run without a prepared turn', async () => {

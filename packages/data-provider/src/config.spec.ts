@@ -4925,6 +4925,7 @@ describe('A2A runtime config', () => {
         auth: { type: 'none' },
         binding: 'auto',
         allowedOrigins: [],
+        allowInsecureHttp: false,
         sendFiles: false,
         fetchArtifactUrls: false,
         historyTurns: 0,
@@ -4950,8 +4951,33 @@ describe('A2A runtime config', () => {
     [{ trustedKeys: { keys: [] } }],
     [{ maxDisconnectMs: 5000, idleTimeoutMs: 5000 }],
     [{ unknown: true }],
+    [{ card: 'http://agent.example/card.json' }],
+    [{ card: 'http://localhost.agent.example/card.json' }],
+    [{ card: 'http://agent:8000/card.json', allowedAddresses: ['agent:8000'] }],
+    [{ card: 'https://user:pass@agent.example/card.json' }],
+    [{ card: 'https://agent.example/card.json?key=secret' }],
+    [{ allowedOrigins: ['http://agent.example'] }],
+    [{ trustedKeys: 'http://agent.example/jwks.json' }],
+    [{ card: 'http://agent.example/card.json', allowInsecureHttp: true }],
+    [{ trustedKeys: 'http://keys:80/jwks.json', allowInsecureHttp: true }],
   ])('refuses %j', (a2a) => {
     expect(parse(a2a).success).toBe(false);
+  });
+
+  it.each([
+    [{ card: 'http://localhost:8000/card.json' }],
+    [{ card: 'http://127.0.0.1:8000/card.json', allowedOrigins: ['http://[::1]:8001'] }],
+    [
+      {
+        card: 'http://agent:8000/card.json',
+        allowedOrigins: ['http://10.0.0.9'],
+        trustedKeys: 'http://keys:80/jwks.json',
+        allowedAddresses: ['agent:8000', '10.0.0.9:80', 'keys:80'],
+        allowInsecureHttp: true,
+      },
+    ],
+  ])('allows plain HTTP on this machine, and inside a network when told to: %j', (a2a) => {
+    expect(parse(a2a).success).toBe(true);
   });
 
   it('changes nothing for a config without such a runtime', () => {

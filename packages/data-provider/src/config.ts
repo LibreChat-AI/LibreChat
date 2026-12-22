@@ -2486,17 +2486,47 @@ export const responsesToolSchemaLimitsSchema = z.object({
 });
 export type ResponsesToolSchemaLimits = z.infer<typeof responsesToolSchemaLimitsSchema>;
 
-const httpUrlSchema = z
+const LOCAL_A2A_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Whether an A2A runtime may call an address: over HTTPS, or to this machine. Plain HTTP to
+ * another host needs `allowInsecureHttp`, and then reaches `allowedAddresses` only.
+ */
+export function isA2AUrlAllowed(
+  value: string,
+  {
+    allowInsecureHttp,
+    allowedAddresses,
+  }: { allowInsecureHttp?: boolean; allowedAddresses?: string[] },
+): boolean {
+  try {
+    const { protocol, hostname, port } = new URL(value);
+    if (protocol === 'https:') return true;
+    if (protocol !== 'http:') return false;
+    if (LOCAL_A2A_HOSTS.has(hostname)) return true;
+    const target = parseAllowedAddressEntry(`${hostname}:${port || 80}`);
+    if (!allowInsecureHttp || !allowedAddresses || !target) return false;
+    return allowedAddresses.some((entry) => {
+      const allowed = parseAllowedAddressEntry(entry);
+      return allowed?.address === target.address && allowed.port === target.port;
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** Without credentials or a query, which would be kept and shown as if they were no secret. */
+const a2aUrlSchema = z
   .string()
   .url()
-  .regex(/^https?:\/\//);
+  .regex(/^https?:\/\/[^/?#@]+(\/[^?#]*)?$/, 'must be an HTTP(S) URL without credentials or query');
 
 /** A remote agent reached over A2A (Agent2Agent). It gets no host tools, models or files, and
  * nothing of ours but the user's own message. */
 export const a2aRuntimeSchema = z
   .object({
     /** The agent card's full URL. */
-    card: httpUrlSchema,
+    card: a2aUrlSchema,
     auth: z
       .discriminatedUnion('type', [
         z.object({ type: z.literal('none') }).strict(),
@@ -2516,13 +2546,15 @@ export const a2aRuntimeSchema = z
     /** `auto` uses the card's JSON-RPC interface, or its HTTP+JSON one when it has no other. */
     binding: z.enum(['auto', 'JSONRPC', 'HTTP+JSON']).default('auto'),
     /** Origins the card's interfaces may use besides the card's own. */
-    allowedOrigins: z.array(httpUrlSchema).default([]),
+    allowedOrigins: z.array(a2aUrlSchema).default([]),
     /** Private `host:port` targets this runtime may reach. */
     allowedAddresses: allowedAddressesSchema,
+    /** Also allows plain HTTP to `allowedAddresses`. Off, only `localhost` is reached without TLS. */
+    allowInsecureHttp: z.boolean().default(false),
     /** When set, a card without a valid signature by one of these keys is refused. */
     trustedKeys: z
       .union([
-        httpUrlSchema,
+        a2aUrlSchema,
         z.object({ keys: z.array(z.object({ kid: z.string() }).passthrough()).min(1) }).strict(),
       ])
       .optional(),
@@ -2549,6 +2581,21 @@ export const a2aRuntimeSchema = z
   .refine(({ idleTimeoutMs, maxDisconnectMs }) => maxDisconnectMs < idleTimeoutMs, {
     path: ['maxDisconnectMs'],
     message: 'maxDisconnectMs must be shorter than idleTimeoutMs',
+  })
+  .superRefine((runtime, ctx) => {
+    const { card, allowedOrigins, trustedKeys } = runtime;
+    const check = (url: string, ...path: Array<string | number>) => {
+      if (isA2AUrlAllowed(url, runtime)) return;
+      ctx.addIssue({
+        path,
+        code: z.ZodIssueCode.custom,
+        message:
+          'must use https://, unless it is localhost or allowInsecureHttp allows its address',
+      });
+    };
+    check(card, 'card');
+    allowedOrigins.forEach((url, index) => check(url, 'allowedOrigins', index));
+    if (typeof trustedKeys === 'string') check(trustedKeys, 'trustedKeys');
   });
 export type A2ARuntimeOptions = z.infer<typeof a2aRuntimeSchema>;
 

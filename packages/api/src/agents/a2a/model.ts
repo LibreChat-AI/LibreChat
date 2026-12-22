@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ErrorTypes } from 'librechat-data-provider';
 import { ChatGenerationChunk } from '@langchain/core/outputs';
 import { AIMessageChunk } from '@librechat/agents/langchain/messages';
@@ -77,6 +78,9 @@ function readAnswer(content: unknown): string {
     return '';
   }
 }
+
+/** New for every call, since the graph runs no call twice. It is shown, so it names no task. */
+const createCallId = () => `a2a_${randomUUID()}`;
 
 const createCall = (id: string, name: string, args: object) =>
   new AIMessageChunk({
@@ -169,7 +173,7 @@ export class A2AChatModel extends BaseChatModel {
       }
       for (const file of received) yield* this.receive(file, agent, signal);
       if (files?.pending) {
-        yield createCall(`a2a_files_${this.input.turn ? 'start' : 'resume'}`, A2A_FILES_TOOL, {});
+        yield createCall(createCallId(), A2A_FILES_TOOL, {});
       } else {
         /** The graph takes a model that says nothing for a broken one. The task may just be done. */
         yield this.question ?? new AIMessageChunk({ content: '' });
@@ -191,11 +195,14 @@ export class A2AChatModel extends BaseChatModel {
     if (turn) {
       this.input.onStart?.();
       const { contextId, history, text } = turn;
-      const parts: Part[] = [...(history ? [textPart(history)] : []), textPart(text)];
-      this.assertSize(parts);
-      parts.push(...((await files?.load({ options, agent, signal })) ?? []));
+      const said = [history ?? '', text].filter((words) => words.trim()).map(textPart);
+      this.assertSize(said);
+      const attached = (await files?.load({ options, agent, signal })) ?? [];
+      if (!text.trim() && attached.length === 0) {
+        throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
+      }
       if (contextId) this.input.onContext?.(contextId);
-      return { type: 'send', parts, contextId };
+      return { type: 'send', parts: [...said, ...attached], contextId };
     }
 
     const last = messages[messages.length - 1];
@@ -245,8 +252,7 @@ export class A2AChatModel extends BaseChatModel {
     const { pause, text } = question;
     const card = createCard(question, agent.host);
     if (text.length > MAX_QUESTION_CHARS) yield new AIMessageChunk({ content: `\n\n${text}` });
-    const id = `a2a_${pause.taskId}_${Date.now().toString(36)}`;
-    const call = createCall(id, ASK_USER_QUESTION_TOOL_NAME, { questions: [card] });
+    const call = createCall(createCallId(), ASK_USER_QUESTION_TOOL_NAME, { questions: [card] });
     call.additional_kwargs = { a2a: pause };
     this.question = call;
   }

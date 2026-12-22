@@ -223,14 +223,12 @@ export function createA2AFileHost({
       if (files.length !== ids.length) throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
       return files;
     },
-    read: (file, signal) =>
-      Promise.resolve(
-        getStrategyFunctions(file.source ?? FileSources.local).getDownloadStream(
-          req,
-          resolveDownloadPath(file),
-          { signal },
-        ),
-      ),
+    async read(file, signal) {
+      const { getDownloadStream } = getStrategyFunctions(file.source ?? FileSources.local);
+      /** Such as one that was only indexed for File Search. */
+      if (!getDownloadStream) throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
+      return getDownloadStream(req, resolveDownloadPath(file), { signal });
+    },
     save: (input) => {
       /** The text that the side panel opens a page, a component or a document with. */
       const createFile: typeof storage.createFile = async (file, ...rest) =>

@@ -80,12 +80,11 @@ export async function createA2ARun({
 }: A2ARunInput): ReturnType<typeof Run.create> {
   /** A caller that prepared no turn would otherwise send nothing, or the wrong thing. */
   if (!turn && !resumed) throw new SdkAgentRuntimeError('sdk_runtime_unavailable');
-  if (turn && !turn.text.trim()) throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
+  if (turn && !files && !turn.text.trim()) throw new A2ARunError(ErrorTypes.A2A_FILES_UNSUPPORTED);
   const exchange = files && new A2AFiles(files);
-  const graphTools = [
-    ...(canAsk ? [createAskUserQuestionTool(toolInputValidationErrors)] : []),
-    ...(exchange ? [exchange.createTool(signal)] : []),
-  ] as GenericTool[];
+  const graphTools: GenericTool[] = [];
+  if (canAsk) graphTools.push(createAskUserQuestionTool(toolInputValidationErrors));
+  if (exchange) graphTools.push(exchange.createTool(signal));
   const run = await Run.create({
     ...config,
     returnContent: true,

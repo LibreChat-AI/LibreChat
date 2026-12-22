@@ -111,6 +111,8 @@ export interface A2AServer {
   canceled: string[];
   /** The calls made, without the reading of the card. */
   calls(): string[];
+  /** What a stream over HTTP+JSON says instead, exactly as given. */
+  stream?: string;
   /** Breaks every open connection, as a proxy or a restart does. */
   cut(): void;
   close(): Promise<void>;
@@ -121,6 +123,7 @@ export async function startA2AServer(
   execute: (script: Script) => Promise<void> | void,
   overrides: (origin: string) => Partial<AgentCard> = () => ({}),
   fixedPort = 0,
+  sign: (card: AgentCard) => Promise<AgentCard> = async (card) => card,
 ): Promise<A2AServer> {
   const app = express();
   const server = createServer(app);
@@ -136,7 +139,7 @@ export async function startA2AServer(
   const origin = `http://127.0.0.1:${port}`;
   const requests: RecordedRequest[] = [];
   const canceled: string[] = [];
-  const card: AgentCard = {
+  const card = await sign({
     name: 'Travel',
     description: 'Books trains',
     version: '1',
@@ -153,7 +156,7 @@ export async function startA2AServer(
     skills: [],
     signatures: [],
     ...overrides(origin),
-  };
+  });
   const executor: AgentExecutor = {
     async execute(context, bus) {
       const script = new Script(context, bus);
@@ -178,13 +181,17 @@ export async function startA2AServer(
     requests.push({ method: req.method, path: req.path, headers: req.headers, body, call });
     next();
   });
+  app.post(/^\/rest\/message:stream$/, (_req, res, next) => {
+    if (running.stream == null) next();
+    else res.type('text/event-stream').send(running.stream);
+  });
   app.use('/card.json', agentCardHandler({ agentCardProvider: requestHandler }));
   app.use('/rpc', jsonRpcHandler({ requestHandler, userBuilder }));
   app.use('/rest', restHandler({ requestHandler, userBuilder }));
   app.get('/files/:name', (req, res) => {
     res.type('text/csv').send(`file ${req.params.name}`);
   });
-  return {
+  const running: A2AServer = {
     origin,
     requests,
     canceled,
@@ -198,4 +205,5 @@ export async function startA2AServer(
         server.close(() => resolve());
       }),
   };
+  return running;
 }

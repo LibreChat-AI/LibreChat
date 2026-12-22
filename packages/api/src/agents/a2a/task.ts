@@ -145,11 +145,20 @@ class TaskLeg {
 
   private send(parts: Part[], signal: AbortSignal) {
     const { taskId, contextId } = this;
-    return this.input.agent.client.sendMessageStream(
+    const { agent, start } = this.input;
+    return agent.client.sendMessageStream(
       {
         tenant: '',
         metadata: undefined,
-        configuration: undefined,
+        /** Without a stream the answer would be the first to name the task, too late for Stop. */
+        configuration:
+          agent.streaming || start.pause
+            ? undefined
+            : {
+                acceptedOutputModes: [],
+                returnImmediately: true,
+                taskPushNotificationConfig: undefined,
+              },
         message: {
           messageId: randomUUID(),
           contextId,
@@ -176,7 +185,7 @@ class TaskLeg {
     let count = 0;
     try {
       while (true) {
-        /** A blocking call is silent until the task is over, so only the run's limit bounds it. */
+        /** A call without a stream may be silent until the task is over. The run's limit bounds it. */
         const idle = blocking
           ? undefined
           : setTimeout(() => attempt.abort(), this.input.options.idleTimeoutMs);

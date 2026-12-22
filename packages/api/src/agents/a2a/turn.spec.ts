@@ -1,4 +1,5 @@
 import { ErrorTypes, ContentTypes, a2aRuntimeSchema } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { A2ABinding } from './context';
 import {
   isA2ATurn,
@@ -23,15 +24,12 @@ const contextMeta = (runtimeId: string, contextId = 'ctx-1') => ({
   calibrationRatio: 1,
   a2a: { runtimeId, contextId },
 });
+const agents = { sdkRuntimes: { travel: { a2a: bind().options, roles: ['ADMIN'] } } };
+const configure = (endpoints: object) =>
+  ({ config: { endpoints: { agents, ...endpoints } } }) as unknown as { config: AppConfig };
 const options = {
   agent: { sdk_runtime: { id: 'travel', protocolVersion: 1 as const } },
-  req: {
-    config: {
-      endpoints: {
-        agents: { sdkRuntimes: { travel: { a2a: bind().options, roles: ['ADMIN'] } } },
-      },
-    },
-  },
+  req: configure({}),
 };
 const rows = [
   { isCreatedByUser: true, text: 'Hello' },
@@ -84,6 +82,15 @@ describe('the turn of a chat', () => {
     expect(resolveA2ATitle(local, 'Hello')).toBeUndefined();
     const req = { ...options.req, body: { isTemporary: true } };
     expect(resolveA2ATitle({ ...options, req }, 'Hello')).toEqual({});
+  });
+
+  it.each([
+    ['for all endpoints', { all: { titleConvo: false } }],
+    ['for the endpoint of the agent', { openAI: { titleConvo: false } }],
+    ['for its custom endpoint', { custom: [{ name: 'Local', titleConvo: false }] }, 'Local'],
+  ])('has no title when titles are off %s', (_name, off, endpoint = 'openAI') => {
+    const agent = { ...options.agent, endpoint };
+    expect(resolveA2ATitle({ agent, req: configure(off) }, 'Hello')).toEqual({});
   });
 });
 

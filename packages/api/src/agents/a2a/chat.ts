@@ -1,8 +1,11 @@
 import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { A2AStoredMessage } from './turn';
 import type { A2AFileHost } from './files';
 import type { A2ARunInput } from './run';
 import type { A2ATurn } from './model';
+import { resolveTitleConfig } from '~/endpoints/config/providers';
+import { getCustomEndpointConfig } from '~/app/config';
 import { getA2ABinding, isA2AAgent } from './context';
 import { readChatTurnState } from '../chat/state';
 import { hasRevisedA2AAnswer } from './run';
@@ -12,10 +15,10 @@ type Lookup = Parameters<typeof getA2ABinding>;
 
 /** What the chat knows of the turn it runs. */
 export interface A2AChatOptions {
-  agent?: Lookup[0];
+  agent?: Lookup[0] & { endpoint?: string | null };
   req?: {
     body?: { isTemporary?: boolean };
-    config?: { endpoints?: { agents?: Lookup[1] } };
+    config?: AppConfig;
   };
   a2aFiles?: A2AFileHost;
 }
@@ -80,11 +83,20 @@ export function createA2ATitle(text: string): string | undefined {
   return `${(space > MAX_TITLE_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
+/** The same switch as for any other agent, which is the one of its endpoint. */
+function allowsTitle({ agent, req }: A2AChatOptions): boolean {
+  if (req?.body?.isTemporary) return false;
+  const appConfig = req?.config;
+  const endpoint = agent?.endpoint ?? '';
+  const customEndpointConfig = getCustomEndpointConfig({ endpoint, appConfig });
+  return resolveTitleConfig({ appConfig, endpoint, customEndpointConfig }).titleConvo !== false;
+}
+
 /** The title of a remote agent's chat, if it gets one. Nothing for any other agent's. */
 export function resolveA2ATitle(
   options: A2AChatOptions,
   text: string,
 ): { title?: string } | undefined {
   if (!isA2ATurn(options)) return undefined;
-  return options.req?.body?.isTemporary ? {} : { title: createA2ATitle(text) };
+  return allowsTitle(options) ? { title: createA2ATitle(text) } : {};
 }
