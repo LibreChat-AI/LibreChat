@@ -6109,6 +6109,8 @@ describe('initializeAgent — code-generated file thread filter (regression)', (
 
     expect(getConvoFiles).toHaveBeenCalledTimes(1);
     expect(getMessages).toHaveBeenCalledTimes(1);
+    expect(getConvoFiles).toHaveBeenCalledWith('conv-1', 'user-1');
+    expect(getMessages.mock.calls[0][0]).toEqual({ conversationId: 'conv-1', user: 'user-1' });
 
     releaseConvoFiles([]);
     releaseMessages([]);
@@ -9363,7 +9365,7 @@ describe('initializeAgent — files the conversation leaves out', () => {
       { ...db, getToolFilesByIds, getFiles: lookup(), getConvoExcludedFiles },
     );
 
-    expect(getConvoExcludedFiles).toHaveBeenCalledWith('conversation-1');
+    expect(getConvoExcludedFiles).toHaveBeenCalledWith('conversation-1', 'user-1');
     expect(getToolFilesByIds).toHaveBeenCalledWith(
       [kept.file_id],
       new Set([EToolResources.file_search]),
@@ -9691,7 +9693,7 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
     );
 
     expect(getMessages).toHaveBeenCalledWith(
-      { conversationId: 'conv-1' },
+      { conversationId: 'conv-1', user: 'user-1' },
       'messageId parentMessageId files attachments',
     );
     expect(getFiles).toHaveBeenCalledTimes(1);
