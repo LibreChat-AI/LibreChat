@@ -212,6 +212,21 @@ describe('Repeated and updated toasts', () => {
     expect(messages()).toEqual(['Duplicated']);
   });
 
+  test('drops a slower request once another caller has updated it', () => {
+    render(
+      <Provider>
+        <Trigger showDelay={500} />
+        <Toaster />
+      </Provider>,
+    );
+    const slow = show;
+    render(<Trigger showDelay={0} />);
+    act(() => void slow({ id: 'copy', message: 'Duplicating', status: 'loading' }));
+    act(() => void show({ id: 'copy', message: 'Duplicated', status: 'success' }));
+    advance(10000);
+    expect(screen.queryByText('Duplicating')).not.toBeInTheDocument();
+  });
+
   test('never shows a toast dismissed before it appeared', () => {
     setup(100);
     const dismiss = request({ message: 'Still uploading' });

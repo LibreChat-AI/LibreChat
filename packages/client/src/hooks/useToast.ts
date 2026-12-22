@@ -9,8 +9,17 @@ type Toasts = readonly ToastState[];
 
 const DEFAULT_DURATION = 3000;
 
-/** Counts every call in the page, so toasts from different callers still have one order. */
+/** Numbers every request in the page, so its caller can take it back. */
 let calls = 0;
+/** Numbers every toast as it appears, so toasts from different callers still have one order. */
+let arrivals = 0;
+/** Requests that have not appeared yet, page-wide so an update replaces one from any caller. */
+const waiting = new Map<number, { id?: string; timer: number }>();
+
+function cancel(call: number): boolean {
+  window.clearTimeout(waiting.get(call)?.timer);
+  return waiting.delete(call);
+}
 
 function own(toast: ToastState, owners: ToastState['owners']): ToastState {
   if (owners.length === 0) {
@@ -26,27 +35,24 @@ function own(toast: ToastState, owners: ToastState['owners']): ToastState {
  */
 function present(
   toasts: Toasts,
-  { id, ...next }: Omit<ToastState, 'key' | 'open' | 'owners'> & { id?: string },
+  owner: ToastOwner,
+  next: Omit<ToastState, 'key' | 'open' | 'owners' | 'duration'>,
 ): Toasts {
-  const owner: ToastOwner = { call: next.shown, id, duration: next.duration };
+  const { id, duration } = owner;
   const others = ({ owners }: ToastState) =>
     id == null ? owners : owners.filter((entry) => entry.id !== id);
   const repeats = (toast: ToastState) =>
     toast.open && toast.message === next.message && toast.severity === next.severity;
 
   const named = toasts.find((toast) => toast.open && others(toast).length < toast.owners.length);
-  /** A caller with a longer delay can arrive after the update that replaced it. */
-  if (named?.owners.some((entry) => entry.id === id && entry.call > next.shown)) {
-    return toasts;
-  }
   const renamed = named != null && others(named).length === 0 ? named : undefined;
   const current = renamed ?? toasts.find(repeats);
   const merged = toasts.filter((toast) => repeats(toast) && toast !== renamed);
 
-  const shown = own({ ...next, key: current?.key ?? next.shown, open: true, owners: [] }, [
-    ...merged.flatMap(others),
-    owner,
-  ]);
+  const shown = own(
+    { ...next, duration, key: current?.key ?? next.shown, open: true, owners: [] },
+    [...merged.flatMap(others), owner],
+  );
   const rest = toasts
     .filter((toast) => toast === current || !merged.includes(toast))
     .map((toast) => {
@@ -69,14 +75,11 @@ export default function useToast(showDelay = 100): {
   showToast: (options: TShowToast) => (() => void) | undefined;
 } {
   const setToasts = useSetAtom(toastsAtom);
-  const pendingRef = useRef(new Map<number, { id?: string; timer: number }>());
+  const requested = useRef(new Set<number>());
 
   useEffect(() => {
-    const pending = pendingRef.current;
-    return () => {
-      pending.forEach(({ timer }) => window.clearTimeout(timer));
-      pending.clear();
-    };
+    const mine = requested.current;
+    return () => mine.forEach(cancel);
   }, []);
 
   const showToast = useCallback(
@@ -88,42 +91,31 @@ export default function useToast(showDelay = 100): {
       showIcon = true,
       duration,
     }: TShowToast): (() => void) => {
-      const pending = pendingRef.current;
       const nextSeverity = (status as NotificationSeverity) ?? severity;
       const wanted =
         duration ?? (nextSeverity === NotificationSeverity.LOADING ? Infinity : DEFAULT_DURATION);
-      const shown = ++calls;
-
-      const cancel = (call: number) => {
-        window.clearTimeout(pending.get(call)?.timer);
-        pending.delete(call);
-      };
+      const call = ++calls;
+      const owner = { call, id, duration: wanted > 0 ? wanted : Infinity };
 
       if (id != null) {
-        pending.forEach((waiting, call) => waiting.id === id && cancel(call));
+        waiting.forEach((request, earlier) => request.id === id && cancel(earlier));
       }
 
       const timer = window.setTimeout(() => {
-        pending.delete(shown);
+        waiting.delete(call);
+        requested.current.delete(call);
+        const shown = ++arrivals;
         setToasts((toasts) =>
-          present(toasts, {
-            id,
-            shown,
-            message,
-            showIcon,
-            severity: nextSeverity,
-            duration: Number.isFinite(wanted) && wanted > 0 ? wanted : Infinity,
-          }),
+          present(toasts, owner, { shown, message, showIcon, severity: nextSeverity }),
         );
       }, showDelay);
-      pending.set(shown, { id, timer });
+      waiting.set(call, { id, timer });
+      requested.current.add(call);
 
       return () => {
-        if (pending.has(shown)) {
-          cancel(shown);
-          return;
+        if (!cancel(call)) {
+          setToasts((toasts) => dismiss(toasts, call));
         }
-        setToasts((toasts) => dismiss(toasts, shown));
       };
     },
     [setToasts, showDelay],
