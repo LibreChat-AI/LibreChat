@@ -2182,7 +2182,7 @@ describe('Cyber summary target shaping', () => {
 });
 
 describe('Cyber summary model isolation', () => {
-  it.each(['gpt-6-sol', 'gpt-4.1-mini', 'gpt-6-cyber'])(
+  it.each(['gpt-6-sol', 'gpt-4.1-mini', 'gpt-6-cyber', 'gpt-6.2-cyber'])(
     'scopes Cyber access to the matching summary model, %s',
     async (model) => {
       const { llmConfig, configOptions } = getOpenAIConfig(
@@ -2215,7 +2215,7 @@ describe('Cyber summary model isolation', () => {
       expect(requests[0].body.model).toBe(model);
       expect(requests[0].url.origin).toBe('https://api.openai.com');
       expect(requests[0].headers.get('X-Test-Transport')).toBe('preserved');
-      if (model === 'gpt-6-cyber') {
+      if (model.endsWith('-cyber')) {
         expect(requests[0].body).toHaveProperty('access_programs.cyber', 'daybreak_red');
       } else {
         expect(requests[0].body).not.toHaveProperty('access_programs');

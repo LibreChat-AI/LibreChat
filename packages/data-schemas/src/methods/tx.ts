@@ -16,7 +16,7 @@
  *    the last-defined key wins.
  */
 
-import { getGeminiHydrogenRates } from 'librechat-data-provider';
+import { isGpt6Cyber, getGeminiHydrogenRates } from 'librechat-data-provider';
 
 export interface TxDeps {
   /** From @librechat/api — matches a model name to a canonical key. */
@@ -176,6 +176,7 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'gpt-5.6-terra': { prompt: 2, completion: 12 },
     'gpt-5.6-luna': { prompt: 0.2, completion: 1.2 },
     'gpt-6-cyber': { prompt: 20, completion: 100 },
+    'gpt-6.2-cyber': { prompt: 40, completion: 200 },
     'gpt-6-astra': { prompt: 10, completion: 50 },
     'gpt-6.2-astra': { prompt: 8, completion: 40 },
     'gpt-6.3-astra': { prompt: 8, completion: 40 },
@@ -226,6 +227,8 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'claude-opus-5': { prompt: 5, completion: 25 },
     'claude-opus-5-5': { prompt: 4, completion: 20 },
     'claude-opus-5.5': { prompt: 4, completion: 20 },
+    'claude-opus-5-6': { prompt: 4, completion: 20 },
+    'claude-opus-5.6': { prompt: 4, completion: 20 },
     'claude-fable-5': { prompt: 10, completion: 50 },
     'claude-mythos-5': { prompt: 10, completion: 50 },
     'claude-fable-5-1': { prompt: 10, completion: 50 },
@@ -238,6 +241,8 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'claude-sonnet-5': { prompt: 2, completion: 10 },
     'claude-sonnet-5-5': { prompt: 2, completion: 10 },
     'claude-sonnet-5.5': { prompt: 2, completion: 10 },
+    'claude-sonnet-5-6': { prompt: 2, completion: 10 },
+    'claude-sonnet-5.6': { prompt: 2, completion: 10 },
     'command-r': { prompt: 0.5, completion: 1.5 },
     'command-r-plus': { prompt: 3, completion: 15 },
     'command-text': { prompt: 1.5, completion: 2.0 },
@@ -480,9 +485,11 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'claude-sonnet-4-5': { write: 3.75, read: 0.3 },
   'claude-sonnet-4-6': { write: 3.75, read: 0.3 },
   'claude-sonnet-5': { write: 2.5, read: 0.2 },
-  // Sonnet 5.5 cache reads are 0.05x base input ($0.10 per MTok), half the Sonnet 5 rate.
+  // Sonnet 5.5 and 5.6 cache reads are 0.05x base input ($0.10 per MTok), half the Sonnet 5 rate.
   'claude-sonnet-5-5': { write: 2.5, read: 0.1 },
   'claude-sonnet-5.5': { write: 2.5, read: 0.1 },
+  'claude-sonnet-5-6': { write: 2.5, read: 0.1 },
+  'claude-sonnet-5.6': { write: 2.5, read: 0.1 },
   'claude-opus-4': { write: 18.75, read: 1.5 },
   'claude-opus-4-5': { write: 6.25, read: 0.5 },
   'claude-opus-4-6': { write: 6.25, read: 0.5 },
@@ -491,6 +498,8 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'claude-opus-5': { write: 6.25, read: 0.5 },
   'claude-opus-5-5': { write: 5, read: 0.2 },
   'claude-opus-5.5': { write: 5, read: 0.2 },
+  'claude-opus-5-6': { write: 5, read: 0.2 },
+  'claude-opus-5.6': { write: 5, read: 0.2 },
   'claude-fable-5': { write: 12.5, read: 1 },
   'claude-mythos-5': { write: 12.5, read: 1 },
   // Fable/Mythos 5.1 cache reads are 0.025x base input, not the usual 0.1x.
@@ -518,6 +527,7 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'gpt-5.6-luna': { write: 0.25, write12h: 0.5, read: 0.02 },
   'gpt-5.6-cyber': { write: 15.625, write12h: 31.25, read: 1.25 },
   'gpt-6-cyber': { write: 25, write12h: 50, read: 2 },
+  'gpt-6.2-cyber': { write: 50, write12h: 100, read: 2 },
   'gpt-6-rosalind': { write: 12.5, write12h: 25, read: 1 },
   'gpt-rosalind-research': { write: 5, read: 0.5 },
   'gpt-rosalind-discovery': { write: 5, read: 0.5 },
@@ -665,6 +675,7 @@ export const premiumTokenValues: Record<
   'gpt-5.6-terra': { threshold: 272000, prompt: 4, completion: 18 },
   'gpt-5.6-luna': { threshold: 272000, prompt: 0.4, completion: 1.8 },
   'gpt-6-cyber': { threshold: 272000, prompt: 40, completion: 150 },
+  'gpt-6.2-cyber': { threshold: 272000, prompt: 80, completion: 300 },
   'gpt-6-rosalind': { threshold: 272000, prompt: 20, completion: 75 },
   'gpt-6-astra': { threshold: 272000, prompt: 20, completion: 75 },
   'gpt-6.2-astra': { threshold: 272000, prompt: 16, completion: 60 },
@@ -714,6 +725,7 @@ export const premiumCacheTokenValues: Record<
   'gpt-5.6-terra': { threshold: 272000, write: 5, write12h: 10, read: 0.4 },
   'gpt-5.6-luna': { threshold: 272000, write: 0.5, write12h: 1, read: 0.04 },
   'gpt-6-cyber': { threshold: 272000, write: 50, write12h: 100, read: 4 },
+  'gpt-6.2-cyber': { threshold: 272000, write: 100, write12h: 200, read: 4 },
   'gpt-6-rosalind': { threshold: 272000, write: 25, write12h: 50, read: 2 },
   'gpt-6-astra': { threshold: 272000, write: 25, write12h: 50, read: 2 },
   'gpt-6.2-astra': { threshold: 272000, write: 20, write12h: 40, read: 0.8 },
@@ -993,7 +1005,7 @@ export function createTxMethods(
       if (override?.write1h != null) {
         return override.write1h;
       }
-      if ((valueKey ?? (model ? getValueKey(model, endpoint) : undefined)) === 'gpt-6-cyber') {
+      if (isGpt6Cyber(valueKey ?? (model ? getValueKey(model, endpoint) : undefined))) {
         return null;
       }
       const promptRate = getMultiplier({

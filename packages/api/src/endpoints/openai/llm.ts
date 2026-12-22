@@ -11,6 +11,7 @@ import {
   openAICacheOptionsSchema,
   supportsAdaptiveThinking,
   gpt6Tier,
+  isGpt6Cyber,
   alwaysReasons,
   supportsProMode,
 } from 'librechat-data-provider';
@@ -260,6 +261,7 @@ const cacheModels = new Set([
   'gpt-6.1-sol',
   'gpt-6.1-terra',
   'gpt-6.2-astra',
+  'gpt-6.2-cyber',
   'gpt-6.2-sol',
   'gpt-6.3-astra',
 ]);
@@ -296,7 +298,7 @@ export function isNativeCyberRequest({
   useOpenRouter?: boolean;
 }): boolean {
   if (
-    model !== 'gpt-6-cyber' ||
+    !isGpt6Cyber(model) ||
     useOpenRouter ||
     azure ||
     (endpoint !== EModelEndpoint.openAI && baseURL == null)
@@ -1310,7 +1312,7 @@ export function getOpenAILLMConfig({
   const firstPartyOpenAI =
     !useOpenRouter &&
     endpoint === EModelEndpoint.openAI &&
-    (llmConfig.model === 'gpt-6-cyber' ? cyber : isCanonicalOpenAIBaseURL(baseURL));
+    (isGpt6Cyber(llmConfig.model) ? cyber : isCanonicalOpenAIBaseURL(baseURL));
   const firstPartyAzure =
     !useOpenRouter &&
     endpoint === EModelEndpoint.azureOpenAI &&

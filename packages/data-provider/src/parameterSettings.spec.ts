@@ -32,6 +32,7 @@ const hasSetting = (params: SettingDefinition[], key: string) =>
 describe('Responses API settings routing', () => {
   it.each([
     [EModelEndpoint.openAI, 'gpt-6-cyber'],
+    [EModelEndpoint.openAI, 'gpt-6.2-cyber'],
     [EModelEndpoint.openAI, 'gpt-6-sol'],
     [EModelEndpoint.openAI, 'gpt-6.2-sol'],
     [EModelEndpoint.openAI, 'gpt-6-terra'],
