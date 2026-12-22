@@ -251,6 +251,9 @@ async function gracefulExit(code = 0) {
             runInUserTenant(async () => methods.findMCPServerViewerEntries(serverId)),
           findMCPServerViewerUserIds: (entries) =>
             runInUserTenant(async () => methods.findMCPServerViewerUserIds(entries)),
+          /** A config override is read and written only inside its own tenant. */
+          deleteConfig: (principalType, principalId) =>
+            runInUserTenant(async () => methods.deleteConfig(principalType, principalId)),
           invalidateMCPServerTools: (serverName) =>
             invalidateCachedTools({ userId: uid, serverName }),
           /** The CLI has no MCP registry or live connections, so shared users get local token and cache cleanup. */
