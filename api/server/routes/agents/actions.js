@@ -7,6 +7,7 @@ const {
   planActionSaveForRequest,
   deleteActionForRequest,
   isActionDomainAllowed,
+  resolveActionDestination,
   legacyActionDomainEncode,
   validateActionOAuthMetadata,
   ACTION_CREDENTIAL_REFRESH_MESSAGE,
@@ -19,8 +20,6 @@ const {
   PermissionBits,
   PermissionTypes,
   removeNullishValues,
-  validateActionDomain,
-  validateAndParseOpenAPISpec,
 } = require('librechat-data-provider');
 const {
   decryptMetadata,
@@ -122,40 +121,6 @@ router.post(
       const metadata = await encryptMetadata(removeNullishValues(_metadata, true));
       const appConfig = req.config;
 
-      // SECURITY: Validate the OpenAPI spec and extract the server URL
-      if (metadata.raw_spec) {
-        const validationResult = validateAndParseOpenAPISpec(metadata.raw_spec);
-        if (!validationResult.status || !validationResult.serverUrl) {
-          return res.status(400).json({
-            message: validationResult.message || 'Invalid OpenAPI specification',
-          });
-        }
-
-        // SECURITY: Validate the client-provided domain matches the spec's server URL domain
-        // This prevents SSRF attacks where an attacker provides a whitelisted domain
-        // but uses a different (potentially internal) URL in the raw_spec
-        const domainValidation = validateActionDomain(metadata.domain, validationResult.serverUrl);
-        if (!domainValidation.isValid) {
-          logger.warn(`Domain mismatch detected: ${domainValidation.message}`, {
-            userId: req.user.id,
-            agent_id,
-          });
-          return res.status(400).json({
-            message:
-              'Domain mismatch: The domain in the OpenAPI spec does not match the provided domain',
-          });
-        }
-      }
-
-      const isDomainAllowed = await isActionDomainAllowed(
-        metadata.domain,
-        appConfig?.actions?.allowedDomains,
-        appConfig?.actions?.allowedAddresses,
-      );
-      if (!isDomainAllowed) {
-        return res.status(400).json({ message: 'Domain not allowed' });
-      }
-
       const encodedDomain = await domainParser(metadata.domain, true);
 
       if (!encodedDomain) {
@@ -204,6 +169,22 @@ router.post(
         res,
       );
       if (!plannedUpdate) return;
+      const target = resolveActionDestination(
+        plannedUpdate.metadata.domain,
+        plannedUpdate.metadata.raw_spec,
+      );
+      if (plannedUpdate.metadata.raw_spec && !target) {
+        return res.status(400).json({ message: 'Invalid OpenAPI spec or mismatched domain' });
+      }
+      if (
+        !(await isActionDomainAllowed(
+          target?.origin ?? plannedUpdate.metadata.domain,
+          appConfig?.actions?.allowedDomains,
+          appConfig?.actions?.allowedAddresses,
+        ))
+      ) {
+        return res.status(400).json({ message: 'Domain not allowed' });
+      }
       const action_id = plannedUpdate.actionId;
 
       if (

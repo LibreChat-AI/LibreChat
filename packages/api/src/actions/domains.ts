@@ -1,3 +1,36 @@
+import { validateActionDomain, validateAndParseOpenAPISpec } from 'librechat-data-provider';
+import type { ValidationResult } from 'librechat-data-provider';
+
+type ActionDestination = {
+  origin: string;
+  spec: NonNullable<ValidationResult['spec']>;
+};
+
+/** Metadata names the action's tools. Only the server in the executable spec authorizes egress. */
+export function resolveActionDestination(
+  domain: string,
+  rawSpec?: string | null,
+): ActionDestination | null {
+  if (!rawSpec) return null;
+  const { spec, serverUrl } = validateAndParseOpenAPISpec(rawSpec);
+  if (!spec || !serverUrl || !validateActionDomain(domain, serverUrl).isValid) {
+    return null;
+  }
+
+  const origin = actionOriginWithPort(serverUrl);
+  return origin ? { origin, spec } : null;
+}
+
+/** Express the effective port explicitly for port-scoped checks, including default ports. */
+export function actionOriginWithPort(serverUrl?: string): string | undefined {
+  if (!serverUrl || !URL.canParse(serverUrl)) return;
+  const { protocol, hostname, port } = new URL(serverUrl);
+  if (protocol !== 'http:' && protocol !== 'https:') return;
+
+  const effectivePort = port || (protocol === 'https:' ? '443' : '80');
+  return `${protocol}//${hostname}:${effectivePort}`;
+}
+
 export interface ActionDomainDeps {
   allowedDomains?: string[] | null;
   allowedAddresses?: string[] | null;
@@ -12,7 +45,7 @@ export interface ActionDomainDeps {
 export interface ActionDomainResolution {
   /** Encoded domain used to build tool names. */
   domain: string;
-  isDomainAllowed: boolean;
+  spec?: ActionDestination['spec'];
 }
 
 /**
@@ -21,17 +54,21 @@ export interface ActionDomainResolution {
  * Results keep the order of `actionSets`; a rejected check rejects the whole call.
  */
 export function resolveActionDomains(
-  actionSets: Array<{ metadata: { domain: string } }>,
+  actionSets: Array<{ metadata: { domain: string; raw_spec?: string | null } }>,
   deps: ActionDomainDeps,
 ): Promise<ActionDomainResolution[]> {
   const { allowedDomains, allowedAddresses, domainParser, isActionDomainAllowed } = deps;
   return Promise.all(
     actionSets.map(async (action) => {
-      const [domain, isDomainAllowed] = await Promise.all([
+      const destination = resolveActionDestination(
+        action.metadata.domain,
+        action.metadata.raw_spec,
+      );
+      const [domain, allowed] = await Promise.all([
         domainParser(action.metadata.domain, true),
-        isActionDomainAllowed(action.metadata.domain, allowedDomains, allowedAddresses),
+        destination && isActionDomainAllowed(destination.origin, allowedDomains, allowedAddresses),
       ]);
-      return { domain, isDomainAllowed };
+      return allowed && destination ? { domain, spec: destination.spec } : { domain };
     }),
   );
 }

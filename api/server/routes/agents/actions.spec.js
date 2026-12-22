@@ -54,6 +54,7 @@ jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn(),
 }));
 
+const { isActionDomainAllowed } = require('@librechat/api');
 const router = require('./actions');
 const db = require('~/models');
 
@@ -93,7 +94,7 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
     db.updateAction.mockResolvedValue({ metadata: { domain: 'example.test' } });
   });
 
-  const postAction = (app) =>
+  const postAction = (app, metadata = { domain: 'example.test' }) =>
     request(app)
       .post('/agent-id')
       .send({
@@ -103,8 +104,27 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
             function: { name: 'lookup', description: 'Lookup', parameters: { type: 'object' } },
           },
         ],
-        metadata: { domain: 'example.test' },
+        metadata,
       });
+
+  it('checks the port in the effective OpenAPI destination before persisting an action', async () => {
+    isActionDomainAllowed.mockResolvedValueOnce(false);
+    const response = await postAction(createApp(), {
+      domain: 'http://127.0.0.1',
+      raw_spec: JSON.stringify({
+        servers: [{ url: 'http://127.0.0.1:8080/api' }],
+        paths: { '/test': { get: {} } },
+      }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(isActionDomainAllowed).toHaveBeenCalledWith(
+      'http://127.0.0.1:8080',
+      undefined,
+      undefined,
+    );
+    expect(db.updateAgent).not.toHaveBeenCalled();
+  });
 
   it('redacts an updatedAgent.instructionsPrompt link the caller cannot VIEW', async () => {
     db.updateAgent.mockResolvedValue({

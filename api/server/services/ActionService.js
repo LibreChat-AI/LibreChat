@@ -157,7 +157,9 @@ async function createActionTool({
   maxResponseBytes,
   timeoutMs,
 }) {
-  const ssrfAgents = useSSRFProtection ? createSSRFSafeAgents(allowedAddresses) : undefined;
+  const ssrfAgents = useSSRFProtection
+    ? createSSRFSafeAgents(allowedAddresses, null, { blockLiteralHosts: true })
+    : undefined;
   /** @type {(toolInput: Object | string, config: GraphRunnableConfig) => Promise<unknown>} */
   const _call = async (toolInput, config) => {
     try {

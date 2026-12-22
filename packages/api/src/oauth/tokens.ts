@@ -12,7 +12,7 @@ import { validateActionOAuthEndpoint } from './validation';
 import { decryptSensitiveValue } from '~/actions/crypto';
 import { createSSRFSafeAgents } from '~/auth';
 
-const actionOAuthAgents = createSSRFSafeAgents();
+const actionOAuthAgents = createSSRFSafeAgents(null, null, { blockLiteralHosts: true });
 const actionOAuthAgentsByAddress = new Map<string, ReturnType<typeof createSSRFSafeAgents>>();
 
 function getActionOAuthAgents(allowedAddresses?: string[] | null) {
@@ -26,7 +26,7 @@ function getActionOAuthAgents(allowedAddresses?: string[] | null) {
     return cachedAgents;
   }
 
-  const agents = createSSRFSafeAgents(allowedAddresses);
+  const agents = createSSRFSafeAgents(allowedAddresses, null, { blockLiteralHosts: true });
   actionOAuthAgentsByAddress.set(cacheKey, agents);
   return agents;
 }
