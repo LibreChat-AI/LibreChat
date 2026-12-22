@@ -13,6 +13,7 @@ import {
   collectedUsageParams,
   recordTurnFallbackUsage,
   recordResumedFallbackUsage,
+  resumedTokenCount,
   createSubagentUsageEmitter,
 } from './usage';
 import { createDetachedSubagentUsageRecorder, recordCollectedUsage } from '../usage';
@@ -260,5 +261,31 @@ describe('recordResumedFallbackUsage', () => {
     ['nothing was written after the pause', { contentParts: [before] as never }],
   ])('charges nothing when %s', async (_case, overrides) => {
     expect(await charge(overrides)).not.toHaveBeenCalled();
+  });
+});
+
+describe('resumedTokenCount', () => {
+  const before = { type: ContentTypes.TEXT, text: 'before' } as TMessageContentParts;
+  const after = { type: ContentTypes.TEXT, text: 'after' } as TMessageContentParts;
+  const failed = { type: ContentTypes.ERROR, error: 'failed' } as TMessageContentParts;
+  const count = (contentParts: TMessageContentParts[], collectedUsage: UsageMetadata[] = []) =>
+    resumedTokenCount(
+      {
+        contentParts,
+        collectedUsage,
+        seededParts: 1,
+        getTokenCountForResponse: ({ content }) => content.length * 10,
+      },
+      contentParts,
+    );
+
+  it('counts the whole message when the provider reported nothing', () => {
+    expect(count([before, after])).toEqual({ tokenCount: 20 });
+  });
+
+  it('keeps the stored count when usage was reported, or the run failed or wrote nothing', () => {
+    expect(count([before, after], [{ input_tokens: 3, output_tokens: 2 }])).toEqual({});
+    expect(count([before, failed])).toEqual({});
+    expect(count([before])).toEqual({});
   });
 });

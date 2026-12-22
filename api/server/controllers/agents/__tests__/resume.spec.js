@@ -5031,6 +5031,26 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
     });
 
+    it('keeps the stored token count when the provider reported usage', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({
+          getTokenCountForResponse: () => 20,
+          collectedUsage: [{ input_tokens: 3, output_tokens: 2 }],
+        }),
+        userMCPAuthMap: {},
+      });
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      const saved = mockSaveMessage.mock.calls.find(([, , meta]) =>
+        meta?.context?.includes('resumed response end'),
+      );
+      expect(saved[1]).not.toHaveProperty('tokenCount');
+    });
+
     it('resumes an ask_user_question with the free-form answer', async () => {
       const job = makeAskUserJob();
       const olderAsk = {

@@ -4917,7 +4917,7 @@ class AgentClient extends BaseClient {
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
     /** Leading content parts from before the pause, which the paused run was charged for. */
-    let seeded = 0;
+    this.seededParts = 0;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -4981,7 +4981,7 @@ class AgentClient extends BaseClient {
       // (Redis aggregates across the pause via its append log; this covers in-memory).
       if (Array.isArray(seedContent) && seedContent.length > 0) {
         this.contentParts.push(...seedContent);
-        seeded = this.contentParts.length;
+        this.seededParts = this.contentParts.length;
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(
@@ -5389,7 +5389,11 @@ class AgentClient extends BaseClient {
         getLatestEventActorSummary(this.contentParts) ?? this.eventActorSummary;
       const contentBeforeReshape = [...this.contentParts];
       this.applyHideSequentialOutputsFilter();
-      seeded = countSeededParts(contentBeforeReshape, this.contentParts, seeded);
+      this.seededParts = countSeededParts(
+        contentBeforeReshape,
+        this.contentParts,
+        this.seededParts,
+      );
       this.rebaseActivityPhaseBounds(contentBeforeReshape);
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
@@ -5473,7 +5477,7 @@ class AgentClient extends BaseClient {
           transactions: transactionsConfig,
         });
         await recordResumedFallbackUsage(db, turnUsage(this), {
-          seeded,
+          seeded: this.seededParts,
           unbilled: this.isUnbilled(),
           usage: this.getStreamUsage(),
           encoding: this.getEncoding(),
