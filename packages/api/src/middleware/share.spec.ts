@@ -17,7 +17,9 @@ import type { NextFunction, Response } from 'express';
 import type { IRole } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types/http';
 import type { SharePolicyDeps } from './share';
+import type { FixedOwner } from '~/acl/owner';
 import { createSharePolicyMiddleware } from './share';
+import { findOwnerRefusal } from '~/acl/owner';
 
 type ShareTestRequest = ServerRequest & {
   params: {
@@ -602,6 +604,7 @@ describe('listing share policy', () => {
     const owner = { type: PrincipalType.USER, id: ownerId };
 
     expect(await status({ removed: [owner] })).toBe(400);
+    expect(await status({ removed: [{ ...owner, id: ownerId.toUpperCase() }] })).toBe(400);
     expect(
       await status({ updated: [{ ...owner, accessRoleId: AccessRoleIds.LISTING_VIEWER }] }),
     ).toBe(400);
@@ -618,6 +621,27 @@ describe('listing share policy', () => {
     loadConfig.mockResolvedValue({ config: { marketplace: { enabled: false } } });
     expect(await status({ updated: [{ type: PrincipalType.USER, id: 'someone' }] })).toBe(404);
     expect(await status({ removed: [{ type: PrincipalType.USER, id: 'someone' }] })).toBe(200);
+  });
+
+  it('passes the listing owner on for the check on resolved principals', async () => {
+    const ownerId = '64b7f0c2a1b2c3d4e5f60999';
+    getListing.mockResolvedValue({ kind: 'skill', state: 'published', ownerId });
+    const { checkShareAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+      getListing,
+    });
+    const req = listingRequest({ updated: [{ type: PrincipalType.USER }] });
+    await checkShareAccess(req, createResponse(), next);
+
+    const resolved = (accessRoleId: AccessRoleIds) =>
+      findOwnerRefusal((req as { fixedOwner?: FixedOwner }).fixedOwner, [
+        { type: PrincipalType.USER, id: ownerId, accessRoleId },
+      ]);
+    expect(resolved(AccessRoleIds.LISTING_VIEWER)?.message).toBe(
+      'The listing owner permissions cannot be changed',
+    );
+    expect(resolved(AccessRoleIds.LISTING_OWNER)).toBeNull();
   });
 
   it('answers 404 for a listing that does not exist', async () => {
