@@ -1890,8 +1890,9 @@ endpoints:
     # Set `provider: anthropic` to use the native Anthropic client instead of the
     # default OpenAI-compatible one — for Anthropic itself or Anthropic-compatible
     # gateways (e.g. AI gateways, OpenCode Zen). The `baseURL` must be the API root
-    # the Anthropic SDK appends `/v1/messages` to. List models explicitly: model
-    # auto-fetch uses the OpenAI `/models` convention and is not used for this provider.
+    # the Anthropic SDK appends `/v1/messages` to. `models.fetch: true` reads the
+    # model list from `<baseURL>/v1/models` with the same API key header as chat
+    # (`x-api-key`, or Bearer with `bearerAuth`); `default` is used if none are returned.
     - name: 'Claude-Compatible'
       provider: 'anthropic'
       # (optional) send the resolved API key (operator or user_provided) as
