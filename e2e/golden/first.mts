@@ -8,10 +8,12 @@ import type { Client, Stream } from './client.mts';
 import type { Attempt } from './provider.mts';
 import type { Json } from './json.mts';
 import type { Row, Verdict } from './rule.mts';
+import type { Name, Pair, Seat } from './seats.mts';
 import { calibrated, RULE, verdict } from './rule.mts';
 import { Case, Harness } from './harness.mts';
 import { Gate } from './timeline.mts';
 import { MODELS } from './config.mts';
+import { seats } from './seats.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
@@ -29,8 +31,9 @@ import { Chat } from './chat.mts';
  * side by side on one database, one of each build, and the runs alternate between them in blocks,
  * so that a slower machine slows both alike. Both are replaced each round: one server process can
  * be a few percent faster or slower than another of the same build, and fresh pairs average that
- * out. Where a build sits matters as much, so the two trade places and take turns at starting
- * first, and neither is this checkout, whose server sets each scene up.
+ * out. Where a build sits matters as much, and so does which side is warmed up and measured first,
+ * so the two trade places and take turns at both (`seats.mts`). Neither is this checkout, whose
+ * server sets each scene up.
  *
  * Each run records two times from sending the message: until the model receives its request,
  * which is the part the server controls, and until the browser receives the first text.
@@ -77,7 +80,7 @@ if (missing.length) {
 }
 
 interface Side {
-  name: 'before' | 'after';
+  name: Name;
   client: Client;
 }
 
@@ -296,12 +299,11 @@ function interval(before: number[][], after: number[][], draws = 1000): [number,
 }
 
 /** Runs of each side, one list per round. */
-type Samples = Record<Side['name'], Sample[][]>;
+type Samples = Record<Name, Sample[][]>;
 
 function compare(scene: string, delayMs: number, samples: Samples): Row[] {
   return (['model', 'text'] as const).map((point) => {
-    const rounds = (side: Side['name']) =>
-      samples[side].map((runs) => runs.map((sample) => sample[point]));
+    const rounds = (side: Name) => samples[side].map((runs) => runs.map((sample) => sample[point]));
     const before = rounds('before').flat();
     const after = rounds('after').flat();
     const stats = (values: number[]) => ({
@@ -323,17 +325,6 @@ function compare(scene: string, delayMs: number, samples: Samples): Row[] {
   });
 }
 
-/** The folder in `--builds` that each side runs from. */
-type Pair = Record<Side['name'], string>;
-
-/** Where each side sits in a round, and which starts first: four rounds hold every combination. */
-function seats(round: number): { first: Side['name']; places: Pair } {
-  return {
-    first: round % 2 ? 'after' : 'before',
-    places: round % 4 < 2 ? { before: 'a', after: 'b' } : { before: 'b', after: 'a' },
-  };
-}
-
 /** Runs the body with both builds in their places, and puts them back however it ends. */
 async function seated(pair: Pair, places: Pair, body: () => Promise<void>): Promise<void> {
   const moved: [string, string][] = [];
@@ -352,14 +343,14 @@ async function seated(pair: Pair, places: Pair, body: () => Promise<void>): Prom
   }
 }
 
-/** Starts one server per side, `first` first, and stops both however the round ends. */
+/** Starts one server per side, `first` first, hands them over with `lead` first, and stops both. */
 async function round(
   harness: Harness,
   delayMs: number,
-  { first, places }: ReturnType<typeof seats>,
+  { first, lead, places }: Seat,
   body: (sides: Side[]) => Promise<void>,
 ): Promise<void> {
-  const started: Partial<Record<Side['name'], Awaited<ReturnType<Harness['beside']>>>> = {};
+  const started: Partial<Record<Name, Awaited<ReturnType<Harness['beside']>>>> = {};
   try {
     for (const name of first === 'before'
       ? (['before', 'after'] as const)
@@ -370,10 +361,11 @@ async function round(
       });
     const { before, after } = started;
     if (!before || !after) throw new Error('A server did not start');
-    await body([
+    const sides: Side[] = [
       { name: 'before', client: before.client },
       { name: 'after', client: after.client },
-    ]);
+    ];
+    await body(lead === 'before' ? sides : sides.reverse());
   } finally {
     await Promise.all(Object.values(started).map(({ server }) => server.stop()));
   }
@@ -389,7 +381,7 @@ async function measureScenes(delayMs: number, pair: Pair, names: string[]): Prom
       const samples: Samples = { before: [], after: [] };
       for (let r = 0; r < ROUNDS; r++) {
         const runs = Math.floor(RUNS / ROUNDS) + (r < RUNS % ROUNDS ? 1 : 0);
-        const these: Record<Side['name'], Sample[]> = { before: [], after: [] };
+        const these: Record<Name, Sample[]> = { before: [], after: [] };
         samples.before.push(these.before);
         samples.after.push(these.after);
         const seat = seats(r);
@@ -402,8 +394,7 @@ async function measureScenes(delayMs: number, pair: Pair, names: string[]): Prom
                 check?.(harness.provider.attempts[harness.provider.attempts.length - 1]);
               }
             for (let done = 0; done < runs; done += BLOCK) {
-              /** Each pair of blocks runs before, after, after, before, so going first or second
-               *  costs both sides alike. */
+              /** The blocks run lead, other, other, lead, so a slower moment costs both alike. */
               const order = (done / BLOCK) % 2 === 0 ? sides : [...sides].reverse();
               for (const side of order) {
                 for (let run = 0; run < Math.min(BLOCK, runs - done); run++) {
@@ -449,7 +440,7 @@ function table(rows: Row[], judge: (row: Row) => string): string {
 }
 
 /** The commit of a checkout: a branch given as the build before moves between runs. */
-function commit(name: Side['name']): string {
+function commit(name: Name): string {
   const args = ['-C', path.join(BUILDS, name), 'rev-parse', 'HEAD'];
   return execFileSync('git', args, { encoding: 'utf8' }).trim();
 }
@@ -461,12 +452,12 @@ const report: {
   rows?: (Row & { within: Verdict })[];
   busy?: boolean;
   commits: Pair;
-  /** Each round's medians until the model, with the folder and the start order of its servers. */
-  rounds: (ReturnType<typeof seats> & {
+  /** Each round's medians until the model, with where and in which order its servers ran. */
+  rounds: (Seat & {
     scene: string;
     delayMs: number;
     pair: Pair;
-    model: Record<Side['name'], number>;
+    model: Record<Name, number>;
   })[];
 } = {
   runs: RUNS,

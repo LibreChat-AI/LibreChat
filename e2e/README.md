@@ -310,8 +310,11 @@ One server process can be a few percent faster than another of the same build, s
 spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds.
 
 Where a build sits matters too. A server from the checkout that also runs the comparison is about
-1 ms slower than one from another folder, whichever code it has. So both builds are installed the
-same way in folders of their own, and they trade places and start order from round to round:
+1 ms slower than one from another folder, whichever code it has. So does which server is warmed up
+and measured first: of two identical builds, the second was 0.8 ms faster with the plain agent at
+5 ms per query and 1.2 ms slower with the tool, the subagent and the file at no delay. So both
+builds are installed the same way in folders of their own, and they trade places, start order and
+who leads from round to round (`golden/seats.mts`):
 
 ```bash
 node e2e/golden/first.mts --calibrate --builds ../builds
@@ -342,7 +345,8 @@ per query with the plain agent:
 | 50356429464 | 20     | −1.49% to +1.03%       | −1.35% to +1.15%            |
 | 50355547112 | 20     | −1.58% to +1.04%       | −1.79% to +1.05%            |
 
-The last two ran with both builds trading places.
+The last two ran with both builds trading places. In all of them the build before still led every
+round.
 
 At 20 rounds a range reaches 1.2 to 1.8 points to each side of its middle, so a limit of ±1.5%
 would turn away most runs of identical builds. With no delay, identical builds differed by up to
