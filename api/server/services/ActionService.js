@@ -84,7 +84,8 @@ async function domainParser(domain, inverse = false) {
       return hostname;
     }
 
-    if (hostname.length <= Constants.ENCODED_DOMAIN_LENGTH) {
+    /** A port's `:` is not valid in a tool name, so `api:3000` takes the base64 path. */
+    if (hostname.length <= Constants.ENCODED_DOMAIN_LENGTH && !hostname.includes(':')) {
       return hostname.replace(/\./g, actionDomainSeparator);
     }
 
