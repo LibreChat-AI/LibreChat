@@ -1,4 +1,4 @@
-import { imageExtRegex, isAppPagePath, resolveAppUrl } from 'librechat-data-provider';
+import { imageExtRegex, isAppPagePath } from 'librechat-data-provider';
 import type { TAttachment, TMessage, UIResource } from 'librechat-data-provider';
 import { attachmentIdentity, attachmentFileKey } from './attachments';
 import { addResources } from './apps';
@@ -285,6 +285,31 @@ function indexByName(
   return byName.size === 0 ? EMPTY_ATTACHMENTS_BY_NAME : byName;
 }
 
+function prefixMatchingPath(
+  path: string,
+  baseUrl: string,
+  matches: (candidate: string) => boolean,
+): string {
+  if (!baseUrl || !path.startsWith('/') || path.startsWith('//')) {
+    return path;
+  }
+  let prefix = baseUrl.replace(/\/+$/, '');
+  let origin = '';
+  if (/^https?:\/\//i.test(baseUrl)) {
+    try {
+      const base = new URL(baseUrl);
+      prefix = base.pathname.replace(/\/+$/, '');
+      origin = base.origin;
+    } catch {
+      return path;
+    }
+  }
+  if (prefix && path.startsWith(prefix) && matches(path.slice(prefix.length))) {
+    return `${origin}${path}`;
+  }
+  return matches(path) ? `${origin}${prefix}${path}` : path;
+}
+
 /**
  * Absolute URL for a stored file path.
  *
@@ -296,20 +321,7 @@ function indexByName(
  * about which paths need the prefix.
  */
 export function toAbsoluteFilePath(path: string, baseUrl: string): string {
-  if (!baseUrl || !path.startsWith('/') || path.startsWith('//')) {
-    return path;
-  }
-  let prefix = baseUrl.replace(/\/+$/, '');
-  let origin = '';
-  if (/^https?:\/\//i.test(baseUrl)) {
-    const base = new URL(baseUrl);
-    prefix = base.pathname.replace(/\/+$/, '');
-    origin = base.origin;
-  }
-  if (prefix && path.startsWith(prefix) && FILE_PATH_PATTERN.test(path.slice(prefix.length))) {
-    return `${origin}${path}`;
-  }
-  return FILE_PATH_PATTERN.test(path) ? `${origin}${prefix}${path}` : path;
+  return prefixMatchingPath(path, baseUrl, (candidate) => FILE_PATH_PATTERN.test(candidate));
 }
 
 /**
@@ -318,7 +330,11 @@ export function toAbsoluteFilePath(path: string, baseUrl: string): string {
  * app on the same origin, so they are left alone.
  */
 export function toAbsoluteLinkPath(path: string, baseUrl: string): string {
-  return isAppPagePath(path) ? resolveAppUrl(path, baseUrl) : toAbsoluteFilePath(path, baseUrl);
+  return prefixMatchingPath(
+    path,
+    baseUrl,
+    (candidate) => FILE_PATH_PATTERN.test(candidate) || isAppPagePath(candidate),
+  );
 }
 
 /**

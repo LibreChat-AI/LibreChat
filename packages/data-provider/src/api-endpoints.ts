@@ -105,14 +105,17 @@ export function resolveAppUrl(
   }
   const rest = url.slice(prefix.length);
   if (url.startsWith(prefix) && (rest === '' || '/?#'.includes(rest[0]))) {
-    const collides = isAppOwnedPath(prefix);
+    const servedCollision = APP_SERVED_ROOT_PATTERN.test(prefix);
+    const pageCollision = !servedCollision && APP_PAGE_PATH_PATTERN.test(prefix);
     const alreadyPrefixed =
-      !collides ||
-      rest === '' ||
-      rest === '/' ||
-      rest[0] === '?' ||
-      rest[0] === '#' ||
-      isAppOwnedPath(rest);
+      (!servedCollision && !pageCollision) ||
+      (servedCollision
+        ? rest === '' ||
+          rest === '/' ||
+          rest[0] === '?' ||
+          rest[0] === '#' ||
+          APP_SERVED_ROOT_PATTERN.test(rest)
+        : isAppOwnedPath(rest));
     if (alreadyPrefixed) {
       return origin ? `${origin}${url}` : url;
     }
@@ -684,10 +687,14 @@ export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
 /** Resolve only server-authored, backend-relative code output download routes. */
+const CODE_OUTPUT_DOWNLOAD_RE =
+  /^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/;
+
 export function codeOutputDownload(target: string, base: string): string | undefined {
   const prefix = new URL(base || '/', 'https://relative.invalid').pathname.replace(/\/+$/, '');
-  const path = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : target;
-  if (!/^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/.test(path)) {
+  const stripped = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : '';
+  const path = CODE_OUTPUT_DOWNLOAD_RE.test(stripped) ? stripped : target;
+  if (!CODE_OUTPUT_DOWNLOAD_RE.test(path)) {
     return undefined;
   }
   return `${base}${path}`;

@@ -1,9 +1,5 @@
 import { z } from 'zod';
-import {
-  resolveAppUrl,
-  channelSnowflakeSchema,
-  readTwoFactorSetupToken,
-} from 'librechat-data-provider';
+import { channelSnowflakeSchema, readTwoFactorSetupToken } from 'librechat-data-provider';
 
 export const REDIRECT_PARAM = 'redirect_to';
 export const SESSION_KEY = 'post_login_redirect_to';
@@ -174,7 +170,8 @@ export function withBasePath(path: string): string {
     return path;
   }
   try {
-    return resolveAppUrl(path, new URL(href, window.location.origin).pathname);
+    const base = new URL(href, window.location.origin).pathname.replace(/\/+$/, '');
+    return base ? `${base}${path}` : path;
   } catch {
     return path;
   }

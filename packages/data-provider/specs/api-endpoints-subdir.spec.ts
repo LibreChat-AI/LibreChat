@@ -176,8 +176,10 @@ describe('resolveAppUrl', () => {
 
   it.each([
     ['/images/u1/avatar.png', '/images', '/images/images/u1/avatar.png'],
+    ['/images/agents/logo.png', '/images', '/images/images/agents/logo.png'],
     ['/c/new', '/c', '/c/c/new'],
     ['/api/files/download/u1/f1', '/api', '/api/api/files/download/u1/f1'],
+    ['/api/agents', '/api', '/api/api/agents'],
     ['/assets/icon.svg', '/assets', '/assets/assets/icon.svg'],
     ['/images/u1/avatar.png', '/api/chat', '/api/chat/images/u1/avatar.png'],
     ['/images/u1/avatar.png', '/images/chat', '/images/chat/images/u1/avatar.png'],
@@ -189,6 +191,13 @@ describe('resolveAppUrl', () => {
       expect(resolveAppUrl(expected, base)).toBe(expected);
     },
   );
+
+  it('recognizes code output downloads when mounted under a colliding /api base', () => {
+    const { codeOutputDownload } = loadModuleWithBase('/api/');
+    const path = '/api/files/code/download/aaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbb';
+    expect(codeOutputDownload(path, '/api')).toBe(`/api${path}`);
+    expect(codeOutputDownload(`/api${path}`, '/api')).toBe(`/api${path}`);
+  });
 });
 
 describe('buildLoginRedirectUrl — deep subdirectory (BASE_URL = /app/chat)', () => {

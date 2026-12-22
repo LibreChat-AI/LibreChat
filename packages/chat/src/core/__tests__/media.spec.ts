@@ -613,4 +613,16 @@ describe('toAbsoluteLinkPath', () => {
   it('leaves app pages unchanged when the app is served from the root', () => {
     expect(toAbsoluteLinkPath('/c/new', '')).toBe('/c/new');
   });
+
+  it.each([
+    ['/login', '/login', '/login/login'],
+    ['/forgot-password', '/forgot-password', '/forgot-password/forgot-password'],
+    ['/c/new', '/c', '/c/c/new'],
+  ])(
+    'prefixes %s once when the base path %s collides with an app route',
+    (path, prefix, expected) => {
+      expect(toAbsoluteLinkPath(path, prefix)).toBe(expected);
+      expect(toAbsoluteLinkPath(expected, prefix)).toBe(expected);
+    },
+  );
 });
