@@ -9,6 +9,7 @@ import {
 } from './terminal';
 import { ContentFilterError } from '../../middleware/contentFilter';
 import { validateEndpointURL } from '~/auth/domain';
+import { SdkAgentRuntimeError } from '../sdk';
 import { getHostErrorMessage } from './host';
 import { A2ARunError } from '../a2a/errors';
 
@@ -781,9 +782,13 @@ it('maps OutputTruncationError to the tool_call_truncated code across request an
   ).toBe(expected);
 });
 
-it('names the failure of a remote A2A agent by its code, wrapped or not', () => {
-  const error = new A2ARunError(ErrorTypes.A2A_TASK_FAILED);
-  const expected = JSON.stringify({ type: ErrorTypes.A2A_TASK_FAILED });
+it.each([
+  [new A2ARunError(ErrorTypes.A2A_TASK_FAILED), ErrorTypes.A2A_TASK_FAILED],
+  [new SdkAgentRuntimeError('sdk_runtime_forbidden'), ErrorTypes.SDK_RUNTIME_FORBIDDEN],
+  [new SdkAgentRuntimeError('sdk_runtime_unavailable'), ErrorTypes.SDK_RUNTIME_UNAVAILABLE],
+  [new SdkAgentRuntimeError('sdk_runtime_extension_required'), ErrorTypes.SDK_RUNTIME_INVALID],
+])('names the failure of what an agent runs on by a code: %s', (error, type) => {
+  const expected = JSON.stringify({ type });
   const observer = createTerminalRunErrorObserver({
     logger: { error: jest.fn() },
     source: 'test',

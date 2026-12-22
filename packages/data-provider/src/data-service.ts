@@ -1345,6 +1345,9 @@ export const deleteAgent = ({ agent_id }: m.DeleteAgentBody): Promise<void> => {
 export const getModelSpecHandoffs = (): Promise<ag.ModelSpecHandoffTarget[]> =>
   request.get(endpoints.agents({ path: 'handoff-targets' }));
 
+export const getA2AAgent = (id: string): Promise<ag.A2AAgentSummary> =>
+  request.get(endpoints.agents({ path: `a2a/${encodeURIComponent(id)}` }));
+
 export const listAgents = (params: ag.AgentListParams): Promise<ag.AgentListResponse> => {
   return request.get(
     endpoints.agents({

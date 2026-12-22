@@ -2,11 +2,12 @@ import { logger } from '@librechat/data-schemas';
 import { SystemRoles } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { PromptRequest, PromptHandlersDeps } from './handlers';
+import type { PromptDatabase, ResolvedPrompt } from './types';
 import type { PromptService } from './service';
-import type { ResolvedPrompt } from './types';
 import { contentFilterBlockResponse } from '../middleware/contentFilter';
 import { createPromptHandlers, toResolveResponse } from './handlers';
 import { LangfusePromptRequestError } from '../langfuse/prompts';
+import { createPromptService } from './service';
 import { PromptStoreError } from './errors';
 
 function mockReq(overrides: Record<string, unknown> = {}): PromptRequest {
@@ -1248,4 +1249,52 @@ it('records accepted applications only when enabled and isolates storage failure
   expect(events).toEqual([]);
   await new Promise((resolve) => setImmediate(resolve));
   expect(events).toEqual(['prompt/' + groupId]);
+});
+
+describe('createPromptGroup request body', () => {
+  async function create(group: Record<string, unknown>) {
+    const createPromptGroup = jest
+      .fn()
+      .mockResolvedValue({ prompt: null, group: { _id: groupId, name: 'g' } });
+    const service = createPromptService({
+      db: { createPromptGroup } as unknown as PromptDatabase,
+      grantPermission: jest.fn(),
+      getAppConfig: jest.fn(),
+    });
+    const handlers = createPromptHandlers(makeDeps({ service }));
+    const res = mockRes();
+
+    await handlers.createPromptGroup(
+      mockReq({ body: { prompt: { prompt: 'x', type: 'text' }, group } }),
+      res,
+    );
+
+    return { res, createPromptGroup };
+  }
+
+  it('writes only the editable group fields', async () => {
+    const fields = { name: 'Notes', category: 'code', oneliner: 'Takes notes', command: 'notes' };
+    const { res, createPromptGroup } = await create({
+      ...fields,
+      _id: promptId,
+      numberOfGenerations: 5,
+      marketplace: { listingId: promptId },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(createPromptGroup.mock.calls[0][0].group).toEqual(fields);
+  });
+
+  it.each([
+    ['name', { name: 'n'.repeat(256) }],
+    ['name', { name: { first: 'n' } }],
+    ['oneliner', { name: 'Notes', oneliner: 'o'.repeat(501) }],
+    ['category', { name: 'Notes', category: 'c'.repeat(101) }],
+    ['command', { name: 'Notes', command: 'Has Space' }],
+  ])('answers 400 for a wrong %s without writing', async (_field, group) => {
+    const { res, createPromptGroup } = await create(group);
+
+    expect(res.statusCode).toBe(400);
+    expect(createPromptGroup).not.toHaveBeenCalled();
+  });
 });

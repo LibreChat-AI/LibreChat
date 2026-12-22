@@ -109,7 +109,12 @@ export async function admitRemoteAgentRun(
     return { ok: false, error: { code: 'agent_not_found' } };
   }
 
-  await helpers.assertAgentModelAllowed({ agent, getEndpointModels });
+  await helpers.assertAgentModelAllowed({
+    agent,
+    config: appConfig,
+    role: principal.role,
+    getEndpointModels,
+  });
   services.publish({
     turnStartedAt: receivedAt,
     ...(isStableContextEnabled(appConfig) && {

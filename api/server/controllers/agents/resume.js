@@ -293,14 +293,19 @@ function mergeAttachments(existing, incoming) {
  * otherwise OVERWRITE the row's attachments with only the last segment's. Reading
  * the persisted row and merging keeps every segment's artifacts on the saved message.
  */
-async function resolveAccumulatedAttachments({ client, conversationId, responseMessageId }) {
+async function resolveAccumulatedAttachments({
+  client,
+  userId,
+  conversationId,
+  responseMessageId,
+}) {
   const promises = Array.isArray(client?.artifactPromises) ? client.artifactPromises : [];
   const resolved = promises.length > 0 ? (await Promise.all(promises)).filter(Boolean) : [];
   let existing = [];
   if (responseMessageId) {
     try {
       const [row] = await getMessages(
-        { conversationId, messageId: responseMessageId },
+        { conversationId, messageId: responseMessageId, user: userId },
         'attachments',
       );
       existing = Array.isArray(row?.attachments) ? row.attachments : [];
@@ -380,6 +385,7 @@ async function persistRePauseProgress({
   });
   const attachments = await resolveAccumulatedAttachments({
     client,
+    userId,
     conversationId,
     responseMessageId,
   });
@@ -570,6 +576,7 @@ async function finalizeResumedTurn({
   // the final segment's client only holds its own segment's artifacts.
   const attachments = await resolveAccumulatedAttachments({
     client,
+    userId,
     conversationId,
     responseMessageId,
   });
@@ -1121,7 +1128,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     if (pausedUserMessageId) {
       try {
         const [row] = await getMessages(
-          { conversationId, messageId: pausedUserMessageId },
+          { conversationId, messageId: pausedUserMessageId, user: userId },
           'files',
         );
         if (Array.isArray(row?.files) && row.files.length > 0) {

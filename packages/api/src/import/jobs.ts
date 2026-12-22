@@ -12,6 +12,12 @@ import { conversations } from './formats';
 
 type StoredJob = ConversationImportJob & { aliveUntil?: number };
 
+/** One of the server's limited import places. A job holds none while its preview waits. */
+export interface ImportSlot {
+  take(): boolean;
+  free(): void;
+}
+
 export interface JobCache {
   get(key: string): Promise<StoredJob | undefined>;
   set(key: string, value: StoredJob, ttl: number): Promise<boolean>;
@@ -45,7 +51,7 @@ export function createImportJobs(
   run(
     key: string,
     job: ConversationImportJob,
-    input: Omit<ExportSource, 'signal'> & { release?: () => Promise<void> },
+    input: Omit<ExportSource, 'signal'> & { release?: () => Promise<void>; slot?: ImportSlot },
     save: (row: ConversationRecord, archive: Archive) => Promise<boolean>,
   ): Promise<void>;
 } {
@@ -128,7 +134,7 @@ export function createImportJobs(
   async function run(
     key: string,
     job: ConversationImportJob,
-    input: Omit<ExportSource, 'signal'> & { release?: () => Promise<void> },
+    input: Omit<ExportSource, 'signal'> & { release?: () => Promise<void>; slot?: ImportSlot },
     save: (row: ConversationRecord, archive: Archive) => Promise<boolean>,
   ) {
     const { leaseSeconds, heartbeatSeconds } = input.limits;
@@ -190,6 +196,7 @@ export function createImportJobs(
         }
       }
       await publish({ state: 'ready', format });
+      input.slot?.free();
       const deadline = Date.now() + input.limits.previewMinutes * minute;
       for (;;) {
         await delay(500, undefined, { signal: source.signal });
@@ -202,6 +209,15 @@ export function createImportJobs(
         }
         if (current.state === 'cancelling' || Date.now() >= deadline) {
           await publish({ state: 'failed', error: 'expired' });
+          return;
+        }
+      }
+
+      while (input.slot && !input.slot.take()) {
+        await delay(500, undefined, { signal: source.signal });
+        const current = await cache.get(key);
+        if (current?.id !== job.id || current.state !== 'importing') {
+          await publish({});
           return;
         }
       }

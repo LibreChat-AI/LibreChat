@@ -52,6 +52,7 @@ jest.mock('@librechat/api', () => ({
   withSamlRequestCorrelation: jest.requireActual('@librechat/api').withSamlRequestCorrelation,
   createSamlRequestStore: () => ({ cacheProvider: {}, accept: mockAccept }),
   findSamlUser: jest.requireActual('@librechat/api').findSamlUser,
+  deleteReplacedAvatar: jest.fn(),
   provisionSamlUser: jest.requireActual('@librechat/api').provisionSamlUser,
   isEmailDomainAllowed: jest.fn(() => true),
   getBalanceConfig: jest.fn(() => ({
@@ -281,18 +282,20 @@ describe('setupSaml', () => {
       claimSamlIdentity,
     } = require('~/models');
     findUser.mockResolvedValue(null);
-    createUserIfAbsent.mockImplementation(async (userData) => ({
-      ok: true,
-      value: { _id: 'mock-user-id', ...userData },
-    }));
-    updateUser.mockImplementation(async (id, userData) => ({
-      _id: id,
-      ...userData,
-    }));
+    let stored = {};
+    createUserIfAbsent.mockImplementation(async (userData) => {
+      stored = { _id: 'mock-user-id', ...userData };
+      return { ok: true, value: { ...stored } };
+    });
+    updateUser.mockImplementation(async (id, userData) => {
+      stored = { ...stored, _id: id, ...userData };
+      return { ...stored };
+    });
     claimSamlIdentity.mockImplementation(async (id, samlId, userData) => {
       const result = findUser.mock.results[findUser.mock.results.length - 1];
       const existingUser = result ? await result.value : {};
-      return { ...existingUser, _id: id, ...userData, samlId };
+      stored = { ...existingUser, _id: id, ...userData, samlId };
+      return { ...stored };
     });
 
     const cert = `
@@ -755,6 +758,39 @@ u7wlOSk+oFzDIO/UILIA
     );
     expect(saveParams).not.toHaveProperty('basePath');
     expect(user.avatar).toBe('/fake/path/to/avatar.png');
+  });
+
+  it('keeps stored fields that change while the avatar is processed', async () => {
+    const { findUser, updateProviderUser: updateUser, claimSamlIdentity } = require('~/models');
+    let stored = {
+      _id: 'existing-user-id',
+      provider: 'saml',
+      samlId: baseProfile.nameID,
+      email: baseProfile.email,
+      role: 'ADMIN',
+      twoFactorEnabled: false,
+    };
+    findUser.mockImplementation(async () => ({ ...stored }));
+    claimSamlIdentity.mockImplementation(async () => ({ ...stored }));
+    resizeAvatar.mockImplementationOnce(async () => {
+      stored = { ...stored, role: 'USER', twoFactorEnabled: true };
+      return Buffer.from('safe avatar');
+    });
+    updateUser.mockImplementation(async (_id, data) => {
+      stored = { ...stored, ...data };
+      return { ...stored };
+    });
+
+    const { user } = await validate({ ...baseProfile });
+
+    expect(stored).toEqual(
+      expect.objectContaining({
+        avatar: '/fake/path/to/avatar.png',
+        role: 'USER',
+        twoFactorEnabled: true,
+      }),
+    );
+    expect(user).toEqual(stored);
   });
 
   it('continues login when shared avatar processing rejects the picture URL', async () => {

@@ -18,6 +18,7 @@ const {
   countTokens,
   getBalanceConfig,
   prepareTitleClientOptions,
+  getAgentRegion,
   getProviderConfig,
   resolveTitleConfig,
   createCachedTokenCounter,
@@ -5608,7 +5609,7 @@ class AgentClient extends BaseClient {
     const options = await titleProviderConfig.getOptions({
       req,
       endpoint,
-      model_parameters: clientOptions,
+      model_parameters: { ...clientOptions, ...getAgentRegion(agent, endpoint) },
       db: {
         getUserKey: db.getUserKey,
         getUserKeyValues: db.getUserKeyValues,

@@ -96,7 +96,12 @@ export async function authorizeAgentTools(
     const action = typeof tool === 'string' && isActionTool(tool);
     const mcp = tool?.includes(Constants.mcp_delimiter) && !action;
     if (!mcp) {
-      if (availableTools[tool] || systemTools.has(tool) || action) filtered.push(tool);
+      if (
+        Object.prototype.hasOwnProperty.call(availableTools, tool) ||
+        systemTools.has(tool) ||
+        action
+      )
+        filtered.push(tool);
       continue;
     }
     if (!canUse) {

@@ -445,7 +445,7 @@ type ConversationProjection = {
 };
 
 export interface ConversationMethods extends ReturnType<typeof createChatPublicationMethods> {
-  getConvoFiles(conversationId: string): Promise<string[]>;
+  getConvoFiles(conversationId: string, user?: string): Promise<string[]>;
   searchConversation(
     conversationId: string,
     fieldsToSelect?: string | null,
@@ -2688,13 +2688,16 @@ export function createConversationMethods(
 
   /**
    * Searches for a conversation by conversationId and returns associated file ids.
+   * With `user`, none for a conversation that is not theirs.
    */
-  async function getConvoFiles(conversationId: string): Promise<string[]> {
+  async function getConvoFiles(conversationId: string, user?: string): Promise<string[]> {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return (
-        (await Conversation.findOne({ conversationId }, 'files').lean<IConversation>())?.files ?? []
-      );
+      const conversation = await Conversation.findOne(
+        user == null ? { conversationId } : { conversationId, user },
+        'files',
+      ).lean<IConversation>();
+      return conversation?.files ?? [];
     } catch (error) {
       logger.error('[getConvoFiles] Error getting conversation files', error);
       throw new Error('Error getting conversation files');

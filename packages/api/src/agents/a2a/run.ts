@@ -43,7 +43,7 @@ export interface A2ARunInput {
 }
 
 /** The remote side's words can be in an error, so only what kind of error it is gets logged. */
-const host: A2AHost = {
+export const a2aHost: A2AHost = {
   createFetch: createA2AFetch,
   log: (level, message, error) => logger[level](`[a2a] ${message}`, getSafeErrorMetadata(error)),
 };
@@ -118,7 +118,7 @@ export async function createA2ARun({
   };
   if (turn?.contextId) learn(turn.contextId);
   const model = new A2AChatModel({
-    host,
+    host: a2aHost,
     turn,
     onStart,
     canAsk,

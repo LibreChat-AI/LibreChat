@@ -1,5 +1,6 @@
 import { memo, useState, useContext, useCallback } from 'react';
 import { Button } from '@librechat/client';
+import { toWebUrl } from '@librechat/chat';
 import { ChevronLeft, ChevronRight, FileText } from 'lucide-react';
 import type { SourceData } from '~/components/Web/SourceHovercard';
 import type { CitationProps } from './types';
@@ -215,7 +216,7 @@ export function CompositeCitation(props: CompositeCitationProps) {
                 {getCleanDomain(currentSource.link || '')}
               </span>
               <a
-                href={currentSource.link}
+                href={toWebUrl(currentSource.link)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-text-primary font-medium hover:underline"

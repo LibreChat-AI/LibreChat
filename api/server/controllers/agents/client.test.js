@@ -5166,6 +5166,38 @@ describe('AgentClient - titleConvo', () => {
       expect(client.isUnbilled()).toBe(false);
     });
 
+    it('titles a chat in the region the agent uses on its own Bedrock endpoint', async () => {
+      const env = {
+        BEDROCK_AWS_ACCESS_KEY_ID: 'test-key-id',
+        BEDROCK_AWS_SECRET_ACCESS_KEY: 'test-secret',
+        BEDROCK_AWS_DEFAULT_REGION: 'us-east-1',
+      };
+      const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+      Object.assign(process.env, env);
+      mockAgent.endpoint = EModelEndpoint.bedrock;
+      mockAgent.provider = Providers.BEDROCK;
+      mockAgent.model_parameters = { model: 'amazon.nova-lite-v1:0', region: 'eu-west-1' };
+      mockReq.config.endpoints = { [EModelEndpoint.bedrock]: {} };
+
+      try {
+        await client.titleConvo({ text: 'Test', abortController: new AbortController() });
+      } finally {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) {
+            delete process.env[key];
+          } else {
+            process.env[key] = value;
+          }
+        }
+      }
+
+      expect(mockRun.generateTitle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientOptions: expect.objectContaining({ region: 'eu-west-1' }),
+        }),
+      );
+    });
+
     it('waits for the run in immediate mode instead of throwing', async () => {
       client.run = null;
       const abortController = new AbortController();

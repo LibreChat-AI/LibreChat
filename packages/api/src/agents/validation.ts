@@ -30,6 +30,7 @@ import { createBlockedAddressError, isEndpointBlocked } from '~/endpoints/addres
 import { isEndpointWithheld } from '~/endpoints/config/availability';
 import { getToolOptionsLimitError } from './options';
 import { AgentModelPolicyError } from './errors';
+import { resolveSdkAgentBinding } from './sdk';
 
 /**
  * Permissive Request alias used by {@link validateAgentModel}. Accepts either
@@ -437,6 +438,8 @@ export function bindViolationReporter(
 export interface ValidateAgentModelParams {
   config?: AppConfig | null;
   agent: Agent;
+  /** The user's role, which decides whether they may use what the agent is bound to. */
+  role?: string;
   /**
    * Loads the model catalog entry for an endpoint. Only the agent's own provider is requested,
    * so a request never loads the model lists of endpoints none of its agents use.
@@ -453,6 +456,18 @@ interface ValidateAgentModelResult {
 }
 
 /**
+ * Whether the agent runs on a remote A2A agent that this role may use, so that its stored model
+ * never runs. Throws when what it is bound to is gone or refused: the model is no way around that.
+ */
+function runsOnA2A({
+  agent,
+  config,
+  role,
+}: Pick<ValidateAgentModelParams, 'agent' | 'config' | 'role'>): boolean {
+  return resolveSdkAgentBinding([agent], config?.endpoints?.agents, role)?.a2a != null;
+}
+
+/**
  * Validates an agent's model against the available models configuration.
  * This is a non-middleware version of validateModel that can be used
  * in service initialization flows.
@@ -464,6 +479,7 @@ export async function validateAgentModel(
   params: ValidateAgentModelParams,
 ): Promise<ValidateAgentModelResult> {
   const { config, agent, getEndpointModels, reportViolation } = params;
+  if (runsOnA2A(params)) return { isValid: true };
   return checkAgentModel(agent, getEndpointModels, {
     config,
     onMismatch: async () => {
@@ -545,9 +561,11 @@ async function checkAgentModel(
 
 /** Enforces the primary remote agent's model policy before provider initialization. */
 export async function assertAgentModelAllowed({
-  agent,
   getEndpointModels,
-}: Pick<ValidateAgentModelParams, 'agent' | 'getEndpointModels'>): Promise<void> {
+  ...params
+}: Omit<ValidateAgentModelParams, 'reportViolation'>): Promise<void> {
+  if (runsOnA2A(params)) return;
+  const { agent } = params;
   const result = await checkAgentModel(agent, getEndpointModels);
   if (!result.isValid) {
     throw new AgentModelPolicyError();

@@ -1963,6 +1963,237 @@ describe('createSecretRebindingGuard', () => {
       expect(parameters(merged)?.baseURL).toBe('https://gateway.example/v1');
       expect(rebindings).toEqual([]);
     });
+
+    describe('a credential a profile enters for the endpoint `provider` names', () => {
+      const HOME = 'https://gateway.example.com/v1';
+      const OTHER = 'https://other.example.com/v1';
+      const DROPPED = [['editors', 'secret', 'summarization.parameters.apiKey']];
+      const gateway = (entry: Record<string, unknown> = {}) => ({
+        custom: [{ name: 'Gateway', apiKey: 'v3:endpoint-key', baseURL: HOME, ...entry }],
+      });
+      const summary = (summarization: Record<string, unknown> = {}) => ({
+        provider: 'Gateway',
+        model: 'm',
+        parameters: { apiKey: 'typed-key', temperature: 0 },
+        ...summarization,
+      });
+      const low = (overrides: Record<string, unknown>) => layer(overrides, '__base__', 0);
+      const without = (...tombstones: string[]) =>
+        ({ ...layer({}, 'middle', 5), tombstones }) as ConfigOverrideLayer;
+      const noYaml = (): AppConfig => ({ config: {}, endpoints: {} }) as unknown as AppConfig;
+      const dropped = (rebindings: SecretRebinding[]) =>
+        changes(rebindings.filter(({ path }) => path.startsWith('summarization.')));
+
+      it.each([
+        ['librechat.yaml', baseConfig, {}],
+        ['the profile that enters it', noYaml, { endpoints: gateway() }],
+      ])('stays with the address the endpoint has in %s', (_label, base, endpoints) => {
+        const entered = low({ ...endpoints, summarization: summary() });
+
+        const alone = merge([entered], base());
+        expect(parameters(alone.merged)).toEqual({ apiKey: 'typed-key', temperature: 0 });
+        expect(alone.rebindings).toEqual([]);
+
+        const moved = merge(
+          [entered, layer({ endpoints: gateway({ baseURL: OTHER, apiKey: 'v3:own' }) })],
+          base(),
+        );
+        expect(moved.merged.endpoints?.custom?.[0]).toMatchObject({ baseURL: OTHER });
+        expect(parameters(moved.merged)).toEqual({ temperature: 0 });
+        expect(changes(moved.rebindings)).toEqual(DROPPED);
+      });
+
+      it('may name an endpoint a profile below it set', () => {
+        const layers = [
+          low({ endpoints: gateway() }),
+          layer({ summarization: summary() }, 'middle', 5),
+        ];
+        expect(parameters(merge(layers, noYaml()).merged)?.apiKey).toBe('typed-key');
+
+        const moved = merge(
+          [...layers, layer({ endpoints: gateway({ baseURL: OTHER }) })],
+          noYaml(),
+        );
+        expect(parameters(moved.merged)).toEqual({ temperature: 0 });
+        expect(dropped(moved.rebindings)).toEqual(DROPPED);
+      });
+
+      it.each([
+        ['case and default port', { baseURL: 'https://GATEWAY.example.com:443/v1' }],
+        ['a trailing slash', { baseURL: `${HOME}/` }],
+        ['settings that decide no address', { models: { default: ['n'] }, iconURL: 'x' }],
+        ['the spelling of the name', { name: 'gateway' }],
+      ])('stays when a later profile changes only %s', (_label, entry) => {
+        const { merged, rebindings } = merge([
+          low({ summarization: summary() }),
+          layer({ endpoints: gateway(entry) }),
+        ]);
+        expect(parameters(merged)?.apiKey).toBe('typed-key');
+        expect(dropped(rebindings)).toEqual([]);
+      });
+
+      it.each([
+        ['another path', { baseURL: `${HOME}/team` }],
+        ['an address in `addParams`', { addParams: { anthropicApiUrl: OTHER } }],
+        ['another client', { provider: 'anthropic' }],
+      ])('is dropped when a later profile gives the endpoint %s', (_label, entry) => {
+        const { merged, rebindings } = merge([
+          low({ summarization: summary() }),
+          layer({ endpoints: gateway(entry) }),
+        ]);
+        expect(parameters(merged)).toEqual({ temperature: 0 });
+        expect(dropped(rebindings)).toEqual(DROPPED);
+      });
+
+      it('is replaced by one the later profile enters for its own address', () => {
+        const { merged, rebindings } = merge([
+          low({ summarization: summary() }),
+          layer({
+            endpoints: gateway({ baseURL: OTHER, apiKey: 'v3:own' }),
+            summarization: { provider: 'Gateway', parameters: { apiKey: 'own-summary-key' } },
+          }),
+        ]);
+        expect(parameters(merged)).toEqual({ apiKey: 'own-summary-key', temperature: 0 });
+        expect(rebindings).toEqual([]);
+      });
+
+      it('is compared with the address it was entered for, across profiles in between', () => {
+        const entered = low({ summarization: summary() });
+        const middle = layer({ endpoints: { custom: [{ name: 'Other' }] } }, 'middle', 5);
+
+        const between = merge([entered, middle, layer({ endpoints: gateway({ baseURL: OTHER }) })]);
+        expect(parameters(between.merged)).toEqual({ temperature: 0 });
+        expect(dropped(between.rebindings)).toEqual(DROPPED);
+
+        const back = merge([
+          entered,
+          layer({ endpoints: gateway({ baseURL: OTHER }) }, 'middle', 5),
+          layer({ endpoints: gateway() }),
+        ]);
+        expect(parameters(back.merged)).toEqual({ temperature: 0 });
+        expect(dropped(back.rebindings)).toEqual([
+          ['middle', 'secret', 'summarization.parameters.apiKey'],
+        ]);
+      });
+
+      it('is compared again when the endpoint is removed and added back', () => {
+        const entered = low({ endpoints: gateway(), summarization: summary() });
+        const removed = without('endpoints.custom');
+        expect(merge([entered, removed], noYaml()).merged.endpoints?.custom ?? []).toEqual([]);
+
+        const same = merge([entered, removed, layer({ endpoints: gateway() })], noYaml());
+        expect(parameters(same.merged)?.apiKey).toBe('typed-key');
+
+        const other = merge(
+          [entered, removed, layer({ endpoints: gateway({ baseURL: OTHER }) })],
+          noYaml(),
+        );
+        expect(parameters(other.merged)).toEqual({ temperature: 0 });
+        expect(dropped(other.rebindings)).toEqual(DROPPED);
+      });
+
+      it.each(['authorization', 'X-Gateway-Token'])('covers the header `%s`', (key) => {
+        const entered = low({
+          summarization: summary({ parameters: { [key]: 'typed', temperature: 0 } }),
+        });
+        const held = (merged: AppConfig) => JSON.stringify(parameters(merged)).includes('typed');
+        expect(held(merge([entered]).merged)).toBe(true);
+        const path = `summarization.parameters.${key}`;
+
+        const moved = merge([entered, layer({ endpoints: gateway({ baseURL: OTHER }) })]);
+        expect(held(moved.merged)).toBe(false);
+        expect(dropped(moved.rebindings)).toEqual([['editors', 'secret', path]]);
+
+        const renamed = merge([entered, layer({ summarization: { provider: 'openAI' } })]);
+        expect(held(renamed.merged)).toBe(false);
+
+        const readdressed = merge([
+          entered,
+          layer({
+            summarization: {
+              provider: 'Gateway',
+              parameters: { baseURL: OTHER, apiKey: 'own-summary-key' },
+            },
+          }),
+        ]);
+        expect(held(readdressed.merged)).toBe(false);
+        expect(parameters(readdressed.merged)).toMatchObject({ apiKey: 'own-summary-key' });
+      });
+
+      it('leaves variables and what each user enters to their own rules', () => {
+        for (const apiKey of ['${SUMMARY_KEY}', 'user_provided']) {
+          const { merged, rebindings } = merge([
+            low({ summarization: summary({ parameters: { apiKey } }) }),
+            layer({ endpoints: gateway({ baseURL: OTHER }) }),
+          ]);
+          expect(parameters(merged)).toEqual({ apiKey });
+          expect(dropped(rebindings)).toEqual([]);
+        }
+      });
+
+      it('drops an address of its own with it', () => {
+        const { merged, rebindings } = merge([
+          low({ summarization: summary({ parameters: { apiKey: 'typed-key', baseURL: HOME } }) }),
+          layer({ endpoints: gateway({ baseURL: OTHER }) }),
+        ]);
+        expect(parameters(merged)).toEqual({});
+        expect(dropped(rebindings)).toEqual([
+          ...DROPPED,
+          ['editors', 'destination', 'summarization.parameters.baseURL'],
+        ]);
+      });
+
+      it('goes to the Azure group its model runs on', () => {
+        const move = (groupMap: Record<string, unknown>) =>
+          layer({ endpoints: { azureOpenAI: { groupMap } } });
+        const azure = (summarization: Record<string, unknown>, ...later: ConfigOverrideLayer[]) =>
+          merge(
+            [
+              low({ summarization: summary({ provider: 'azureOpenAI', ...summarization }) }),
+              ...later,
+            ],
+            withSummarization(),
+          );
+        const east = { model: 'gpt-4.1-mini' };
+        const moved = { baseURL: 'https://moved.example.com/openai' };
+
+        const own = azure(east, move({ east: moved }));
+        expect(parameters(own.merged)).toEqual({ temperature: 0 });
+        expect(dropped(own.rebindings)).toEqual(DROPPED);
+
+        for (const { merged, rebindings } of [
+          azure(east, move({ west: moved })),
+          azure(east, move({ east: { instanceName: 'EAST' } })),
+          azure(
+            { ...east, parameters: { apiKey: 'typed-key', baseURL: `${HOME}/openai` } },
+            move({ east: moved }),
+          ),
+        ]) {
+          expect(parameters(merged)?.apiKey).toBe('typed-key');
+          expect(dropped(rebindings)).toEqual([]);
+        }
+
+        const anyModel = azure({ model: undefined }, move({ west: moved }));
+        expect(dropped(anyModel.rebindings)).toEqual(DROPPED);
+        const otherModel = azure(east, layer({ summarization: { model: 'gpt-4o' } }));
+        expect(dropped(otherModel.rebindings)).toEqual(DROPPED);
+      });
+
+      it('stays with a built-in provider, whose address no profile sets', () => {
+        const base = baseConfig();
+        base.endpoints = { ...base.endpoints, google: { baseURL: HOME } } as AppConfig['endpoints'];
+        const { merged, rebindings } = merge(
+          [
+            low({ summarization: summary({ provider: 'google' }) }),
+            layer({ endpoints: { google: { baseURL: OTHER }, ...gateway({ baseURL: OTHER }) } }),
+          ],
+          base,
+        );
+        expect(merged.endpoints?.google?.baseURL).toBe(HOME);
+        expect(parameters(merged)?.apiKey).toBe('typed-key');
+        expect(dropped(rebindings)).toEqual([]);
+      });
+    });
   });
 
   describe('resolved settings an override can write directly', () => {

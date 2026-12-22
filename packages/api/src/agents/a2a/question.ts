@@ -1,12 +1,20 @@
 import { A2AQuestions, ErrorTypes } from 'librechat-data-provider';
 import type { Part } from '@a2a-js/sdk';
 import type { AskUserQuestionToolInput } from '../hitl/askUserQuestionTool';
-import type { A2ASeenArtifact } from './artifacts';
+import type { A2ASeenArtifact, A2ASeenThoughts } from './artifacts';
 import type { A2AStep } from './parts';
 import { ADK_CONFIRMATION, ADK_CREDENTIAL, createResult, isRecord, textPart } from './parts';
 import { A2ARunError } from './errors';
 
 type Card = AskUserQuestionToolInput['questions'][number];
+
+/** How much of each limit an answer has used. A pause does not end the answer. */
+export interface A2AUsed {
+  steps: number;
+  /** Bytes of text, with the words of its questions. */
+  text: number;
+  thinking: number;
+}
 
 /** Where a task stands when it waits for the user. Plain data, since it outlives the process. */
 export interface A2APause {
@@ -16,8 +24,12 @@ export interface A2APause {
   /** The remote agent waits for a sign-in that happens elsewhere, not for an answer. */
   auth: boolean;
   seen: A2ASeenArtifact[];
+  thoughts?: A2ASeenThoughts[];
   /** The hashes of the steps that were shown. */
   steps?: string[];
+  /** The hashes of the calls among them that have no result yet. */
+  open?: string[];
+  used?: A2AUsed;
   /** The remote agent's own call that the answer is the result of. */
   call?: Pick<A2AStep, 'id' | 'name'>;
 }

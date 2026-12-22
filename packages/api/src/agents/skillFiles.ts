@@ -39,6 +39,7 @@ import { ContentFilterError, isContentFilterError } from '~/middleware/contentFi
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
 import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
+import { isDeploymentSkillFileSource } from '~/skills/deployment';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
@@ -255,16 +256,29 @@ async function collectSkillUploadFiles(
     }
     signal.throwIfAborted();
   }
+  let complete = true;
   for (const [index, result] of streamResults.entries()) {
     if (result.status === 'fulfilled' && result.value) {
       filesToUpload.push(result.value);
     } else if (result.status === 'rejected') {
+      /* A deployment skill's files are registered at boot, so one removed since is skipped. */
+      if (!isDeploymentSkillFileSource(skillFiles[index].source)) {
+        complete = false;
+      }
       /* The path belongs in the message: the default console format drops metadata. */
       logger.error(
         `[primeSkillFiles] Failed to get stream for "${skillFiles[index].relativePath}":`,
         getSafeErrorMetadata(result.reason),
       );
     }
+  }
+
+  /* A file that fails to open leaves nothing to upload, so the skill counts as not loaded. */
+  if (!complete) {
+    for (const file of filesToUpload) {
+      destroySkillUploadStream(file.stream);
+    }
+    return [];
   }
 
   return filesToUpload;

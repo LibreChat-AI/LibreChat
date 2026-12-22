@@ -4278,6 +4278,19 @@ describe('Conversation Operations', () => {
       expect(result).toEqual([]);
     });
 
+    it('should return only files of a conversation that is the given user own', async () => {
+      const { conversationId } = mockConversationData;
+      await Conversation.create({
+        conversationId,
+        user: 'user123',
+        endpoint: EModelEndpoint.openAI,
+        files: ['file1'],
+      });
+
+      expect(await getConvoFiles(conversationId, 'user123')).toEqual(['file1']);
+      expect(await getConvoFiles(conversationId, 'other-user')).toEqual([]);
+    });
+
     it('should return empty array if conversation not found', async () => {
       const result = await getConvoFiles('non-existent-id');
       expect(result).toEqual([]);

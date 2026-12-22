@@ -1144,6 +1144,54 @@ describe('primeSkillFiles — resource identity propagation', () => {
     );
   });
 
+  it('reports a stored skill as not loaded when one of its files fails to open', async () => {
+    const deps = makeSkillFilesDeps({
+      skillFiles: ['missing', 'style'].map((name) => ({
+        relativePath: `references/${name}.md`,
+        filename: `${name}.md`,
+        filepath: `/storage/${name}.md`,
+        source: 's3',
+        bytes: 5,
+      })),
+      getStrategyFunctions: jest.fn().mockReturnValue({
+        getDownloadStream: jest.fn(async (_req: unknown, filepath: string) => {
+          if (filepath.endsWith('missing.md')) {
+            throw new Error('unavailable');
+          }
+          return Readable.from(Buffer.from('style'));
+        }),
+      }),
+    });
+
+    const result = await primeSkillFiles(deps);
+
+    expect(result).toBeNull();
+    expect(deps.batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+  });
+
+  it('loads the rest of a bundle when a file sits on storage without downloads', async () => {
+    const deps = makeSkillFilesDeps({
+      skillFiles: ['missing', 'style'].map((name) => ({
+        relativePath: `references/${name}.md`,
+        filename: `${name}.md`,
+        filepath: `/storage/${name}.md`,
+        source: name === 'missing' ? 'no_download' : 'local',
+        bytes: 5,
+      })),
+      getStrategyFunctions: jest.fn((source: string) =>
+        source === 'no_download'
+          ? {}
+          : { getDownloadStream: jest.fn(async () => Readable.from(Buffer.from('style'))) },
+      ),
+    });
+
+    const result = await primeSkillFiles(deps);
+
+    expect(result?.files.map((file) => file.name)).toEqual([
+      'skills/brand-guidelines/references/style.md',
+    ]);
+  });
+
   it('fresh-upload path: emits resource_id=skill._id, kind=skill, version on each file', async () => {
     const deps = makeSkillFilesDeps({
       skillFiles: [

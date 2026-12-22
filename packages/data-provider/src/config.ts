@@ -2580,6 +2580,10 @@ export const a2aRuntimeSchema = z
     /** Earlier turns sent as text when the remote agent has no context for the conversation. */
     historyTurns: z.number().int().min(0).max(100).default(0),
     cardTtlMs: z.number().int().min(1000).max(86_400_000).default(300_000),
+    /** How long the agent builder waits for the card when it checks whether the agent answers. */
+    checkTimeoutMs: z.number().int().min(100).max(60_000).default(5_000),
+    /** How long a failed check stands before the agent is asked again. Per server process. */
+    checkRetryMs: z.number().int().min(1000).max(3_600_000).default(15_000),
     connectTimeoutMs: z.number().int().min(100).max(120_000).default(10_000),
     rpcTimeoutMs: z.number().int().min(100).max(600_000).default(60_000),
     /** The longest silence on a live stream before it counts as cut. */
@@ -2590,11 +2594,12 @@ export const a2aRuntimeSchema = z
     /** Per server process. */
     maxConcurrentRuns: z.number().int().min(1).max(10_000).default(32),
     maxMessageBytes: z.number().int().min(1024).max(67_108_864).default(1_048_576),
+    /** For the text of an answer, and again for its thoughts. */
     maxArtifactBytes: z.number().int().min(1024).max(67_108_864).default(4_194_304),
     maxFileBytes: z.number().int().min(1024).max(1_073_741_824).default(20_971_520),
     /** Shows the tool calls that the remote agent reports, in the chat. */
     showSteps: z.boolean().default(true),
-    /** Per answer. Later ones are not shown. */
+    /** Per answer, also over the questions in it. Later ones are not shown. */
     maxSteps: z.number().int().min(1).max(10_000).default(200),
     /** For the input and for the result of a step. The rest of a longer one is left out. */
     maxStepBytes: z.number().int().min(256).max(1_048_576).default(16_384),
@@ -2716,6 +2721,8 @@ export const agentsEndpointSchema = baseEndpointSchema
             z
               .object({
                 a2a: a2aRuntimeSchema,
+                /** What the agent builder calls it. Its id when unset. */
+                label: z.string().trim().min(1).max(100).optional(),
                 roles: z.array(z.string().min(1)).min(1).default(['ADMIN']),
               })
               .strict(),
@@ -8111,6 +8118,16 @@ export enum ErrorTypes {
    * Model reached its output token limit before finishing a tool call's arguments
    */
   TOOL_CALL_TRUNCATED = 'tool_call_truncated',
+  /** What the agent runs on is not configured here, or is configured no more. */
+  SDK_RUNTIME_UNAVAILABLE = 'sdk_runtime_unavailable',
+  /** The user's role may not use what the agent runs on. */
+  SDK_RUNTIME_FORBIDDEN = 'sdk_runtime_forbidden',
+  /** The agent has tools, and the remote agent it runs on cannot be given any. */
+  SDK_RUNTIME_TOOLS_UNSUPPORTED = 'sdk_runtime_tools_unsupported',
+  /** The agent has subagents or handoffs, which what it runs on cannot take part in. */
+  SDK_RUNTIME_COMPOSITION_UNSUPPORTED = 'sdk_runtime_composition_unsupported',
+  /** What the agent runs on cannot be used as it is set up. */
+  SDK_RUNTIME_INVALID = 'sdk_runtime_invalid',
   /** The remote A2A agent could not be reached, or stopped answering. */
   A2A_UNAVAILABLE = 'a2a_unavailable',
   /** The remote A2A agent reported that its task failed. */
