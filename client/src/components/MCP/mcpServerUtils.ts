@@ -239,3 +239,31 @@ export function shouldShowActionButton(statusIconProps?: MCPServerStatusIconProp
 export function isTextTruncated(element: HTMLElement): boolean {
   return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
 }
+
+const serverNameCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * Compares two MCP servers by displayed name (case-insensitive, natural numeric
+ * order), breaking ties deterministically by server key.
+ */
+export function compareMCPServerNames(
+  aName: string,
+  aKey: string,
+  bName: string,
+  bKey: string,
+): number {
+  return serverNameCollator.compare(aName, bName) || compareCodeUnits(aKey, bKey);
+}

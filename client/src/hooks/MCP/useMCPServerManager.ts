@@ -51,6 +51,7 @@ import {
 import { getMCPConnectionView, getMCPConnectKey, reconcileMCPConnectResult } from './connection';
 import { mcpServerInitStatesAtom, mcpConnectResultsAtom, getServerInitState } from '~/store/mcp';
 import { useGetStartupConfig, useMCPServersQuery, useMCPToolsQuery } from '~/data-provider';
+import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { getMCPReinitializeErrorMessage } from './errors';
 import { openInNewTab } from '~/utils';
 
@@ -168,6 +169,14 @@ export function useMCPServerManager({
         });
       }
     }
+    definitions.sort((a, b) =>
+      compareMCPServerNames(
+        a.config.title || a.serverName,
+        a.serverName,
+        b.config.title || b.serverName,
+        b.serverName,
+      ),
+    );
     return definitions;
   }, [loadedServers, permissionsMap]);
 
