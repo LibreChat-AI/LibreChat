@@ -827,7 +827,7 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
   }
 
   const previousAvatar = user.avatar;
-  let storedAvatar;
+  let nextAvatar;
   if (!!userinfo && userinfo.picture && !user.avatar?.includes('manual=true')) {
     /** @type {string | undefined} */
     const imageUrl = userinfo.picture;
@@ -859,7 +859,7 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
         }),
       );
       user.avatar = imagePath ?? '';
-      storedAvatar = { next: imagePath, strategy: fileStrategy };
+      nextAvatar = imagePath;
     }
   }
 
@@ -875,15 +875,14 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     tenantId: user.tenantId,
   });
 
-  if (storedAvatar?.next) {
-    await deleteReplacedAvatar({
-      ...storedAvatar,
-      previous: previousAvatar,
-      user: { id: String(user._id), tenantId: user.tenantId },
-      config: appConfig,
-      getDeleter: (source) => getStrategyFunctions(source).deleteFile,
-    });
-  }
+  await deleteReplacedAvatar({
+    previous: previousAvatar,
+    next: nextAvatar,
+    user: { id: String(user._id), tenantId: user.tenantId },
+    config: appConfig,
+    strategy: getAvatarFileStrategy(appConfig, process.env.CDN_PROVIDER),
+    getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+  });
 
   logger.info(`[openidStrategy] login success for user: ${user._id}`);
 

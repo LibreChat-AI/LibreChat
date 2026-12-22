@@ -15,7 +15,7 @@ const { User } = createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const {
   eraseAccountData,
-  deleteReplacedAvatar,
+  deleteStoredAvatar,
   getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
@@ -247,7 +247,7 @@ async function gracefulExit(code = 0) {
             runInUserTenant(async () => processDeleteRequest({ req: fileRequest, files })),
           deleteAvatar: () =>
             runInUserTenant(async () =>
-              deleteReplacedAvatar({
+              deleteStoredAvatar({
                 previous: user.avatar,
                 user: { id: uid, tenantId: user.tenantId },
                 config: userAppConfig,

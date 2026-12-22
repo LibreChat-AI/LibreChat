@@ -9,8 +9,8 @@ import type {
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
 import type { FileDeletionOutcome } from '../files/deletion';
 import type { MCPServerLookupOptions } from '~/mcp/types';
-import { deleteReplacedAvatar } from '~/storage/replaced';
 import { getAvatarFileStrategy } from '~/storage/avatar';
+import { deleteStoredAvatar } from '~/storage/replaced';
 
 type ErasureBaseDeps = Omit<
   UserErasureDeps,
@@ -71,7 +71,7 @@ export interface ErasureResolverDeps {
   }) => Promise<Required<FileDeletionOutcome>>;
   invalidateCachedTools: (params: { userId: string; serverName: string }) => Promise<unknown>;
   /** The delete operation of a storage strategy, by source. */
-  getFileDeleter: Parameters<typeof deleteReplacedAvatar>[0]['getDeleter'];
+  getFileDeleter: Parameters<typeof deleteStoredAvatar>[0]['getDeleter'];
   getMCPManager: () =>
     | { disconnectUserConnection: (userId: string, serverName: string) => Promise<unknown> }
     | null
@@ -156,7 +156,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () => deps.processDeleteRequest({ req: fileRequest, files })),
         deleteAvatar: () =>
           inTargetTenant(async () =>
-            deleteReplacedAvatar({
+            deleteStoredAvatar({
               previous: profile?.avatar,
               user: { id, tenantId },
               config: appConfig as AppConfig | undefined,

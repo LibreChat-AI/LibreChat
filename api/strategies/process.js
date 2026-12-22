@@ -59,16 +59,14 @@ const handleExistingUser = async (oldUser, avatarUrl, appConfig, email) => {
     await updateUser(oldUser._id, updates);
   }
 
-  if (updates.avatar) {
-    await deleteReplacedAvatar({
-      previous: oldUser.avatar,
-      next: updates.avatar,
-      user: { id: oldUser._id.toString(), tenantId: oldUser.tenantId },
-      config: appConfig,
-      strategy: fileStrategy,
-      getDeleter: (source) => getStrategyFunctions(source).deleteFile,
-    });
-  }
+  await deleteReplacedAvatar({
+    previous: oldUser.avatar,
+    next: updates.avatar,
+    user: { id: String(oldUser._id), tenantId: oldUser.tenantId },
+    config: appConfig,
+    strategy: fileStrategy,
+    getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+  });
 };
 
 /**

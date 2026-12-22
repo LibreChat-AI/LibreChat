@@ -23,7 +23,7 @@ const {
   stopUserGenerations,
   deleteAllSharedLinksWithCleanup,
   eraseAccountData,
-  deleteReplacedAvatar,
+  deleteStoredAvatar,
   getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
@@ -449,7 +449,7 @@ const deleteUserController = async (req, res) => {
           }),
         ...createMCPServerCleanup(user.id),
         deleteAvatar: () =>
-          deleteReplacedAvatar({
+          deleteStoredAvatar({
             previous: user.avatar,
             user: { id: user.id, tenantId },
             config: appConfig,

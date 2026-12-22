@@ -1,7 +1,7 @@
 import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
-import { deleteReplacedAvatar } from './replaced';
+import { deleteReplacedAvatar, deleteStoredAvatar } from './replaced';
 import { createLocalFileDeleter } from './local';
 
 const userId = 'user-1';
@@ -76,9 +76,21 @@ describe('deleteReplacedAvatar', () => {
     expect(getDeleter).not.toHaveBeenCalled();
   });
 
+  it('deletes nothing when no new avatar was saved', async () => {
+    const getDeleter = jest.fn();
+    await deleteReplacedAvatar({
+      previous: `/images/${userId}/avatar-1.png`,
+      next: undefined,
+      user: { id: userId },
+      strategy: 'local',
+      getDeleter,
+    });
+    expect(getDeleter).not.toHaveBeenCalled();
+  });
+
   it('does not throw when the delete fails', async () => {
     await expect(
-      deleteReplacedAvatar({
+      deleteStoredAvatar({
         previous: `/images/${userId}/avatar-1.png`,
         user: { id: userId },
         strategy: 'local',

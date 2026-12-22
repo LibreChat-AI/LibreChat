@@ -64,7 +64,7 @@ jest.mock('librechat-data-provider', () => ({
 
 jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
-  deleteReplacedAvatar: jest.fn(),
+  deleteStoredAvatar: jest.fn(),
   getAvatarFileStrategy: jest.fn(() => 'local'),
   isRagEnabled: jest.fn(() => false),
   createEmailChangeService: jest.fn(() => ({

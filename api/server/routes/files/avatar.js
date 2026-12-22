@@ -60,16 +60,15 @@ router.post('/', async (req, res) => {
       tenantId: req.user.tenantId,
     });
 
-    if (manual === 'true') {
-      await deleteReplacedAvatar({
-        previous: req.user.avatar,
-        next: url,
-        user: { id: userId, tenantId: req.user.tenantId },
-        config: appConfig,
-        strategy: fileStrategy,
-        getDeleter: (source) => getStrategyFunctions(source).deleteFile,
-      });
-    }
+    await deleteReplacedAvatar({
+      previous: req.user.avatar,
+      /** Only a manual upload is saved to the account here. */
+      next: manual === 'true' && url,
+      user: { id: userId, tenantId: req.user.tenantId },
+      config: appConfig,
+      strategy: fileStrategy,
+      getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+    });
 
     res.json({ url: toClientImageURL(url, process.env) });
   } catch (error) {

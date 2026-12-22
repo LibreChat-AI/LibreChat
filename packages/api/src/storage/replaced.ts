@@ -15,6 +15,15 @@ type AvatarDeleter = (
 
 type StoredPath = { pathname: string; relative: boolean };
 
+type AvatarOwnership = {
+  previous?: string | null;
+  user: { id: string; tenantId?: string };
+  config?: AppConfig;
+  /** Where avatars are stored now; a relative `/images/` address is always local. */
+  strategy: string;
+  getDeleter: (source: string) => AvatarDeleter | null | undefined;
+};
+
 function readStoredPath(url: string): StoredPath | null {
   const relative = url.startsWith('/images/');
   if (!relative && !/^https?:\/\//i.test(url)) {
@@ -35,25 +44,17 @@ function isAvatarInUserFolder({ pathname }: StoredPath, userId: string): boolean
 
 /**
  * Deletes the avatar file a user no longer points to. Only a file LibreChat wrote inside that
- * user's own avatar folder is deleted, never one `next` still names. Call it after `next` is saved.
- * A failure is logged and never thrown.
+ * user's own avatar folder is deleted, never one `next` still names. A failure is logged and never
+ * thrown.
  */
-export async function deleteReplacedAvatar({
+export async function deleteStoredAvatar({
   previous,
   next,
   user,
   config,
   strategy,
   getDeleter,
-}: {
-  previous?: string | null;
-  next?: string | null;
-  user: { id: string; tenantId?: string };
-  config?: AppConfig;
-  /** Where avatars are stored now; a relative `/images/` address is always local. */
-  strategy: string;
-  getDeleter: (source: string) => AvatarDeleter | null | undefined;
-}): Promise<void> {
+}: AvatarOwnership & { next?: string }): Promise<void> {
   try {
     const stored = previous ? readStoredPath(previous) : null;
     if (!previous || !stored || !isAvatarInUserFolder(stored, user.id)) {
@@ -87,4 +88,15 @@ export async function deleteReplacedAvatar({
       ...getSafeErrorMetadata(error),
     });
   }
+}
+
+/** Deletes `previous` once `next` is saved in its place; does nothing when nothing was saved. */
+export async function deleteReplacedAvatar({
+  next,
+  ...params
+}: AvatarOwnership & { next?: string | null | false }): Promise<void> {
+  if (!next) {
+    return;
+  }
+  await deleteStoredAvatar({ ...params, next });
 }
