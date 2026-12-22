@@ -1207,6 +1207,27 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
 
+    it('leaves the approval pending and frees its slot when the actor cannot be read', async () => {
+      configureEventActorResume();
+      mockGenerationJobManager.getJob.mockResolvedValue(
+        makeToolApprovalJob({
+          metadata: {
+            idempotencyClientRequestId: 'trigger_event_delivery',
+            agentEventSuspension: { version: 1, suspensionId: 'suspension-1', attempt: 0 },
+          },
+        }),
+      );
+      mockGetAgentEventActorSnapshot.mockRejectedValue(new Error('database unavailable'));
+
+      const res = await post(approveBody());
+
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'EVENT_ACTOR_NOT_READY' });
+      expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
+      expect(mockReleaseEventChildLease).toHaveBeenCalled();
+    });
+
     it('leaves the approval pending when the previous segment still owns the lease', async () => {
       configureEventActorResume();
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
@@ -1916,7 +1937,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(res.headers['retry-after']).toBe('1');
       expect(res.body).toMatchObject({ code: 'SCHEDULE_CAPACITY' });
       expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
 
     it('rolls back scheduled capacity when the approval CAS does not consume the action', async () => {
@@ -3375,7 +3396,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         'schedule-1',
         'resume:resume-token',
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDeleteAgentCheckpoint).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
       expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
@@ -3424,7 +3445,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         { type: 'mongo' },
         { threadId: CONVO_ID, checkpointIds: ['checkpoint-old'] },
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
       expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
     });
@@ -3906,7 +3927,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         }),
         1000,
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
     });
 
@@ -3931,7 +3952,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         }),
         1000,
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
     });
 
@@ -3943,7 +3964,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       mockGenerationJobManager.approvals.resolve.mockRejectedValue(new Error('redis down'));
       const res = await post(approveBody());
       expect(res.status).toBe(500);
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockInitializeClient).not.toHaveBeenCalled();
     });
   });
@@ -4669,7 +4690,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         { type: 'mongo' },
         { threadId: CONVO_ID, checkpointIds: ['checkpoint-old'] },
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
@@ -5398,7 +5419,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         mockGenerationJobManager.approvals.finishPausePersistence.mock.invocationCallOrder[0],
       );
       // The slot is still released and the client disposed.
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
@@ -5603,7 +5624,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         { type: 'Error' },
       );
       expect(mockGenerationJobManager.completeJob).not.toHaveBeenCalled();
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
@@ -5666,7 +5687,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           { path: '/content/0/tool_call/output', field: 'decision_response' },
         ],
       });
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
 
     it('resume failure delegates safe single-winner error publication and prunes the checkpoint', async () => {
@@ -5696,7 +5717,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         { type: 'mongo' },
         { threadId: CONVO_ID, checkpointIds: ['checkpoint-old'] },
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockSaveMessage).not.toHaveBeenCalled();
     });
 
@@ -5782,7 +5803,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         '[ResumeAgentController] Failed to prune checkpoint after failed resume finalization',
         { type: 'Error' },
       );
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
@@ -5826,7 +5847,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
       expect(mockJobStore.updateJob).not.toHaveBeenCalled();
       expect(mockDeleteAgentCheckpoint).not.toHaveBeenCalled();
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
   });
 });

@@ -422,7 +422,7 @@ export function findUndecidedToolCalls(
   return payload.action_requests.map((a) => a.tool_call_id).filter((id) => !decided.has(id));
 }
 
-/** Reject ambiguous or foreign decisions before adapting them to the SDK's ID-keyed map. */
+/** Reject malformed, ambiguous or foreign decisions before adapting them to the SDK's ID-keyed map. */
 export function hasInvalidToolApprovalResolutions(
   payload: Agents.ToolApprovalInterruptPayload,
   resolutions: readonly Agents.ToolApprovalResolution[],
@@ -430,6 +430,9 @@ export function hasInvalidToolApprovalResolutions(
   const requestedIds = new Set(payload.action_requests.map((request) => request.tool_call_id));
   const resolutionIds = new Set<string>();
   for (const resolution of resolutions) {
+    if (typeof resolution?.tool_call_id !== 'string') {
+      return true;
+    }
     if (resolutionIds.has(resolution.tool_call_id) || !requestedIds.has(resolution.tool_call_id)) {
       return true;
     }

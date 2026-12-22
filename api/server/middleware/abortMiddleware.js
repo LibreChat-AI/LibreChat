@@ -1,7 +1,6 @@
 const { logger } = require('@librechat/data-schemas');
 const { ErrorTypes } = require('librechat-data-provider');
 const {
-  isEnabled,
   sendEvent,
   countTokens,
   isAbortError,
@@ -13,7 +12,6 @@ const {
   omitProviderItemsFromEvent,
 } = require('@librechat/api');
 const { truncateText, smartTruncateText } = require('~/app/clients/prompts');
-const clearPendingReq = require('~/cache/clearPendingReq');
 const { sendError } = require('~/server/middleware/error');
 const db = require('~/models');
 
@@ -144,9 +142,6 @@ async function abortMessage(req, res) {
 /** A failed stop reaches the app's error handler, which answers it, so the client can settle. */
 const handleAbort = function () {
   return async function (req, res) {
-    if (isEnabled(process.env.LIMIT_CONCURRENT_MESSAGES)) {
-      await clearPendingReq({ userId: req.user.id });
-    }
     return await abortMessage(req, res);
   };
 };

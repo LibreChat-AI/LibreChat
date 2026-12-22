@@ -433,12 +433,12 @@ function getAgentResponseModel(req, endpointOption) {
   return getEndpointResponseModel(endpointOption);
 }
 
-async function finishResumableRequest(req, userId) {
+async function finishResumableRequest(req) {
   try {
     await cleanupMCPRequestContextForReq(req);
   } finally {
     if (!isConcurrencyExempt(req)) {
-      await decrementPendingRequest(userId);
+      await decrementPendingRequest(req);
     }
   }
 }
@@ -1718,7 +1718,7 @@ async function continueRequest({
 
   const scheduleConcurrencyExempt = exemptFromConcurrencyLimiter(req);
   if (!scheduleConcurrencyExempt) {
-    const { allowed, pendingRequests, limit } = await checkAndIncrementPendingRequest(userId);
+    const { allowed, pendingRequests, limit } = await checkAndIncrementPendingRequest(req);
     if (!allowed) {
       if (ownedIdempotencyClaim) {
         await GenerationJobManager.releaseGeneration(
@@ -2391,7 +2391,7 @@ async function continueRequest({
       });
       startupTelemetry?.end('aborted');
       try {
-        await finishResumableRequest(req, userId);
+        await finishResumableRequest(req);
       } finally {
         if (client) {
           disposeClient(client);
@@ -3170,7 +3170,7 @@ async function continueRequest({
           // Always run the MCP request-context cleanup.
           await cleanupMCPRequestContextForReq(req);
           if (!client?.pendingRequestReleased && !isConcurrencyExempt(req)) {
-            await decrementPendingRequest(userId);
+            await decrementPendingRequest(req);
           }
           if (client) {
             disposeClient(client);
@@ -3234,7 +3234,7 @@ async function continueRequest({
            * response yet. Keep the conversation fence closed; a HITL resume
            * carries the exact token, while every other orphan is handled by
            * bounded stale reclaim. */
-          await finishResumableRequest(req, userId);
+          await finishResumableRequest(req);
           disposeBackgroundClient();
           startupTelemetry?.end(job.abortController.signal.aborted ? 'aborted' : 'replaced');
           return;
@@ -3501,7 +3501,7 @@ async function continueRequest({
           // transport publication throws. Cleanup is epoch/runtime guarded.
           await finishOwnedTerminalClaim();
         }
-        await finishResumableRequest(req, userId);
+        await finishResumableRequest(req);
 
         disposeBackgroundClient();
       } catch (error) {
@@ -3615,7 +3615,7 @@ async function continueRequest({
         }
 
         try {
-          await finishResumableRequest(req, userId);
+          await finishResumableRequest(req);
         } finally {
           disposeBackgroundClient();
         }
@@ -3666,7 +3666,7 @@ async function continueRequest({
           await settleScheduledRun(classifyTurnFailure(err));
         }
         try {
-          await finishResumableRequest(req, userId);
+          await finishResumableRequest(req);
         } finally {
           disposeBackgroundClient();
         }
@@ -3833,7 +3833,7 @@ async function continueRequest({
         ownedIdempotencyClaim,
       ).catch(() => {});
     }
-    await finishResumableRequest(req, userId);
+    await finishResumableRequest(req);
     if (client) {
       disposeClient(client);
     }
