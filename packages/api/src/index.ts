@@ -3,6 +3,7 @@ export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
 export * from './acl/audit';
 export * from './acl/middleware';
+export * from './acl/owner';
 export * from './acl/principals';
 export * from './acl/directory';
 export * from './acl/search';
