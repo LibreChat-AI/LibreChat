@@ -915,6 +915,8 @@ const visionSchema = z.boolean().optional();
 
 export const modelConfigSchema = z
   .object({
+    /** Only explicitly declared Standard PAYG deployments support GPT-5.6 cache markers. */
+    deploymentType: z.enum(['standard', 'provisioned']).optional(),
     deploymentName: z.string().optional(),
     version: z.string().optional(),
     /**
