@@ -311,6 +311,8 @@ export interface TFileWorkspaceImports {
 
 export type TFileUpload = TFile & {
   temp_file_id: string;
+  /** Safe translation key or notice returned when fallback text extraction fails or yields no readable text. */
+  warning?: string;
 };
 
 /**

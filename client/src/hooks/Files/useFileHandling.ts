@@ -108,6 +108,14 @@ export type UploadLifecycleCallbacks = {
   onAbort?: (fileId: string) => void;
 };
 
+const UPLOAD_WARNING_KEYS: Readonly<Record<string, TranslationKeys>> = {
+  com_ui_files_extraction_empty: 'com_ui_files_extraction_empty',
+  com_ui_files_extraction_failed: 'com_ui_files_extraction_failed',
+  com_ui_files_extraction_parser_limit: 'com_ui_files_extraction_parser_limit',
+  com_ui_files_extraction_policy: 'com_ui_files_extraction_policy',
+  com_ui_files_extraction_storage_limit: 'com_ui_files_extraction_storage_limit',
+};
+
 const noop = () => {};
 type UploadRecovery = UploadLifecycleCallbacks & {
   status: 'staged' | 'uploading' | 'settled' | 'canceled';
@@ -251,6 +259,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const queryClient = useQueryClient();
   const { showToast } = useToastContext();
   const [errors, setErrors] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const startUploadWarning = useDelayedUploadToast();
   const { files, setFiles, conversation, index = 0 } = fileState;
   const owner = useMemo(
@@ -304,6 +313,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   );
   const { isTemporary } = useChatSettings();
   const pushError = (message: string) => setErrors((prevErrors) => [...prevErrors, message]);
+  const pushWarning = (message: string) =>
+    setWarnings((prevWarnings) => [...prevWarnings, message]);
   const setError: FileErrorReporter = (key, values) => pushError(localize(key, values));
 
   /** Names the files left out of a batch that is otherwise still uploading. Callers report a batch
@@ -394,6 +405,28 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
 
   const debouncedDisplayToast = useMemo(() => debounce(displayToast, 250), [displayToast]);
 
+  const displayWarnings = useCallback(() => {
+    const unique = Array.from(new Set(warnings));
+    if (unique.length > 1) {
+      const warningList = unique.map((w, i) => `${i > 0 ? '• ' : ''}${w}\n`).join('');
+      showToast({
+        message: warningList,
+        status: 'warning',
+        duration: Infinity,
+      });
+    } else if (unique.length === 1) {
+      showToast({
+        message: unique[0],
+        status: 'warning',
+        duration: Infinity,
+      });
+    }
+
+    setWarnings([]);
+  }, [warnings, showToast]);
+
+  const debouncedDisplayWarnings = useMemo(() => debounce(displayWarnings, 250), [displayWarnings]);
+
   useEffect(() => {
     if (errors.length > 0) {
       debouncedDisplayToast();
@@ -401,6 +434,14 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
 
     return () => debouncedDisplayToast.cancel();
   }, [errors, debouncedDisplayToast]);
+
+  useEffect(() => {
+    if (warnings.length > 0) {
+      debouncedDisplayWarnings();
+    }
+
+    return () => debouncedDisplayWarnings.cancel();
+  }, [warnings, debouncedDisplayWarnings]);
 
   const uploadFile = useUploadFileMutation(
     {
@@ -459,6 +500,13 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           false,
           recovery.isCurrent,
         );
+        if (data.warning) {
+          const uploadedFile = body.get('file');
+          const filename =
+            data.filename || (uploadedFile instanceof File ? uploadedFile.name : '') || 'File';
+          const warningKey = UPLOAD_WARNING_KEYS[data.warning];
+          pushWarning(warningKey ? localize(warningKey, { 0: filename }) : data.warning);
+        }
       },
       onError: (_error, body) => {
         const error = _error as TError | undefined;
