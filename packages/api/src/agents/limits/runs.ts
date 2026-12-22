@@ -103,7 +103,7 @@ export interface AgentRunConcurrencyOptions {
 export interface AgentRunConcurrency {
   /** Holds one slot for this request's run, or answers 429 before anything starts. */
   admit: RequestHandler;
-  /** Wraps the route's final handler, which resolves once the run settles; the slot is freed then. */
+  /** Wraps the route's final handler; a slot its answer has not freed is freed once it settles. */
   run: (handler: RequestHandler) => RequestHandler;
   /** Hands this request's slot to a background response that outlives the request. */
   transfer: (req: Request, responseId: string) => Promise<void>;
@@ -120,7 +120,7 @@ interface Hold {
   worker: boolean;
   timer?: NodeJS.Timeout;
   renewal: Promise<void>;
-  /** The final handler started; from then on it, not the response, decides when the run ended. */
+  /** The final handler started; from then on a client that leaves does not free the slot. */
   entered: boolean;
   done: boolean;
 }
@@ -134,8 +134,9 @@ function parse(value: string | undefined, fallback: number): number {
 
 /**
  * Bounds how many runs one user has in flight, across replicas when `slots` is shared. A slot is
- * renewed while its run executes and freed when the run settles, is cancelled, or its client
- * disconnects; a replica that dies stops renewing, so its slots lapse after one lease.
+ * renewed while its run executes and freed once its answer is sent in full, so file writes that
+ * outlast the answer do not count. A run whose client leaves before that holds its slot until it
+ * settles. A replica that dies stops renewing, so its slots lapse after one lease.
  *
  * A queued background response keeps the slot of the request that admitted it; the worker that
  * executes it re-enters the route with the same response id and holds that same slot without
@@ -196,6 +197,8 @@ export function createAgentRunConcurrency({
 
   const watch = (req: Request, res: Response, held: Hold) => {
     holds.set(req, held);
+    // A worker's response only acknowledges a run that goes on after it.
+    if (!held.worker) res.once('finish', () => void finish(held));
     res.once('close', () => {
       if (!held.entered) void finish(held);
     });

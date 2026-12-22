@@ -8,6 +8,7 @@ import type { MCPAccessSource } from '~/mcp/instructions';
 import type { TurnContextPin } from '../turnContext/pin';
 import type { AgentWithTools } from '../context';
 import type { AgentMemories } from './memories';
+import type { ResumeSearch } from './search';
 import type { TurnCaller } from '../scope';
 import { agentHasInlineMemoryTools, getMemoryAgentId, getRequestMemories } from '../memory';
 import { applyTurnContext, applyTurnMemoryToAgent } from '../turnContext/anchor';
@@ -24,6 +25,7 @@ import { applyContextToAgent } from '../context';
 import { createMemoryReader } from './memories';
 import { getMessageFilterPii } from '../policy';
 import { isMemoryAgentEnabled } from '~/memory';
+import { readResumeSearch } from './search';
 
 type MemoryDeps = Pick<AllMethods, 'getRoleByName' | 'getUserMemories' | 'getFormattedMemories'>;
 
@@ -44,6 +46,8 @@ interface ResumeContextInput
   /** MCP registry (or lazy getter) used to check hidden and accessible servers for anchored tool groups. */
   mcpRegistry?: MCPAccessSource;
   getMCPRegistry?: () => MCPAccessSource;
+  /** The turn's files, for a chat whose prompt carried the text found in them. */
+  search?: ResumeSearch;
   /** Client target whose `pendingContextAnchor` tracks the resumed segment anchor. */
   target?: Pick<TurnContextHolder, 'pendingContextAnchor'>;
 }
@@ -124,7 +128,7 @@ export function createChatContext({
         legacyPii: getMessageFilterPii(req.config),
         agents: [agent],
         memories,
-        files: files ? [files] : [],
+        files: [files, instructions.shared].filter((text) => text != null && text !== ''),
       });
     },
   };
@@ -186,12 +190,20 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
     (memoryAgentEnabled || agentHasInlineMemoryTools(agent)) &&
     getMemoryAgentId(agent) === getMemoryAgentId(primary) &&
     agentHasInlineMemoryTools(agent) === agentHasInlineMemoryTools(primary);
-  const liveAdmit = createChatContext({
-    req,
-    mcpManager,
-    resolveMCPConfig,
-    readMemories: async (agent) => (await getReader())(agent),
-  }).admit;
+  const startSearching = () =>
+    input.search ? readResumeSearch(req, input.search, conversationId) : undefined;
+  let searching = resumedTurnContext == null ? startSearching() : undefined;
+  /** With a pinned turn context the checkpointed user message carries the text already. */
+  const getShared = (agent: AgentWithTools, pinned: boolean) =>
+    pinned && convoAgents?.has(agent) ? undefined : (searching ??= startSearching());
+  const liveAdmit = (shared: string | undefined) =>
+    createChatContext({
+      req,
+      shared,
+      mcpManager,
+      resolveMCPConfig,
+      readMemories: async (agent) => (await getReader())(agent),
+    }).admit;
 
   return async (agent, files) => {
     const resumed = resumedTurnContext == null ? undefined : await resumedTurnContext;
@@ -241,6 +253,6 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
       });
       return;
     }
-    return liveAdmit(agent, files);
+    return liveAdmit(await getShared(agent, resumed != null))(agent, files);
   };
 }

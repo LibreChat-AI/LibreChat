@@ -29,6 +29,7 @@ export function useResumeAnnouncements({
   setExternalRunArm,
   setSubmission,
   routeConversationLoaded,
+  isSubmissionUnplaced,
   hasActiveSubmissionForThisConvo,
   hasLiveSubmissionForThisConvo,
   attachedGenerationCreatedAt,
@@ -43,6 +44,8 @@ export function useResumeAnnouncements({
   setExternalRunArm: (update: (arm: number) => number) => void;
   setSubmission: (submission: TSubmission | null) => void;
   routeConversationLoaded: boolean;
+  /** The installed submission may be this conversation's, which its history has yet to tell. */
+  isSubmissionUnplaced: boolean;
   hasActiveSubmissionForThisConvo: boolean;
   hasLiveSubmissionForThisConvo: boolean;
   attachedGenerationCreatedAt: number | null;
@@ -60,6 +63,42 @@ export function useResumeAnnouncements({
   const lastArmedReceiptSignatureRef = useRef<string | null>(null);
   /** The conversation this pane was attached to a run in when the effect below last looked. */
   const attachedHereRef = useRef<string | null>(null);
+  /** The conversation that was armed while the installed submission could not be placed. */
+  const armedUnplacedRef = useRef<string | null>(null);
+
+  /**
+   * An arm releases a finished submission of this conversation, but not one it cannot place yet.
+   * Such a one would read as attached as soon as the history places it, and block the check that
+   * the arm asked for, so it is released then. The status is asked for after that, so whichever
+   * run is current by then is the one found.
+   */
+  useEffect(() => {
+    const armed = armedUnplacedRef.current;
+    if (armed == null || (armed === conversationId && isSubmissionUnplaced)) {
+      return;
+    }
+    armedUnplacedRef.current = null;
+    if (
+      armed !== conversationId ||
+      !hasActiveSubmissionForThisConvo ||
+      hasLiveSubmissionForThisConvo
+    ) {
+      return;
+    }
+    setSubmission(null);
+    cache.refetchStreamStatus(armed);
+    processedConvoRef.current = null;
+    setExternalRunArm((arm) => arm + 1);
+  }, [
+    conversationId,
+    isSubmissionUnplaced,
+    hasActiveSubmissionForThisConvo,
+    hasLiveSubmissionForThisConvo,
+    setSubmission,
+    cache,
+    processedConvoRef,
+    setExternalRunArm,
+  ]);
 
   /**
    * Answer an active-job announcement for the conversation on screen.
@@ -144,6 +183,7 @@ export function useResumeAnnouncements({
     if (hasActiveSubmissionForThisConvo) {
       setSubmission(null);
     }
+    armedUnplacedRef.current = isSubmissionUnplaced ? conversationId : null;
     cache.refetchStreamStatus(conversationId);
     /**
      * History is refetched only when this arm can actually change what the
@@ -175,6 +215,7 @@ export function useResumeAnnouncements({
     successorAnnounced,
     announced,
     hasActiveJobForThisConvo,
+    isSubmissionUnplaced,
     hasActiveSubmissionForThisConvo,
     hasLiveSubmissionForThisConvo,
     attachedGenerationCreatedAt,
