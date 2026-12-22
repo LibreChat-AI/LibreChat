@@ -6,6 +6,7 @@ export * from './acl/middleware';
 export * from './acl/principals';
 export * from './acl/directory';
 export * from './acl/search';
+export * from './acl/sync';
 export * from './credentials';
 /* Artifacts */
 export * from './artifacts';
