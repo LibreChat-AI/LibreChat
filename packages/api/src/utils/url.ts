@@ -26,15 +26,14 @@ export function extractBaseURL(url: string): string | null | undefined {
     return null;
   }
 
-  // "/v1" must be a whole path segment: /v10 and /v1beta are different
-  // versions and must survive untouched.
-  const versionMatch = /\/v1(?=\/|$)/.exec(url);
-  if (!versionMatch) {
+  if (!url.includes('/v1')) {
     return url;
   }
 
-  const v1Index = versionMatch.index;
-  let baseUrl = url.substring(0, v1Index + 3);
+  /** `/v10` and `/v1beta` are other versions: only a known suffix after them shortens the URL. */
+  const segment = /\/v1(?=[/?#]|$)/.exec(url);
+  const v1Index = segment?.index ?? url.indexOf('/v1');
+  let baseUrl = segment ? url.substring(0, v1Index + 3) : url;
 
   const openai = 'openai';
   const suffixes = [

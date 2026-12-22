@@ -33,8 +33,6 @@ describe('extractBaseURL', () => {
     expect(extractBaseURL(url)).toBe(url);
   });
 
-  // /v1 must be a whole path segment: /v10 and /v1beta are different versions
-  // and must survive untouched (#20466).
   test('should keep /v10 endpoints intact', () => {
     const url = 'https://api.example.com/v10/chat/completions';
     expect(extractBaseURL(url)).toBe(url);
@@ -43,6 +41,26 @@ describe('extractBaseURL', () => {
   test('should keep /v1beta endpoints intact', () => {
     const url = 'https://api.example.com/v1beta/chat';
     expect(extractBaseURL(url)).toBe(url);
+  });
+
+  test.each([
+    'https://generativelanguage.googleapis.com/v1beta/openai',
+    'https://generativelanguage.googleapis.com/v1beta/openai/',
+    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+  ])('should keep the OpenAI-compatible base of a /v1beta endpoint: %s', (url) => {
+    expect(extractBaseURL(url)).toBe('https://generativelanguage.googleapis.com/v1beta/openai');
+  });
+
+  test('should find a /v1 segment that follows another version', () => {
+    expect(extractBaseURL('https://api.example.com/v10/proxy/v1/chat/completions')).toBe(
+      'https://api.example.com/v10/proxy/v1',
+    );
+  });
+
+  test('should drop a query string directly after /v1', () => {
+    expect(extractBaseURL('https://api.example.com/v1?key=value')).toBe(
+      'https://api.example.com/v1',
+    );
   });
 
   test('should extract base URL up to /v1 for open.ai standard endpoint', () => {
