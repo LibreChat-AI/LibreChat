@@ -248,6 +248,11 @@ describe('an Azure group', () => {
       { AZURE_OPENAI_BASEURL: 'https://shared.example.com/${INSTANCE_NAME}' },
     ],
     [
+      'its own instance when each user enters the base URL of the environment',
+      { instanceName: 'eu' },
+      { AZURE_OPENAI_BASEURL: 'user_provided' },
+    ],
+    [
       'the base path the client reads',
       { instanceName: 'eu' },
       { AZURE_OPENAI_BASE_PATH: 'https://path.example.com/deployments' },

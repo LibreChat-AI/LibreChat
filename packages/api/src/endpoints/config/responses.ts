@@ -8,6 +8,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import { getOpenAIEndpointParameters } from '../openai/parameters';
 import { getBuiltInBaseURL } from '../openai/initialize';
 import { getAzureCredentials } from '~/utils/azure';
+import { getSharedAzureBaseURL } from '../address';
 import { getOpenAIConfig } from '../openai/config';
 import { isUserProvided } from '~/utils/common';
 
@@ -37,7 +38,7 @@ export function getResponsesApiRouting(
           continue;
         }
         const mapped = mapModelToAzureConfig({ modelName: model, ...azureConfig });
-        baseURL = mapped.baseURL ?? baseURL;
+        baseURL = mapped.baseURL ?? getSharedAzureBaseURL();
         azure = mapped.serverless ? undefined : mapped.azureOptions;
       } else if (isAzure) {
         azure = getAzureCredentials();

@@ -113,6 +113,19 @@ import {
   createLiveCodeApprovalMode,
 } from '~/agents/hitl/byom';
 import {
+  getEndpointURLs,
+  isStoredEndpoint,
+  getAzureGroupURLs,
+  getAzureGroupLabel,
+  hasInternalAddress,
+  isStoredAzureGroup,
+  isStoredSummarization,
+  getSharedAzureBaseURL,
+  SUMMARIZATION_ADDRESS,
+  withoutConfiguredHeaders,
+  guardSummarizationOptions,
+} from '~/endpoints/address';
+import {
   takesReasoningEffort,
   clearSamplingControls,
   extractDefaultParams,
@@ -123,18 +136,6 @@ import {
   resolveReasoningParams,
   applyReasoningOnlyConstraints,
 } from '~/endpoints/openai/llm';
-import {
-  getEndpointURLs,
-  isStoredEndpoint,
-  getAzureGroupURLs,
-  getAzureGroupLabel,
-  hasInternalAddress,
-  isStoredAzureGroup,
-  isStoredSummarization,
-  SUMMARIZATION_ADDRESS,
-  withoutConfiguredHeaders,
-  guardSummarizationOptions,
-} from '~/endpoints/address';
 import {
   createAssistantModel,
   createAssistantProtection,
@@ -1283,8 +1284,11 @@ function resolveAzureSummarization(
     ...target.azureOptions,
     azureOpenAIApiKey: overrides.apiKey ?? target.azureOptions.azureOpenAIApiKey,
   };
-  const resolvedBaseURL =
-    overrides.baseURL ?? baseURL ?? getBuiltInBaseURL(EModelEndpoint.azureOpenAI);
+  /** An agent's own transport is already resolved, so a user-provided setting adds nothing to it. */
+  const sharedBaseURL = source
+    ? getSharedAzureBaseURL()
+    : getBuiltInBaseURL(EModelEndpoint.azureOpenAI);
+  const resolvedBaseURL = overrides.baseURL ?? baseURL ?? sharedBaseURL;
   if (
     !azureOptions.azureOpenAIApiKey ||
     !isSummarizationURLAvailable(resolvedBaseURL, serverless ? undefined : azureOptions) ||
@@ -1314,7 +1318,9 @@ function resolveAzureSummarization(
       ? undefined
       : appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.modelGroupMap[source.model];
   const sourceUsesUserCredentials =
-    source != null && isUserProvided(process.env.AZURE_API_KEY) && !sourceModelGroup;
+    source != null &&
+    !sourceModelGroup &&
+    (isUserProvided(process.env.AZURE_API_KEY) || isUserProvided(process.env.AZURE_OPENAI_BASEURL));
   const sameOrigin =
     sourceURL &&
     resolvedTransportURL &&
@@ -1322,14 +1328,9 @@ function resolveAzureSummarization(
     URL.canParse(resolvedTransportURL) &&
     new URL(sourceURL).origin === new URL(resolvedTransportURL).origin;
   const modelSelectsDeployment = isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME);
-  const deploymentFromCallerURL =
-    sourceIsGuarded &&
-    !sourceModelGroup &&
-    isUserProvided(process.env.AZURE_OPENAI_BASEURL) &&
-    !process.env.AZURE_OPENAI_API_DEPLOYMENT_NAME?.trim();
   const deploymentIsCallerSelected = modelSelectsDeployment
     ? summaryModelFromCaller
-    : sourceUsesUserCredentials || deploymentFromCallerURL;
+    : sourceUsesUserCredentials;
   const originTemplate = overrides.baseURL
     ?.replaceAll(
       '${INSTANCE_NAME}',
