@@ -6,6 +6,7 @@ const {
   isAdminPanelRedirect,
   generateAdminExchangeCode,
   resolveAuthMethod,
+  passSignInBanCheck,
 } = require('@librechat/api');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
 const { setAuthTokens } = require('~/server/services/AuthService');
@@ -33,8 +34,7 @@ function createOAuthHandler(redirectUri = domains.client) {
         return;
       }
 
-      await checkBan(req, res);
-      if (req.banned) {
+      if (!(await passSignInBanCheck(checkBan, req, res, process.env.DOMAIN_CLIENT))) {
         return;
       }
 

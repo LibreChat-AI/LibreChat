@@ -7,6 +7,7 @@ import { ModelSelectorProvider } from '~/components/Chat/Menus/Endpoints/ModelSe
 import { ModelSelectorContent } from '~/components/Chat/Menus/Endpoints/ModelSelector';
 import useModelParameters from './useModelParameters';
 import { useAgentPanelContext } from '~/Providers';
+import { useLocalize } from '~/hooks';
 
 /**
  * The agent's provider and model, picked with the selector the chat header uses: the same
@@ -31,6 +32,8 @@ export default function ModelSelect({
   /** Extra classes for the selector's popovers, for a host that needs them set apart. */
   popoverClassName?: string;
 }) {
+  const localize = useLocalize();
+  const requiredId = `${id}-required`;
   const { control, setValue } = useFormContext<AgentForm>();
   const { startupConfig } = useAgentPanelContext();
   const provider = useWatch({ control, name: 'provider' });
@@ -73,7 +76,20 @@ export default function ModelSelect({
       onSelectModel={onSelectModel}
     >
       <ModelSelectorProvider startupConfig={startupConfig ?? undefined}>
-        <ModelSelectorContent field={{ id, invalid, describedBy, labelledBy, popoverClassName }} />
+        <ModelSelectorContent
+          field={{
+            id,
+            invalid,
+            describedBy: describedBy ?? requiredId,
+            labelledBy,
+            popoverClassName,
+          }}
+        />
+        {/* The trigger is a button, which cannot carry `aria-required`, so its description says
+            it, until an error that says as much takes its place. */}
+        <span id={requiredId} hidden>
+          {localize('com_ui_required')}
+        </span>
       </ModelSelectorProvider>
     </ModelSelectorHostProvider>
   );
