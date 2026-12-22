@@ -1,9 +1,15 @@
 import { RecoilRoot } from 'recoil';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useResumeOnLoad, pendingApprovalActionFamily } from '@librechat/chat/react';
-import { Constants, ContentTypes, QueryKeys, RetentionMode } from 'librechat-data-provider';
+import { QueryClient, QueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import { isSubmittingFamily, resetSubmitting, submissionByIndex } from '@librechat/chat/react';
+import {
+  request,
+  Constants,
+  QueryKeys,
+  ContentTypes,
+  RetentionMode,
+} from 'librechat-data-provider';
 import {
   Provider as JotaiProvider,
   createStore,
@@ -2287,6 +2293,73 @@ describe('useResumeOnLoad', () => {
 
       expect(historyReads(invalidate as unknown as jest.SpyInstance)).toBe(1);
     });
+  });
+
+  /** The real status query: only the HTTP call is replaced. */
+  it('draws the saved answer of a run that was still being saved when the status was read', async () => {
+    jest.useFakeTimers();
+    const { useStreamStatus } = jest.requireActual('~/data-provider/SSE/queries');
+    mockUseStreamStatus.mockImplementation(useStreamStatus);
+    const question = buildUserMessage();
+    const answer = {
+      ...question,
+      text: 'The saved answer',
+      messageId: RESPONSE_MESSAGE_ID,
+      parentMessageId: USER_MESSAGE_ID,
+      isCreatedByUser: false,
+    };
+    const key = [QueryKeys.messages, CONVERSATION_ID];
+    const history = jest.fn(async () => [question, answer]);
+    const get = jest
+      .spyOn(request, 'get')
+      .mockRejectedValueOnce(
+        Object.assign(new Error('HTTP 503'), {
+          response: {
+            status: 503,
+            data: { code: 'SERVER_NOT_READY' },
+            headers: { 'retry-after': '1' },
+          },
+        }),
+      )
+      .mockResolvedValue({
+        active: false,
+        generationProtocolVersion: 2,
+        terminalOutcome: {
+          createdAt: 7_000,
+          status: 'complete',
+          userMessageId: USER_MESSAGE_ID,
+          responseMessageId: RESPONSE_MESSAGE_ID,
+        },
+      });
+
+    let client: QueryClient | undefined;
+    const rows = () => client?.getQueryData<TMessage[]>(key);
+    const { unmount } = renderUseResumeOnLoad({
+      getMessages: rows,
+      seedQueryClient: (seeded) => {
+        client = seeded;
+        seeded.setQueryData(key, [question]);
+        new QueryObserver(seeded, {
+          queryKey: key,
+          queryFn: history,
+          staleTime: Infinity,
+        }).subscribe(() => undefined);
+      },
+    });
+
+    await act(async () => void (await jest.advanceTimersByTimeAsync(999)));
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(history).not.toHaveBeenCalled();
+    expect(rows()).toEqual([question]);
+
+    await act(async () => void (await jest.advanceTimersByTimeAsync(50)));
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(rows()).toEqual([question, answer]);
+
+    unmount();
+    client?.clear();
+    jest.useRealTimers();
   });
 
   it('does not replace a null-conversation submission when stream status matches its resume state', async () => {
