@@ -141,7 +141,7 @@ jest.mock('@librechat/api', () => {
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
     parseText: jest.fn().mockResolvedValue({ text: '', bytes: 0 }),
     /** Stores no fallback text unless a test opts in; its own rules are covered in packages/api. */
-    resolveUploadFallbackText: jest.fn(async () => undefined),
+    resolveUploadFallback: jest.fn(async () => ({})),
     MAX_STORED_EXTRACTED_TEXT_BYTES: 15 * 1024 * 1024,
     processAudioFile: jest.fn(),
     extractInspectableFileText: jest.fn(async ({ extract }) => extract()),
@@ -160,12 +160,13 @@ jest.mock('@librechat/api', () => {
       source: finding.source,
       field: finding.field,
     })),
-    sendUploadSuccess: jest.fn((res, sseStream, message, result) => {
+    sendUploadSuccess: jest.fn((res, sseStream, message, result, warning) => {
+      const payload = warning ? { message, ...result, warning } : { message, ...result };
       if (sseStream) {
-        sseStream.sendData({ message, ...result });
+        sseStream.sendData(payload);
         return;
       }
-      res.status(200).json({ message, ...result });
+      res.status(200).json(payload);
     }),
     getStorageMetadata: jest.fn(() => ({})),
     getRetentionExpiry,
@@ -3874,14 +3875,14 @@ describe('fallback text for uploads left to tools', () => {
 
   test('stores the text a turn without a reading tool can fall back to', async () => {
     const { createFile } = require('~/models');
-    const { resolveUploadFallbackText } = require('@librechat/api');
+    const { resolveUploadFallback } = require('@librechat/api');
     setupStoredFileUpload();
-    resolveUploadFallbackText.mockResolvedValueOnce('region,total');
+    resolveUploadFallback.mockResolvedValueOnce({ text: 'region,total' });
 
     const { req, upload } = uploadCsv();
     await upload;
 
-    expect(resolveUploadFallbackText).toHaveBeenCalledWith(
+    expect(resolveUploadFallback).toHaveBeenCalledWith(
       expect.objectContaining({
         req,
         file: req.file,
@@ -3899,7 +3900,7 @@ describe('fallback text for uploads left to tools', () => {
   });
 
   test('marks a legacy chooser upload as chosen, so no fallback text is extracted for it', async () => {
-    const { resolveUploadFallbackText } = require('@librechat/api');
+    const { resolveUploadFallback } = require('@librechat/api');
     mergeFileConfig.mockReturnValue({
       ...makeFileConfig(),
       endpoints: {
@@ -3915,27 +3916,50 @@ describe('fallback text for uploads left to tools', () => {
     const { upload } = uploadCsv();
     await upload;
 
-    expect(resolveUploadFallbackText).toHaveBeenCalledWith(
+    expect(resolveUploadFallback).toHaveBeenCalledWith(
       expect.objectContaining({ destinationChosen: true, isMessageAttachment: true }),
     );
   });
 
   test('stores fallback text for an attachment filed under a tool a later turn may not run', async () => {
     const { createFile } = require('~/models');
-    const { resolveUploadFallbackText } = require('@librechat/api');
+    const { resolveUploadFallback } = require('@librechat/api');
     setupStoredFileUpload();
-    resolveUploadFallbackText.mockResolvedValueOnce('region,total');
+    resolveUploadFallback.mockResolvedValueOnce({ text: 'region,total' });
 
     const { upload } = uploadCsv({ agentTools: [EToolResources.execute_code] });
     await upload;
 
-    expect(resolveUploadFallbackText).toHaveBeenCalledWith(
+    expect(resolveUploadFallback).toHaveBeenCalledWith(
       expect.objectContaining({ destinationChosen: false, isMessageAttachment: true }),
     );
     expect(createFile).toHaveBeenCalledWith(
       expect.objectContaining({ llmDeliveryPath: 'none', text: 'region,total' }),
       true,
     );
+  });
+
+  test('returns warning in the upload response when fallback extraction warns, and omits it on success', async () => {
+    const { resolveUploadFallback } = require('@librechat/api');
+    setupStoredFileUpload();
+    resolveUploadFallback.mockResolvedValueOnce({ warning: 'com_ui_files_extraction_empty' });
+
+    await uploadCsv().upload;
+
+    expect(mockRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        warning: 'com_ui_files_extraction_empty',
+      }),
+    );
+
+    mockRes.json.mockClear();
+    setupStoredFileUpload();
+    resolveUploadFallback.mockResolvedValueOnce({ text: 'region,total' });
+
+    await uploadCsv().upload;
+
+    const successPayload = mockRes.json.mock.calls[0][0];
+    expect(successPayload.warning).toBeUndefined();
   });
 });
 

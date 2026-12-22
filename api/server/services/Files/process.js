@@ -38,7 +38,7 @@ const {
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
   getUploadExtractedTextPlan,
-  resolveUploadFallbackText,
+  resolveUploadFallback,
   UPLOAD_EXTRACTED_TEXT_PLANS,
   MAX_STORED_EXTRACTED_TEXT_BYTES,
   inspectContent,
@@ -956,7 +956,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   }
 
   /* Extracted before storage, which may move the temporary upload the extractors read. */
-  const fallbackText = await resolveUploadFallbackText({
+  const { text: fallbackText, warning: fallbackWarning } = await resolveUploadFallback({
     req,
     file,
     fileId: file_id,
@@ -1201,7 +1201,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     createRecord: () => db.createFile(fileInfo, true),
   });
 
-  sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
+  sendUploadSuccess(
+    res,
+    sseStream,
+    'Agent file uploaded and processed successfully',
+    result,
+    fallbackWarning,
+  );
 };
 
 /**
