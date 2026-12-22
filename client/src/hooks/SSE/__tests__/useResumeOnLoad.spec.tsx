@@ -121,6 +121,9 @@ function buildSubmission(conversationId: string | null | undefined): TSubmission
   } as unknown as TSubmission;
 }
 
+/** What a rerender may change. */
+type ResumeProps = { conversationId?: string; messagesLoaded?: boolean };
+
 function renderUseResumeOnLoad({
   messages = [],
   getMessages: getMessagesOverride,
@@ -253,6 +256,7 @@ function renderUseResumeOnLoad({
     </QueryClientProvider>
   );
 
+  const initialProps: ResumeProps = { conversationId };
   return {
     queryClient,
     jotaiStore,
@@ -261,9 +265,14 @@ function renderUseResumeOnLoad({
     setIsSubmitting: (value: boolean) => setIsSubmittingState?.(value),
     setAttachedGenerationCreatedAt: (value: number | null) => setAttachedEpochState?.(value),
     ...renderHook(
-      (props?: { conversationId?: string }) =>
-        useResumeOnLoad(props?.conversationId ?? conversationId, getMessages, 0, messagesLoaded),
-      { wrapper, initialProps: { conversationId } },
+      (props?: ResumeProps) =>
+        useResumeOnLoad(
+          props?.conversationId ?? conversationId,
+          getMessages,
+          0,
+          props?.messagesLoaded ?? messagesLoaded,
+        ),
+      { wrapper, initialProps },
     ),
   };
 }
@@ -931,6 +940,156 @@ describe('useResumeOnLoad', () => {
         | (TSubmission & { resumeStreamId?: string })
         | null;
       expect(attached?.resumeStreamId).toBe(CONVERSATION_ID);
+    });
+
+    describe('announced before the history shows whose the finished submission is', () => {
+      /** The run of a follow-up, which has a user message of its own. */
+      const running = (createdAt = 4242) => ({
+        ...ACTIVE_STATUS,
+        data: {
+          ...ACTIVE_STATUS.data,
+          createdAt,
+          resumeState: {
+            ...ACTIVE_STATUS.data.resumeState,
+            responseMessageId: 'follow-up-1_',
+            userMessage: { messageId: 'follow-up-1', conversationId: CONVERSATION_ID },
+          },
+        },
+      });
+      const settle = () => act(async () => void (await Promise.resolve()));
+      const announce = (dataUpdatedAt: number, conversationId = CONVERSATION_ID) =>
+        mockUseActiveJobs.mockReturnValue({
+          data: { activeJobIds: [conversationId] },
+          dataUpdatedAt,
+        });
+
+      /** What the first turn of a new chat leaves behind: no conversation id, and nothing live. */
+      const arrange = (
+        options: Partial<Parameters<typeof renderUseResumeOnLoad>[0]> = {},
+      ): ReturnType<typeof renderUseResumeOnLoad> & { attached: () => string | undefined } => {
+        let current: (TSubmission & { resumeStreamId?: string }) | null = null;
+        const view = renderUseResumeOnLoad({
+          submission: buildSubmission(null),
+          messagesLoaded: false,
+          messages: [buildUserMessage(CONVERSATION_ID)],
+          onSubmission: (submission) => (current = submission),
+          ...options,
+        });
+        return { ...view, attached: () => current?.resumeStreamId };
+      };
+
+      it('attaches once the history has loaded', async () => {
+        const { rerender, attached } = arrange();
+        mockUseStreamStatus.mockReturnValue(running());
+        announce(2);
+        rerender({ messagesLoaded: false });
+        await settle();
+        expect(attached()).toBeUndefined();
+
+        rerender({ messagesLoaded: true });
+        await settle();
+        expect(attached()).toBe(CONVERSATION_ID);
+      });
+
+      it.each([
+        ['with what the pane already shows', () => [buildUserMessage(CONVERSATION_ID)]],
+        ['with nothing to show', () => undefined],
+      ])('attaches once the history request has failed, %s', async (_name, getMessages) => {
+        const { rerender, attached, queryClient } = arrange({ getMessages });
+        let fail: () => void = () => undefined;
+        const history = new QueryObserver(queryClient, {
+          queryKey: ['failing-history'],
+          queryFn: () => new Promise((_resolve, reject) => (fail = () => reject(new Error('500')))),
+        });
+        history.subscribe(() => undefined);
+        /** The way a chat session tells that its history has settled. */
+        const loaded = () => {
+          const { isLoading, isFetching } = history.getCurrentResult();
+          return { messagesLoaded: !isLoading && !isFetching };
+        };
+        mockUseStreamStatus.mockReturnValue(running());
+        announce(2);
+        rerender(loaded());
+        await settle();
+        expect(attached()).toBeUndefined();
+
+        await act(async () => fail());
+        await waitFor(() => expect(loaded()).toEqual({ messagesLoaded: true }));
+        rerender(loaded());
+        await settle();
+        expect(attached()).toBe(CONVERSATION_ID);
+      });
+
+      it('goes on asking for a history that does not answer', async () => {
+        let clock = 1_000_000;
+        jest.spyOn(Date, 'now').mockImplementation(() => clock);
+        const { rerender, queryClient, attached } = arrange();
+        const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+        const asked = () =>
+          invalidate.mock.calls.filter(
+            ([filters]) =>
+              JSON.stringify((filters as { queryKey?: unknown })?.queryKey) ===
+              JSON.stringify([QueryKeys.messages, CONVERSATION_ID]),
+          ).length;
+        for (const beat of [2, 3, 4]) {
+          clock += ACTIVE_JOB_REARM_INTERVAL_MS + 1;
+          announce(beat);
+          rerender({ messagesLoaded: false });
+          await settle();
+          expect(asked()).toBe(beat - 1);
+        }
+
+        mockUseStreamStatus.mockReturnValue(running());
+        rerender({ messagesLoaded: true });
+        await settle();
+        expect(attached()).toBe(CONVERSATION_ID);
+      });
+
+      it('drops the announcement when the user opens another chat', async () => {
+        const { rerender, attached } = arrange();
+        mockUseStreamStatus.mockReturnValue(running());
+        announce(2);
+        rerender({ messagesLoaded: false });
+        await settle();
+
+        mockUseStreamStatus.mockReturnValue(INACTIVE_STATUS);
+        for (const messagesLoaded of [false, true]) {
+          rerender({ conversationId: STALE_CONVERSATION_ID, messagesLoaded });
+          await settle();
+        }
+        expect(attached()).toBeUndefined();
+        expect(mockUseStreamStatus).not.toHaveBeenCalledWith(CONVERSATION_ID, true);
+        expect(mockUseStreamStatus).toHaveBeenCalledWith(STALE_CONVERSATION_ID, true);
+      });
+
+      it('attaches to the latest of two runs that were announced while it loaded', async () => {
+        const { rerender, attached, jotaiStore } = arrange();
+        for (const [beat, createdAt] of [
+          [2, 4242],
+          [3, 5353],
+        ]) {
+          mockUseStreamStatus.mockReturnValue(running(createdAt));
+          announce(beat);
+          rerender({ messagesLoaded: false });
+          await settle();
+        }
+        rerender({ messagesLoaded: true });
+        await settle();
+        expect(attached()).toBe(CONVERSATION_ID);
+        expect(jotaiStore.get(activeGenerationCreatedAtByConvoId(CONVERSATION_ID))).toBe(5353);
+      });
+
+      it('leaves a first turn alone that is still being written', async () => {
+        const { rerender, jotaiStore } = arrange({ isSubmitting: true });
+        const first = jotaiStore.get(submissionByIndex(0));
+        announce(2);
+        for (const messagesLoaded of [false, true]) {
+          rerender({ messagesLoaded });
+          await settle();
+        }
+        expect(jotaiStore.get(submissionByIndex(0))).toBe(first);
+        expect(mockUseStreamStatus).not.toHaveBeenCalledWith(CONVERSATION_ID, true);
+      });
     });
 
     it('leaves a resumed attachment alone before its stream has opened', async () => {
