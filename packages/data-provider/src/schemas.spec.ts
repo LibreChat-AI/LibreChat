@@ -562,6 +562,11 @@ describe('googleSettings', () => {
       expect(set(100000, 'gemini-4-pro-tts')).toBe(65535);
     });
 
+    it('preserves the single-segment foreground limit for Gemini Helium', () => {
+      expect(googleSettings.maxOutputTokens.reset('gemini-helium')).toBe(65536);
+      expect(set(100000, 'gemini-helium')).toBe(65536);
+    });
+
     it('allows values within the current 64K limit', () => {
       expect(set(32000, 'gemini-2.5-flash')).toBe(32000);
       expect(set(65535, 'gemini-3.5-flash')).toBe(65535);

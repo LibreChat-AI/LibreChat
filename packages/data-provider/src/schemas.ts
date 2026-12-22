@@ -5,20 +5,18 @@ import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
 import type { TFile } from './types/files';
 import {
-  isGeminiNeon,
-  isGeminiHydrogen,
-  isGeminiLongDecodeModel,
-  GEMINI_STANDARD_MAX_OUTPUT_TOKENS,
-  GEMINI_LONG_DECODE_MAX_OUTPUT_TOKENS,
-  GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS,
-} from './gemini';
-import {
   CODE_ENVIRONMENT_MODES,
   CODE_WORKSPACE_ID_PATTERN,
   CODE_WORKSPACE_CHECKOUT_MODES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MAX_ADDITIONAL_CODE_WORKSPACES,
 } from './code/workspace';
+import {
+  isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  GEMINI_STANDARD_MAX_OUTPUT_TOKENS,
+  GEMINI_LONG_DECODE_MAX_OUTPUT_TOKENS,
+} from './gemini';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
 import { CODE_APPROVAL_MODES } from './code/approval';
@@ -596,12 +594,13 @@ const GOOGLE_IMAGE_MAX_OUTPUT = 32768 as const;
 const GOOGLE_LEGACY_MAX_OUTPUT = 8192 as const;
 
 /**
- * Resolves the current default output-token count for a Google/Gemini model. Hydrogen and
- * Neon default to one foreground segment.
+ * Resolves the current default output-token count for a Google/Gemini model. Helium, Hydrogen,
+ * and Neon default to one foreground segment.
  */
 const getGoogleDefaultOutputTokens = (modelName: string): number => {
-  if (isGeminiHydrogen(modelName) || isGeminiNeon(modelName)) {
-    return GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS;
+  const limits = getGeminiForegroundLimits(modelName);
+  if (limits) {
+    return limits.output;
   }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {

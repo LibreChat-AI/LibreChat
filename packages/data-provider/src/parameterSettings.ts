@@ -20,13 +20,6 @@ import {
   anthropicSettings,
 } from './types';
 import {
-  hasAlwaysOnThinking,
-  hasAdaptiveHaikuThinking,
-  hasBetweenToolsThinkingFloor,
-  supportsPromptCache,
-  supportsAdaptiveThinking,
-} from './bedrock';
-import {
   isGeminiHelium,
   isGeminiCarbon,
   isGeminiLongDecodeModel,
@@ -34,6 +27,13 @@ import {
   supportsGoogleThinkingLevel,
   supportsGeminiXHighThinking,
 } from './gemini';
+import {
+  hasAlwaysOnThinking,
+  hasAdaptiveHaikuThinking,
+  hasBetweenToolsThinkingFloor,
+  supportsPromptCache,
+  supportsAdaptiveThinking,
+} from './bedrock';
 import {
   getModelKey,
   getSettingsKeys,
@@ -1917,7 +1917,7 @@ function applyModelFamilyDefaults(
               return {
                 ...setting,
                 default: defaultOutput,
-                ...(isGeminiLongDecodeModel(model) &&
+                ...((isGeminiLongDecodeModel(model) || getGeminiForegroundLimits(model)) &&
                   setting.range && {
                     range: { ...setting.range, max: maxOutput, modelSpecific: true },
                   }),

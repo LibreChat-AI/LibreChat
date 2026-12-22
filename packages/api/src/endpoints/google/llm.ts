@@ -3,12 +3,13 @@ import { logger } from '@librechat/data-schemas';
 import {
   googleSettings,
   isGeminiHelium,
-  supportsGoogleThinkingLevel,
   removeNullishValues,
   isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  supportsGoogleThinkingLevel,
   supportsGeminiXHighThinking,
-  GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS,
   GEMINI_LONG_DECODE_MAX_CONTEXT_TOKENS,
+  GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS,
 } from 'librechat-data-provider';
 import type { GoogleClientOptions, VertexAIClientOptions } from '@librechat/agents';
 import type { GoogleAIToolType } from '@librechat/agents/langchain/google-common';
@@ -297,10 +298,18 @@ export function getGoogleInputTokenLimit(
   model: string,
   maxOutputTokens?: number,
 ): number | undefined {
-  if (!isGeminiLongDecodeModel(model)) {
+  if (isGeminiLongDecodeModel(model)) {
+    return GEMINI_LONG_DECODE_MAX_CONTEXT_TOKENS - getGoogleOutputReserve(model, maxOutputTokens);
+  }
+  const limits = getGeminiForegroundLimits(model);
+  if (!limits) {
     return undefined;
   }
-  return GEMINI_LONG_DECODE_MAX_CONTEXT_TOKENS - getGoogleOutputReserve(model, maxOutputTokens);
+  const output =
+    maxOutputTokens != null && maxOutputTokens > 0
+      ? Math.min(maxOutputTokens, limits.output)
+      : limits.output;
+  return limits.context - output;
 }
 
 function getGeminiFlashThinkingRule(model: string): GeminiFlashThinkingRule | undefined {

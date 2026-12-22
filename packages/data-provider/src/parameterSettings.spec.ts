@@ -149,6 +149,10 @@ describe('applyModelAwareDefaults', () => {
     const neon = applyModelAwareDefaults(googleParams, EModelEndpoint.google, 'gemini-4-neon');
     expect(maxOut(neon)?.default).toBe(65536);
     expect(maxOut(neon)?.range).toMatchObject({ max: 524288, modelSpecific: true });
+
+    const helium = applyModelAwareDefaults(googleParams, EModelEndpoint.google, 'gemini-helium');
+    expect(maxOut(helium)?.default).toBe(65536);
+    expect(maxOut(helium)?.range).toMatchObject({ max: 65536, modelSpecific: true });
   });
 
   it('resolves the legacy default for older Gemini models', () => {
