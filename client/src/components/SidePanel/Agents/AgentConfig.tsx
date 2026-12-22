@@ -241,14 +241,10 @@ export default function AgentConfig({
     <>
       {showsRemote && (
         <div className="mb-3 flex min-w-0 flex-col">
-          <Label
-            id="agent-runs-on-label"
-            variant="secondary"
-            className="text-2xs mb-1 block font-medium tracking-wide uppercase"
-          >
-            {localize('com_agents_runs_on')}
-          </Label>
-          <RemoteSelect choice={remote} labelledBy="agent-runs-on-label" />
+          <RemoteSelect
+            choice={remote}
+            captionClassName="text-2xs text-text-secondary mb-1 tracking-wide uppercase"
+          />
         </div>
       )}
       {/* MODEL + CATEGORY: balanced 2-column grid */}
@@ -334,10 +330,7 @@ export default function AgentConfig({
           <Section title={localize('com_agents_section_behavior')} data-page-fill="">
             {showsRemote && (
               <div className="mb-4 flex flex-col gap-1">
-                <Label id="agent-runs-on-label" className="text-sm font-medium">
-                  {localize('com_agents_runs_on')}
-                </Label>
-                <RemoteSelect choice={remote} labelledBy="agent-runs-on-label" />
+                <RemoteSelect choice={remote} captionClassName="text-sm" />
               </div>
             )}
             {!isRemote && (

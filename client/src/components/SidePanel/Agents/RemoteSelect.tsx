@@ -1,13 +1,14 @@
 import { useId } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Alert, Button, Dropdown, Spinner } from '@librechat/client';
+import { Alert, Button, Dropdown, Spinner, labelVariants } from '@librechat/client';
 import type { A2AAgentOption } from 'librechat-data-provider';
 import type { RemoteChoice } from './remote';
 import type { AgentForm } from '~/common';
 import { isRuntimeChanged, listCleared, listRefused } from './remote';
 import { useA2AAgentQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 /** No remote agent has this id, since each begins with a letter or a digit. */
 const LOCAL = '-';
@@ -77,12 +78,13 @@ function RemoteNote({ id }: { id: string }) {
 /** Whether the agent runs on a model, or on a remote agent that the operator set up. */
 export default function RemoteSelect({
   choice: { options, picked, unlisted },
-  labelledBy,
+  captionClassName,
 }: {
   choice: RemoteChoice;
-  labelledBy: string;
+  captionClassName?: string;
 }) {
   const localize = useLocalize();
+  const captionId = useId();
   const noteId = useId();
   const { setValue } = useFormContext<AgentForm>();
 
@@ -95,28 +97,42 @@ export default function RemoteSelect({
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <Dropdown
-        variant="field"
-        sameWidth
-        value={picked?.id ?? unlisted ?? LOCAL}
-        options={items}
-        testId="agent-runs-on"
-        aria-labelledby={labelledBy}
-        aria-describedby={picked || unlisted ? noteId : undefined}
-        onChange={(id) =>
-          setValue('sdk_runtime', id === LOCAL ? null : { id, protocolVersion: 1 }, {
-            shouldDirty: true,
-          })
-        }
-      />
-      {picked && <RemoteSummary agent={picked} />}
-      {picked && <RemoteNote id={noteId} />}
-      {unlisted && (
-        <Alert id={noteId} variant="warning">
-          {localize('com_agents_remote_unlisted', { 0: unlisted })}
-        </Alert>
-      )}
-    </div>
+    <>
+      {/* The dropdown takes no id that a `label` could point to, so this names it instead. */}
+      <span
+        id={captionId}
+        className={cn(
+          'block w-full wrap-anywhere',
+          labelVariants(),
+          'font-medium',
+          captionClassName,
+        )}
+      >
+        {localize('com_agents_runs_on')}
+      </span>
+      <div className="flex min-w-0 flex-col gap-2">
+        <Dropdown
+          variant="field"
+          sameWidth
+          value={picked?.id ?? unlisted ?? LOCAL}
+          options={items}
+          testId="agent-runs-on"
+          aria-labelledby={captionId}
+          aria-describedby={picked || unlisted ? noteId : undefined}
+          onChange={(id) =>
+            setValue('sdk_runtime', id === LOCAL ? null : { id, protocolVersion: 1 }, {
+              shouldDirty: true,
+            })
+          }
+        />
+        {picked && <RemoteSummary agent={picked} />}
+        {picked && <RemoteNote id={noteId} />}
+        {unlisted && (
+          <Alert id={noteId} variant="warning">
+            {localize('com_agents_remote_unlisted', { 0: unlisted })}
+          </Alert>
+        )}
+      </div>
+    </>
   );
 }

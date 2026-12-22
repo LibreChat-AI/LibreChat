@@ -1,4 +1,3 @@
-import { Label } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
 import { FormProvider, useForm } from 'react-hook-form';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -28,8 +27,7 @@ function Harness({ saved, ...stored }: { saved?: string } & Partial<Agent>) {
   return (
     <QueryClientProvider client={new QueryClient({ logger: { ...console, error: () => {} } })}>
       <FormProvider {...methods}>
-        <Label id="runs-on">{'Runs on'}</Label>
-        <RemoteSelect choice={getRemoteChoice(endpoints, binding)} labelledBy="runs-on" />
+        <RemoteSelect choice={getRemoteChoice(endpoints, binding)} />
         <output>{JSON.stringify(binding)}</output>
       </FormProvider>
     </QueryClientProvider>
@@ -51,6 +49,13 @@ describe('RemoteSelect', () => {
     render(<Harness />);
     expect(screen.getByRole('combobox', { name: /A model you set up here/ })).toBeInTheDocument();
     expect(getCard).not.toHaveBeenCalled();
+  });
+
+  it('names the dropdown, and leaves no label without a control', () => {
+    const { container } = render(<Harness />);
+    expect(screen.getByRole('combobox', { name: /^Runs on/ })).toBeInTheDocument();
+    const loose = [...container.querySelectorAll('label')].filter((label) => label.control == null);
+    expect(loose).toEqual([]);
   });
 
   it('says that it checks, then what the card says', async () => {
