@@ -9,19 +9,20 @@ const paragraph = (...runs: string[]): string => `<a:p>${runs.map(run).join('')}
 /**
  * A package holding one slide part per entry of `slides`, keyed by the number in its file name.
  * `order` lists those numbers as the presentation shows them; without it the package has no
- * slide list. `target` writes the relationship target of a slide.
+ * slide list. `target` writes the relationship target of a slide, `slideId` its list entry.
  */
 async function pptx(
   slides: Record<number, string>,
   order?: number[],
   target = (number: number): string => `slides/slide${number}.xml`,
+  slideId = (number: number): string => `<p:sldId id="${255 + number}" r:id="rId${number}"/>`,
 ): Promise<Buffer> {
   const zip = new JSZip();
   if (order) {
     zip.file(
       'ppt/presentation.xml',
       `<p:presentation><p:sldMasterIdLst><p:sldMasterId id="1" r:id="rId100"/></p:sldMasterIdLst>` +
-        `<p:sldIdLst>${order.map((number) => `<p:sldId id="${255 + number}" r:id="rId${number}"/>`).join('')}</p:sldIdLst>` +
+        `<p:sldIdLst>${order.map(slideId).join('')}</p:sldIdLst>` +
         `</p:presentation>`,
     );
     zip.file(
@@ -87,6 +88,28 @@ describe('pptxToText', () => {
     );
 
     expect(await pptxToText(deck)).toBe('Slide 1\nAgenda\n\nSlide 2\nOpening');
+  });
+
+  it('reads slide ids in either quote style and with spaces around the equals sign', async () => {
+    const slides = { 1: paragraph('Agenda'), 2: paragraph('Closing'), 3: paragraph('Opening') };
+    const ids: Record<number, string> = {
+      1: `<p:sldId id='256' r:id='rId1'/>`,
+      2: `<p:sldId id = "257" r:id = "rId2"/>`,
+      3: `<p:sldId id="258" r:id="rId3"/>`,
+    };
+
+    expect(await pptxToText(await pptx(slides, [3, 1, 2], undefined, (id) => ids[id]))).toBe(
+      'Slide 1\nOpening\n\nSlide 2\nAgenda\n\nSlide 3\nClosing',
+    );
+  });
+
+  it('falls back to file-name order when a listed slide has no relationship id', async () => {
+    const slides = { 1: paragraph('Agenda'), 2: paragraph('Opening') };
+    const entry = (id: number) => (id === 1 ? '<p:sldId id="256"/>' : `<p:sldId r:id="rId${id}"/>`);
+
+    expect(await pptxToText(await pptx(slides, [2, 1], undefined, entry))).toBe(
+      'Slide 1\nAgenda\n\nSlide 2\nOpening',
+    );
   });
 
   it('falls back to file-name order when the package has no slide list', async () => {

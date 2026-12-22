@@ -181,11 +181,16 @@ function decodeXmlEntities(input: string): string {
   });
 }
 
+/** An XML attribute's value, in either quote style and with any spacing around the `=`. */
+function readAttribute(tag: string, name: string): string | undefined {
+  return tag.match(new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`))?.[2];
+}
+
 /**
  * File-name numbers of the slides in the order the presentation shows them, which `p:sldIdLst`
  * gives through the relationships part. Empty when the package does not say, as for a deck
- * without those parts or with a listed slide whose target is not a `slides/slideN.xml` path:
- * a partial order would drop that slide.
+ * without those parts or with a listed slide that has no readable id or whose target is not a
+ * `slides/slideN.xml` path: a partial order would drop that slide.
  */
 function slideOrder({ presentation, relationships }: PptxParts): number[] {
   if (!presentation || !relationships) {
@@ -193,16 +198,17 @@ function slideOrder({ presentation, relationships }: PptxParts): number[] {
   }
   const targets = new Map<string, number>();
   for (const [tag] of relationships.matchAll(/<Relationship\b[^>]*>/g)) {
-    const id = tag.match(/\sId="([^"]+)"/)?.[1];
-    const slide = tag.match(/\sTarget="(?:\/ppt\/|\.\/)?slides\/slide(\d+)\.xml"/)?.[1];
+    const id = readAttribute(tag, 'Id');
+    const target = readAttribute(tag, 'Target');
+    const slide = target?.match(/^(?:\/ppt\/|\.\/)?slides\/slide(\d+)\.xml$/)?.[1];
     if (id && slide) {
       targets.set(id, Number.parseInt(slide, 10));
     }
   }
   const list = presentation.match(/<p:sldIdLst\b[^>]*>([\s\S]*?)<\/p:sldIdLst>/)?.[1] ?? '';
   const order: number[] = [];
-  for (const [, id] of list.matchAll(/<p:sldId\b[^>]*\sr:id="([^"]+)"/g)) {
-    const number = targets.get(id);
+  for (const [tag] of list.matchAll(/<p:sldId\b[^>]*>/g)) {
+    const number = targets.get(readAttribute(tag, 'r:id') ?? '');
     if (number == null) {
       return [];
     }
