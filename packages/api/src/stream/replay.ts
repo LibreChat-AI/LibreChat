@@ -32,7 +32,7 @@ export function projectAssistantPendingAction(
 
 type Write = (
   event: AssistantReplayFrame,
-  options?: { eventName?: string; final?: boolean },
+  options?: { eventName?: string; final?: boolean; replay?: boolean },
 ) => boolean;
 
 export function createReplayWriter(
@@ -43,6 +43,7 @@ export function createReplayWriter(
   protocol: number,
 ): Write {
   const authorize = createAssistantReplayGuard(req, job);
+  const backlog = createStreamBacklog(res);
   return (raw, options = {}) => {
     if (res.writableEnded) return false;
     const event = projectAssistantReplayEvent(req, job, raw);
@@ -52,8 +53,10 @@ export function createReplayWriter(
       return false;
     }
     if (protocol < 2 && 'event' in event && event.event === 'on_steer_updated') return true;
+    if (!options.replay && backlog.closeIfFull()) return false;
     const payload = `event: ${options.eventName ?? 'message'}\ndata: ${JSON.stringify(omitProviderItemsFromEvent(event), getReplacer(res))}\n\n`;
     res.write(payload);
+    if (!options.replay) backlog.add(payload);
     telemetry.recordWrite(payload, { final: options.final });
     res.flush?.();
     return true;
@@ -83,6 +86,49 @@ export function closeReconnectableStream(res: ReconnectableStreamResponse): void
   res.end();
 }
 
+/**
+ * How much a client may leave unread before its stream is closed for a reconnect. A constant like
+ * the early event buffer limit in `GenerationJobManager`: it protects the process's memory, and
+ * reaching it only costs the client a reconnect, so no operator needs to tune it.
+ */
+const STREAM_BACKLOG_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * How long a stream closed by that limit may go without the client reading anything. A constant
+ * for the same reason: it only frees the unread data. An open stream has no such timer.
+ */
+const STREAM_DRAIN_TIMEOUT_MS = 30_000;
+
+export interface StreamBacklog {
+  /** Counts a written live frame. A snapshot is left out, so one of any size can drain. */
+  add(frame: string): void;
+  /** Closes the stream for a reconnect when the client is too far behind to write more. */
+  closeIfFull(): boolean;
+}
+
+/**
+ * Bounds what a response holds in memory for a client that reads slower than the run writes.
+ * The client gets what is queued, reconnects and continues from a fresh snapshot. The timeout
+ * restarts while bytes still leave, so only a client that stopped reading is cut off.
+ */
+export function createStreamBacklog(
+  res: ReconnectableStreamResponse & Pick<Response, 'writableLength' | 'setTimeout' | 'destroy'>,
+): StreamBacklog {
+  let live = 0;
+  return {
+    add(frame) {
+      live += Buffer.byteLength(frame);
+    },
+    closeIfFull() {
+      /** Snapshots go out first, so the unread end of the queue is live frames. */
+      const unread = Math.min(live, res.writableLength);
+      if (!(unread > STREAM_BACKLOG_MAX_BYTES)) return false;
+      closeReconnectableStream(res);
+      res.setTimeout(STREAM_DRAIN_TIMEOUT_MS, () => res.destroy());
+      return true;
+    },
+  };
+}
+
 export function activateReplay(
   { subscription, resumeState, pendingEvents, createdEvent }: SubscribeWithResumeResult,
   res: Pick<Response, 'writableEnded'>,
@@ -97,13 +143,13 @@ export function activateReplay(
     subscription.unsubscribe();
     return subscription;
   }
-  if (includeCreated && createdEvent && !write(createdEvent)) {
+  if (includeCreated && createdEvent && !write(createdEvent, { replay: true })) {
     subscription.unsubscribe();
     return subscription;
   }
   const written = resumeState
-    ? write({ sync: true, resumeState, pendingEvents })
-    : pendingEvents.every((event) => write(event));
+    ? write({ sync: true, resumeState, pendingEvents }, { replay: true })
+    : pendingEvents.every((event) => write(event, { replay: true }));
   if (!written) {
     subscription.unsubscribe();
     return subscription;
