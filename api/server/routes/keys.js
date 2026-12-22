@@ -1,25 +1,11 @@
 const express = require('express');
-const { parseUserKeyRequest } = require('@librechat/api');
+const { createUpdateUserKeyHandler } = require('@librechat/api');
 const { updateUserKey, deleteUserKey, getUserKeyExpiry } = require('~/models');
 const { configMiddleware, requireJwtAuth } = require('~/server/middleware');
 
 const router = express.Router();
 
-router.put('/', requireJwtAuth, configMiddleware, async (req, res) => {
-  const request = parseUserKeyRequest(req.body);
-  if (!request.ok) {
-    return res.status(400).send({ error: request.error.message });
-  }
-  const { name, value, expiresAt } = request.value;
-  await updateUserKey({
-    userId: req.user.id,
-    name,
-    value,
-    expiresAt,
-    writeFormat: req.config?.credentials?.writeFormat,
-  });
-  res.status(201).send();
-});
+router.put('/', requireJwtAuth, configMiddleware, createUpdateUserKeyHandler({ updateUserKey }));
 
 router.delete('/:name', requireJwtAuth, async (req, res) => {
   const { name } = req.params;
