@@ -35,6 +35,12 @@ async function assertAgentFormLabels(
 
   const modelButton = form.getByRole('button', { name: /^Model\b/ });
   await expect(modelButton).toHaveAttribute('id', 'provider');
+  await expect(modelButton).toHaveAccessibleDescription('Required');
+
+  await expect(form.getByRole('textbox', { name: 'Agent name', exact: true })).toHaveAttribute(
+    'aria-required',
+    'true',
+  );
 
   const categoryTrigger = form.getByRole('combobox', { name: 'Category', exact: true });
   await expect(categoryTrigger).toHaveAttribute('id', 'category-selector');
