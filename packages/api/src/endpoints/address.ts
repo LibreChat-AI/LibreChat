@@ -13,7 +13,15 @@ import type { AxiosRequestConfig } from 'axios';
 import type { Dispatcher } from 'undici';
 import type { BlockedDestinationHandler, BlockedDestinationReason } from '~/auth/agent';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
-import type { AzureOptions } from '~/types';
+import type { AzureOptions } from '~/types/azure';
+import {
+  getDeploymentNames,
+  isHostFromDeployment,
+  diffAzureGroupBinding,
+  getDestinationValues,
+  destinationOptionsChanged,
+  getChangedCustomEndpointBinding,
+} from '~/app/rebinding';
 import {
   probeDestination,
   createSSRFSafeAgents,
@@ -21,15 +29,9 @@ import {
   createSSRFSafeProxyFetch,
   createSSRFSafeNodeProxyAgent,
 } from '~/auth/agent';
-import {
-  diffAzureGroupBinding,
-  getDestinationValues,
-  destinationOptionsChanged,
-  getChangedCustomEndpointBinding,
-} from '~/app/rebinding';
+import { genAzureEndpoint, getAzureTargetURL, constructAzureInstanceBasePath } from '~/utils/azure';
 import { getEffectivePort, isAddressAllowed, isSSRFTarget } from '~/auth/domain';
 import { getProxyUrlForUrl } from '~/utils/proxy';
-import { getAzureTargetURL } from '~/utils/azure';
 
 /**
  * An endpoint address in a stored config document (a tenant, role, group or user override) must be
@@ -52,6 +54,12 @@ export const SUMMARIZATION_ADDRESS = 'summarization';
 /** The Azure host names an instance name may stand for; anything else could name another host. */
 export const AZURE_INSTANCE_NAME: RegExp =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.(?:openai|cognitiveservices|services\.ai)\.azure\.(?:com|us|cn))?$/i;
+
+/**
+ * The address of a stored entry the merge left unavailable (`~/app/destinations`), which was
+ * logged there. Nothing connects to it, and every check of a stored address refuses it.
+ */
+export const REFUSED_ADDRESS = 'about:refused';
 
 interface Destination {
   host: string;
@@ -185,6 +193,9 @@ async function isBlocked(
   { name, urls }: StoredEndpoint,
   allowedAddresses?: string[] | null,
 ): Promise<boolean> {
+  if (urls.includes(REFUSED_ADDRESS)) {
+    return true;
+  }
   const destinations = urls.flatMap((url) => toDestination(url) ?? []);
   const reasons = await Promise.all(
     destinations.map((destination) => getBlockedReason(destination, allowedAddresses)),
@@ -262,6 +273,9 @@ export function hasInternalAddress(
   urls: string[],
   allowedAddresses?: string[] | null,
 ): boolean {
+  if (urls.includes(REFUSED_ADDRESS)) {
+    return true;
+  }
   const internal = urls
     .flatMap((url) => toDestination(url) ?? [])
     .filter((destination) => isWrittenInternal(destination, allowedAddresses));
@@ -363,7 +377,9 @@ export function guardSummarizationOptions({
   parameters: Record<string, unknown> | undefined;
   allowedAddresses?: string[] | null;
 }): Record<string, unknown> | undefined | null {
-  const urls = getDestinationValues(parameters).filter((value) => toDestination(value) != null);
+  const urls = getDestinationValues(parameters).filter(
+    (value) => value === REFUSED_ADDRESS || toDestination(value) != null,
+  );
   if (urls.length === 0) {
     return options;
   }
@@ -430,7 +446,7 @@ export function guardSummarizationOptions({
   };
 }
 
-type AzureGroup = TAzureConfig['groupMap'][string];
+type AzureGroup = NonNullable<TAzureConfig['groupMap'][string]>;
 
 /** Whether a stored document decides where a served custom endpoint's requests go. */
 export function isStoredEndpoint(
@@ -446,9 +462,14 @@ export function isStoredEndpoint(
   );
 }
 
-/** Every URL a custom endpoint's client may be pointed at: its base URL and those in `addParams`. */
-export function getEndpointURLs({ baseURL, addParams }: Partial<TEndpoint>): string[] {
-  return [baseURL ?? '', ...getDestinationValues(addParams)].map(extractEnvVariable);
+/** Where a custom endpoint's client may be pointed, as written: its base URL and `addParams`. */
+export function getEndpointAddresses({ baseURL, addParams }: Partial<TEndpoint>): string[] {
+  return [baseURL ?? '', ...getDestinationValues(addParams)];
+}
+
+/** Every URL a custom endpoint's client may be pointed at, with its variables expanded. */
+export function getEndpointURLs(endpoint: Partial<TEndpoint>): string[] {
+  return getEndpointAddresses(endpoint).map(extractEnvVariable);
 }
 
 /** Whether a stored document decides where a served Azure group's requests go. */
@@ -462,6 +483,48 @@ export function isStoredAzureGroup(
     (entry) =>
       entry?.group === name && diffAzureGroupBinding({ ...entry }, { ...group }).length === 0,
   );
+}
+
+/** The host an Azure instance name stands for, as written: the name may be a variable. */
+export function getAzureInstanceAddress(instanceName: string): string {
+  const instance = extractEnvVariable(instanceName);
+  const url = genAzureEndpoint({
+    azureOpenAIApiInstanceName: instance,
+    azureOpenAIApiDeploymentName: '',
+  });
+  return url.split(instance).join(instanceName);
+}
+
+/**
+ * Where an Azure group's requests go whatever their deployment, as written. `shared` is the base
+ * URL of a group without its own. A deployment that is part of the host is added to the address,
+ * which then equals only that of a group with the same deployments.
+ */
+export function getAzureGroupAddresses(
+  group: Partial<Pick<AzureGroup, 'baseURL' | 'instanceName' | 'addParams'>>,
+  shared: string = process.env.AZURE_OPENAI_BASEURL ?? '',
+): string[] {
+  const { instanceName } = group;
+  const baseURL = group.baseURL || shared;
+  if (!baseURL && !instanceName) {
+    return [];
+  }
+  const [fixed] = baseURL.split('${DEPLOYMENT_NAME}');
+  /** Read with its variables expanded, since it may be a full hostname, and then shown as written. */
+  const instance = extractEnvVariable(instanceName ?? '');
+  const target = getAzureTargetURL(fixed, { azureOpenAIApiInstanceName: instance });
+  const url = instance ? target.split(instance).join(instanceName) : target;
+  const options = getDestinationValues(group.addParams);
+  if (isHostFromDeployment(baseURL)) {
+    return [`${baseURL} ${getDeploymentNames({ ...group })}`, ...options];
+  }
+  /** For a resource's name alone the chat client reads this first, and the Responses API does not. */
+  const isNamed =
+    !baseURL && !constructAzureInstanceBasePath({ azureOpenAIApiInstanceName: instance });
+  const chat = (isNamed && process.env.AZURE_OPENAI_BASE_PATH) || url;
+  /** The Responses API is asked for beside the deployments, not below them. */
+  const responses = url.replace(/\/deployments(?:\/[^?#]*)?(?=[?#]|$)/, '/v1');
+  return [...new Set([chat, responses]), ...options];
 }
 
 /**

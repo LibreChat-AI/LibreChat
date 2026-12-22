@@ -230,6 +230,7 @@ import { isEnabled, isUserProvided } from '~/utils/common';
 import { canSkillLearningPause } from '~/skills/learning';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
+import { getProviderAddress } from '~/app/destinations';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
@@ -237,6 +238,7 @@ import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
+import { getWithheldCredential } from './withheld';
 import { frameDynamicInstructions } from './tail';
 import { createA2ARun } from './a2a';
 
@@ -768,6 +770,9 @@ function mergeParameters(
   resolvedTransport = false,
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...overrides, ...(userParams ?? {}) };
+  if (resolvedTransport && overrides.clientOptions != null) {
+    merged.clientOptions = overrides.clientOptions;
+  }
   const userConfiguration = (userParams as Record<string, unknown> | undefined)?.configuration;
   if (isPlainObject(overrides.configuration) && isPlainObject(userConfiguration)) {
     merged.configuration = {
@@ -1083,10 +1088,6 @@ function resolveOpenAISummarization(
     hasUnresolvedPlaceholder(apiKey) ||
     (baseURL != null && hasUnresolvedPlaceholder(baseURL))
   ) {
-    warnUnresolvedSummarization(
-      `Summarization with OpenAI model "${model}" is disabled for Azure OpenAI agents: it needs a server-configured OpenAI API key and base URL.`,
-      headerContext.tenantId,
-    );
     return undefined;
   }
   const isStored = storedTransport && overrides.baseURL != null;
@@ -1134,6 +1135,49 @@ function resolveOpenAISummarization(
       modelKwargs: llmConfig.modelKwargs ?? {},
       configuration: configOptions,
     },
+  };
+}
+
+/** The Anthropic counterpart: the operator's own Anthropic address, not the agent's. */
+function resolveAnthropicSummarization(
+  model: string,
+  appConfig: AppConfig,
+  parameters: SummarizationConfig['parameters'],
+  headerContext: Parameters<typeof resolveOpenAISummarization>[3],
+): { provider: string; clientOverrides: SummarizationClientOverrides } | undefined {
+  const baseURL = getProviderAddress(appConfig, EModelEndpoint.anthropic);
+  const apiKey =
+    summarizationTransportOverrides(parameters).apiKey ?? process.env.ANTHROPIC_API_KEY;
+  if (
+    !apiKey ||
+    !baseURL ||
+    isUserProvided(apiKey) ||
+    hasUnresolvedPlaceholder(apiKey) ||
+    !isSummarizationURLAvailable(baseURL)
+  ) {
+    return undefined;
+  }
+  const { all, anthropic } = appConfig.endpoints ?? {};
+  const own = (parameters as Record<string, unknown> | undefined)?.clientOptions;
+  const { llmConfig } = getAnthropicLLMConfig(apiKey, {
+    modelOptions: { model },
+    proxy: process.env.PROXY ?? undefined,
+    reverseProxyUrl: baseURL,
+    headers: resolveModelHeaders({
+      headers:
+        mergeHeaders(
+          mergeHeaders(all?.headers, anthropic?.headers),
+          isPlainObject(own) ? (own.defaultHeaders as Record<string, string>) : undefined,
+        ) ?? {},
+      user: createSafeUser(headerContext.user),
+      tenantId: headerContext.tenantId,
+      body: headerContext.requestBody,
+      agent: headerContext.agent,
+    }),
+  });
+  return {
+    provider: Providers.ANTHROPIC,
+    clientOverrides: { ...llmConfig, apiKey, maxTokens: undefined, createClient: undefined },
   };
 }
 
@@ -1446,6 +1490,8 @@ function resolveSummarizationProvider(
   clientOverrides?: SummarizationClientOverrides;
   /** The endpoint's stored address is refused, so nothing is summarized there. */
   unavailable?: boolean;
+  /** Whether the client is the named custom endpoint's own. */
+  isCustom?: boolean;
 } {
   if (!appConfig || !isNonEmptyString(rawProvider)) {
     return { provider: rawProvider };
@@ -1551,7 +1597,7 @@ function resolveSummarizationProvider(
       /** Strip the default model so the user-supplied `summarization.model` wins. */
       delete clientOverrides.model;
       delete clientOverrides.modelName;
-      return { provider: Providers.ANTHROPIC, clientOverrides };
+      return { provider: Providers.ANTHROPIC, clientOverrides, isCustom: true };
     }
 
     /**
@@ -1632,7 +1678,7 @@ function resolveSummarizationProvider(
       clientOverrides.promptCacheKey ??= undefined;
       clientOverrides.promptCacheExplicit ??= false;
     }
-    return { provider, clientOverrides };
+    return { provider, clientOverrides, isCustom: true };
   } catch (error) {
     logger.warn(
       `[resolveSummarizationProvider] failed to resolve "${rawProvider}"; falling back to raw provider`,
@@ -1640,6 +1686,25 @@ function resolveSummarizationProvider(
     );
     return { provider: rawProvider };
   }
+}
+
+/** Whether the parameters themselves decide the address the summarizer's client sends to. */
+function setsSummarizationAddress(
+  provider: string,
+  targetsAzure: boolean,
+  parameters: Record<string, unknown> | undefined,
+): boolean {
+  if (targetsAzure) {
+    return hasFixedAzureOrigin(summarizationTransportOverrides(parameters).baseURL);
+  }
+  if (provider === Providers.ANTHROPIC) {
+    return isNonEmptyString(parameters?.anthropicApiUrl);
+  }
+  if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
+    return isNonEmptyString(parameters?.baseUrl);
+  }
+  const configuration = parameters?.configuration;
+  return isPlainObject(configuration) && isNonEmptyString(configuration.baseURL);
 }
 
 /** Shapes a SummarizationConfig into the format expected by AgentInputs. */
@@ -1712,6 +1777,12 @@ function shapeSummarizationConfig(
   const openAIOverrides = selectsOpenAIForAzureAgent
     ? resolveOpenAISummarization(model, appConfig, userParameters, headerContext, storedTransport)
     : undefined;
+  if (selectsOpenAIForAzureAgent && openAIOverrides == null) {
+    warnUnresolvedSummarization(
+      `Summarization with OpenAI model "${model}" is disabled for Azure OpenAI agents: it needs a server-configured OpenAI API key and base URL.`,
+      headerContext.tenantId,
+    );
+  }
   /**
    * A target resolved here is not handed to another client when resolution fails. Azure Responses
    * shares the `openAI` provider, so the SDK would summarize an OpenAI target through the agent's
@@ -1720,7 +1791,7 @@ function shapeSummarizationConfig(
   const transportUnavailable =
     (selectsAzureDeployment && azureOverrides == null) ||
     (selectsOpenAIForAzureAgent && openAIOverrides == null);
-  const resolvedTarget: ReturnType<typeof resolveSummarizationProvider> =
+  const selectedTarget: ReturnType<typeof resolveSummarizationProvider> =
     openAIOverrides ??
     azureOverrides ??
     (isSameEndpointAsAgent
@@ -1730,8 +1801,61 @@ function shapeSummarizationConfig(
           parameters: userParameters,
           agentProvider: fallbackProvider,
         }));
+  /** The endpoint whose client the summary uses, unless it has one of its own. */
+  let source: string | undefined;
+  if (targetsAzure) {
+    source = EModelEndpoint.azureOpenAI;
+  } else if (selectedTarget.isCustom) {
+    source = rawProvider;
+  } else if (
+    selectedTarget.clientOverrides == null &&
+    selectedTarget.provider === fallbackProvider
+  ) {
+    source = agentEndpoint;
+  }
+  const withheld =
+    source != null &&
+    config?.enabled !== false &&
+    isNonEmptyString(model) &&
+    !transportUnavailable &&
+    selectedTarget.unavailable !== true &&
+    !setsSummarizationAddress(selectedTarget.provider, targetsAzure, userParameters)
+      ? getWithheldCredential({
+          appConfig,
+          endpoint: source,
+          parameters: config?.parameters,
+          model: selfAzureModel ? (agent?.model ?? model) : model,
+          isNamed:
+            config?.provider != null &&
+            (targetsAzure || isSameEndpointAsAgent || selectedTarget.isCustom === true),
+        })
+      : undefined;
+  let ownTarget: ReturnType<typeof resolveOpenAISummarization>;
+  if (withheld != null && appConfig && isNonEmptyString(model)) {
+    const named = config?.provider?.toLowerCase();
+    if (named === Providers.OPENAI.toLowerCase()) {
+      ownTarget = resolveOpenAISummarization(
+        model,
+        appConfig,
+        userParameters,
+        headerContext,
+        storedTransport,
+      );
+    } else if (named === Providers.ANTHROPIC) {
+      ownTarget = resolveAnthropicSummarization(model, appConfig, userParameters, headerContext);
+    }
+    if (ownTarget == null) {
+      warnUnresolvedSummarization(
+        `Summarization is disabled for agents on "${agentEndpoint}": ${withheld} is only sent to an address librechat.yaml or the environment sets. Set "summarization.provider" to an endpoint that has one, with its API key, or remove the setting.`,
+        headerContext.tenantId,
+      );
+    }
+  }
+  const resolvedTarget = ownTarget ?? selectedTarget;
+  const isWithheld = withheld != null && ownTarget == null;
   const { provider, clientOverrides } = resolvedTarget;
-  const targetUnavailable = transportUnavailable || resolvedTarget.unavailable === true;
+  const targetUnavailable =
+    transportUnavailable || isWithheld || selectedTarget.unavailable === true;
   const trigger =
     config?.trigger?.type && typeof config?.trigger?.value === 'number'
       ? { type: config.trigger.type, value: config.trigger.value }
@@ -1755,7 +1879,7 @@ function shapeSummarizationConfig(
       ? mergeParameters(
           clientOverrides,
           userParameters,
-          azureOverrides != null || openAIOverrides != null,
+          azureOverrides != null || openAIOverrides != null || ownTarget != null,
         )
       : userParameters;
   /** A summary on another model of the agent's OpenAI endpoint inherits the agent's client
@@ -2057,7 +2181,7 @@ function shapeSummarizationConfig(
       trigger,
       provider,
       model,
-      parameters: guardedParameters ?? undefined,
+      parameters: isWithheld ? undefined : (guardedParameters ?? undefined),
       prompt: config?.prompt,
       updatePrompt: config?.updatePrompt,
       reserveRatio: config?.reserveRatio,

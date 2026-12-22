@@ -31,6 +31,7 @@ import { resolveOverrideLayers, mergeOverrideLayersWithSource } from './override
 import { createEnvReferencePolicy, parseEnvAllowlist } from './allowlist';
 import { resolveRuntimeConfigSecrets } from '~/admin/secrets';
 import { normalizeEndpointReferences } from './references';
+import { reportRefusedReference } from './destinations';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getConfigLoadFailure } from './loader';
 import { checkAppConfigTheme } from './theme';
@@ -680,7 +681,7 @@ function overrideCacheKey(
   const tenant = tenantId ? `${tenantId}:tenant` : '__default__:global';
   const principal =
     userId && role ? `${role}:${userId}` : userId || role || BASE_CONFIG_PRINCIPAL_ID;
-  return `_OVERRIDE_:${tenant}:${principal}:base-v3:${scopeVersion}`;
+  return `_OVERRIDE_:${tenant}:${principal}:base-v4:${scopeVersion}`;
 }
 
 /**
@@ -1204,6 +1205,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
               settings = value;
             },
             onRebinding: warnRebinding,
+            onRefused: reportRefusedReference,
             rederiveEndpoints,
           },
         );
@@ -1291,6 +1293,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     const resolution = resolveOverrideLayers(scopedBaseConfig, configs, {
       envPolicy: getEnvPolicy(baseConfig, scopedBaseConfig, effectiveTenantId),
       onRebinding: warnRebinding,
+      onRefused: reportRefusedReference,
       rederiveEndpoints,
     });
     const completed = completeEffectiveConfig(resolution.merged);

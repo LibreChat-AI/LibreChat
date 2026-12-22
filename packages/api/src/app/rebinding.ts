@@ -146,7 +146,7 @@ const DESTINATION_OPTION = /(?:url|endpoint|host|path|instancename|proxy|locatio
  */
 const REQUEST_OPTIONS: ReadonlySet<string> = new Set(['firstPartyEndpoint']);
 
-function isDestinationOption(key: string): boolean {
+export function isDestinationOption(key: string): boolean {
   return DESTINATION_OPTION.test(key) && !REQUEST_OPTIONS.has(key);
 }
 
@@ -195,7 +195,7 @@ const DESTINATION_BINDINGS: readonly DestinationBinding[] = [
   },
 ];
 
-function asRecord(value: unknown): JsonRecord | null {
+export function asRecord(value: unknown): JsonRecord | null {
   return value != null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRecord)
     : null;
@@ -841,7 +841,7 @@ const AZURE_GROUP_BINDING_KEYS = ['baseURL', 'instanceName'];
 const DEPLOYMENT_NAME_TEMPLATE = '${DEPLOYMENT_NAME}';
 
 /** Whether a base URL's host, rather than its path, is filled from a deployment name. */
-function isHostFromDeployment(baseURL: unknown): boolean {
+export function isHostFromDeployment(baseURL: unknown): boolean {
   if (typeof baseURL !== 'string') {
     return false;
   }
@@ -860,7 +860,7 @@ function toAzureDestination(value: unknown): unknown {
 }
 
 /** Every deployment name a group's requests are built with: the group's and each model's. */
-function getDeploymentNames(group: JsonRecord): string {
+export function getDeploymentNames(group: JsonRecord): string {
   const models = asRecord(group.models) ?? {};
   return JSON.stringify([
     group.deploymentName,
@@ -1765,6 +1765,18 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
   return withoutBindingsAt(overrides, getBoundSecretLocations(overrides));
 }
 
+/** The sections of a layer that platform admins saved; a tenant's Base profile has none. */
+export function getPlatformSections(layer: ConfigOverrideLayer): ReadonlySet<string> {
+  if (layer.tenantId && isBaseConfigPrincipal(layer)) {
+    return new Set();
+  }
+  const tombstones = (layer.tombstones ?? []).filter(
+    (path): path is string => typeof path === 'string',
+  );
+  const state = { overrides: layer.overrides, tombstones, configVersion: layer.configVersion };
+  return new Set(Object.keys(verifiedPlatformSections(state, layer.platformSections)));
+}
+
 /**
  * The merge's `afterLayer` policy for credentials bound to a destination. A credential stays
  * only where it was entered:
@@ -1810,11 +1822,10 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
  * `onRebinding`.
  *
  * A secret a layer writes counts as entered by it, whatever it is. That includes a `${VAR}`
- * reference, which config reads return as written: restating the reference librechat.yaml or a
- * lower layer uses, beside a destination of the layer's own, sends that variable there. Which
- * names a layer may reference is the env allowlist's to decide (`allowlist.ts`), so this guard
- * binds encrypted admin-entered secrets and literals, and stops a layer from moving a reference
- * it does not restate.
+ * reference, which config reads return as written. Which names a layer may reference is the env
+ * allowlist's to decide (`allowlist.ts`), and where the merged config may send each of them
+ * `destinations.ts`'s, so this guard binds encrypted admin-entered secrets and literals, and stops
+ * a layer from moving a reference it does not restate.
  */
 export function createSecretRebindingGuard(
   onRebinding?: (rebinding: SecretRebinding) => void,
@@ -1825,23 +1836,7 @@ export function createSecretRebindingGuard(
     speech: new Map<string, JsonRecord>(),
   };
   return (layerStep) => {
-    const layer = layerStep.layer;
-    const trusted = new Set(
-      layer.tenantId && isBaseConfigPrincipal(layer)
-        ? []
-        : Object.keys(
-            verifiedPlatformSections(
-              {
-                overrides: layer.overrides,
-                tombstones: (layer.tombstones ?? []).filter(
-                  (path): path is string => typeof path === 'string',
-                ),
-                configVersion: layer.configVersion,
-              },
-              layer.platformSections,
-            ),
-          ),
-    );
+    const trusted = getPlatformSections(layerStep.layer);
     const endpoints = trusted.has('endpoints')
       ? { merged: layerStep.merged, restores: [] }
       : restoreUserEndpoints(layerStep, baselines.endpoints);

@@ -160,6 +160,7 @@ export const DEFAULT_HANDOFF_RECEIPT_DAYS = 7;
  * them. `turnstile` stays here until the server verifies Turnstile tokens: until then a stored
  * site key adds no protection, and a wrong one locks users out of sign-in and registration. */
 export const BASE_ONLY_CONFIG_SECTIONS = [
+  'envDestinations',
   'filters',
   'mcpAppSandbox',
   'outputProtection',
@@ -7016,6 +7017,14 @@ export const configSchema = z.object({
     .strict()
     .optional(),
   langfuse: langfuseConfigSchema.optional(),
+  /**
+   * The addresses at which settings saved in the admin panel may use a `${NAME}` reference, by
+   * name, beyond those librechat.yaml and the environment already send it to. An address covers
+   * the paths below it and may hold references itself.
+   */
+  envDestinations: z
+    .record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.array(z.string().min(1)).min(1))
+    .optional(),
   /** Marketplace v2. Tenant base only; `enabled` is set by librechat.yaml alone. */
   marketplace: marketplaceConfigSchema.optional(),
   integrations: integrationsConfigSchema.optional(),

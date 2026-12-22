@@ -179,9 +179,9 @@ describe('createSecretRebindingGuard', () => {
   });
 
   /**
-   * The documented limit of the guard: a `${VAR}` reference is visible to config readers, so a
-   * layer that restates it beside a destination of its own enters it, as it would any key. Which
-   * names a layer may reference is the env allowlist's to decide (`app/allowlist.ts`).
+   * A `${VAR}` reference is visible to config readers, so to this guard a layer that restates it
+   * enters it, as it would any key. Which names a layer may reference is the env allowlist's to
+   * decide (`app/allowlist.ts`), and where each may be sent `app/destinations.ts`'s.
    */
   it('keeps an inherited ${VAR} reference a layer restates beside its own destination', () => {
     const restated = merge([

@@ -2951,6 +2951,31 @@ describe('resolveAgentTokenConfig', () => {
       }),
     ).toBe(freePrimary);
 
+    /** With its own key the summary goes to OpenAI, unless librechat.yaml sets the endpoint. */
+    const summarization = { provider: 'openAI', model: 'm', parameters: { apiKey: 'own-key' } };
+    const custom = [{ name: 'LocalOllama', baseURL: 'https://ollama.example.com' }];
+    for (const [endpoints, expected] of [
+      [{}, undefined],
+      [{ custom }, freePrimary],
+    ] as const) {
+      const appConfig = {
+        summarization,
+        endpoints: { custom },
+        config: { summarization, endpoints },
+      } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+      expect(
+        resolveAgentTokenConfig({
+          agentId: 'primary',
+          byAgentId,
+          agentToolContexts,
+          fallback: freePrimary,
+          usageType: 'summarization',
+          appConfig,
+          primaryEndpoint: 'LocalOllama',
+        }),
+      ).toBe(expected);
+    }
+
     const redirectedClientConfig = {
       summarization: {
         provider: 'openAI',

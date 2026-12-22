@@ -149,6 +149,8 @@ export type ConfigIssueParams = {
   multipleOf?: number;
   /** `custom`: the stable reason a refinement names (`missing_port`), never its message. */
   reason?: string;
+  /** `custom` with `reason` `env_destination_not_allowed`: the variable's name, never its value. */
+  variable?: string;
   /** `custom` with `reason` `private_address`: the `host:port` an operator would exempt. */
   address?: string;
 };
@@ -545,6 +547,8 @@ export type AdminConfigChangeErrorResponse = {
  *   (`secretRebinding`).
  * - `env_reference_not_allowed`: a `${NAME}` reference outside the env allowlist (`envAllowlist`),
  *   which resolves to nothing.
+ * - `env_destination_not_allowed`: a `${NAME}` reference whose entry is not used, because
+ *   librechat.yaml does not pair the name with the address the entry sends it to.
  * - `invalid_theme`: an `interface.theme` the client would reject; `librechat.yaml`'s applies.
  * - `tenant_hidden`: a custom endpoint `librechat.yaml` scopes to another tenant, or a model
  *   spec that uses one.
@@ -567,6 +571,7 @@ export type AdminConfigLayerIgnoreReason =
   | 'secret_rebinding'
   | 'destination_restored'
   | 'env_reference_not_allowed'
+  | 'env_destination_not_allowed'
   | 'invalid_theme'
   | 'tenant_hidden'
   | 'derived_path';
