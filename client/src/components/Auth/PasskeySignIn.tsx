@@ -31,7 +31,11 @@ function PasskeySignIn({ enabled }: { enabled: boolean }) {
       aria-busy={isSigningIn}
     >
       <span className="flex size-5 shrink-0 items-center justify-center">
-        {isSigningIn ? <Spinner className="size-5" /> : <PasskeyIcon />}
+        {isSigningIn ? (
+          <Spinner className="size-5" aria-label={localize('com_ui_loading')} />
+        ) : (
+          <PasskeyIcon />
+        )}
       </span>
       <span className="truncate">{localize('com_auth_passkey_login')}</span>
     </Button>

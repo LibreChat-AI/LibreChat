@@ -141,7 +141,11 @@ const RevokeKeysButton = ({
               {localize('com_ui_cancel')}
             </Button>
             <Button variant="destructive" onClick={onClick} disabled={isLoading}>
-              {isLoading ? <Spinner /> : localize('com_ui_revoke')}
+              {isLoading ? (
+                <Spinner aria-label={localize('com_ui_loading')} />
+              ) : (
+                localize('com_ui_revoke')
+              )}
             </Button>
           </OGDialogFooter>
         </OGDialogContent>

@@ -319,7 +319,7 @@ export default function Search() {
 
   const loadingSpinner = (
     <div className="bg-surface-canvas absolute inset-0 flex items-center justify-center">
-      <Spinner tone="primary" />
+      <Spinner tone="primary" aria-label={localize('com_ui_loading')} />
     </div>
   );
 
@@ -417,7 +417,7 @@ export default function Search() {
       </div>
       {isFetchingNextPage && (
         <div className="pointer-events-none absolute right-0 bottom-0 left-0 flex justify-center py-4">
-          <Spinner tone="primary" />
+          <Spinner tone="primary" aria-label={localize('com_ui_loading_more_data')} />
         </div>
       )}
       <div className="from-surface-canvas pointer-events-none absolute right-0 bottom-0 left-0 h-[5%] bg-gradient-to-t to-transparent" />
