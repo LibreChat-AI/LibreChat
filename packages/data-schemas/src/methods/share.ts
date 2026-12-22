@@ -1454,7 +1454,11 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
             projectId: projectId ?? null,
             ...activeExpirationFilter<t.ISharedLink>(),
           })
-        : SharedLink.findOne({ shareId, ...activeExpirationFilter<t.ISharedLink>() });
+        : SharedLink.findOne({
+            shareId,
+            projectId: projectId ?? null,
+            ...activeExpirationFilter<t.ISharedLink>(),
+          });
 
       const share = await loadSettledShare(SharedLink, () =>
         query
@@ -2240,6 +2244,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
     const share = (await SharedLink.findOne({
       shareId,
+      projectId: null,
       ...activeExpirationFilter<t.ISharedLink>(),
     })
       .select('fileSnapshots snapshotFiles user')
@@ -2269,6 +2274,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const share = await loadSettledShare(SharedLink, () =>
         SharedLink.findOne({
           shareId,
+          projectId: null,
           ...activeExpirationFilter<t.ISharedLink>(),
         })
           .populate({ path: 'messages', select: '-_id -__v -user' })
