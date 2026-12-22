@@ -4423,6 +4423,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       await flush();
 
       expect(capturedInit.files).toEqual([{ file_id: 'f1' }]);
+      expect(mockGetMessages).toHaveBeenCalledWith(
+        expect.objectContaining({ conversationId: CONVO_ID, user: USER_ID }),
+        'files',
+      );
     });
 
     it.each([false, true])(

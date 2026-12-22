@@ -1121,7 +1121,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     if (pausedUserMessageId) {
       try {
         const [row] = await getMessages(
-          { conversationId, messageId: pausedUserMessageId },
+          { conversationId, messageId: pausedUserMessageId, user: userId },
           'files',
         );
         if (Array.isArray(row?.files) && row.files.length > 0) {
