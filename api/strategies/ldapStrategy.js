@@ -5,6 +5,7 @@ const { ErrorTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   findLdapUser,
+  resolveLdapId,
   getBalanceConfig,
   provisionLdapUser,
   isEmailDomainAllowed,
@@ -102,8 +103,10 @@ const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
   }
 
   try {
-    const ldapId =
-      (LDAP_ID && userinfo[LDAP_ID]) || userinfo.uid || userinfo.sAMAccountName || userinfo.mail;
+    const ldapId = resolveLdapId(userinfo, LDAP_ID);
+    if (!ldapId) {
+      return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+    }
 
     const fullNameAttributes = LDAP_FULL_NAME && LDAP_FULL_NAME.split(',');
     const fullName =

@@ -13,7 +13,31 @@ import type {
 import { withBootstrapRole } from './bootstrap';
 import { createUserOnce } from './provision';
 
-/** Finds the account an LDAP login continues as; one owned by another provider fails the login. */
+/** Attributes that can hold the account id, tried in order after the one `LDAP_ID` names. */
+const LDAP_ID_ATTRIBUTES = ['uid', 'sAMAccountName', 'mail'];
+
+/**
+ * Reads the account id from the first attribute set on a directory entry, taking the first value
+ * of a multi-valued attribute. Returns `null` when that is not a non-empty string.
+ */
+export function resolveLdapId(entry: Record<string, unknown>, configured?: string): string | null {
+  const attributes = configured ? [configured, ...LDAP_ID_ATTRIBUTES] : LDAP_ID_ATTRIBUTES;
+  const attribute = attributes.find((name) => entry[name]);
+  const value = attribute && entry[attribute];
+  const id: unknown = Array.isArray(value) ? value[0] : value;
+  if (typeof id === 'string' && id) {
+    return id;
+  }
+  logger.error(
+    `[ldapStrategy] Sign-in refused: no usable id in the directory entry (checked ${attributes.join(', ')}). Set LDAP_ID to an attribute that is unique and present on every entry.`,
+  );
+  return null;
+}
+
+/**
+ * Finds the account an LDAP login continues as; one owned by another provider fails the login, and
+ * so does an empty id, without a lookup.
+ */
 export async function findLdapUser({
   findUser,
   ldapId,
@@ -21,6 +45,9 @@ export async function findLdapUser({
   findUser: FindUserByFields;
   ldapId: string;
 }): Promise<LoginUserResolution> {
+  if (typeof ldapId !== 'string' || !ldapId) {
+    return { user: null, error: ErrorTypes.AUTH_FAILED };
+  }
   const user = await findUser({ ldapId });
   if (user && user.provider !== 'ldap') {
     logger.info(`[ldapStrategy] User ${user._id} already exists with provider ${user.provider}`);
