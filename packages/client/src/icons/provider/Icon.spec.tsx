@@ -20,6 +20,15 @@ describe('ProviderIcon', () => {
     expect(container.firstChild).toHaveClass('text-text-primary');
   });
 
+  it('keeps Scaleway in its official brand colors instead of theme gray', () => {
+    const { container } = render(<ProviderIcon provider={ProviderId.scaleway} />);
+    const icon = screen.getByRole('img', { name: 'Scaleway' });
+    expect(icon).not.toHaveClass('text-text-primary');
+    const path = container.querySelector('svg path');
+    expect(path).toHaveAttribute('fill', '#521094');
+    expect(path).toHaveClass('fill-[#521094]', 'dark:fill-[#ffffff]');
+  });
+
   it('does not shrink Cohere art with landing-only padding', () => {
     const { container } = render(<ProviderIcon provider={ProviderId.cohere} />);
     expect(container.firstChild).not.toHaveClass('p-2');
