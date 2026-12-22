@@ -474,6 +474,13 @@ describe('defaultOCRMimeTypes', () => {
   ])('matches configured OCR type: %s', (mimeType) => {
     expect(checkOCRType(mimeType)).toBe(true);
   });
+
+  it.each([
+    'application/msword', // legacy .doc
+    'application/vnd.ms-powerpoint', // legacy .ppt
+  ])('matches legacy Office type for OCR: %s', (mimeType) => {
+    expect(checkOCRType(mimeType)).toBe(true);
+  });
 });
 
 describe('supportedMimeTypes', () => {
