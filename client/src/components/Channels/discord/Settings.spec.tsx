@@ -1,8 +1,9 @@
 import { MemoryRouter } from 'react-router-dom';
+import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import Settings from './Settings';
 
 jest.mock('librechat-data-provider', () => {
@@ -18,6 +19,8 @@ jest.mock('librechat-data-provider', () => {
       getDiscordApplications: jest.fn(),
       configureDiscordApplication: jest.fn(),
       connectDiscordGuild: jest.fn(),
+      cancelDiscordConnect: jest.fn(),
+      removeDiscordApplication: jest.fn(),
     },
   };
 });
@@ -51,7 +54,7 @@ const app = {
 };
 async function page(open = true) {
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
     logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
   });
   render(
@@ -263,7 +266,10 @@ it('closes the visible inventory error with Escape after an edit lookup fails', 
 });
 
 it('shows a retry on lookup failure without exposing the configuration form', async () => {
-  jest.spyOn(dataService, 'getDiscordApplications').mockRejectedValueOnce(new Error('unavailable'));
+  jest
+    .spyOn(dataService, 'getDiscordApplications')
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockRejectedValueOnce(new Error('unavailable'));
   await page();
   const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
   expect(screen.queryByRole('button', { name: 'com_ui_discord_add_app' })).toBeNull();
@@ -493,6 +499,52 @@ it('rechecks the selected server after a failed refresh before allowing disconne
   expect(dataService.disconnectDiscordGuild).not.toHaveBeenCalled();
 });
 
+const refused = (status: number) =>
+  new AxiosError('refused', undefined, undefined, undefined, {
+    status,
+    data: {},
+    statusText: '',
+    headers: {},
+    config: { headers: new AxiosHeaders() },
+  });
+
+it('keeps cleanup reachable while disabled when the stored apps cannot be read', async () => {
+  mockDiscordEnabled = false;
+  const lookup = jest.spyOn(dataService, 'getDiscordApplications').mockRejectedValue(refused(500));
+  await page(false);
+  expect(await screen.findByText('com_ui_discord_inventory_error')).toBeVisible();
+  expect(lookup).toHaveBeenCalledTimes(2);
+
+  let answer: (value: Awaited<ReturnType<typeof dataService.getDiscordApplications>>) => void;
+  lookup.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_manage_apps' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+  // The dialog stays while the retry runs, then shows what is stored.
+  expect(screen.getByRole('dialog', { name: 'com_ui_discord_name' })).toBeVisible();
+  act(() =>
+    answer({ applications: [app], setup: { oauthCallbackUrl: 'https://chat.test/oauth' } }),
+  );
+  expect(await screen.findByRole('listitem', { name: 'Support' })).toBeInTheDocument();
+});
+
+it.each([
+  ['is refused', 403, 1],
+  ['finds nothing stored', undefined, 1],
+  ['finds nothing stored on a second try', 500, 2],
+])('shows nothing while disabled when the lookup %s', async (_name, status, calls) => {
+  mockDiscordEnabled = false;
+  const lookup = jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
+    applications: [],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  if (status != null) lookup.mockRejectedValueOnce(refused(status));
+  const client = await page(false);
+  await waitFor(() => expect(lookup).toHaveBeenCalledTimes(calls));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByText('com_ui_discord_name')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+});
+
 it('keeps Discord cleanup reachable when disabled and the first applications page is empty', async () => {
   mockDiscordEnabled = false;
   jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
@@ -534,14 +586,71 @@ it("names a bot's missing step on its dot and connects servers from its view", a
     .mockResolvedValue({ url, flowId: 'flow', expiresInSeconds: 60 });
   await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
   const dialog = await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
-  expect(await within(dialog).findByLabelText('com_ui_discord_invite_link')).toHaveValue(url);
   expect(
-    within(dialog).getByRole('link', { name: 'com_ui_discord_open_in_discord' }),
+    await within(dialog).findByRole('link', { name: 'com_ui_discord_open_in_discord' }),
   ).toHaveAttribute('href', url);
   expect(dataService.connectDiscordGuild).toHaveBeenCalledWith({ applicationId: '123' });
+  jest.mocked(dataService.cancelDiscordConnect).mockResolvedValue(undefined);
   await userEvent.keyboard('{Escape}');
   expect(screen.queryByRole('dialog', { name: 'com_ui_discord_connect_server' })).toBeNull();
   expect(screen.getByRole('dialog', { name: 'Support' })).toBeVisible();
+  // A link never opened is cancelled on close; one opened in Discord is left to finish there.
+  expect(dataService.cancelDiscordConnect).toHaveBeenCalledWith('flow');
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+  const again = await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
+  const link = await within(again).findByRole('link', { name: 'com_ui_discord_open_in_discord' });
+  link.addEventListener('click', (event) => event.preventDefault());
+  await userEvent.click(link);
+  await userEvent.keyboard('{Escape}');
+  expect(dataService.cancelDiscordConnect).toHaveBeenCalledTimes(1);
+  // A request still on its way when the dialog closes is cancelled once it answers.
+  let answer: (value: { url: string; flowId: string; expiresInSeconds: number }) => void = () =>
+    undefined;
+  jest.mocked(dataService.connectDiscordGuild).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+  await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
+  await userEvent.keyboard('{Escape}');
+  await act(async () => answer({ url, flowId: 'late', expiresInSeconds: 60 }));
+  await waitFor(() => expect(dataService.cancelDiscordConnect).toHaveBeenCalledWith('late'));
+  // So is one still on its way when the page goes away with the dialog open.
+  jest.mocked(dataService.connectDiscordGuild).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+  await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
+  cleanup();
+  await act(async () => answer({ url, flowId: 'gone', expiresInSeconds: 60 }));
+  await waitFor(() => expect(dataService.cancelDiscordConnect).toHaveBeenCalledWith('gone'));
+});
+
+it('removes an app from its own view only after its confirmation', async () => {
+  jest.mocked(dataService.removeDiscordApplication).mockResolvedValue({ applicationId: '123' });
+  await page();
+  await openApp();
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'com_ui_discord_remove_named Support' }),
+  );
+  expect(dataService.removeDiscordApplication).not.toHaveBeenCalled();
+  const confirm = await screen.findByRole('dialog', {
+    name: 'com_ui_discord_remove_named Support',
+  });
+  jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
+    applications: [],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_confirm' }));
+  expect(dataService.removeDiscordApplication).toHaveBeenCalledWith('123', 'old');
+  expect(await screen.findByText('com_ui_discord_empty')).toBeVisible();
+  expect(screen.queryByRole('dialog', { name: 'Support' })).toBeNull();
+  expect(screen.queryByText('com_ui_discord_review_current')).toBeNull();
 });
 
 it('disconnects a server only after its confirmation, without carrying a failure to the next', async () => {

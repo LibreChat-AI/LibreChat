@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'sync-helm-chart-tags.sh');
 const CHART_PATH = 'helm/librechat/Chart.yaml';
+const CHARTS = ['librechat', 'librechat-rag-api'];
 const WORKFLOW_REFUSAL =
   'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission';
 
@@ -65,7 +66,10 @@ function setup(
 
   mkdirSync(bin);
   writeFileSync(calls, '');
-  writeFileSync(registry, published.map((version) => `${version}\n`).join(''));
+  const publish = (version, charts = CHARTS) =>
+    appendFileSync(registry, charts.map((chart) => `${chart}/manifests/${version}\n`).join(''));
+  writeFileSync(registry, '');
+  published.forEach((version) => publish(version));
   writeFileSync(
     join(bin, 'gh'),
     `#!/usr/bin/env bash
@@ -79,10 +83,11 @@ printf '%s\\n' "$*" >> "$CALLS_PATH"
 url="\${!#}"
 case "$url" in
   */token\\?*) printf '{"token":"pull"}' ;;
-  https://ghcr.io/v2/librechat-ai/librechat-chart/librechat/manifests/*)
-    version="\${url##*/}"
+  https://ghcr.io/v2/librechat-ai/librechat-chart/librechat/manifests/*|\\
+  https://ghcr.io/v2/librechat-ai/librechat-chart/librechat-rag-api/manifests/*)
+    manifest="\${url#https://ghcr.io/v2/librechat-ai/librechat-chart/}"
     status=404
-    if grep -Fqx "$version" "$REGISTRY_PATH"; then status=200; fi
+    if grep -Fqx "$manifest" "$REGISTRY_PATH"; then status=200; fi
     printf '%s' "\${REGISTRY_STATUS:-$status}"
     ;;
   *) echo "unexpected registry call: $url" >&2; exit 1 ;;
@@ -118,7 +123,7 @@ esac
   return {
     commits,
     summary,
-    publish: (version) => appendFileSync(registry, `${version}\n`),
+    publish,
     sync: () => {
       const result = spawnSync('bash', [script], { cwd: work, env, encoding: 'utf8' });
       return {
@@ -178,6 +183,21 @@ test('the next sync asks for the refused tag again without releasing its chart t
     dispatch('chart-1.2.0'),
   ]);
 });
+
+for (const chart of CHARTS) {
+  test(`a refused tag is released again while only ${chart} of its charts is published`, (t) => {
+    const { commits, publish, sync } = setup(t, { refused: ['chart-1.1.0'] });
+    publish('1.1.0', [chart]);
+    const { status, output, dispatched } = sync();
+
+    assert.equal(status, 0, output);
+    assert.deepEqual(dispatched, [
+      dispatch('chart-1.0.0'),
+      dispatch('chart-1.1.0', commits['1.1.0']),
+      dispatch('chart-1.2.0'),
+    ]);
+  });
+}
 
 test('a push that fails for any other reason still fails the sync', (t) => {
   const { sync } = setup(t, { refused: ['chart-1.1.0'], refusal: 'pre-receive hook declined' });

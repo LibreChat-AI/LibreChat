@@ -36,4 +36,5 @@ services:
       CHANNEL_PROVIDER: discord
       LIBRECHAT_INTERNAL_URL: http://api:${PORT:-3080}
       DISCORD_SERVICE_TOKEN: ${DISCORD_SERVICE_TOKEN:-}
+      METRICS_SECRET: ${METRICS_SECRET:-}
     stop_grace_period: 10s

@@ -2,6 +2,10 @@ const { execFile } = require('node:child_process');
 const { createServer } = require('node:http');
 const { promisify } = require('node:util');
 
+/** OTLP span kinds. */
+const SERVER = 2;
+const CLIENT = 3;
+
 it('exports ordinary startup spans but no protected POST or GET replay spans', async () => {
   const payloads = [];
   const collector = createServer((req, res) => {
@@ -82,6 +86,25 @@ it('exports ordinary startup spans but no protected POST or GET replay spans', a
     expect(wire).not.toContain('protected-post-canary');
     expect(wire).not.toContain('protected-startup-canary');
     expect(wire).not.toContain('replay-get-canary');
+
+    const spans = payloads.flatMap((payload) =>
+      JSON.parse(payload).resourceSpans.flatMap((resource) =>
+        resource.scopeSpans.flatMap((scope) => scope.spans),
+      ),
+    );
+    const inbound = spans.filter((span) => span.kind === SERVER);
+    expect(inbound.map((span) => span.name)).toEqual(['POST /api/agents/chat/:mode']);
+    const [{ traceId, parentSpanId, startTimeUnixNano }] = inbound;
+    expect(spans.find((span) => span.spanId === parentSpanId)).toMatchObject({
+      kind: CLIENT,
+      traceId,
+    });
+    for (const name of ['librechat.agent.startup', 'ordinary-post-canary']) {
+      const child = spans.find((span) => span.name === name);
+      expect(child.traceId).toBe(traceId);
+      /** The inbound span opens late, so it has to be backdated to when the request arrived. */
+      expect(BigInt(child.startTimeUnixNano)).toBeGreaterThanOrEqual(BigInt(startTimeUnixNano));
+    }
   } finally {
     await new Promise((resolve) => collector.close(resolve));
   }

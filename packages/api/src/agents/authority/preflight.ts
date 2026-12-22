@@ -23,8 +23,8 @@ import type {
   UserMCPConnectionOptions,
   RequestScopedMCPConnectionStore,
 } from '~/mcp/types';
+import type { UpstreamTokenProvider, UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
 import type { RunGrantExecution, RunGrantExecutionFactory } from './execution';
-import type { UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -90,6 +90,8 @@ export interface PreflightDeps<Identity extends RunGrantIdentity = ScheduledMCPI
   getRoleByName: CheckAccessParams['getRoleByName'];
   getUser: (id: string) => Promise<IUser | null>;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>;
+  /** The owner's stored sign-in, which the run itself will also use. */
+  getUpstreamTokens?: (user: IUser) => Promise<UpstreamTokenProvider | null>;
   ensureConfigServers: (
     config: NonNullable<AppConfig['mcpConfig']>,
     limit?: <T>(task: () => Promise<T>) => Promise<T>,
@@ -388,6 +390,9 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
     });
     const upstreamTokenProviderResolver = credentials.tokens?.(user, identity, signal);
+    const upstreamTokenProvider = upstreamTokenProviderResolver
+      ? null
+      : await deps.getUpstreamTokens?.(user);
     throwIfAborted();
     const requestBody = {
       messageId: randomUUID(),
@@ -502,6 +507,22 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
             throwIfAborted();
             let reauth = false;
             try {
+              /** The owner's stored token goes nowhere without the consent this run needs. */
+              const [ownerId] = serverAgentIds.get(server) ?? [];
+              const lapsed = upstreamTokenProvider && execution?.lapsed?.(server);
+              if (lapsed) throw new RunGrantPolicyError(lapsed, server, ownerId);
+              if (upstreamTokenProvider && execution?.enrolled === false) {
+                const everyTool = String(Constants.mcp_all);
+                await execution.bind(ownerId, everyTool).authorize({
+                  user,
+                  serverName: server,
+                  serverConfig,
+                  toolName: everyTool,
+                  loadTools: () => Promise.reject(new Error('Not connected yet')),
+                  signal,
+                  readiness: true,
+                });
+              }
               const connection = await deps.connect({
                 user,
                 serverName: server,
@@ -510,6 +531,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
                 requestBody,
                 requestScopedConnections: context,
                 upstreamTokenProviderResolver,
+                ...(upstreamTokenProvider ? { upstreamTokenProvider } : {}),
                 ephemeralConnection: true,
                 returnOnOAuth: true,
                 oauthStart: async () => {

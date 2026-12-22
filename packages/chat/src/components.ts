@@ -21,6 +21,7 @@ export type {
   ContentPartsSlots,
   SubagentAttachmentCallsResult,
 } from './components/contentTypes';
+export type { ResourceSlotProps } from './react/parts/resources';
 export { partRenderers, extendPartRenderers } from './components/partRenderers';
 export { ParallelColumns, ParallelContentRenderer } from './components/Parallel';
 export { default as ColumnHeader } from './components/ColumnHeader';
@@ -64,6 +65,8 @@ export type {
   AgentToolCall,
   PartRenderers,
   ToolInfoProps,
+  ToolInfoMatch,
+  ToolInfoMatcher,
   PartRenderProps,
   ToolRenderProps,
   ToolInfo,
@@ -285,6 +288,11 @@ export type { MarkdownErrorBoundaryProps } from './components/markdown/Boundary'
 export type { ImageProps } from './components/parts/Image';
 export { default as PendingSkillCall } from './components/parts/PendingSkillCall';
 export { default as ToolCallLimitNotice } from './components/parts/ToolCallLimitNotice';
+export {
+  default as ContentFilterNotice,
+  isContentFilteredMessage,
+  isContentFilterFinishReason,
+} from './components/parts/ContentFilterNotice';
 export { default as ToolCall } from './components/parts/ToolCall';
 export type { ToolCallProps } from './components/parts/ToolCall';
 export { default as ProgressText } from './components/parts/ProgressText';
@@ -487,6 +495,7 @@ export type {
 } from './components/approval/context';
 export { default as ToolApproval } from './components/approval/ToolApproval';
 export { default as ApprovalCard } from './components/approval/Card';
+export { default as DiffBand } from './components/parts/DiffBand';
 export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
 export type {

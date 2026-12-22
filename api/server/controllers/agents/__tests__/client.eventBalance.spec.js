@@ -12,6 +12,7 @@ const { createModels, tenantStorage } = require('@librechat/data-schemas');
 const AgentClient = require('../client');
 const { ModelEndHandler } = require('../callbacks');
 const db = require('~/models');
+const { asTurn } = require('../../../../test/helpers/turn');
 
 jest.mock('~/server/services/Config', () => ({ getMCPServerTools: jest.fn() }));
 jest.mock('~/config', () => ({
@@ -51,7 +52,7 @@ function eventRun({ userId, balance }) {
   const client = new AgentClient({
     req: {
       user: { id: userId },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: { endpoint: EModelEndpoint.agents },
       config: {
         balance,

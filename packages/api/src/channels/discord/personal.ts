@@ -345,7 +345,7 @@ export function createDiscordPersonalLinks(deps: {
      * created or renewed meanwhile are never matched.
      */
     async revokeAll(principal, expectedActiveCount, limit, cap) {
-      const rows: Array<{ id: string; revision: string }> = [];
+      const rows: Array<{ id: string; revision: string; state: string }> = [];
       for (;;) {
         const batch = await deps.consent.revocable(
           principal.userId,
@@ -356,13 +356,16 @@ export function createDiscordPersonalLinks(deps: {
         if (rows.length > cap) return { ok: false, error: { code: 'unavailable' } };
         if (batch.length < limit) break;
       }
-      if (rows.length !== expectedActiveCount)
-        return { ok: false, error: { code: 'changed', activeCount: rows.length } };
+      // The count the member confirmed covers active links; approvals still being saved or
+      // awaiting their confirmation in Discord go with them, so none can complete afterwards.
+      const activeCount = rows.filter((row) => row.state === 'active').length;
+      if (activeCount !== expectedActiveCount)
+        return { ok: false, error: { code: 'changed', activeCount } };
       let revokedCount = 0;
       for (let start = 0; start < rows.length; start += limit)
         revokedCount += await deps.consent.revokeMany(
           principal.userId,
-          rows.slice(start, start + limit),
+          rows.slice(start, start + limit).map(({ id, revision }) => ({ id, revision })),
         );
       return { ok: true, value: { provider: 'discord', revokedCount } };
     },

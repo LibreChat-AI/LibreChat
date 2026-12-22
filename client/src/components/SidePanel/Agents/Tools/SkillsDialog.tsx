@@ -235,12 +235,12 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
 
   return (
     <OGDialog open={open} onOpenChange={onOpenChange}>
-      <OGDialogContent className="border-border-medium w-11/12 max-w-[56.25rem] overflow-hidden p-0 shadow-xl md:max-h-[92vh]">
+      <OGDialogContent className="w-11/12 max-w-[56.25rem] overflow-hidden md:max-h-[92vh]">
         <OGDialogDescription className="sr-only">
           {localize('com_ui_skills_dialog_description')}
         </OGDialogDescription>
-        <div className="flex h-[80dvh] max-h-[47.5rem] flex-col">
-          <div className="border-border-light flex flex-col gap-3 border-b px-4 pt-4 pb-3 md:px-6 md:pt-5 md:pb-4">
+        <div className="flex h-[min(80dvh,calc(90dvh-3rem))] max-h-[47.5rem] flex-col">
+          <div className="border-border-light flex flex-col gap-3 border-b pb-3 md:pb-4">
             <div className="flex items-center gap-2 pe-10">
               <OGDialogTitle className="text-base font-semibold">
                 {localize('com_ui_skills')}
@@ -272,7 +272,7 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6 md:py-4">
+          <div className="min-h-0 flex-1 overflow-y-auto pt-3 md:pt-4">
             {isSkillsError && (
               <div
                 role="alert"

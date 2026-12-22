@@ -539,7 +539,10 @@ function getOpaqueFields(
     }
     return DERIVED_FILE_FIELDS;
   }
-  if (normalizedKey === 'document_url' && hasSubmittedPayload(value)) {
+  if (
+    (normalizedKey === 'document_url' || normalizedKey === 'file_url') &&
+    hasSubmittedPayload(value)
+  ) {
     return DERIVED_FILE_FIELDS;
   }
   if (normalizedKey === 'input_audio' && hasSubmittedPayload(value)) {

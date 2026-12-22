@@ -5,6 +5,7 @@ import { channelSnowflakeSchema, configureDiscordApplicationSchema } from 'libre
 import type {
   DiscordAgentBindingsPage,
   DiscordRegistrationStatus,
+  DiscordApplicationSummary,
   DiscordApplicationsPage,
   DiscordGuildsPage,
   DiscordBindingChange,
@@ -23,14 +24,13 @@ import type {
 import type { DiscordProviderClient, DiscordProviderError } from './client';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { DiscordKeyring } from './keys';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { reconcileCommands } from './registration';
 import { discordCredentialScope } from './keys';
 import { discordOAuthState } from './states';
+import { diagnose } from './diagnostics';
 
 type Applications = ReturnType<typeof createDiscordApplicationStorage>;
 type Guilds = ReturnType<typeof createDiscordGuildStorage>;
-type DiscordApplication = NonNullable<Awaited<ReturnType<Applications['read']>>>;
 type DiscordGuild = NonNullable<Awaited<ReturnType<Guilds['read']>>>;
 export interface DiscordManagementPrincipal {
   id: string;
@@ -45,11 +45,15 @@ export interface DiscordManagementSettings {
   iconRefreshMs?: number;
   /** Apps whose server icons one refresh reads at once; defaults to 2. */
   iconConcurrency?: number;
+  /** Rows one removal deletes per batch; the channel storage default when unset. */
+  erasureBatchSize?: number;
 }
 export type DiscordManagementError =
   | DiscordProviderError
   | 'application_unavailable'
   | 'owner_unavailable'
+  /** Another manager takes an application over only with a bot token Discord accepts. */
+  | 'owner_token_required'
   | 'claim_pending'
   | 'claim_expired'
   | 'changed'
@@ -66,6 +70,21 @@ export interface DiscordConnectView {
   url: string;
   flowId: string;
   expiresInSeconds: number;
+}
+
+/** What the browser sees of a stored application: never its owner or credential internals. */
+function summary(app: DiscordApplicationSummary): DiscordApplicationSummary {
+  const { applicationId, revision, botUserId, publicKey, name, icon, avatar, healthStatus } = app;
+  return {
+    applicationId,
+    revision,
+    botUserId,
+    publicKey,
+    ...(name !== undefined && { name }),
+    ...(icon && { icon }),
+    ...(avatar && { avatar }),
+    ...(healthStatus && { healthStatus }),
+  };
 }
 
 export function digest(value: string): string {
@@ -131,7 +150,7 @@ export function createDiscordManagementService(deps: {
     try {
       return await work();
     } catch (error) {
-      deps.logError?.(getSafeErrorMetadata(error));
+      deps.logError?.(diagnose(error));
       return failure('unavailable');
     }
   }
@@ -208,7 +227,7 @@ export function createDiscordManagementService(deps: {
     try {
       await deps.applications.storeIcon(applicationId, new Date(now()), read, false);
     } catch (error) {
-      deps.logError?.(getSafeErrorMetadata(error));
+      deps.logError?.(diagnose(error));
     }
   }
   async function allowed(principal: DiscordManagementPrincipal, agentId: string) {
@@ -414,9 +433,7 @@ export function createDiscordManagementService(deps: {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.applications(cursor, deps.pageSize);
-        void refreshAppIcons(page.items).catch((error) =>
-          deps.logError?.(getSafeErrorMetadata(error)),
-        );
+        void refreshAppIcons(page.items).catch((error) => deps.logError?.(diagnose(error)));
         return { ok: true, value: { applications: page.items, next: page.next } };
       });
     },
@@ -428,9 +445,7 @@ export function createDiscordManagementService(deps: {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.guilds(cursor, deps.pageSize);
         // Icons are decoration: the page never waits on Discord for them.
-        void refreshGuildIcons(page.items).catch((error) =>
-          deps.logError?.(getSafeErrorMetadata(error)),
-        );
+        void refreshGuildIcons(page.items).catch((error) => deps.logError?.(diagnose(error)));
         return { ok: true, value: { guilds: page.items, next: page.next } };
       });
     },
@@ -453,10 +468,24 @@ export function createDiscordManagementService(deps: {
         return result.ok ? { ok: true, value: result.guild } : failure(result.code);
       });
     },
+    remove(
+      principal: DiscordManagementPrincipal,
+      applicationId: string,
+      revision: string,
+    ): Promise<DiscordManagementResult<{ applicationId: string }>> {
+      return protect(async () => {
+        if (!(await authorized(principal))) return failure('forbidden');
+        const { erasureBatchSize } = await settings();
+        const result = await deps.applications.remove(applicationId, revision, {
+          erasureBatchSize,
+        });
+        return result.ok ? { ok: true, value: { applicationId } } : failure(result.code);
+      });
+    },
     configure(
       principal: DiscordManagementPrincipal,
       input: ConfigureDiscordApplication,
-    ): Promise<DiscordManagementResult<DiscordApplication>> {
+    ): Promise<DiscordManagementResult<DiscordApplicationSummary>> {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         if (!(await settings()).enabled) return failure('not_configured');
@@ -468,6 +497,10 @@ export function createDiscordManagementService(deps: {
           current ? current.revision !== data.expectedRevision : data.expectedRevision !== undefined
         )
           return failure('application_changed');
+        // Saving as a manager who does not own it takes the application over, which needs the bot
+        // token itself rather than the stored one.
+        const transfer = current != null && current.createdBy !== principal.id;
+        if (transfer && !data.botToken) return failure('owner_token_required');
         const botToken =
           data.botToken ?? (current ? await open(current.encryptedBotToken, current) : '');
         if (!(await authorized(principal))) return failure('forbidden');
@@ -481,16 +514,16 @@ export function createDiscordManagementService(deps: {
         if (!(await authorized(principal))) return failure('forbidden');
         if (!(await settings()).enabled) return failure('not_configured');
         if (!verified.ok) return verified;
-        // A first publication becomes its own generation, so the envelope can be bound to it
-        // before the record exists. A kept credential from an earlier format or key is sealed again.
+        // A first publication or a transfer becomes its own generation, so the envelope can be
+        // bound to it before the record changes. A kept credential is sealed again.
         const operationId = randomUUID();
         const bound = scope({
           applicationId: data.applicationId,
-          generation: current?.generation ?? operationId,
+          generation: transfer ? operationId : (current?.generation ?? operationId),
         });
         const sealed = async (next: string | undefined, stored: string | undefined) => {
           if (next) return deps.keys.seal('cred', next, bound);
-          if (!stored || !current || deps.keys.fresh(stored)) return stored;
+          if (!stored || !current || (!transfer && deps.keys.fresh(stored))) return stored;
           return deps.keys.seal('cred', await open(stored, current), bound);
         };
         const [encryptedBot, encryptedSecret] = await Promise.all([
@@ -502,9 +535,12 @@ export function createDiscordManagementService(deps: {
         if (!config.enabled) return failure('not_configured');
         if (!encryptedBot || !encryptedSecret) return failure('invalid_input');
         // Saving without new secrets for the same verified application only re-seals the stored
-        // envelopes (a key rotation), so commands, admission and consent keep the revision.
+        // envelopes (a key rotation), so commands, admission and consent keep the revision. A
+        // takeover still moving rows goes through a full save, which finishes it.
         if (
           current &&
+          !transfer &&
+          !current.moving &&
           !data.botToken &&
           !data.clientSecret &&
           (data.name ?? verified.value.name) === current.name &&
@@ -515,9 +551,8 @@ export function createDiscordManagementService(deps: {
             encryptedBot === current.encryptedBotToken &&
             encryptedSecret === current.encryptedClientSecret
           ) {
-            const { encryptedBotToken: _token, encryptedClientSecret: _secret, ...view } = current;
             await images(current.applicationId, verified.value);
-            return { ok: true, value: view };
+            return { ok: true, value: summary(current) };
           }
           const resealed = await deps.applications.reseal({
             applicationId: current.applicationId,
@@ -527,7 +562,7 @@ export function createDiscordManagementService(deps: {
           });
           if (!resealed.ok) return failure('application_changed');
           await images(current.applicationId, verified.value);
-          return { ok: true, value: resealed.application };
+          return { ok: true, value: summary(resealed.application) };
         }
         const write = await deps.applications.configure({
           actorId: principal.id,
@@ -545,7 +580,7 @@ export function createDiscordManagementService(deps: {
         });
         if (!write.ok) return failure(write.code);
         await images(write.application.applicationId, verified.value);
-        return { ok: true, value: write.application };
+        return { ok: true, value: summary(write.application) };
       });
     },
     start(

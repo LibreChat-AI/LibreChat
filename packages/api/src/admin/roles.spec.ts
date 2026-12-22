@@ -580,6 +580,26 @@ describe('createAdminRolesHandlers', () => {
       expect(deps.prepareRoleMembers).not.toHaveBeenCalled();
     });
 
+    it('reports pending cache eviction while returning the committed rename', async () => {
+      const editor = mockRole();
+      const writer = mockRole({ name: 'writer' });
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValueOnce(editor).mockResolvedValueOnce(null),
+        updateRoleByName: jest.fn().mockResolvedValue(writer),
+        settleRoleRename: jest.fn().mockResolvedValue('cache-eviction-pending'),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { name: 'editor' },
+        body: { name: 'writer' },
+      });
+
+      await handlers.updateRole(req, res);
+
+      expect(status).toHaveBeenCalledWith(202);
+      expect(json).toHaveBeenCalledWith({ role: writer, cacheEvictionPending: true });
+    });
+
     it('renames and updates description in a single request', async () => {
       const role = mockRole({ name: 'senior-editor', description: 'Updated desc' });
       const deps = createDeps({

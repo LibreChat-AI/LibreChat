@@ -1,3 +1,4 @@
+import { ContentTypes } from 'librechat-data-provider';
 import {
   getProtectedTelemetryScope,
   logger,
@@ -2226,6 +2227,7 @@ describe('RedisEventTransport', () => {
         isCreatedByUser: true,
       },
       streamId,
+      turn: { responseMessageId: 'reply-1' },
     };
     const publication = generatingManager.emitChunk(streamId, createdEvent);
     await publicationStarted;
@@ -2285,6 +2287,11 @@ describe('RedisEventTransport', () => {
         isCreatedByUser: true,
       },
       streamId,
+      turn: {
+        responseMessageId: 'reply-2',
+        sourceMessageId: 'reply-1',
+        editedContent: { index: 0, type: ContentTypes.TEXT as const, text: 'Edited' },
+      },
     };
     await generatingManager.emitChunk(streamId, createdEvent);
 
@@ -2565,6 +2572,30 @@ describe('RedisEventTransport', () => {
     ]);
 
     subscription.unsubscribe();
+    transport.destroy();
+  });
+
+  it('drops a frame published before the start sequence that arrives after subscribing', () => {
+    const mockSubscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      createMockPublisher() as unknown as Redis,
+      mockSubscriber as unknown as Redis,
+    );
+    const streamId = 'redis-start-sequence';
+    const received: unknown[] = [];
+    transport.subscribe(
+      streamId,
+      { onChunk: (event) => received.push(event) },
+      { startSequence: 2 },
+    );
+    const messageHandler = getMessageHandler(mockSubscriber);
+    const channel = `stream:{${streamId}}:events`;
+
+    for (const seq of [0, 1, 2, 3]) {
+      messageHandler(channel, JSON.stringify({ type: 'chunk', seq, data: { seq } }));
+    }
+
+    expect(received).toEqual([{ seq: 2 }, { seq: 3 }]);
     transport.destroy();
   });
 

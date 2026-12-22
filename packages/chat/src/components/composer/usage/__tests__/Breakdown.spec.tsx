@@ -589,7 +589,7 @@ describe('TokenUsage Breakdown', () => {
       expect(totals.queryByText('This branch')).not.toBeInTheDocument();
       expect(totals.getByText('Cache read').parentElement?.parentElement).toHaveTextContent('800');
       expect(screen.queryByTestId('token-usage-all-branches')).not.toBeInTheDocument();
-      expect(within(toggle()).getByTestId('usage-cost')).toHaveTextContent('$0.01');
+      expect(toggle()).toHaveAccessibleName('Token totals Last response <$0.01 Cost so far $0.01');
     });
 
     it('does not expose all-branches token differences or incomplete branch cost', async () => {
@@ -612,6 +612,7 @@ describe('TokenUsage Breakdown', () => {
       await userEvent.click(toggle());
       expect(screen.queryByTestId('token-usage-all-branches')).not.toBeInTheDocument();
       expect(screen.queryByTestId('usage-cost')).not.toBeInTheDocument();
+      expect(toggle()).toHaveAccessibleName('Token totals Last response $0.00');
     });
 
     it.each([true, false])(
@@ -621,8 +622,25 @@ describe('TokenUsage Breakdown', () => {
           view: { ...view, lastTurnUsage: undefined, turnInProgress },
           showCost: true,
         });
+        expect(toggle()).not.toHaveAccessibleName(/Last response/);
         expect(screen.queryByTestId('token-usage-last-turn')).not.toBeInTheDocument();
         expect(screen.queryByText('Waiting for model usage...')).not.toBeInTheDocument();
+      },
+    );
+
+    it.each([
+      { showCost: false, isSubmitting: false, costKnown: true },
+      { showCost: true, isSubmitting: true, costKnown: true },
+      { showCost: true, isSubmitting: false, costKnown: false },
+    ])(
+      'hides disabled, pending or unknown response prices %j',
+      ({ showCost, isSubmitting, costKnown }) => {
+        renderBreakdown({
+          view: { ...view, lastTurnUsage: { ...view.branchUsage, costKnown } },
+          showCost,
+          isSubmitting,
+        });
+        expect(toggle()).not.toHaveAccessibleName(/Last response/);
       },
     );
   });

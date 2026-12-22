@@ -123,6 +123,7 @@ type AlwaysApplySkillRow = {
   name: string;
   body: string;
   author: Types.ObjectId | string;
+  source?: string;
   allowedTools?: string[];
   deployment?: boolean;
   updatedAt?: Date;
@@ -986,6 +987,7 @@ function toAlwaysApplyRow(skill: DeploymentSkill): AlwaysApplySkillRow {
     name: skill.name,
     body: skill.body,
     author: skill.author,
+    source: skill.source,
     deployment: true,
     updatedAt: skill.updatedAt,
     ...(skill.allowedTools !== undefined ? { allowedTools: skill.allowedTools } : {}),

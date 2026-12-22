@@ -153,6 +153,13 @@ describe('AskPopover', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Your answer couldn't be sent. Try again.");
   });
 
+  it('names an empty balance as the reason an answer failed', () => {
+    render(<Host initial={view({ errored: true, exhausted: true })} />);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You do not have enough balance left for this request.',
+    );
+  });
+
   it('renders a batch through the host card, with Escape wired to move it to the chat', () => {
     const ask = view({
       liveAsk: {

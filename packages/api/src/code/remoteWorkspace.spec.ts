@@ -14,6 +14,25 @@ describe('remote workspace selection envelopes', () => {
     ).toBe(false);
   });
 
+  it('validates the choice of a chat completions route that enforces the saved decision', () => {
+    const validate = (extension: Record<string, unknown>) =>
+      validateRequest(
+        { model: 'agent', messages: [{ role: 'user', content: 'hello' }], ...extension },
+        { admitsWorkspaceDecisions: true },
+      );
+    expect(
+      validate({ code_environment_mode: 'attached', code_workspaces: selections }),
+    ).toMatchObject({ valid: true, request: { code_workspaces: selections } });
+    expect(validate({ code_environment_mode: 'elsewhere' })).toEqual({
+      valid: false,
+      error: 'code_environment_mode is invalid',
+    });
+    expect(validate({ code_workspaces: [...selections, ...selections] })).toEqual({
+      valid: false,
+      error: 'code_workspaces must contain unique environment/workspace selections',
+    });
+  });
+
   it('validates responses selection identity without accepting duplicate environments', () => {
     expect(
       validateResponseRequest({ model: 'agent', input: 'hello', code_workspaces: selections })

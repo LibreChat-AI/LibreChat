@@ -3,7 +3,8 @@ import yauzl from 'yauzl';
 import { megabyte, excelMimeTypes, FileSources } from 'librechat-data-provider';
 import type { SpreadsheetParsing } from 'librechat-data-provider';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
-import type { MistralOCRUploadResult, ServerRequest } from '~/types';
+import type { MistralOCRUploadResult } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { spreadsheetToText } from './spreadsheet';
 import { assertSafeZipSize } from './zipSafety';
 import { contentToText } from './odt';
@@ -26,7 +27,7 @@ export async function parseDocument({
   req,
 }: {
   file: Express.Multer.File;
-  req?: Pick<ServerRequest, 'config'>;
+  req?: Pick<TurnCaller, 'config'>;
 }): Promise<MistralOCRUploadResult> {
   const parseFn = getParserForMimeType(file.mimetype, req?.config?.spreadsheetParsing);
   if (!parseFn) {

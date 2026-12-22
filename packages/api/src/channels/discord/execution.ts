@@ -184,6 +184,7 @@ export function createDiscordExecutionRuntime(
       if (!policy.enabled || !policy.discord?.enabled) throw new Error('Discord disabled');
       return policy.discord.requestTimeoutMs;
     },
+    attempts: async () => (await settings()).discord?.worker.maxAttempts ?? 5,
     dropped: () => deps.logger.warn('Discord private interaction expired or unavailable'),
     telemetry,
   });

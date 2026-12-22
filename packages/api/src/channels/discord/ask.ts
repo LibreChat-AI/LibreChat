@@ -1,9 +1,9 @@
 import { createHmac } from 'node:crypto';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import { readRunTrigger } from '~/agents/authority/trigger';
+import { isTriggered } from '~/agents/chat/origin';
 
 export interface DiscordTriggerRequest {
-  _isAgentTrigger?: boolean;
   body?: {
     agentTrigger?: { event?: { type?: string; source?: { type?: string } } };
     agentCompletion?: { trigger?: unknown };
@@ -12,11 +12,7 @@ export interface DiscordTriggerRequest {
 }
 export function isDiscordAsk(req: DiscordTriggerRequest): boolean {
   const event = req.body?.agentTrigger?.event;
-  return (
-    req._isAgentTrigger === true &&
-    event?.type === 'discord.ask' &&
-    event.source?.type === 'discord'
-  );
+  return isTriggered(req) && event?.type === 'discord.ask' && event.source?.type === 'discord';
 }
 function isDiscordAskTrigger(trigger?: RunTrigger): boolean {
   return (
@@ -46,7 +42,7 @@ export function applyDiscordAskMemoryPolicy(
   restored?: RunTrigger,
 ): void {
   const admitted = isDiscordAsk(req);
-  const completed = req._isAgentTrigger === true && hasInheritedDiscordAsk(req.body);
+  const completed = isTriggered(req) && hasInheritedDiscordAsk(req.body);
   const resumed = isDiscordAskTrigger(restored);
   if ((!admitted && !completed && !resumed) || !req.user) return;
   req.user = { ...req.user, personalization: { ...req.user.personalization, memories: false } };
@@ -121,22 +117,21 @@ export function discordAskAnswer(
     return reserved + prefix.length + link.length <= 2000 ? prefix + link : link;
   };
   if (cutoff === 'input') return { content: footerFor('Respond in LibreChat: ') };
-  const escaped = answer.replace(/@/g, '@\u200b');
-  const tooLarge = escaped.length > 2000 && Buffer.byteLength(escaped) > attachmentLimit;
+  const tooLarge = answer.length > 2000 && Buffer.byteLength(answer) > attachmentLimit;
   let note = '';
   if (cutoff === 'artifact') note = 'View file or image in LibreChat: ';
   else if (cutoff) note = 'Open the conversation in LibreChat: ';
   else if (tooLarge) note = 'Read full answer in LibreChat: ';
-  const separator = escaped && note ? '\n\n' : '';
+  const separator = answer && note ? '\n\n' : '';
   const linkFooter = note ? footerFor(note, separator ? separator.length + 1 : 0) : '';
   const available = 2000 - linkFooter.length - separator.length;
   const budget = Math.max(0, available);
   const footer = (budget ? separator : '') + linkFooter;
-  if (escaped.length <= budget) return { content: escaped + footer };
+  if (answer.length <= budget) return { content: answer + footer };
   let end = budget - 1;
-  if (/[\uD800-\uDBFF]/.test(escaped[end - 1])) end--;
+  if (/[\uD800-\uDBFF]/.test(answer[end - 1])) end--;
   return {
-    content: (budget > 0 ? escaped.slice(0, end) + '…' : '') + footer,
-    ...(Buffer.byteLength(escaped) <= attachmentLimit && { attachment: escaped }),
+    content: (budget > 0 ? answer.slice(0, end) + '…' : '') + footer,
+    ...(Buffer.byteLength(answer) <= attachmentLimit && { attachment: answer }),
   };
 }

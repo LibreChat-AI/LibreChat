@@ -54,7 +54,7 @@ const PanelContent = React.forwardRef<
         ref={ref}
         aria-busy={isLoading}
         className={cn(
-          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto',
+          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto has-[>[data-empty-state]]:flex has-[>[data-empty-state]]:flex-col',
           className,
           /* After the caller's classes: a panel's own `pb-3` must not leave its last row under
              the bottom fade. */

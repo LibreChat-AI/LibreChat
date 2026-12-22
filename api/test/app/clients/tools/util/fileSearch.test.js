@@ -3,13 +3,19 @@ const { ResourceType } = require('librechat-data-provider');
 
 jest.mock('axios');
 jest.mock('@librechat/api', () => {
-  const { selectFileCitationSources, executeFileSearchQuery } =
-    jest.requireActual('@librechat/api');
+  const {
+    toSearchFile,
+    selectFileCitationSources,
+    executeFileSearchQuery,
+    formatFileSearchContext,
+  } = jest.requireActual('@librechat/api');
   return {
+    toSearchFile,
     generateShortLivedToken: jest.fn(),
     logAxiosError: jest.fn(),
     selectFileCitationSources,
     executeFileSearchQuery,
+    formatFileSearchContext,
   };
 });
 

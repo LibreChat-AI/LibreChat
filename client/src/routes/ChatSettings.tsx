@@ -9,14 +9,15 @@ import type {
   ChatConfig,
   ChatSettings,
   PaneConversation,
+  EphemeralAgentState,
   PaneConversationState,
 } from '~/hooks/Chat/contract';
 import { ChatTransportContext, defaultChatTransport } from '~/Providers/ChatTransportContext';
+import store, { ephemeralAgentByConvoId, useGetEphemeralAgent } from '~/store';
 import { ChatSettingsContext } from '~/Providers/ChatSettingsContext';
 import { resolveClientLocales } from '~/hooks/useLocalizedConfig';
 import { duringRunActionAtom } from '~/store/duringRun';
 import { useGetStartupConfig } from '~/data-provider';
-import store, { useGetEphemeralAgent } from '~/store';
 import { useAuthContext } from '~/hooks/AuthContext';
 
 /** Reads the conversation each mounted pane shows from the app's pane store, at call time. */
@@ -40,6 +41,17 @@ export function usePaneConversations(): ChatSettings['getPaneConversations'] {
 /** Subscribes to the conversation a pane shows in the app's pane store. */
 export function usePaneConversation(index: string | number) {
   return useRecoilValue(store.conversationByIndex(index));
+}
+
+/** Subscribes to and updates a conversation's ephemeral agent in the app's store. */
+export function useEphemeralAgentState(conversationId: string): EphemeralAgentState {
+  const [ephemeralAgent, setEphemeralAgent] = useRecoilState(
+    ephemeralAgentByConvoId(conversationId),
+  );
+  return useMemo(
+    () => ({ ephemeralAgent, setEphemeralAgent }),
+    [ephemeralAgent, setEphemeralAgent],
+  );
 }
 
 /** A pane's conversation and setter in the app's pane store, registering the pane's key. */
@@ -93,6 +105,7 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
       isTemporary,
       setIsTemporary,
       getEphemeralAgent,
+      useEphemeralAgentState,
       addedConversation,
       config,
       auth,

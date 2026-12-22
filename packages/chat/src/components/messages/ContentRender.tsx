@@ -4,6 +4,8 @@ import type { TMessage } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
 import type { TMessageProps, TMessageChatContext } from '../../react/messages/types';
 import type { MessageIconData } from '../../react/messages/host';
+import PromptCacheResetNotice, { hasPromptCacheReset } from '../parts/PromptCacheResetNotice';
+import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentFilterNotice';
 import { areMessageFieldsEqual, isSameTailRelation } from '../../react/messages/equal';
 import useContentMetadata from '../../react/messages/useContentMetadata';
 import ToolCallLimitNotice from '../parts/ToolCallLimitNotice';
@@ -189,17 +191,28 @@ const ContentRender: NamedExoticComponent<ContentRenderProps> = memo(function Co
           ? host.renderPrivateText({ message: msg })
           : undefined
       }
-      notice={
+      notice={(() => {
+        const showReset = !msg.isCreatedByUser && hasPromptCacheReset(msg);
         /** A turn that ran out of agent steps is incomplete, not broken. Rendered
          *  here rather than inside `ContentParts` because it is a message-level
          *  outcome, and `ContentParts` also serves surfaces (subagent panels,
          *  search) that have no message row behind them. */
-        msg.unfinished === true &&
-        !isSubmitting &&
-        msg.finish_reason === Constants.TOOL_CALL_LIMIT_FINISH_REASON ? (
-          <ToolCallLimitNotice message={msg} />
-        ) : undefined
-      }
+        const showLimit =
+          msg.unfinished === true &&
+          !isSubmitting &&
+          msg.finish_reason === Constants.TOOL_CALL_LIMIT_FINISH_REASON;
+        const showFiltered = msg.content != null && !isSubmitting && isContentFilteredMessage(msg);
+        if (!showReset && !showLimit && !showFiltered) {
+          return undefined;
+        }
+        return (
+          <>
+            {showReset && <PromptCacheResetNotice message={msg} />}
+            {showLimit && <ToolCallLimitNotice message={msg} />}
+            {showFiltered && <ContentFilterNotice message={msg} />}
+          </>
+        );
+      })()}
     />
   );
 }, areContentRenderPropsEqual);

@@ -29,6 +29,8 @@ export interface DiscordEffectClaim extends DiscordEffectLease {
   encryptedPayload: string;
   expiresAt: Date;
   attempts: number;
+  /** Failed processing steps, apart from delivery retries; absent on rows older workers wrote. */
+  failures?: number;
   ackDeadline?: Date;
   encryptedReply?: string;
 }
@@ -235,6 +237,7 @@ export function createDiscordEffectStorage(
             encryptedPayload: row.encryptedPayload,
             expiresAt: row.expiresAt,
             attempts: row.attempts ?? 0,
+            failures: row.failures ?? 0,
             ackDeadline: row.ackDeadline,
             encryptedReply: row.encryptedReply,
           };
@@ -261,6 +264,8 @@ export function createDiscordEffectStorage(
       availableAt: Date,
       consumedAckRetry = false,
       countFailure = true,
+      /** A failed processing step, counted toward the processing cap as well. */
+      processing = false,
     ): Promise<boolean> {
       const nextAvailableAt = z.date().parse(availableAt);
       const now = await readServerTime(db);
@@ -268,7 +273,7 @@ export function createDiscordEffectStorage(
         { ...owned(fence, now), state: { $in: ['processing', 'reply'] } },
         {
           $set: { availableAt: nextAvailableAt },
-          ...(countFailure && { $inc: { attempts: 1 } }),
+          ...(countFailure && { $inc: { attempts: 1, ...(processing && { failures: 1 }) } }),
           $unset: { leaseId: '', leaseUntil: '', ...(consumedAckRetry ? { ackDeadline: '' } : {}) },
         },
       );

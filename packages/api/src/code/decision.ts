@@ -21,8 +21,9 @@ export interface ConversationCodeEnvironmentDecision {
 
 export type StoredConversationDecision = Pick<
   TConversation,
-  'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces'
+  'codeEnvironmentMode' | 'codeWorkspaces'
 > & {
+  conversationId?: string;
   codeEnvironmentRevision?: number;
   /** Read in the same snapshot as the workspaces, so a lane report can be fenced by exactly the
    *  attachment the run was admitted on. Absent when the read did not carry it. */
@@ -74,6 +75,26 @@ function readPersistedDecision(
     conversation.codeEnvironmentMode ??
     (conversation.codeWorkspaces?.length ? 'attached' : 'without_attached');
   return validateDecision(mode, conversation.codeWorkspaces);
+}
+
+/** Why a request's own workspace choice is malformed, before anything is looked up for it. */
+export function describeInvalidCodeDecision(request: {
+  code_environment_mode?: unknown;
+  code_workspaces?: unknown;
+}): string | undefined {
+  if (
+    request.code_environment_mode !== undefined &&
+    !isCodeEnvironmentMode(request.code_environment_mode)
+  ) {
+    return 'code_environment_mode is invalid';
+  }
+  if (
+    request.code_workspaces !== undefined &&
+    !isCodeWorkspaceSelections(request.code_workspaces)
+  ) {
+    return 'code_workspaces must contain unique environment/workspace selections';
+  }
+  return undefined;
 }
 
 /** Resolves one immutable conversation choice before attached tools are registered. */

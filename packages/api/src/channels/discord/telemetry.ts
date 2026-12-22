@@ -54,6 +54,7 @@ export type DiscordWorkerReason =
   | 'generation_pending'
   | 'invalid_reply'
   | 'error'
+  | 'failed'
   | 'expired';
 
 export interface DiscordIngressDecision {

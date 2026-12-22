@@ -15,8 +15,17 @@ function scope(): { userId: string; conversationId: string } {
   return { userId: `wait-user-${sequence}`, conversationId: `wait-convo-${sequence}` };
 }
 
-function startTask(ids: { userId: string; conversationId: string }, toolCallId = 'call'): string {
-  const created = backgroundTaskRegistry.create({ ...ids, toolCallId, toolName: 'bash_tool' });
+function startTask(
+  ids: { userId: string; conversationId: string },
+  toolCallId = 'call',
+  messageId?: string,
+): string {
+  const created = backgroundTaskRegistry.create({
+    ...ids,
+    toolCallId,
+    toolName: 'bash_tool',
+    ...(messageId != null && { messageId }),
+  });
   if ('atCapacity' in created) {
     throw new Error('unexpected capacity');
   }
@@ -284,6 +293,50 @@ describe('checkBackgroundTask with wait_s', () => {
       timed_out: false,
     });
     expect(claimBackgroundToolResult).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['reports the call as stopped when the result is not durable yet', 'not_ready'],
+    ['returns the result when the poll under way claimed it', 'acquired'],
+  ] as const)('%s', async (_name, status) => {
+    const ids = scope();
+    const taskId = startTask(ids, 'persisting-call', 'dispatch-message');
+    backgroundTaskRegistry.markCompletionWakeup(ids.userId, ids.conversationId, taskId, {
+      renew: jest.fn(async () => true),
+      retire: jest.fn(async () => true),
+    });
+    backgroundTaskRegistry.complete(ids.userId, ids.conversationId, taskId, { content: 'output' });
+    const stop = new AbortController();
+    let calls = 0;
+    /** Each poll claims twice; Stop lands during the second poll. */
+    const claimBackgroundToolResult = async (): Promise<BackgroundToolResultClaim> => {
+      calls += 1;
+      if (calls < 3) return { status: 'not_ready' };
+      stop.abort();
+      return status === 'acquired'
+        ? { status, results: [], messageId: 'dispatch-message' }
+        : { status };
+    };
+
+    const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      args: { background_task_id: taskId, wait_s: 10 },
+      toolCallId: 'poll-call',
+      generationId: 'later-turn',
+      claimBackgroundToolResult,
+      signal: stop.signal,
+    });
+
+    if (status === 'not_ready') {
+      expect(check).toEqual({ aborted: true });
+      return;
+    }
+    expect(JSON.parse(check.aborted ? '{}' : check.content)).toMatchObject({
+      status: 'completed',
+      result: 'output',
+      timed_out: false,
+    });
   });
 });
 

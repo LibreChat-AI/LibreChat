@@ -51,6 +51,24 @@ export class AgentNotFoundError extends Error {
   }
 }
 
+/**
+ * A current-turn spreadsheet was uploaded for Code Interpreter without extracted text,
+ * and Run Code is disabled so its contents cannot be sent to the model.
+ */
+export class CodeInterpreterSpreadsheetUnavailableError extends Error {
+  readonly status = 400;
+  readonly statusCode = 400;
+  readonly code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE =
+    ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE;
+
+  constructor() {
+    super(
+      'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+    );
+    this.name = 'CodeInterpreterSpreadsheetUnavailableError';
+  }
+}
+
 const FATAL_AGENT_INITIALIZATION_CODES = new Set(
   [
     AGENT_ATTACHMENT_LIMIT_EXCEEDED,
@@ -58,6 +76,7 @@ const FATAL_AGENT_INITIALIZATION_CODES = new Set(
     ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
     ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
     ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+    ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
   ].filter((code): code is string => typeof code === 'string'),
 );
 
@@ -227,7 +246,7 @@ const MODEL_STREAM_ERROR_TYPES: Record<ModelStreamFailure, ErrorTypes> = {
 };
 
 /** Safe fallback for an older client that cannot localize these new error types yet. */
-const MODEL_STREAM_FALLBACK: Record<ModelStreamFailure, string> = {
+export const MODEL_STREAM_FALLBACK: Record<ModelStreamFailure, string> = {
   closed: 'The model provider closed the connection before the response finished. Try again.',
   stalled: 'The model provider stopped sending the response, and the request timed out. Try again.',
 };
@@ -318,28 +337,11 @@ export function getStackFrames(error: unknown): string[] {
   return frames;
 }
 
-/**
- * Provider failure text for OpenAI-compatible responses, which carry raw strings rather than the
- * typed payloads the LibreChat client localizes.
- */
 /** What a run refused because an MCP server it needs did not load says; `mcp` names them. */
 export const MCP_NOT_READY_MESSAGE = 'An MCP server this agent needs is not ready.';
-
-export function getUserFacingProviderError(error: unknown, protectionEnabled: boolean): string {
-  if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
-    return error.message;
-  }
-  if (error instanceof PreflightError) {
-    return MCP_NOT_READY_MESSAGE;
-  }
-  if (protectionEnabled) {
-    return GENERIC_PROVIDER_ERROR;
-  }
-  if (!(error instanceof Error)) {
-    return 'An error occurred';
-  }
-  return stripLangChainTroubleshootingUrl(error.message) || GENERIC_PROVIDER_ERROR;
-}
+/** Fixed safe message for remote APIs when output truncation cut off a tool call. */
+export const TOOL_CALL_TRUNCATED_MESSAGE =
+  'The model reached its maximum output token limit before finishing a tool call.';
 
 /** Bounded lookahead covers LangChain's appended troubleshooting label and URL. */
 const TROUBLESHOOTING_LOOKAHEAD = 256;
@@ -430,12 +432,23 @@ export function isStepLimitError(error: unknown): boolean {
 export function getAgentErrorMetadata(
   error: unknown,
   protectionEnabled = false,
-): { status?: number; code?: string; type?: string; retryable?: boolean } | undefined {
+):
+  | {
+      status?: number;
+      code?: string;
+      type?: AgentRunBalanceError['type'];
+      retryable?: boolean;
+    }
+  | undefined {
   if (error instanceof AgentModelPolicyError) {
     return { status: 403, code: 'model_not_allowed' };
   }
   if (error instanceof AgentRunBalanceError) {
     return { status: error.status, code: error.code, type: error.type };
+  }
+  // Fixed host refusal code; names no submitted content so a content policy keeps it.
+  if (error instanceof CodeInterpreterSpreadsheetUnavailableError) {
+    return { status: error.status, code: error.code };
   }
   // The code names the servers' state, never anything submitted, so a content policy keeps it.
   if (error instanceof PreflightError) {

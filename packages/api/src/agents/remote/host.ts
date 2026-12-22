@@ -3,7 +3,8 @@ import type {
   AgentExecutionEnrollmentDeps,
   ResumedAgentExecutionIdentity,
 } from './lifecycle';
-import type { AgentRunBalance, AgentRunBalanceParams } from '../balance';
+import type { BalanceReservation } from '~/middleware/checkBalance';
+import type { AgentRunAdmission } from '../balance';
 import type { AgentRunEnvelope } from '../envelope';
 import type { KeyRunRecord } from '../keyRuns';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
@@ -30,7 +31,11 @@ export interface ExecuteAgentRunParams<Result> {
   onEnrolled?: (execution: AgentExecutionEnrollment) => void | Promise<void>;
   execute: (execution: AgentExecutionEnrollment, scope: AgentRunScope) => Promise<Result>;
   /** Admits the run against its owner's balance when the run asks, through `scope`. */
-  balance?: Pick<AgentRunBalance, 'admit'>;
+  balance?: {
+    admit: (params: AgentRunAdmission) => Promise<BalanceReservation | undefined>;
+    /** Takes over what the decision that resumed this run holds for it, if anything. */
+    takeDecision?: () => Promise<BalanceReservation | undefined>;
+  };
   handleExecutionError?: (error: unknown, signal?: AbortSignal) => Result | Promise<Result>;
   beforeSettle?: (
     execution: AgentExecutionEnrollment,
@@ -46,6 +51,8 @@ export interface ExecuteAgentRunParams<Result> {
   afterPause?: (execution: AgentExecutionEnrollment) => void | Promise<void>;
   /** The record of the run an API key started, opened once the provider may start. */
   record?: KeyRunRecord;
+  /** Frees what `onEnrolled` opened. Runs once, after settlement, however the run ended. */
+  release?: () => Promise<void>;
 }
 
 /** What a run asks of its host while it executes. */
@@ -55,10 +62,10 @@ export interface AgentRunScope {
    * agent and prompt. Refused with `AgentRunBalanceError`. The hold lasts until the run has
    * settled and its usage is recorded. Does nothing for a run given no balance.
    */
-  admitBalance(params: AgentRunBalanceParams): Promise<void>;
+  admitBalance(params: AgentRunAdmission): Promise<void>;
 }
 
-type HostedRun<Result> = Omit<ExecuteAgentRunParams<Result>, 'execute' | 'balance'> & {
+type HostedRun<Result> = Omit<ExecuteAgentRunParams<Result>, 'execute' | 'balance' | 'release'> & {
   execute: (execution: AgentExecutionEnrollment) => Promise<Result>;
 };
 
@@ -68,18 +75,25 @@ type HostedRun<Result> = Omit<ExecuteAgentRunParams<Result>, 'execute' | 'balanc
  * ingress adapters own transport validation and final rendering.
  */
 export function executeAgentRun<Result>(
-  { execute, balance, ...params }: ExecuteAgentRunParams<Result>,
+  { execute, balance, release, ...params }: ExecuteAgentRunParams<Result>,
   deps?: AgentExecutionEnrollmentDeps,
 ): Promise<Result> {
   // Released after the run settles, which waits for its usage to be recorded.
   return withBalanceReservations((holds) => {
+    let taken: BalanceReservation | undefined;
     const scope: AgentRunScope = {
       admitBalance: async (admission) => {
-        if (balance) await holds.track(balance.admit(admission));
+        if (balance && !taken) await holds.track(balance.admit(admission));
       },
     };
-    return hostAgentRun({ ...params, execute: (execution) => execute(execution, scope) }, deps);
-  });
+    const run = async (execution: AgentExecutionEnrollment): Promise<Result> => {
+      // Only the delivery that started the provider gets here, so one that lost that race leaves
+      // the hold alone. Taken before anything else, so a run that fails early releases it too.
+      if (balance?.takeDecision) taken = await holds.track(balance.takeDecision());
+      return execute(execution, scope);
+    };
+    return hostAgentRun({ ...params, execute: run }, deps);
+  }).finally(release);
 }
 
 async function hostAgentRun<Result>(

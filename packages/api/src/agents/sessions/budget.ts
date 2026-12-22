@@ -5,8 +5,9 @@ import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import type { OAIClientOptions, ServerRequest } from '~/types';
 import type { GetAppConfigOptions } from '~/app/service';
+import type { OAIClientOptions } from '~/types';
+import { isTriggered } from '~/agents/chat/origin';
 import { readSessionStartTitle } from './origin';
 import { isEnabled } from '~/utils/common';
 
@@ -110,7 +111,6 @@ export function acceptsSessionCeiling(pinned?: number, current?: number): boolea
 export function sessionRunBudgetPolicy(
   req:
     | {
-        _isAgentTrigger?: boolean;
         body?: object;
       }
     | undefined,
@@ -118,7 +118,7 @@ export function sessionRunBudgetPolicy(
   owner: { user?: string; tenant?: string; stream?: string; createdAt?: number; existing: boolean },
 ): SessionRunBudgetPolicy | undefined {
   const raw = req?.body && 'sessionRunBudget' in req.body ? req.body.sessionRunBudget : undefined;
-  const trusted = req?._isAgentTrigger === true;
+  const trusted = isTriggered(req);
   const pinned = trusted && raw !== undefined ? delivery.safeParse(raw) : undefined;
   if (pinned?.success === false) throw unavailable();
   const required = pinned?.success === true;
@@ -128,7 +128,7 @@ export function sessionRunBudgetPolicy(
     !required &&
     units != null &&
     (readSessionStartTitle(req) != null ||
-      (req.body && 'sessionRecipient' in req.body && req.body.sessionRecipient === true))
+      (req?.body && 'sessionRecipient' in req.body && req.body.sessionRecipient === true))
   )
     throw unavailable();
   if (!required && (trusted || units == null || !owner.existing)) return;
@@ -312,11 +312,10 @@ export function sessionBudgetPublisher(
 
 export function rejectSessionBudgetModeration(env: NodeJS.ProcessEnv): RequestHandler {
   return (req, res, next) => {
-    const request = req as ServerRequest & { _isAgentTrigger?: boolean };
     if (
-      request._isAgentTrigger &&
-      request.body &&
-      'sessionRunBudget' in request.body &&
+      isTriggered(req) &&
+      req.body &&
+      'sessionRunBudget' in req.body &&
       isEnabled(env.OPENAI_MODERATION)
     ) {
       res.status(409).json({ code: 'SESSION_RUN_BUDGET_UNAVAILABLE' });

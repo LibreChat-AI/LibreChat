@@ -339,7 +339,7 @@ interface RoleDependentsMoved {
 }
 
 type RoleRenameResult =
-  | { ok: true; role: IRole; moved: RoleDependentsMoved }
+  | { ok: true; role: IRole; moved: RoleDependentsMoved; cacheEvictionPending?: boolean }
   | { ok: false; code: 'ROLE_NOT_FOUND' | 'ROLE_CONFIG_CONFLICT' | 'ROLE_RENAME_FAILED' };
 
 function renameFailureResponse(
@@ -793,6 +793,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       return { ok: false, code: 'ROLE_NOT_FOUND' };
     }
     let confirmed = false;
+    let renamed: { role: IRole; moved: RoleDependentsMoved };
+    let settlement: Awaited<ReturnType<RoleMethods['settleRoleRename']>>;
     try {
       const journal = await (prepareRoleRename ?? prepareRoleMembers)(token);
       const role = await updateRoleByName(
@@ -814,15 +816,17 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           extraUpdates,
         );
         confirmed = reverted && dependents.restored;
+        return dependents;
       }
-      return dependents.ok ? { ok: true, role, moved: dependents.moved } : dependents;
+      renamed = { role, moved: dependents.moved };
     } finally {
       try {
-        await settleRoleRename(token, confirmed, ttlMs);
+        settlement = await settleRoleRename(token, confirmed, ttlMs);
       } finally {
         await invalidateRenamedRole(tenantId);
       }
     }
+    return { ok: true, ...renamed, cacheEvictionPending: settlement === 'cache-eviction-pending' };
   }
 
   async function updateRoleHandler(req: ServerRequest, res: Response) {
@@ -920,6 +924,9 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           },
         });
         await emitProfileMove(req, name, trimmedName, moved.config);
+        if (renamed.cacheEvictionPending) {
+          return res.status(202).json({ role, cacheEvictionPending: true });
+        }
         return res.status(200).json({ role });
       }
 

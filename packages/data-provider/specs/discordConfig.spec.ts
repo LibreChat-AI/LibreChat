@@ -26,7 +26,14 @@ describe('Discord deployment policy', () => {
         ingressConcurrency: 32,
         workerPollMs: 1000,
       },
-      edge: { manifestLifetimeMs: 30000, maxApplications: 1024 },
+      edge: {
+        manifestLifetimeMs: 30000,
+        maxApplications: 1024,
+        unknownCacheMs: 2000,
+        unknownCacheSize: 1024,
+        rereadIntervalMs: 1000,
+        rereadWaitMs: 500,
+      },
       worker: {
         placement: 'api',
         minPollMs: 100,
@@ -34,6 +41,8 @@ describe('Discord deployment policy', () => {
         reclaimMs: 30000,
         streamLength: 4096,
         maxPendingSignals: 64,
+        concurrency: 4,
+        maxAttempts: 5,
       },
       pacer: {
         invalidThreshold: 3,
@@ -50,7 +59,7 @@ describe('Discord deployment policy', () => {
         recoveryScanLimit: 8,
         clockRefreshMs: 30000,
         maxPendingPerApplication: 1000,
-        maxPendingPerActor: 20,
+        maxPendingPerActor: 5,
         maxPendingPerChannel: 100,
         retentionMs: 86400000,
       },
@@ -63,9 +72,11 @@ describe('Discord deployment policy', () => {
       applicationClaimTtlMs: 60_000,
       commandRecreationTtlMs: 60_000,
       management: {
-        readsPerMinute: 0,
-        writesPerMinute: 0,
+        readsPerMinute: 300,
+        writesPerMinute: 30,
         metadataCacheMs: 0,
+        refusalMemoryMs: 10_000,
+        refusalMemorySize: 4096,
         iconRefreshMs: 86_400_000,
         iconConcurrency: 2,
       },
@@ -102,10 +113,12 @@ describe('Discord deployment policy', () => {
     ).toHaveProperty('personalLookupConcurrency', 4);
   });
 
-  it('keeps each management guard off until a deployment sets it', () => {
+  it('keeps the management settings a deployment sets', () => {
     const management = { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 };
     expect(channelConfigSchema.parse({ discord: { management } }).discord?.management).toEqual({
       ...management,
+      refusalMemoryMs: 10_000,
+      refusalMemorySize: 4096,
       iconRefreshMs: 86_400_000,
       iconConcurrency: 2,
     });
@@ -121,6 +134,8 @@ describe('Discord deployment policy', () => {
     { iconRefreshMs: -1 },
     { iconConcurrency: 0 },
     { iconConcurrency: 17 },
+    { refusalMemoryMs: 60_001 },
+    { refusalMemorySize: 0 },
     { burst: 5 },
   ])('rejects out-of-range management settings %j', (management) => {
     expect(channelConfigSchema.safeParse({ discord: { management } }).success).toBe(false);

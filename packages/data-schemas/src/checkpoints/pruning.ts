@@ -1,11 +1,16 @@
 import type { CheckpointReference, ActorCheckpointPruning } from './types';
 import type { IConversation } from '../types';
-import { checkpointDatabase, checkpointModelCollectionName } from './database';
+import {
+  checkpointDatabase,
+  AUTHORITATIVE_READ_OPTIONS,
+  checkpointModelCollectionName,
+} from './database';
 
 function conversations() {
   const db = checkpointDatabase();
   return db.collection<Omit<IConversation, 'tenantId'> & { tenantId?: string | null }>(
     checkpointModelCollectionName('Conversation', 'conversations'),
+    AUTHORITATIVE_READ_OPTIONS,
   );
 }
 

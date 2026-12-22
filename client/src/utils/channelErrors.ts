@@ -11,11 +11,12 @@ export function channelErrorLabel(
     : undefined;
   const code =
     typeof failure === 'object' && failure !== null && 'code' in failure ? failure.code : failure;
-  const unavailable =
-    code === 'transactions_unavailable' ||
-    (error instanceof Error && 'code' in error && error.code === 'transactions_unavailable');
   if (code === 'workspace_in_use' && fallback === 'com_ui_slack_workspaces_error')
     return 'com_ui_slack_workspaces_in_use';
+  if (code === 'workspace_in_use' && fallback === 'com_ui_slack_apps_remove_error')
+    return 'com_ui_slack_apps_remove_in_use';
   if (code === 'bot_access_required') return 'com_ui_channels_bot_access_required';
-  return unavailable ? 'com_ui_channels_transaction_required' : fallback;
+  if (code === 'not_linked') return 'com_ui_slack_test_not_linked';
+  if (code === 'missing_scopes') return 'com_ui_slack_channels_scopes';
+  return fallback;
 }

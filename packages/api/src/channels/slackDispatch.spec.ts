@@ -19,7 +19,6 @@ import {
   createSlackDispatchStorage,
   tenantStorage,
   runAsSystem,
-  TransactionUnavailableError,
 } from '@librechat/data-schemas';
 import { createSlackWorkspaceBindingHandlers } from './workspaceBindings';
 import { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
@@ -675,7 +674,7 @@ describe('shared Slack service routing', () => {
     const dispatch = createSlackDispatchStorage(db);
     const ready = jest
       .spyOn(dispatch, 'ready')
-      .mockRejectedValueOnce(new TransactionUnavailableError());
+      .mockRejectedValueOnce(new Error('mongodb://private-host/secret'));
     let secret = 'first-policy';
     let configured = true;
     const handlers = createSlackDispatchHandlers({
@@ -718,7 +717,7 @@ describe('shared Slack service routing', () => {
     const bootstrap = () => server.get('/bootstrap').set('Authorization', `Bearer ${serviceToken}`);
     await server.get('/bootstrap').expect(401);
     expect(ready).not.toHaveBeenCalled();
-    expect((await bootstrap().expect(503)).body.error).toBe('transactions_unavailable');
+    expect((await bootstrap().expect(503)).body.error).toBe('slack_dispatch_unavailable');
     await Promise.all([bootstrap().expect(200), bootstrap().expect(200), bootstrap().expect(200)]);
     expect(ready).toHaveBeenCalledTimes(2);
     secret = 'replacement-policy';

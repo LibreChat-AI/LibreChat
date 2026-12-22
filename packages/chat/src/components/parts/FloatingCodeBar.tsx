@@ -7,6 +7,7 @@ import DownloadButton from './DownloadButton';
 import useCopyCode from './useCopyCode';
 import { NAV_CLEARANCE } from './rows';
 import CopyButton from './CopyButton';
+import WrapButton from './WrapButton';
 
 interface FloatingCodeBarProps extends CodeBarProps {
   isVisible: boolean;
@@ -20,6 +21,8 @@ const FloatingCodeBar: React.NamedExoticComponent<FloatingCodeBarProps> = React.
     blockIndex,
     renderRun,
     isVisible,
+    onWrap,
+    isWrapped = false,
     plugin = null,
     allowExecution = true,
   }: FloatingCodeBarProps) => {
@@ -43,6 +46,9 @@ const FloatingCodeBar: React.NamedExoticComponent<FloatingCodeBarProps> = React.
         ) : (
           <>
             {allowExecution === true && renderRun?.({ lang, codeRef, blockIndex, iconOnly: true })}
+            {error !== true && onWrap && (
+              <WrapButton isWrapped={isWrapped} tabIndex={isVisible ? 0 : -1} onClick={onWrap} />
+            )}
             {error !== true && (
               <DownloadButton
                 ref={downloadButtonRef}

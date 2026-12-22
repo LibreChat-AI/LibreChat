@@ -26,6 +26,7 @@ import { useOptionalChatSurface } from '../../react/subagents/surface';
 import { forceResize, insertTextAtCursor } from '../../core/textarea';
 import { useComposerPresentsApproval } from '../../react/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
+import { getSubmitFailure } from '../../react/parts/ask';
 import { ChatContext } from '../../react/chat/context';
 import AutoHeight from '../parts/AutoHeight';
 
@@ -169,6 +170,7 @@ export default function ToolApproval({
   }, [registerToolCall, unregisterToolCall, actionId, toolCallId]);
 
   const status = getStatus(actionId);
+  const failure = getSubmitFailure(status);
   /** A view with no way to resume keeps every control disabled and says why, so a decision is
    *  never taken in and dropped. */
   const locked =
@@ -523,16 +525,10 @@ export default function ToolApproval({
           >
             {submitLabel}
           </Button>
-          {status === 'expired' && (
+          {failure && (
             <span className="text-text-warning flex items-center text-xs">
               <TriangleAlert className="me-1.5 h-4 w-4" aria-hidden="true" />
-              {localize('com_ui_approval_expired')}
-            </span>
-          )}
-          {status === 'error' && (
-            <span className="text-text-warning flex items-center text-xs">
-              <TriangleAlert className="me-1.5 h-4 w-4" aria-hidden="true" />
-              {localize('com_ui_approval_error')}
+              {localize(failure)}
             </span>
           )}
         </div>

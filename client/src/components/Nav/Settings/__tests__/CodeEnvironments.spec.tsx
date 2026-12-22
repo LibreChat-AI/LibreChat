@@ -4,7 +4,7 @@ import { ToastContext } from '@librechat/client';
 import { QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import CodeEnvironments from '../CodeEnvironments';
+import { CodeEnvironmentsManager } from '../CodeEnvironments';
 
 function renderCodeEnvironments() {
   const showToast = jest.fn();
@@ -14,7 +14,7 @@ function renderCodeEnvironments() {
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <ToastContext.Provider value={{ showToast }}>
-        <CodeEnvironments />
+        <CodeEnvironmentsManager />
       </ToastContext.Provider>
     </QueryClientProvider>,
   );
@@ -250,7 +250,9 @@ describe('CodeEnvironments', () => {
     const { queryClient, showToast } = renderCodeEnvironments();
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage Personal VM' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Personal VM' }));
+    const removeDialog = () => screen.getByRole('dialog', { name: 'Remove code environment?' });
 
     const confirm = await screen.findByRole('button', { name: 'Delete' });
     const cancel = screen.getByRole('button', { name: 'Cancel' });
@@ -259,15 +261,15 @@ describe('CodeEnvironments', () => {
 
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
     expect(deleteSpy).toHaveBeenCalledWith('/api/code-environments/personal-vm');
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(removeDialog()).toBeInTheDocument();
     expect(confirm).toBeDisabled();
     expect(cancel).toBeDisabled();
     expect(confirm.querySelector('svg.spinner')).not.toBeNull();
     expect(confirm.querySelector('.opacity-0')).toHaveTextContent('Delete');
 
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    fireEvent.keyDown(removeDialog(), { key: 'Escape' });
     fireEvent.click(confirm);
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(removeDialog()).toBeInTheDocument();
     expect(deleteSpy).toHaveBeenCalledTimes(1);
 
     // Error keeps the dialog open, re-enables actions, and restores focus to confirm for retry.
@@ -281,7 +283,7 @@ describe('CodeEnvironments', () => {
         }),
       ),
     );
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(removeDialog()).toBeInTheDocument();
     await waitFor(() => expect(confirm).toBeEnabled());
     expect(cancel).toBeEnabled();
     expect(confirm).toHaveFocus();
@@ -302,7 +304,11 @@ describe('CodeEnvironments', () => {
       },
     });
 
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Remove code environment?' }),
+      ).not.toBeInTheDocument(),
+    );
     expect(showToast).toHaveBeenCalledWith(
       expect.objectContaining({
         message: 'Code environment removed',
@@ -311,5 +317,35 @@ describe('CodeEnvironments', () => {
     );
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.codeEnvironments]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.endpoints]);
+  });
+
+  test('returns focus to the Manage button when the environment dialog closes', async () => {
+    jest.spyOn(axios, 'get').mockImplementation((url) => {
+      if (url === '/api/code-environments') {
+        return Promise.resolve({
+          data: {
+            controlPlanes: [],
+            environments: [
+              {
+                resourceId: 'resource-1',
+                id: 'personal-vm',
+                name: 'Personal VM',
+                type: 'attached',
+                canDelete: true,
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: { environmentId: 'personal-vm', status: 'ready' } });
+    });
+
+    renderCodeEnvironments();
+    const manage = await screen.findByRole('button', { name: 'Manage Personal VM' });
+    fireEvent.click(manage);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    await waitFor(() => expect(manage).toHaveFocus());
   });
 });

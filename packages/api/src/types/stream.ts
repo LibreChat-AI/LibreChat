@@ -1,10 +1,16 @@
 import type {
+  Agents,
+  CodeApprovalMode,
+  ChannelRunActivity,
+  ChannelRunLiveTask,
+  UserSubmittedMessageFieldPath,
+} from 'librechat-data-provider';
+import type {
   IAgentEventActorContextMeta,
   AgentQueuedTurnEphemeralRun,
   ICompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
-import type { Agents, UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { EventEmitter } from 'events';
 import type {
   AgentEventDetachedTerminalEvidence,
@@ -15,10 +21,11 @@ import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { EarlyBufferOverflowState } from './earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '../agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { CreatedEvent, ServerSentEvent } from './events';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '../mcp/types';
-import type { ServerSentEvent } from './events';
 
 /** The insert intent only. Owner, tenant, agent, and subscription come from the same job. */
 export interface EventProjectBinding {
@@ -36,6 +43,14 @@ export interface GenerationJobMetadata {
   checkpointNamespace?: string;
   /** Server-pinned saver settings retained for expired background-response cleanup. */
   responseCheckpointConfigJSON?: string;
+  /** The start of the answer written so far, for a channel that shows it while the run works. */
+  preview?: string;
+  /** The full length of that answer so far; `preview` may hold only its start. */
+  previewLength?: number;
+  /** What the run is doing, for a channel that says so before there is text to show. */
+  previewActivity?: ChannelRunActivity;
+  /** Safe live tool-step names and states for native task_update/plan_update stream chunks. */
+  previewTasks?: ChannelRunLiveTask[];
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;
@@ -56,6 +71,9 @@ export interface GenerationJobMetadata {
   /** A model-only run's settings and tool toggles, which a turn queued or
    * promoted behind it replays. */
   ephemeralRun?: AgentQueuedTurnEphemeralRun;
+  /** The code approval mode the run was started or last resumed under, reported to a client
+   * that attaches to it. Absent on jobs an older replica started. */
+  codeApprovalMode?: CodeApprovalMode;
   /** Authorized first insert for a subscription delivery, absent on legacy jobs. */
   eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
@@ -146,6 +164,8 @@ export interface GenerationJobMetadata {
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
+  /** The paused turn's context anchor (`promptCache.stableContext`), so the resume renders the same system prompt. */
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
   /** This generation requires an assistant output policy even after reattachment. */
@@ -236,6 +256,15 @@ export interface SubscribeOptions {
    * are reused by later turns, so a stale client must never attach to a
    * replacement job that now occupies the same stream id. */
   expectedCreatedAt?: number;
+  /**
+   * Handles inline durable replay when an initial cross-replica subscription
+   * observes durable events that this replica cannot replay locally. Returning
+   * the activated subscription keeps the initial HTTP stream alive instead of
+   * tearing it down to force a reconnect.
+   */
+  onInitialReplay?: (
+    replay: SubscribeWithResumeResult,
+  ) => SubscribeWithResumeResult['subscription'];
 }
 
 /** Result of an atomic subscribe-with-resume operation */
@@ -243,9 +272,16 @@ export interface SubscribeWithResumeResult {
   subscription: ResumeSubscription | null;
   resumeState: ResumeState | null;
   /**
-   * Events that arrived between the resume snapshot and the subscribe call.
-   * In-memory mode: drained from earlyEventBuffer (only place they exist).
-   * Redis mode: empty — chunks are persisted to the store and appear in aggregatedContent on next resume.
+   * Events the snapshot does not hold, in order: the attachments the run has already sent, then
+   * events that arrived between the resume snapshot and the subscribe call.
+   * In-memory mode: those are captured as they are emitted (only place they exist).
+   * Redis mode: only approval, steer and label changes — chunks are persisted to the store and
+   * appear in aggregatedContent.
    */
   pendingEvents: ServerSentEvent[];
+  /**
+   * Synthetic `created` frame for an initial cross-replica attachment whose
+   * owning replica already emitted `created` before this replica subscribed.
+   */
+  createdEvent?: CreatedEvent;
 }

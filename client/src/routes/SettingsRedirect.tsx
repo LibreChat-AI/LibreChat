@@ -9,7 +9,7 @@ export default function SettingsRedirect({ connections = false }: { connections?
   useEffect(() => {
     openSettings(
       connections
-        ? { tab: SettingsTabValues.ACCOUNT, section: 'connections' }
+        ? { tab: SettingsTabValues.INTEGRATIONS, section: 'integrations' }
         : { tab: SettingsTabValues.MEMORIES },
     );
   }, [connections, openSettings]);

@@ -305,6 +305,25 @@ it.each(['tenantId', 'author', 'source', 'sourceMetadata', 'user', 'permissions'
     expect(await inTenant(() => db.getSkillById(skillId))).toMatchObject({ version: 1 });
   },
 );
+it('refuses learning from a skill manager who is not the skill author', async () => {
+  canManage = true;
+  const { skill } = await inTenant(() =>
+    db.createSkill({
+      name: 'someone-elses',
+      description: 'A skill authored by another user, managed here.',
+      body: 'Instructions',
+      author: new Types.ObjectId(),
+      authorName: 'Someone Else',
+      tenantId,
+    }),
+  );
+  const response = await request(app)
+    .patch(`/skills/${skill._id}`)
+    .send({ expectedVersion: 1, learning: 'automatic' });
+  expect(response.status).toBeGreaterThanOrEqual(400);
+  expect(response.status).toBeLessThan(500);
+  expect(await inTenant(() => db.getSkillById(skill._id))).not.toHaveProperty('learning');
+});
 it.each([
   { expectedVersion: 0, body: 'x' },
   { body: 'x' },

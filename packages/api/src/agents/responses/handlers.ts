@@ -5,10 +5,12 @@
  * Events follow the Open Responses spec with proper lifecycle management.
  */
 import type { Response as ServerResponse } from 'express';
+import type { TFile } from 'librechat-data-provider';
 import type {
   Response,
   ResponseAccounting,
   ResponseContext,
+  ResponseError,
   ResponseEvent,
   OutputItem,
   MessageItem,
@@ -779,22 +781,19 @@ export function emitReasoningItemDone(config: StreamHandlerConfig): void {
  * ============================================================================= */
 
 /**
- * Emit error event
+ * Emit response.failed event, the end of a stream whose run failed. The response keeps what the
+ * caller has already received; items that were still open are incomplete.
  */
-export function emitError(
-  config: StreamHandlerConfig,
-  error: { type: string; message: string; code?: string },
-): void {
-  const { res, tracker } = config;
-
+export function emitResponseFailed(config: StreamHandlerConfig, error: ResponseError): void {
+  const { res, context, tracker } = config;
+  tracker.status = 'failed';
+  const reasoning = tracker.currentReasoning?.content?.[tracker.currentReasoningContentIndex];
+  if (reasoning?.type === 'reasoning_text') reasoning.text = tracker.accumulatedReasoningText;
+  for (const item of tracker.items) if (item.status === 'in_progress') item.status = 'incomplete';
   writeEvent(res, {
-    type: 'error',
+    type: 'response.failed',
     sequence_number: tracker.nextSequence(),
-    error: {
-      type: error.type as 'server_error',
-      message: error.message,
-      code: error.code,
-    },
+    response: { ...buildResponse(context, tracker, 'failed'), error },
   });
 }
 
@@ -845,6 +844,39 @@ export interface AttachmentData {
   textFormat?: 'html' | 'text' | null;
   /** Additional metadata */
   [key: string]: unknown;
+}
+
+/** A stored file as a `librechat:attachment` event carries it. */
+export function toAttachmentData(
+  file: Pick<
+    TFile,
+    | 'file_id'
+    | 'filename'
+    | 'type'
+    | 'filepath'
+    | 'width'
+    | 'height'
+    | 'text'
+    | 'textFormat'
+    | 'status'
+    | 'previewError'
+  > & { workspaceChange?: unknown; toolCallId?: string },
+  toolCallId: string | undefined = file.toolCallId,
+): AttachmentData {
+  return {
+    file_id: file.file_id,
+    filename: file.filename,
+    type: file.type,
+    url: file.filepath,
+    width: file.width,
+    height: file.height,
+    tool_call_id: toolCallId,
+    text: file.text ?? null,
+    textFormat: file.textFormat ?? null,
+    status: file.status,
+    previewError: file.previewError,
+    workspaceChange: file.workspaceChange,
+  };
 }
 
 /**

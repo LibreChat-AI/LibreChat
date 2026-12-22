@@ -1,0 +1,100 @@
+{
+  "caller": {
+    "events": [
+      {
+        "data": {
+          "conversation": {
+            "conversationId": "<id:1>",
+            "lastResponseAt": "<time>",
+            "lastResponseMessageId": "<id:3>",
+            "updatedAt": "<time>"
+          },
+          "error": "{\"status\":503,\"code\":\"AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE\",\"error\":\"The agent is configured to use MCP tools, but none are available. Verify that the MCP server is connected and this agent can access its selected tools, then try again.\"}",
+          "generationProtocolVersion": 2
+        },
+        "event": "error"
+      }
+    ],
+    "started": {
+      "body": {
+        "conversationId": "<id:1>",
+        "generationCreatedAt": "<time>",
+        "generationProtocolVersion": 2,
+        "responseMessageId": "<id:4>",
+        "status": "started",
+        "streamId": "<id:1>"
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "status": 200,
+    "type": "text/event-stream"
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": null,
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:3>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "<agent main>",
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [],
+    "messages": [
+      {
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:2>",
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Hand it over",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": true,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "messageId": "<id:3>",
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "AI",
+        "text": "{\"status\":503,\"code\":\"AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE\",\"error\":\"The agent is configured to use MCP tools, but none are available. Verify that the MCP server is connected and this agent can access its selected tools, then try again.\"}",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": []
+  }
+}

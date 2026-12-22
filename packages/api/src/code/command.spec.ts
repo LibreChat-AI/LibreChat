@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { join, win32 } from 'node:path';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises';
@@ -27,6 +28,58 @@ import {
   resolveBashWorkspaceCapabilities,
 } from './command';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from '~/agents/invocation';
+
+/**
+ * Resolves the Bash executable for tests that run real shell commands: honors
+ * `LIBRECHAT_TEST_BASH`, uses `bash` on POSIX, and locates Git Bash on Windows
+ * without falling back to an ambiguous `PATH` lookup that could hit WSL.
+ */
+function resolveTestBash(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (file: string) => boolean = existsSync,
+): string {
+  const override = env.LIBRECHAT_TEST_BASH?.trim();
+  if (override) {
+    if (platform === 'win32' && !exists(override)) {
+      throw new Error(`LIBRECHAT_TEST_BASH points to a missing executable: ${override}`);
+    }
+    return override;
+  }
+  if (platform !== 'win32') {
+    return 'bash';
+  }
+  const candidates: string[] = [];
+  const roots = [
+    env.ProgramFiles ?? env.PROGRAMFILES,
+    env['ProgramFiles(x86)'],
+    env.LOCALAPPDATA ? win32.join(env.LOCALAPPDATA, 'Programs') : undefined,
+  ];
+  for (const root of roots) {
+    if (!root) {
+      continue;
+    }
+    candidates.push(win32.join(root, 'Git', 'bin', 'bash.exe'));
+    candidates.push(win32.join(root, 'Git', 'usr', 'bin', 'bash.exe'));
+  }
+  for (const entry of (env.PATH ?? env.Path ?? '').split(';')) {
+    const dir = entry.trim().replace(/^"|"$/g, '');
+    if (!dir || !exists(win32.join(dir, 'git.exe'))) {
+      continue;
+    }
+    candidates.push(win32.resolve(dir, '..', 'bin', 'bash.exe'));
+    candidates.push(win32.resolve(dir, '..', 'usr', 'bin', 'bash.exe'));
+    candidates.push(win32.join(dir, 'bash.exe'));
+  }
+  for (const candidate of candidates) {
+    if (exists(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    'Git Bash was not found. Install Git for Windows or set LIBRECHAT_TEST_BASH to bash.exe.',
+  );
+}
 
 describe('attached workspace Bash contract', () => {
   test('distinguishes durable workspace files from per-call and operator-managed state', () => {
@@ -612,7 +665,7 @@ describe('createAttachedWorkspaceBashTool', () => {
           const request = JSON.parse(String(init?.body)) as WorkspaceExecuteCommandRequest;
           requests.push(request.workspaceId);
           const cwd = request.workspaceId === 'librechat' ? librechat : agents;
-          const stdout = execFileSync('bash', ['-e', '-c', request.command], {
+          const stdout = execFileSync(resolveTestBash(), ['-e', '-c', request.command], {
             cwd,
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -1215,7 +1268,7 @@ describe('createAttachedWorkspaceBashTool', () => {
       const root = join(directory, 'project');
       await mkdir(join(root, 'child'), { recursive: true });
       const run = (command: string, cwd: string) =>
-        execFileSync(process.env.LIBRECHAT_TEST_BASH ?? 'bash', ['-c', command], {
+        execFileSync(resolveTestBash(), ['-c', command], {
           cwd,
           encoding: 'utf8',
         });
@@ -1247,6 +1300,47 @@ describe('createAttachedWorkspaceBashTool', () => {
     } finally {
       await rm(directory, { recursive: true, force: true, maxRetries: 3 });
     }
+  });
+
+  test('resolves Git Bash on Windows without falling back to WSL bash', () => {
+    expect(resolveTestBash({}, 'linux', () => false)).toBe('bash');
+    expect(resolveTestBash({ LIBRECHAT_TEST_BASH: ' /custom/bash ' }, 'linux', () => false)).toBe(
+      '/custom/bash',
+    );
+    expect(
+      resolveTestBash(
+        { LIBRECHAT_TEST_BASH: 'D:\\Tools\\Git\\bin\\bash.exe' },
+        'win32',
+        (file) => file === 'D:\\Tools\\Git\\bin\\bash.exe',
+      ),
+    ).toBe('D:\\Tools\\Git\\bin\\bash.exe');
+    expect(() =>
+      resolveTestBash({ LIBRECHAT_TEST_BASH: 'D:\\missing\\bash.exe' }, 'win32', () => false),
+    ).toThrow('LIBRECHAT_TEST_BASH points to a missing executable');
+    expect(
+      resolveTestBash(
+        { ProgramFiles: 'C:\\Program Files' },
+        'win32',
+        (file) => file === 'C:\\Program Files\\Git\\bin\\bash.exe',
+      ),
+    ).toBe('C:\\Program Files\\Git\\bin\\bash.exe');
+    expect(
+      resolveTestBash(
+        { PATH: 'C:\\Windows\\System32;D:\\Portable\\Git\\cmd' },
+        'win32',
+        (file) =>
+          file === 'C:\\Windows\\System32\\bash.exe' ||
+          file === 'D:\\Portable\\Git\\cmd\\git.exe' ||
+          file === 'D:\\Portable\\Git\\bin\\bash.exe',
+      ),
+    ).toBe('D:\\Portable\\Git\\bin\\bash.exe');
+    expect(() =>
+      resolveTestBash(
+        { PATH: 'C:\\Windows\\System32' },
+        'win32',
+        (file) => file === 'C:\\Windows\\System32\\bash.exe',
+      ),
+    ).toThrow('LIBRECHAT_TEST_BASH');
   });
 
   test('forwards a bounded per-call execution timeout', async () => {

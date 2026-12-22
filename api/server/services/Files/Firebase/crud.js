@@ -1,5 +1,4 @@
 const axios = require('axios');
-const fetch = require('node-fetch');
 const { logger } = require('@librechat/data-schemas');
 const {
   deleteRagFile,
@@ -7,12 +6,8 @@ const {
   createOwnedBlobFileDeleter,
   extractFirebaseBlobPath,
   getFirebaseStorage,
-  assertRemoteFileURL,
   getSafeErrorMetadata,
   getOutboundTimeoutMs,
-  getRemoteFileFetchMaxBytes,
-  getRemoteFileFetchTimeoutMs,
-  assertRemoteFileContentLength,
 } = require('@librechat/api');
 const { ref, uploadBytes, deleteObject } = require('firebase/storage');
 const { getBufferMetadata } = require('~/server/utils');
@@ -58,11 +53,15 @@ async function deleteFile(basePath, fileName) {
  *                                   should include the file extension.
  * @param {string} [params.basePath='images'] - Optional. The base basePath in Firebase Storage where the file will
  *                                          be stored. Defaults to 'images' if not specified.
+ * @param {(url: string) => Promise<Buffer>} readRemoteFileBuffer - Guarded remote file reader.
  *
  * @returns {Promise<{ bytes: number, type: string, dimensions: Record<string, number>} | null>}
  *          A promise that resolves to the file metadata if the file is successfully saved, or null if there is an error.
  */
-async function saveURLToFirebase({ userId, URL, fileName, basePath = 'images' }) {
+async function saveURLToFirebase(
+  { userId, URL, fileName, basePath = 'images' },
+  readRemoteFileBuffer,
+) {
   const storage = getFirebaseStorage();
   if (!storage) {
     logger.error('Firebase is not initialized. Cannot save file to Firebase Storage.');
@@ -70,19 +69,7 @@ async function saveURLToFirebase({ userId, URL, fileName, basePath = 'images' })
   }
 
   const storageRef = ref(storage, `${basePath}/${userId.toString()}/${fileName}`);
-  const maxBytes = getRemoteFileFetchMaxBytes();
-  const response = await fetch(assertRemoteFileURL(URL), {
-    timeout: getRemoteFileFetchTimeoutMs(),
-    size: maxBytes,
-  });
-  if (!response.ok) {
-    throw new Error(`Failed to fetch URL: ${response.status} ${response.statusText}`);
-  }
-  assertRemoteFileContentLength(response.headers, maxBytes);
-  const buffer = await response.buffer();
-  if (buffer.length > maxBytes) {
-    throw new Error(`Remote file response too large: ${buffer.length} bytes`);
-  }
+  const buffer = await readRemoteFileBuffer(URL);
 
   try {
     await uploadBytes(storageRef, buffer);

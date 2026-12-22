@@ -4,6 +4,7 @@ import supersub from 'remark-supersub';
 import type { Pluggable, PluggableList } from 'unified';
 import type { HighlightOptions, RehypeModules } from '../../react/parts/rehype';
 import { remarkSingleDollarMath } from '../../core/markdown/latex';
+import { rehypeSafeBreaks } from '../../core/markdown/breaks';
 import { remarkApproxTilde } from '../../core/markdown/tilde';
 import { toRehypePlugins } from '../../react/parts/rehype';
 
@@ -12,8 +13,12 @@ import { toRehypePlugins } from '../../react/parts/rehype';
 export const remarkSupersub: Pluggable = supersub as unknown as Pluggable;
 
 /** What every surface parses with: approximate tildes kept out of subscripts, sub and
- *  superscript, and GitHub's tables, strikethrough, task lists and autolinks. */
-export const BASE_REMARK: PluggableList = [remarkApproxTilde, remarkSupersub, remarkGfm];
+ *  superscript, and GitHub's tables, double-tilde strikethrough, task lists and autolinks. */
+export const BASE_REMARK: PluggableList = [
+  remarkApproxTilde,
+  remarkSupersub,
+  [remarkGfm, { singleTilde: false }],
+];
 
 /** The base plugins with math in its unambiguous delimiters: `$$`, `\(...\)` and `\[...\]`. */
 export const MATH_REMARK: PluggableList = [
@@ -22,15 +27,16 @@ export const MATH_REMARK: PluggableList = [
 ];
 
 /**
- * The math and highlighting plugins as `react-markdown` takes them, or none until they have
- * loaded. Both are typed against the `unified` they were published with; this is the one place
- * their list meets the processor that runs them.
+ * Convert bare breaks before math and highlighting expand the tree. The lazy plugins are
+ * typed against the versions of `unified` they shipped with, so adapt the list here.
  */
 export function rehypeList(
   modules: RehypeModules | null,
   highlight?: HighlightOptions,
 ): PluggableList {
-  return toRehypePlugins(modules, highlight) as unknown as PluggableList;
+  const plugins = toRehypePlugins(modules, highlight) as unknown as PluggableList;
+  plugins.unshift(rehypeSafeBreaks);
+  return plugins;
 }
 
 /**

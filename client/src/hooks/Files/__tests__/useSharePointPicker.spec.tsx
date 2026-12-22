@@ -18,16 +18,11 @@ import useSharePointPicker from '../useSharePointPicker';
 
 const configured = {
   sharePointFilePickerEnabled: true,
+  openidReuseTokens: true,
   sharePointBaseUrl: 'https://contoso.sharepoint.example' as string | undefined,
   sharePointPickerSharePointScope: 'https://contoso.sharepoint.example/.default',
 };
-const mockShowToast = jest.fn();
 let mockConfig = configured;
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: mockShowToast }),
-}));
 
 /** The built package exports `dataService` as a frozen namespace; a plain copy can be spied on. */
 jest.mock('librechat-data-provider', () => {
@@ -150,6 +145,12 @@ function connect(
   });
   return {
     sent,
+    /** Sends the host a notification, such as `page-loaded`. */
+    notify(notification: string) {
+      handlers.forEach((handler) =>
+        handler({ data: { type: 'notification', data: { notification } } } as MessageEvent),
+      );
+    },
     /** Sends the host `authenticate` and resolves with the host's answer to it. */
     async authenticate(id: string): Promise<Message> {
       handlers.forEach((handler) =>
@@ -183,6 +184,18 @@ describe('useSharePointPicker token', () => {
     expect(answer.data).toEqual({ result: 'token', token: 'token-3' });
   });
 
+  it('shows the picker once it reports its page loaded', async () => {
+    const page = await loadPage();
+    await open(page);
+    const { frame, channelId } = await pickerForm(page);
+    const picker = connect(frame, channelId);
+    expect(page.result.current.status).toBe('loading');
+
+    act(() => picker.notify('page-loaded'));
+
+    expect(page.result.current.status).toBe('ready');
+  });
+
   it('ignores a port from a frame that navigated away from the configured SharePoint origin', async () => {
     const page = await loadPage();
     await open(page);
@@ -200,9 +213,7 @@ describe('useSharePointPicker token', () => {
     await open(page);
 
     expect(page.container.querySelector('iframe')).toBeNull();
-    expect(mockShowToast).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'error', message: expect.stringContaining('SharePoint') }),
-    );
+    expect(page.result.current.status).toBe('error');
   });
 
   it('opens on the next attempt once the server can issue a token again', async () => {

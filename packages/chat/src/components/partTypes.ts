@@ -39,14 +39,21 @@ export type ToolRenderProps = PartRenderProps<ToolCallPart> & {
   toolCallId: string | undefined;
   /** The host's body for this tool's expanded card, from `PartRenderers.toolInfo`. */
   info?: ToolInfo;
+  /** Finds that body where no name in `toolInfo` did, from `PartRenderers.matchToolInfo`. */
+  matchInfo?: ToolInfoMatcher;
 };
 
 /** What a tool card's expanded body draws: the call's arguments and its result. */
 export type ToolInfoProps = {
+  /** The tool's full name, as in the message: with the server's suffix for an MCP tool. */
   name: string;
   /** The arguments as JSON text, as the card's own parameters view reads them. */
   args: string;
   output?: string | null;
+  /** The name without its server. The package's tool card always gives it. */
+  functionName?: string;
+  /** The MCP server or the action's domain the tool belongs to, when it has one. */
+  domain?: string;
 };
 
 /**
@@ -55,6 +62,16 @@ export type ToolInfoProps = {
  * renders, or its state resets.
  */
 export type ToolInfo = ComponentType<ToolInfoProps>;
+
+/** What a tool is called and where it comes from, for choosing its body. */
+export type ToolInfoMatch = Required<Pick<ToolInfoProps, 'name' | 'functionName'>> &
+  Pick<ToolInfoProps, 'domain'>;
+
+/**
+ * Picks the body for a tool by what its name alone does not say, such as its server. It runs
+ * while the card renders, so return the same component each time, made outside of it.
+ */
+export type ToolInfoMatcher = (tool: ToolInfoMatch) => ToolInfo | undefined;
 
 /** Draws one agent tool call. */
 export type ToolRenderer = (props: ToolRenderProps) => ReactNode;
@@ -76,11 +93,14 @@ export type PartRenderers = {
   /** Agent tool calls no other entry claims. */
   defaultTool: ToolRenderer;
   /**
-   * Bodies for the package's tool card by tool name. The card keeps its header, status, expand
+   * Bodies for the package's tool card by the tool's full name, which for an MCP tool ends in
+   * its server: `run_query_mcp_warehouse`. The card keeps its header, status, expand
    * and attachments and draws this in place of its parameters and output. A tool with an entry
    * in `tools` draws that card instead.
    */
   toolInfo?: Record<string, ToolInfo>;
+  /** Bodies for the tools `toolInfo` does not name, such as every tool of one server. */
+  matchToolInfo?: ToolInfoMatcher;
   /** Wraps every agent tool call's card, for state shared by all of them. */
   wrapTool?: (card: ReactNode, props: ToolRenderProps) => ReactNode;
 };

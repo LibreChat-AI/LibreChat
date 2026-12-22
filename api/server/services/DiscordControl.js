@@ -102,6 +102,7 @@ const work = createDiscordExecutionRuntime({
     job: GenerationJobManager.getJob.bind(GenerationJobManager),
     stop: GenerationJobManager.abortJob.bind(GenerationJobManager),
     message: db.getMessage,
+    messages: db.getMessages,
   },
   consent,
   bindings,

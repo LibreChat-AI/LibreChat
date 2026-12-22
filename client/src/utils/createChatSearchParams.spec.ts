@@ -1,6 +1,26 @@
 import { EModelEndpoint, Constants } from 'librechat-data-provider';
 import type { TConversation, TPreset } from 'librechat-data-provider';
-import createChatSearchParams from './createChatSearchParams';
+import createChatSearchParams, { processValidSettings } from './createChatSearchParams';
+
+describe('processValidSettings', () => {
+  it('preserves string settings that look like numbers or booleans', () => {
+    const settings = processValidSettings({
+      model: '123',
+      promptPrefix: 'true',
+      spec: '001',
+      temperature: '0.7',
+      resendFiles: 'false',
+    });
+
+    expect(settings).toEqual({
+      model: '123',
+      promptPrefix: 'true',
+      spec: '001',
+      temperature: 0.7,
+      resendFiles: false,
+    });
+  });
+});
 
 describe('createChatSearchParams', () => {
   describe('conversation inputs', () => {

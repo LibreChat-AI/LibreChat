@@ -1,0 +1,234 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "It said one",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<time>",
+        "id": "<completion:1>",
+        "model": "<agent main>",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 504,
+          "primary": {
+            "completion_tokens": 504,
+            "prompt_tokens": 3504,
+            "total_tokens": 4008
+          },
+          "prompt_tokens": 3504,
+          "subagent": {
+            "completion_tokens": 0,
+            "prompt_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 4008
+        }
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {},
+      "method": "tools/call",
+      "server": "plain",
+      "tool": "echo"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hand it over",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["lc_transfer_to_<agent child>"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Multi-Agent Workflow\nYou are \"Golden child\", transferred from \"Golden main\".\nExecute only tasks relevant to your role. Routing is already handled if requested, unless you can route further.",
+          "role": "system"
+        },
+        {
+          "content": "Hand it over",
+          "role": "user"
+        }
+      ],
+      "model": "golden-child",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1201,
+        "output": 201
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Multi-Agent Workflow\nYou are \"Golden child\", transferred from \"Golden main\".\nExecute only tasks relevant to your role. Routing is already handled if requested, unless you can route further.",
+          "role": "system"
+        },
+        {
+          "content": "Hand it over",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\",\"run_in_background\":true}",
+                "name": "echo_mcp_plain"
+              },
+              "id": "call_golden_201_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "plain echo one",
+          "name": "echo_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_201_1"
+        }
+      ],
+      "model": "golden-child",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1202,
+        "output": 202
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 3504,
+        "keyId": "<object:1>",
+        "outputTokens": 504,
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -1201,
+        "tokenType": "prompt",
+        "tokenValue": -7206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -1202,
+        "tokenType": "prompt",
+        "tokenValue": -7212,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -201,
+        "tokenType": "completion",
+        "tokenValue": -1206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -202,
+        "tokenType": "completion",
+        "tokenValue": -1212,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

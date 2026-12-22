@@ -15,7 +15,11 @@ import type { ChatFormValues } from '~/common';
 import { ChatContext, ChatFormProvider } from '~/Providers';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
+import { stubRequests } from 'test/requests';
 import ChatForm from '../ChatForm';
+
+/** This harness has no message cache, which the usage indicator reads. */
+stubRequests({ interface: { contextUsage: false }, modelSpecs: { list: [] } });
 
 jest.mock('~/hooks/Agents/useCodeApprovalMode', () => ({
   __esModule: true,

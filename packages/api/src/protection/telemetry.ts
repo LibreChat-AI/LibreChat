@@ -5,6 +5,7 @@ import { decideDestinationWrite, destinationPolicyVersion } from 'librechat-data
 import { getProtectedTelemetryScope, withProtectedTelemetryScope } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
+import { runWithRequestSpan } from '~/telemetry/middleware';
 
 function hasChatProtection(app?: AppConfig): boolean {
   return (
@@ -173,10 +174,11 @@ export function protectChatTelemetry(
           if (existing != null || hasChatProtection(req.config)) {
             return proceed();
           }
-          const ordinary = isChatTelemetryCandidate(req.method, req.originalUrl)
-            ? unsuppressTracing(active)
-            : active;
-          return withProtectedTelemetryScope(undefined, () => context.with(ordinary, proceed));
+          return withProtectedTelemetryScope(undefined, () =>
+            isChatTelemetryCandidate(req.method, req.originalUrl)
+              ? runWithRequestSpan(req, res, unsuppressTracing(active), proceed)
+              : context.with(active, proceed),
+          );
         }),
       ),
     );

@@ -271,6 +271,10 @@ test.describe('chat media loading, scroll lock, and lightbox pan/zoom', () => {
 
       // Plain external small badge is not falsely stretched
       const badgeImg = messagesView(page).getByRole('img', { name: 'Small external badge' });
+      await expect(badgeImg).toHaveCount(0);
+      await messagesView(page)
+        .getByRole('button', { name: /Small external badge/ })
+        .click();
       await expect
         .poll(() =>
           badgeImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 160),

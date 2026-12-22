@@ -207,7 +207,13 @@ export function isMCPServerReadyForAgent(
   );
 }
 
-/** Both the menu slot and the icon use the same actionable state. */
+/**
+ * Both the menu slot and the icon use the same actionable state.
+ *
+ * One slot holds one action, and for a server with user variables that is Configure even when
+ * it is not connected: the dialog it opens holds the saved credentials and can also connect,
+ * while a plain Connect would only retry a value the server may have rejected.
+ */
 export function getMCPServerAction({
   serverStatus,
   view,
@@ -219,10 +225,9 @@ export function getMCPServerAction({
   if (isInitializing || connectionState === 'connecting') {
     return canCancel ? 'cancel' : undefined;
   }
+  if (hasCustomUserVars) return 'configure';
   const requestScoped = view?.requestScoped ?? serverStatus?.requestScoped;
-  if (connectionState === 'connected' || requestScoped) {
-    return hasCustomUserVars ? 'configure' : undefined;
-  }
+  if (requestScoped) return;
   if (connectionState === 'disconnected' || connectionState === 'error') return 'connect';
 }
 
@@ -233,4 +238,32 @@ export function shouldShowActionButton(statusIconProps?: MCPServerStatusIconProp
 /** True when clipped text overflows its box either horizontally (`truncate`) or vertically (`line-clamp-*`). */
 export function isTextTruncated(element: HTMLElement): boolean {
   return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
+}
+
+const serverNameCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * Compares two MCP servers by displayed name (case-insensitive, natural numeric
+ * order), breaking ties deterministically by server key.
+ */
+export function compareMCPServerNames(
+  aName: string,
+  aKey: string,
+  bName: string,
+  bKey: string,
+): number {
+  return serverNameCollator.compare(aName, bName) || compareCodeUnits(aKey, bKey);
 }

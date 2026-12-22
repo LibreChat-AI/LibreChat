@@ -1,5 +1,6 @@
 import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
+import { MessageSquare } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   useQueries,
@@ -9,11 +10,13 @@ import {
   useInfiniteQuery,
 } from '@tanstack/react-query';
 import {
+  EmptyState,
   Alert,
   Button,
   InfoHoverCard,
   OGDialog,
   OGDialogTemplate,
+  OGDialogFooter,
   Label,
   labelVariants,
 } from '@librechat/client';
@@ -26,11 +29,13 @@ import type { ReactNode, RefObject } from 'react';
 import type { Tone } from './Icon';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useGetAgentsConfig, useLocalize } from '~/hooks';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import Icon, { appImage, serverImage } from './Icon';
 import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
+import LinkAccount from '../links/LinkAccount';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
@@ -39,14 +44,20 @@ import Reveal from './Reveal';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 
-export default function DiscordSettings() {
+export default function DiscordSettings({ showLink = true }: { showLink?: boolean }) {
   const { agentsConfig } = useGetAgentsConfig();
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
-  const { query, principal, available, hasApplications } = useDiscordApplications();
-  if (!available || (!discordEnabled && !hasApplications)) return null;
+  const { query, principal, available, mayHaveApplications } = useDiscordApplications();
+  if (!available || (!discordEnabled && !mayHaveApplications)) return null;
   return (
-    <Management key={principal} query={query} principal={principal} enabled={discordEnabled} />
+    <Management
+      showLink={showLink}
+      key={principal}
+      query={query}
+      principal={principal}
+      enabled={discordEnabled}
+    />
   );
 }
 
@@ -148,10 +159,12 @@ type Opened<T> = { value: T; open: boolean };
 const shut = <T,>(item: Opened<T> | null) => (item ? { ...item, open: false } : null);
 
 function Management({
+  showLink,
   query,
   principal,
   enabled,
 }: {
+  showLink: boolean;
   query: ReturnType<typeof useDiscordApplications>['query'];
   principal: string;
   enabled: boolean;
@@ -163,6 +176,7 @@ function Management({
   const list = useRef<HTMLDivElement>(null);
   const bot = useRef<HTMLDivElement>(null);
   const confirmationId = useId();
+  const deletionId = useId();
   const formId = useId();
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const registering = useIsMutating({ mutationKey: [MutationKeys.discordRegister, principal] }) > 0;
@@ -171,6 +185,7 @@ function Management({
   const [managing, setManaging] = useState<Opened<string> | null>(null);
   const [form, setForm] = useState<Opened<DiscordApplicationSummary | 'new'> | null>(null);
   const [removing, setRemoving] = useState<Opened<DiscordGuildSummary> | null>(null);
+  const [deleting, setDeleting] = useState<Opened<DiscordApplicationSummary> | null>(null);
   /** Focuses the control that opened a dialog, else the title of the dialog now in front. */
   const restore = (id: string) => {
     const target = document.getElementById(id);
@@ -184,6 +199,7 @@ function Management({
     setManaging(shut);
     setForm(shut);
     setRemoving(shut);
+    setDeleting(shut);
   }, []);
   const applications = useMemo(
     () => query.data?.pages.flatMap((page) => page.applications) ?? [],
@@ -257,19 +273,40 @@ function Management({
       setRemoving(shut);
     },
   });
+  const removal = useMutation({
+    mutationKey: [MutationKeys.discordRemove, principal],
+    mutationFn: (app: DiscordApplicationSummary) =>
+      dataService.removeDiscordApplication(app.applicationId, app.revision),
+    onError: async (error) => {
+      if (!axios.isAxiosError(error) || error.response?.status !== 409) return;
+      setConflict(true);
+      await refresh();
+      home();
+    },
+    onSuccess: async () => {
+      // Back to the list first, so the app leaving it is not read as a conflict.
+      home();
+      await Promise.all([
+        refresh(),
+        client.invalidateQueries([QueryKeys.discordAgentBindings, principal]),
+      ]);
+    },
+  });
   const servers = useMemo(
     () => guilds.data?.pages.flatMap((page) => page.guilds) ?? [],
     [guilds.data],
   );
-  const busy = saving || registering || disconnect.isLoading;
+  const busy = saving || registering || disconnect.isLoading || removal.isLoading;
   const close = (next: boolean) => {
     if (!next && busy) return;
     if (next) {
       setManaging(null);
       setForm(null);
       setRemoving(null);
+      setDeleting(null);
       setConflict(false);
       disconnect.reset();
+      removal.reset();
     }
     setPhase(next ? 'open' : 'closing');
   };
@@ -382,7 +419,7 @@ function Management({
   const formOpen = form?.open === true && enabled && !staleForm;
   let top: 'list' | 'bot' | 'form' | 'confirm' = 'list';
   if (formOpen) top = 'form';
-  else if (removing?.open) top = 'confirm';
+  else if (removing?.open || deleting?.open) top = 'confirm';
   else if (managing?.open) top = 'bot';
 
   let credentials: ReactNode = null;
@@ -422,7 +459,7 @@ function Management({
             }}
           />
           {query.isSuccess && (
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <OGDialogFooter className="items-center">
               <Button
                 type="button"
                 variant="outline"
@@ -434,7 +471,7 @@ function Management({
               <Button type="submit" form={formId} variant="submit" disabled={saving || !dirty}>
                 {localize('com_ui_save')}
               </Button>
-            </div>
+            </OGDialogFooter>
           )}
         </div>
       </Layer>
@@ -489,6 +526,58 @@ function Management({
               disabled={!valid || guilds.isFetching || disconnect.isLoading}
               onClick={() => {
                 if (valid && !guilds.isFetching) disconnect.mutate(current);
+              }}
+            >
+              {localize('com_ui_confirm')}
+            </Button>
+          </div>
+        </div>
+      </Layer>
+    );
+  }
+  let deletion: ReactNode = null;
+  if (deleting) {
+    const app = deleting.value;
+    const name = app.name || app.applicationId;
+    const current = applications.find((item) => item.applicationId === app.applicationId);
+    const valid = query.isSuccess && current?.revision === app.revision;
+    deletion = (
+      <Layer
+        open={deleting.open}
+        title={localize('com_ui_discord_remove_named', { 0: name })}
+        busy={busy}
+        confirm
+        failure={top === 'confirm' && failure}
+        onClose={() => setDeleting(shut)}
+        onRestore={() => restore('discord-remove-' + app.applicationId)}
+      >
+        <div className="flex flex-col gap-6">
+          <div className="flex flex-col gap-4">
+            <p id={deletionId} className="text-text-secondary text-sm text-pretty">
+              {localize('com_ui_discord_remove_explain')}
+            </p>
+            {removal.isError && (
+              <Alert variant="error">{localize('com_ui_discord_remove_error')}</Alert>
+            )}
+          </div>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <Button
+              data-autofocus
+              aria-describedby={deletionId}
+              type="button"
+              variant="outline"
+              disabled={removal.isLoading}
+              onClick={() => setDeleting(shut)}
+            >
+              {localize('com_ui_cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              aria-describedby={deletionId}
+              disabled={!valid || query.isFetching || removal.isLoading}
+              onClick={() => {
+                if (valid && !query.isFetching) removal.mutate(current);
               }}
             >
               {localize('com_ui_confirm')}
@@ -602,9 +691,26 @@ function Management({
               </Button>
             )}
           </section>
+          <div className="flex justify-end">
+            <Button
+              id={'discord-remove-' + managed.applicationId}
+              type="button"
+              variant="destructive"
+              disabled={registering}
+              aria-label={localize('com_ui_discord_remove_named', { 0: name })}
+              onClick={() => {
+                // A failure belongs to the app it happened on, not the next one opened.
+                removal.reset();
+                setDeleting({ value: managed, open: true });
+              }}
+            >
+              {localize('com_ui_discord_remove_app')}
+            </Button>
+          </div>
         </div>
         {form?.value !== 'new' && credentials}
         {removing?.value && fromBot && confirmation}
+        {deletion}
       </Layer>
     );
   }
@@ -618,16 +724,11 @@ function Management({
       <div className="flex flex-col gap-6">
         {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
         {applications.length === 0 && !query.hasNextPage && (
-          <div className="flex flex-col gap-1">
-            <p className="text-text-primary text-sm font-medium">
-              {localize('com_ui_discord_empty')}
-            </p>
-            {enabled && (
-              <p className="text-text-secondary text-sm text-pretty">
-                {localize('com_ui_discord_step_app_help')}
-              </p>
-            )}
-          </div>
+          <EmptyState
+            icon={MessageSquare}
+            title={localize('com_ui_discord_empty')}
+            description={enabled ? localize('com_ui_discord_step_app_help') : undefined}
+          />
         )}
         {applications.length > 0 && (
           <ul aria-label={localize('com_ui_discord_applications')} className="flex flex-col gap-4">
@@ -682,7 +783,7 @@ function Management({
           </Button>
         )}
         {enabled && (
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <OGDialogFooter className="items-center">
             <Button
               id="discord-add-app"
               type="button"
@@ -692,30 +793,29 @@ function Management({
             >
               {localize('com_ui_discord_add_app')}
             </Button>
-          </div>
+          </OGDialogFooter>
         )}
       </div>
     );
   }
   return (
-    <section
-      className="flex items-center gap-3 py-1"
-      aria-label={localize('com_ui_discord_applications')}
-    >
-      <ProviderIcon provider="discord" />
-      <div className="min-w-0 flex-1">
-        <h3 className="text-text-primary text-sm font-medium">{localize('com_ui_discord_name')}</h3>
-        <p className="text-text-secondary mt-0.5 text-xs">{summary}</p>
-      </div>
-      <Button
-        ref={manage}
-        type="button"
-        variant="outline"
-        aria-label={localize('com_ui_discord_manage_apps')}
-        onClick={() => close(true)}
+    <section className="py-1" aria-label={localize('com_ui_discord_applications')}>
+      <SettingsRow
+        heading="h3"
+        icon={<ProviderIcon provider="discord" />}
+        label={localize('com_ui_discord_name')}
+        description={summary}
       >
-        {localize('com_ui_manage')}
-      </Button>
+        <Button
+          ref={manage}
+          type="button"
+          variant="outline"
+          aria-label={localize('com_ui_discord_manage_apps')}
+          onClick={() => close(true)}
+        >
+          {localize('com_ui_manage')}
+        </Button>
+      </SettingsRow>
       <OGDialog open={phase === 'open'} onOpenChange={close}>
         <OGDialogTemplate
           ref={list}
@@ -743,6 +843,7 @@ function Management({
           }}
           main={
             <>
+              {showLink && top === 'list' && enabled && <LinkAccount provider="discord" />}
               {top === 'list' && failure}
               {content}
               {botDialog}

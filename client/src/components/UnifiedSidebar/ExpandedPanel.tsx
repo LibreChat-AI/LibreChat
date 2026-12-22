@@ -1,18 +1,17 @@
 import { memo, useCallback, useMemo, Suspense } from 'react';
 import { useAtomValue } from 'jotai';
-import { SquarePen } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { EModelEndpoint } from 'librechat-data-provider';
-import { Skeleton, Sidebar, Button, TooltipAnchor, pxToRem } from '@librechat/client';
+import { Button, Sidebar, pxToRem, Skeleton, SectionIcons, TooltipAnchor } from '@librechat/client';
 import type { CSSProperties, MouseEvent } from 'react';
 import type { NavLink } from '~/common';
+import { useAskBeforePanelSwitch, leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { COLLAPSED_WIDTH, LABELED_WIDTH, TRANSITION_MS, EASING } from './constants';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import { useActivePanel, resolveActivePanel, DEFAULT_PANEL } from '~/Providers';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
-import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { useRailReadiness } from '~/hooks/Nav/useSidebarReadiness';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
@@ -25,7 +24,7 @@ import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 import './navigation.css';
-import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
+import { INSIGHTS_PATH, MARKETPLACE_PATH, isPagePath } from '~/components/Workspace/paths';
 import { workspacePanel } from '~/components/Workspace/presentation';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
@@ -83,7 +82,7 @@ const NewChatButton = memo(function NewChatButton({
             aria-keyshortcuts={ariaKey}
             onClick={onNewChat}
           >
-            <SidebarIcon icon={SquarePen} className="h-5 w-5 shrink-0" />
+            <SidebarIcon icon={SectionIcons.newChat} className="h-5 w-5 shrink-0" />
             <span data-sidebar-navigation-label="" aria-hidden={!showLabels}>
               {localize('com_ui_new_chat')}
             </span>
@@ -117,6 +116,7 @@ const NavIconButton = memo(function NavIconButton({
 }) {
   const localize = useLocalize();
   const tooltipSide = inlineSide(useDirection(), 'end');
+  const askBeforeSwitch = useAskBeforePanelSwitch();
 
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -129,16 +129,31 @@ const NavIconButton = memo(function NavIconButton({
         onCollapse?.();
         return;
       }
-      if (!isActive) {
+      const open = () => {
         setActive(link.id);
-      }
-      if (!expanded) {
-        onExpand?.();
+        if (!expanded) {
+          onExpand?.();
+        } else {
+          onLeaveInsights?.();
+        }
+      };
+      if (isActive) {
+        open();
       } else {
-        onLeaveInsights?.();
+        askBeforeSwitch(open);
       }
     },
-    [link, isActive, setActive, expanded, onExpand, onCollapse, onNavigate, onLeaveInsights],
+    [
+      link,
+      isActive,
+      setActive,
+      expanded,
+      onExpand,
+      onCollapse,
+      onNavigate,
+      onLeaveInsights,
+      askBeforeSwitch,
+    ],
   );
 
   const button = (
@@ -197,6 +212,8 @@ function ExpandedPanel({
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
+  /** The marketplace entry marks itself there, so no panel entry is current alongside it. */
+  const isMarketplaceRoute = isPagePath(location.pathname, MARKETPLACE_PATH);
   const hasAgentsLink = links.some((link) => link.id === EModelEndpoint.agents);
   const hasParametersLink = links.some((link) => link.id === 'parameters');
   const hasMcpLink = links.some((link) => link.id === 'mcp-builder');
@@ -268,6 +285,7 @@ function ExpandedPanel({
 
   return (
     <div
+      data-icon-motion-scope="sidebar"
       data-sidebar-labels={showLabels}
       data-sidebar-transition={animateLayout ? undefined : 'none'}
       className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 pb-2"
@@ -306,9 +324,13 @@ function ExpandedPanel({
               <NavIconButton
                 key={link.id}
                 link={link}
-                /* On the Insights page its row is the active one; elsewhere the open panel's
-                   row is, the Insights panel included. */
-                isActive={isInsightsRoute ? link.id === 'insights' : link.id === selectedPanel}
+                /* On the Insights page its row is the active one, and on a marketplace page none
+                   is; elsewhere the open panel's row is, the Insights panel included. */
+                isActive={
+                  isInsightsRoute
+                    ? link.id === 'insights'
+                    : !isMarketplaceRoute && link.id === selectedPanel
+                }
                 expanded={expanded ?? true}
                 setActive={setActive}
                 onExpand={onExpand}

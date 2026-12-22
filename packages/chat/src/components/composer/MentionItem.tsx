@@ -13,6 +13,10 @@ export interface MentionItemProps {
   style?: React.CSSProperties;
   /** `option` makes the row a listbox option the popover's input points at, out of the tab order. */
   role?: 'option';
+  /** The element's id, where several lists may be on the page. */
+  id?: string;
+  /** Leaves out the trailing mark, and the place of an icon there is none of. */
+  plain?: boolean;
 }
 
 export default function MentionItem({
@@ -25,6 +29,8 @@ export default function MentionItem({
   style,
   role,
   type = 'mention',
+  id = `${type}-item-${index}`,
+  plain = false,
 }: MentionItemProps): React.JSX.Element {
   return (
     <button
@@ -34,7 +40,7 @@ export default function MentionItem({
       aria-selected={role === 'option' ? isActive === true : undefined}
       tabIndex={role === 'option' ? -1 : index}
       onClick={onClick}
-      id={`${type}-item-${index}`}
+      id={id}
       className="w-full touch-manipulation"
     >
       <div
@@ -43,7 +49,9 @@ export default function MentionItem({
           isActive === true ? 'bg-surface-active' : 'bg-transparent',
         )}
       >
-        <div className="flex h-5 w-5 shrink-0 items-center justify-center">{icon}</div>
+        {(!plain || icon != null) && (
+          <div className="flex h-5 w-5 shrink-0 items-center justify-center">{icon}</div>
+        )}
         <div className="flex min-w-0 grow items-center justify-between">
           <div className="truncate">
             <span className="font-medium">{name}</span>
@@ -51,7 +59,7 @@ export default function MentionItem({
               <span className="text-text-tertiary ms-2 text-sm font-light">{description}</span>
             ) : null}
           </div>
-          <Clock4 size={16} className="ms-2 shrink-0" />
+          {!plain && <Clock4 size={16} className="ms-2 shrink-0" />}
         </div>
       </div>
     </button>

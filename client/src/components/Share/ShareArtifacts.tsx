@@ -10,9 +10,9 @@ import { artifactsUndocked } from '~/components/Artifacts/state';
 import { ArtifactsProvider, EditorProvider } from '~/Providers';
 import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import useDocumentDirection from '~/hooks/useDocumentDirection';
-import { useGetSharedStartupConfig } from '~/data-provider';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { isCodeOnlyArtifact } from '~/utils/artifacts';
+import { useSharedViewConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { useShareContext } from '~/Providers';
 import { getLatestText } from '~/utils';
@@ -71,12 +71,10 @@ export function ShareArtifactsContainer({
    * the last real identity through that loading transition. */
   useArtifactsRegistryLifetime(conversationId);
 
-  const { shareId } = useShareContext();
-  const { data: sharedStartupConfig, isSuccess: hasSharedConfig } = useGetSharedStartupConfig(
-    shareId,
-    {
-      enabled: typeof shareId === 'string' && shareId !== '',
-    },
+  const share = useShareContext();
+  const { data: sharedStartupConfig, isSuccess: hasSharedConfig } = useSharedViewConfig(
+    share,
+    Boolean(share.shareId),
   );
   /* An absent field reads as enabled, which is the default and today's pane,
    * but only once the config has answered: offering the control while the

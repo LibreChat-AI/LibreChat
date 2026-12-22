@@ -18,7 +18,13 @@ function Tray({ conversation, ...props }: TrayProps) {
     conversation,
   });
 
-  return <ComposerTray {...props} abortUpload={abortUpload} />;
+  return (
+    <ComposerTray
+      {...props}
+      abortUpload={abortUpload}
+      resetKey={conversation?.conversationId ?? undefined}
+    />
+  );
 }
 
 export default memo(Tray);

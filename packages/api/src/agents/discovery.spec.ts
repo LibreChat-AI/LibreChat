@@ -1,13 +1,7 @@
 import { Types } from 'mongoose';
-import {
-  ResourceType,
-  ErrorTypes,
-  EModelEndpoint,
-  MAX_SUBAGENT_GRAPH_NODES,
-} from 'librechat-data-provider';
+import { ResourceType, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { Agent, GraphEdge } from 'librechat-data-provider';
 import type { Response } from 'express';
-import type { GraphSubagentHostConfig } from './discovery';
 import type { InitializedAgent } from './initialize';
 import type { ServerRequest } from '~/types';
 import { modelSpecAgentId } from './specs';
@@ -31,8 +25,7 @@ jest.mock('./validation', () => ({
   validateAgentModel: (...args: unknown[]) => mockValidateAgentModel(...args),
 }));
 
-import { discoverConnectedAgents, resolveSubagentGraphs } from './discovery';
-import { getResumeAgentSnapshot } from './hitl/inspection';
+import { discoverConnectedAgents } from './discovery';
 
 const makeReq = (userId = 'u1', role = 'USER'): ServerRequest =>
   ({
@@ -82,7 +75,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent: jest.fn(),
         checkPermission: jest.fn(),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -118,7 +111,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
         onAgentInitialized,
       },
@@ -149,7 +142,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent: jest.fn(async () => makeAgent('B', [])),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -181,7 +174,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent: jest.fn(async ({ id }: { id: string }) => agents[id] ?? null),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -221,7 +214,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
         onAgentSkipped,
       },
@@ -263,7 +256,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -294,7 +287,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -332,7 +325,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -366,7 +359,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent,
           checkPermission,
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       );
@@ -398,7 +391,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -433,7 +426,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -467,7 +460,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -500,7 +493,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -529,7 +522,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -574,7 +567,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -616,7 +609,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -662,7 +655,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -705,7 +698,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -755,7 +748,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -818,7 +811,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -861,7 +854,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -909,7 +902,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -969,7 +962,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1010,7 +1003,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1056,7 +1049,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1092,7 +1085,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1126,7 +1119,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1162,7 +1155,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1202,7 +1195,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1233,7 +1226,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1271,7 +1264,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1305,7 +1298,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1339,7 +1332,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent,
           checkPermission,
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -1375,7 +1368,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
           checkPermission: jest.fn().mockResolvedValue(true),
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -1411,7 +1404,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
           checkPermission: jest.fn().mockResolvedValue(true),
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -1445,7 +1438,7 @@ describe('discoverConnectedAgents', () => {
           {
             getAgent,
             checkPermission,
-            logViolation: jest.fn(),
+            reportViolation: jest.fn(),
             db: {} as never,
           },
         ),
@@ -1475,7 +1468,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent: jest.fn(async () => makeAgent('B', [])),
           checkPermission: jest.fn().mockResolvedValue(true),
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -1517,7 +1510,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent,
           checkPermission,
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       );
@@ -1555,7 +1548,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1563,431 +1556,6 @@ describe('discoverConnectedAgents', () => {
     expect(checkPermission).not.toHaveBeenCalled();
     expect(result.skippedAgentIds.has('B')).toBe(true);
     expect(result.edges).toHaveLength(0);
-  });
-});
-
-describe('resolveSubagentGraphs', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockValidateAgentModel.mockResolvedValue({ isValid: true });
-    mockInitializeAgent.mockImplementation(async ({ agent }: { agent: Agent }) =>
-      makeConfig(agent.id),
-    );
-  });
-
-  it('admits the same 50 graph members behind a discovered handoff as resume preflight', async () => {
-    const edges: GraphEdge[] = [{ from: 'primary', to: 'handoff', edgeType: 'handoff' }];
-    const primaryConfig: GraphSubagentHostConfig = makeConfig('primary', edges);
-    const ids = Array.from({ length: MAX_SUBAGENT_GRAPH_NODES }, (_, index) => `member-${index}`);
-    primaryConfig.subagents = {
-      enabled: false,
-      graphsEnabled: true,
-      graphs: [0, 25].map((start) => {
-        const members = ids.slice(start, start + 25);
-        return {
-          type: `team-${start}`,
-          name: 'Team',
-          description: 'Work',
-          agent_ids: members,
-          entry_agent_id: members[0],
-          result_agent_id: members[members.length - 1],
-          edges: members
-            .slice(1)
-            .map((id, index) => ({ from: members[index], to: id, edgeType: 'direct' as const })),
-        };
-      }),
-    };
-    const getAgent = jest.fn(async ({ id }: { id: string }) => makeAgent(id));
-    const params = {
-      req: makeReq(),
-      res: makeRes(),
-      primaryConfig,
-      allowedProviders: new Set<string>(),
-      getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
-      loadTools: jest.fn(),
-    };
-    const deps = {
-      getAgent,
-      checkPermission: jest.fn().mockResolvedValue(true),
-      logViolation: jest.fn(),
-      db: {} as never,
-    };
-    const discovered = await discoverConnectedAgents(params, deps);
-    const rootConfigs = [primaryConfig, ...discovered.agentConfigs.values()];
-    await resolveSubagentGraphs({ ...params, rootConfigs }, deps);
-    expect(rootConfigs.map(({ id }) => id)).toEqual(['primary', 'handoff']);
-    expect(primaryConfig.subagentGraphConfigs).toHaveLength(2);
-    expect(
-      primaryConfig.subagentGraphConfigs?.flatMap(({ memberConfigs }) =>
-        memberConfigs.map(({ id }) => id),
-      ),
-    ).toEqual(ids);
-    expect(getAgent).toHaveBeenCalledTimes(MAX_SUBAGENT_GRAPH_NODES + 1);
-    getAgent.mockClear();
-    const snapshots = await getResumeAgentSnapshot({
-      primaryAgent: { ...makeAgent('primary', edges), subagents: primaryConfig.subagents },
-      capabilities: ['subagent_graphs'],
-      getAgent,
-      canAccessAgent: async () => true,
-    });
-    expect(new Set(snapshots.map(({ id }) => id))).toEqual(new Set(['primary', 'handoff', ...ids]));
-    expect(getAgent).toHaveBeenCalledTimes(MAX_SUBAGENT_GRAPH_NODES + 1);
-  });
-
-  it('resolves a complete graph team while reusing the primary config', async () => {
-    const primaryConfig = makeConfig('A') as GraphSubagentHostConfig;
-    primaryConfig.userMCPAuthMap = { primary: { token: 'primary-token' } };
-    primaryConfig.subagents = {
-      enabled: true,
-      graphs: [
-        {
-          type: 'team',
-          name: 'Team',
-          description: 'A remote graph team',
-          agent_ids: ['A', 'B'],
-          edges: [{ from: 'A', to: 'B', edgeType: 'direct' }],
-          entry_agent_id: 'A',
-          result_agent_id: 'B',
-        },
-      ],
-    };
-    const getAgent = jest.fn(async ({ id }: { id: string }) => makeAgent(id));
-    const onAgentInitialized = jest.fn();
-    mockInitializeAgent.mockImplementationOnce(async ({ agent }: { agent: Agent }) => ({
-      ...makeConfig(agent.id),
-      userMCPAuthMap: { graph: { token: 'graph-token' } },
-    }));
-
-    const userMCPAuthMap = await resolveSubagentGraphs(
-      {
-        req: makeReq(),
-        res: makeRes(),
-        primaryConfig,
-        rootConfigs: [primaryConfig],
-        allowedProviders: new Set(),
-        getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
-        loadTools: jest.fn(),
-        resourceType: 'remote_agent',
-        statefulSessionsAvailable: true,
-        allowedStatefulCodeEnvironments: ['user'],
-      },
-      {
-        getAgent,
-        checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
-        db: {} as never,
-        onAgentInitialized,
-      },
-    );
-
-    expect(getAgent).toHaveBeenCalledTimes(1);
-    expect(getAgent).toHaveBeenCalledWith({ id: 'B' });
-    expect(mockInitializeAgent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        statefulSessionsAvailable: true,
-        allowedStatefulCodeEnvironments: ['user'],
-      }),
-      expect.anything(),
-    );
-    expect(onAgentInitialized).toHaveBeenCalledWith('B', expect.anything(), expect.anything());
-    expect(primaryConfig.subagentGraphConfigs).toEqual([
-      expect.objectContaining({
-        memberConfigs: [primaryConfig, expect.objectContaining({ id: 'B' })],
-      }),
-    ]);
-    expect(userMCPAuthMap).toEqual({
-      primary: { token: 'primary-token' },
-      graph: { token: 'graph-token' },
-    });
-  });
-
-  it('propagates owning-run cancellation while resolving a graph member', async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const primaryConfig = makeConfig('A') as GraphSubagentHostConfig;
-    primaryConfig.subagents = {
-      enabled: true,
-      graphs: [
-        {
-          type: 'team',
-          name: 'Team',
-          description: 'A remote graph team',
-          agent_ids: ['A', 'B'],
-          edges: [{ from: 'A', to: 'B', edgeType: 'direct' }],
-          entry_agent_id: 'A',
-          result_agent_id: 'B',
-        },
-      ],
-    };
-
-    await expect(
-      resolveSubagentGraphs(
-        {
-          req: makeReq(),
-          res: makeRes(),
-          signal: controller.signal,
-          primaryConfig,
-          rootConfigs: [primaryConfig],
-          allowedProviders: new Set(),
-          getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
-          loadTools: jest.fn(),
-          resourceType: 'remote_agent',
-        },
-        {
-          getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
-          checkPermission: jest.fn().mockResolvedValue(true),
-          logViolation: jest.fn(),
-          db: {} as never,
-        },
-      ),
-    ).rejects.toBe(controller.signal.reason);
-  });
-
-  it('does not charge initialized root members against the graph load budget', async () => {
-    const rootConfigs = Array.from({ length: MAX_SUBAGENT_GRAPH_NODES }, (_, index) => {
-      const config = makeConfig(`root_${index}`) as GraphSubagentHostConfig;
-      config.subagents = {
-        enabled: true,
-        graphs: [
-          {
-            type: `self_team_${index}`,
-            name: `Self team ${index}`,
-            description: 'Reuses an initialized root',
-            agent_ids: [config.id],
-            edges: [],
-            entry_agent_id: config.id,
-            result_agent_id: config.id,
-          },
-        ],
-      };
-      return config;
-    });
-    const finalRoot = rootConfigs[rootConfigs.length - 1];
-    finalRoot.subagents?.graphs?.push({
-      type: 'external_team',
-      name: 'External team',
-      description: 'Still has room for a real member load',
-      agent_ids: ['external_member'],
-      edges: [],
-      entry_agent_id: 'external_member',
-      result_agent_id: 'external_member',
-    });
-    const getAgent = jest.fn(async ({ id }: { id: string }) => makeAgent(id));
-
-    await resolveSubagentGraphs(
-      {
-        req: makeReq(),
-        res: makeRes(),
-        primaryConfig: rootConfigs[0],
-        rootConfigs,
-        allowedProviders: new Set(),
-        getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
-        loadTools: jest.fn(),
-        resourceType: 'remote_agent',
-      },
-      {
-        getAgent,
-        checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
-        db: {} as never,
-      },
-    );
-
-    expect(getAgent).toHaveBeenCalledTimes(1);
-    expect(getAgent).toHaveBeenCalledWith({ id: 'external_member' });
-    expect(finalRoot.subagentGraphConfigs).toHaveLength(2);
-  });
-
-  it('omits the whole graph when a member lacks remote VIEW access', async () => {
-    const primaryConfig = makeConfig('A') as GraphSubagentHostConfig;
-    primaryConfig.subagents = {
-      enabled: true,
-      graphs: [
-        {
-          type: 'team',
-          name: 'Team',
-          description: 'A remote graph team',
-          agent_ids: ['A', 'B'],
-          edges: [{ from: 'A', to: 'B', edgeType: 'direct' }],
-          entry_agent_id: 'A',
-          result_agent_id: 'B',
-        },
-      ],
-    };
-
-    await resolveSubagentGraphs(
-      {
-        req: makeReq(),
-        res: makeRes(),
-        primaryConfig,
-        rootConfigs: [primaryConfig],
-        allowedProviders: new Set(),
-        getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
-        loadTools: jest.fn(),
-        resourceType: 'remote_agent',
-      },
-      {
-        getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
-        checkPermission: jest.fn().mockResolvedValue(false),
-        logViolation: jest.fn(),
-        db: {} as never,
-      },
-    );
-
-    expect(primaryConfig.subagentGraphConfigs).toEqual([]);
-    expect(mockInitializeAgent).not.toHaveBeenCalled();
-  });
-
-  it('caches successful members from an incomplete team for later teams', async () => {
-    const primaryConfig = makeConfig('A') as GraphSubagentHostConfig;
-    primaryConfig.subagents = {
-      enabled: true,
-      graphs: [
-        {
-          type: 'incomplete',
-          name: 'Incomplete team',
-          description: 'Contains a missing member',
-          agent_ids: ['B', 'missing'],
-          edges: [{ from: 'B', to: 'missing', edgeType: 'direct' }],
-          entry_agent_id: 'B',
-          result_agent_id: 'missing',
-        },
-        {
-          type: 'complete',
-          name: 'Complete team',
-          description: 'Reuses the successful member',
-          agent_ids: ['B'],
-          edges: [],
-          entry_agent_id: 'B',
-          result_agent_id: 'B',
-        },
-      ],
-    };
-    const getAgent = jest.fn(async ({ id }: { id: string }) =>
-      id === 'missing' ? null : makeAgent(id),
-    );
-    const onAgentInitialized = jest.fn();
-
-    await resolveSubagentGraphs(
-      {
-        req: makeReq(),
-        res: makeRes(),
-        primaryConfig,
-        rootConfigs: [primaryConfig],
-        allowedProviders: new Set(),
-        getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
-        loadTools: jest.fn(),
-        resourceType: 'remote_agent',
-      },
-      {
-        getAgent,
-        checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
-        db: {} as never,
-        onAgentInitialized,
-      },
-    );
-
-    expect(getAgent).toHaveBeenCalledTimes(2);
-    expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
-    expect(onAgentInitialized).toHaveBeenCalledTimes(1);
-    expect(primaryConfig.subagentGraphConfigs).toEqual([
-      expect.objectContaining({ memberConfigs: [expect.objectContaining({ id: 'B' })] }),
-    ]);
-  });
-
-  it('caches failed members across incomplete teams', async () => {
-    const primaryConfig = makeConfig('A') as GraphSubagentHostConfig;
-    primaryConfig.subagents = {
-      enabled: true,
-      graphs: ['first', 'second'].map((suffix) => ({
-        type: `incomplete_${suffix}`,
-        name: `Incomplete ${suffix}`,
-        description: 'Reuses the same missing member',
-        agent_ids: ['missing'],
-        edges: [],
-        entry_agent_id: 'missing',
-        result_agent_id: 'missing',
-      })),
-    };
-    const getAgent = jest.fn().mockResolvedValue(null);
-    const onAgentSkipped = jest.fn();
-
-    await resolveSubagentGraphs(
-      {
-        req: makeReq(),
-        res: makeRes(),
-        primaryConfig,
-        rootConfigs: [primaryConfig],
-        allowedProviders: new Set(),
-        getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
-        loadTools: jest.fn(),
-        resourceType: 'remote_agent',
-      },
-      {
-        getAgent,
-        checkPermission: jest.fn(),
-        logViolation: jest.fn(),
-        db: {} as never,
-        onAgentSkipped,
-      },
-    );
-
-    expect(getAgent).toHaveBeenCalledTimes(1);
-    expect(onAgentSkipped).toHaveBeenCalledTimes(1);
-    expect(primaryConfig.subagentGraphConfigs).toEqual([]);
-  });
-
-  it('counts distinct failed attempts against the request-wide member limit', async () => {
-    const firstMemberIds = Array.from({ length: 32 }, (_, index) => `missing_first_${index}`);
-    const overflowMemberIds = Array.from({ length: 20 }, (_, index) => `missing_overflow_${index}`);
-    const primaryConfig = makeConfig('A') as GraphSubagentHostConfig;
-    primaryConfig.subagents = {
-      enabled: true,
-      graphs: [
-        {
-          type: 'first_missing_team',
-          name: 'First missing team',
-          description: 'Consumes the attempted-member budget',
-          agent_ids: firstMemberIds,
-          edges: [],
-          entry_agent_id: firstMemberIds[0],
-          result_agent_id: firstMemberIds[firstMemberIds.length - 1],
-        },
-        {
-          type: 'overflow_missing_team',
-          name: 'Overflow missing team',
-          description: 'Must be skipped before member lookup',
-          agent_ids: overflowMemberIds,
-          edges: [],
-          entry_agent_id: overflowMemberIds[0],
-          result_agent_id: overflowMemberIds[overflowMemberIds.length - 1],
-        },
-      ],
-    };
-    const getAgent = jest.fn().mockResolvedValue(null);
-
-    await resolveSubagentGraphs(
-      {
-        req: makeReq(),
-        res: makeRes(),
-        primaryConfig,
-        rootConfigs: [primaryConfig],
-        allowedProviders: new Set(),
-        getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
-        loadTools: jest.fn(),
-        resourceType: 'remote_agent',
-      },
-      {
-        getAgent,
-        checkPermission: jest.fn(),
-        logViolation: jest.fn(),
-        db: {} as never,
-      },
-    );
-
-    expect(getAgent).toHaveBeenCalledTimes(firstMemberIds.length);
-    expect(primaryConfig.subagentGraphConfigs).toEqual([]);
   });
 });
 
@@ -2026,7 +1594,7 @@ describe('model spec handoffs', () => {
   const deps = () => ({
     getAgent: jest.fn(),
     checkPermission: jest.fn(),
-    logViolation: jest.fn(),
+    reportViolation: jest.fn(),
     db: {} as never,
   });
   beforeEach(() => {

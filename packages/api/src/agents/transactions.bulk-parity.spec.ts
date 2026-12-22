@@ -611,8 +611,10 @@ describe('Multi-entry batch parity', () => {
       tokenType: 'prompt',
       inputTokenCount: totalInput,
     });
-    const writeMultiplier = getCacheMultiplier({ model, cacheType: 'write' }) ?? promptMultiplier;
-    const readMultiplier = getCacheMultiplier({ model, cacheType: 'read' }) ?? promptMultiplier;
+    const cacheRate = (cacheType: 'write' | 'read') =>
+      getCacheMultiplier({ model, cacheType, inputTokenCount: totalInput }) ?? promptMultiplier;
+    const writeMultiplier = cacheRate('write');
+    const readMultiplier = cacheRate('read');
 
     const expectedPromptCost =
       tokenUsage.promptTokens.input * premiumPromptRate +

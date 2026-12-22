@@ -15,6 +15,12 @@ export const discordKeyManifest = z.strictObject({
       }),
     )
     .max(4096),
+  /** Every eligible application is listed, so an unknown id is not a registered application. */
+  complete: z.boolean().optional(),
+  /** Least time between two re-reads for an unknown id. */
+  rereadIntervalMs: z.number().int().min(100).max(60_000).optional(),
+  /** How long one delivery waits for that re-read before the API verifies it instead. */
+  rereadWaitMs: z.number().int().min(0).max(2900).optional(),
 });
 
 export const discordSignedManifest = z.strictObject({

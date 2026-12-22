@@ -58,13 +58,13 @@ import {
 } from './errors';
 import { convertOcrToContextInPlace, mergeAgentOcrConversion } from './legacy';
 import { notFound, checkAccessWithRequestCache } from '../middleware/access';
+import { agentUpdateSchema, omitUnchangedSubagents } from './validation';
 import { getRequestAgentAuthorization } from './access';
 import { normalizeToolResourceFiles } from './orphans';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { validateHandoffReferences } from './specs';
 import { applyAgentInferenceInput } from './input';
 import { applySdkAgentBindingWrite } from './sdk';
-import { agentUpdateSchema } from './validation';
 import { retainAgentMCPGrants } from './grants';
 import { checkAgentContent } from './content';
 import { replaceEdgeSourceId } from './edges';
@@ -402,6 +402,7 @@ async function runUpdateAgent(
   if (updateData.subagents !== undefined) {
     updateData.subagents = deps.replaceSubagentGraphAgentId(updateData.subagents, '', id);
   }
+  omitUnchangedSubagents(updateData, existingAgent.subagents);
   if (updateData.edges?.length) {
     const edgeError = getAgentReferenceError(
       'edge',

@@ -205,4 +205,19 @@ describe('agent trigger service composition', () => {
       completionResultBatchSize: 12,
     });
   });
+
+  it('stops queued-turn recovery before the delivery engine', async () => {
+    const order = [];
+    mockQueuedTurnLifecycle.stop.mockImplementationOnce(async () => {
+      order.push('queuedTurns');
+    });
+    const { stopAgentTriggerService } = require('./triggers');
+    const service = mockCreateAgentTriggerService.mock.results[0].value;
+    service.stop.mockImplementationOnce(async () => {
+      order.push('service');
+    });
+
+    await stopAgentTriggerService();
+    expect(order).toEqual(['queuedTurns', 'service']);
+  });
 });

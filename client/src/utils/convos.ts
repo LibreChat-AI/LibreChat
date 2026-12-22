@@ -289,6 +289,7 @@ function getConversationListQueryParams(queryKey: readonly unknown[]): {
   endpoints?: string[];
   hasFiles?: boolean;
   sharedOnly?: boolean;
+  pinned?: boolean;
 } {
   const params = queryKey[1];
   if (!params || typeof params !== 'object') {
@@ -305,6 +306,7 @@ function getConversationListQueryParams(queryKey: readonly unknown[]): {
     endpoints?: string[];
     hasFiles?: boolean;
     sharedOnly?: boolean;
+    pinned?: boolean;
   };
 }
 
@@ -398,17 +400,17 @@ function conversationBelongsToListQuery(
  * these writers cannot place a row against; a search, which the server evaluates,
  * since a title edit or a new message can make a row start or stop matching one; and the
  * attachment and sharing facets, whose truth lives in collections the list row does
- * not carry.
+ * not carry, and the pinned facet, which a pin or unpin flips without moving the row.
  */
 function queryNeedsServerReconciliation(queryKey: readonly unknown[]): boolean {
   if (!queryListsNewestFirst(queryKey)) {
     return true;
   }
-  const { search, hasFiles, sharedOnly } = getConversationListQueryParams(queryKey);
+  const { search, hasFiles, sharedOnly, pinned } = getConversationListQueryParams(queryKey);
   if (typeof search === 'string' && search.trim() !== '') {
     return true;
   }
-  return hasFiles === true || sharedOnly === true;
+  return hasFiles === true || sharedOnly === true || pinned === true;
 }
 
 /**

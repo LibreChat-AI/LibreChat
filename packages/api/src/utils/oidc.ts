@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { logger } from '@librechat/data-schemas';
-import type { IUser, OIDCTokens } from '@librechat/data-schemas';
+import type { OIDCTokens, UserRecord } from '@librechat/data-schemas';
 import { OPENID_EXPIRY_BUFFER_SECONDS } from '~/oauth/expiry';
 
 export interface OpenIDTokenInfo {
@@ -214,7 +214,7 @@ export function getOpenIDRoleSource(
   throw new Error(`Invalid ${label} token kind`);
 }
 
-/** A mismatched access token cannot enforce a required role or deny login. */
+/** Skip the required-role check only when no role is configured. */
 export function getOpenIDRequiredRoleSource(
   role: string | undefined,
   kind: string | undefined,
@@ -223,8 +223,7 @@ export function getOpenIDRequiredRoleSource(
   decode: (token: string | undefined) => object | null,
 ): object | null | undefined {
   if (!role) return undefined;
-  const source = getOpenIDRoleSource(kind, 'required role', tokens, userinfo, decode);
-  return kind === 'access' && !source ? undefined : source;
+  return getOpenIDRoleSource(kind, 'required role', tokens, userinfo, decode);
 }
 
 /** Only server-side session data may provide an ID token on bearer reuse. */
@@ -327,7 +326,7 @@ export function selectReusableOpenIDBearer(
  * guard cannot capture it ahead of the explicit mapping.
  */
 export class OpenIDReauthRequiredError extends Error {
-  readonly statusCode = 401;
+  readonly statusCode: 401 | 403 = 401;
 
   constructor(message: string) {
     super(message);
@@ -335,8 +334,26 @@ export class OpenIDReauthRequiredError extends Error {
   }
 }
 
+/**
+ * Sends a 401 `invalid_token` response when `error` is an `OpenIDReauthRequiredError`.
+ * Returns `true` when the error was recognized as an OpenID reauthentication failure.
+ */
+export function sendOpenIDReauthResponse(
+  error: unknown,
+  res: { headersSent: boolean; status: (code: number) => { json: (body: unknown) => unknown } },
+): boolean {
+  if (!(error instanceof OpenIDReauthRequiredError)) {
+    return false;
+  }
+  logger.warn('OpenID re-authentication required: ' + error.message);
+  if (!res.headersSent) {
+    res.status(401).json({ error: 'invalid_token', message: error.message });
+  }
+  return true;
+}
+
 export function extractOpenIDTokenInfo(
-  user: Partial<IUser> | null | undefined,
+  user: (Partial<UserRecord> & { id?: string }) | null | undefined,
 ): OpenIDTokenInfo | null {
   if (!user) {
     return null;
@@ -396,8 +413,8 @@ export function extractOpenIDTokenInfo(
 }
 
 /** Advisory freshness check, not a security boundary: the ID token signature is not verified here. `exp` is REQUIRED in an ID token, so a missing value means the token is malformed or unparseable and fails closed. */
-function isIdTokenCurrent(tokenInfo: OpenIDTokenInfo): boolean {
-  if (tokenInfo.idTokenExpiresAt == null) {
+export function isIdTokenCurrent(tokenInfo: OpenIDTokenInfo | null): boolean {
+  if (tokenInfo?.idTokenExpiresAt == null) {
     return false;
   }
   return Math.floor(Date.now() / 1000) < tokenInfo.idTokenExpiresAt - OPENID_EXPIRY_BUFFER_SECONDS;

@@ -103,9 +103,42 @@ for (const theme of ['light', 'dark'] as const) {
                 redirectUri: 'https://chat.example/api/channels/workspaces/oauth/callback',
                 eventsBaseUrl: 'https://gateway.example/slack/events',
                 interactionsBaseUrl: 'https://gateway.example/slack/interactions',
+                manifest: {
+                  display_information: { name: 'LibreChat' },
+                  features: {
+                    bot_user: { display_name: 'librechat' },
+                    app_home: {
+                      messages_tab_enabled: true,
+                      messages_tab_read_only_enabled: false,
+                    },
+                  },
+                  oauth_config: {
+                    redirect_urls: ['https://chat.example/api/channels/workspaces/oauth/callback'],
+                    scopes: { bot: ['chat:write'] },
+                  },
+                  settings: {
+                    socket_mode_enabled: false,
+                    org_deploy_enabled: false,
+                    token_rotation_enabled: false,
+                  },
+                },
               },
             },
           });
+        return;
+      }
+      if (route.request().method() === 'GET' && url.pathname.endsWith('/workspace-browser')) {
+        await route.fulfill({
+          json: { configured: true, canManage: true, workspace: workspaces[0], gatewaySeen: true },
+        });
+        return;
+      }
+      if (url.pathname.endsWith('/workspace-browser/routes')) {
+        await route.fulfill({ json: { routes: [], agents: [] } });
+        return;
+      }
+      if (url.pathname.endsWith('/workspace-browser/channels')) {
+        await route.fulfill({ json: { channels: [] } });
         return;
       }
       if (url.pathname.endsWith('/workspace-browser/remove')) {
@@ -146,23 +179,28 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByTestId('nav-user').filter({ visible: true }).first().click();
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog');
-    await settings.getByRole('tab', { name: 'Account', exact: true }).click();
+    await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
     const slackSection = settings.getByRole('region', { name: 'Slack', exact: true });
     await slackSection.getByRole('button', { name: 'Set up', exact: true }).click();
-    const workspacesPanel = page.getByRole('dialog', { name: 'Manage Slack', exact: true });
-    await expect(workspacesPanel.getByText(/^No Slack apps yet\./)).toBeVisible();
-    await workspacesPanel.getByRole('button', { name: 'Add Slack app', exact: true }).click();
+    // Manage Slack is one dialog whose title follows the view: the list, Add workspace, a workspace.
+    const list = page.getByRole('dialog', { name: 'Slack', exact: true });
+    await list.getByRole('button', { name: 'Add workspace', exact: true }).click();
+    const add = page.getByRole('dialog', { name: 'Add workspace', exact: true });
+    await add.getByRole('button', { name: 'Add Slack app', exact: true }).click();
     const appForm = page.getByRole('dialog', { name: 'Add Slack app', exact: true });
+    await expect(appForm.getByRole('link', { name: /Create in Slack/ })).toHaveAttribute(
+      'href',
+      /api\.slack\.com\/apps\?new_app=1&manifest_json=/,
+    );
     await appForm.getByLabel('Slack app ID', { exact: true }).fill('A123');
     await appForm.getByLabel('Client ID', { exact: true }).fill('123.456');
-    await appForm.getByLabel('Client secret (Unset)', { exact: true }).fill('test-client');
-    await appForm.getByLabel('Signing secret (Unset)', { exact: true }).fill('test-signature');
+    await appForm.getByLabel('Client secret', { exact: true }).fill('test-client');
+    await appForm.getByLabel('Signing secret', { exact: true }).fill('test-signature');
     await appForm.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(appForm).not.toBeVisible();
-    await workspacesPanel.getByRole('button', { name: 'Manage A123', exact: true }).click();
-    const appPanel = page.getByRole('dialog', { name: 'A123', exact: true });
+    const connectApp = add.getByRole('button', { name: 'Connect a workspace with A123' });
     const cancelledPopup = context.waitForEvent('page');
-    await appPanel.getByRole('button', { name: 'Add to workspace', exact: true }).click();
+    await connectApp.click();
     const first = await cancelledPopup;
     await expect(first).toHaveURL(/slack\.com\/oauth\/v2\/authorize/);
     const connecting = page.getByRole('dialog', { name: 'Connecting to Slack…', exact: true });
@@ -171,7 +209,7 @@ for (const theme of ['light', 'dark'] as const) {
     expect(cancelled).toBe(1);
     await first.close();
     const popupPromise = context.waitForEvent('page');
-    await appPanel.getByRole('button', { name: 'Add to workspace', exact: true }).click();
+    await connectApp.click();
     const popup = await popupPromise;
     await expect(popup).toHaveURL(/slack\.com\/oauth\/v2\/authorize/);
     workspaces = [
@@ -187,118 +225,82 @@ for (const theme of ['light', 'dark'] as const) {
       },
     ];
     await popup.goto(`${baseURL}/oauth/success?serverName=Slack&flow=attempt-2`);
-    await expect(appPanel.getByText('Example engineering')).toBeVisible();
-    await expect(appPanel.getByRole('img', { name: 'Connected', exact: true })).toBeVisible();
-    if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX) {
-      await appPanel.scrollIntoViewIfNeeded();
+    await expect(connecting).not.toBeVisible();
+    // The connected app now has its workspace, so Add workspace no longer offers it.
+    await expect(connectApp).toHaveCount(0);
+    await add.getByRole('button', { name: 'Back', exact: true }).click();
+    const manageWorkspace = list.getByRole('button', {
+      name: 'Manage Example engineering',
+      exact: true,
+    });
+    await expect(manageWorkspace).toBeVisible();
+    if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX)
       await page.screenshot({
         animations: 'disabled',
         path: `${process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX}-${theme}.png`,
       });
-    }
-    await appPanel
-      .getByRole('button', { name: 'Manage Example engineering (workspace-browser)', exact: true })
-      .click();
+    await manageWorkspace.click();
     const workspacePanel = page.getByRole('dialog', { name: 'Example engineering', exact: true });
-    await workspacePanel
-      .getByRole('button', {
-        name: 'Manage access for Example engineering (workspace-browser)',
-        exact: true,
-      })
-      .click();
-    const access = page.getByRole('dialog', { name: 'Manage bot access', exact: true });
-    await expect(access.getByRole('combobox', { name: 'Add a bot manager' })).toBeVisible();
-    await access.getByRole('combobox', { name: 'Add a bot manager' }).fill('alex');
-    await expect(
-      access.getByText('Could not search your organization’s users. Try again.'),
-    ).toBeVisible();
-    await expect(access.getByText('No results found', { exact: true })).toHaveCount(0);
+    const search = workspacePanel.getByRole('combobox', { name: 'Add a bot manager' });
+    await search.fill('alex');
+    await expect(workspacePanel.getByText('Could not search users. Try again.')).toBeVisible();
+    await expect(workspacePanel.getByText('No results found', { exact: true })).toHaveCount(0);
     if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX)
       await page.screenshot({
         animations: 'disabled',
         path: `${process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX}-search-error-${theme}.png`,
       });
-    await access.getByRole('button', { name: 'Retry', exact: true }).click();
+    await workspacePanel.getByRole('button', { name: 'Retry', exact: true }).click();
+    const option = page.getByRole('listbox').getByRole('option', { name: /Alex Morgan/ });
+    await expect(option).toBeVisible();
+    // The field sits low in the dialog; picking by keyboard keeps the anchored list still.
+    await search.focus();
+    await search.press('ArrowDown');
+    await search.press('Enter');
+    // Picking a manager saves at once; the chip offers removal once the save lands.
     await expect(
-      page.getByRole('listbox').getByRole('option', { name: /Alex Morgan/ }),
+      workspacePanel.getByRole('button', { name: 'Remove Alex Morgan as a bot manager' }),
     ).toBeVisible();
-    await page
-      .getByRole('listbox')
-      .getByRole('option', { name: /Alex Morgan/ })
-      .click();
-    await expect(access.getByText('Alex Morgan', { exact: true })).toBeVisible();
+    expect(managers).toEqual([manager]);
+    expect(legacySearches).toBe(0);
+    expect(searches).toBe(2);
     if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX)
       await page.screenshot({
         animations: 'disabled',
         path: `${process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX}-managers-${theme}.png`,
       });
-    await access.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(access).not.toBeVisible();
-    expect(managers).toEqual([manager]);
-    expect(legacySearches).toBe(0);
-    expect(searches).toBe(2);
     await workspacePanel
-      .getByRole('button', {
-        name: 'Manage access for Example engineering (workspace-browser)',
-        exact: true,
-      })
-      .click();
-    await expect(access.getByText('Alex Morgan', { exact: true })).toBeVisible();
-    await access.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await workspacePanel
-      .getByRole('button', {
-        name: 'Disconnect Example engineering (workspace-browser)',
-        exact: true,
-      })
+      .getByRole('button', { name: 'Disconnect Example engineering (workspace-browser)' })
       .click();
     expect(disconnected).toBe(0);
     await page
-      .getByRole('dialog', { name: 'Disconnect workspace', exact: true })
-      .getByRole('button', {
-        name: 'Disconnect workspace',
-        exact: true,
-      })
+      .getByRole('alertdialog', { name: 'Disconnect workspace', exact: true })
+      .getByRole('button', { name: 'Disconnect workspace', exact: true })
       .click();
-    await expect(appPanel.getByRole('img', { name: 'Disconnected', exact: true })).toBeVisible();
+    await expect(manageWorkspace).toBeVisible();
     expect(disconnected).toBe(1);
-    await appPanel
-      .getByRole('button', { name: 'Manage Example engineering (workspace-browser)', exact: true })
-      .click();
-    await workspacePanel
-      .getByRole('button', { name: 'Remove Example engineering (workspace-browser)', exact: true })
-      .click();
-    const removal = page.getByRole('dialog', { name: 'Remove workspace', exact: true });
+    await manageWorkspace.click();
+    const remove = workspacePanel.getByRole('button', {
+      name: 'Remove Example engineering (workspace-browser)',
+      exact: true,
+    });
+    await remove.click();
+    const removal = page.getByRole('alertdialog', { name: 'Remove workspace', exact: true });
     await expect(removal.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(removal).not.toBeVisible();
-    await expect(
-      workspacePanel.getByRole('button', {
-        name: 'Remove Example engineering (workspace-browser)',
-        exact: true,
-      }),
-    ).toBeFocused();
-    await workspacePanel
-      .getByRole('button', { name: 'Remove Example engineering (workspace-browser)', exact: true })
-      .click();
+    await expect(remove).toBeFocused();
+    await remove.click();
     await expect(removal).toContainText('This does not uninstall the app from Slack.');
-    await expect(
-      removal.getByRole('button', { name: 'Remove workspace', exact: true }),
-    ).toHaveCount(1);
-    if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX) {
-      await removal.scrollIntoViewIfNeeded();
+    if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX)
       await page.screenshot({
         animations: 'disabled',
         path: `${process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX}-remove-${theme}.png`,
       });
-    }
     await removal.getByRole('button', { name: 'Remove workspace', exact: true }).click();
-    await expect(appPanel.getByText('Example engineering')).toHaveCount(0);
-    await expect(
-      appPanel.getByRole('button', { name: 'Add to workspace', exact: true }),
-    ).toBeVisible();
-    await expect(appPanel).toBeFocused();
+    await expect(manageWorkspace).toHaveCount(0);
+    await expect(list.getByRole('button', { name: 'Add workspace', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
-    await workspacesPanel.getByRole('button', { name: 'Close', exact: true }).click();
     await page.keyboard.press('Escape');
     await expect(page.locator('#prompt-textarea')).toBeVisible();
   });
@@ -372,7 +374,10 @@ for (const theme of ['light', 'dark'] as const) {
         url = new URL(request.url()),
         method = request.method();
       if (url.pathname.endsWith('/workspace-connections')) {
-        expect(request.postDataJSON()).toEqual({ workspaceId: workspace.workspaceId });
+        expect(request.postDataJSON()).toEqual({
+          workspaceId: workspace.workspaceId,
+          threadContext: 'everyone',
+        });
         channels = [
           {
             channelId,
@@ -482,7 +487,7 @@ for (const theme of ['light', 'dark'] as const) {
           path: `${process.env.E2E_SHARED_WORKSPACE_VISUAL_PREFIX}-target-${theme}.png`,
         });
       await setup.getByRole('button', { name: 'Replace default agent', exact: true }).click();
-      const replacement = page.getByRole('dialog', {
+      const replacement = page.getByRole('alertdialog', {
         name: 'Replace Research Assistant?',
         exact: true,
       });
@@ -503,10 +508,11 @@ for (const theme of ['light', 'dark'] as const) {
       expect(activations).toBe(1);
       /** An active row names its state for screen readers only; the dot shows it. */
       await expect(form.getByText('Active', { exact: true })).toBeAttached();
-      const row = form.getByRole('listitem').filter({ hasText: 'Slack' });
+      const row = form.getByRole('listitem').filter({ hasText: 'Engineering' });
       await row.hover();
       await row.getByRole('button', { name: 'Manage connection', exact: true }).click();
       const manage = page.getByRole('dialog', { name: 'Manage connection', exact: true });
+      await expect(manage.getByRole('button', { name: 'Close', exact: true })).toHaveCount(1);
       await expect(manage.getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
       await expect(
         manage.getByRole('heading', { name: 'Current assignments', exact: true }),
@@ -527,7 +533,7 @@ for (const theme of ['light', 'dark'] as const) {
         });
       await manage.getByRole('button', { name: 'Remove', exact: true }).click();
       expect(removed).toBe(0);
-      const removal = page.getByRole('dialog', { name: 'Remove assignment', exact: true });
+      const removal = page.getByRole('alertdialog', { name: 'Remove assignment', exact: true });
       if (process.env.E2E_SHARED_WORKSPACE_VISUAL_PREFIX)
         await page.screenshot({
           animations: 'disabled',
@@ -550,7 +556,7 @@ for (const theme of ['light', 'dark'] as const) {
       await manage.getByRole('button', { name: 'Delete connection', exact: true }).click();
       expect(deleted).toBe(0);
       await page
-        .getByRole('dialog', { name: 'Delete connection', exact: true })
+        .getByRole('alertdialog', { name: 'Delete connection', exact: true })
         .getByRole('button', { name: 'Delete connection', exact: true })
         .click();
       await expect(
