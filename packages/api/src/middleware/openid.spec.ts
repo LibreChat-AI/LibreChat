@@ -202,6 +202,22 @@ describe('createOpenIDTokenRefresh', () => {
     },
   );
 
+  it('allows a queued turn after sign-out when its only MCP entry is a server pin', async () => {
+    const { middleware } = setup(async () => null);
+    const { req, user } = queued({ provider: 'plain', tools: ['sys__server__sys_mcp_trusted'] });
+    bindUpstreamTokens(req, user.id, async () => null);
+    const app = express();
+    app.post(
+      '/',
+      (_req, res, next) => middleware(req, res, next),
+      (_req, res) => {
+        res.sendStatus(204);
+      },
+    );
+    const response = await request(app).post('/');
+    expect(response.status).toBe(204);
+  });
+
   it('stops queued retries if only a child needs a lost session', async () => {
     const { run } = setup(async () => null);
     const { req, user } = queued({ provider: 'plain' });

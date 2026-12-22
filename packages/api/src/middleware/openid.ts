@@ -285,8 +285,8 @@ async function getTurnTargets(
   const names = [...raw, ...aliases.keys()];
   let mcp: TokenPreference | undefined;
   for (const tool of tools) {
-    const [, name] = splitMCPToolKey(tool, names);
-    if (name == null) continue;
+    const [toolName, name] = splitMCPToolKey(tool, names);
+    if (name == null || toolName === Constants.mcp_server) continue;
     const server = servers[aliases.get(name) ?? name];
     if (!server) continue;
     mcp = credential(server) ?? mcp;
