@@ -6086,12 +6086,10 @@ export const LANGFUSE_TRACE_CONVERSATION_METADATA_FIELDS = [
 export type LangfuseTraceConversationMetadataField =
   (typeof LANGFUSE_TRACE_CONVERSATION_METADATA_FIELDS)[number];
 
-/**
- * What a deployment attaches to every Langfuse trace beyond the defaults.
- * Nothing here is exported unless explicitly listed, so the default trace
- * carries only the internal user id and no user or request metadata.
- */
+/** Deployment policy and optional identity and metadata fields for Langfuse traces. */
 export const langfuseTraceConfigSchema = z.object({
+  /** Defaults to all eligible chats. Only a saved primary agent qualifies under `agents`. */
+  scope: z.enum(['all', 'agents']).optional(),
   /**
    * Which user field becomes the trace `userId`. Defaults to the internal user
    * id; a user with no value for the chosen field keeps the internal id.

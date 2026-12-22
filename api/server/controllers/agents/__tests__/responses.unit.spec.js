@@ -1808,6 +1808,7 @@ describe('createResponse controller', () => {
 
     expect(api.getLangfuseTraceMessageFields).toHaveBeenCalledWith(req.config, 'resp_mock-123', {
       isTemporary: false,
+      agentId: 'agent-123',
     });
     expect(saveMessage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-123' }),
@@ -1995,6 +1996,7 @@ describe('createResponse controller', () => {
       expect(api.createRun).toHaveBeenCalledWith(expect.objectContaining({ isTemporary: true }));
       expect(api.getLangfuseTraceMessageFields).toHaveBeenCalledWith(req.config, 'resp_mock-123', {
         isTemporary: true,
+        agentId: 'agent-123',
       });
     },
   );

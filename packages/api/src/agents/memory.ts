@@ -1218,6 +1218,7 @@ ${memory ?? 'No existing memories'}`;
         ...buildLangfuseConfig({
           appConfig,
           runId: messageId,
+          agentId: primaryAgent?.id,
           tenantId: tenantId ?? user?.tenantId,
           isTemporary,
           user,
