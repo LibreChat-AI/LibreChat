@@ -30,7 +30,7 @@ afterAll(async () => rm(directory, { recursive: true, force: true }));
 
 function setup(data: unknown, status = 200) {
   const post = jest.fn().mockResolvedValue({ status, data });
-  const generateToken = jest.fn(() => 'test-token');
+  const generateToken = jest.fn((_userId: string, _entityId?: string) => 'test-token');
   const upload = createVectorFileUploader({
     baseUrl: 'http://rag.test',
     httpClient: { post } as Pick<AxiosInstance, 'post'>,
@@ -51,7 +51,7 @@ it('preserves successful embedding, multipart fields and cancellation', async ()
   await expect(
     upload({ ...params, entity_id: 'agent', storageMetadata: { source: 'local' }, signal }),
   ).resolves.toEqual({ bytes: 5, filename: 'notes.txt', filepath: 'vectordb', embedded: true });
-  expect(generateToken).toHaveBeenCalledWith('user');
+  expect(generateToken.mock.calls).toEqual([['user', 'agent']]);
   expect(post).toHaveBeenCalledWith(
     'http://rag.test/embed',
     expect.any(FormData),

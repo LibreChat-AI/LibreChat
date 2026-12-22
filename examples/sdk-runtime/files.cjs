@@ -25,7 +25,7 @@ const {
   HostFileAdmission,
   HostFileServiceError,
 } = require('@librechat/agents');
-const { createRemoteSdkRun, createRemoteSdkServer } = require('@librechat/api/sdk');
+const { createRemoteSdkRun, createRemoteSdkServer } = require('@librechat/agents/runtime');
 
 const identity = {
   runtimeId: 'file-example',

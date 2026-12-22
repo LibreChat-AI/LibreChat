@@ -21,6 +21,20 @@ export const generateShortLivedToken = (userId: string, expireIn: string = '5m')
   });
 };
 
+/**
+ * Signs one request to the RAG API. `entities` names the `entity_id` that request sends, so the
+ * RAG API can refuse any other; it is empty when the request stays in the user's own scope.
+ * `RAG_JWT_SECRET` keeps these tokens apart from user sessions. Blank counts as unset.
+ */
+export const generateRagToken = (userId: string, entityId?: string): string => {
+  const secret = process.env.RAG_JWT_SECRET;
+  return jwt.sign(
+    { id: userId, entities: entityId ? [entityId] : [] },
+    secret?.trim() ? secret : process.env.JWT_SECRET!,
+    { expiresIn: '5m', algorithm: 'HS256' },
+  );
+};
+
 /** Mint the server-only identity used by durable agent trigger admission. */
 export const generateAgentTriggerToken = (userId: string, expireIn: string = '60s'): string => {
   return jwt.sign({ id: userId, scope: AGENT_TRIGGER_SCOPE }, process.env.JWT_SECRET!, {

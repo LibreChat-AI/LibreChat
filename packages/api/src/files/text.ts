@@ -7,8 +7,8 @@ import type { DecodeTextOptions } from './decode';
 import type { TurnCaller } from '~/agents/scope';
 import { logAxiosError, readFileAsBuffer } from '~/utils';
 import { getFileExtractionLogDetails } from './extract';
-import { generateShortLivedToken } from '~/crypto/jwt';
 import { getRagFileOptions } from './rag/upload';
+import { generateRagToken } from '~/crypto/jwt';
 import { decodeTextBuffer } from './decode';
 import { isMarkdownFile } from './mime';
 
@@ -94,7 +94,7 @@ export async function parseText({
   }
 
   try {
-    const jwtToken = generateShortLivedToken(userId);
+    const jwtToken = generateRagToken(userId);
     const formData = new FormData();
     formData.append('file_id', file_id);
     formData.append('file', createReadStream(file.path), getRagFileOptions(file));

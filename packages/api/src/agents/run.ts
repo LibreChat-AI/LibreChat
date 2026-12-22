@@ -3100,7 +3100,7 @@ export async function createRun({
   loadSdkRuntime?: SdkAgentRuntimeLoader;
   sdkModelHost?: SdkModelHost;
   sdkFiles?: SdkFileSession;
-  sdkResumeState?: import('./remoteSdk/types').RemoteSdkResumeState;
+  sdkResumeState?: import('@librechat/agents/runtime').RemoteSdkResumeState;
 } & Pick<
   RunConfig,
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
