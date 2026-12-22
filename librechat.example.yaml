@@ -1858,6 +1858,9 @@ endpoints:
     # auto-fetch uses the OpenAI `/models` convention and is not used for this provider.
     - name: 'Claude-Compatible'
       provider: 'anthropic'
+      # (optional) send the resolved API key (operator or user_provided) as
+      # `Authorization: Bearer <key>` instead of `x-api-key` for Bearer-only gateways.
+      # bearerAuth: true
       apiKey: '${ANTHROPIC_API_KEY}'
       baseURL: 'https://api.anthropic.com'
       # (optional) headers forwarded on every request (e.g. for a reverse proxy);

@@ -203,6 +203,7 @@ function buildAnthropicCustomConfig({
     headers: userProvidesURL ? undefined : endpointConfig.headers,
     addParams: endpointConfig.addParams,
     dropParams: endpointConfig.dropParams,
+    bearerAuth: endpointConfig.bearerAuth === true,
     /** Apply admin `customParams.paramDefinitions` defaults (e.g. promptCache,
      *  web_search, thinking) the OpenAI-compatible path gets via `getOpenAIConfig`. */
     defaultParams: extractDefaultParams(endpointConfig.customParams?.paramDefinitions),
@@ -347,6 +348,7 @@ export async function initializeCustom(
     await fetchModels({
       apiKey,
       provider: endpointConfig.provider,
+      bearerAuth: endpointConfig.bearerAuth === true,
       baseURL,
       baseURLIsUserProvided: userProvidesURL,
       allowedAddresses: appConfig?.endpoints?.allowedAddresses,

@@ -9,6 +9,7 @@ import {
 } from 'librechat-data-provider';
 import type * as t from '~/types';
 import { FINE_GRAINED_TOOL_STREAMING_BETA } from './helpers';
+import { resolveConfigHeaders } from '~/utils/headers';
 import { getLLMConfig } from './llm';
 
 jest.mock('https-proxy-agent', () => ({
@@ -2662,5 +2663,117 @@ describe('assistant prefill', () => {
 
   it('keeps the trailing assistant turn for claude-haiku-4-5', async () => {
     expect(await sendAndCaptureMessages('claude-haiku-4-5')).toEqual(['user', 'assistant']);
+  });
+});
+
+describe('bearerAuth transport', () => {
+  const sendAndCaptureRequest = async (
+    llmConfig: ReturnType<typeof getLLMConfig>['llmConfig'],
+  ): Promise<{ url: string; headers: Headers; init?: RequestInit }> => {
+    let captured: { url: string; headers: Headers; init?: RequestInit } | undefined;
+    const mockFetch = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      let url: string;
+      if (typeof input === 'string') {
+        url = input;
+      } else if (input instanceof URL) {
+        url = input.toString();
+      } else {
+        url = input.url;
+      }
+      captured = {
+        url,
+        headers: new Headers(init?.headers),
+        init,
+      };
+      return new Response(
+        JSON.stringify({
+          id: 'msg_bearer_test',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-5',
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    const AnthropicModel = getChatModelClass(Providers.ANTHROPIC);
+    const llm = new AnthropicModel({
+      ...llmConfig,
+      streaming: false,
+      maxTokens: 256,
+      clientOptions: { ...llmConfig.clientOptions, fetch: mockFetch },
+    });
+    await llm.invoke([new HumanMessage('Hello')]);
+    if (!captured) {
+      throw new Error('Expected Anthropic SDK to issue an HTTP request');
+    }
+    return captured;
+  };
+
+  afterEach(() => {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+  });
+
+  it('sends x-api-key and no Authorization header when bearerAuth is off', async () => {
+    const { llmConfig } = getLLMConfig('sk-default-key', {
+      modelOptions: { model: 'claude-sonnet-4-5', thinking: false },
+      reverseProxyUrl: 'https://gateway.example.com',
+    });
+
+    const request = await sendAndCaptureRequest(llmConfig);
+
+    expect(request.url).toBe('https://gateway.example.com/v1/messages');
+    expect(request.headers.get('x-api-key')).toBe('sk-default-key');
+    expect(request.headers.get('authorization')).toBeNull();
+  });
+
+  it('sends Authorization: Bearer and suppresses ambient env keys when bearerAuth is true', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ambient-env-key';
+    process.env.ANTHROPIC_AUTH_TOKEN = 'ambient-env-bearer';
+
+    const { llmConfig } = getLLMConfig('user-bearer-${LITERAL}', {
+      modelOptions: { model: 'claude-sonnet-4-5', thinking: false },
+      reverseProxyUrl: 'https://gateway.example.com',
+      bearerAuth: true,
+      headers: {
+        Authorization: 'Bearer static-should-be-dropped',
+        'X-Api-Key': 'static-api-key-should-be-dropped',
+        'X-Gateway-User': '{{LIBRECHAT_USER_EMAIL}}',
+      },
+      addParams: { apiKey: 'add-param-should-not-leak' },
+      dropParams: ['createClient'],
+    });
+
+    resolveConfigHeaders({
+      llmConfig,
+      user: { email: 'alice@example.com' },
+    });
+
+    const request = await sendAndCaptureRequest(llmConfig);
+
+    expect(request.url).toBe('https://gateway.example.com/v1/messages');
+    expect(request.headers.get('authorization')).toBe('Bearer user-bearer-${LITERAL}');
+    expect(request.headers.get('x-api-key')).toBeNull();
+    expect(request.headers.get('x-gateway-user')).toBe('alice@example.com');
+  });
+
+  it('keeps Bearer auth when dropParams drops clientOptions', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ambient-env-key';
+
+    const { llmConfig } = getLLMConfig('user-bearer-key', {
+      modelOptions: { model: 'claude-sonnet-4-5', thinking: false },
+      reverseProxyUrl: 'https://gateway.example.com',
+      bearerAuth: true,
+      dropParams: ['clientOptions'],
+    });
+
+    const request = await sendAndCaptureRequest(llmConfig);
+
+    expect(request.headers.get('authorization')).toBe('Bearer user-bearer-key');
+    expect(request.headers.get('x-api-key')).toBeNull();
   });
 });
