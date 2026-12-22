@@ -31,7 +31,7 @@ export function extractBaseURL(url: string): string | null | undefined {
   }
 
   /** `/v10` and `/v1beta` are other versions: only a known suffix after them shortens the URL. */
-  const segment = /\/v1(?=[/?#]|$)/.exec(url);
+  const segment = /\/v1(?=\/|$)/.exec(url.split(/[?#]/, 1)[0]);
   const v1Index = segment?.index ?? url.indexOf('/v1');
   let baseUrl = segment ? url.substring(0, v1Index + 3) : url;
 
