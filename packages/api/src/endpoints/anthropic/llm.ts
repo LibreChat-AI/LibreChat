@@ -33,6 +33,7 @@ import {
 import { createAnthropicVertexClient, getVertexDeploymentName } from './vertex';
 import { filterUnshadowedHeaders, mergeHeaders } from '~/utils/headers';
 import { createAnthropicBearerClientFactory } from './bearer';
+import { getStoredTransport } from '~/endpoints/address';
 import { createSSRFSafeUndiciConnect } from '~/auth';
 import { getProxyDispatcher } from '~/utils/proxy';
 
@@ -298,7 +299,10 @@ function getLLMConfig(
   const shouldProtectUserBaseURL =
     options.baseURLIsUserProvided === true && !!options.reverseProxyUrl;
   const proxyDispatcher = getProxyDispatcher(options.proxy);
-  if (proxyDispatcher && !shouldProtectUserBaseURL && requestOptions.clientOptions) {
+  const { storedEndpoint } = options;
+  const storedURL =
+    storedEndpoint != null && !shouldProtectUserBaseURL ? options.reverseProxyUrl : undefined;
+  if (proxyDispatcher && !shouldProtectUserBaseURL && !storedURL && requestOptions.clientOptions) {
     mergeFetchOptions(requestOptions.clientOptions, {
       dispatcher: proxyDispatcher,
     });
@@ -497,6 +501,19 @@ function getLLMConfig(
       }),
       redirect: 'error',
     });
+  }
+
+  if (storedEndpoint != null && storedURL) {
+    requestOptions.clientOptions ??= {};
+    const { fetch, fetchOptions } = getStoredTransport({
+      endpoint: storedEndpoint,
+      url: requestOptions.anthropicApiUrl ?? storedURL,
+      allowedAddresses: options.allowedAddresses,
+    });
+    if (fetch) {
+      requestOptions.clientOptions.fetch = fetch;
+    }
+    mergeFetchOptions(requestOptions.clientOptions, fetchOptions);
   }
 
   return {

@@ -14,6 +14,7 @@ import type {
   AnthropicModelOptions,
   ProviderInitializeParams,
 } from '~/types';
+import { assertStoredAddress, getEndpointURLs, isStoredEndpoint } from '~/endpoints/address';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { resolveModelTransportTimeouts } from '~/agents/config';
 import { extractDefaultParams } from '~/endpoints/openai/llm';
@@ -183,6 +184,7 @@ function buildAnthropicCustomConfig({
   inferenceParameters,
   endpointConfig,
   userProvidesURL,
+  storedEndpoint,
   allowedAddresses,
 }: {
   apiKey: string;
@@ -191,6 +193,7 @@ function buildAnthropicCustomConfig({
   inferenceParameters?: Record<string, unknown>;
   endpointConfig: Partial<TEndpoint>;
   userProvidesURL: boolean;
+  storedEndpoint?: string;
   allowedAddresses?: string[] | null;
 }): InitializeResultBase {
   const result = getAnthropicLLMConfig(apiKey, {
@@ -199,6 +202,7 @@ function buildAnthropicCustomConfig({
     proxy: PROXY ?? undefined,
     reverseProxyUrl: baseURL,
     baseURLIsUserProvided: userProvidesURL,
+    storedEndpoint,
     allowedAddresses,
     headers: userProvidesURL ? undefined : endpointConfig.headers,
     addParams: endpointConfig.addParams,
@@ -297,9 +301,15 @@ export async function initializeCustom(
     throw new Error(`${endpoint} Base URL not provided.`);
   }
 
+  const allowedAddresses = appConfig?.endpoints?.allowedAddresses;
   if (userProvidesURL) {
-    await validateEndpointURL(baseURL, endpoint, appConfig?.endpoints?.allowedAddresses);
+    await validateEndpointURL(baseURL, endpoint, allowedAddresses);
   }
+  const isStored = isStoredEndpoint(appConfig, configuredEndpoint);
+  if (isStored) {
+    await assertStoredAddress(endpoint, getEndpointURLs(configuredEndpoint), allowedAddresses);
+  }
+  const storedEndpoint = isStored && !userProvidesURL ? endpoint : undefined;
 
   let endpointTokenConfig: EndpointTokenConfig | undefined;
 
@@ -351,7 +361,8 @@ export async function initializeCustom(
       bearerAuth: endpointConfig.bearerAuth === true,
       baseURL,
       baseURLIsUserProvided: userProvidesURL,
-      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+      baseURLIsStored: storedEndpoint != null,
+      allowedAddresses,
       name: endpoint,
       user: userId,
       tokenKey,
@@ -385,7 +396,8 @@ export async function initializeCustom(
   const clientOptions: Record<string, unknown> = {
     reverseProxyUrl: baseURL ?? null,
     baseURLIsUserProvided: userProvidesURL,
-    allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+    storedEndpoint,
+    allowedAddresses,
     transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),
     proxy: PROXY ?? null,
     ...customOptions,
@@ -405,7 +417,8 @@ export async function initializeCustom(
       inferenceParameters,
       endpointConfig,
       userProvidesURL,
-      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+      storedEndpoint,
+      allowedAddresses,
     });
     options.endpointTokenConfig = endpointTokenConfig;
   } else {

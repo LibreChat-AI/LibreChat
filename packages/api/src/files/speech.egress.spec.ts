@@ -7,8 +7,9 @@ import { createServer } from 'node:http';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { applySSRFSafeTransport, createSSRFSafeFetchOptions } from '~/auth/agent';
 import { applySpeechTransport, getSpeechTransport } from './speech';
+import { createSSRFSafeFetchOptions } from '~/auth/agent';
+import { guardStoredRequest } from '~/endpoints/address';
 
 type LookupCallback = (error: Error | null, addresses: dns.LookupAddress[]) => void;
 
@@ -135,10 +136,10 @@ describe('checked transports with a real proxy and provider', () => {
   it.each(['direct', 'proxied'])('checks the address of a %s axios request', async (mode) => {
     if (mode === 'proxied') useProxy();
     resolveTo('127.0.0.1');
-    await expect(axios.get(url(), applySSRFSafeTransport({}, url()))).rejects.toMatchObject({
+    await expect(axios.get(url(), guardStoredRequest({}, url()))).rejects.toMatchObject({
       code: 'ESSRF',
     });
-    const allowed = applySSRFSafeTransport({}, url(), [`speech.example.com:${port}`]);
+    const allowed = guardStoredRequest({}, url(), [`speech.example.com:${port}`]);
     await expect(axios.get(url(), allowed)).resolves.toMatchObject({ data: 'audio' });
     expect(hits).toEqual(['/speech']);
   });

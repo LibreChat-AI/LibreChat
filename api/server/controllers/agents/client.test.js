@@ -5376,23 +5376,22 @@ describe('AgentClient - titleConvo', () => {
     });
 
     it('should forward the title endpoint token config with crossEndpoint: true when titleEndpoint is freeOfCharge', async () => {
-      mockReq.config = {
-        endpoints: {
-          [EModelEndpoint.openAI]: {
-            titleEndpoint: 'FreeTitles',
-            titleModel: 'llama3-small',
-          },
-          [EModelEndpoint.custom]: [
-            {
-              name: 'FreeTitles',
-              apiKey: 'ollama',
-              baseURL: 'http://localhost:11434/v1',
-              models: { default: ['llama3-small'] },
-              freeOfCharge: true,
-            },
-          ],
+      const endpoints = {
+        [EModelEndpoint.openAI]: {
+          titleEndpoint: 'FreeTitles',
+          titleModel: 'llama3-small',
         },
+        [EModelEndpoint.custom]: [
+          {
+            name: 'FreeTitles',
+            apiKey: 'ollama',
+            baseURL: 'http://localhost:11434/v1',
+            models: { default: ['llama3-small'] },
+            freeOfCharge: true,
+          },
+        ],
       };
+      mockReq.config = { config: { endpoints }, endpoints };
 
       const text = 'Test conversation text';
       const abortController = new AbortController();
@@ -11497,6 +11496,30 @@ describe('AgentClient - titleConvo', () => {
       );
     });
 
+    it('still reads stored memories when the memory endpoint is refused, and passes other failures on', async () => {
+      const { ErrorTypes } = require('librechat-data-provider');
+      mockCheckAccess.mockResolvedValue(true);
+      mockCreateMemoryProcessor.mockClear();
+      mockGetFormattedMemories.mockResolvedValue({
+        withKeys: '',
+        withoutKeys: 'tea: yes',
+        totalTokens: 3,
+      });
+      client = new AgentClient(mockOptions);
+      client.conversationId = 'convo-123';
+      client.responseMessageId = 'response-123';
+
+      mockInitializeAgent.mockRejectedValueOnce(
+        new Error(JSON.stringify({ type: ErrorTypes.ENDPOINT_ADDRESS_BLOCKED })),
+      );
+      await expect(client.useMemory()).resolves.toMatchObject({ withoutKeys: 'tea: yes' });
+      expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
+      expect(client.processMemory).toBeUndefined();
+
+      mockInitializeAgent.mockRejectedValueOnce(new Error('other'));
+      await expect(client.useMemory()).rejects.toThrow('other');
+    });
+
     it('passes the shared linked-instructions resolver, without recording usage, so a linked memory agent still resolves its instructions', async () => {
       mockCheckAccess.mockResolvedValue(true);
       mockInitializeAgent.mockResolvedValue({
@@ -11875,10 +11898,7 @@ describe('AgentClient - titleConvo', () => {
       expect(mockInitializeAgent).not.toHaveBeenCalled();
       expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
       expect(client.processMemory).toBeUndefined();
-      expect(errorSpy).toHaveBeenCalledWith(
-        '[api/server/controllers/agents/client.js #useMemory] Error loading memories',
-        { type: 'Error' },
-      );
+      expect(errorSpy).toHaveBeenCalledWith('[memory] Error loading memories', { type: 'Error' });
       expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('DB connection failed');
       errorSpy.mockRestore();
     });

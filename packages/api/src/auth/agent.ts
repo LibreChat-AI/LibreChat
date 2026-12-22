@@ -3,9 +3,9 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { checkServerIdentity } from 'node:tls';
-import { Agent, Pool, ProxyAgent } from 'undici';
 import { logger } from '@librechat/data-schemas';
 import { HttpsProxyAgent } from 'https-proxy-agent';
+import { Agent, Pool, ProxyAgent, buildConnector, fetch as undiciFetch } from 'undici';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
 import type { Dispatcher } from 'undici';
@@ -213,6 +213,121 @@ export function createSSRFSafeUndiciConnect(
   return { lookup };
 }
 
+const dnsFailures = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_FAIL',
+  'ENODATA',
+  'ETIMEOUT',
+  'ETIMEDOUT',
+]);
+
+/**
+ * The addresses a proxy may be asked to tunnel to. A name only the proxy can resolve is passed to
+ * it as is when the operator exempted that name and port, whose answer is trusted either way, or
+ * when the caller lets the proxy resolve (`allowProxyDns`). A blocked answer (ESSRF) is final.
+ */
+function lookupProxyTarget(
+  hostname: string,
+  port: unknown,
+  allowedAddresses: string[] | null | undefined,
+  onBlocked?: BlockedDestinationHandler,
+  allowProxyDns = false,
+): Promise<LookupResult> {
+  const lookup = buildSSRFSafeLookup(allowedAddresses, normalizePort(port));
+  return new Promise<LookupResult>((resolve, reject) => {
+    lookup(hostname, { all: true }, (error, result) => {
+      if (!error) {
+        resolve(result);
+        return;
+      }
+      const unresolved = !isIP(hostname) && dnsFailures.has(error.code ?? '');
+      const delegated =
+        allowProxyDns ||
+        isAddressInAllowedSet(
+          hostname,
+          normalizeAllowedAddressesSet(allowedAddresses),
+          normalizePort(port),
+        );
+      if (unresolved && delegated) {
+        resolve(hostname);
+        return;
+      }
+      if (unresolved || error.code === 'ESSRF') {
+        onBlocked?.(hostname, normalizePort(port), unresolved ? 'unresolved' : 'private');
+      }
+      reject(error);
+    });
+  });
+}
+
+/** How a destination looks before anything connects to it; `null` when nothing speaks against it. */
+export function probeDestination(
+  host: string,
+  port: string,
+  allowedAddresses?: string[] | null,
+): Promise<BlockedDestinationReason | null> {
+  return new Promise((resolve) => {
+    void lookupProxyTarget(host, port, allowedAddresses, (_host, _port, reason) =>
+      resolve(reason),
+    ).then(
+      () => resolve(null),
+      () => resolve(null),
+    );
+  });
+}
+
+/** Why the guard refused a destination: it is private, or the proxy would resolve it unchecked. */
+export type BlockedDestinationReason = 'private' | 'unresolved';
+
+/** Told of each destination the guard refuses, so its owner can report it; the request still fails. */
+export type BlockedDestinationHandler = (
+  host: string,
+  port: string,
+  reason: BlockedDestinationReason,
+) => void;
+
+/**
+ * An undici dispatcher that checks every connection it opens, IP-literal hosts included, on the
+ * port the connection uses. Node resolves nothing for a literal, so
+ * {@link createSSRFSafeUndiciConnect} alone never sees one.
+ */
+export function createSSRFSafeDispatcher(
+  allowedAddresses: string[] | null | undefined,
+  timeouts: DispatcherTimeoutOptions = {},
+  onBlocked?: BlockedDestinationHandler,
+): Agent {
+  const connectors = new Map<string, ReturnType<typeof buildConnector>>();
+  return new Agent({
+    ...timeouts,
+    connect: (options, callback) => {
+      const host = options.hostname.replace(/^\[|\]$/g, '');
+      const port = normalizePort(options.port || (options.protocol === 'https:' ? '443' : '80'));
+      const reject = (error: Error) => {
+        if ((error as NodeJS.ErrnoException).code === 'ESSRF') {
+          onBlocked?.(host, port, 'private');
+        }
+        callback(error, null);
+      };
+      try {
+        assertLiteralHostAllowed({ host, port }, allowedAddresses);
+      } catch (error) {
+        reject(error as Error);
+        return;
+      }
+      let connector = connectors.get(port);
+      if (!connector) {
+        connector = buildConnector(createSSRFSafeUndiciConnect(allowedAddresses, port));
+        connectors.set(port, connector);
+      }
+      connector(options, (...[error, socket]) => {
+        if (error) reject(error);
+        else callback(null, socket);
+      });
+    },
+  });
+}
+
 /** Resolve the actual CONNECT destination locally. The proxy receives only the
  * approved address; Undici still verifies TLS against the original hostname. */
 export function createSSRFSafeProxyAgent(
@@ -220,10 +335,11 @@ export function createSSRFSafeProxyAgent(
   allowedAddresses: string[] | null | undefined,
   timeouts: DispatcherTimeoutOptions = {},
   requestSignal?: AbortSignal | null,
+  onBlocked?: BlockedDestinationHandler,
 ): ProxyAgent {
   const { protocol } = new URL(proxy);
   if (protocol !== 'http:' && protocol !== 'https:') {
-    throw new Error('DNS-guarded Azure endpoints require an HTTP or HTTPS proxy');
+    throw new Error('DNS-guarded endpoints require an HTTP or HTTPS proxy');
   }
   return new ProxyAgent({
     uri: proxy,
@@ -247,13 +363,7 @@ export function createSSRFSafeProxyAgent(
             const hostname = target.hostname.replace(/^\[|\]$/g, '');
             // URL normalizes an explicit :80 away.
             const port = target.port || '80';
-            const lookup = buildSSRFSafeLookup(allowedAddresses, port);
-            const addresses = await new Promise<LookupResult>((resolve, reject) => {
-              lookup(hostname, { all: true }, (error, result) => {
-                if (error) reject(error);
-                else resolve(result);
-              });
-            });
+            const addresses = await lookupProxyTarget(hostname, port, allowedAddresses, onBlocked);
             const approved = Array.isArray(addresses)
               ? addresses.map(({ address }) => address)
               : [addresses];
@@ -277,14 +387,44 @@ export function createSSRFSafeProxyAgent(
   });
 }
 
-const dnsFailures = new Set([
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'EAI_FAIL',
-  'ENODATA',
-  'ETIMEOUT',
-  'ETIMEDOUT',
-]);
+type UndiciFetch = typeof undiciFetch;
+
+/**
+ * A fetch that sends each request through `proxy` to an address checked here
+ * ({@link createSSRFSafeProxyAgent}) and never follows a redirect. `target` replaces the URL of
+ * every request, for a caller whose client may only use one exact URL.
+ */
+export function createSSRFSafeProxyFetch({
+  proxy,
+  target,
+  timeouts,
+  onBlocked,
+  allowedAddresses,
+}: {
+  proxy: string;
+  target?: () => string | undefined;
+  timeouts?: DispatcherTimeoutOptions;
+  onBlocked?: BlockedDestinationHandler;
+  allowedAddresses?: string[] | null;
+}): UndiciFetch {
+  return async (input, init) => {
+    const signal =
+      init?.signal ?? (typeof input === 'object' && 'signal' in input ? input.signal : undefined);
+    const dispatcher = createSSRFSafeProxyAgent(
+      proxy,
+      allowedAddresses,
+      timeouts,
+      signal,
+      onBlocked,
+    );
+    try {
+      return await undiciFetch(target?.() ?? input, { ...init, dispatcher, redirect: 'error' });
+    } finally {
+      // Closing an Undici dispatcher waits for the response body to finish.
+      void dispatcher.close().catch(() => dispatcher.destroy());
+    }
+  };
+}
 
 interface NodeProxyAgentOptions {
   /** After a failed lookup, leave DNS and destination filtering to the proxy. */
@@ -303,26 +443,19 @@ export function createSSRFSafeNodeProxyAgent(
     override async connect(...[request, options]: Parameters<HttpsProxyAgent<string>['connect']>) {
       const hostname = options.host?.replace(/^\[|\]$/g, '');
       if (!hostname) throw new Error('Missing proxy tunnel destination');
-      const lookup = buildSSRFSafeLookup(allowedAddresses, options.port);
-      const addresses = await new Promise<LookupResult>((resolve, reject) => {
-        lookup(hostname, { all: true }, (error, result) => {
-          if (!error) {
-            resolve(result);
-            return;
-          }
-          // Only a resolver failure can delegate DNS. A blocked answer (ESSRF) is final.
-          if (!isIP(hostname) && dnsFailures.has(error.code ?? '')) {
-            if (allowProxyDns) {
-              resolve(hostname);
-              return;
-            }
+      const addresses = await lookupProxyTarget(
+        hostname,
+        options.port,
+        allowedAddresses,
+        (_host, _port, reason) => {
+          if (reason === 'unresolved') {
             onUnresolved?.(
               `${options.secureEndpoint ? 'https' : 'http'}://${hostname}:${options.port}`,
             );
           }
-          reject(error);
-        });
-      });
+        },
+        allowProxyDns,
+      );
       const targets = Array.isArray(addresses)
         ? addresses.map(({ address }) => address)
         : [addresses];
@@ -417,40 +550,16 @@ export function applySSRFSafeAgentIfDirect(
 }
 
 /**
- * Routes an axios request to a checked address, through the configured proxy when there is one.
- * The proxy receives the approved address rather than a name it would resolve itself.
- */
-export function applySSRFSafeTransport(
-  config: AxiosRequestConfig,
-  url: string,
-  allowedAddresses?: string[] | null,
-): AxiosRequestConfig {
-  const proxy = getProxyUrlForUrl(url);
-  config.proxy = false;
-  if (proxy) {
-    config.httpAgent = config.httpsAgent = createSSRFSafeNodeProxyAgent(proxy, allowedAddresses);
-  }
-  return applySSRFSafeAgentIfDirect(config, url, allowedAddresses);
-}
-
-/**
  * Fetch options for a destination the operator did not configure: the address is checked when the
- * connection opens, behind a proxy too, and a redirect is refused. Reject a literal private
- * address first (`validateEndpointURL`), because a direct connection looks nothing up for one.
+ * connection opens, behind a proxy too, and a redirect is refused.
  */
 export function createSSRFSafeFetchOptions(
   url: string,
   allowedAddresses?: string[] | null,
 ): { dispatcher: Dispatcher; redirect: 'error' } {
-  const { protocol, port } = new URL(url);
   const proxy = getProxyUrlForUrl(url);
   const dispatcher = proxy
     ? createSSRFSafeProxyAgent(proxy, allowedAddresses)
-    : new Agent({
-        connect: createSSRFSafeUndiciConnect(
-          allowedAddresses,
-          port || (protocol === 'https:' ? '443' : '80'),
-        ),
-      });
+    : createSSRFSafeDispatcher(allowedAddresses);
   return { dispatcher, redirect: 'error' };
 }

@@ -49,12 +49,17 @@ import {
   captureMCPRequestScope,
 } from './signal';
 import {
+  isSSRFTarget,
+  resolveHostnameSSRF,
+  createSSRFSafeDispatcher,
+  createSSRFSafeUndiciConnect,
+} from '~/auth';
+import {
   createMCPAppSSEEventGuard,
   getMCPAppOperationLimits,
   guardMCPAppSSEEvents,
 } from './apps/budget';
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
-import { createSSRFSafeUndiciConnect, isSSRFTarget, resolveHostnameSSRF } from '~/auth';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
 import { isOAuthServer, isToolAllowed, isUserSourced } from './utils';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
@@ -1845,9 +1850,7 @@ export class MCPConnection extends EventEmitter {
               `SSRF protection: WebSocket host "${wsHostname}" resolved to a private/reserved IP address`,
             );
           }
-          const agent = new Agent({
-            connect: createSSRFSafeUndiciConnect(this.allowedAddresses, wsPort),
-          });
+          const agent = createSSRFSafeDispatcher(this.allowedAddresses);
           this.agents.push(agent);
           return new DispatchedWebSocketTransport(wsUrl, agent);
         }

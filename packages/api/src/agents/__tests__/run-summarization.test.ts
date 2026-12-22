@@ -206,6 +206,14 @@ function makeLayeredSubagentDag(width: number, depth: number): TestRunAgent {
 }
 
 /** Helper: call createRun and return the captured agentInputs array */
+/** The config as librechat.yaml alone gives it: its summarization section is the operator's own. */
+function withYamlSummarization(
+  appConfig: AppConfig | undefined,
+  summarization: SummarizationConfig | undefined,
+): AppConfig | undefined {
+  return appConfig && { ...appConfig, config: { summarization, ...appConfig.config } };
+}
+
 async function callAndCapture(
   opts: {
     agents?: ReturnType<typeof makeAgent>[];
@@ -236,7 +244,7 @@ async function callAndCapture(
     summarizationConfig: opts.summarizationConfig,
     summarizeOnly: opts.summarizeOnly,
     initialSummary: opts.initialSummary,
-    appConfig: opts.appConfig,
+    appConfig: withYamlSummarization(opts.appConfig, opts.summarizationConfig),
     messages: opts.messages,
     discoveredToolNames: opts.discoveredToolNames,
     compactionSemanticIndex: opts.compactionSemanticIndex,
@@ -284,7 +292,7 @@ type TestSummarizationParameters = Record<string, unknown> & {
  */
 function makeAppConfig(customEndpoints: TestCustomEndpoint[]): AppConfig {
   return {
-    config: {},
+    config: { endpoints: { [EModelEndpoint.custom]: customEndpoints } },
     fileStrategy: FileSources.local,
     imageOutputType: 'png',
     endpoints: {
@@ -3638,6 +3646,64 @@ Retrieved context: a document
         additional_instructions: undefined,
       },
     ]);
+  });
+});
+
+describe('an address a stored document gives the summarizer', () => {
+  const summarize = async (baseURL: string, allowedAddresses?: string[]) => {
+    (Run.create as jest.Mock).mockClear();
+    const appConfig = makeAppConfig([]);
+    const [agent] = await callAndCapture({
+      agents: [makeAgent({ provider: 'openAI', endpoint: 'azureOpenAI', model: 'gpt-4.1' })],
+      appConfig: {
+        ...appConfig,
+        config: { summarization: {} },
+        endpoints: { ...appConfig.endpoints, allowedAddresses },
+      },
+      summarizationConfig: {
+        provider: 'openAI',
+        model: 'gpt-4.1',
+        parameters: { baseURL, apiKey: 'summary-key' },
+      },
+    });
+    return agent;
+  };
+
+  it('turns summaries off when it is private, and leaves the run as it is', async () => {
+    const warn = jest.spyOn(logger, 'warn');
+    const agent = await summarize('http://10.4.4.4:11434/v1');
+    expect(agent.summarizationEnabled).toBe(false);
+    expect(agent.provider).toBe('openAI');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"10.4.4.4:11434"'));
+    warn.mockRestore();
+  });
+
+  it('is used, guarded, when it is public or exempted', async () => {
+    for (const [baseURL, allowed] of [
+      ['https://summary.example.com/v1', undefined],
+      ['http://10.4.4.5:11434/v1', ['10.4.4.5:11434']],
+    ] as const) {
+      const agent = await summarize(baseURL, allowed && [...allowed]);
+      const summary = agent.summarizationConfig as AgentInputs['summarizationConfig'];
+      expect(agent.summarizationEnabled).toBe(true);
+      expect(summary?.parameters?.configuration).toMatchObject({
+        baseURL,
+        fetchOptions: expect.objectContaining({ redirect: 'error' }),
+      });
+    }
+  });
+
+  it('turns summaries on a refused custom endpoint off', async () => {
+    const [agent] = await callAndCapture({
+      appConfig: {
+        ...makeAppConfig([
+          { name: 'Local', apiKey: 'k', baseURL: 'http://10.4.4.6:11434/v1' } as TestCustomEndpoint,
+        ]),
+        config: {},
+      },
+      summarizationConfig: { provider: 'Local', model: 'llama3' },
+    });
+    expect(agent.summarizationEnabled).toBe(false);
   });
 });
 

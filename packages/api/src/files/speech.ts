@@ -22,7 +22,8 @@ import {
   PrefetchCanceledError,
   addConfiguredHeaders,
 } from '~/utils';
-import { applySSRFSafeAgentIfDirect, applySSRFSafeTransport } from '~/auth/agent';
+import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
+import { guardStoredRequest } from '~/endpoints/address';
 import { sendOpenIDReauthResponse } from '~/utils/oidc';
 import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
@@ -57,7 +58,7 @@ export function applySpeechTransport(
   { allowedAddresses, operatorHost }: SpeechTransport = {},
 ): void {
   if (!operatorHost) {
-    applySSRFSafeTransport(config, url, allowedAddresses);
+    guardStoredRequest(config, url, allowedAddresses);
     return;
   }
   applyAxiosProxyConfig(config, url);

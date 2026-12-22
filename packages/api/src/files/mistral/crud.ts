@@ -27,11 +27,11 @@ import {
   getOutboundTimeoutMs,
   DEFAULT_OUTBOUND_TIMEOUTS_MS,
 } from '~/utils/timeouts';
+import { applySSRFSafeAgentIfDirect, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
 import { decryptConfigSecret, isEncryptedSecretPayload } from '~/admin/secrets';
+import { applyAxiosProxyConfig, getProxyUrlForUrl } from '~/utils/proxy';
 import { logAxiosError, createAxiosInstance } from '~/utils/axios';
 import { hasActiveFilePolicy } from '~/protection/files';
-import { applySSRFSafeTransport } from '~/auth/agent';
-import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { readFileAsBuffer } from '~/utils/files';
 import { loadServiceKey } from '~/utils/key';
@@ -80,6 +80,19 @@ function createProtectedProviderError(
   return new Error(message);
 }
 
+function configureMistralTransport(
+  config: AxiosRequestConfig,
+  url: string,
+  allowedAddresses?: string[] | null,
+): void {
+  const proxy = getProxyUrlForUrl(url);
+  config.proxy = false;
+  if (proxy) {
+    config.httpAgent = config.httpsAgent = createSSRFSafeNodeProxyAgent(proxy, allowedAddresses);
+  }
+  applySSRFSafeAgentIfDirect(config, url, allowedAddresses);
+}
+
 /**
  * Uploads a document to Mistral API using file streaming to avoid loading the entire file into memory
  * @param params Upload parameters
@@ -122,7 +135,7 @@ export async function uploadDocumentToMistral({
     maxContentLength: uploadResponseMaxBytes,
   };
 
-  applySSRFSafeTransport(config, `${baseURL}/files`, allowedAddresses);
+  configureMistralTransport(config, `${baseURL}/files`, allowedAddresses);
 
   const fileStream = fs.createReadStream(filePath);
   form.append('file', fileStream, { filename: actualFileName });
@@ -162,7 +175,7 @@ export async function getSignedUrl({
   };
 
   const signedUrlTarget = `${baseURL}/files/${fileId}/url?expiry=${expiry}`;
-  applySSRFSafeTransport(config, signedUrlTarget, allowedAddresses);
+  configureMistralTransport(config, signedUrlTarget, allowedAddresses);
 
   return axios
     .get(`${baseURL}/files/${fileId}/url?expiry=${expiry}`, config)
@@ -222,7 +235,7 @@ export async function performOCR({
   };
 
   const ocrURL = baseURL.endsWith('/ocr') ? baseURL : `${baseURL}/ocr`;
-  applySSRFSafeTransport(config, ocrURL, allowedAddresses);
+  configureMistralTransport(config, ocrURL, allowedAddresses);
 
   return axios
     .post(
@@ -283,7 +296,7 @@ export async function deleteMistralFile({
     },
   };
 
-  applySSRFSafeTransport(config, `${baseURL}/files/${fileId}`, allowedAddresses);
+  configureMistralTransport(config, `${baseURL}/files/${fileId}`, allowedAddresses);
 
   try {
     const result = await axios.delete(`${baseURL}/files/${fileId}`, config);

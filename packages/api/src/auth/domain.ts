@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises';
+import { logger } from '@librechat/data-schemas';
 import {
   normalizePort,
   isAddressInAllowedSet,
@@ -55,8 +56,37 @@ export function isAddressAllowed(
   return isAddressInAllowedSet(hostnameOrIP, set, port);
 }
 
-/** `blocked`: a private address no exemption covers. `unresolved`: the name could not be looked up. */
-type HostVerdict = 'usable' | 'blocked' | 'unresolved';
+/** Whether any address of a host is private and not exempted, or `null` when it does not resolve. */
+async function hasPrivateAddress(
+  hostname: string,
+  allowedAddresses?: string[] | null,
+  port?: string | number | null,
+): Promise<boolean | null> {
+  const normalizedHost = hostname.toLowerCase().trim();
+
+  if (isAddressAllowed(normalizedHost, allowedAddresses, port)) {
+    return false;
+  }
+
+  if (/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(normalizedHost)) {
+    return isPrivateIP(normalizedHost);
+  }
+
+  const ipv6Check = normalizedHost.replace(/^\[|\]$/g, '');
+  if (ipv6Check.includes(':')) {
+    return isPrivateIP(ipv6Check);
+  }
+
+  try {
+    const addresses = await lookup(hostname, { all: true });
+    return addresses.some(
+      (entry) =>
+        isPrivateIP(entry.address) && !isAddressAllowed(entry.address, allowedAddresses, port),
+    );
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Checks if a hostname resolves to a private/reserved IP address.
@@ -73,41 +103,7 @@ export async function resolveHostnameSSRF(
   allowedAddresses?: string[] | null,
   port?: string | number | null,
 ): Promise<boolean> {
-  return (await checkHost(hostname, allowedAddresses, port)) === 'blocked';
-}
-
-async function checkHost(
-  hostname: string,
-  allowedAddresses?: string[] | null,
-  port?: string | number | null,
-): Promise<HostVerdict> {
-  const verdict = (blocked: boolean): HostVerdict => (blocked ? 'blocked' : 'usable');
-  const normalizedHost = hostname.toLowerCase().trim();
-
-  if (isAddressAllowed(normalizedHost, allowedAddresses, port)) {
-    return 'usable';
-  }
-
-  if (/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(normalizedHost)) {
-    return verdict(isPrivateIP(normalizedHost));
-  }
-
-  const ipv6Check = normalizedHost.replace(/^\[|\]$/g, '');
-  if (ipv6Check.includes(':')) {
-    return verdict(isPrivateIP(ipv6Check));
-  }
-
-  try {
-    const addresses = await lookup(hostname, { all: true });
-    return verdict(
-      addresses.some(
-        (entry) =>
-          isPrivateIP(entry.address) && !isAddressAllowed(entry.address, allowedAddresses, port),
-      ),
-    );
-  } catch {
-    return 'unresolved';
-  }
+  return (await hasPrivateAddress(hostname, allowedAddresses, port)) === true;
 }
 
 /**
@@ -367,7 +363,7 @@ async function isDomainAllowedCore(
 }
 
 /** Why a destination cannot be used: the domain rules, or what the lookup of its host says. */
-export type DomainRefusal = 'domain' | Exclude<HostVerdict, 'usable'>;
+export type DomainRefusal = 'domain' | 'blocked' | 'unresolved';
 
 async function findRefusal(
   domain: string,
@@ -398,8 +394,11 @@ async function findRefusal(
   if (isSSRFTarget(inputSpec.actualHostname, allowedAddresses, port)) {
     return 'blocked';
   }
-  const verdict = await checkHost(inputSpec.actualHostname, allowedAddresses, port);
-  return verdict === 'usable' ? null : verdict;
+  const isPrivate = await hasPrivateAddress(inputSpec.actualHostname, allowedAddresses, port);
+  if (isPrivate == null) {
+    return 'unresolved';
+  }
+  return isPrivate ? 'blocked' : null;
 }
 
 /** The one answer for an address that is private and for one that cannot be looked up. */
@@ -616,14 +615,23 @@ export function isOAuthUrlAllowed(
 /** Matches ErrorTypes.INVALID_BASE_URL — string literal avoids build-time dependency on data-provider */
 const INVALID_BASE_URL_TYPE = 'invalid_base_url';
 
-function throwInvalidBaseURL(message: string): never {
-  throw new Error(JSON.stringify({ type: INVALID_BASE_URL_TYPE, message }));
+/** The user gets one message whatever the reason, which only the log names. */
+function refuseBaseURL(endpoint: string, reason: string): never {
+  logger.warn(
+    `[validateEndpointURL] Refused the base URL a user provided for ${JSON.stringify(endpoint)}: ${reason}`,
+  );
+  throw new Error(
+    JSON.stringify({
+      type: INVALID_BASE_URL_TYPE,
+      message: `The base URL for ${endpoint} cannot be used.`,
+    }),
+  );
 }
 
 /**
  * Validates that a user-provided endpoint URL does not target private/internal addresses.
- * Throws if the URL is unparseable, uses a non-HTTP(S) scheme, targets a known SSRF hostname,
- * or DNS-resolves to a private IP.
+ * Throws the same error if the URL is unparseable, uses a non-HTTP(S) scheme, targets a known
+ * SSRF hostname, DNS-resolves to a private IP or does not resolve; the log has the reason.
  *
  * When `allowedAddresses` is provided, hostname/IP + port pairs are matched
  * against the list — admin-exempted private services bypass the SSRF block.
@@ -633,8 +641,6 @@ function throwInvalidBaseURL(message: string): never {
  * @note DNS rebinding: validation performs a single DNS lookup. An adversary controlling
  *   DNS with TTL=0 could respond with a public IP at validation time and a private IP
  *   at request time. This is an accepted limitation of point-in-time DNS checks.
- * @note Fail-open on DNS errors: a resolution failure here implies a failure at request
- *   time as well, matching {@link resolveHostnameSSRF} semantics.
  */
 export async function validateEndpointURL(
   url: string,
@@ -650,18 +656,20 @@ export async function validateEndpointURL(
     protocol = parsed.protocol;
     port = getEffectivePort(protocol, parsed.port);
   } catch {
-    throwInvalidBaseURL(`Invalid base URL for ${endpoint}: unable to parse URL.`);
+    refuseBaseURL(endpoint, 'it is not a URL');
   }
 
   if (protocol !== 'http:' && protocol !== 'https:') {
-    throwInvalidBaseURL(`Invalid base URL for ${endpoint}: only HTTP and HTTPS are permitted.`);
+    refuseBaseURL(endpoint, 'only HTTP and HTTPS are permitted');
   }
 
   if (isSSRFTarget(hostname, allowedAddresses, port)) {
-    throwInvalidBaseURL(`Base URL for ${endpoint} targets a restricted address.`);
+    refuseBaseURL(endpoint, `${hostname}:${port} is a restricted address`);
   }
 
-  if (await resolveHostnameSSRF(hostname, allowedAddresses, port)) {
-    throwInvalidBaseURL(`Base URL for ${endpoint} resolves to a restricted address.`);
+  const isPrivate = await hasPrivateAddress(hostname, allowedAddresses, port);
+  if (isPrivate !== false) {
+    const reason = isPrivate ? 'resolves to a restricted address' : 'cannot be resolved';
+    refuseBaseURL(endpoint, `${hostname}:${port} ${reason}`);
   }
 }

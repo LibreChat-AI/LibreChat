@@ -17,6 +17,7 @@ import { fetchModels as defaultFetchModels, resolveModelFetchTimeout } from '~/e
 import { isServedCustomEndpoint, resolveServedCustomEndpoints } from '~/endpoints/custom/config';
 import { getTokenConfigKey } from '~/endpoints/custom/initialize';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { isStoredEndpoint } from '~/endpoints/address';
 
 /**
  * Built-in endpoints whose configured `models` list replaces their `*_MODELS`
@@ -86,6 +87,7 @@ interface ResolvedEndpoint {
   baseURL: string;
   apiKeyIsUserProvided: boolean;
   baseURLIsUserProvided: boolean;
+  baseURLIsStored: boolean;
 }
 
 export interface LoadConfigModelsDeps {
@@ -172,6 +174,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
         baseURL: resolvedBaseURL,
         apiKeyIsUserProvided: isUserProvided(resolvedApiKey),
         baseURLIsUserProvided: isUserProvided(resolvedBaseURL),
+        baseURLIsStored: isStoredEndpoint(appConfig, endpoint),
       };
       resolved.push(entry);
 
@@ -221,6 +224,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       baseURL: BASE_URL,
       apiKeyIsUserProvided,
       baseURLIsUserProvided,
+      baseURLIsStored,
     } of resolved) {
       const { models, headers: endpointHeaders } = endpoint;
       const fetchTimeout = resolveModelFetchTimeout(models?.fetchTimeoutMs);
@@ -237,6 +241,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             endpoint.bearerAuth === true,
             headersFingerprint(endpointHeaders),
             fetchTimeout,
+            baseURLIsStored,
           ]),
         )
         .digest('hex');
@@ -254,6 +259,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             apiKey: API_KEY,
             baseURL: BASE_URL,
             baseURLIsUserProvided: false,
+            baseURLIsStored,
             allowedAddresses: appConfig.endpoints?.allowedAddresses,
             user: req.user?.id,
             userObject: req.user,
@@ -295,6 +301,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
                 apiKey: resolvedApiKey,
                 baseURL: resolvedBaseURL,
                 baseURLIsUserProvided,
+                baseURLIsStored: baseURLIsStored && !baseURLIsUserProvided,
                 allowedAddresses: appConfig.endpoints?.allowedAddresses,
                 user: req.user?.id,
                 userObject: req.user,

@@ -1,6 +1,6 @@
 const axios = require('axios');
 
-const mockApplySSRFSafeTransport = jest.fn();
+const mockGuardStoredRequest = jest.fn();
 const mockWriteGeneratedImageFile = jest.fn();
 
 jest.mock('axios', () => ({ post: jest.fn() }));
@@ -16,7 +16,7 @@ jest.mock('librechat-data-provider', () => ({
   FileContext: {},
 }));
 jest.mock('@librechat/api', () => ({
-  applySSRFSafeTransport: (...args) => mockApplySSRFSafeTransport(...args),
+  guardStoredRequest: (...args) => mockGuardStoredRequest(...args),
   configuredRequestBudget: jest.fn(() => ({})),
   getBasePath: jest.fn(() => ''),
   writeGeneratedImageFile: (...args) => mockWriteGeneratedImageFile(...args),
@@ -35,7 +35,7 @@ describe('StableDiffusionAPI', () => {
 
   it('uses a connect-time SSRF guard for a user-provided endpoint', async () => {
     const error = new Error('SSRF protection: blocked address');
-    mockApplySSRFSafeTransport.mockImplementation(() => {
+    mockGuardStoredRequest.mockImplementation(() => {
       throw error;
     });
     const tool = new StableDiffusionAPI({
@@ -48,7 +48,7 @@ describe('StableDiffusionAPI', () => {
       negative_prompt: 'test negative',
     });
 
-    expect(mockApplySSRFSafeTransport).toHaveBeenCalledWith(
+    expect(mockGuardStoredRequest).toHaveBeenCalledWith(
       {},
       'http://127.0.0.1:9000/sdapi/v1/txt2img',
     );

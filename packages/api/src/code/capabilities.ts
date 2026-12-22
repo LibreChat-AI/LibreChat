@@ -14,6 +14,7 @@ import { resolveCodeExecutionContext } from '~/agents/execution';
 export type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 export { CodeWorkspaceSelectionError } from './errors';
 import { CodeWorkspaceSelectionError } from './errors';
+import { normalizeCodeBaseURL } from './url';
 import {
   CodeBridgeStatusError,
   createCodeBridgeStatusPoller,
@@ -86,7 +87,7 @@ async function readAuthorizedAttachedWorkerStatus(
     (selected?.workerId ?? selected?.pairing?.workerId) !== context.bridgeWorkerId ||
     (selected?.owner === 'deployment' &&
       controlPlane.pairing?.workerId !== context.bridgeWorkerId) ||
-    controlPlane.baseURL.replace(/\/+$/, '') !== context.baseUrl.replace(/\/+$/, '')
+    normalizeCodeBaseURL(controlPlane.baseURL) !== normalizeCodeBaseURL(context.baseUrl)
   ) {
     throw new CodeWorkspaceSelectionError('worker_unavailable');
   }
