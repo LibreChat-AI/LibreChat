@@ -382,6 +382,19 @@ describe('Convos Routes', () => {
       });
     });
 
+    it('reports imported and failed counts from the importer summary', async () => {
+      importConversations.mockResolvedValue({ imported: 12, failed: 2 });
+
+      const response = await request(app).post('/api/convos/import');
+
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual({
+        message: 'Conversation(s) imported successfully',
+        imported: 12,
+        failed: 2,
+      });
+    });
+
     it('returns only metadata-safe filter details for a blocked import', async () => {
       const error = Object.assign(new Error('blocked'), {
         code: 'content_filter_block',

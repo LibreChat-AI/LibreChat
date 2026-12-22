@@ -5,6 +5,7 @@ import {
   assertConversationImportWriteSize,
   executeConversationImportWrites,
   isConversationImportError,
+  runIsolatedConversationImports,
   stripCopiedConversationFields,
 } from './import';
 
@@ -195,5 +196,38 @@ describe('conversation import writes', () => {
       isArchived: true,
       tags: ['work'],
     });
+  });
+
+  it('rolls back partially staged conversations and rejects when zero conversations survive', () => {
+    const batch = { conversations: [] as string[], messages: [] as string[] };
+    const summary = runIsolatedConversationImports({
+      conversations: ['ok', 'fails-midway', 'empty'],
+      batch,
+      requestUserId: 'user-1',
+      stage: (item) => {
+        if (item === 'ok') {
+          batch.messages.push('kept-msg');
+          batch.conversations.push('kept-convo');
+        } else if (item === 'fails-midway') {
+          batch.messages.push('orphan-msg');
+          throw new Error('corrupt');
+        } else {
+          batch.messages.push('no-convo-msg');
+        }
+      },
+    });
+
+    expect(summary).toEqual({ imported: 1, failed: 2 });
+    expect(batch).toEqual({ conversations: ['kept-convo'], messages: ['kept-msg'] });
+
+    const emptyBatch = { conversations: [] as string[], messages: [] as string[] };
+    expect(() =>
+      runIsolatedConversationImports({
+        conversations: [],
+        batch: emptyBatch,
+        requestUserId: 'user-1',
+        stage: () => {},
+      }),
+    ).toThrow(ConversationImportError);
   });
 });

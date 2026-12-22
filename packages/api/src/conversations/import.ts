@@ -1,11 +1,144 @@
 import { BSON, ObjectId } from 'mongodb';
-
 import type { Document } from 'mongodb';
+import type { SafeErrorMetadata } from '~/utils/errors';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 export const MAX_CONVERSATION_IMPORT_BSON_BYTES: number = 16 * 1024 * 1024;
 export const CONVERSATION_IMPORT_BSON_HEADROOM_BYTES: number = 64 * 1024;
 export const MAX_CONVERSATION_IMPORT_DOCUMENT_BYTES: number =
   MAX_CONVERSATION_IMPORT_BSON_BYTES - CONVERSATION_IMPORT_BSON_HEADROOM_BYTES;
+
+export interface ImportSummary {
+  imported: number;
+  failed: number;
+}
+
+export interface IsolatedImportBatch {
+  conversations: unknown[];
+  messages: unknown[];
+}
+
+/** Coerces an exported timestamp into a valid Date, falling back to now when unparseable. */
+export function toImportedDate(value: unknown): Date {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value : new Date();
+  }
+  if (typeof value === 'number' || typeof value === 'string') {
+    const date = new Date(value);
+    if (Number.isFinite(date.getTime())) {
+      return date;
+    }
+  }
+  return new Date();
+}
+
+/** Returns a non-empty string title, dropping non-string values that would fail schema casting. */
+export function normalizeImportedTitle(title: unknown): string | undefined {
+  return typeof title === 'string' && title.length > 0 ? title : undefined;
+}
+
+/** Human-readable identifier for logging a skipped conversation safely. */
+export function describeImportedConversation(conv: unknown): string {
+  if (typeof conv === 'object' && conv !== null && !Array.isArray(conv)) {
+    const row = conv as Record<string, unknown>;
+    for (const key of ['title', 'name', 'conversation_id', 'uuid']) {
+      if (typeof row[key] === 'string' && row[key].length > 0) {
+        return row[key];
+      }
+    }
+  }
+  return 'Untitled';
+}
+
+/**
+ * Identifies the export format of an array payload by scanning past malformed leading entries
+ * instead of failing solely because index 0 is unreadable.
+ */
+export function detectArrayImportFormat(items: readonly unknown[]): 'claude' | 'chatgpt' | null {
+  for (const item of items) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      continue;
+    }
+    const row = item as Record<string, unknown>;
+    if (Array.isArray(row.chat_messages)) {
+      return 'claude';
+    }
+    if (typeof row.mapping === 'object' && row.mapping !== null && !Array.isArray(row.mapping)) {
+      return 'chatgpt';
+    }
+  }
+  for (const item of items) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      continue;
+    }
+    const row = item as Record<string, unknown>;
+    if (row.chat_messages) {
+      return 'claude';
+    }
+    if (row.mapping) {
+      return 'chatgpt';
+    }
+  }
+  return items.length === 0 ? 'chatgpt' : null;
+}
+
+/**
+ * Stages each conversation in isolation with checkpoint/rollback so one corrupt or empty entry
+ * does not discard valid siblings. Throws a 400 ConversationImportError when nothing could be imported.
+ */
+export function runIsolatedConversationImports<T>({
+  conversations,
+  batch,
+  requestUserId,
+  stage,
+  onSkip,
+}: {
+  conversations: readonly T[];
+  batch: IsolatedImportBatch;
+  requestUserId: string;
+  stage: (conv: T) => void;
+  onSkip?: (message: string, meta?: SafeErrorMetadata) => void;
+}): ImportSummary {
+  let imported = 0;
+  let failed = 0;
+
+  for (const conv of conversations) {
+    const conversationCount = batch.conversations.length;
+    const messageCount = batch.messages.length;
+    try {
+      stage(conv);
+      if (batch.conversations.length > conversationCount) {
+        imported++;
+      } else {
+        batch.conversations.length = conversationCount;
+        batch.messages.length = messageCount;
+        failed++;
+        onSkip?.(
+          `user: ${requestUserId} | Skipped conversation "${describeImportedConversation(conv)}" with no visible messages`,
+        );
+      }
+    } catch (error) {
+      batch.conversations.length = conversationCount;
+      batch.messages.length = messageCount;
+      failed++;
+      onSkip?.(
+        `user: ${requestUserId} | Skipped unreadable conversation "${describeImportedConversation(conv)}"`,
+        getSafeErrorMetadata(error),
+      );
+    }
+  }
+
+  if (imported === 0) {
+    throw new ConversationImportError(
+      failed > 0
+        ? `None of the ${failed} conversation(s) in this file could be imported`
+        : 'No conversations found in this file',
+      400,
+    );
+  }
+
+  return { imported, failed };
+}
 
 function fromSeconds(value?: number): Date | undefined {
   if (typeof value !== 'number') {

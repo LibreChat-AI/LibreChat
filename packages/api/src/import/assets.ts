@@ -2,6 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { createFallbackRetentionDate } from '@librechat/data-schemas';
 import {
+  EModelEndpoint,
   FileContext,
   fileConfig,
   mergeFileConfig,
@@ -117,6 +118,7 @@ export function createAssets(
     refs: Map<string, Set<string>>,
     ids: Map<string, string>,
     messages: Record<string, unknown>[],
+    endpoint?: string,
   ): Promise<void>;
   commit(): void;
   rollback(): Promise<void>;
@@ -130,13 +132,14 @@ export function createAssets(
     refs: Map<string, Set<string>>,
     ids: Map<string, string>,
     messages: Record<string, unknown>[],
+    endpoint: string = EModelEndpoint.openAI,
   ) {
     if (!refs.size) {
       return;
     }
     const policy = getEndpointFileConfig({
       fileConfig: mergeFileConfig(config.fileConfig),
-      endpoint: 'openAI',
+      endpoint,
     });
     if (policy.disabled) {
       return;
