@@ -862,6 +862,24 @@ describe('prepareOpenAITTSRequest', () => {
     });
   });
 
+  it('expands env placeholders in the configured url', () => {
+    const previous = process.env.TTS_BASE_URI;
+    process.env.TTS_BASE_URI = 'http://127.0.0.1:8000';
+    try {
+      const [url] = prepareOpenAITTSRequest(
+        { url: '${TTS_BASE_URI}/audio/speech', apiKey: 'sk-test', model: 'tts-1' },
+        'hello',
+      );
+      expect(url).toBe('http://127.0.0.1:8000/audio/speech');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.TTS_BASE_URI;
+      } else {
+        process.env.TTS_BASE_URI = previous;
+      }
+    }
+  });
+
   it('rejects an unavailable voice when voices are restricted', () => {
     expect(() =>
       prepareOpenAITTSRequest(
