@@ -169,7 +169,8 @@ const login = async (userinfo, ldapId, done) => {
       return done(null, false, { message: provisioned.error });
     }
 
-    const user = await updateUser(provisioned.user._id, provisioned.user);
+    const { _id, provider, email, username: savedUsername, name } = provisioned.user;
+    const user = await updateUser(_id, { provider, ldapId, email, username: savedUsername, name });
     done(null, user);
   } catch (err) {
     logger.error('[ldapStrategy]', err);

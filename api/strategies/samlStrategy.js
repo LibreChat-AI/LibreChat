@@ -281,8 +281,7 @@ function createSamlCallback(existingUsersOnly = false) {
             }),
           );
           const previous = user.avatar;
-          user.avatar = imagePath ?? '';
-          user = await updateUser(user._id, user);
+          user = await updateUser(user._id, { avatar: imagePath ?? '' });
           await deleteReplacedAvatar({
             previous,
             next: imagePath,
