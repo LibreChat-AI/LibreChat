@@ -84,13 +84,14 @@ async function domainParser(domain, inverse = false) {
       return hostname;
     }
 
-    /** A port's `:` is not valid in a tool name, so `api:3000` takes the base64 path. */
+    /** A port's `:` is not valid in a tool name, so `api:3000` takes the base64 path. Neither is
+     * the `=` that pads the shortest of these. */
     if (hostname.length <= Constants.ENCODED_DOMAIN_LENGTH && !hostname.includes(':')) {
       return hostname.replace(/\./g, actionDomainSeparator);
     }
 
     const modifiedDomain = Buffer.from(hostname).toString('base64');
-    const key = modifiedDomain.substring(0, Constants.ENCODED_DOMAIN_LENGTH);
+    const key = modifiedDomain.substring(0, Constants.ENCODED_DOMAIN_LENGTH).replace(/=+$/, '');
     await domainsCache.set(key, modifiedDomain);
     return key;
   }

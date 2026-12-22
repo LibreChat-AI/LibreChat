@@ -96,12 +96,15 @@ describe('domainParser', () => {
   });
 
   describe('short hostname with a port', () => {
-    it('encodes to a key that is valid in a tool name and decodes back', async () => {
-      const key = await domainParser('http://api:3000', true);
+    it.each(['api:3000', 'db:81', 'api:1'])(
+      'encodes %s to a key that is valid in a tool name and decodes back',
+      async (host) => {
+        const key = await domainParser(`http://${host}`, true);
 
-      expect(key).toMatch(/^[a-zA-Z0-9_-]+$/);
-      expect(await domainParser(key, false)).toBe('api:3000');
-    });
+        expect(key).toMatch(/^[a-zA-Z0-9_-]+$/);
+        expect(await domainParser(key, false)).toBe(host);
+      },
+    );
   });
 
   describe('base64-path encoding (hostname > threshold)', () => {
