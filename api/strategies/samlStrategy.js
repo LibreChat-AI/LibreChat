@@ -5,6 +5,7 @@ const { CacheKeys, DEFAULT_OAUTH_STATE_TTL_MS, ErrorTypes } = require('librechat
 const { hashToken, logger } = require('@librechat/data-schemas');
 const { Strategy: SamlStrategy } = require('@node-saml/passport-saml');
 const {
+  isEnabled,
   findSamlUser,
   getBalanceConfig,
   provisionSamlUser,
@@ -310,6 +311,7 @@ function getBaseSamlConfig() {
     idpCert: getCertificateContent(process.env.SAML_CERT),
     wantAssertionsSigned: process.env.SAML_USE_AUTHN_RESPONSE_SIGNED === 'true' ? false : true,
     wantAuthnResponseSigned: process.env.SAML_USE_AUTHN_RESPONSE_SIGNED === 'true' ? true : false,
+    disableRequestedAuthnContext: isEnabled(process.env.SAML_DISABLE_REQUESTED_AUTHN_CONTEXT),
     ...(identifierFormat ? { identifierFormat } : {}),
   };
 }
