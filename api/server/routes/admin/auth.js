@@ -6,12 +6,12 @@ const openIdClient = require('openid-client');
 const { CacheKeys } = require('librechat-data-provider');
 const {
   logger,
-  DEFAULT_SESSION_EXPIRY,
   SystemCapabilities,
   getTenantId,
   tenantStorage,
 } = require('@librechat/data-schemas');
 const {
+  getSessionExpiry,
   isEnabled,
   TENANT_CONTEXT_REQUIRED,
   createPreAuthTenantGuard,
@@ -720,7 +720,7 @@ router.post(
         });
       }
 
-      const sessionExpiry = Number(process.env.SESSION_EXPIRY) || DEFAULT_SESSION_EXPIRY;
+      const sessionExpiry = getSessionExpiry(process.env.SESSION_EXPIRY);
       const normalizedUserId = typeof userId === 'string' && userId.length > 0 ? userId : undefined;
       const tenantId = getTenantId();
 

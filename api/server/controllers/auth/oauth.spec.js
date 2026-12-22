@@ -21,6 +21,7 @@ jest.mock('@librechat/api', () => ({
   getAdminPanelUrl: (...args) => mockGetAdminPanelUrl(...args),
   isAdminPanelRedirect: (...args) => mockIsAdminPanelRedirect(...args),
   generateAdminExchangeCode: (...args) => mockGenerateAdminExchangeCode(...args),
+  getSessionExpiry: (...args) => jest.requireActual('@librechat/api').getSessionExpiry(...args),
   passSignInBanCheck: (...args) => jest.requireActual('@librechat/api').passSignInBanCheck(...args),
 }));
 
@@ -138,6 +139,15 @@ describe('createOAuthHandler', () => {
     );
     expect(mockGenerateToken).not.toHaveBeenCalled();
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it('reads a SESSION_EXPIRY expression for the admin token', async () => {
+    process.env.SESSION_EXPIRY = '1000 * 60 * 5';
+    const handler = createOAuthHandler('http://admin.example.com/auth/openid/callback');
+
+    await handler(buildReq(), buildRes(), jest.fn());
+
+    expect(mockGenerateToken).toHaveBeenCalledWith(expect.any(Object), 300000);
   });
 
   it('includes refresh token in admin exchange when OPENID_REUSE_TOKENS is enabled', async () => {
