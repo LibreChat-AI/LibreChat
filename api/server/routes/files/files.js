@@ -36,6 +36,7 @@ const {
   checkToolResourceUploadPermission,
   resolveDownloadPath,
   removeStagedUpload,
+  pipeDownload,
   pipeToResponse,
 } = require('@librechat/api');
 const {
@@ -644,7 +645,8 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
 
     const fileStream = await getDownloadStream(req, resolveDownloadPath(file));
 
-    fileStream.on('error', (streamError) => {
+    setHeaders();
+    pipeDownload(fileStream, res, (streamError) => {
       logger.error('[DOWNLOAD ROUTE] Stream error:', streamError);
       if (res.headersSent) {
         if (!res.writableEnded) {
@@ -657,9 +659,6 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
       res.removeHeader('X-File-Metadata');
       res.status(500).send('Error downloading file');
     });
-
-    setHeaders();
-    fileStream.pipe(res);
   } catch (error) {
     logger.error('[DOWNLOAD ROUTE] Error downloading file:', getSafeErrorMetadata(error));
     res.status(500).send('Error downloading file');
