@@ -1,5 +1,8 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const request = require('supertest');
+const { MongoMemoryServer } = require('mongodb-memory-server');
+const { createMethods, createModels } = require('@librechat/data-schemas');
 
 let mockAppConfig = {};
 const mockGetPresets = jest.fn();
@@ -31,6 +34,44 @@ const privatePattern = {
   starterPatterns: [],
   customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
 };
+
+describe('POST /api/presets', () => {
+  let mongoServer;
+
+  beforeAll(async () => {
+    mongoServer = await MongoMemoryServer.create();
+    await mongoose.connect(mongoServer.getUri());
+    await createModels(mongoose).Preset.init();
+    mockSavePreset.mockImplementation(createMethods(mongoose).savePreset);
+  });
+
+  afterAll(async () => {
+    mockSavePreset.mockReset();
+    await mongoose.disconnect();
+    await mongoServer?.stop();
+  });
+
+  it('returns the saved preset with status 201', async () => {
+    const input = { presetId: 'preset-1', title: 'My preset' };
+
+    const response = await request(app).post('/api/presets').send(input).expect(201);
+
+    expect(response.body).toMatchObject({ ...input, user: 'user-1' });
+  });
+
+  it('returns a generic 500 response when the database rejects the write', async () => {
+    for (const presetId of ['original', 'existing']) {
+      await request(app).post('/api/presets').send({ presetId, title: presetId }).expect(201);
+    }
+
+    const response = await request(app)
+      .post('/api/presets')
+      .send({ presetId: 'original', newPresetId: 'existing' })
+      .expect(500);
+
+    expect(response.text).toBe('There was an error when saving the preset');
+  });
+});
 
 describe('preset content filtering', () => {
   beforeEach(() => {
