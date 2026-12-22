@@ -5005,6 +5005,52 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
     });
 
+    it.each([
+      ['finished', false, 'resumed response end'],
+      ['re-paused', { actionId: NEXT_ACTION_ID }, 're-pause progress persist'],
+    ])('saves the token count of the whole %s response', async (_case, pendingApproval, save) => {
+      const content = [
+        { type: 'text', text: 'before' },
+        { type: 'text', text: 'after' },
+      ];
+      const getTokenCountForResponse = jest.fn((message) => message.content.length * 10);
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({ contentParts: content, pendingApproval, getTokenCountForResponse }),
+        userMCPAuthMap: {},
+      });
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      expect(mockSaveMessage).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ content, tokenCount: 20 }),
+        expect.objectContaining({ context: expect.stringContaining(save) }),
+      );
+    });
+
+    it('keeps the stored token count when the provider reported usage', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({
+          getTokenCountForResponse: () => 20,
+          collectedUsage: [{ input_tokens: 3, output_tokens: 2 }],
+        }),
+        userMCPAuthMap: {},
+      });
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      const saved = mockSaveMessage.mock.calls.find(([, , meta]) =>
+        meta?.context?.includes('resumed response end'),
+      );
+      expect(saved[1]).not.toHaveProperty('tokenCount');
+    });
+
     it('resumes an ask_user_question with the free-form answer', async () => {
       const job = makeAskUserJob();
       const olderAsk = {

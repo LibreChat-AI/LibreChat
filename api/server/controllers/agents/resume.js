@@ -79,6 +79,7 @@ const {
   sendScheduleResumeRejection,
   GENERIC_RESUME_ERROR,
   recordPublicScheduleResumeOutcome,
+  resumedTokenCount,
   resumedTerminalOptions,
   resumedTerminalOutcome,
   resumedTerminalFailure,
@@ -398,7 +399,10 @@ async function persistRePauseProgress({
     {
       messageId: responseMessageId,
       conversationId,
-      ...(content.length > 0 && { content }),
+      ...(content.length > 0 && {
+        content,
+        ...resumedTokenCount(client, content),
+      }),
       ...(attachments.length > 0 && { attachments }),
       ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
       ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
@@ -547,6 +551,7 @@ async function finalizeResumedTurn({
     iconURL: meta.iconURL,
     model: meta.model,
     unfinished: persistence.interrupted || preemptIncomplete || stepLimitReached,
+    ...resumedTokenCount(client, content),
     ...client?.metadata,
     ...(stepLimitReached && { finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON }),
     error: false,

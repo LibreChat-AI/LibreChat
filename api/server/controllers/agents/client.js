@@ -33,6 +33,8 @@ const {
   detachedUsageDeps,
   detachedUsageParams,
   recordTurnFallbackUsage,
+  recordResumedFallbackUsage,
+  countSeededParts,
   createSubagentUsageEmitter,
   turnUsage,
   resolveRunUsageContext,
@@ -4914,6 +4916,8 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
+    /** Leading content parts from before the pause, which the paused run was charged for. */
+    this.seededParts = 0;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -4977,6 +4981,7 @@ class AgentClient extends BaseClient {
       // (Redis aggregates across the pause via its append log; this covers in-memory).
       if (Array.isArray(seedContent) && seedContent.length > 0) {
         this.contentParts.push(...seedContent);
+        this.seededParts = this.contentParts.length;
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(
@@ -5384,6 +5389,11 @@ class AgentClient extends BaseClient {
         getLatestEventActorSummary(this.contentParts) ?? this.eventActorSummary;
       const contentBeforeReshape = [...this.contentParts];
       this.applyHideSequentialOutputsFilter();
+      this.seededParts = countSeededParts(
+        contentBeforeReshape,
+        this.contentParts,
+        this.seededParts,
+      );
       this.rebaseActivityPhaseBounds(contentBeforeReshape);
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
@@ -5463,6 +5473,17 @@ class AgentClient extends BaseClient {
       try {
         await this.recordCollectedUsage({
           context: resolveRunUsageContext(abortController?.signal?.aborted === true),
+          balance: balanceConfig,
+          transactions: transactionsConfig,
+        });
+        await recordResumedFallbackUsage(db, turnUsage(this), {
+          seeded: this.seededParts,
+          unbilled: this.isUnbilled(),
+          usage: this.getStreamUsage(),
+          encoding: this.getEncoding(),
+          contentParts: this.contentParts,
+          collectedUsage: this.collectedUsage,
+          aborted: abortController?.signal?.aborted === true,
           balance: balanceConfig,
           transactions: transactionsConfig,
         });
