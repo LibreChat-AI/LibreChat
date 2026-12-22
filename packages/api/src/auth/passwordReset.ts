@@ -9,6 +9,7 @@ import { createPasswordResetUpdate } from './passwordResetUpdate';
 import { restampRetirementCutoff } from './twoFactor';
 import { clearSessionHintCookie } from '~/oauth/csrf';
 import { EMAIL_CHANGE_TOKEN_TYPE } from './email';
+import { isLocalAccount } from './password';
 
 /** The stored reset token, in both the typed shape and the untyped legacy one. */
 export interface PasswordResetToken {
@@ -24,6 +25,7 @@ export interface PasswordResetUser {
   email: string;
   name?: string;
   username?: string;
+  provider?: string | null;
   /** Set when a confirmed email change commits; absent on documents written before it. */
   emailChangedAt?: Date | string | null;
   /** Set by every password reset; a link issued before it has already been spent. */
@@ -67,7 +69,7 @@ export type PasswordResetOutcome =
   | { ok: false };
 
 export const PASSWORD_RESET_USER_FIELDS: string =
-  'email _id name username emailChangedAt credentialsChangedAt';
+  'email _id name username provider emailChangedAt credentialsChangedAt';
 
 /** The password changed but a credential minted during the change may still be accepted. */
 export const CREDENTIAL_RETIREMENT_INCOMPLETE: typeof CREDENTIAL_RETIREMENT_INCOMPLETE_CODE =
@@ -330,7 +332,7 @@ export async function commitPasswordReset(
   if (!resetTokenBindsToAccount(resetToken, account) || !account) {
     return { ok: false };
   }
-  if (isResetTokenSpent(resetToken, account)) {
+  if (!isLocalAccount(account) || isResetTokenSpent(resetToken, account)) {
     return { ok: false };
   }
 
