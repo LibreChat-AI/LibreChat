@@ -17,6 +17,7 @@ function createRun(
   overrides: {
     getConvo?: jest.Mock;
     getAgent?: jest.Mock;
+    appConfig?: object;
   } = {},
 ) {
   const getAgent = overrides.getAgent ?? jest.fn(async () => agent);
@@ -25,13 +26,14 @@ function createRun(
   const services = Object.defineProperties(
     {
       user: { id: 'user-1' },
-      appConfig: {},
+      appConfig: overrides.appConfig ?? {},
       getEndpointModels: jest.fn(async () => ({ openAI: ['gpt-4o'] })),
       publish: jest.fn((given: object) => void Object.assign(facts, given)),
     },
     {
       resolvedConversation: { get: () => facts.resolvedConversation },
       chatProjectContext: { get: () => facts.chatProjectContext },
+      conversationCreatedAt: { get: () => facts.conversationCreatedAt },
       hasResolvedConversation: { get: () => 'resolvedConversation' in facts },
     },
   ) as unknown as jest.Mocked<RemoteAgentServices>;
@@ -45,9 +47,9 @@ function createRun(
       readAdmittedConvoCodeEnvironmentDecision: jest.fn(async () => null),
     },
   } as unknown as RemoteAgentDeps;
-  const admit = (continued?: RemoteAdmissionParams['continued']) =>
+  const admit = (continued?: RemoteAdmissionParams['continued'], startedAt?: Date | number) =>
     admitRemoteAgentRun(
-      { envelope, conversationId: 'conversation-1', continued, logPrefix: '[Test]' },
+      { envelope, conversationId: 'conversation-1', continued, startedAt, logPrefix: '[Test]' },
       services,
       deps,
     );
@@ -65,6 +67,32 @@ describe('admitRemoteAgentRun', () => {
     expect(admission).toMatchObject({
       ok: true,
       value: { agent, runtime: { turnStartedAt: 1000, requestBody: envelope.payload } },
+    });
+  });
+
+  describe('the time the prompts of a conversation are dated by', () => {
+    const stable = { endpoints: { agents: { promptCache: { stableContext: true } } } };
+    const createdAt = new Date('2026-08-25T10:00:00.123Z');
+    const getConvo = jest.fn(async () => ({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+      tenantId: 'tenant-1',
+      createdAt,
+    }));
+    const continued = { conversationId: 'conversation-1', rejectSubagentThread: true };
+
+    it.each([
+      ['the request, for a new one', stable, undefined, 5000, '1970-01-01T00:00:05.000Z'],
+      ['its start, for a continued one', stable, continued, 5000, createdAt.toISOString()],
+      ['none where the caller sends the history', stable, continued, undefined, undefined],
+      ['none without a stable context', {}, continued, 5000, undefined],
+    ])('is %s', async (_label, appConfig, given, startedAt, expected) => {
+      const { admit } = createRun({ appConfig, getConvo });
+
+      const admission = await admit(given, startedAt);
+
+      if (!admission.ok) throw new Error('The run was refused');
+      expect(admission.value.runtime.conversationCreatedAt).toBe(expected);
     });
   });
 

@@ -51,6 +51,7 @@ export function createConfig(
     counted,
     code,
     hook,
+    stable,
   }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
@@ -143,6 +144,7 @@ export function createConfig(
           ...(code ? ['execute_code'] : []),
         ],
         fileSharing: { enabled: true },
+        ...(stable && { promptCache: { stableContext: true } }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: {
           background: { enabled: true },
