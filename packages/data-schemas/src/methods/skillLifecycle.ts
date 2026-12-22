@@ -723,16 +723,27 @@ export function createSkillLifecycleMethods(
       cleanedAt: { $exists: false },
       cleanupRequestedAt: { $exists: false },
     };
-    const cursor = intentModel().find(unqueued).select('skillId fileId').lean().cursor();
-    for await (const { skillId, fileId } of cursor) {
-      if (await skillFileExistsForIntent(skillId.toString(), fileId)) {
-        await intentModel().deleteOne({ ...unqueued, fileId });
-      } else {
-        await intentModel().updateOne(
-          { ...unqueued, fileId },
-          { $set: { state: 'abandoned' }, $unset: { nextCheckAt: '' } },
-        );
+    const cursor = intentModel()
+      .find(unqueued)
+      .select('skillId fileId')
+      .lean()
+      .cursor({ batchSize: 100 });
+    for await (const intents of cleanupCursorBatches<ISkillUploadIntent>(cursor, 100)) {
+      const rows = await skillFileModel()
+        .find({ file_id: { $in: intents.map((intent) => intent.fileId) } })
+        .select('skillId file_id')
+        .lean();
+      const named = new Set(rows.map((row) => `${row.skillId}:${row.file_id}`));
+      const live: string[] = [];
+      const lone: string[] = [];
+      for (const { skillId, fileId } of intents) {
+        (named.has(`${skillId}:${fileId}`) ? live : lone).push(fileId);
       }
+      await intentModel().deleteMany({ ...unqueued, fileId: { $in: live } });
+      await intentModel().updateMany(
+        { ...unqueued, fileId: { $in: lone } },
+        { $set: { state: 'abandoned' }, $unset: { nextCheckAt: '' } },
+      );
     }
   }
 
