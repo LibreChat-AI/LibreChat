@@ -38,6 +38,7 @@ import {
   RowActionsProvider,
   resolveMessageActions,
 } from '../pane/actions';
+import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentFilterNotice';
 import { RowsContext, SpotContext, usePanel, useThread, useWithin } from './context';
 import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
@@ -663,13 +664,22 @@ const Row = memo(function Row({
         hasParallelContent={hasParallelLanes(shown.content)}
         fullWidth={false}
         toolbar={toolbar}
-        notice={
+        notice={(() => {
           /* The row draws a user's files above the prompt; a reply's stored files follow its body,
              whether that is text or content parts. */
-          !message.isCreatedByUser && message.files?.length ? (
-            <StoredFiles files={message.files} />
-          ) : undefined
-        }
+          const showFiles = !message.isCreatedByUser && Boolean(message.files?.length);
+          const showFiltered =
+            shown.content != null && !isSubmitting && isContentFilteredMessage(shown);
+          if (!showFiles && !showFiltered) {
+            return undefined;
+          }
+          return (
+            <>
+              {showFiles && message.files && <StoredFiles files={message.files} />}
+              {showFiltered && <ContentFilterNotice message={shown} />}
+            </>
+          );
+        })()}
       />
     </DisclosureReportContext.Provider>
   );

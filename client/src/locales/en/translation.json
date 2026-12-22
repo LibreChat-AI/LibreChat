@@ -4080,6 +4080,7 @@
   "com_ui_resize_artifact_panel": "Resize artifact panel",
   "com_ui_respond": "Respond",
   "com_ui_response": "Response",
+  "com_ui_response_content_filtered": "This response was stopped by a content filter.",
   "com_ui_response_incomplete": "This response stopped before it finished. Regenerate it or send a new message.",
   "com_ui_result": "Result",
   "com_ui_result_found": "{{count}} result found",

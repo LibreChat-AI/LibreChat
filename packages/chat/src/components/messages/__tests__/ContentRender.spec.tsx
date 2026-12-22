@@ -145,4 +145,12 @@ describe('ContentRender resume author header', () => {
 
     expect(screen.getByTestId('parts')).toBeEmptyDOMElement();
   });
+
+  it('shows one content-filter notice under a filtered assistant reply', () => {
+    renderRow({ ...assistantMessage, finish_reason: 'content_filter' });
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent('This response was stopped by a content filter.');
+  });
 });
