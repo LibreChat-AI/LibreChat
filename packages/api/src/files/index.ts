@@ -21,6 +21,7 @@ export * from './mistral/crud';
 export * from './mistral/auth';
 export * from './ocr';
 export * from './parse';
+export * from './playback';
 export * from './preflight';
 export * from './provision';
 export * from './upload/routing';
