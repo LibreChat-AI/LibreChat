@@ -191,6 +191,14 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.google.baseURL',
   'endpoints.catalogModelsTtlMs',
   'marketplace.enabled',
+  // Only the deployment operator can exempt private destinations from outbound checks.
+  'actions.allowedAddresses',
+  'mcpSettings.allowedAddresses',
+  'webSearch.allowedAddresses',
+  'speech.tts.allowedAddresses',
+  'speech.stt.allowedAddresses',
+  'endpoints.allowedAddresses',
+  'ocr.allowedAddresses',
 ] as const;
 /** Fields the server derives from another librechat.yaml field, which no config document writes:
  * the merge leaves a document's value or tombstone there out and derives them itself, and writes
