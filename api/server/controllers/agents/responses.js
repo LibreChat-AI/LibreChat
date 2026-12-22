@@ -91,7 +91,7 @@ const listModels = async (req, res) => {
       id: agent.id,
       object: 'model',
       created: Math.floor(new Date(agent.createdAt).getTime() / 1000),
-      owned_by: agent.author ?? 'librechat',
+      owned_by: 'librechat',
       // Additional metadata
       name: agent.name,
       description: agent.description,
