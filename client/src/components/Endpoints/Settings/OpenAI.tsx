@@ -104,13 +104,15 @@ export default function OpenAISettings({
       );
     }
 
-    if (key === 'web_search' && webSearchUsesResponsesApi) {
+    if (key === 'web_search') {
       return (
         <div key={key} className="flex flex-col gap-2">
           <Component {...props} />
-          <Alert variant="info" role="status">
-            {localize('com_ui_web_search_uses_responses_api')}
-          </Alert>
+          {webSearchUsesResponsesApi && (
+            <Alert variant="info" role="status">
+              {localize('com_ui_web_search_uses_responses_api')}
+            </Alert>
+          )}
         </div>
       );
     }

@@ -434,3 +434,36 @@ describe('usesOpenRouterCatalog', () => {
     expect(uses({ provider: EModelEndpoint.anthropic })).toBe(false);
   });
 });
+
+describe('loadCustomEndpointsConfig: webSearchResponsesApi policy', () => {
+  it('publishes true when web_search implicitly switches an OpenAI-compatible custom endpoint', () => {
+    const config = loadCustomEndpointsConfig([
+      { ...baseEndpoint, name: 'Gateway' },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.Gateway?.webSearchResponsesApi).toBe(true);
+  });
+
+  it.each([
+    ['addParams disables Responses API', { addParams: { useResponsesApi: false } }],
+    ['addParams already enables Responses API', { addParams: { useResponsesApi: true } }],
+    ['addParams disables web_search', { addParams: { web_search: false } }],
+    ['dropParams drops useResponsesApi', { dropParams: ['useResponsesApi'] }],
+    [
+      'directEndpoint targets exact /chat/completions URL',
+      { directEndpoint: true, baseURL: 'https://gateway.example.com/v1/chat/completions' },
+    ],
+    [
+      'customParams defaults useResponsesApi to false',
+      { customParams: { paramDefinitions: [{ key: 'useResponsesApi', default: false }] } },
+    ],
+    ['OpenRouter base URL', { baseURL: 'https://openrouter.ai/api/v1' }],
+    ['native Anthropic provider', { provider: EModelEndpoint.anthropic }],
+  ])('publishes false when %s', (_label, overrides) => {
+    const config = loadCustomEndpointsConfig([
+      { ...baseEndpoint, name: 'Gateway', ...overrides },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.Gateway?.webSearchResponsesApi).toBe(false);
+  });
+});

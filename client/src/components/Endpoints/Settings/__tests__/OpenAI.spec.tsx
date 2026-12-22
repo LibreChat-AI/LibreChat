@@ -267,10 +267,15 @@ it('shows the Responses API note for custom OpenAI-compatible presets only when 
   );
 
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('switch', { name: 'Web Search' }));
+  const search = screen.getByRole('switch', { name: 'Web Search' });
+  search.focus();
+  fireEvent.click(search);
   expect(screen.getByRole('status')).toHaveTextContent(
     'Web Search switches this endpoint to the Responses API instead of Chat Completions.',
   );
+  expect(screen.getByRole('switch', { name: 'Web Search' })).toBe(search);
+  expect(document.activeElement).toBe(search);
   fireEvent.click(screen.getByRole('switch', { name: 'Use Responses API' }));
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.getByRole('switch', { name: 'Web Search' })).toBe(search);
 });

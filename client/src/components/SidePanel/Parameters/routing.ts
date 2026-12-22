@@ -38,28 +38,35 @@ export function webSearchSwitchesCustomEndpoint({
 
   const config = endpointsConfig ?? {};
   const catalogKey = resolveModelCatalogKey(provider, config);
+  const endpointConfig = config[catalogKey];
   const resolvedType = endpointType ?? getEndpointField(config, catalogKey, 'type');
   if (resolvedType !== EModelEndpoint.custom) {
     return false;
   }
 
-  const customParams = config[catalogKey]?.customParams;
-  const defaultParamsEndpoint = customParams?.defaultParamsEndpoint;
-  const isOpenRouter =
-    defaultParamsEndpoint === KnownEndpoints.openrouter ||
-    provider.toLowerCase().includes(KnownEndpoints.openrouter) ||
-    catalogKey.toLowerCase().includes(KnownEndpoints.openrouter);
-  if (isOpenRouter) {
+  if (endpointConfig?.webSearchResponsesApi === false) {
     return false;
   }
 
-  const usesOpenAIPath =
-    defaultParamsEndpoint == null ||
-    defaultParamsEndpoint === EModelEndpoint.custom ||
-    defaultParamsEndpoint === EModelEndpoint.openAI ||
-    defaultParamsEndpoint === EModelEndpoint.azureOpenAI;
-  if (!usesOpenAIPath) {
-    return false;
+  const customParams = endpointConfig?.customParams;
+  const defaultParamsEndpoint = customParams?.defaultParamsEndpoint;
+  if (endpointConfig?.webSearchResponsesApi !== true) {
+    const isOpenRouter =
+      defaultParamsEndpoint === KnownEndpoints.openrouter ||
+      provider.toLowerCase().includes(KnownEndpoints.openrouter) ||
+      catalogKey.toLowerCase().includes(KnownEndpoints.openrouter);
+    if (isOpenRouter) {
+      return false;
+    }
+
+    const usesOpenAIPath =
+      defaultParamsEndpoint == null ||
+      defaultParamsEndpoint === EModelEndpoint.custom ||
+      defaultParamsEndpoint === EModelEndpoint.openAI ||
+      defaultParamsEndpoint === EModelEndpoint.azureOpenAI;
+    if (!usesOpenAIPath) {
+      return false;
+    }
   }
 
   const paramDefs = customParams?.paramDefinitions as Partial<SettingDefinition>[] | undefined;

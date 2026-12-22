@@ -202,17 +202,19 @@ it('shows the Responses API note when web search is enabled on an OpenAI-compati
 });
 
 it.each([
-  ['openAI', EModelEndpoint.openAI, undefined, {}],
-  ['OpenRouter', EModelEndpoint.custom, { defaultParamsEndpoint: 'openrouter' }, {}],
+  ['openAI', EModelEndpoint.openAI, undefined, {}, undefined],
+  ['OpenRouter', EModelEndpoint.custom, { defaultParamsEndpoint: 'openrouter' }, {}, undefined],
   [
     'OVHcloud-dropped',
     EModelEndpoint.custom,
     undefined,
     { endpointsDropParamsMap: { 'OVHcloud-dropped': ['useResponsesApi'] } },
+    undefined,
   ],
+  ['OVHcloud-server-opt-out', EModelEndpoint.custom, undefined, {}, false],
 ])(
   'does not show the custom Responses API note for %s',
-  (endpoint, endpointType, customParams, startupConfig) => {
+  (endpoint, endpointType, customParams, startupConfig, webSearchResponsesApi) => {
     setup(
       endpoint,
       'test-model',
@@ -225,7 +227,14 @@ it.each([
         web_search: true,
       } as TConversation,
       endpointType === EModelEndpoint.custom
-        ? { [endpoint]: { order: 0, type: EModelEndpoint.custom, customParams } }
+        ? {
+            [endpoint]: {
+              order: 0,
+              type: EModelEndpoint.custom,
+              customParams,
+              ...(webSearchResponsesApi != null ? { webSearchResponsesApi } : {}),
+            },
+          }
         : {},
     );
 
