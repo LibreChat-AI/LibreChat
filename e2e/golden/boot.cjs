@@ -12,4 +12,16 @@ paths.imageOutput = path.join(process.env.GOLDEN_HOME, 'images');
 paths.uploads = path.join(process.env.GOLDEN_HOME, 'uploads');
 
 require('../benchmarks/mongoose-latency-hook.cjs');
+
+/** A run that pauses has more to finish on a busy server; this makes that time visible. */
+const drainMs = Number(process.env.GOLDEN_DRAIN_MS);
+if (drainMs > 0) {
+  const { GenerationJobManager } = require('@librechat/api');
+  const drain = GenerationJobManager.markProviderExecutionDrained.bind(GenerationJobManager);
+  GenerationJobManager.markProviderExecutionDrained = async (...args) => {
+    await new Promise((resolve) => setTimeout(resolve, drainMs));
+    return drain(...args);
+  };
+}
+
 require('../setup/start-server').startServer();
