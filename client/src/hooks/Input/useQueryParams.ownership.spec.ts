@@ -52,12 +52,15 @@ jest.mock('react-router-dom', () => ({
 jest.mock('recoil', () => ({
   ...jest.requireActual('recoil'),
   useRecoilValue: jest.fn(),
+  useSetRecoilState: jest.fn(() => jest.fn()),
 }));
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ isAuthenticated: true }),
   useAgentsMap: () => ({}),
   useDefaultConvo: () => () => ({}),
   useSubmitMessage: () => ({ submitMessage: mockSubmit }),
+  useHasAccess: () => false,
+  activateCatalog: jest.fn(),
 }));
 jest.mock('~/Providers', () => ({
   useChatContext: () => mockContext,
@@ -66,6 +69,7 @@ jest.mock('~/Providers', () => ({
 jest.mock('~/data-provider', () => ({
   startupConfigKey: () => ['startupConfig'],
   useGetAgentByIdQuery: () => ({ data: null }),
+  useMCPServersQuery: () => ({ data: undefined, isLoading: false, isError: false }),
 }));
 jest.mock('~/hooks/Chat/ask/guards', () => ({ isHistoryRevalidating: () => false }));
 jest.mock('~/store', () => ({

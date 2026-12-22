@@ -265,7 +265,13 @@ export default function ChatRoute() {
 
     const queryParams: Record<string, string> = {};
     searchParams.forEach((value, key) => {
-      if (key !== 'prompt' && key !== 'q' && key !== 'submit' && key !== 'projectId') {
+      if (
+        key !== 'prompt' &&
+        key !== 'q' &&
+        key !== 'submit' &&
+        key !== 'projectId' &&
+        key !== 'mcp'
+      ) {
         queryParams[key] = value;
       }
     });
