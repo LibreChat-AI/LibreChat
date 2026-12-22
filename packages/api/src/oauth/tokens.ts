@@ -149,6 +149,7 @@ export async function refreshAccessToken(
     encrypted_oauth_client_secret,
     allowedAddresses,
     allowedDomains,
+    operatorDomains,
     timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.actionsMs,
   }: {
     userId: string;
@@ -161,6 +162,8 @@ export async function refreshAccessToken(
     allowedAddresses?: string[] | null;
     /** `actions.allowedDomains`; the token endpoint must match it when it is set. */
     allowedDomains?: string[] | null;
+    /** librechat.yaml's own `actions.allowedDomains`, see `getActionTransport`. */
+    operatorDomains?: string[] | null;
     /** Milliseconds before the token request is abandoned. */
     timeout?: number;
   },
@@ -209,7 +212,7 @@ export async function refreshAccessToken(
       url: client_url,
       headers,
       maxRedirects: 0,
-      ...getActionTransport(client_url, allowedAddresses),
+      ...getActionTransport(client_url, allowedAddresses, operatorDomains),
       data: params.toString(),
       ...outboundRequestBudget(timeout, 'actionsMs'),
     });
@@ -258,6 +261,7 @@ export async function getAccessToken(
     encrypted_oauth_client_secret,
     allowedAddresses,
     allowedDomains,
+    operatorDomains,
     timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.actionsMs,
   }: {
     code: string;
@@ -271,6 +275,8 @@ export async function getAccessToken(
     allowedAddresses?: string[] | null;
     /** `actions.allowedDomains`; the token endpoint must match it when it is set. */
     allowedDomains?: string[] | null;
+    /** librechat.yaml's own `actions.allowedDomains`, see `getActionTransport`. */
+    operatorDomains?: string[] | null;
     /** Milliseconds before the token request is abandoned. */
     timeout?: number;
   },
@@ -320,7 +326,7 @@ export async function getAccessToken(
       url: client_url,
       headers,
       maxRedirects: 0,
-      ...getActionTransport(client_url, allowedAddresses),
+      ...getActionTransport(client_url, allowedAddresses, operatorDomains),
       data: params.toString(),
       ...outboundRequestBudget(timeout, 'actionsMs'),
     });

@@ -284,11 +284,18 @@ const dnsFailures = new Set([
   'ETIMEDOUT',
 ]);
 
+interface NodeProxyAgentOptions {
+  /** After a failed lookup, leave DNS and destination filtering to the proxy. */
+  allowProxyDns?: boolean;
+  /** Told the origin of a destination refused because its name could not be looked up here. */
+  onUnresolved?: (origin: string) => void;
+}
+
 /** Hostname fallback delegates DNS and destination filtering to the configured proxy. */
 export function createSSRFSafeNodeProxyAgent(
   proxy: string,
   allowedAddresses?: string[] | null,
-  { allowProxyDns = false }: { allowProxyDns?: boolean } = {},
+  { allowProxyDns = false, onUnresolved }: NodeProxyAgentOptions = {},
 ): HttpsProxyAgent<string> {
   return new (class extends HttpsProxyAgent<string> {
     override async connect(...[request, options]: Parameters<HttpsProxyAgent<string>['connect']>) {
@@ -302,9 +309,14 @@ export function createSSRFSafeNodeProxyAgent(
             return;
           }
           // Only a resolver failure can delegate DNS. A blocked answer (ESSRF) is final.
-          if (allowProxyDns && !isIP(hostname) && dnsFailures.has(error.code ?? '')) {
-            resolve(hostname);
-            return;
+          if (!isIP(hostname) && dnsFailures.has(error.code ?? '')) {
+            if (allowProxyDns) {
+              resolve(hostname);
+              return;
+            }
+            onUnresolved?.(
+              `${options.secureEndpoint ? 'https' : 'http'}://${hostname}:${options.port}`,
+            );
           }
           reject(error);
         });

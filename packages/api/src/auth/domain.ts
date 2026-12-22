@@ -389,6 +389,16 @@ export async function isActionDomainAllowed(
   return isDomainAllowedCore(domain, allowedDomains, HTTP_PROTOCOLS, allowedAddresses);
 }
 
+/** Whether a rule of the list names the Action origin. False without a list. No address check. */
+export function isActionDomainListed(origin: string, domains?: string[] | null): boolean {
+  const inputSpec = parseDomainSpec(origin);
+  return (
+    inputSpec != null &&
+    Array.isArray(domains) &&
+    matchesAllowedDomains(inputSpec, domains, HTTP_PROTOCOLS)
+  );
+}
+
 /**
  * The setting that refused an Action origin `isActionDomainAllowed` turned down: the domain list
  * when it has rules and none covers the origin, otherwise the private-address block. No DNS.
@@ -397,10 +407,7 @@ export function getActionRefusalKey(
   origin: string,
   allowedDomains?: string[] | null,
 ): 'actions.allowedDomains' | 'actions.allowedAddresses' {
-  const inputSpec = parseDomainSpec(origin);
-  const listed =
-    !allowedDomains?.length ||
-    (inputSpec != null && matchesAllowedDomains(inputSpec, allowedDomains, HTTP_PROTOCOLS));
+  const listed = !allowedDomains?.length || isActionDomainListed(origin, allowedDomains);
   return listed ? 'actions.allowedAddresses' : 'actions.allowedDomains';
 }
 
