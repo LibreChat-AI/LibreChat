@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { CodeEnvironmentGenerationJob } from './http';
@@ -1376,6 +1377,137 @@ describe('code environment HTTP handlers', () => {
 
     expect(res.statusCode).toBe(400);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  describe('removing a user-bound worker', () => {
+    const removed = {
+      resourceId: '68b2f0c498f24c1e78fa0111',
+      id: 'code-generated',
+      name: 'Personal VM',
+      type: 'attached' as const,
+      canDelete: true,
+    };
+    const deployment = (
+      baseURL: string,
+      pairing: { tokenEnv: string } | undefined = { tokenEnv: 'CODE_ADMIN_TOKEN' },
+    ) =>
+      ({
+        endpoints: {
+          [EModelEndpoint.agents]: {
+            statefulCodeSessions: {
+              environments: [
+                {
+                  id: 'self-service',
+                  name: 'Self-service',
+                  type: 'attached',
+                  owner: 'deployment',
+                  baseURL,
+                  pairing,
+                },
+              ],
+            },
+          },
+        },
+      }) as AppConfig;
+
+    async function removeWith(
+      getAppConfig: (options: { baseOnly?: boolean }) => Promise<AppConfig>,
+      secrets: Record<string, string> = { CODE_ADMIN_TOKEN: 'administrator-token' },
+    ) {
+      const remove = jest.fn(async ({ beforeDelete }) => {
+        await beforeDelete({
+          ...removed,
+          baseURL: 'https://code.librechat.example/v1',
+          workerId: 'code-generated',
+          controlPlaneId: 'self-service',
+          revocationTokenEnv: 'CODE_ADMIN_TOKEN',
+          workerPrincipal: { type: 'user', id: '68b2f0c498f24c1e78fa0001' },
+        });
+        return removed;
+      });
+      const fetchImpl = jest.fn(async () => Response.json({ protocolVersion: 1, revoked: true }));
+      const res = response();
+      await createCodeEnvironmentHttpHandlers({
+        getAppConfig,
+        registry: { register: jest.fn(), listAccessible: jest.fn(), remove },
+        readSecret: (name) => secrets[name],
+        fetchImpl,
+      }).remove(
+        {
+          user: { id: '68b2f0c498f24c1e78fa0001', role: 'USER' },
+          params: { environmentId: 'code-generated' },
+        } as never,
+        res as never,
+      );
+      return { res, remove, fetchImpl };
+    }
+
+    test('asks librechat.yaml, not the merged config, where the bridge is', async () => {
+      const { res, fetchImpl } = await removeWith(async ({ baseOnly }) =>
+        deployment(
+          baseOnly ? 'https://new.librechat.example/v1' : 'https://code.librechat.example/v1',
+        ),
+      );
+
+      expect(res.statusCode).toBe(200);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['has another address', deployment('https://new.librechat.example/v1')],
+      ['is gone', {} as AppConfig],
+    ])('removes it here and logs that when its control plane %s', async (_case, config) => {
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      try {
+        const { res, fetchImpl } = await removeWith(async () => config);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toEqual({ environment: removed });
+        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('The bridge was not told'));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('takes the same address written another way, and the token it has now', async () => {
+      const { res, fetchImpl } = await removeWith(
+        async () => deployment('https://CODE.librechat.example:443/v1/', { tokenEnv: 'NEW_TOKEN' }),
+        { CODE_ADMIN_TOKEN: 'administrator-token', NEW_TOKEN: 'new-token' },
+      );
+
+      expect(res.statusCode).toBe(200);
+      expect(fetchImpl).toHaveBeenCalledWith(
+        expect.stringMatching(/\/bridge\/workers\/code-generated\/revoke$/),
+        expect.objectContaining({ headers: { Authorization: 'Bearer new-token' } }),
+      );
+    });
+
+    test('answers 503 when the token of a configured control plane is not set', async () => {
+      const { res, fetchImpl } = await removeWith(
+        async () => deployment('https://code.librechat.example/v1'),
+        {},
+      );
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body).toEqual({ error: 'Code environment revocation is not configured' });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    test('removes nothing while librechat.yaml cannot be read', async () => {
+      const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      try {
+        const { res, remove } = await removeWith(async () => {
+          throw new Error('librechat.yaml is unavailable');
+        });
+
+        expect(res.statusCode).toBe(503);
+        expect(remove).not.toHaveBeenCalled();
+      } finally {
+        error.mockRestore();
+      }
+    });
   });
 
   test('revokes a user-bound worker before deleting its registry entry', async () => {
