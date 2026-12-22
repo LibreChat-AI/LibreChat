@@ -1,4 +1,5 @@
 import type { TCheckpointerConfig, TMarketplaceConfigInput } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type {
   UserErasureDeps,
   MCPOAuthErasureHooks,
@@ -8,6 +9,8 @@ import type {
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
 import type { FileDeletionOutcome } from '../files/deletion';
 import type { MCPServerLookupOptions } from '~/mcp/types';
+import { getAvatarFileStrategy } from '~/storage/avatar';
+import { deleteStoredAvatar } from '~/storage/replaced';
 
 type ErasureBaseDeps = Omit<
   UserErasureDeps,
@@ -56,6 +59,8 @@ export interface ErasureResolverDeps {
         config?: { marketplace?: TMarketplaceConfigInput };
         endpoints?: { agents?: { checkpointer?: TCheckpointerConfig } };
         fileConfig?: UserErasureParams['fileConfig'];
+        fileStrategy?: AppConfig['fileStrategy'];
+        fileStrategies?: AppConfig['fileStrategies'];
       }
     | undefined
   >;
@@ -65,6 +70,10 @@ export interface ErasureResolverDeps {
     files: ErasureFile[];
   }) => Promise<Required<FileDeletionOutcome>>;
   invalidateCachedTools: (params: { userId: string; serverName: string }) => Promise<unknown>;
+  /** The storage strategy when the config names none, usually `CDN_PROVIDER`. */
+  fallbackFileStrategy?: string;
+  /** The delete operation of a storage strategy, by source. */
+  getFileDeleter: Parameters<typeof deleteStoredAvatar>[0]['getDeleter'];
   getMCPManager: () =>
     | { disconnectUserConnection: (userId: string, serverName: string) => Promise<unknown> }
     | null
@@ -147,6 +156,16 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () => deps.db.findMCPServerViewerUserIds(entries)),
         deleteStoredFiles: (files) =>
           inTargetTenant(async () => deps.processDeleteRequest({ req: fileRequest, files })),
+        deleteAvatar: () =>
+          inTargetTenant(async () =>
+            deleteStoredAvatar({
+              previous: profile?.avatar,
+              user: { id, tenantId },
+              config: appConfig as AppConfig | undefined,
+              strategy: getAvatarFileStrategy(appConfig, deps.fallbackFileStrategy),
+              getDeleter: deps.getFileDeleter,
+            }),
+          ),
         invalidateMCPServerTools: (serverName) =>
           deps.invalidateCachedTools({ userId: id, serverName }),
         disconnectMCPServer: async (serverName) => {

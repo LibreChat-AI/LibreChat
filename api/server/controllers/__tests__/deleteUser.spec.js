@@ -64,6 +64,8 @@ jest.mock('librechat-data-provider', () => ({
 
 jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
+  deleteStoredAvatar: jest.fn(),
+  getAvatarFileStrategy: jest.fn(() => 'local'),
   isRagEnabled: jest.fn(() => false),
   createEmailChangeService: jest.fn(() => ({
     requestEmailChange: jest.fn(),
@@ -101,6 +103,10 @@ jest.mock('@librechat/api', () => ({
         .deleteOwnedAgentCheckpoints(userId, tenantId, undefined, cfg),
     acknowledge: jest.fn(),
   })),
+}));
+
+jest.mock('~/server/services/Files/strategies', () => ({
+  getStrategyFunctions: jest.fn(),
 }));
 
 jest.mock('~/models', () => ({

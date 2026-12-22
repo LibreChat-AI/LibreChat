@@ -94,6 +94,8 @@ export interface UserErasureDeps extends ErasureMethods {
   eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
   /** Marketplace install rows of the user, with their listings' install counts. */
   deleteUserInstalls?: (userId: string) => Promise<unknown>;
+  /** Removes the account's stored avatar file, which no file record names; never throws. */
+  deleteAvatar?: () => Promise<void>;
 }
 
 /** The stored-file fields deletion reads, without the document members of the persisted model. */
@@ -185,6 +187,8 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteSubscriptions: DeleteUserRecords;
   withdrawTokenConnections: DeleteUserRecords;
   onSessionsDeleted?: () => void;
+  /** Removes the account's stored avatar file, which no file record names; never throws. */
+  deleteAvatar?: () => Promise<void>;
   openCheckpointDeletion: OpenCheckpointDeletion;
   findUserErasableMCPServers(userId: string): Promise<{ id: string; serverName: string }[]>;
   deleteMCPServersWithAcl(ids: string[]): Promise<unknown>;
@@ -615,4 +619,6 @@ async function runErasure<File extends ErasureSnapshot>(
   await ownership.deleteAclEntriesForUser(userId);
   await deps.deleteSchedulesByUser(userId);
   await deps.deleteSubscriptions(userId);
+  /** Last, so an earlier failure leaves the retained account with its picture. */
+  await deps.deleteAvatar?.();
 }
