@@ -29,6 +29,17 @@ it('restores the viewer spec agent ID and infers its endpoint without loading mo
   expect(deps.getDefaultEndpoint).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['a spec', { modelSpecs: { list: [agent] }, spec: agent.name }],
+  ['the default endpoint', { modelSpecs: undefined }],
+])('files a copy with %s in the project the chat was shared with', async (_name, source) => {
+  const plain = await resolveSharedForkSelection({ ...defaults(), ...source });
+  expect(plain.preset).not.toHaveProperty('chatProjectId');
+  await expect(
+    resolveSharedForkSelection({ ...defaults(), ...source, projectId: 'project-1' }),
+  ).resolves.toEqual({ ...plain, preset: { ...plain.preset, chatProjectId: 'project-1' } });
+});
+
 it('uses the soft default when hard defaults are hidden or require an existing provider thread', async () => {
   await expect(
     resolveSharedForkSelection({

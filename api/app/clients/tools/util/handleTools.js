@@ -27,13 +27,11 @@ const {
   getCodeApiAuthHeaders,
   buildImageToolContext,
   SET_MEMORY_TOOL_NAME,
-  buildWebSearchContext,
+  setWebSearchContext,
   DELETE_MEMORY_TOOL_NAME,
   createAskUserQuestionTool,
   ASK_USER_QUESTION_TOOL_NAME,
   resolveWebSearchSSRFAgents,
-  buildWebSearchDynamicContext,
-  getPromptTime,
   codeExecutionAuthHeaders,
   getCodeFileLocation,
   withRequestCodeInputs,
@@ -87,12 +85,19 @@ const {
 const { getMCPServersRegistry } = require('~/config');
 const {
   getAgent,
+  createFile,
+  findFileById,
   setMemory,
   deleteMemory,
   getRoleByName,
   getFormattedMemories,
+  recordItemUsage,
   getListAgentsByAccess,
 } = require('~/models');
+const { getFileStrategy } = require('~/server/utils/getFileStrategy');
+const { determineFileType } = require('~/server/utils/files');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
@@ -279,6 +284,7 @@ const loadTools = async ({
     processFileURL: options.processFileURL,
     returnMetadata: options.returnMetadata,
     uploadImageBuffer: options.uploadImageBuffer,
+    readRemoteFileBuffer: options.readRemoteFileBuffer,
   };
 
   const timeoutOptions = { timeouts: options.req?.config?.timeouts };
@@ -474,10 +480,7 @@ const loadTools = async ({
         webSearch?.allowedAddresses,
       );
       requestedTools[tool] = async () => {
-        toolContextMap[tool] = buildWebSearchContext();
-        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(
-          getPromptTime(options.req?.config, options.req),
-        );
+        setWebSearchContext(options.req, toolContextMap, dynamicToolContextMap);
         return createSearchTool({
           ...result.authResult,
           httpAgent,
@@ -686,10 +689,32 @@ const loadTools = async ({
 
   loadedTools.push(
     ...(await loadMCPTools({
+      usage: {
+        settings: options.req?.config?.interfaceConfig,
+        user: options.req?.user,
+        write: recordItemUsage,
+        secret: process.env.CREDS_KEY,
+      },
       userId: user,
       requestedTools: requestedMCPTools,
       availableTools: options.mcpAvailableTools,
       fileConfig: options.req?.config?.fileConfig,
+      fileTransfer: {
+        req: options.req,
+        runFileSharingActive: options.runFileSharingActive,
+        codeExecutionContext: options.codeExecutionContext,
+        provisionContext: options.provisionContext,
+        provisionContexts: options.provisionContexts,
+        endpoint: agent?.endpoint ?? endpoint,
+        checkCapability,
+        getRoleByName,
+        getFileStrategy,
+        getStrategyFunctions,
+        createFile,
+        findFileById,
+        getRetentionExpiry,
+        detectFileType: determineFileType,
+      },
       endpoint: agent?.endpoint,
       createTools: createMCPTools,
       createTool: createMCPTool,

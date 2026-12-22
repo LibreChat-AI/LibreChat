@@ -3,8 +3,10 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createResponseStorage, tenantStorage, runAsSystem } from '@librechat/data-schemas';
 import type { ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
+import type { Agents } from 'librechat-data-provider';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { buildToolApprovalPayload } from '../hitl/__fixtures__/approval';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createResponseResumeTransport } from './transport';
 import { enrollAgentExecution } from '../remote/lifecycle';
@@ -54,7 +56,12 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
-async function pausedDecision(): Promise<StoredResponseRecord> {
+const question: Agents.HumanInterruptPayload = {
+  type: 'ask_user_question',
+  question: { question: 'Which environment?' },
+};
+
+async function pausedDecision(payload = question): Promise<StoredResponseRecord> {
   const execution = await enrollAgentExecution(
     {
       runId: responseId,
@@ -83,16 +90,13 @@ async function pausedDecision(): Promise<StoredResponseRecord> {
     responseJSON: '{}',
   });
   await execution.beginProviderExecution();
-  const action = buildPendingAction(
-    { type: 'ask_user_question', question: { question: 'Which environment?' } },
-    {
-      streamId: responseId,
-      responseMessageId: responseId,
-      conversationId,
-      runId: responseId,
-      ttlMs: 60_000,
-    },
-  );
+  const action = buildPendingAction(payload, {
+    streamId: responseId,
+    responseMessageId: responseId,
+    conversationId,
+    runId: responseId,
+    ttlMs: 60_000,
+  });
   const job = (await manager.getJob(responseId))!;
   expect(
     await execution.pauseForReview(action, async () => {
@@ -132,7 +136,13 @@ async function pausedDecision(): Promise<StoredResponseRecord> {
   return reserved.record;
 }
 
-function admission(options: { authorized?: () => boolean; valid?: () => boolean } = {}) {
+function admission(
+  options: {
+    authorized?: () => boolean;
+    valid?: () => boolean;
+    toolDecisions?: Agents.ToolApprovalResolution[];
+  } = {},
+) {
   return createResponseResumeAdmission({
     storage,
     jobs: manager,
@@ -140,7 +150,11 @@ function admission(options: { authorized?: () => boolean; valid?: () => boolean 
     validate: async (record) => {
       const action = JSON.parse(record.review!.pendingActionJSON!);
       return (options.valid?.() ?? true) && action.actionId === record.resume?.actionId
-        ? { ok: true, provenance: { userSubmittedPaths: ['0.text'] } }
+        ? {
+            ok: true,
+            provenance: { userSubmittedPaths: ['0.text'] },
+            toolDecisions: options.toolDecisions,
+          }
         : { ok: false };
     },
   });
@@ -399,6 +413,56 @@ it('reconciles concurrent admission into one selected same-epoch segment without
       'next-provider',
     );
   }));
+
+describe('approval records of the job', () => {
+  const approvals = async () =>
+    (await manager.getJobStore().getJob(responseId))?.resolvedToolApprovals?.map(
+      ({ toolCallId, approval }) => [toolCallId, approval.decision, approval.reason],
+    );
+
+  it('keeps each decision once, beside those of an earlier pause', () =>
+    scoped(async () => {
+      await pausedDecision(
+        buildToolApprovalPayload([
+          { name: 'read', arguments: {}, tool_call_id: 'call_2' },
+          { name: 'write', arguments: {}, tool_call_id: 'call_3' },
+        ]),
+      );
+      await manager.getJobStore().updateJob(responseId, {
+        resolvedToolApprovals: [
+          {
+            toolCallId: 'call_1',
+            approval: { actionId: 'earlier', allowed_decisions: ['approve'], decision: 'approve' },
+          },
+        ],
+      });
+      const resolve = jest.spyOn(manager.approvals, 'resolve');
+      const admit = admission({
+        toolDecisions: [
+          { tool_call_id: 'call_2', decision: 'approve' },
+          { tool_call_id: 'call_3', decision: 'reject', reason: 'Not this one' },
+        ],
+      });
+      const expected = [
+        ['call_1', 'approve', undefined],
+        ['call_2', 'approve', undefined],
+        ['call_3', 'reject', 'Not this one'],
+      ];
+
+      expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: true });
+      expect(await approvals()).toEqual(expected);
+      expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: true });
+      expect(await approvals()).toEqual(expected);
+      expect(resolve).toHaveBeenCalledTimes(1);
+    }));
+
+  it('adds none for a question', () =>
+    scoped(async () => {
+      await pausedDecision();
+      expect(await admission()(owner, responseId, 'intent')).toMatchObject({ ok: true });
+      expect(await approvals()).toBeUndefined();
+    }));
+});
 
 it('recovers a lost approval-CAS acknowledgement by the exact selected provider identity', () =>
   scoped(async () => {

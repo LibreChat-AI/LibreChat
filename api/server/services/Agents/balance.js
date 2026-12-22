@@ -7,6 +7,7 @@ module.exports = createAgentRunBalance({
   getMultiplier: db.getMultiplier,
   reserveBalance: db.reserveBalance,
   renewBalanceReservation: db.renewBalanceReservation,
+  takeBalanceReservation: db.takeBalanceReservation,
   releaseBalanceReservation: db.releaseBalanceReservation,
   logViolation,
 });

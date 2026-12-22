@@ -243,6 +243,31 @@ describe('pull request connection hooks', () => {
     expect(invalidate).toHaveBeenCalledWith([QueryKeys.conversationPullRequest]);
   });
 
+  it('discards an account list started before a legacy disconnect', async () => {
+    mockDisconnect.mockResolvedValue(undefined);
+    const { client, wrapper } = setup();
+    const key = [QueryKeys.integrations];
+    let finish!: (accounts: string[]) => void;
+    const pending = new Promise<string[]>((resolve) => {
+      finish = resolve;
+    });
+    const observer = new QueryObserver(client, {
+      queryKey: key,
+      queryFn: jest.fn().mockReturnValueOnce(pending).mockResolvedValue([]),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      const { result } = renderHook(() => useDisconnectPullRequestAccountMutation(), { wrapper });
+      await act(async () => {
+        await result.current.mutateAsync();
+        finish(['old']);
+      });
+      await waitFor(() => expect(client.getQueryData(key)).toEqual([]));
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('reads the status after a failed disconnect even with Settings closed', async () => {
     mockDisconnect.mockRejectedValue(new Error('500'));
     const { client, wrapper, invalidate } = setup();

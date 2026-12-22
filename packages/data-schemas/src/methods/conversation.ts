@@ -13,7 +13,7 @@ import type {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import type { CodeApprovalMode } from 'librechat-data-provider';
+import type { CodeApprovalMode, TConversationChannel } from 'librechat-data-provider';
 import type { ClientSession, QueryOptions } from 'mongoose';
 import type { SearchParams } from 'meilisearch';
 import type {
@@ -27,6 +27,7 @@ import type {
   AppConfig,
   FileExclusionResult,
   IActiveSubagentThreadLease,
+  IContextEntry,
   IConversation,
   IMessage,
   ISharedLink,
@@ -80,11 +81,14 @@ import { isValidObjectIdString } from '~/utils/objectId';
 import { FixedScheduleConflict } from './fixedSchedule';
 import { decrementTagCounts } from './conversationTag';
 import { fixedScheduleClaim } from './fixedSchedule';
+import { missingDefaults } from '~/utils/defaults';
 import { chatPlaceholder } from './responseTicket';
 import { durableWrite } from '~/utils/durability';
 import logger from '~/config/winston';
 
 const CHAT_PUBLICATION_FIELDS = [
+  'importDigest',
+  'importState',
   'chatWriteReservations',
   'chatPublishedTickets',
   'chatMembershipRevision',
@@ -125,7 +129,12 @@ const LANE_PRIVATE_FIELDS = [
   'codeRunGrant',
   'codeRestoreCommit',
   'codeRestoredLane',
+  /* Written once by the channel service through `stampConvoChannel`. */
+  'channel',
 ] as const;
+
+/** Written only by `setConvoContextAnchor`; may hold memory text. */
+const CONTEXT_PRIVATE_FIELDS = ['contextAnchor'] as const;
 
 /** The lane state a reader may see; the sequence number that fences writes stays private. */
 export type ConvoLaneGitView = Omit<NonNullable<IConversation['laneGit']>, 'seq'>;
@@ -431,6 +440,8 @@ type ConversationProjection = {
   requiredChatTicket?: string;
   /** Omit message references from the MongoDB result, not from the stored conversation. */
   omitMessages?: boolean;
+  /** Also read the turn context anchor (`select: false`). */
+  contextAnchor?: boolean;
 };
 
 export interface ConversationMethods extends ReturnType<typeof createChatPublicationMethods> {
@@ -516,6 +527,12 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     pinned: boolean,
   ): Promise<IConversation | null>;
   getConvoExcludedFiles(conversationId: string, user?: string): Promise<string[]>;
+  /** Marks the channel thread a conversation came from; false when it carries a mark already. */
+  stampConvoChannel(
+    user: string,
+    conversationId: string,
+    channel: TConversationChannel,
+  ): Promise<boolean>;
   setConvoFileExclusion(
     user: string,
     conversationId: string,
@@ -558,6 +575,18 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     user: string,
     conversationId: string,
   ): Promise<Omit<NonNullable<IConversation['laneGit']>, 'seq'> | null>;
+  /** The anchor of the user's conversation's first context segment, or null when none is stored. */
+  getConvoContextAnchor(user: string, conversationId: string): Promise<IContextEntry[] | null>;
+  /**
+   * Stores the anchor of the conversation's first context segment. A stored anchor is never
+   * replaced: concurrent first turns cannot move one in use.
+   * @returns whether the conversation now holds an anchor; false while it does not exist
+   */
+  setConvoContextAnchor(input: {
+    user: string;
+    conversationId: string;
+    anchor: IContextEntry[];
+  }): Promise<boolean>;
   getConvosLaneGit(
     user: string,
     conversationIds: string[],
@@ -599,7 +628,10 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
       | { codeEnvironmentMode: 'without_attached'; codeWorkspaces?: undefined }
     ),
   ): Promise<IConversation | null>;
-  bulkSaveConvos(conversations: Array<Record<string, unknown>>): Promise<unknown>;
+  bulkSaveConvos(
+    conversations: Array<Record<string, unknown>>,
+    importDigest?: string,
+  ): Promise<unknown>;
   getConvosByCursor(
     user: string,
     options?: {
@@ -659,6 +691,11 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     user: string;
     bindingId: string;
     sourceKeyId: string;
+    tenantId?: string;
+  }): Promise<IAgentEventBindingRecord | null>;
+  getOwnedAgentEventBinding(input: {
+    user: string;
+    conversationId: string;
     tenantId?: string;
   }): Promise<IAgentEventBindingRecord | null>;
   getAgentEventActorSnapshot(input: {
@@ -1016,6 +1053,9 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
+      const projection = `${options?.omitMessages ? '-messages ' : ''}+sessionStarted${
+        options?.contextAnchor ? ' +contextAnchor' : ''
+      }`;
       return await Conversation.findOne(
         {
           user,
@@ -1024,10 +1064,8 @@ export function createConversationMethods(
           ...(options?.chatPublicationTarget && { _id: options.chatPublicationTarget }),
           ...(options?.requiredChatTicket && { chatPublishedTickets: options.requiredChatTicket }),
         },
-        options?.omitMessages ? { messages: 0 } : undefined,
-      )
-        .select('+sessionStarted')
-        .lean<IConversation>();
+        projection,
+      ).lean<IConversation>();
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -1127,19 +1165,14 @@ export function createConversationMethods(
     }
   }
 
-  /** Resolves an event target only when the API key, owner, and tenant all match. */
-  async function getAgentEventBinding(input: {
-    user: string;
-    bindingId: string;
-    sourceKeyId: string;
-    tenantId?: string;
-  }): Promise<IAgentEventBindingRecord | null> {
+  async function findAgentEventBinding(
+    target: QueryFilter<IConversation>,
+    tenantId?: string,
+  ): Promise<IAgentEventBindingRecord | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const conversation = await Conversation.findOne({
-      user: input.user,
-      'agentEventBinding.bindingId': input.bindingId,
-      'agentEventBinding.sourceKeyId': input.sourceKeyId,
-      ...subagentLeaseTenantFilter(input.tenantId),
+      ...target,
+      ...subagentLeaseTenantFilter(tenantId),
       ...activeExpirationFilter<IConversation>(),
     })
       .select(
@@ -1162,6 +1195,38 @@ export function createConversationMethods(
       binding: conversation.agentEventBinding,
       lineage: conversation.subagentThread,
     };
+  }
+
+  /** Resolves an event target only when the API key, owner, and tenant all match. */
+  async function getAgentEventBinding(input: {
+    user: string;
+    bindingId: string;
+    sourceKeyId: string;
+    tenantId?: string;
+  }): Promise<IAgentEventBindingRecord | null> {
+    return findAgentEventBinding(
+      {
+        user: input.user,
+        'agentEventBinding.bindingId': input.bindingId,
+        'agentEventBinding.sourceKeyId': input.sourceKeyId,
+      },
+      input.tenantId,
+    );
+  }
+
+  /**
+   * Resolves the binding of a conversation for the person who owns it, who has no API key to name.
+   * `getConvo` leaves the binding out, so a conversation it returns never shows that it is bound.
+   */
+  async function getOwnedAgentEventBinding(input: {
+    user: string;
+    conversationId: string;
+    tenantId?: string;
+  }): Promise<IAgentEventBindingRecord | null> {
+    return findAgentEventBinding(
+      { user: input.user, conversationId: input.conversationId },
+      input.tenantId,
+    );
   }
 
   function readableActorSuspension(
@@ -2706,6 +2771,7 @@ export function createConversationMethods(
        * carries a copy of the list would put back what another tab just changed. */
       delete update.excludedFiles;
       stripFields(update, LANE_PRIVATE_FIELDS);
+      stripFields(update, CONTEXT_PRIVATE_FIELDS);
       /** Ordinary saves may seed a decision, but only an explicit move may replace it. */
       const decisionOnInsert = {
         ...(convo.codeEnvironmentMode != null && {
@@ -2760,6 +2826,7 @@ export function createConversationMethods(
       delete unsetFields.toolApprovalAllows;
       delete unsetFields.excludedFiles;
       stripFields(unsetFields, LANE_PRIVATE_FIELDS);
+      stripFields(unsetFields, CONTEXT_PRIVATE_FIELDS);
       delete unsetFields.codeEnvironmentRevision;
       delete unsetFields.codeApprovalModeChangedAt;
       delete unsetFields.codeEnvironmentMode;
@@ -3184,6 +3251,7 @@ export function createConversationMethods(
             {
               ...rest,
               $set: {
+                ...missingDefaults(Conversation, operation),
                 createdAt: new Date(),
                 // The placeholder's own expiry must not outlive it into the conversation.
                 ...(!(unset && typeof unset === 'object' && 'expiredAt' in unset) && {
@@ -3339,6 +3407,7 @@ export function createConversationMethods(
       }
 
       /** Reuse the saved row's chat type when callers omit it, preserving existing deadlines. */
+      let backfilledExpiredAt = false;
       if (
         interfaceConfig?.retentionMode === RetentionMode.ALL &&
         interfaceConfig.generalChatRetention !== undefined &&
@@ -3367,6 +3436,7 @@ export function createConversationMethods(
         );
         if (result.modifiedCount > 0) {
           conversation.expiredAt = deadline;
+          backfilledExpiredAt = true;
         }
       }
 
@@ -3443,6 +3513,8 @@ export function createConversationMethods(
           if (conversation.chatProjectId) {
             const isRetentionVisibilityUpdate =
               typeof update.isTemporary === 'boolean' ||
+              update.expiredAt !== undefined ||
+              backfilledExpiredAt ||
               Object.prototype.hasOwnProperty.call(convo, 'expiredAt') ||
               Object.prototype.hasOwnProperty.call(unsetFields, 'isTemporary') ||
               Object.prototype.hasOwnProperty.call(unsetFields, 'expiredAt');
@@ -3607,6 +3679,24 @@ export function createConversationMethods(
       logger.error('[getConvoExcludedFiles] Error getting excluded files', error);
       throw new Error('Error getting excluded files');
     }
+  }
+
+  /**
+   * Marks the channel thread a conversation came from. Only the first stamp lands, so a later
+   * turn in another thread cannot move it, and `timestamps: false` keeps the sidebar order.
+   */
+  async function stampConvoChannel(
+    user: string,
+    conversationId: string,
+    channel: TConversationChannel,
+  ): Promise<boolean> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const result = await Conversation.updateOne(
+      { conversationId, user, channel: { $exists: false } },
+      { $set: { channel } },
+      { timestamps: false },
+    );
+    return result.modifiedCount === 1;
   }
 
   /**
@@ -3984,6 +4074,46 @@ export function createConversationMethods(
     return false;
   }
 
+  async function getConvoContextAnchor(
+    user: string,
+    conversationId: string,
+  ): Promise<IContextEntry[] | null> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const stored = await Conversation.findOne({ user, conversationId })
+      .select('contextAnchor')
+      .lean<Pick<IConversation, 'contextAnchor'> | null>();
+    return stored?.contextAnchor ?? null;
+  }
+
+  async function setConvoContextAnchor({
+    user,
+    conversationId,
+    anchor,
+  }: {
+    user: string;
+    conversationId: string;
+    anchor: IContextEntry[];
+  }): Promise<boolean> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    /** Server-written once per segment, not a turn write: no schedule claim or generation fence. */
+    const result = await withoutMeiliIndexing(
+      Conversation.updateOne(
+        { user, conversationId, contextAnchor: { $exists: false } },
+        { $set: { contextAnchor: anchor } },
+        { timestamps: false },
+      ),
+    );
+    if (result.modifiedCount === 1) {
+      return true;
+    }
+    const anchored = await Conversation.exists({
+      user,
+      conversationId,
+      contextAnchor: { $exists: true },
+    });
+    return anchored != null;
+  }
+
   /** The last reported lane state, or null when the conversation has none or is not the owner's. */
   async function getConvoLaneGit(
     user: string,
@@ -4157,7 +4287,10 @@ export function createConversationMethods(
   /**
    * Saves multiple conversations in bulk.
    */
-  async function bulkSaveConvos(conversations: Array<Record<string, unknown>>) {
+  async function bulkSaveConvos(
+    conversations: Array<Record<string, unknown>>,
+    importDigest?: string,
+  ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       await holdRows(
@@ -4243,6 +4376,7 @@ export function createConversationMethods(
         delete sanitized.toolApprovalAllows;
         stripFields(sanitized, CHAT_PUBLICATION_FIELDS);
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
+        stripFields(sanitized, CONTEXT_PRIVATE_FIELDS);
         stripFields(sanitized, MEILI_INTERNAL_FIELDS);
         delete sanitized.codeEnvironmentRevision;
         stripActorCheckpointFields(sanitized);
@@ -4286,6 +4420,7 @@ export function createConversationMethods(
               $set: meiliStamp ? { ...sanitized, ...meiliStamp } : sanitized,
               $setOnInsert: {
                 initial_agent_id: null,
+                ...(importDigest && { importDigest, importState: 'pending' }),
                 ...(codeEnvironmentMode != null && { codeEnvironmentMode }),
                 ...(codeWorkspaces != null && { codeWorkspaces }),
               },
@@ -4662,7 +4797,7 @@ export function createConversationMethods(
       sortObj._id = sortOrder;
 
       const fields =
-        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
+        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces channel';
       let convos: IConversation[];
       if (sharedOnly || hasFiles) {
         // DocumentDB 5.0 cannot correlate a lookup. Stream the sorted candidates and
@@ -5523,6 +5658,7 @@ export function createConversationMethods(
           chatProjectId: 1,
           createdAt: 1,
           updatedAt: 1,
+          expiredAt: 1,
           lastResponseMessageId: 1,
         },
       );
@@ -5571,6 +5707,7 @@ export function createConversationMethods(
     getConvoCodeApprovalMode,
     recordTurnCodeApprovalMode,
     getConvoExcludedFiles,
+    stampConvoChannel,
     setConvoFileExclusion,
     appendConvoMessageReference,
     getConvoCodeEnvironmentDecision,
@@ -5578,6 +5715,8 @@ export function createConversationMethods(
     reserveConvoLaneGitSeq,
     setConvoLaneGit,
     getConvoLaneGit,
+    getConvoContextAnchor,
+    setConvoContextAnchor,
     getConvosLaneGit,
     getConvoLaneContext,
     readScheduleRetryCodeEnvironmentDecision,
@@ -5594,6 +5733,7 @@ export function createConversationMethods(
     getSubagentThreadForParent,
     listSubagentThreadsForParent,
     getAgentEventBinding,
+    getOwnedAgentEventBinding,
     getAgentEventActorSnapshot,
     commitAgentEventActorState,
     storeAgentEventActorSuspension,

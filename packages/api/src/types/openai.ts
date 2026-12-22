@@ -10,8 +10,9 @@ export type OpenAIParameters = z.infer<typeof openAISchema>;
 export type OpenAIModelOptions = Partial<OpenAIParameters>;
 
 /**
- * `prompt_cache_retention`. `'in-memory'` is the provider default lifetime;
- * `'24h'` opts into extended retention, which is billed differently.
+ * `prompt_cache_retention`. Omit to use the provider's default.
+ * `24h` requests up to 24 hours of retention on supported models
+ * without an additional cache-write charge.
  */
 export type OpenAIPromptCacheRetention = 'in-memory' | '24h';
 
@@ -61,6 +62,8 @@ export interface OpenAIConfigOptions {
   promptCacheRetention?: OpenAIPromptCacheRetention;
   /** The efforts an Azure deployment declares it accepts (its group's `reasoningEfforts`). */
   reasoningEfforts?: readonly string[];
+  /** Suppress operational routing logs during policy discovery probes. */
+  silent?: boolean;
   customParams?: Partial<TConfig['customParams']>;
 }
 

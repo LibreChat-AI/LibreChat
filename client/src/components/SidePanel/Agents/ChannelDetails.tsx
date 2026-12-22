@@ -5,10 +5,12 @@ import {
   HoverCardContent,
   HoverCardPortal,
   HoverCardTrigger,
+  SlackIcon,
 } from '@librechat/client';
 import type { AgentChannel } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { formatRecentChatDate } from '~/components/Insights/dates';
+import ConnectionTile from '~/components/Channels/ConnectionTile';
 import ChannelStatus, { statusColors } from './ChannelStatus';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -107,16 +109,9 @@ export function ChannelHeaderIcon({
           className="relative size-10 shrink-0"
           aria-label={localize('com_ui_channels_connection_details')}
         >
-          <span className="border-border-light bg-surface-secondary flex size-10 items-center justify-center rounded-xl border">
-            <img src="assets/slack.svg" alt="" className="size-5" />
-          </span>
-          <span
-            aria-hidden="true"
-            className={cn(
-              'ring-surface-dialog absolute -end-0.5 -bottom-0.5 size-3 rounded-full ring-2',
-              statusColors[channel.status],
-            )}
-          />
+          <ConnectionTile color={statusColors[channel.status]}>
+            <SlackIcon className="size-5" />
+          </ConnectionTile>
         </Button>
       </HoverCardTrigger>
       <HoverCardPortal>

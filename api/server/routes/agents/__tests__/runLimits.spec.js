@@ -39,6 +39,9 @@ jest.mock('@librechat/api', () => ({
   reportLocatorTraversalFailure: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
+jest.mock('~/server/services/BackgroundSignIn', () => ({
+  attach: (_req, _res, next) => next(),
+}));
 jest.mock('~/models', () => ({ getMessage: jest.fn() }));
 jest.mock('~/server/controllers/agents/openai', () => ({
   OpenAIChatCompletionController: mockRun('completion'),

@@ -20,6 +20,26 @@ export default function BookmarkCard({ bookmark, rows, moveRow }: BookmarkCardPr
   return (
     <div
       ref={ref}
+      role="group"
+      aria-label={bookmark.tag}
+      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+      onKeyDown={(event) => {
+        if (
+          !event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          !event.currentTarget.contains(event.target as Node)
+        ) {
+          return;
+        }
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          event.preventDefault();
+          event.stopPropagation();
+          const move = event.key === 'ArrowUp' ? onMoveEarlier : onMoveLater;
+          move?.();
+        }
+      }}
       className={cn(
         'group flex cursor-move items-center gap-2 rounded-lg px-3 py-2.5',
         'hover:bg-surface-active-alt bg-transparent',
@@ -36,11 +56,7 @@ export default function BookmarkCard({ bookmark, rows, moveRow }: BookmarkCardPr
       </span>
 
       {/* Actions */}
-      <BookmarkCardActions
-        bookmark={bookmark}
-        onMoveEarlier={onMoveEarlier}
-        onMoveLater={onMoveLater}
-      />
+      <BookmarkCardActions bookmark={bookmark} />
     </div>
   );
 }

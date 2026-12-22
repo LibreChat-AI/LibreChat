@@ -1,10 +1,13 @@
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useState, useEffect, useCallback } from 'react';
 import { useRecoilState } from 'recoil';
-import { useToastContext } from '@librechat/client';
+import { useTheme } from '@librechat/client';
+import { getClientLimit } from 'librechat-data-provider';
 import type { SPPickerConfig } from '~/components/SidePanel/Agents/config';
-import { useLocalize, useAuthContext } from '~/hooks';
+import type { SharePointFile } from '~/data-provider/Files/sharepoint';
+import useSharePointEnabled from './useSharePointEnabled';
 import { useGetStartupConfig } from '~/data-provider';
 import useSharePointToken from './useSharePointToken';
+import { useLocalize } from '~/hooks';
 import store from '~/store';
 
 function getPickerOrigin(base: string) {
@@ -15,9 +18,13 @@ function getPickerOrigin(base: string) {
   }
 }
 
+/** `loading` until the picker reports its page loaded; `error` when it cannot open (no token, or
+ * it never finished loading); `retrying` while a retry runs behind the error. */
+export type SharePointPickerStatus = 'loading' | 'ready' | 'error' | 'retrying';
+
 interface UseSharePointPickerProps {
   containerNode: HTMLDivElement | null;
-  onFilesSelected?: (files: any[]) => void;
+  onFilesSelected?: (files: SharePointFile[]) => void;
   onClose?: () => void;
   disabled?: boolean;
   maxSelectionCount?: number;
@@ -26,7 +33,9 @@ interface UseSharePointPickerProps {
 interface UseSharePointPickerReturn {
   openSharePointPicker: () => void;
   closeSharePointPicker: () => void;
-  error: string | null;
+  /** Opens the picker again after an error. */
+  retry: () => void;
+  status: SharePointPickerStatus;
   cleanup: () => void;
   isTokenLoading: boolean;
 }
@@ -39,26 +48,23 @@ export default function useSharePointPicker({
   maxSelectionCount = 10,
 }: UseSharePointPickerProps): UseSharePointPickerReturn {
   const [langcode] = useRecoilState(store.lang);
-  const { user } = useAuthContext();
-  const { showToast } = useToastContext();
+  const { resolvedMode } = useTheme();
   const localize = useLocalize();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const portRef = useRef<MessagePort | null>(null);
   const channelIdRef = useRef<string>('');
   /** Names the open waiting on a token, so a close or a newer open can call it off. */
   const requestRef = useRef(0);
+  /** Turns an open that never finishes loading into an error the user can retry. */
+  const timerRef = useRef<ReturnType<typeof setTimeout>>();
+  const [status, setStatus] = useState<SharePointPickerStatus>('loading');
 
   const { data: startupConfig } = useGetStartupConfig();
-
   const sharePointBaseUrl = startupConfig?.sharePointBaseUrl;
-  const isEntraIdUser = user?.provider === 'openid';
+  const isAvailable = useSharePointEnabled() && !disabled;
 
-  const {
-    getToken,
-    isLoading: isTokenLoading,
-    error: tokenError,
-  } = useSharePointToken({
-    enabled: isEntraIdUser && !disabled && !!sharePointBaseUrl,
+  const { getToken, isLoading: isTokenLoading } = useSharePointToken({
+    enabled: isAvailable,
   });
 
   const generateChannelId = useCallback(() => {
@@ -76,6 +82,10 @@ export default function useSharePointPicker({
       try {
         switch (message.data.type) {
           case 'notification':
+            if (message.data.data?.notification === 'page-loaded') {
+              clearTimeout(timerRef.current);
+              setStatus('ready');
+            }
             break;
 
           case 'command': {
@@ -131,7 +141,7 @@ export default function useSharePointPicker({
                 const items = command.items || command.files || [];
 
                 if (items && items.length > 0) {
-                  const selectedFiles = items.map((item: any) => {
+                  const selectedFiles: SharePointFile[] = items.map((item: any) => {
                     const file = item.driveItem ?? item;
                     return {
                       id: item.id || item.shareId || file.id,
@@ -147,14 +157,7 @@ export default function useSharePointPicker({
                     };
                   });
 
-                  if (onFilesSelected) {
-                    onFilesSelected(selectedFiles);
-                  }
-
-                  showToast({
-                    message: `Selected ${selectedFiles.length} file(s) from SharePoint`,
-                    status: 'success',
-                  });
+                  onFilesSelected?.(selectedFiles);
                 }
 
                 port.postMessage({
@@ -192,7 +195,7 @@ export default function useSharePointPicker({
         console.error('Error processing port message:', error);
       }
     },
-    [getToken, onFilesSelected, showToast, onClose],
+    [getToken, onFilesSelected, onClose],
   );
 
   // Initialization message handler - establishes MessagePort communication
@@ -236,16 +239,20 @@ export default function useSharePointPicker({
     }
 
     const request = ++requestRef.current;
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      if (request === requestRef.current) {
+        setStatus('error');
+      }
+    }, getClientLimit('sharepointPickerMs'));
     const token = await getToken();
     if (request !== requestRef.current) {
       return;
     }
 
     if (!token?.access_token) {
-      showToast({
-        message: 'Unable to access SharePoint. Please ensure you are logged in with Microsoft.',
-        status: 'error',
-      });
+      clearTimeout(timerRef.current);
+      setStatus('error');
       return;
     }
 
@@ -285,6 +292,7 @@ export default function useSharePointPicker({
           maximumCount: maxSelectionCount,
         },
         title: localize('com_files_sharepoint_picker_title'),
+        theme: resolvedMode === 'dark' ? 'dark' : 'default',
         commands: {
           upload: {
             enabled: false,
@@ -299,9 +307,8 @@ export default function useSharePointPicker({
       const iframe = document.createElement('iframe');
       iframe.style.width = '100%';
       iframe.style.height = '100%';
-      iframe.style.background = '#F5F5F5';
       iframe.style.border = 'none';
-      iframe.title = 'SharePoint File Picker';
+      iframe.title = localize('com_files_sharepoint_picker');
       iframe.classList.add('rr-block');
       iframe.setAttribute(
         'sandbox',
@@ -344,16 +351,16 @@ export default function useSharePointPicker({
       };
     } catch (error) {
       console.error('SharePoint file picker error:', error);
-      showToast({
-        message: 'Failed to open SharePoint file picker.',
-        status: 'error',
-      });
+      clearTimeout(timerRef.current);
+      setStatus('error');
     }
   };
   const activeEventListenerRef = useRef<((event: MessageEvent) => void) | null>(null);
 
   const cleanup = useCallback(() => {
     requestRef.current += 1;
+    clearTimeout(timerRef.current);
+    setStatus('loading');
     if (activeEventListenerRef.current) {
       window.removeEventListener('message', activeEventListenerRef.current);
       activeEventListenerRef.current = null;
@@ -366,6 +373,7 @@ export default function useSharePointPicker({
     if (containerNode) {
       containerNode.innerHTML = '';
     }
+    iframeRef.current = null;
     channelIdRef.current = '';
   }, [containerNode, portMessageHandler]);
 
@@ -379,18 +387,28 @@ export default function useSharePointPicker({
     [],
   );
 
+  /** Keyboard users land in the picker once it is shown; the frame is hidden until then. */
+  useEffect(() => {
+    if (status === 'ready') {
+      iframeRef.current?.focus();
+    }
+  }, [status]);
+
   const handleDialogClose = useCallback(() => {
     cleanup();
   }, [cleanup]);
 
-  /** A failed token request does not disable the picker: the next open asks for a token again. */
-  const isAvailable =
-    startupConfig?.sharePointFilePickerEnabled && isEntraIdUser && !disabled && !!sharePointBaseUrl;
+  const retry = () => {
+    cleanup();
+    setStatus('retrying');
+    void openSharePointPicker();
+  };
 
   return {
     openSharePointPicker: isAvailable ? openSharePointPicker : () => {},
     closeSharePointPicker: handleDialogClose,
-    error: tokenError ? 'Failed to authenticate with SharePoint' : null,
+    retry: isAvailable ? retry : () => {},
+    status,
     cleanup,
     isTokenLoading,
   };

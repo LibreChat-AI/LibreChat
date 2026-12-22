@@ -389,3 +389,43 @@ it('requires a host cipher only when persisting or decrypting a file turn', asyn
   await expect(run(input, [], noCipher, false)).resolves.toHaveProperty('submitted');
   await expect(run('legacy text', [], noCipher)).resolves.toHaveProperty('messages');
 });
+
+it('seals and replays owned input_image.file_id across subsequent turns', async () => {
+  const pngBytes = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  );
+  const imageRecord = {
+    file_id: 'img-owned-1',
+    source: 'local',
+    filepath: '/images/img-owned-1.png',
+    filename: 'chart.png',
+    type: 'image/png',
+    bytes: pngBytes.length,
+  };
+  const imageHost = {
+    ...host,
+    getOwnedFiles: jest.fn(async () => [imageRecord]),
+    getStrategyFunctions: jest.fn(() => ({
+      getDownloadStream: jest.fn(async () => Readable.from([pngBytes])),
+    })),
+  };
+  const { turn, rows, history } = await saved(
+    [{ role: 'user', content: [text, { type: 'input_image', file_id: 'img-owned-1' }] }],
+    imageHost,
+  );
+  expect(rows[0].content).toEqual([
+    { type: 'text', text: 'before' },
+    { type: 'text', text: '[Image]' },
+  ]);
+  expect(turn.submitted[0].content).toEqual([
+    { type: 'text', text: 'before' },
+    {
+      type: 'image_url',
+      image_url: { url: `data:image/png;base64,${pngBytes.toString('base64')}`, detail: 'auto' },
+    },
+  ]);
+
+  const followUp = await run('what color is the chart?', history, imageHost);
+  expect(followUp.previousMessages[0].content).toEqual(turn.submitted[0].content);
+});

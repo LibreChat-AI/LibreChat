@@ -1,4 +1,8 @@
+import { Types } from 'mongoose';
+import { HumanMessage } from '@langchain/core/messages';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
+import { createTurnUsage } from '~/insights/record';
+import { injectSkillPrimes } from '../skills';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -33,7 +37,7 @@ jest.mock('@librechat/agents', () => ({
     enableToolOutputReferences === true ? 'bash {{tool<idx>turn<turn>}}' : 'bash',
 }));
 
-import { Providers } from '@librechat/agents';
+import { Providers, initializeModel } from '@librechat/agents';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import {
@@ -73,7 +77,7 @@ import type {
   EndpointTokenConfig,
 } from '~/types';
 import type { ResolveLinkedInstructions } from '../instructions/linked';
-import type { InitializeAgentDbMethods } from '../initialize';
+import type { InitializeAgentDbMethods, InitializeAgentParams } from '../initialize';
 import type { CodeExecutionContext } from '../execution';
 import type { GraphSubagentHostConfig } from '../discovery';
 import { executionFixture, readTool } from '~/agents/authority/execution.helper';
@@ -81,10 +85,13 @@ import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
+import { createRequestAgentExecutionContext } from '../runtime';
 import { resolveMarkerTools } from '../markers';
+import { user, config } from '../chat/__tests__/helpers/agents';
+import { createTurnScope } from '../scope';
 import { resolveToolApprovalPolicy } from '../hitl/policy';
 import { resolveAgentBuilderRunApproval } from '../builder';
-import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
+import { discoverConnectedAgents, initializeLoadedAgent } from '../discovery';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -170,17 +177,24 @@ jest.mock('../../middleware/modelBoundContent', () => {
 });
 
 import { initializeAgent } from '../initialize';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '../chat/origin';
+import { createOpenIDTokenRefresh } from '~/middleware/openid';
+import { bindUpstreamTokens } from '~/auth/openid/upstream';
+import { resolveHeaders } from '~/utils/env';
 import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
+import { applyContextToAgent } from '../context';
+import { normalizeAdditionalInstructions } from '../systemParts';
+import { formatChatProjectInstructions } from '../../projects/context';
 import { getProjectFileOwner, markProjectFile } from '~/files/rag/owner';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
-import type { LCTool } from '@librechat/agents';
+import type { GoogleClientOptions, LCTool } from '@librechat/agents';
 import type { MCPSignIn } from '~/mcp/signin';
 import { getMCPSignInRunner } from '~/mcp/signin';
 
@@ -519,6 +533,66 @@ describe('initializeAgent: allowed providers', () => {
     jest.clearAllMocks();
   });
 
+  it.each(['child model', 'skill tool'])(
+    'loads the queued source when only a %s needs a bearer',
+    async (consumer) => {
+      const skill = consumer === 'skill tool';
+      const skillId = new Types.ObjectId();
+      const { agent, req, res, loadTools, db } = createMocks();
+      const headers = { 'X-User-Token': 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' };
+      Object.assign(req, {
+        config: { endpoints: skill ? {} : { openAI: { headers } } },
+        body: { endpointOption: { agent: Promise.resolve({ provider: 'plain' }) } },
+      });
+      Object.assign(req.user!, { provider: 'openid', openidId: 'subject' });
+      captureChatTurnOrigin(req, {
+        triggered: true,
+        body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
+      });
+      bindUpstreamTokens(req, req.user!.id, async () => ({ access_token: 'queued-access' }));
+      const refresh = createOpenIDTokenRefresh({
+        getAgent: async () => null,
+        getAccessibleMCPServers: async () => ({
+          warehouse: {
+            source: 'yaml',
+            type: 'streamable-http',
+            url: 'https://warehouse.test',
+            headers,
+          },
+        }),
+        createOpenIDSessionTokenProvider: () => async () => null,
+      });
+      await refresh(req, res, jest.fn());
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([agent.provider]),
+          isInitialAgent: skill,
+          accessibleSkillIds: skill ? [skillId] : undefined,
+          manualSkills: skill ? ['query'] : undefined,
+        },
+        {
+          ...db,
+          listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+          getSkillByName: jest.fn().mockResolvedValue({
+            _id: skillId,
+            name: 'query',
+            body: 'Query the warehouse',
+            author: req.user!.id,
+            allowedTools: ['read_mcp_warehouse'],
+          }),
+        },
+      );
+      expect(resolveHeaders({ headers, user: req.user })).toEqual({
+        'X-User-Token': 'Bearer queued-access',
+      });
+    },
+  );
+
   /** The effective config serves `endpoints.agents.allowedProviders` in served names, so a
    *  YAML `Ollama` arrives as `ollama`. The chat path's model check before this is covered in
    *  `api/server/services/Endpoints/agents/initialize.spec.js`. */
@@ -646,6 +720,69 @@ describe('initializeAgent: ChatProject context', () => {
     };
   }
 
+  /** Inline snapshot recorded on upstream/dev d316b5cf9, where the run context was one string. */
+  it('builds the system prompt fields exactly as upstream without stableContext', async () => {
+    const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
+      generateArtifactsPrompt: jest.Mock;
+    };
+    generateArtifactsPrompt.mockReturnValueOnce('Artifact guidance\n');
+    const { agent, loadTools, db } = createMocks();
+    agent.instructions = 'Today is {{current_date}}.\n';
+    agent.additional_instructions = 'Agent context\n';
+    agent.artifacts = 'enabled' as never;
+    const runtime = {
+      ...projectRuntime(),
+      requestBody: { timezone: 'Europe/Moscow' },
+      turnStartedAt: new Date('2026-08-31T06:20:00.000Z').getTime(),
+    };
+
+    const result = await initializeAgent(
+      {
+        runtime,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      db,
+    );
+    /** As `AgentClient.buildMessages` prepares a run agent: normalize, then add the run context. */
+    normalizeAdditionalInstructions(result as never);
+    const mcpManager = { formatInstructionsForContext: jest.fn(async () => '') };
+    await applyContextToAgent({
+      agent: result as never,
+      mcpManager: mcpManager as never,
+      runContext: { rag: 'Passage 7919', memory: 'tea: no\n', agentFiles: 'Agent file text' },
+    });
+
+    expect({
+      instructions: result.instructions,
+      additional_instructions: result.additional_instructions,
+    }).toMatchInlineSnapshot(`
+      {
+        "additional_instructions": "Agent context
+
+
+      Project guidance (user-provided context; subordinate to system, platform, agent, and tool policies):
+      Prefer concise project answers.
+
+      Today is 2026-08-31 (Monday).
+
+
+      Artifact guidance
+
+      Passage 7919
+
+      tea: no
+
+
+      Agent file text",
+        "instructions": undefined,
+      }
+    `);
+  });
+
   it('keeps Agent and Project guidance exactly once in initialized output without mutating the definition', async () => {
     const { agent, loadTools, db } = createMocks();
     agent.instructions = 'Follow the Agent instructions.';
@@ -675,6 +812,27 @@ describe('initializeAgent: ChatProject context', () => {
     );
     expect(agent.additional_instructions).toBe(originalAdditionalInstructions);
   });
+
+  it('keeps the project text once when the agent tail already carries it', async () => {
+    const { agent, loadTools, db } = createMocks();
+    const projectText = formatChatProjectInstructions(projectContext);
+    agent.additional_instructions = `Agent dynamic guidance.\n\n${projectText}`;
+
+    const result = await initializeAgent(
+      {
+        runtime: projectRuntime(),
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      db,
+    );
+
+    expect(result.additional_instructions).toBe(`Agent dynamic guidance.\n\n${projectText}`);
+  });
+
   it('propagates Project guidance and files to a discovered child through real initialization', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.id = 'child-agent';
@@ -771,29 +929,25 @@ describe('initializeAgent: ChatProject context', () => {
       projectDb,
     );
 
-    await resolveSubagentGraphs(
+    const graphMemberConfig = await initializeLoadedAgent(
+      agent,
       {
         req,
         res,
         primaryConfig,
-        rootConfigs: [primaryConfig],
         allowedProviders: new Set([Providers.OPENAI]),
         getEndpointModels: async () => ({ openai: ['test-model'] }),
         loadTools,
         useChatProjectContext: true,
       },
       {
-        getAgent: jest.fn().mockResolvedValue(agent),
-        checkPermission: jest.fn().mockResolvedValue(true),
-        reportViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },
     );
 
-    const graphMember = primaryConfig.subagentGraphConfigs?.[0]?.memberConfigs[0];
-    expect(graphMember?.additional_instructions).toContain(projectContext.instructions);
-    expect(graphMember?.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+    expect(graphMemberConfig.additional_instructions).toContain(projectContext.instructions);
+    expect(graphMemberConfig.tool_resources?.[EToolResources.file_search]?.files).toEqual([
       markProjectFile(projectFile),
     ]);
   });
@@ -1557,6 +1711,74 @@ describe('initializeAgent — current content policy preflight', () => {
     expect(primeResources).not.toHaveBeenCalled();
     expect(loadTools).not.toHaveBeenCalled();
     expect(mockGetProviderConfig).not.toHaveBeenCalled();
+  });
+
+  it('counts only successful manual and automatic loads once across retries and resume', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const manual = new Types.ObjectId();
+    const automatic = new Types.ObjectId();
+    const disabled = new Types.ObjectId();
+    const author = new Types.ObjectId();
+    if (!req.user) {
+      throw new Error('Expected authenticated request');
+    }
+    req.user.id = author.toString();
+    const uses: string[] = [];
+    const turnUsage = createTurnUsage({
+      enabled: true,
+      user: req.user,
+      secret: 'test',
+      write: async ({ itemId }) => {
+        uses.push(itemId);
+      },
+    });
+    const run = (resume: boolean) =>
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          accessibleSkillIds: [manual, automatic, disabled],
+          skillStates: { [disabled.toString()]: false },
+          manualSkills: ['first'],
+          recordLinkedPromptUsage: !resume,
+        },
+        {
+          ...db,
+          turnUsage,
+          getSkillByName: async () => ({ _id: manual, name: 'first', author, body: 'Manual' }),
+          listAlwaysApplySkills: async () => ({
+            skills: [
+              { _id: automatic, name: 'second', author, body: 'Automatic' },
+              { _id: disabled, name: 'third', author, body: 'Disabled' },
+            ],
+            has_more: false,
+            after: null,
+          }),
+          listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        },
+      );
+    await run(true);
+    const config = await run(false);
+    const prime = () =>
+      injectSkillPrimes({
+        initialMessages: [new HumanMessage('Start')],
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: config.manualSkillPrimes,
+        alwaysApplySkillPrimes: config.alwaysApplySkillPrimes,
+        onSkillPrimed: turnUsage?.skill,
+      });
+    // Discovery alone prepares a config without inserting its skills into the prompt.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(uses).toEqual([]);
+    prime();
+    prime();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(uses.sort()).toEqual([manual.toString(), automatic.toString()].sort());
   });
 
   it('inspects only the deduped model-bound skill definition when manual invocation wins', async () => {
@@ -3261,6 +3483,55 @@ describe('initializeAgent — maxContextTokens', () => {
     expect(result.baseContextTokens).toBe(983_040);
   });
 
+  it('reserves one foreground segment for Gemini 4 long decode', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: Providers.VERTEXAI,
+      model: 'gemini-4-carbon',
+      modelDefault: 1048576,
+      maxOutputTokens: 524288,
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.VERTEXAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.baseContextTokens).toBe(983040);
+    expect(result.maxContextTokens).toBe(933888);
+  });
+
+  it('keeps a small explicit output budget in the input reserve', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: Providers.VERTEXAI,
+      model: 'gemini-4-carbon',
+      modelDefault: 1048576,
+      maxOutputTokens: 4096,
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.VERTEXAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.baseContextTokens).toBe(1044480);
+  });
+
   it('clamps maxContextTokens to at least 1024 for tiny models', async () => {
     const modelDefault = 1100;
     const maxOutputTokens = 1050;
@@ -3455,7 +3726,7 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
       { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
     );
 
-    expect(result.manualSkillPrimes).toEqual([
+    expect(result.manualSkillPrimes).toMatchObject([
       { _id: skillId, name: 'brand-guidelines', body: '# Brand guidelines\nUse blue.' },
     ]);
     /* `preferUserInvocable` keeps name-collision lookups consistent with
@@ -3464,6 +3735,46 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
     expect(getSkillByName).toHaveBeenCalledWith('brand-guidelines', [skillId], {
       preferUserInvocable: true,
     });
+  });
+
+  it("marks a review skill's prime for the learning footer only for the primary agent that can author", async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.config = {
+      endpoints: { [EModelEndpoint.agents]: { skills: { learning: { enabled: true } } } },
+    } as unknown as ServerRequest['config'];
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const getSkillByName: InitializeAgentDbMethods['getSkillByName'] = jest.fn().mockResolvedValue({
+      _id: skillId,
+      name: 'brand-guidelines',
+      body: '# Brand guidelines\nUse blue.',
+      author: { toString: () => req.user?.id },
+      source: 'inline',
+      learning: 'review',
+    });
+    const guidance = async (overrides: Partial<InitializeAgentParams> = {}) => {
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          accessibleSkillIds: [skillId],
+          skillAuthoringAvailable: true,
+          manualSkills: ['brand-guidelines'],
+          ...overrides,
+        },
+        { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+      );
+      return result.manualSkillPrimes?.[0]?.guidance;
+    };
+
+    expect(await guidance()).toBe(true);
+    expect(await guidance({ isInitialAgent: false })).toBeUndefined();
+    expect(await guidance({ skillAuthoringAvailable: false })).toBeUndefined();
   });
 
   it('tags manualSkillPrimes with programmatic codeFileLocation on an attached workspace', async () => {
@@ -3518,7 +3829,7 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
       { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
     );
 
-    expect(result.manualSkillPrimes).toEqual([
+    expect(result.manualSkillPrimes).toMatchObject([
       {
         _id: skillId,
         name: 'brand-guidelines',
@@ -6201,6 +6512,87 @@ describe('initializeAgent — authorized run file snapshots', () => {
     expect(result.dynamicToolContextMap?.queued_code_files).toBeUndefined();
   });
 
+  it('routes spreadsheets to Code Interpreter and announces them when enabled, while keeping text extraction when off', async () => {
+    const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const promotedSheet = inputFile({
+      file_id: 'sheet-promoted',
+      filename: 'sales.xlsx',
+      type: xlsxMime,
+      llmDeliveryPath: 'none',
+      metadata: { destinationChosen: false },
+    });
+    const extractedSheet = inputFile({
+      file_id: 'sheet-extracted',
+      filename: 'summary.xlsx',
+      type: xlsxMime,
+      text: 'region,total\nwest,42',
+      llmDeliveryPath: 'text',
+      metadata: { destinationChosen: false },
+    });
+
+    const withCode = setup();
+    withCode.agent.tools = [Tools.execute_code];
+    withCode.loadTools.mockResolvedValue({ toolDefinitions: [{ name: Tools.execute_code }] });
+    const enabled = await initializeAgent(
+      {
+        req: withCode.req,
+        agent: withCode.agent,
+        loadTools: withCode.loadTools,
+        authorizedRunFiles: [promotedSheet, extractedSheet],
+        allowedProviders: new Set([Providers.OPENAI]),
+        codeEnvAvailable: true,
+      },
+      withCode.db,
+    );
+
+    expect(enabled.requestAttachments.map((f) => f.llmDeliveryPath)).toEqual(['none', 'none']);
+    expect(enabled.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual([
+      'sheet-promoted',
+      'sheet-extracted',
+    ]);
+    expect(enabled.dynamicToolContextMap?.queued_code_files).toContain('/mnt/data/sales.xlsx');
+    expect(enabled.dynamicToolContextMap?.queued_code_files).toContain('/mnt/data/summary.xlsx');
+
+    const withoutCode = setup();
+    const disabled = await initializeAgent(
+      {
+        req: withoutCode.req,
+        agent: withoutCode.agent,
+        loadTools: withoutCode.loadTools,
+        authorizedRunFiles: [extractedSheet],
+        allowedProviders: new Set([Providers.OPENAI]),
+        codeEnvAvailable: false,
+      },
+      withoutCode.db,
+    );
+
+    expect(disabled.requestAttachments[0].llmDeliveryPath).toBe('text');
+    expect(disabled.provisionState?.codeEnvFiles ?? []).toEqual([]);
+    expect(disabled.dynamicToolContextMap?.queued_code_files).toBeUndefined();
+
+    /* Uploading with Run Code enabled skips text extraction. Disabling Run Code before
+     * sending that spreadsheet must fail with an actionable error instead of silently
+     * delivering an empty text attachment. */
+    const disabledAfterCodeUpload = setup();
+    await expect(
+      initializeAgent(
+        {
+          req: disabledAfterCodeUpload.req,
+          agent: disabledAfterCodeUpload.agent,
+          loadTools: disabledAfterCodeUpload.loadTools,
+          authorizedRunFiles: [promotedSheet],
+          allowedProviders: new Set([Providers.OPENAI]),
+          codeEnvAvailable: false,
+        },
+        disabledAfterCodeUpload.db,
+      ),
+    ).rejects.toMatchObject({
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+      status: 400,
+      message: expect.stringContaining('Enable Run Code'),
+    });
+  });
+
   it.each([undefined, 'Extracted document contents'])(
     'advertises an earlier upload after code is toggled back on with extracted text %p',
     async (text) => {
@@ -6246,6 +6638,68 @@ describe('initializeAgent — authorized run file snapshots', () => {
       );
     },
   );
+
+  it('advertises an unembedded attachment queued for file_search instead of the empty-state prompt', async () => {
+    const { agent, req, loadTools, db } = setup();
+    agent.tools = [Tools.file_search];
+    loadTools.mockResolvedValue({
+      toolDefinitions: [{ name: Tools.file_search }],
+      dynamicToolContextMap: {
+        [Tools.file_search]:
+          '- Note: Semantic search is available through the file_search tool but no files are currently loaded. Request the user to upload documents to search through.',
+      },
+    });
+    const pptx = inputFile({
+      file_id: 'pptx-1',
+      filename: 'deck.pptx',
+      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      llmDeliveryPath: 'none',
+      embedded: false,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        agent,
+        loadTools,
+        authorizedRunFiles: [pptx],
+        allowedProviders: new Set([Providers.OPENAI]),
+        fileSearchAvailable: true,
+      },
+      db,
+    );
+
+    expect(result.provisionState?.vectorDBFiles.map((entry) => entry.file_id)).toEqual(['pptx-1']);
+    expect(result.dynamicToolContextMap?.[Tools.file_search]).toBe(
+      '- Note: Use the file_search tool to find relevant information within:\n\t- deck.pptx (just attached by user)',
+    );
+  });
+
+  it('does not advertise queued search files when file_search is unavailable', async () => {
+    const { agent, req, loadTools, db } = setup();
+    agent.tools = [Tools.file_search];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const pptx = inputFile({
+      file_id: 'pptx-disabled',
+      filename: 'deck.pptx',
+      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      llmDeliveryPath: 'none',
+      embedded: false,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        agent,
+        loadTools,
+        authorizedRunFiles: [pptx],
+        allowedProviders: new Set([Providers.OPENAI]),
+        fileSearchAvailable: false,
+      },
+      db,
+    );
+
+    expect(result.fileConsumers?.fileSearch).toBe(false);
+    expect(result.dynamicToolContextMap?.[Tools.file_search]).toBeUndefined();
+  });
 
   it('reuses current inputs without reading parent history or counting their usage again', async () => {
     const { agent, req, loadTools, db } = setup();
@@ -6703,10 +7157,12 @@ describe('initializeAgent — linked instructions', () => {
 
   const run = async ({
     agentOverrides,
+    turnUsage,
     reqOverrides,
     params = {},
     loadToolsOverride,
   }: {
+    turnUsage?: InitializeAgentDbMethods['turnUsage'];
     agentOverrides?: Partial<Agent>;
     reqOverrides?: Partial<ServerRequest>;
     params?: Partial<Parameters<typeof initializeAgent>[0]>;
@@ -6727,7 +7183,7 @@ describe('initializeAgent — linked instructions', () => {
         isInitialAgent: true,
         ...params,
       },
-      db,
+      { ...db, turnUsage },
     );
   };
 
@@ -6743,12 +7199,22 @@ describe('initializeAgent — linked instructions', () => {
       facts: { source: 'native', groupId: 'group-1', promptId: 'prompt-1' },
     });
 
+    const groups: string[] = [];
     const result = await run({
+      turnUsage: createTurnUsage({
+        enabled: true,
+        user: { id: 'user-1' },
+        secret: 'test',
+        write: async ({ itemId }) => {
+          groups.push(itemId);
+        },
+      }),
       agentOverrides: { instructionsPrompt: link },
       reqOverrides: { user: { id: 'user-1', name: 'Ada' } as never },
       params: { resolveLinkedInstructions },
     });
     await flush();
+    expect(groups).toEqual(['group-1']);
 
     expect(resolveLinkedInstructions).toHaveBeenCalledWith(expect.objectContaining({ link }));
     expect(result.instructions).toBe('Hello Ada, be concise.');
@@ -8647,6 +9113,40 @@ describe("initializeAgent: under a schedule's grant", () => {
     expect(tools).not.toContain('purge_mcp_archive');
   });
 
+  it.each([false, true])(
+    'holds a run no request started to its grant, with its own runtime=%s',
+    async (withRuntime) => {
+      const { agent, loadTools, db } = createMocks();
+      agent.id = 'root';
+      agent.tools = [...selected];
+      loadTools.mockResolvedValue({ toolDefinitions: [] });
+      const scope = createTurnScope({ user, config, body: {} });
+      const context = getMCPRequestContext(scope, undefined, { cleanupOnResponse: false });
+      const fixture = await executionFixture('invoke', readTool, undefined, {
+        offered: ['export'],
+      });
+      await fixture.factory.attach(context!, fixture.identity, 'invoke');
+
+      await initializeAgent(
+        {
+          req: scope,
+          ...(withRuntime && { runtime: createRequestAgentExecutionContext(scope) }),
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([agent.provider]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+
+      const { tools } = loadTools.mock.calls[0][0];
+      expect(tools).toContain('query_mcp_warehouse');
+      expect(tools).not.toContain('export_mcp_warehouse');
+      expect(tools).not.toContain('purge_mcp_archive');
+    },
+  );
+
   it('sets up code execution and memory for the model only where the owner allowed them', async () => {
     const defined = async (allowTools: string[]) => {
       const { agent, req, res, loadTools, db } = createMocks();
@@ -9632,4 +10132,120 @@ describe('initializeAgent — artifact_tools marker', () => {
       allowed_callers: ['direct'],
     });
   });
+});
+
+describe('initializeAgent skill authoring on temporary turns', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  type Turn = { isTemporary?: boolean; retentionMode?: RetentionMode };
+
+  async function skillTools({ isTemporary, retentionMode }: Turn) {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.tools = [];
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const author = { toString: () => req.user?.id } as unknown as import('mongoose').Types.ObjectId;
+    const appConfig = (retentionMode ? { interfaceConfig: { retentionMode } } : {}) as AppConfig;
+    Object.assign(req, { body: { isTemporary } as RequestBody, config: appConfig });
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        codeEnvAvailable: false,
+        accessibleSkillIds: [skillId],
+        skillAuthoringAvailable: true,
+      },
+      {
+        ...db,
+        listSkillsByAccess: jest.fn().mockResolvedValue({
+          skills: [{ _id: skillId, name: 'notes', description: 'Take notes.', author }],
+          has_more: false,
+          after: null,
+        }),
+      },
+    );
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    return {
+      readable: names.includes('skill') && names.includes('read_file'),
+      writers: names.filter((name) => name === 'create_file' || name === 'edit_file'),
+      available: result.skillAuthoringAvailable,
+    };
+  }
+
+  it.each([
+    ['a normal turn', { isTemporary: false }, true],
+    ['a temporary chat', { isTemporary: true }, false],
+    ['forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }, false],
+  ])('offers skill authoring only outside temporary turns: %s', async (_name, turn, offered) => {
+    await expect(skillTools(turn)).resolves.toEqual({
+      readable: true,
+      writers: offered ? ['create_file', 'edit_file'] : [],
+      available: offered,
+    });
+  });
+});
+
+describe('initializeAgent Google baseURL propagation', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env = { ...originalEnv };
+    process.env.GOOGLE_KEY = 'test-google-key';
+    delete process.env.GOOGLE_REVERSE_PROXY;
+  });
+
+  afterAll(() => {
+    process.env = originalEnv;
+  });
+
+  it.each<[string, string, EModelEndpoint]>([
+    ['chat', String(Constants.EPHEMERAL_AGENT_ID), EModelEndpoint.google],
+    ['agents', 'agent_google_1', EModelEndpoint.agents],
+  ])(
+    'propagates endpoints.google.baseURL to the built Google client on the %s path',
+    async (_label, agentId, endpoint) => {
+      const configuredBaseURL = 'https://google-gateway.example.test';
+      const { agent, req, res, loadTools, db } = createMocks({
+        provider: Providers.GOOGLE,
+        model: 'gemini-2.5-flash',
+      });
+      agent.id = agentId;
+      req.config = {
+        endpoints: {
+          [EModelEndpoint.google]: { baseURL: configuredBaseURL },
+        },
+      } as AppConfig;
+      mockGetProviderConfig.mockImplementationOnce(
+        jest.requireActual<typeof import('~/endpoints')>('~/endpoints').getProviderConfig,
+      );
+
+      const initialized = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint },
+          allowedProviders: new Set([Providers.GOOGLE]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+
+      expect(initialized.model_parameters).toHaveProperty('baseUrl', configuredBaseURL);
+      const client = initializeModel({
+        provider: Providers.GOOGLE,
+        clientOptions: initialized.model_parameters as GoogleClientOptions,
+      }) as { transport?: { options?: { baseUrl?: string } } };
+      expect(client.transport?.options?.baseUrl).toBe(configuredBaseURL);
+    },
+  );
 });

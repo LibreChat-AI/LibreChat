@@ -202,6 +202,7 @@ describe('MCP OAuth SSRF protection', () => {
         serverUrl: 'https://mcp.example.com/',
         clientId: 'client',
         clientSecret: 'secret',
+        clientSource: 'dynamic',
         revocationEndpoint: 'http://10.0.0.1/revoke',
       }),
     ).rejects.toThrow(/targets a blocked address/);
@@ -358,6 +359,7 @@ describe('MCP OAuth allowedDomains SSRF exemption for admin-trusted hosts', () =
           serverUrl: 'https://internal.corp.net/',
           clientId: 'client',
           clientSecret: 'secret',
+          clientSource: 'dynamic',
           revocationEndpoint: 'http://10.0.0.1/revoke',
         },
         {},

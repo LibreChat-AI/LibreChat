@@ -76,7 +76,11 @@ const {
   updateResourcePermissions,
   searchPrincipals,
   getResourcePermissions,
+  getResourceRoles,
+  getUserEffectivePermissions,
+  getAllEffectivePermissions,
 } = require('../PermissionsController');
+const permissionService = require('~/server/services/PermissionService');
 
 const createMockReq = (overrides = {}) => ({
   params: { resourceType: ResourceType.AGENT, resourceId: '507f1f77bcf86cd799439011' },
@@ -134,6 +138,33 @@ describe('PermissionsController', () => {
         );
       },
     );
+  });
+
+  describe('failures', () => {
+    it.each([
+      ['updateResourcePermissions', updateResourcePermissions, mockBulkUpdateResourcePermissions],
+      ['getResourcePermissions', getResourcePermissions, db.findResourcePermissionEntries],
+      ['getResourceRoles', getResourceRoles, permissionService.getAvailableRoles],
+      [
+        'getUserEffectivePermissions',
+        getUserEffectivePermissions,
+        permissionService.getEffectivePermissions,
+      ],
+      [
+        'getAllEffectivePermissions',
+        getAllEffectivePermissions,
+        permissionService.findAccessibleResources,
+      ],
+    ])('%s logs the cause and keeps it out of the answer', async (_name, handler, read) => {
+      const cause = new Error('connect ECONNREFUSED 10.0.0.5:27017');
+      read.mockRejectedValueOnce(cause);
+      const res = createMockRes();
+
+      await handler(createMockReq(), res);
+
+      expect(res.json).toHaveBeenCalledWith({ error: expect.stringMatching(/^Failed to /) });
+      expect(mockLogger.error).toHaveBeenCalledWith(expect.any(String), cause);
+    });
   });
 
   describe('getResourcePermissions — principal details', () => {

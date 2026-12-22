@@ -183,6 +183,24 @@ describe('MyFilesModal query states and Radio switch', () => {
     expect(trashRadio).toHaveAttribute('aria-checked', 'true');
     expect(filesRadio).toHaveAttribute('aria-checked', 'false');
   });
+
+  it('names the dialog via its heading without leaking a native title tooltip onto descendants', () => {
+    mockFilesInfinite.mockReturnValue({
+      data: { pages: [{ files: [], nextCursor: null, total: 0 }], pageParams: [undefined] },
+      isLoading: false,
+      isFetching: false,
+      isFetchingNextPage: false,
+      isError: false,
+      hasNextPage: false,
+      fetchNextPage: jest.fn(),
+      refetch: jest.fn(),
+    });
+    render(<MyFilesModal open onOpenChange={jest.fn()} />);
+
+    const dialog = screen.getByRole('dialog', { name: 'com_nav_my_files' });
+    expect(dialog).not.toHaveAttribute('title');
+    expect(dialog.closest('[title]')).toBeNull();
+  });
 });
 
 it.each([true, false])(

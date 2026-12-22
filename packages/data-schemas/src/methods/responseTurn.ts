@@ -33,6 +33,7 @@ export interface ResponseTurnWrites {
     | 'unfinished'
     | 'finish_reason'
     | 'tokenCount'
+    | 'attachments'
     | 'langfuseCentralTraceExportEnabled'
     | 'langfuseSampled'
     | 'langfuseDestinationIds'

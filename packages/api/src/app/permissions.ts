@@ -427,7 +427,13 @@ export async function updateInterfacePermissions(
     // Helper to extract value from boolean or object config
     type PermissionConfig =
       | boolean
-      | { use?: boolean; create?: boolean; share?: boolean; public?: boolean }
+      | {
+          use?: boolean;
+          create?: boolean;
+          share?: boolean;
+          public?: boolean;
+          shareChats?: boolean;
+        }
       | undefined;
     const getConfigUse = (config: PermissionConfig) =>
       typeof config === 'boolean' ? config : config?.use;
@@ -437,6 +443,8 @@ export async function updateInterfacePermissions(
       typeof config === 'boolean' ? undefined : config?.share;
     const getConfigPublic = (config: PermissionConfig) =>
       typeof config === 'boolean' ? undefined : config?.public;
+    const getConfigShareChats = (config: PermissionConfig) =>
+      typeof config === 'boolean' ? undefined : config?.shareChats;
 
     // Get default values (for backward compat when config is boolean)
     const promptsDefaultUse =
@@ -552,6 +560,17 @@ export async function updateInterfacePermissions(
                 getConfigPublic(loadedInterface.projects),
                 defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_PUBLIC],
                 getConfigPublic(defaults.projects),
+              ),
+            }
+          : {}),
+        ...((typeof interfaceConfig?.projects === 'object' &&
+          interfaceConfig.projects.shareChats !== undefined) ||
+        !existingPermissions?.[PermissionTypes.PROJECTS]
+          ? {
+              [Permissions.SHARE_CHATS]: getPermissionValue(
+                getConfigShareChats(loadedInterface.projects),
+                defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_CHATS],
+                getConfigShareChats(defaults.projects),
               ),
             }
           : {}),

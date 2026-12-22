@@ -1,6 +1,7 @@
 import { Schema } from 'mongoose';
 import type {
   IArtifactLink,
+  ArtifactSource,
   ArtifactOrigin,
   IArtifactVersion,
   IArtifactReport,
@@ -15,6 +16,16 @@ export const ARTIFACT_TITLE_MAX_LENGTH = 200;
 export const ARTIFACT_DESCRIPTION_MAX_LENGTH = 2000;
 export const ARTIFACT_LABEL_MAX_LENGTH = 100;
 export const ARTIFACT_REASON_MAX_LENGTH = 200;
+/** The built file that a browser opens first. */
+export const ARTIFACT_BUNDLE_ENTRY = 'index.html';
+
+const artifactSourceSchema: Schema<ArtifactSource> = new Schema<ArtifactSource>(
+  {
+    artifactId: { type: String, required: true },
+    number: { type: Number, required: true },
+  },
+  { _id: false },
+);
 
 export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
   {
@@ -27,6 +38,7 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
     lastNumber: { type: Number, required: true, default: 0 },
     revision: { type: Number, required: true, default: 1 },
     archivedAt: { type: Date },
+    copiedFrom: { type: artifactSourceSchema },
     checkAt: { type: Date },
     deletingAt: { type: Date },
     tenantId: { type: String },
@@ -46,6 +58,7 @@ const artifactFileSchema: Schema<IArtifactFile> = new Schema<IArtifactFile>(
     size: { type: Number, required: true },
     sha256: { type: String, required: true },
     blobId: { type: Schema.Types.ObjectId, ref: 'ArtifactBlob', required: true },
+    built: { type: Boolean },
   },
   { _id: false },
 );
@@ -71,6 +84,7 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
     entry: { type: String, required: true },
     fileCount: { type: Number, required: true },
     totalSize: { type: Number, required: true },
+    toolchain: { type: String },
     label: { type: String, maxlength: ARTIFACT_LABEL_MAX_LENGTH },
     linkedAt: { type: Date },
     published: { type: Boolean, required: true, default: false },

@@ -646,6 +646,23 @@ describe('persistAvatarChanges', () => {
     expect(callArgs.agent_id).toBe('agent_123');
     expect(callArgs.formData).toBeInstanceOf(FormData);
   });
+
+  it('URI-encodes avatar filenames containing % for multer decoding', async () => {
+    const uploadAvatar = jest.fn().mockResolvedValue({} as Agent);
+    const file = new File(['avatar'], '50% logo.png', { type: 'image/png' });
+
+    const result = await persistAvatarChanges({
+      agentId: 'agent_123',
+      avatarActionState: 'upload',
+      avatarFile: file,
+      uploadAvatar,
+    });
+
+    expect(result).toBe(true);
+    const uploaded = uploadAvatar.mock.calls[0][0].formData.get('file') as File;
+    expect(uploaded.name).toBe(encodeURIComponent('50% logo.png'));
+    expect(decodeURIComponent(uploaded.name)).toBe('50% logo.png');
+  });
 });
 
 describe('isAvatarUploadOnlyDirty', () => {

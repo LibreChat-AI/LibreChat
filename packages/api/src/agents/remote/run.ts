@@ -1,7 +1,8 @@
 import { logger } from '@librechat/data-schemas';
-import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import { ContentTypes, EModelEndpoint, ResourceType } from 'librechat-data-provider';
 import {
   Callback,
+  StepTypes,
   GraphEvents,
   encodingForModel,
   createContentAggregator,
@@ -13,13 +14,20 @@ import type {
   RunStepDeltaEvent,
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { ChannelRunActivity } from 'librechat-data-provider';
+import type {
+  RemoteRunFiles,
+  RemoteAgentDeps,
+  RemoteToolContext,
+  RemoteAgentServices,
+} from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
-import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { AgentRunPrincipal } from '../envelope';
+import type { RunLoop, RunOutcome } from '../loop';
 import type { AnswerPreview } from './preview';
 import {
   recordCollectedUsage,
@@ -32,7 +40,9 @@ import { countFormattedMessageTokens, createCachedTokenCounter } from '../client
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
+import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
+import { createRunLoop } from '../loop';
 import { createRun } from '../run';
 
 type RunParams = Parameters<typeof createRun>[0];
@@ -47,6 +57,8 @@ export interface RemoteRunStep
   principal: AgentRunPrincipal;
   execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>;
   setup: RemoteRunSetup;
+  /** The files the agents share, for an agent that shares them. */
+  runFiles?: RemoteRunFiles;
   logPrefix: string;
 }
 
@@ -56,6 +68,7 @@ export function createRemoteToolOptions(
     runId,
     agent,
     setup,
+    runFiles,
     execution,
     executionContext,
     conversationId,
@@ -68,61 +81,57 @@ export function createRemoteToolOptions(
 ): ToolExecuteOptions {
   const { primaryConfig, agentToolContexts, getToolContext, getRoutedToolContext } = setup;
   const background = services.appConfig?.endpoints?.[EModelEndpoint.agents]?.backgroundTasks;
+  const provisionFiles = services.provisionFiles({
+    agentToolContexts,
+    resolvePrimaryAgentId: () => primaryConfig.id,
+    resolveExecutionContext: getRoutedToolContext,
+  });
+  /** An agent that works on shared files has a context of its own. Without it the call fails,
+   *  since another agent's context would show it that agent's files. */
+  const getContext: RemoteRunSetup['getToolContext'] = (agentId, childExecution) => {
+    if (!runFiles?.session.isActive()) return getToolContext(agentId, childExecution);
+    const context =
+      getRoutedToolContext?.(agentId, childExecution ?? undefined) ??
+      runFiles.getContext(agentId ?? primaryConfig.id, childExecution ?? undefined);
+    if (!context) throw new Error('The shared-file execution has not been prepared.');
+    return context;
+  };
   return {
+    turnUsage: setup.turnUsage,
     runSignal: execution.signal,
     foregroundRunId: runId,
     ordinaryToolCancellation: background?.ordinaryToolCancellation === true,
     backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
-    provisionFiles: services.provisionFiles({
-      agentToolContexts,
-      resolvePrimaryAgentId: () => primaryConfig.id,
-      resolveExecutionContext: getRoutedToolContext,
+    runFiles: runFiles?.session,
+    provisionFiles: runFiles?.wrapProvision(provisionFiles) ?? provisionFiles,
+    loadTools: createBatchLoader<RemoteToolContext>({
+      getContext,
+      contexts: agentToolContexts,
+      getFileSession: (agentId, childExecution) =>
+        runFiles?.getCodeExecutionContext(agentId ?? primaryConfig.id, childExecution),
+      load: (batch) =>
+        services.loadTools({
+          ...job,
+          ...batch,
+          requestBody,
+          conversationId,
+          agent: batch.agent ?? agent,
+          unattended: executionContext.unattended,
+          agentResourceType: ResourceType.REMOTE_AGENT,
+        }),
+      enrich: services.enrichTools,
     }),
-    loadTools: async (
-      toolNames,
-      agentId,
-      _configurable,
-      callerCapabilityProjection,
-      runSignal,
-      childExecution,
-    ) => {
-      const ctx = getToolContext(agentId, childExecution);
-      const result = await services.loadTools({
-        ...job,
-        unattended: executionContext.unattended,
-        agentResourceType: ResourceType.REMOTE_AGENT,
-        conversationId,
-        requestBody,
-        toolNames,
-        agent: ctx.agent ?? agent,
-        signal: runSignal,
-        toolRegistry: ctx.toolRegistry,
-        callerCapabilityProjection,
-        backgroundToolNames: ctx.backgroundToolNames,
-        intentToolNames: ctx.intentToolNames,
-        mcpAvailableTools: ctx.mcpAvailableTools,
-        requestScopedConnections: ctx.requestScopedConnections,
-        userMCPAuthMap: ctx.userMCPAuthMap,
-        tool_resources: ctx.tool_resources,
-        actionsEnabled: ctx.actionsEnabled,
-        accessibleMcpServerNames: ctx.accessibleMcpServerNames,
-      });
-      return services.enrichTools({ result, ctx });
-    },
-    toolEndCallback,
+    toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
     ...deps.getSkillToolDeps(),
   };
 }
-
-/** A run that paused for an approval counts as completed. */
-export type RemoteRunOutcome = 'completed' | 'failed' | 'stopped';
 
 /** The size of a stopped run's prompt and answer, for a provider that reported nothing. */
 export type EstimateUsage = () => { promptTokens: number; completionTokens: number };
 
 /** Called once when a run ends, however it ends. */
 export type SettleUsage = (
-  outcome: RemoteRunOutcome,
+  outcome: RunOutcome,
   usage: UsageMetadata[],
   estimate?: EstimateUsage,
 ) => Promise<unknown>;
@@ -221,7 +230,7 @@ export interface RemoteRunParams
 }
 
 export interface RemoteRun {
-  run: Awaited<ReturnType<typeof createRun>>;
+  run: RunLoop['run'];
   /** Runs the model and its tools to the end, then settles what the run used. */
   execute: () => Promise<void>;
 }
@@ -237,6 +246,15 @@ interface RunHelpers {
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
 
+/** What an answer event says the run is doing; undefined where it does not tell. */
+function activityOf(event: string, data: AnswerEvent): ChannelRunActivity | undefined {
+  if (event === GraphEvents.ON_RUN_STEP_DELTA) return 'tools';
+  if ('stepDetails' in data)
+    return data.stepDetails.type === StepTypes.TOOL_CALLS ? 'tools' : undefined;
+  if ('delta' in data && 'content' in data.delta)
+    return data.delta.content?.some((part) => 'text' in part && part.text) ? 'writing' : undefined;
+}
+
 /** The events that write an answer's text and tool calls. */
 const ANSWER_EVENTS = [
   GraphEvents.ON_RUN_STEP,
@@ -248,23 +266,86 @@ const ANSWER_EVENTS = [
 /** Keeps what a run answers beside the handlers that send it, with the web chat's aggregator, so
  *  that both count the same, and hands it to the preview when the run has one. */
 function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPreview) {
-  const { contentParts, aggregateContent } = createContentAggregator();
+  const { contentParts, stepMap, aggregateContent } = createContentAggregator();
   const collecting: RunParams['customHandlers'] = { ...handlers };
   for (const event of ANSWER_EVENTS) {
     collecting[event] = {
       handle: (name, data: AnswerEvent | undefined, ...rest) => {
         if (data) {
           aggregateContent({ event, data });
+          const activity = preview && activityOf(event, data);
+          if (activity) preview?.report(activity);
           preview?.update(contentParts);
         }
         return handlers?.[event]?.handle(name, data, ...rest);
       },
     };
   }
+  const closedHandler = handlers?.[GraphEvents.ON_RUN_STEP_CLOSED];
+  collecting[GraphEvents.ON_RUN_STEP_CLOSED] = {
+    handle: (name, data, ...rest) => {
+      const closed = data as { id?: string; status?: string } | undefined;
+      if (closed?.id && closed.status) {
+        const step = stepMap.get(closed.id);
+        if (step != null) {
+          step.status = closed.status as typeof step.status;
+          const stepCallIds = new Set(
+            step.stepDetails?.type === StepTypes.TOOL_CALLS
+              ? (step.stepDetails.tool_calls ?? [])
+                  .map((call) => call.id)
+                  .filter((callId): callId is string => Boolean(callId))
+              : [],
+          );
+          let updated = false;
+          const stamp = (part: (typeof contentParts)[number]) => {
+            if (part?.type === ContentTypes.TOOL_CALL && part.tool_call != null) {
+              const tc = part.tool_call as {
+                output?: unknown;
+                progress?: unknown;
+                runStepStatus?: string;
+              };
+              if (
+                (closed.status === 'failed' || closed.status === 'cancelled') &&
+                (tc.output != null || tc.progress === 1)
+              )
+                return;
+              tc.runStepStatus = closed.status;
+              updated = true;
+            }
+          };
+          stamp(contentParts[step.index]);
+          if (stepCallIds.size > 0) {
+            for (let i = 0; i < contentParts.length; i++) {
+              if (i === step.index) continue;
+              const part = contentParts[i];
+              if (
+                part?.type === ContentTypes.TOOL_CALL &&
+                part.tool_call?.id &&
+                stepCallIds.has(part.tool_call.id)
+              )
+                stamp(part);
+            }
+          }
+          if (updated) preview?.update(contentParts);
+        }
+      }
+      return closedHandler?.handle(name, data, ...rest);
+    },
+  };
+  /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
+  if (preview) {
+    const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
+    collecting[GraphEvents.ON_REASONING_DELTA] = {
+      handle: (...args) => {
+        preview.report('thinking');
+        return reasoning?.handle(...args);
+      },
+    };
+  }
   return { contentParts, handlers: collecting };
 }
 
-/** The one place where the remote agent API builds the graph of a prepared run. */
+/** Prepares a run of the remote agent API for the run loop. */
 export async function createRemoteRun(
   {
     runId,
@@ -273,7 +354,7 @@ export async function createRemoteRun(
     execution,
     conversationId,
     requestBody,
-    setup: { primaryConfig, runAgents, userMCPAuthMap },
+    setup: { primaryConfig, runAgents, userMCPAuthMap, turnUsage },
     messages,
     indexTokenCountMap,
     initialSummary,
@@ -283,6 +364,7 @@ export async function createRemoteRun(
     collectedUsage,
     options,
     sdkFiles,
+    runFiles,
     processRun = (run, ...args) => run.processStream(...args),
     settleUsage,
     logPrefix,
@@ -311,12 +393,14 @@ export async function createRemoteRun(
     appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
   );
   const answer = collectAnswer(handlers, preview);
-  const run = await helpers.createRun({
+  const graph: RunParams = {
     messages,
     ...options,
+    agentUsage: turnUsage?.agents,
     tokenCounter,
     sdkModelHost: services.sdkModelHost,
     sdkFiles,
+    runFiles: runFiles?.session,
     agents: runAgents,
     indexTokenCountMap,
     initialSessions,
@@ -326,6 +410,7 @@ export async function createRemoteRun(
     appConfig,
     signal,
     customHandlers: answer.handlers,
+    onSkillPrimed: turnUsage?.skill,
     modelCallbacks,
     requestBody,
     user: { ...helpers.createSafeUser(services.user), id: userId },
@@ -336,10 +421,8 @@ export async function createRemoteRun(
     /** Bills subagent child-run model calls (reported outside the
      *  streamEvents loop) into the same collectedUsage array. */
     subagentUsageSink: helpers.createSubagentUsageSink(collectedUsage),
-  });
-  if (!run) {
-    throw new Error('Failed to create agent run');
-  }
+  };
+  const loop = await createRunLoop(graph, helpers);
 
   const config = {
     runName: 'AgentRun',
@@ -369,28 +452,23 @@ export async function createRemoteRun(
     /** A run stopped before it starts has sent the provider nothing, and a resumed one, whose
      *  messages come from its checkpoint, was charged for its prompt when it paused. */
     const estimable = !signal.aborted && (options?.messages ?? messages).length > 0;
-    let outcome: RemoteRunOutcome = 'failed';
-    try {
-      await processRun(run, { messages }, config, {
-        callbacks: {
-          [Callback.TOOL_ERROR]: (_graph, error, toolId) => {
-            logger.error(
-              `${logPrefix} Tool Error "${toolId}"`,
-              helpers.getSafeErrorMetadata(error),
-            );
+    await loop.execute(
+      (run) =>
+        processRun(run, { messages }, config, {
+          callbacks: {
+            [Callback.TOOL_ERROR]: (_graph, error, toolId) => {
+              logger.error(
+                `${logPrefix} Tool Error "${toolId}"`,
+                helpers.getSafeErrorMetadata(error),
+              );
+            },
           },
-        },
-      });
-      outcome = 'completed';
-    } catch (error) {
-      if (signal.aborted) {
-        outcome = 'stopped';
-      }
-      throw error;
-    } finally {
-      preview?.close();
-      execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
-    }
+        }),
+      (outcome) => {
+        preview?.close();
+        execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
+      },
+    );
   };
-  return { run, execute };
+  return { run: loop.run, execute };
 }

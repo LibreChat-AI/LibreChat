@@ -115,6 +115,7 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   agentId: string;
   parentMessageId: string;
   clientRequestId: string;
+  openidSession?: string;
   sessionTarget?: IAgentQueuedTurn['sessionTarget'];
   text: string;
   files?: readonly AgentQueuedTurnFileRef[];
@@ -226,6 +227,15 @@ export interface ClaimAgentQueuedTurnReconciliationInput {
 }
 
 export interface AgentQueuedTurnMethods {
+  getQueuedOpenIDSession: (input: {
+    userId: string;
+    tenantId?: string;
+    conversationId: string;
+    queuedTurnId: string;
+    claimId: string;
+    claimBy: string;
+    admissionId: string;
+  }) => Promise<{ openidSession: string; clientRequestId: string } | null>;
   ensureAgentQueuedTurnIndexes: () => Promise<void>;
   enqueueAgentQueuedTurn: (
     input: EnqueueAgentQueuedTurnInput,
@@ -1299,6 +1309,8 @@ export function createAgentQueuedTurnMethods(
             const created = await Turn().create({
               ...conversationFields(input),
               ...normalized,
+              // Randomized server-side state is outside the replay fingerprint.
+              openidSession: input.openidSession,
               fingerprint: requestFingerprint,
               laneId: writer.laneId,
               activeSlot,
@@ -2611,6 +2623,29 @@ export function createAgentQueuedTurnMethods(
     };
   }
 
+  const getQueuedOpenIDSession: AgentQueuedTurnMethods['getQueuedOpenIDSession'] = async (
+    input,
+  ) => {
+    const row = await Turn()
+      .findOne({
+        ...conversationScope({ ...input, user: new mongoose.Types.ObjectId(input.userId) }),
+        _id: input.queuedTurnId,
+        status: 'claimed',
+        claimId: input.claimId,
+        claimBy: input.claimBy,
+        admissionSlot: true,
+        admissionId: input.admissionId,
+        deliveryKey: input.admissionId,
+        deliveryState: 'published',
+        admissionStartedAt: { $exists: true },
+      })
+      .select('clientRequestId +openidSession')
+      .lean<Pick<IAgentQueuedTurn, 'openidSession' | 'clientRequestId'>>();
+    return row?.openidSession
+      ? { openidSession: row.openidSession, clientRequestId: row.clientRequestId }
+      : null;
+  };
+
   async function hasAgentQueuedTurnAdmissionReceipt(
     input: AgentQueuedTurnConversationScope & {
       queuedTurnId: string;
@@ -3320,6 +3355,7 @@ export function createAgentQueuedTurnMethods(
     beginAgentQueuedTurnAdmission,
     releaseAgentQueuedTurn,
     markAgentQueuedTurnAdmitted,
+    getQueuedOpenIDSession,
     hasAgentQueuedTurnAdmissionReceipt,
     deadLetterAgentQueuedTurn,
     getEffectiveAgentQueuedTurnPredecessor,

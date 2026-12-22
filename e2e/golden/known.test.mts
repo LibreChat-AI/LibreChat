@@ -21,37 +21,6 @@ const ROUTES = ['completions', 'responses'];
 
 const KNOWN: Difference[] = [
   {
-    id: 'D12',
-    says: 'an agent whose subagents share files is refused on the API routes',
-    holds: () =>
-      ROUTES.every(
-        (route) =>
-          at(
-            recording(`entries/subagents-that-share-files-${route}`),
-            'caller',
-            'answer',
-            'status',
-          ) === 400,
-      ),
-  },
-  {
-    id: 'D13',
-    says: 'a run resumed with an empty balance goes on, where a new one is refused',
-    holds: () =>
-      size(recording('limits/chat-empty-balance'), 'provider') === 0 &&
-      size(recording('limits/resume-empty-balance'), 'provider') === 2,
-  },
-  /* D16, the memories a refused Responses run has read, leaves nothing to record: the controllers'
-   * own tests hold the order of these steps (`openai.spec.js`, `responses.unit.spec.js`). */
-  {
-    id: 'D15',
-    says: 'a blocked memory is refused before the stream on /responses, inside it on the other',
-    holds: () =>
-      at(recording('worker/blocked-memory-responses'), 'caller', 'answer', 'status') === 400 &&
-      at(recording('worker/blocked-memory-completions'), 'caller', 'answer', 'status') === 200 &&
-      size(recording('worker/blocked-memory-completions'), 'provider') === 0,
-  },
-  {
     id: 'K1',
     says: 'a tool that needs approval pauses the web chat and background runs, others refuse it',
     holds: () =>

@@ -11,8 +11,14 @@ import {
 } from '@librechat/client';
 import type { TArtifact } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import { artifactError, useUpdateArtifactMutation } from '~/data-provider/Exhibits';
+import {
+  artifactError,
+  useArtifactSourceQuery,
+  useUpdateArtifactMutation,
+} from '~/data-provider/Exhibits';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import useLocalize from '~/hooks/useLocalize';
+import { artifactPath } from '../links';
 
 /** As on the server. */
 const MAX_TITLE = 200;
@@ -37,6 +43,7 @@ export default function Details({
   const [seen, setSeen] = useState(artifact);
   const [hasConflict, setConflict] = useState(false);
   const { mutate, isLoading } = useUpdateArtifactMutation(artifact.artifactId);
+  const { data: source } = useArtifactSourceQuery(artifact.artifactId);
   const name = title.trim();
   const isChanged = name !== seen.title || description.trim() !== (seen.description ?? '');
 
@@ -103,6 +110,14 @@ export default function Details({
                 onChange={(event) => setDescription(event.target.value)}
               />
             </div>
+            {source && (
+              <GuardedLink
+                to={artifactPath(source.artifactId)}
+                className="text-text-secondary hover:text-text-primary truncate text-sm underline"
+              >
+                {localize('com_ui_exhibit_copied_from', { 0: source.title })}
+              </GuardedLink>
+            )}
           </form>
         }
         buttons={

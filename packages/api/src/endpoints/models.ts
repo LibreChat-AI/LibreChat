@@ -666,8 +666,8 @@ export async function getAnthropicModels(
 
 /** Gemini API's OpenAI-compatible base URL, whose `/models` lists what the key can access. */
 const GOOGLE_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
-/** Versioned Gemini IDs; aliases such as `gemini-flash-latest` miss the version-based request rules. */
-const GOOGLE_CHAT_MODEL = /^gemini-\d/;
+/** Only Helium and versioned Gemini IDs have model-specific request rules. */
+const GOOGLE_CHAT_MODEL = /^gemini-(?:\d|helium$)/;
 const GOOGLE_NON_CHAT_MODEL =
   /-(?:embedding|tts|image|live|audio|transcribe|translate|computer-use)(?:-|$)/i;
 

@@ -308,6 +308,35 @@ it.each([
   },
 );
 
+it.each([
+  ['an approval', tools, translation.com_ui_approve],
+  ['a rejection', tools, translation.com_ui_reject],
+  ['an answer', question, 'Staging'],
+])('names an empty balance as the reason and lets %s be sent again', async (_name, view, label) => {
+  post.mockRejectedValueOnce({
+    isAxiosError: true,
+    response: { status: 429, data: { error: 'token_balance' } },
+  });
+  mount(view());
+  const submit = () =>
+    userEvent.click(screen.getByRole('button', { name: translation.com_ui_submit }));
+  await userEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+  if (view === tools) await submit();
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_error_token_balance_hidden,
+  );
+  expect(document.body).not.toHaveTextContent(translation.com_ui_approval_error);
+  expect(document.body).not.toHaveTextContent(translation.com_ui_response_review_saved);
+  // A tool decision stays chosen; an answer is given again.
+  if (view === tools) await submit();
+  else await userEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+  expect(
+    await screen.findByText(translation.com_ui_response_review_decision_queued),
+  ).toBeInTheDocument();
+});
+
 it('keeps a rejected attempt immutable when an owner refresh finds a reserved decision', async () => {
   const review = question();
   post.mockRejectedValueOnce({

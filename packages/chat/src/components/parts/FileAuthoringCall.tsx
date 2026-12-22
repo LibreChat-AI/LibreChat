@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { cn, useLocalize } from '@librechat/client';
 import { FilePenLine, FilePlus2 } from 'lucide-react';
-import type { TAttachment, PartMetadata } from 'librechat-data-provider';
+import type { TAttachment, PartMetadata, TSkillLearningStamp } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import type { TextEditPreview } from './DiffView';
 import DiffView, { diffPreviewText, parseUnifiedDiff, buildEditPreviewDiff } from './DiffView';
@@ -14,6 +14,7 @@ import useToolCallState from './useToolCallState';
 import useLazyHighlight from './useLazyHighlight';
 import { AttachmentGroup } from './Attachment';
 import { langFromPath } from './ReadFileCall';
+import SkillLearning from './SkillLearning';
 import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
 import BareStatus from './BareStatus';
@@ -109,6 +110,7 @@ export default function FileAuthoringCall({
   output = '',
   attachments,
   hideAttachments = false,
+  skillLearning,
   onExpand,
 }: {
   toolName: FileAuthoringToolName;
@@ -119,6 +121,8 @@ export default function FileAuthoringCall({
   output?: string;
   attachments?: TAttachment[];
   hideAttachments?: boolean;
+  /** The server's stamp on an edit made under skill learning. */
+  skillLearning?: TSkillLearningStamp;
   onExpand?: () => void;
 }): React.JSX.Element {
   const localize = useLocalize();
@@ -234,6 +238,9 @@ export default function FileAuthoringCall({
             isExpanded={showCode}
           />
         </div>
+      )}
+      {skillLearning && phase !== 'failed' && phase !== 'cancelled' && (
+        <SkillLearning stamp={skillLearning} />
       )}
       <div
         className="tool-call-expand"

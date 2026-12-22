@@ -13,6 +13,7 @@ import type { Plugin, Rollup } from 'vite';
 import { sandpackConsoleIsolation } from './src/lib/sandpack.ts';
 import { bundledThemeBoot, injectThemeCacheVersion } from './src/Providers/bootVersion.ts';
 import { localeAliases, resolveLocale, supportedLocales } from './src/locales/resolve.ts';
+import { sharePointMock } from './dev/sharepoint/index.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -79,6 +80,10 @@ export default defineConfig(({ command }) => ({
   envDir: '../',
   envPrefix: ['VITE_', 'SCRIPT_', 'DOMAIN_', 'ALLOW_', 'REACT_APP_THEME_'],
   plugins: [
+    /** A fake SharePoint tenant for working on the picker; dev server only, opt-in. */
+    ...(command === 'serve' && process.env.DEV_SHAREPOINT_MOCK === 'true'
+      ? [sharePointMock(backendURL)]
+      : []),
     sandpackConsoleIsolation(),
     react(),
     {

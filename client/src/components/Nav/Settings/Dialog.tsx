@@ -9,6 +9,7 @@ import {
   useMediaQuery,
   useRemScale,
   DIALOG_SCRIM_CLASS,
+  DIALOG_FRAME_CLASSES,
 } from '@librechat/client';
 import type { SectionId, SettingsTab } from './types';
 import type { TDialogProps } from '~/common';
@@ -198,40 +199,37 @@ export default function SettingsDialog({
                 }
               }}
               className={cn(
-                /** Headless UI panel, so it bypasses the shared dialog primitives
-                 *  and needs the contrast edge declared here. `shadow-2xl` is a
-                 *  black shadow with nothing to separate against on a black canvas. */
-                'bg-surface-dialog border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface flex max-h-[85vh] w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke) shadow-2xl',
+                DIALOG_FRAME_CLASSES,
+                'flex max-h-[85vh] w-full flex-col overflow-hidden',
                 !isSmallScreen && 'h-[85vh] w-[56.25rem] max-w-[calc(100vw-4rem)]',
               )}
             >
               <DialogTitle
                 as="div"
-                className="border-border-inset flex items-center justify-between border-b p-5"
+                className="border-border-inset text-text-primary flex items-center justify-between border-b pb-5"
               >
                 {inDetail ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     onClick={() => setMobileDetail(false)}
-                    className="text-text-primary hover:bg-surface-hover focus:ring-border-xheavy -ms-1 flex items-center gap-1 rounded-lg p-1 transition-colors focus:ring-2 focus:outline-hidden"
+                    className="-ms-3"
                     aria-label={localize('com_ui_back')}
                   >
                     <ChevronLeft className="h-5 w-5 rtl:-scale-x-100" aria-hidden="true" />
                     <span className="text-lg font-medium">
                       {activeMeta ? localize(activeMeta.labelKey) : localize('com_nav_settings')}
                     </span>
-                  </button>
+                  </Button>
                 ) : (
-                  <h2 className="text-text-primary text-lg font-medium">
-                    {localize('com_nav_settings')}
-                  </h2>
+                  <h2 className="text-lg font-medium">{localize('com_nav_settings')}</h2>
                 )}
                 <Button
                   variant="quiet"
-                  size="icon"
+                  size="icon-xs"
                   onClick={requestClose}
                   aria-label={localize('com_ui_close_settings')}
-                  className="focus:ring-border-xheavy h-auto w-auto p-1 focus:ring-2"
                 >
                   <X className="h-5 w-5" aria-hidden="true" />
                 </Button>
@@ -244,7 +242,7 @@ export default function SettingsDialog({
                   onValueChange={(v) => setActiveTab(v as SettingsTab)}
                   orientation="vertical"
                   className={cn(
-                    'flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-5',
+                    'flex min-h-0 flex-1 flex-col gap-4 overflow-hidden pt-5',
                     !isSmallScreen && 'flex-row gap-6',
                   )}
                 >

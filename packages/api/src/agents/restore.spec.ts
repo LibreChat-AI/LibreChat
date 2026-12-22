@@ -117,6 +117,32 @@ describe('authorizeAgentRestore', () => {
       return approved;
     };
 
+  it('does not restore an ambiguous Action as an MCP tool using the owner’s server access', async () => {
+    const versionActions = ['x_mcp_private_action_savedActionId'];
+    const getPermissions = jest.fn(async () => new Map([['server-private', PermissionBits.VIEW]]));
+    const plan = await authorizeAgentRestore({
+      agent: { _id: agentId, tools: [], mcpServerNames: [], mcpServerGrants: [] },
+      versionActions,
+      versionTools: ['lookup_action_x_mcp_private'],
+      authorizeTools: authorizeThroughGate(),
+      getPermissions,
+    });
+    expect(plan).toMatchObject({ tools: [], mcpServerNames: [], mcpServerGrants: [] });
+    expect(getPermissions).not.toHaveBeenCalled();
+  });
+
+  it('keeps a real MCP tool whose operation name contains the Action delimiter', async () => {
+    const tool = 'lookup_action_unrelated_mcp_private';
+    const plan = await authorizeAgentRestore({
+      agent: { _id: agentId, tools: [], mcpServerNames: [], mcpServerGrants: [] },
+      versionActions: ['x_mcp_private_action_savedActionId'],
+      versionTools: [tool],
+      authorizeTools: authorizeThroughGate(),
+      getPermissions: async () => new Map([['server-private', PermissionBits.VIEW]]),
+    });
+    expect(plan).toMatchObject({ tools: [tool], mcpServerNames: ['private'] });
+  });
+
   it('pins the restore to the revision it read and skips authorization with no tools', async () => {
     const authorizeTools = jest.fn();
     const plan = await authorizeAgentRestore({

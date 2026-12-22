@@ -1,5 +1,9 @@
 import type { Request, Response, NextFunction } from 'express';
 
+/** The event source of a message sent in Discord. The server stamps it, never the sender. */
+export const DISCORD_EVENT_SOURCE = 'discord';
+export const DISCORD_ASK_EVENT = 'discord.ask';
+
 /** The admission source of a turn its owner queued while another one ran. */
 export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
 
@@ -189,6 +193,60 @@ export function readTurnKind(req: Carrier): ChatTurnKind | undefined {
 /** Whether the server's own trigger host sent the request, proven by its signed token. */
 export function isTriggered(req: Carrier): boolean {
   return (readTurnKind(req) ?? 'user') !== 'user';
+}
+
+const EVENT_FIELDS = ['agentTrigger', 'agentEventDelivery'] as const;
+
+function readInternalSource(event: unknown): boolean {
+  return isRecord(event) && isRecord(event.source) && event.source.type === 'internal';
+}
+
+/**
+ * Whether the trigger host only goes on with work that was admitted before: a message its user
+ * queued, a session it started, or a subagent or background tool that finished. A schedule and
+ * an event from outside start work of their own.
+ */
+export function isContinuation(req: Carrier): boolean {
+  const origin = readChatTurnOrigin(req);
+  if (origin?.kind === 'queued') return true;
+  const { delivery } = origin ?? {};
+  if (origin?.kind !== 'event' || !delivery) return false;
+  if (delivery.agentCompletion != null || readInternalSource(delivery.agentEvent)) return true;
+  return EVENT_FIELDS.some((field) => {
+    const carrier = delivery[field];
+    return isRecord(carrier) && readInternalSource(carrier.event);
+  });
+}
+
+/**
+ * Whether a Discord message began the work a turn reports, from what the trigger host kept of it.
+ * An outside system names the type of its own event, but the server records the key or the
+ * subscription that brought it as the trigger's subject. A Discord message has no subject.
+ */
+function beganInDiscord(report: unknown): boolean {
+  const trigger = isRecord(report) ? report.trigger : undefined;
+  if (!isRecord(trigger) || trigger.subject != null) return false;
+  const delivery = isRecord(trigger.origin) ? trigger.origin.delivery : undefined;
+  const event = isRecord(delivery) ? delivery.event : undefined;
+  return isRecord(event) && event.type === DISCORD_ASK_EVENT;
+}
+
+/**
+ * Whether the trigger host starts a run for a message its user sent in a channel, or goes on
+ * with work that such a run sent to the background.
+ */
+export function isChannelMessage(req: Carrier): boolean {
+  const { kind, delivery } = readChatTurnOrigin(req) ?? {};
+  if (kind !== 'event') return false;
+  const trigger = delivery?.agentTrigger;
+  const reports = [delivery?.agentCompletion, delivery?.agentEventDelivery];
+  if (reports.some(beganInDiscord)) return true;
+  return (
+    isRecord(trigger) &&
+    isRecord(trigger.event) &&
+    isRecord(trigger.event.source) &&
+    trigger.event.source.type === DISCORD_EVENT_SOURCE
+  );
 }
 
 /**

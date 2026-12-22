@@ -277,6 +277,50 @@ describe('large content', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(counter.started).toBe(5);
     });
+
+    describe('that are loaded first', () => {
+      const copying = (load: (path: string) => Promise<string>) =>
+        files.map(({ path, content }) => ({
+          path,
+          size: Buffer.byteLength(content),
+          sha256: path.padStart(64, '0'),
+          load: () => load(path),
+        }));
+      const create = (load: (path: string) => Promise<string>, write: () => Promise<void>) =>
+        methods.createArtifact(
+          { author, title: 'Copy', kind: 'html', files: copying(load), entry: '0.txt' },
+          limits,
+          async (name) => ({ storage: (await reserve(name)).storage, write }),
+        );
+
+      it('starts no upload when loading took longer than the writer limit', async () => {
+        const start = Date.now();
+        const write = jest.fn(async () => undefined);
+        const load = async () => {
+          jest.spyOn(Date, 'now').mockReturnValue(start + WRITER_LIMIT_MS + 60_000);
+          return 'late';
+        };
+        await expect(create(load, write)).rejects.toThrow('too long');
+        expect(write).not.toHaveBeenCalled();
+      });
+
+      it('starts no upload for what was still loading when another one failed', async () => {
+        let open = () => {};
+        const slow = new Promise<void>((resolve) => (open = resolve));
+        const write = jest.fn(async () => undefined);
+        const load = async (path: string) => {
+          if (path === '0.txt') {
+            throw new Error('source down');
+          }
+          await slow;
+          return path;
+        };
+        await expect(create(load, write)).rejects.toThrow('source down');
+        open();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(write).not.toHaveBeenCalled();
+      });
+    });
   });
 
   it('is left to a server of the region it is stored in', async () => {

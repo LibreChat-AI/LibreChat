@@ -13,6 +13,7 @@ const mockProjects = [
   { _id: 'p2', name: 'Guardrails' },
 ];
 const mockListed = { current: mockProjects };
+const mockShared: { current: { _id: string; name: string; owner: string }[] } = { current: [] };
 
 jest.mock('~/data-provider', () => {
   const { useInfiniteQuery } = jest.requireActual('@tanstack/react-query');
@@ -23,7 +24,9 @@ jest.mock('~/data-provider', () => {
       .useUpdateProjectMutation,
     useActiveJobs: () => ({ data: undefined }),
     useProjectsInfiniteQuery: () => ({
-      data: { pages: [{ projects: mockListed.current, nextCursor: null }] },
+      data: {
+        pages: [{ projects: mockListed.current, shared: mockShared.current, nextCursor: null }],
+      },
       isLoading: false,
     }),
     /** The real observer, so the spec sees what a disabled query actually reports. */
@@ -47,9 +50,7 @@ jest.mock('../dnd', () => ({
   useEffectiveProjectId: () => () => null,
 }));
 
-const mockProjectsAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 jest.mock('~/hooks', () => ({
-  useProjectsAccess: () => mockProjectsAccess.current,
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),
@@ -72,7 +73,6 @@ jest.mock('@librechat/client', () => ({
   TooltipAnchor: ({ render: anchor }: { render: React.ReactNode }) => <>{anchor}</>,
 }));
 
-jest.mock('~/components/Projects/ProjectCreateDialog', () => () => null);
 jest.mock('~/components/Projects/ProjectDeleteDialog', () => () => null);
 
 jest.mock('../Convo', () => ({
@@ -306,31 +306,63 @@ describe('sidebar project editing', () => {
   });
 });
 
-describe('ProjectsSection without PROJECTS.CREATE', () => {
+describe('projects others share', () => {
+  const rows = () =>
+    screen
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-expanded') && button.closest('li') != null)
+      .flatMap((button) => button.getAttribute('aria-label') ?? [])
+      .filter((name) => name !== 'com_ui_more_options');
+  const open = (row: number) =>
+    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
+
   afterEach(() => {
     mockListed.current = mockProjects;
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: true };
+    mockShared.current = [];
   });
 
-  it('offers to create the first project only to a role that may', () => {
-    mockListed.current = [];
+  it('get rows of their own after the own ones, however many of those there are', () => {
+    mockListed.current = Array.from({ length: 9 }, (_, index) => ({
+      _id: `own-${index}`,
+      name: `Own ${index}`,
+    }));
+    mockShared.current = Array.from({ length: 6 }, (_, index) => ({
+      _id: `team-${index}`,
+      name: `Team ${index}`,
+      owner: 'Olga',
+    }));
     renderSection();
-    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeInTheDocument();
+    expect(rows()).toEqual(
+      ['Own', 'Team'].flatMap((name) => [0, 1, 2, 3, 4].map((index) => `${name} ${index}`)),
+    );
   });
 
-  it('says there are no projects instead of offering one it would refuse', () => {
-    mockListed.current = [];
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
+  it('say that they are shared, and offer nothing that is the owner’s to do', () => {
+    mockListed.current = mockProjects.slice(0, 1);
+    mockShared.current = [
+      { _id: 'team', name: 'Team plan', owner: 'Olga' },
+      { _id: 'nameless', name: 'Nameless', owner: '' },
+    ];
     renderSection();
+    const row = (name: string) => screen.getByRole('button', { name });
+    expect(row('Home')).not.toHaveAccessibleDescription();
+    expect(row('Team plan')).toHaveAccessibleDescription('com_ui_project_shared_by');
+    expect(row('Nameless')).toHaveAccessibleDescription('com_ui_project_shared_with_you');
 
-    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    open(1);
+    expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('menuitem', { name: 'com_ui_delete' })).not.toBeInTheDocument();
+  });
+});
+
+it('offers All projects without a separate create shortcut when the list is empty', () => {
+  mockListed.current = [];
+  try {
+    renderSection();
     expect(screen.getByText('com_ui_no_projects')).toBeInTheDocument();
-  });
-
-  it('keeps listing existing projects', () => {
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
-    renderSection();
-
-    expect(screen.getByText('Home')).toBeInTheDocument();
-  });
+    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_all_projects' })).toBeEnabled();
+  } finally {
+    mockListed.current = mockProjects;
+  }
 });

@@ -6,7 +6,7 @@ import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
 import { FORBIDDEN } from './provider.mts';
 import { Gate } from './timeline.mts';
-import { text } from './json.mts';
+import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -21,13 +21,7 @@ function golden(name: string, run: (current: Case) => Promise<Seen>): void {
   record(harness, `limits/${name}`, run, { done: () => chat.idle() });
 }
 
-/** Sets what the owner has left; a user's first run would set it to the start balance. */
-async function balance(credits: number): Promise<void> {
-  const balances = harness.store.db.collection('balances');
-  const left = { $set: { tokenCredits: credits } };
-  const { matchedCount } = await balances.updateMany({}, left);
-  if (matchedCount === 0) throw new Error('The owner has no balance yet');
-}
+const balance = (credits: number) => harness.store.balance(credits);
 
 for (const { route, mode } of ENTRIES) {
   golden(`${route}-${mode}-empty-balance`, async (run) => {
@@ -66,18 +60,157 @@ golden('resume-empty-balance', async (run) => {
   const started = await chat.start(chat.turn(agent, 'Use the tool'));
   const stream = await chat.follow(started);
   const paused = await chat.paused(started);
+  const approve = () =>
+    chat.post('/api/agents/chat/resume', {
+      endpoint: 'agents',
+      agent_id: agent,
+      conversationId: started.conversation,
+      generationCreatedAt: started.createdAt,
+      actionId: text(paused.body, 'pendingAction', 'actionId'),
+      decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+    });
   await balance(0);
-  const resumed = await chat.post('/api/agents/chat/resume', {
-    endpoint: 'agents',
-    agent_id: agent,
-    conversationId: started.conversation,
-    generationCreatedAt: started.createdAt,
-    actionId: text(paused.body, 'pendingAction', 'actionId'),
-    decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
-  });
-  await stream.ended;
+  const refused = await approve();
   await balance(10_000_000);
-  return { resumed, ...received(stream) };
+  /* The refused decision was not used up: the same one resumes the run. */
+  const resumed = await approve();
+  await stream.ended;
+  return { refused, resumed, ...received(stream) };
+});
+
+golden('responses-background-resume-empty-balance', async (run) => {
+  const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
+  const tools = [{ name: 'guarded_mcp_plain', args: { value: 'one' } }];
+  run.script('main', { tools }, { text: ['Done'] });
+  const body = ask('responses', agent, 'Use the tool', { background: true });
+  const accepted = await remote.post('responses', body);
+  const id = text(accepted.body, 'id');
+  const isPaused = (seen: unknown) => at(seen, 'required_action') != null;
+  const paused = await remote.poll(id, isPaused);
+  const approve = () =>
+    harness.client.send(`/api/agents/responses/${id}/review`, {
+      token: harness.owner.token,
+      body: {
+        actionId: text(paused.body, 'required_action', 'action_id'),
+        decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+      },
+    });
+  await balance(0);
+  const refused = await approve();
+  await balance(10_000_000);
+  /* The refused decision was not saved: the response still waits, and the same one resumes it. */
+  const kept = await remote.poll(id, isPaused);
+  const decided = await approve();
+  const read = await remote.poll(id);
+  return { accepted, refused, kept, decided, read };
+});
+
+/** A prompt that costs about 4,500 credits, at the price of a model nobody configured. */
+const LONG = 'More words. '.repeat(250);
+
+/** Less than that, and more than nothing. */
+const LOW = 100;
+
+const guarded = { name: 'guarded_mcp_plain', args: { value: 'one' } };
+
+/** Sets what is left, once everything that ran before is paid for. */
+async function left(credits: number): Promise<void> {
+  await harness.store.settled(async () => true);
+  await balance(credits);
+}
+
+/** Starts a chat that waits for an approval of its tool. */
+async function waiting(agent: string) {
+  const started = await chat.start(chat.turn(agent, LONG));
+  const stream = await chat.follow(started);
+  const { body } = await chat.paused(started);
+  const approve = () =>
+    chat.post('/api/agents/chat/resume', {
+      endpoint: 'agents',
+      agent_id: agent,
+      conversationId: started.conversation,
+      generationCreatedAt: started.createdAt,
+      actionId: text(body, 'pendingAction', 'actionId'),
+      decisions: [
+        {
+          tool_call_id: text(
+            body,
+            'pendingAction',
+            'payload',
+            'action_requests',
+            0,
+            'tool_call_id',
+          ),
+          decision: 'approve',
+        },
+      ],
+    });
+  return { stream, approve };
+}
+
+golden('chat-low-balance', async (run) => {
+  const agent = await run.agent('main');
+  await left(LOW);
+  const { seen } = await chat.run(chat.turn(agent, LONG));
+  await balance(10_000_000);
+  return seen;
+});
+
+golden('resume-low-balance', async (run) => {
+  const agent = await run.agent('main', { tools: [guarded.name] });
+  run.script('main', { tools: [guarded] }, { text: ['Done'] });
+  const { stream, approve } = await waiting(agent);
+  await left(LOW);
+  const first = await approve();
+  await balance(10_000_000);
+  /* A refused decision is not used up: the same one resumes the run. */
+  const again = first.status === 200 ? undefined : await approve();
+  await stream.ended;
+  return { first, again, ...received(stream) };
+});
+
+/* There is enough for either of the two runs, and not for both. */
+golden('resume-two-at-once', async (run) => {
+  const agent = await run.agent('main', { tools: [guarded.name] });
+  const other = await run.agent('child', { model: 'child', tools: [guarded.name] });
+  const hold = new Gate();
+  run.script('main', { tools: [guarded] }, { text: ['Done'], hold });
+  run.script('child', { tools: [guarded] }, { text: ['Done too'] });
+  const one = await waiting(agent);
+  const two = await waiting(other);
+  await left(6_000);
+  const first = await one.approve();
+  await harness.timeline.reached('provider', 'golden-main held');
+  const second = await two.approve();
+  hold.open();
+  await one.stream.ended;
+  await left(10_000_000);
+  const again = second.status === 200 ? undefined : await two.approve();
+  await two.stream.ended;
+  return { first, second, again };
+});
+
+golden('responses-background-resume-low-balance', async (run) => {
+  const agent = await run.agent('main', { tools: [guarded.name] });
+  run.script('main', { tools: [guarded] });
+  const body = ask('responses', agent, LONG, { background: true });
+  const id = text((await remote.post('responses', body)).body, 'id');
+  const paused = await remote.poll(id, (seen) => at(seen, 'required_action') != null);
+  const approve = () =>
+    harness.client.send(`/api/agents/responses/${id}/review`, {
+      token: harness.owner.token,
+      body: {
+        actionId: text(paused.body, 'required_action', 'action_id'),
+        decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+      },
+    });
+  await left(LOW);
+  const first = await approve();
+  const failed = first.status === 202 ? await remote.poll(id) : undefined;
+  await balance(10_000_000);
+  if (failed) return { first, read: failed };
+  run.script('main', { text: ['Done'] });
+  return { first, again: await approve(), read: await remote.poll(id) };
 });
 
 for (const route of ROUTES) {

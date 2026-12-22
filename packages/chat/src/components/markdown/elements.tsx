@@ -13,17 +13,18 @@ import {
   getProtectedImagePath,
 } from '../../react/parts/media';
 import {
+  resolveInlineMedia,
+  resolveSandboxLink,
+  toAbsoluteFilePath,
+  toAbsoluteLinkPath,
+  findAttachmentByPath,
+} from '../../core/media';
+import {
   markImagePainted,
   cacheImageDimensions,
   parseImageDimensions,
   getCachedImageDimensions,
 } from '../../core/dimensions';
-import {
-  resolveInlineMedia,
-  resolveSandboxLink,
-  toAbsoluteFilePath,
-  findAttachmentByPath,
-} from '../../core/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
@@ -263,7 +264,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   if (!file_id || !filename || useFileDownload === useNoDownload) {
     return wrapLink(
-      <a href={href} {...props}>
+      <a href={href ? toAbsoluteLinkPath(href, base) : href} {...props}>
         {linkText}
       </a>,
     );

@@ -1227,3 +1227,25 @@ describe('toResolveResponse', () => {
     expect(toResolveResponse(nativeValue, { isAdmin: true })).toEqual(nativeValue);
   });
 });
+
+it('records accepted applications only when enabled and isolates storage failures', async () => {
+  const events: string[] = [];
+  const handlers = createPromptHandlers(
+    makeDeps({
+      service: makeService({ incrementPromptGroupUsage: async () => ({ numberOfGenerations: 3 }) }),
+      usageKey: 'test',
+      recordItemUsage: async ({ kind, itemId }) => {
+        events.push(kind + '/' + itemId);
+        throw new Error('unavailable');
+      },
+    }),
+  );
+  const req = mockReq({ params: { groupId }, config: { interfaceConfig: { usageStats: true } } });
+  await handlers.recordPromptUsage(mockReq({ params: { groupId } }), mockRes());
+  const res = mockRes();
+  await handlers.recordPromptUsage(req, res);
+  expect(res.body).toEqual({ numberOfGenerations: 3 });
+  expect(events).toEqual([]);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(events).toEqual(['prompt/' + groupId]);
+});

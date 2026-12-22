@@ -36,7 +36,7 @@ const SECRETS = {
   JWT_REFRESH_SECRET: secret(32),
 };
 
-async function freePort(): Promise<number> {
+export async function freePort(): Promise<number> {
   const server = net.createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -66,8 +66,19 @@ export interface Setup {
   shown?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
-  /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
+  /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
+  drainMs?: number;
+  /**
+   * Agents may use memories. Instructions with the word `BLOCKED` and memories with the word
+   * `UNWANTED` may not reach a model.
+   */
   filtered?: boolean;
+  /** Decisions on tool calls are recorded in the audit log. */
+  audited?: boolean;
+  /** Another checkout whose build this server runs, such as the one before a change. */
+  root?: string;
+  /** Agents may run code, in a stand-in for the code service (`code.mts`). */
+  code?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
 }
@@ -92,7 +103,10 @@ export class Server {
   }
 
   /** With `first`, it is another server of the same installation: same database, same secrets. */
-  async start(urls: { provider: string; mcp: string }, first?: Server): Promise<void> {
+  async start(
+    urls: { provider: string; mcp: string; code?: string },
+    first?: Server,
+  ): Promise<void> {
     this.home = fs.mkdtempSync(path.join(os.tmpdir(), 'golden-'));
     const dist = path.join(this.home, 'dist');
     fs.mkdirSync(dist);
@@ -125,8 +139,13 @@ export class Server {
       E2E_RUNTIME_ENV_PATH: runtime,
       E2E_SCHEDULE_TICK: 'true',
       ...(this.setup.redis && REDIS),
+      ...(urls.code && {
+        LIBRECHAT_CODE_BASEURL: urls.code,
+        LIBRECHAT_CODE_API_KEY: 'golden-code-key',
+      }),
       ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
       ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
+      ...(this.setup.drainMs && { GOLDEN_DRAIN_MS: String(this.setup.drainMs) }),
       ...(this.setup.limited && {
         AGENT_RUN_KEY_MAX: '20',
         AGENT_RUN_CONCURRENT_MAX: '1',
@@ -136,7 +155,10 @@ export class Server {
       }),
       ...(this.setup.counted && COUNTED.env),
     };
-    this.child = spawn(process.execPath, [path.join(import.meta.dirname, 'boot.cjs')], {
+    const boot = this.setup.root
+      ? path.join(path.resolve(this.setup.root), 'e2e', 'golden', 'boot.cjs')
+      : path.join(import.meta.dirname, 'boot.cjs');
+    this.child = spawn(process.execPath, [boot], {
       /* Away from the repository, where a developer's `.env` would be read. */
       cwd: this.home,
       stdio: ['ignore', log, log],

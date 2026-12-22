@@ -131,6 +131,11 @@ export function createUserGroupMethods(
     source?: 'entra' | 'local',
     session?: ClientSession,
   ) => Promise<IGroup[]>;
+  findGroupsByMemberId: (
+    memberId: string,
+    source?: 'entra' | 'local',
+    session?: ClientSession,
+  ) => Promise<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>>;
   findGroupsByNamePattern: (
     namePattern: string,
     source?: 'entra' | 'local' | null,
@@ -539,7 +544,8 @@ export function createUserGroupMethods(
   }
 
   /**
-   * Find multiple groups by their external IDs (e.g., Entra IDs) in a single query
+   * Find multiple groups by their external IDs (e.g., Entra IDs) in a single query.
+   * Reads from primary outside explicit sessions so sync checks see recently created groups.
    * @param idsOnTheSource - Array of external IDs
    * @param source - The source ('entra' or 'local')
    * @param session - Optional MongoDB session for transactions
@@ -550,6 +556,9 @@ export function createUserGroupMethods(
     source: 'entra' | 'local' = 'entra',
     session?: ClientSession,
   ): Promise<IGroup[]> {
+    if (idsOnTheSource.length === 0) {
+      return [];
+    }
     const Group = mongoose.models.Group as Model<IGroup>;
     const query = Group.find(
       { idOnTheSource: { $in: idsOnTheSource }, source },
@@ -557,8 +566,36 @@ export function createUserGroupMethods(
     );
     if (session) {
       query.session(session);
+    } else {
+      query.read('primary');
     }
     return await query.lean<IGroup[]>();
+  }
+
+  /**
+   * Find groups that currently include a member for a given source.
+   * Reads from primary outside explicit sessions so membership diffs see recent writes.
+   * @param memberId - The member identifier stored in `memberIds`
+   * @param source - The group source ('entra' or 'local')
+   * @param session - Optional MongoDB session for transactions
+   * @returns Array of group stubs containing `_id` and `idOnTheSource`
+   */
+  async function findGroupsByMemberId(
+    memberId: string,
+    source: 'entra' | 'local' = 'entra',
+    session?: ClientSession,
+  ): Promise<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>> {
+    if (!memberId) {
+      return [];
+    }
+    const Group = mongoose.models.Group as Model<IGroup>;
+    const query = Group.find({ memberIds: memberId, source }, { _id: 1, idOnTheSource: 1 });
+    if (session) {
+      query.session(session);
+    } else {
+      query.read('primary');
+    }
+    return await query.lean<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>>();
   }
 
   /**
@@ -1366,6 +1403,7 @@ export function createUserGroupMethods(
     findGroupById,
     findGroupByExternalId,
     findGroupsByExternalIds,
+    findGroupsByMemberId,
     findGroupsByNamePattern,
     createGroup,
     upsertGroupByExternalId,

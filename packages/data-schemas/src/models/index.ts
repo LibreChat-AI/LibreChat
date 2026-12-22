@@ -27,6 +27,8 @@ import { createSkillSyncCredentialModel } from './skillSyncCredential';
 import { createOpenIDRefreshFlightModel } from './openidRefreshFlight';
 import { createAgentTriggerUserPurgeModel } from './triggerUserPurge';
 import { createRefreshTokenBridgeModel } from './refreshTokenBridge';
+import { createUsageModel, createUsageCoverageModel } from './usage';
+import { createIntegrationAccountModel } from './integrationAccount';
 import { createAgentTriggerDeliveryModel } from './triggerDelivery';
 import { createAgentEventSubscriptionModel } from './subscription';
 import { createToolApprovalGrantModel } from './toolApprovalGrant';
@@ -37,6 +39,7 @@ import { createChannelIdentityModel } from './channelIdentity';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
+import { createSkillRevisionModel } from './skillRevision';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
 import { createResponseScopeModel } from './responseScope';
@@ -130,6 +133,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Skill: ReturnType<typeof createSkillModel>;
   SkillFile: ReturnType<typeof createSkillFileModel>;
   SkillDeletion: ReturnType<typeof createSkillDeletionModel>;
+  SkillRevision: ReturnType<typeof createSkillRevisionModel>;
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
@@ -161,6 +165,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   AgentQueuedTurn: ReturnType<typeof createAgentQueuedTurnModel>;
   AgentQueuedTurnSequence: ReturnType<typeof createAgentQueuedTurnSequenceModel>;
   AgentEventConnection: ReturnType<typeof createAgentEventConnectionModel>;
+  IntegrationAccount: ReturnType<typeof createIntegrationAccountModel>;
   AgentEventSubscription: ReturnType<typeof createAgentEventSubscriptionModel>;
   AgentEventWatch: ReturnType<typeof createAgentEventWatchModel>;
   AgentEventLog: ReturnType<typeof createAgentEventLogModel>;
@@ -168,6 +173,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ScheduleRun: ReturnType<typeof createScheduleRunModel>;
   RefreshTokenBridge: ReturnType<typeof createRefreshTokenBridgeModel>;
   OpenIDRefreshFlight: ReturnType<typeof createOpenIDRefreshFlightModel>;
+  UsageCoverage: ReturnType<typeof createUsageCoverageModel>;
+  ItemUsage: ReturnType<typeof createUsageModel>;
   RunBudget: ReturnType<typeof createRunBudgetModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
 } {
@@ -213,6 +220,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Skill: createSkillModel(mongoose),
     SkillFile: createSkillFileModel(mongoose),
     SkillDeletion: createSkillDeletionModel(mongoose),
+    SkillRevision: createSkillRevisionModel(mongoose),
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),
@@ -244,6 +252,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     AgentQueuedTurn: createAgentQueuedTurnModel(mongoose),
     AgentQueuedTurnSequence: createAgentQueuedTurnSequenceModel(mongoose),
     AgentEventConnection: createAgentEventConnectionModel(mongoose),
+    IntegrationAccount: createIntegrationAccountModel(mongoose),
     AgentEventSubscription: createAgentEventSubscriptionModel(mongoose),
     AgentEventWatch: createAgentEventWatchModel(mongoose),
     AgentEventLog: createAgentEventLogModel(mongoose),
@@ -251,6 +260,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ScheduleRun: createScheduleRunModel(mongoose),
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),
     OpenIDRefreshFlight: createOpenIDRefreshFlightModel(mongoose),
+    ItemUsage: createUsageModel(mongoose),
+    UsageCoverage: createUsageCoverageModel(mongoose),
     RunBudget: createRunBudgetModel(mongoose),
     ResourceLock: createResourceLockModel(mongoose),
   };

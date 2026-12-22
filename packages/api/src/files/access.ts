@@ -104,3 +104,38 @@ export async function hasAgentBasedFileAccess(
     return false;
   }
 }
+
+export interface FileViewer {
+  id: string;
+  role?: string;
+  tenantId?: Stringable | null;
+}
+
+export interface ReadableFile {
+  file_id: string;
+  user?: Stringable | null;
+  tenantId?: Stringable | null;
+}
+
+/**
+ * Whether a user may read a stored file: one in their tenant that they own or reach through an
+ * agent. Files saved before tenants existed carry none and are governed by the other two rules.
+ */
+export async function canReadFile(
+  viewer: FileViewer,
+  file: ReadableFile,
+  deps: AgentFileAccessDeps,
+): Promise<boolean> {
+  const tenantId = file.tenantId?.toString();
+  if (tenantId && tenantId !== viewer.tenantId?.toString()) {
+    logger.warn(`[fileAccess] User ${viewer.id} denied cross-tenant access to ${file.file_id}`);
+    return false;
+  }
+  if (file.user?.toString() === viewer.id) {
+    return true;
+  }
+  return hasAgentBasedFileAccess(
+    { userId: viewer.id, role: viewer.role, fileId: file.file_id, fileOwner: file.user },
+    deps,
+  );
+}

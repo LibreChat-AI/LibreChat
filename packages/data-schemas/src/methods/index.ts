@@ -14,6 +14,7 @@ export type {
 } from './provisioning';
 import { runAfterTransaction } from '~/utils/postCommit';
 export type { ResponseTurnWrites } from './responseTurn';
+export type { CreatePendingSkillRevisionInput, CreateSkillSuggestionInput } from './skillRevision';
 import type { ChannelStorageConfig } from 'librechat-data-provider';
 import { createSubagentContentMethods, type SubagentContentMethods } from './subagentContent';
 export type {
@@ -27,6 +28,10 @@ import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { ClearFileCodeEnvRefsParams } from '~/types/file';
 import type { FileStorageMethods } from './fileStorage';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
+import {
+  createIntegrationAccountMethods,
+  type IntegrationAccountMethods,
+} from './integrationAccount';
 import type { SessionReadStorage } from './sessionReads';
 import { createSessionReadMethods } from './sessionReads';
 
@@ -99,9 +104,9 @@ import { createAgentCategoryMethods, type AgentCategoryMethods } from './agentCa
 import { createAgentApiKeyMethods, type AgentApiKeyMethods } from './agentApiKey';
 import { createAgentChannelMethods, type AgentChannelMethods } from './channel';
 export { createChannelIdentityStorage } from './channelIdentity';
-export type { ChannelIdentityStorage } from './channelIdentity';
+export type { ChannelIdentityStorage, WorkspaceIdentityLookup } from './channelIdentity';
 export type { AgentChannelDeletionResult } from './channel';
-export type { ChannelIdentityRecord } from '~/models/channelIdentity';
+export type { ChannelIdentityPendingPrompt, ChannelIdentityRecord } from '~/models/channelIdentity';
 export {
   createChannelFeedbackStorage,
   ChannelFeedbackAuthorityError,
@@ -112,7 +117,12 @@ export {
 } from './channelFeedback';
 export type { ChannelFeedbackStorage, ChannelFeedbackReplySource } from './channelFeedback';
 export type { ChannelFeedbackEventRecord, ChannelFeedbackLedger } from '~/models/channelFeedback';
-export { createChannelRunStorage, ChannelRunConflict } from './channelRun';
+export {
+  createChannelRunStorage,
+  ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
+} from './channelRun';
 export { createChannelSummaryStorage, CHANNEL_SUMMARY_MAX_PRIOR_ROWS } from './channelSummary';
 export type {
   ChannelSummaryStorage,
@@ -122,9 +132,13 @@ export type {
 export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './agentKeyRun';
 export type {
   ChannelRunStorage,
+  ChannelExecutionContext,
+  ChannelInboundFileLimits,
+  ChannelInboundFileOutcome,
   ChannelRunEnrollment,
   ChannelLaneScope,
   ChannelRunRecord,
+  ChannelRunInboundFiles,
   ChannelLaneRecord,
 } from './channelRun';
 /* MCP Servers */
@@ -150,7 +164,12 @@ import {
   MAX_AUDIT_VERIFY_ROWS,
   type AuditLogMethods,
 } from './auditLog';
-import { createShareMethods, type ShareMethods } from './share';
+import {
+  createShareMethods,
+  type ShareMethods,
+  type ChooseSharedArtifacts,
+  type SharedLinkAccessRecord,
+} from './share';
 /* Tier 1 — Simple CRUD */
 import { createActionMethods, type ActionMethods } from './action';
 import { createHandoffMethods, type HandoffMethods } from './handoff';
@@ -183,6 +202,7 @@ import {
 } from './conversation';
 import { createChatProjectMethods, type ChatProjectMethods } from './chatProject';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
+import { createProjectChatMethods, type ProjectChatMethods } from './projectChats';
 import type { ChatProjectAccessMethods } from './chatProjectAccess';
 import { createConversationMetadataMethods } from './conversationMetadata';
 import type { ConversationMetadataMethods } from './conversationMetadata';
@@ -266,6 +286,11 @@ import { createListingModerationMethods, type ListingModerationMethods } from '.
 import { createListingBrowseMethods, type ListingBrowseMethods } from './listingBrowse';
 import { createListingInstallMethods, type ListingInstallMethods } from './listingInstall';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
+import {
+  createSkillRevisionMethods,
+  type SkillRevisionMethods,
+  type SkillSuggestionOutcome,
+} from './skillRevision';
 import { createExhibitMethods, type ExhibitMethods } from './exhibit';
 import type {
   SkillSyncStatusInput,
@@ -299,6 +324,8 @@ import {
   type MCPAuthorityCredentialSourceDocument,
 } from './mcpAuthority';
 /* Insights */
+import type { UsageMethods } from './usage';
+import { createUsageMethods } from './usage';
 import { createInsightsMethods, type InsightsMethods } from './insights';
 
 export {
@@ -362,6 +389,7 @@ export type AllMethods = {
 } & PermissionPrincipalStorage &
   SubagentContentMethods &
   ToolApprovalGrantStorage &
+  IntegrationAccountMethods &
   UserMethods &
   SessionMethods &
   TokenMethods &
@@ -405,6 +433,7 @@ export type AllMethods = {
   ConversationMetadataMethods &
   ChatProjectMethods &
   ChatProjectAccessMethods &
+  ProjectChatMethods &
   TxMethods &
   TransactionMethods &
   SpendTokensMethods &
@@ -412,6 +441,7 @@ export type AllMethods = {
   SkillMethods &
   SkillSyncMethods &
   SkillLifecycleMethods &
+  SkillRevisionMethods &
   ExhibitMethods &
   ListingMethods &
   ListingModerationMethods &
@@ -424,6 +454,7 @@ export type AllMethods = {
   ConfigMethods &
   PrincipalMethods &
   MCPAuthorityMethods &
+  UsageMethods &
   InsightsMethods &
   SessionReadStorage;
 
@@ -501,6 +532,7 @@ export function createMethods(
     getUserPrincipals: (...args) => userGroupMethods.getUserPrincipals(...args),
     getEffectivePermissionsForResources: (...args) =>
       aclEntryMethods.getEffectivePermissionsForResources(...args),
+    findAccessibleResources: (...args) => aclEntryMethods.findAccessibleResources(...args),
   });
 
   const conversationMethods = createConversationMethods(mongoose, {
@@ -648,6 +680,7 @@ export function createMethods(
       getChannelStorageConfig: deps.getChannelStorageConfig,
     }),
     ...createToolApprovalGrantMethods(mongoose),
+    ...createIntegrationAccountMethods(mongoose),
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
     ...createTokenListMethods(mongoose),
@@ -695,8 +728,9 @@ export function createMethods(
     ...playground,
     ...conversationMethods,
     ...createConversationMetadataMethods(mongoose),
-    ...createChatProjectMethods(mongoose, projectAccess),
+    ...createChatProjectMethods(mongoose, projectAccess, aclEntryMethods),
     ...projectAccess,
+    ...createProjectChatMethods(mongoose),
     /* Tier 3 */
     ...txMethods,
     ...transactionMethods,
@@ -705,6 +739,7 @@ export function createMethods(
     ...skillMethods,
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
+    ...createSkillRevisionMethods(mongoose),
     ...createExhibitMethods(mongoose, aclEntryMethods),
     ...createListingMethods(mongoose),
     ...createListingModerationMethods(mongoose),
@@ -730,10 +765,28 @@ export function createMethods(
     ...createMCPAuthorityMethods(mongoose),
     /* Insights */
     ...createInsightsMethods(mongoose),
+    ...createUsageMethods(mongoose),
   };
 }
 
 export { ChatProjectError } from './chatProject';
+export { parseProjectChatCursor } from './projectChats';
+export { projectChatRoot } from './share';
+export type {
+  SharedForkSnapshot,
+  SharedMessagesPreflight,
+  GetSharedMessagesOptions,
+  SharedLinkContentPreflight,
+} from './share';
+export type {
+  ProjectChat,
+  ProjectChatFile,
+  ProjectChatCursor,
+  ProjectChatStatus,
+  ShareProjectChatInput,
+  ShareProjectChatResult,
+  ShareProjectChatErrorCode,
+} from './projectChats';
 export type { ChatProjectViewer, ChatProjectGrant } from './chatProjectAccess';
 export { deriveListingVisibility } from './listing';
 export { MAX_LISTING_JOB_ATTEMPTS, LISTING_JOB_RETRY_DELAYS_MS } from './listingModeration';
@@ -806,6 +859,8 @@ export type {
   SystemGrantMethods,
   AuditLogMethods,
   ShareMethods,
+  ChooseSharedArtifacts,
+  SharedLinkAccessRecord,
   AccessRoleMethods,
   PluginAuthMethods,
   ActionMethods,
@@ -830,6 +885,7 @@ export type {
   AgentEventActorReconciliationStorageMetrics,
   ChatProjectMethods,
   ChatProjectAccessMethods,
+  ProjectChatMethods,
   TxMethods,
   TransactionMethods,
   SpendTokensMethods,
@@ -851,6 +907,8 @@ export type {
   UpsertSkillSyncCredentialInput,
   SkillSyncMethods,
   SkillLifecycleMethods,
+  SkillRevisionMethods,
+  SkillSuggestionOutcome,
   ExhibitMethods,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,
@@ -869,6 +927,7 @@ export type {
   MCPAuthorityMethodHooks,
   MCPAuthorityConfigSourceDocument,
   MCPAuthorityCredentialSourceDocument,
+  UsageMethods,
   InsightsMethods,
 };
 

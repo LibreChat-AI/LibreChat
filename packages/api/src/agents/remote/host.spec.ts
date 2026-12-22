@@ -120,6 +120,64 @@ describe('executeAgentRun', () => {
     expect(manager.completeJob).toHaveBeenCalledWith('run-1', 'Remote agent execution failed', 10);
   });
 
+  it.each([
+    ['goes through', async () => 'done'],
+    ['fails before it asks for admission', async () => Promise.reject(new Error('no tools'))],
+  ])('takes over what its decision holds, and releases it when the run %s', async (_case, end) => {
+    const release = jest.fn(async () => undefined);
+    const admit = jest.fn(async () => undefined);
+    const result = executeAgentRun<string>({
+      envelope: createEnvelope(),
+      runId: 'run-1',
+      conversationId: 'conversation-1',
+      isPrincipalActive: async () => true,
+      balance: { admit, takeDecision: async () => ({ release }) },
+      execute: async (_execution, scope) => {
+        expect(release).not.toHaveBeenCalled();
+        const ended = await end();
+        await scope.admitBalance({ user: 'user-1', agent: {}, prompt: '' });
+        return ended;
+      },
+      handleExecutionError: async () => 'failed',
+    });
+
+    await expect(result).resolves.toMatch(/done|failed/);
+    expect(admit).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves what a decision holds to the delivery that started the provider', async () => {
+    const takeDecision = jest.fn(async () => undefined);
+    manager.beginProviderExecution.mockResolvedValueOnce(false);
+
+    await expect(
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        balance: { admit: jest.fn(), takeDecision },
+        execute: async () => 'done',
+      }),
+    ).rejects.toThrow();
+
+    expect(takeDecision).not.toHaveBeenCalled();
+  });
+
+  it('asks for admission itself when nothing was held for it', async () => {
+    const admit = jest.fn(async () => undefined);
+    await executeAgentRun({
+      envelope: createEnvelope(),
+      runId: 'run-1',
+      conversationId: 'conversation-1',
+      isPrincipalActive: async () => true,
+      balance: { admit, takeDecision: async () => undefined },
+      execute: async (_execution, scope) =>
+        scope.admitBalance({ user: 'user-1', agent: {}, prompt: '' }),
+    });
+    expect(admit).toHaveBeenCalledTimes(1);
+  });
+
   it('admits nothing for a run given no balance', async () => {
     await expect(
       executeAgentRun({

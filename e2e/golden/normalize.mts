@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Frame } from './client.mts';
 import { at, isRecord } from './json.mts';
 
@@ -10,6 +11,8 @@ import { at, isRecord } from './json.mts';
  *   shows.
  * - The app's own token estimate becomes `<estimate>`: it counts text that holds ids, so it moves
  *   by a few tokens. What the provider reported is kept, and zero stays zero.
+ * - The bytes of a file become what a reader can check: size, pages of a PDF, and SHA-256. No
+ *   recording holds encoded data, which nobody can review.
  * - What MongoDB adds to a document, and nobody reads, is dropped.
  */
 
@@ -52,6 +55,17 @@ const PATTERNS: [kind: string, pattern: RegExp][] = [
 /** A time in milliseconds at the end of an id, as in `<run>:<time>`. */
 const MILLIS = /(?<=:)1\d{12}\b/g;
 const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g;
+
+/** Base64 in a data URL, whatever its length, or on its own from 80 characters on. */
+const ENCODED = /(?<=;base64,)[A-Za-z0-9+/]+={0,2}|[A-Za-z0-9+/]{80,}={0,2}/g;
+
+function describeFile(encoded: string): string {
+  const bytes = Buffer.from(encoded, 'base64');
+  const isPdf = bytes.subarray(0, 5).toString('latin1') === '%PDF-';
+  const pages = isPdf ? (bytes.toString('latin1').match(/\/Type \/Page\b/g)?.length ?? 0) : 0;
+  const size = `${bytes.length} bytes${isPdf ? `, ${pages} PDF pages` : ''}`;
+  return `<file: ${size}, sha256 ${createHash('sha256').update(bytes).digest('hex')}>`;
+}
 
 export class Normalizer {
   /** Longest first, so an id that contains another is replaced whole. */
@@ -126,7 +140,9 @@ export class Normalizer {
     let out = value;
     const known = [...this.names, ...this.literals].sort(([a], [b]) => b.length - a.length);
     for (const [from, to] of known) out = out.replaceAll(from, to);
+    /* After the names: a long id or encrypted text has one by now, so what is left is a file. */
     return out
+      .replace(ENCODED, describeFile)
       .replace(ISO, '<time>')
       .replace(MILLIS, '<time>')
       .replace(ESTIMATED, '$1"<estimate>"');

@@ -7,6 +7,8 @@ import { CopyButton } from '@librechat/chat/components';
 import { useSetRecoilState, useResetRecoilState } from 'recoil';
 import { Code, PanelRight, PictureInPicture2, Play, RefreshCw, X } from 'lucide-react';
 import {
+  DIALOG_FRAME_CLASSES,
+  DIALOG_SCRIM_CLASS,
   Radio,
   Button,
   Spinner,
@@ -529,13 +531,13 @@ export default function Artifacts() {
           (!isMobile || isFullscreen) && 'bg-surface-primary',
         )}
       >
-        {/* Mobile backdrop with capped static blur and opacity-only fade */}
         {isMobile && (
           <div
             ref={backdropRef}
             data-artifact-backdrop=""
             className={cn(
-              'bg-surface-overlay fixed inset-0 z-[99] backdrop-blur-xs motion-reduce:transition-none',
+              DIALOG_SCRIM_CLASS,
+              'fixed inset-0 z-[99] motion-reduce:transition-none',
               isVisible && !isClosing
                 ? 'opacity-(--backdrop-opacity) duration-200'
                 : 'pointer-events-none opacity-0 duration-150',
@@ -562,10 +564,9 @@ export default function Artifacts() {
             'bg-surface-primary text-text-primary flex w-full flex-col text-xl motion-reduce:transition-none',
             isMobile
               ? cn(
-                  'fixed z-[100] shadow-[0_-10px_60px_rgba(0,0,0,0.35)]',
-                  isFullscreen
-                    ? 'inset-0 rounded-none'
-                    : 'inset-x-0 bottom-0 overflow-hidden rounded-t-[20px]',
+                  DIALOG_FRAME_CLASSES,
+                  'fixed z-[100]',
+                  isFullscreen ? 'inset-0' : 'inset-x-0 bottom-0 overflow-hidden',
                   isVisible && !isClosing
                     ? 'translate-y-0 opacity-100'
                     : 'translate-y-full opacity-0',

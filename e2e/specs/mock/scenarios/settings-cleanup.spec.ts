@@ -46,7 +46,7 @@ test('settings offer only applicable controls @scenario:settings-cleanup', async
   const dialog = page.getByRole('dialog');
   for (const query of ['Display username', 'Save badges state', 'Advanced prompts']) {
     await dialog.getByRole('textbox', { name: 'Search settings' }).fill(query);
-    await expect(dialog.getByText('No settings match your search', { exact: false })).toBeVisible();
+    await expect(dialog.getByText(`No settings match “${query}”`, { exact: true })).toBeVisible();
   }
   await dialog.getByRole('textbox', { name: 'Search settings' }).clear();
   await dialog.getByRole('tab', { name: 'Chat', exact: true }).click();

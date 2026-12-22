@@ -13,6 +13,8 @@ import {
   OGDialogDescription,
 } from '@librechat/client';
 
+import type { TArtifactBuildError } from 'librechat-data-provider';
+
 import type { SaveFailure } from './save';
 
 import type { Edit } from './useEdit';
@@ -27,6 +29,55 @@ import { MAX_NOTE } from './save';
 
 const MB = 1024 * 1024;
 
+interface BarProps {
+  edit: Edit;
+  artifactId: string;
+  isChanging: boolean;
+  /** The files of the version that is edited. */
+  files: { path: string }[];
+  /** Goes to where an error is. */
+  onOpen: (error: TArtifactBuildError) => void;
+}
+
+/** Why the files do not build. An error in one of them leads to its line. */
+function BuildErrors({
+  errors,
+  files,
+  onOpen,
+}: Pick<BarProps, 'files' | 'onOpen'> & { errors: TArtifactBuildError[] }) {
+  const localize = useLocalize();
+  const placeOf = ({ path, line }: TArtifactBuildError): string =>
+    line === undefined
+      ? (path ?? '')
+      : localize('com_ui_exhibit_editor_line', { 0: path ?? '', 1: String(line) });
+  return (
+    <div role="alert" className="flex min-w-0 flex-col gap-1">
+      <p className="text-text-primary">{localize('com_ui_exhibit_editor_build')}</p>
+      <ul className="max-h-32 overflow-y-auto">
+        {errors.map((error, index) => (
+          <li key={index} className="text-text-secondary wrap-anywhere">
+            {files.some(({ path }) => path === error.path) ? (
+              <Button
+                type="button"
+                variant="hyperlink"
+                size="bare-xs"
+                className="inline"
+                onClick={() => onOpen(error)}
+              >
+                {placeOf(error)}
+              </Button>
+            ) : (
+              error.path && <span>{placeOf(error)}</span>
+            )}
+            {error.path && ' · '}
+            {error.message}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** What went wrong, and what the person can do about a version published meanwhile. */
 
 function Failure({
@@ -36,9 +87,17 @@ function Failure({
 
   artifactId,
 
+  files,
+
+  onOpen,
+
   onSaveOnto,
 }: {
   edit: Edit;
+
+  files: BarProps['files'];
+
+  onOpen: BarProps['onOpen'];
 
   failure: SaveFailure;
 
@@ -76,6 +135,12 @@ function Failure({
     case 'blocked':
       return line(localize('com_ui_exhibit_editor_blocked'));
 
+    case 'build':
+      return <BuildErrors errors={failure.errors} files={files} onOpen={onOpen} />;
+
+    case 'builder':
+      return line(localize('com_ui_exhibit_editor_builder'));
+
     case 'gone':
       return line(localize('com_ui_exhibit_editor_gone'));
 
@@ -101,12 +166,12 @@ function Failure({
     );
   }
 
-  const files = touched.join(', ');
+  const names = touched.join(', ');
 
   return (
     <div role="alert" className="flex flex-wrap items-center gap-2">
       <p className="text-text-primary wrap-anywhere">
-        {localize('com_ui_exhibit_editor_conflict', { 0: version, 1: files })}
+        {localize('com_ui_exhibit_editor_conflict', { 0: version, 1: names })}
       </p>
 
       <Button asChild size="sm" variant="outline">
@@ -123,7 +188,7 @@ function Failure({
         <OGDialogContent role="alertdialog" showCloseButton={false} className="w-11/12 max-w-md">
           <OGDialogHeader>
             <OGDialogTitle className="wrap-anywhere">
-              {localize('com_ui_exhibit_editor_replace_title', { 0: files, 1: version })}
+              {localize('com_ui_exhibit_editor_replace_title', { 0: names, 1: version })}
             </OGDialogTitle>
 
             <OGDialogDescription>
@@ -170,13 +235,11 @@ export default function Bar({
   artifactId,
 
   isChanging,
-}: {
-  edit: Edit;
 
-  artifactId: string;
+  files,
 
-  isChanging: boolean;
-}) {
+  onOpen,
+}: BarProps) {
   const localize = useLocalize();
 
   const form = useRef<HTMLFormElement>(null);
@@ -248,6 +311,8 @@ export default function Bar({
         <Failure
           edit={edit}
           failure={failure}
+          files={files}
+          onOpen={onOpen}
           artifactId={artifactId}
           onSaveOnto={(newest) => void edit.save(note, newest)}
         />

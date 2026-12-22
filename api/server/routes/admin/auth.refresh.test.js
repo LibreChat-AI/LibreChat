@@ -116,9 +116,11 @@ jest.mock('~/server/middleware', () => ({
 
 const passport = require('passport');
 const openIdClient = require('openid-client');
+const { EMAIL_LOGIN_DISABLED_CODE } = require('librechat-data-provider');
 const { logger } = require('@librechat/data-schemas');
 const {
   isEnabled,
+  validateEmailLogin,
   applyAdminRefresh,
   applyGoogleAdminRefresh,
   storeAndStripChallenge,
@@ -667,17 +669,35 @@ describe('admin local login route', () => {
   });
 
   it('stops before local auth when the email login gate rejects the request', async () => {
-    middleware.validateEmailLogin.mockImplementationOnce((req, res) =>
-      res.status(403).json({ message: 'Email login is not allowed.' }),
-    );
+    const originalAllowEmailLogin = process.env.ALLOW_EMAIL_LOGIN;
+    const originalOverride = process.env.ALLOW_EMAIL_LOGIN_OVERRIDE;
+    process.env.ALLOW_EMAIL_LOGIN = 'false';
+    delete process.env.ALLOW_EMAIL_LOGIN_OVERRIDE;
+    middleware.validateEmailLogin.mockImplementationOnce(validateEmailLogin);
 
-    const response = await request(app).post('/api/admin/login/local').send({
-      email: 'admin@example.com',
-      password: 'password',
-    });
+    try {
+      const response = await request(app).post('/api/admin/login/local').send({
+        email: 'admin@example.com',
+        password: 'password',
+      });
 
-    expect(response.status).toBe(403);
-    expect(response.body).toEqual({ message: 'Email login is not allowed.' });
-    expect(middleware.requireLocalAuth).not.toHaveBeenCalled();
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({
+        code: EMAIL_LOGIN_DISABLED_CODE,
+        message: 'Email login is not allowed.',
+      });
+      expect(middleware.requireLocalAuth).not.toHaveBeenCalled();
+    } finally {
+      if (originalAllowEmailLogin === undefined) {
+        delete process.env.ALLOW_EMAIL_LOGIN;
+      } else {
+        process.env.ALLOW_EMAIL_LOGIN = originalAllowEmailLogin;
+      }
+      if (originalOverride === undefined) {
+        delete process.env.ALLOW_EMAIL_LOGIN_OVERRIDE;
+      } else {
+        process.env.ALLOW_EMAIL_LOGIN_OVERRIDE = originalOverride;
+      }
+    }
   });
 });

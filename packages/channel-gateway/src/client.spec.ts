@@ -125,6 +125,43 @@ describe('ChannelClient service boundary', () => {
       maxDeliveryParts: 1,
     });
   });
+  test.each([
+    [
+      { mode: 'auto', intervalMs: 500 },
+      {
+        mode: 'auto',
+        taskDisplayMode: 'timeline',
+        intervalMs: 500,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
+    ],
+    [
+      { mode: 'off', intervalMs: 1000, futureField: true },
+      {
+        mode: 'off',
+        taskDisplayMode: 'timeline',
+        intervalMs: 1000,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
+    ],
+    [{ mode: 'update' }, undefined],
+    [{ intervalMs: 5 }, undefined],
+    ['auto', undefined],
+  ])(
+    'reads preview settings %p without letting them make the channel unusable',
+    async (preview, expected) => {
+      const transport = jest
+        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+        .mockResolvedValue(json({ ...bundle, delivery: { maxDeliveryParts: 1, preview } }));
+      const { delivery } = await new ChannelClient(config, transport).channel();
+      expect(delivery.maxDeliveryParts).toBe(1);
+      expect(delivery.preview).toEqual(expected);
+    },
+  );
   test('preserves identity domain results and null absence without converting conflicts to exceptions', async () => {
     const transport = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
@@ -601,4 +638,76 @@ test('exposes only the approved trace-unavailable code for a409; other diagnosti
     code: 'trace_unavailable',
   });
   await expect(client.claim('worker')).rejects.toMatchObject({ status: 409, code: '' });
+});
+
+test('assistantThread accepts supplementary Unicode prompts up to 2000 code points and rejects longer ones', async () => {
+  const emojiMessage = '🚀'.repeat(1500);
+  const oversized = '🚀'.repeat(2001);
+  const transport = jest
+    .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(
+      json({
+        authorized: true,
+        suggestedPrompts: [{ title: '🚀'.repeat(50), message: emojiMessage }],
+      }),
+    )
+    .mockResolvedValueOnce(
+      json({
+        authorized: true,
+        suggestedPrompts: [{ title: 'Too long', message: oversized }],
+      }),
+    );
+  const client = new ChannelClient(config, transport);
+  const event = {
+    kind: 'started' as const,
+    actor: run.admission.actor,
+    externalChannelId: 'D1',
+    externalThreadKey: 'D1:123.456',
+  };
+  await expect(client.assistantThread(event)).resolves.toMatchObject({
+    authorized: true,
+    suggestedPrompts: [{ title: '🚀'.repeat(50), message: emojiMessage }],
+  });
+  await expect(client.assistantThread(event)).rejects.toThrow();
+});
+
+test('uploads binary inbound files with fence headers and skips files via JSON', async () => {
+  const transport = jest
+    .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(
+      json({
+        status: 'ingested',
+        file: {
+          externalFileId: 'F1',
+          filename: 'chart.png',
+          mediaType: 'image/png',
+          bytes: 4,
+          kind: 'image',
+          fileId: 'lc-1',
+        },
+        run,
+      }),
+    )
+    .mockResolvedValueOnce(
+      json({
+        status: 'skipped',
+        skipped: { externalFileId: 'F2', filename: 'big.pdf', reason: 'too_large' },
+        run,
+      }),
+    );
+  const client = new ChannelClient(config, transport);
+  const uploaded = await client.uploadInboundFile(fence, 'F1', Buffer.from([1, 2, 3, 4]));
+  expect(uploaded.status).toBe('ingested');
+  const [uploadUrl, uploadInit] = transport.mock.calls[0];
+  expect(uploadUrl).toBe('http://127.0.0.1:3080/api/channels/service/channel-1/runs/run-1/files');
+  expect(new Headers(uploadInit?.headers).get('content-type')).toBe('application/octet-stream');
+  expect(new Headers(uploadInit?.headers).get('x-channel-fence-owner')).toBe(fence.owner);
+  expect(new Headers(uploadInit?.headers).get('x-channel-fence-epoch')).toBe(String(fence.epoch));
+  expect(new Headers(uploadInit?.headers).get('x-channel-external-file-id')).toBe('F1');
+
+  const skipped = await client.skipInboundFile(fence, 'F2', 'too_large');
+  expect(skipped.status).toBe('skipped');
+  expect(transport.mock.calls[1][0]).toBe(
+    'http://127.0.0.1:3080/api/channels/service/channel-1/runs/run-1/files/skip',
+  );
 });

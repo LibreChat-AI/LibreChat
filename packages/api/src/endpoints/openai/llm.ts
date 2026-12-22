@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import { Providers, isOpenAILike } from '@librechat/agents';
 import {
   ProviderId,
@@ -7,6 +8,7 @@ import {
   ReasoningParameterFormat,
   removeNullishValues,
   prefersResponsesApiByModel,
+  openAICacheOptionsSchema,
   supportsAdaptiveThinking,
   gpt6Tier,
   alwaysReasons,
@@ -243,6 +245,43 @@ function isExactChatCompletionsURL(directEndpoint?: boolean, baseURL?: string | 
   }
 }
 
+/** Only releases with documented 12-hour writes and a matching billing rate. */
+const cacheModels = new Set([
+  'gpt-5.6',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-5.6-cyber',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6-luna',
+  'gpt-6-cyber',
+  'gpt-6-rosalind',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.3-astra',
+]);
+
+/** Match the SDK's URL precedence, including an implicit LangSmith gateway. */
+function usesOpenAIHost(baseURL?: string | null, canonical = isCanonicalOpenAIBaseURL): boolean {
+  const url = baseURL || process.env.OPENAI_API_BASE || process.env.OPENAI_BASE_URL;
+  if (url) {
+    return canonical(url);
+  }
+  const gateway = process.env.LANGSMITH_GATEWAY;
+  return !gateway || /^(false|0|no)$/i.test(gateway);
+}
+
+export function supportsCacheLifetime(model?: string, baseURL?: string | null): boolean {
+  return (
+    typeof model === 'string' &&
+    cacheModels.has(model.replace(/-\d{4}-\d{2}-\d{2}$/, '')) &&
+    usesOpenAIHost(baseURL, (url) => /^https:\/\/api\.openai\.com\/v1\/?$/i.test(url ?? ''))
+  );
+}
+
 export function isNativeCyberRequest({
   model,
   endpoint,
@@ -264,13 +303,7 @@ export function isNativeCyberRequest({
   ) {
     return false;
   }
-  // Agents 4.2.2 resolves explicit URLs, API_BASE, BASE_URL, then the SDK gateway.
-  const effectiveURL = baseURL || process.env.OPENAI_API_BASE || process.env.OPENAI_BASE_URL;
-  if (effectiveURL) {
-    return isCanonicalOpenAIBaseURL(effectiveURL);
-  }
-  const gateway = process.env.LANGSMITH_GATEWAY;
-  return !gateway || /^(false|0|no)$/i.test(gateway);
+  return usesOpenAIHost(baseURL);
 }
 
 function removeReasoningField(target: Record<string, unknown>, field: string) {
@@ -948,6 +981,7 @@ export function getOpenAILLMConfig({
   directEndpoint,
   requestIdentity,
   reasoningEfforts,
+  silent = false,
   reasoningFormat = ReasoningParameterFormat.reasoningEffort,
   modelOptions: _modelOptions,
 }: {
@@ -964,6 +998,7 @@ export function getOpenAILLMConfig({
   inferenceParameters?: Record<string, unknown>;
   useOpenRouter?: boolean;
   directEndpoint?: boolean;
+  silent?: boolean;
   reasoningFormat?: ReasoningParameterFormat;
   promptCacheKeyEnabled?: boolean;
   promptCacheScope?: t.OpenAIPromptCacheScope;
@@ -1025,6 +1060,7 @@ export function getOpenAILLMConfig({
   }
 
   const modelKwargs: Record<string, unknown> = { ...inferenceParameters };
+  delete modelKwargs.prompt_cache_options;
   let hasModelKwargs = Object.keys(modelKwargs).length > 0;
   let reasoningEffort = reasoning_effort;
   let reasoningSummary = reasoning_summary;
@@ -1264,6 +1300,23 @@ export function getOpenAILLMConfig({
   const responsesApiExplicitlyOptedOut =
     dropParams != null && dropParams.includes('useResponsesApi');
 
+  const cyber = isNativeCyberRequest({
+    model: llmConfig.model,
+    useOpenRouter,
+    azure,
+    endpoint,
+    baseURL,
+  });
+  const firstPartyOpenAI =
+    !useOpenRouter &&
+    endpoint === EModelEndpoint.openAI &&
+    (llmConfig.model === 'gpt-6-cyber' ? cyber : isCanonicalOpenAIBaseURL(baseURL));
+  const firstPartyAzure =
+    !useOpenRouter &&
+    endpoint === EModelEndpoint.azureOpenAI &&
+    isCanonicalAzureBaseURL(baseURL, azure);
+  const firstPartyEndpoint = firstPartyOpenAI || firstPartyAzure;
+
   if (useOpenRouter && enableWebSearch) {
     /** OpenRouter expects web search as a plugins parameter */
     modelKwargs.plugins = [{ id: 'web' }];
@@ -1282,8 +1335,18 @@ export function getOpenAILLMConfig({
      * left out, like a reasoning summary, so a Chat Completions-only gateway still
      * answers.
      */
+    const previouslyUsingResponsesApi = llmConfig.useResponsesApi === true;
     llmConfig.useResponsesApi = true;
     tools.push({ type: 'web_search' });
+    if (!silent && !previouslyUsingResponsesApi && !firstPartyEndpoint) {
+      const safeEndpoint = (endpoint ?? 'unknown').replace(/[\r\n]/g, ' ');
+      const safeModel = llmConfig.model?.replace(/[\r\n]/g, ' ');
+      logger.info(
+        `[getOpenAILLMConfig] Enabling web_search switched endpoint "${safeEndpoint}"` +
+          `${safeModel ? ` (model: ${safeModel})` : ''} to the Responses API. ` +
+          'To stay on Chat Completions, set useResponsesApi: false or add "useResponsesApi" to dropParams.',
+      );
+    }
   }
   if (useOpenRouter && enablePromptCache === true) {
     llmConfig.promptCache = true;
@@ -1300,22 +1363,6 @@ export function getOpenAILLMConfig({
    * base URL), and `reasoningFormat: 'disabled'` keep their existing Chat
    * Completions path.
    */
-  const cyber = isNativeCyberRequest({
-    model: llmConfig.model,
-    useOpenRouter,
-    azure,
-    endpoint,
-    baseURL,
-  });
-  const firstPartyOpenAI =
-    !useOpenRouter &&
-    endpoint === EModelEndpoint.openAI &&
-    (llmConfig.model === 'gpt-6-cyber' ? cyber : isCanonicalOpenAIBaseURL(baseURL));
-  const firstPartyAzure =
-    !useOpenRouter &&
-    endpoint === EModelEndpoint.azureOpenAI &&
-    isCanonicalAzureBaseURL(baseURL, azure);
-  const firstPartyEndpoint = firstPartyOpenAI || firstPartyAzure;
   /** xAI's own host honors the body `prompt_cache_key`; a proxy or gateway in front of it does not. */
   const firstPartyXAI =
     !useOpenRouter && providerFromBaseURL(baseURL ?? undefined) === ProviderId.xai;
@@ -1660,6 +1707,24 @@ export function getOpenAILLMConfig({
     modelKwargs[paramName] = llmConfig.maxTokens;
     delete llmConfig.maxTokens;
     hasModelKwargs = true;
+  }
+
+  if (modelKwargs.prompt_cache_options !== undefined) {
+    const options = openAICacheOptionsSchema.safeParse(modelKwargs.prompt_cache_options);
+    const model = modelKwargs.model ?? llmConfig.model;
+    if (
+      !firstPartyOpenAI ||
+      azure ||
+      directEndpoint ||
+      llmConfig.useResponsesApi !== true ||
+      typeof model !== 'string' ||
+      !supportsCacheLifetime(model, baseURL) ||
+      !options.success
+    ) {
+      delete modelKwargs.prompt_cache_options;
+    } else {
+      modelKwargs.prompt_cache_options = options.data;
+    }
   }
 
   if (

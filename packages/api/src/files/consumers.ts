@@ -1,8 +1,13 @@
-import { FileContext, hasToolResourceDestination } from 'librechat-data-provider';
-import type { EToolResources, TFile } from 'librechat-data-provider';
+import {
+  EToolResources,
+  FileContext,
+  canToolResourceConsume,
+  hasToolResourceDestination,
+} from 'librechat-data-provider';
+import type { TFile } from 'librechat-data-provider';
 
 /** A stored record types its context as a plain string. */
-type ConsumedFile = Partial<Pick<TFile, 'file_id' | 'metadata' | 'embedded'>> & {
+type ConsumedFile = Partial<Pick<TFile, 'file_id' | 'metadata' | 'embedded' | 'type'>> & {
   context?: string | null;
 };
 
@@ -11,6 +16,15 @@ type ConsumedFile = Partial<Pick<TFile, 'file_id' | 'metadata' | 'embedded'>> & 
 export function isDestinationUnchosen(file: ConsumedFile): boolean {
   return (
     file.metadata?.destinationChosen === false || file.context === FileContext.image_generation
+  );
+}
+
+/** Whether the code environment can consume this file: standard code MIME types,
+ *  or an MCP-transferred attachment explicitly admitted for code execution. */
+export function canConsumeCodeFile(file: ConsumedFile): boolean {
+  return (
+    canToolResourceConsume(EToolResources.execute_code, file.type ?? '') ||
+    (file.metadata?.codeDestination === true && file.metadata?.mcpFileTransfer != null)
   );
 }
 

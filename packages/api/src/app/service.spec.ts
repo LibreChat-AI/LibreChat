@@ -82,6 +82,52 @@ function createDeps(overrides = {}) {
 
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {
+    it('keeps tenant usage coverage independent of user and role overrides', async () => {
+      const deps = createDeps();
+      const deployment = {
+        principalType: PrincipalType.ROLE,
+        principalId: BASE_CONFIG_PRINCIPAL_ID,
+        priority: 0,
+        overrides: { interface: { usageStats: true, usageStatsRetentionDays: 30 } },
+      };
+      const personal = {
+        principalType: PrincipalType.USER,
+        principalId: 'owner',
+        priority: 10,
+        overrides: { interface: { usageStats: false } },
+      };
+      deps.getApplicableConfigs
+        .mockResolvedValueOnce([deployment])
+        .mockResolvedValueOnce([deployment, personal])
+        .mockResolvedValueOnce([
+          deployment,
+          {
+            principalType: PrincipalType.ROLE,
+            principalId: 'USER',
+            priority: 5,
+            overrides: { interface: { usageStatsRetentionDays: 7 } },
+          },
+        ]);
+      let coverage: number | null = null;
+      const { getAppConfig } = createAppConfigService({
+        ...deps,
+        updateUsageCoverage: async (_tenant, _at, days) => {
+          coverage = days;
+        },
+      });
+      const read = async (userId: string) => {
+        const config = await getAppConfig({ userId });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return config.interfaceConfig;
+      };
+      expect((await read('first'))?.usageStats).toBe(true);
+      expect(coverage).toBe(30);
+      expect((await read('owner'))?.usageStats).toBe(false);
+      expect(coverage).toBe(30);
+      expect((await read('last'))?.usageStatsRetentionDays).toBe(7);
+      expect(coverage).toBe(30);
+    });
+
     it('reuses the base output policy object after loading a serialized principal config', async () => {
       const outputProtection = { version: 1, assistantText: { timeoutMs: 5000 } };
       const deps = createDeps();

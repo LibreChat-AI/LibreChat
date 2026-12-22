@@ -102,6 +102,7 @@ const rolePermissionsSchema = new Schema(
       [Permissions.SHARE]: { type: Boolean },
       [Permissions.SHARE_GROUPS]: { type: Boolean },
       [Permissions.SHARE_PUBLIC]: { type: Boolean },
+      [Permissions.SHARE_CHATS]: { type: Boolean },
     },
     [PermissionTypes.AGENT_EVENTS]: {
       [Permissions.USE]: { type: Boolean },

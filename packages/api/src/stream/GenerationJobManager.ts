@@ -58,6 +58,7 @@ import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
 import type { RecoveredSteerPayload } from './SteerRecovery';
 import type { SteerContentView } from './SteeringLifecycle';
+import type { DecisionAuditor } from '~/agents/hitl/audit';
 import type { GenerationJobStore } from '~/app/metrics';
 import type * as t from '~/types';
 import {
@@ -113,7 +114,7 @@ import { synthesizeActivityLabelGapEvents } from '~/agents/activityLabels/wiring
 import { synthesizeReasoningLabelGapEvents } from '~/agents/reasoningLabels';
 import { InMemoryEventTransport } from './implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from './implementations/InMemoryJobStore';
-import { attachAskUserQuestionAnswers, normalizeResumeRunStepIndices } from '~/agents/hitl/resume';
+import { attachResolvedDecisions, normalizeResumeRunStepIndices } from '~/agents/hitl/resume';
 import { ASK_USER_QUESTION_TOOL_NAME } from '~/agents/hitl/askUserQuestionTool';
 import {
   readChunkEmission,
@@ -164,6 +165,7 @@ function resumeUserMessage(job: SerializableJobData): SerializableJobData['userM
 function buildFallbackCreatedEvent(
   streamId: string,
   userMessage: NonNullable<SerializableJobData['userMessage']>,
+  turn: SerializableJobData['createdTurn'],
 ): t.CreatedEvent {
   return {
     created: true,
@@ -173,6 +175,7 @@ function buildFallbackCreatedEvent(
       isCreatedByUser: true,
     },
     streamId,
+    ...(turn && { turn }),
   };
 }
 
@@ -991,6 +994,8 @@ interface RuntimeJobState {
   attachmentsComplete: boolean;
   /** Set once this replica has registered the run's content. */
   contentRegistered?: boolean;
+  /** The latest review pause this replica published for this runtime. */
+  localPausedActionId?: string;
   /** Ordered, non-blocking durable subscriber lifecycle writes. */
   subscriberStateWrite?: Promise<unknown>;
   /** Whether this runtime's local subscriber group is represented durably. */
@@ -1273,6 +1278,7 @@ class GenerationJobManagerClass {
     conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
+    auditDecision?: DecisionAuditor;
   }): void {
     const attempts = streamRuntimeReconcileAttemptsSchema.parse(
       services.maxRuntimeReconcileAttempts,
@@ -1332,7 +1338,7 @@ class GenerationJobManagerClass {
     this.setCompactionRetirement(services.retireCompaction);
     this.recordFixedDrain = services.recordFixedDrain;
     this.bindStaleGenerationHandler();
-    this._approvals = this.createApprovalLifecycle(this.jobStore);
+    this._approvals = this.createApprovalLifecycle(this.jobStore, services.auditDecision);
     this._steering = new SteeringLifecycle(this.jobStore);
     this.eventTransport = services.eventTransport;
     this._isRedis = services.isRedis ?? false;
@@ -1455,8 +1461,12 @@ class GenerationJobManagerClass {
     setGenerationJobsInFlight(store, this.ownedJobs.size);
   }
 
-  private createApprovalLifecycle(store: IJobStoreV2): ApprovalLifecycle {
+  private createApprovalLifecycle(
+    store: IJobStoreV2,
+    auditDecision?: DecisionAuditor,
+  ): ApprovalLifecycle {
     return new ApprovalLifecycle(store, {
+      auditDecision,
       hasProviderDrain: (streamId, createdAt, provider) =>
         this.hasProviderDrainReceipt(streamId, createdAt, provider),
       revokePausedWrites: async (job, epoch) =>
@@ -1468,7 +1478,13 @@ class GenerationJobManagerClass {
           },
           epoch,
         )) ?? false,
-      onPaused: (streamId, createdAt) => this.releaseJobOwnership(streamId, createdAt),
+      onPaused: (streamId, createdAt, actionId) => {
+        this.releaseJobOwnership(streamId, createdAt);
+        const runtime = this.runtimeState.get(streamId);
+        if (runtime?.createdAt === createdAt) {
+          runtime.localPausedActionId = actionId;
+        }
+      },
       onResumed: async (streamId, createdAt, fenced) => {
         this.acquireResumedJobOwnership(streamId, createdAt);
         const runtime = this.runtimeState.get(streamId);
@@ -3587,6 +3603,8 @@ class GenerationJobManagerClass {
         responseCheckpointConfigJSON: jobData.responseCheckpointConfigJSON,
         preview: jobData.preview,
         previewLength: jobData.previewLength,
+        previewActivity: jobData.previewActivity,
+        previewTasks: jobData.previewTasks,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -3640,6 +3658,7 @@ class GenerationJobManagerClass {
         invokedSkills: jobData.invokedSkills,
         activityPhaseSnapshot: jobData.activityPhaseSnapshot,
         compactionSemanticIndex: jobData.compactionSemanticIndex,
+        turnContextPin: jobData.turnContextPin,
         contextMeta: jobData.contextMeta,
         // Surface the owning replica's seal capability so the steer route can
         // honour it instead of probing its own (possibly older) SDK.
@@ -6464,7 +6483,11 @@ class GenerationJobManagerClass {
           logger.debug(
             `[GenerationJobManager] Cross-replica subscribe: emitting created event from metadata for ${streamId}`,
           );
-          const fallbackCreatedEvent = buildFallbackCreatedEvent(streamId, jobData.userMessage);
+          const fallbackCreatedEvent = buildFallbackCreatedEvent(
+            streamId,
+            jobData.userMessage,
+            jobData.createdTurn,
+          );
           for (const replayHandler of runtime.earlyReplayHandlers) {
             replayHandler(fallbackCreatedEvent);
           }
@@ -6905,7 +6928,11 @@ class GenerationJobManagerClass {
             jobData?.createdEventEmitted === true &&
             jobData.userMessage
           ) {
-            const fallbackCreatedEvent = buildFallbackCreatedEvent(streamId, jobData.userMessage);
+            const fallbackCreatedEvent = buildFallbackCreatedEvent(
+              streamId,
+              jobData.userMessage,
+              jobData.createdTurn,
+            );
             for (const replayHandler of runtime.earlyReplayHandlers) {
               replayHandler(fallbackCreatedEvent);
             }
@@ -7496,7 +7523,7 @@ class GenerationJobManagerClass {
         internal?.includeCreated === true &&
         liveJob.createdEventEmitted === true &&
         liveJob.userMessage != null
-          ? buildFallbackCreatedEvent(streamId, liveJob.userMessage)
+          ? buildFallbackCreatedEvent(streamId, liveJob.userMessage, liveJob.createdTurn)
           : undefined;
       if (createdEvent != null) {
         suppressLiveCreated = true;
@@ -7538,15 +7565,19 @@ class GenerationJobManagerClass {
        * content is exact at the count. The copy, the count and the run steps are all local,
        * so the sync frame waits on no further read.
        */
-      if (this._isRedis && resumeState != null && pendingOverflow == null && liveOverflow == null) {
+      const remotePause = this.isRemotePause(liveJob);
+      if (
+        this._isRedis &&
+        !remotePause &&
+        resumeState != null &&
+        pendingOverflow == null &&
+        liveOverflow == null
+      ) {
         const frontier = this.emissionOrdinal;
         const content = this.jobStore.copyHostContent?.(streamId, runtime.createdAt);
         if (content != null) {
           deltaFrontier = new Map([[this.emitterId, frontier]]);
-          resumeState.aggregatedContent = attachAskUserQuestionAnswers(
-            content,
-            liveJob.resolvedAskUserQuestions ?? [],
-          );
+          resumeState.aggregatedContent = attachResolvedDecisions(content, liveJob);
           resumeState.runSteps = this.withBufferedRunSteps(
             streamId,
             runtime.createdAt,
@@ -7588,7 +7619,9 @@ class GenerationJobManagerClass {
       let freshContent: Awaited<ReturnType<IJobStore['getContentParts']>> | undefined;
       const readFreshContent = async (): Promise<unknown[] | undefined> => {
         if (freshContent === undefined) {
-          freshContent = await this.jobStore.getContentParts(streamId, liveJob?.createdAt);
+          freshContent = await (remotePause
+            ? this.jobStore.getContentParts(streamId, liveJob.createdAt, { durableOnly: true })
+            : this.jobStore.getContentParts(streamId, liveJob.createdAt));
         }
         return freshContent?.content;
       };
@@ -7618,7 +7651,11 @@ class GenerationJobManagerClass {
         const [content, freshRunSteps] = await Promise.all([
           readFreshContent(),
           this._isRedis && deltaFrontier == null
-            ? this.jobStore.getRunSteps(streamId, liveJob.createdAt)
+            ? this.jobStore.getRunSteps(
+                streamId,
+                liveJob.createdAt,
+                remotePause ? { durableOnly: true } : undefined,
+              )
             : undefined,
         ]);
         if (options?.signal?.aborted || this.detachSubscriptionDuringShutdown(subscription)) {
@@ -7633,15 +7670,13 @@ class GenerationJobManagerClass {
          */
         if (freshRunSteps != null && freshContent?.frontier != null) {
           deltaFrontier = freshContent.frontier;
-          resumeState.aggregatedContent = attachAskUserQuestionAnswers(
-            freshContent.content,
-            liveJob.resolvedAskUserQuestions ?? [],
-          );
+          resumeState.aggregatedContent = attachResolvedDecisions(freshContent.content, liveJob);
           resumeState.runSteps = this.withBufferedRunSteps(
             streamId,
             runtime.createdAt,
             freshRunSteps,
             freshContent.content,
+            remotePause,
           );
         }
         const freshUnresolved = omitAlreadyAppliedSteers(
@@ -9263,6 +9298,7 @@ class GenerationJobManagerClass {
         // The server put it on the message it emitted; a resumed stream's row needs it too.
         ...(extra.trigger != null && { trigger: extra.trigger }),
       },
+      createdTurn: event.turn,
     };
 
     if (message.conversationId) {
@@ -10319,13 +10355,28 @@ class GenerationJobManagerClass {
     this.clearPreemptIds(runtime, runtime.createdAt, steerIds);
   }
 
+  /** The generation id survives a resume on another replica. Only the exact pause's
+   * publisher can use its local snapshot; any earlier segment of the same job is stale. */
+  private isRemotePause(job: SerializableJobData): boolean {
+    if (!this._isRedis || job.status !== 'requires_action') return false;
+    const runtime = this.runtimeState.get(job.streamId);
+    const action = job.pendingAction?.actionId;
+    return (
+      action == null ||
+      runtime?.createdAt !== job.createdAt ||
+      runtime.localPausedActionId !== action
+    );
+  }
+
   /** Stored run steps under the ones this replica has seen since, indexed against `content`. */
   private withBufferedRunSteps(
     streamId: string,
     createdAt: number,
     runSteps: Agents.RunStep[],
     content: Agents.MessageContentComplex[],
+    durableOnly = false,
   ): Agents.RunStep[] {
+    if (durableOnly) return normalizeResumeRunStepIndices(runSteps, content);
     const bufferState = this.runStepBuffers?.get(streamId);
     const bufferedRunSteps = bufferState?.createdAt === createdAt ? bufferState.steps : [];
     const runStepsById = new Map(runSteps.map((runStep) => [runStep.id, runStep]));
@@ -10411,14 +10462,20 @@ class GenerationJobManagerClass {
 
     options?.onCreatedSnapshot?.(jobData.createdEventEmitted === true);
 
+    const remotePause = this.isRemotePause(jobData);
+
     /** Independent reads (streamId-only): parallel to collapse 3 Redis round trips into 1.
      *  Safe despite readCachedGraph's cache-drop side effect — each call catches its own
      *  unusable-graph throw and falls back to reconstruction, so ordering cannot change the result. */
     const [result, runSteps, queuedSteers, claimedSteers] = await Promise.all([
       this.jobStore.getContentParts(streamId, jobData.createdAt, {
-        durableOnly: options?.durableOnly === true || unresolvedOverflowValidation,
+        durableOnly: options?.durableOnly === true || unresolvedOverflowValidation || remotePause,
       }),
-      this.jobStore.getRunSteps(streamId, jobData.createdAt),
+      this.jobStore.getRunSteps(
+        streamId,
+        jobData.createdAt,
+        remotePause ? { durableOnly: true } : undefined,
+      ),
       this.jobStore.peekSteers(streamId, jobData.createdAt),
       this.jobStore.peekClaimedSteers(streamId, jobData.createdAt),
     ]);
@@ -10476,6 +10533,7 @@ class GenerationJobManagerClass {
       jobData.createdAt,
       runSteps,
       reconstructedContent,
+      remotePause,
     );
     let titleEvent: t.ResumeState['titleEvent'];
     if (jobData.titleEvent) {
@@ -10534,13 +10592,10 @@ class GenerationJobManagerClass {
     ) {
       return null;
     }
-    /** Redis reconstruction has no completion event for ask_user_question.
-     * Apply the answer stamps from the generation-fenced job read so reload,
+    /** Redis reconstruction has no completion event for ask_user_question or an approval.
+     * Apply their stamps from the generation-fenced job read so reload,
      * status, resume, and abort all expose the same authoritative content. */
-    const aggregatedContent = attachAskUserQuestionAnswers(
-      reconstructedContent,
-      verifiedJob.resolvedAskUserQuestions ?? [],
-    );
+    const aggregatedContent = attachResolvedDecisions(reconstructedContent, verifiedJob);
 
     logger.debug(`[GenerationJobManager] getResumeState:`, {
       streamId,

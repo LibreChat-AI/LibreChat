@@ -6,6 +6,8 @@ const mockCreateRun = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   createRun: (...args) => mockCreateRun(...args),
+  createRunLoop: (graph) =>
+    jest.requireActual('@librechat/api').createRunLoop(graph, { createRun: mockCreateRun }),
 }));
 jest.mock('~/config', () => ({
   ...jest.requireActual('~/config'),

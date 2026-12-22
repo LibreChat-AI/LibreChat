@@ -14,6 +14,7 @@ import type { MeterSegment } from '@librechat/client';
 import type { CurrencyConfig, TokenUsageView } from '../../../core/usage';
 import {
   groupToolTokens,
+  hasKnownCost,
   formatTokens,
   formatCost,
   normalizeTokenCount,
@@ -105,6 +106,7 @@ function Row({
 export interface BreakdownProps {
   view: TokenUsageView;
   showCost: boolean;
+  isSubmitting?: boolean;
   currency?: CurrencyConfig;
   langfuseSessionUrl?: string;
   /** The host owns the disclosure preference so it survives remounts. */
@@ -115,6 +117,7 @@ export interface BreakdownProps {
 export default function Breakdown({
   view,
   showCost,
+  isSubmitting = view.turnInProgress,
   currency,
   langfuseSessionUrl,
   expanded,
@@ -131,7 +134,15 @@ export default function Breakdown({
   if (typeof view.percent === 'number' && Number.isFinite(view.percent)) {
     percent = Math.min(Math.max(view.percent, 0), 100);
   }
-  const { snapshot, snapshotActive, branchUsage, hasUsage } = view;
+  const { snapshot, snapshotActive, branchUsage, lastTurnUsage, hasUsage } = view;
+  const responseCost =
+    showCost && !isSubmitting && lastTurnUsage?.costKnown && hasKnownCost(lastTurnUsage.cost)
+      ? lastTurnUsage.cost
+      : undefined;
+  const branchCost =
+    showCost && hasUsage && branchUsage.costKnown && hasKnownCost(view.branchCost)
+      ? view.branchCost
+      : undefined;
 
   const breakdown = snapshotActive ? snapshot?.breakdown : undefined;
   const instructionTokens = normalizeTokenCount(
@@ -505,10 +516,24 @@ export default function Breakdown({
                   data-testid="context-breakdown-toggle"
                 >
                   {localize('com_ui_context_conversation_usage')}
-                  {showCost && branchUsage.costKnown && Number.isFinite(view.branchCost) && (
-                    <span className="ms-auto tabular-nums" data-testid="usage-cost">
-                      <span className="sr-only">{localize('com_ui_context_cost')}: </span>
-                      {formatCost(view.branchCost, currency)}
+                  {(responseCost != null || branchCost != null) && (
+                    <span className="ms-auto grid gap-1 tabular-nums">
+                      {responseCost != null && (
+                        <span className="flex justify-between gap-3">
+                          <span className="text-text-secondary">
+                            {localize('com_ui_context_cost_response')}
+                          </span>
+                          <span>{formatCost(responseCost, currency)}</span>
+                        </span>
+                      )}
+                      {branchCost != null && (
+                        <span className="flex justify-between gap-3" data-testid="usage-cost">
+                          <span className="text-text-secondary">
+                            {localize('com_ui_context_cost_so_far')}
+                          </span>
+                          <span>{formatCost(branchCost, currency)}</span>
+                        </span>
+                      )}
                     </span>
                   )}
                   <ChevronDown

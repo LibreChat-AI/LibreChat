@@ -89,6 +89,6 @@ test.describe('plural labels', () => {
     await expect(page.getByText(/com_ui_feedback_tag/)).toHaveCount(0);
 
     await other.click();
-    await expect(page.getByRole('dialog', { name: 'Provide additional feedback' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Feedback' })).toBeVisible();
   });
 });

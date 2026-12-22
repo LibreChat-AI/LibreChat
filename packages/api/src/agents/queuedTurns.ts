@@ -35,6 +35,7 @@ import { withDetachedTelemetry } from '~/protection/detached';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { acceptsSessionCeiling } from './sessions/budget';
 import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
+import { isShutdownInProgress } from '~/app/shutdown';
 import { toEphemeralRequest } from './ephemeral';
 import { getSafeErrorMetadata } from '~/utils';
 
@@ -195,7 +196,9 @@ export interface AgentQueuedTurnExecutionAdmission {
   generationCreatedAt: number;
 }
 
-function parseQueuedTurnAdmissionSource(raw: unknown): AgentContinuationAdmissionSource | null {
+export function parseQueuedTurnAdmissionSource(
+  raw: unknown,
+): AgentContinuationAdmissionSource | null {
   if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
   }
@@ -854,6 +857,11 @@ function createAgentQueuedTurnResolver({
     }
     const effectivePredecessorCreatedAt = admission.turn.admissionEffectivePredecessorCreatedAt;
     const lineagePredecessorId = admission.turn.admissionLineagePredecessorId;
+    // An agent's permission to send text does not choose the recipient's workspace mode.
+    const codeApprovalMode =
+      claim.sessionTarget != null
+        ? (conversation.codeApprovalMode ?? 'ask')
+        : claim.codeApprovalMode;
 
     return {
       status: 'ready',
@@ -865,7 +873,7 @@ function createAgentQueuedTurnResolver({
       ...(claim.files != null && { files: claim.files }),
       ...(claim.quotes != null && { quotes: claim.quotes }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
-      ...(claim.codeApprovalMode != null && { codeApprovalMode: claim.codeApprovalMode }),
+      ...(codeApprovalMode != null && { codeApprovalMode }),
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
       ...(claim.sessionTarget && { sessionRecipient: true as const }),
@@ -1295,7 +1303,7 @@ function createAgentQueuedTurnScheduler({
       if (initialization != null) {
         return initialization;
       }
-      if (stopped) {
+      if (stopped || isShutdownInProgress()) {
         return Promise.resolve();
       }
       if (options.admissionUnconfirmedAfterMinutes != null) {
@@ -1318,12 +1326,12 @@ function createAgentQueuedTurnScheduler({
           }, 'queue'),
         });
         await runAsSystem(() => methods.ensureAgentQueuedTurnIndexes());
-        if (!stopped) {
+        if (!stopped && !isShutdownInProgress()) {
           await loop.start();
         }
       })();
       initialization = next.catch((error: unknown) => {
-        if (!stopped) {
+        if (!stopped && !isShutdownInProgress()) {
           initialization = undefined;
           loop = undefined;
         }

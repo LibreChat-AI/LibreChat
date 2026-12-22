@@ -52,7 +52,10 @@ export function areConversationListItemFieldsEqual(
        the row asks for a pull request, so it has to reach the render. */
     prevConversation.codeDecisionListed === nextConversation.codeDecisionListed &&
     prevConversation.codeEnvironmentMode === nextConversation.codeEnvironmentMode &&
-    prevConversation.codeWorkspaces?.length === nextConversation.codeWorkspaces?.length
+    prevConversation.codeWorkspaces?.length === nextConversation.codeWorkspaces?.length &&
+    /* The Slack mark is stamped without touching `updatedAt`. */
+    prevConversation.channel?.channelId === nextConversation.channel?.channelId &&
+    prevConversation.channel?.name === nextConversation.channel?.name
   );
 }
 

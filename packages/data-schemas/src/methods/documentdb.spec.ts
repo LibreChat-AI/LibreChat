@@ -937,6 +937,14 @@ describe('Amazon DocumentDB compatibility', () => {
     expect(agentSource ? findCorrelatedLookups(agentSource) : []).toEqual([]);
   });
 
+  it('keeps response artifact catalog reads in the DocumentDB-compatible form', () => {
+    const artifactSource = parsedSources.find(
+      (source) => source.fileName === 'packages/data-schemas/src/methods/artifacts.ts',
+    );
+    expect(artifactSource).toBeDefined();
+    expect(artifactSource ? findCorrelatedLookups(artifactSource) : []).toEqual([]);
+  });
+
   it('flags a correlated $lookup let/pipeline form', () => {
     const incompatible = parse(
       'fixture.ts',

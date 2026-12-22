@@ -30,6 +30,8 @@ const getSkillQueryKeys = (): readonly QueryKeys[] => [
   QueryKeys.skill,
   QueryKeys.skillFiles,
   QueryKeys.skillFileContent,
+  QueryKeys.skillRevisions,
+  QueryKeys.skillSuggestions,
   QueryKeys.skillTree,
   QueryKeys.skillNodeContent,
 ];

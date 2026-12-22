@@ -1552,6 +1552,54 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
   });
 
+  it.each([
+    ['a schedule', { scheduleId: 'schedule-1', scheduledFor: '2026-08-17T12:00:00.000Z' }],
+    ['an event', { agentEventInvocationKey: 'trigger_event_delivery' }],
+  ])('takes nothing from the paused run of %s when the balance refuses', async (_run, metadata) => {
+    const { createAgentRunBalance } = jest.requireActual('@librechat/api');
+    const { negotiateExistingGenerationProtocol } = require('../protocol');
+    const reserveBalance = jest.fn().mockResolvedValue(null);
+    const balance = createAgentRunBalance({
+      getMultiplier: () => 1,
+      reserveBalance,
+      renewBalanceReservation: jest.fn(),
+      takeBalanceReservation: jest.fn(),
+      releaseBalanceReservation: jest.fn(),
+      logViolation: jest.fn(),
+    });
+    requestConfigOverrides = { balance: { enabled: true } };
+    mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob({ metadata }));
+    app.post(
+      '/resume',
+      balance.admitResume({
+        jobs: mockGenerationJobManager,
+        getProtocol: negotiateExistingGenerationProtocol,
+        resume: (req, res, next) =>
+          ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
+      }),
+    );
+
+    const res = await request(app).post('/resume').send(approveBody());
+
+    expect(res.status).toBe(429);
+    expect(res.body).toEqual({ code: 'token_balance', generationProtocolVersion: 1 });
+    expect(reserveBalance).toHaveBeenCalled();
+    for (const taken of [
+      mockIsScheduleLive,
+      mockClaimScheduleResume,
+      mockRecordScheduleOutcome,
+      mockClaimAgentEventActorSuspension,
+      mockAcquireEventChildGenerationLease,
+      mockCheckAndIncrementPendingRequest,
+      mockGenerationJobManager.approvals.resolve,
+      mockGenerationJobManager.expireApproval,
+      mockGenerationJobManager.abortJob,
+      mockInitializeClient,
+    ]) {
+      expect(taken).not.toHaveBeenCalled();
+    }
+  });
+
   describe('scheduled occurrence lifecycle', () => {
     const scheduledFor = '2026-08-17T12:00:00.000Z';
     const makeScheduledJob = () =>

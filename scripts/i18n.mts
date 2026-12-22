@@ -38,6 +38,20 @@ export function referencedTranslations<T>(
   return picked;
 }
 
+/**
+ * Whether a key belongs to a family `keys` still carries, as its base or any plural form of it.
+ * Locales write the forms their grammar needs (`_few`, `_many`) where English has only `_one` and
+ * `_other`, so a locale key stays current exactly while English has its base in some form.
+ */
+export function familyIn(keys: Iterable<string>): (key: string) => boolean {
+  const bases = new Set<string>();
+  for (const key of keys) {
+    bases.add(key);
+    bases.add(key.replace(PLURAL_SUFFIX, ''));
+  }
+  return (key) => bases.has(key.replace(PLURAL_SUFFIX, ''));
+}
+
 /** Whether a key named in source has copy: its own, or the plural forms i18next picks from. */
 export function hasTranslation(
   key: string,

@@ -3,7 +3,7 @@ import { v4 } from 'uuid';
 import debounce from 'lodash/debounce';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { useSetRecoilState, useRecoilCallback } from 'recoil';
+import { useRecoilValue, useSetRecoilState, useRecoilCallback } from 'recoil';
 import {
   megabyte,
   QueryKeys,
@@ -69,6 +69,8 @@ export type FileHandlingState = {
   setFiles: FileSetter;
   setFilesLoading?: React.Dispatch<React.SetStateAction<boolean>>;
   conversation?: TConversation | null;
+  /** Whether Run Code is toggled on for an ephemeral conversation. */
+  executeCode?: boolean;
 };
 
 type ProcessedUpload = {
@@ -106,6 +108,14 @@ export type UploadLifecycleCallbacks = {
   onAbort?: (fileId: string) => void;
 };
 
+const UPLOAD_WARNING_KEYS: Readonly<Record<string, TranslationKeys>> = {
+  com_ui_files_extraction_empty: 'com_ui_files_extraction_empty',
+  com_ui_files_extraction_failed: 'com_ui_files_extraction_failed',
+  com_ui_files_extraction_parser_limit: 'com_ui_files_extraction_parser_limit',
+  com_ui_files_extraction_policy: 'com_ui_files_extraction_policy',
+  com_ui_files_extraction_storage_limit: 'com_ui_files_extraction_storage_limit',
+};
+
 const noop = () => {};
 type UploadRecovery = UploadLifecycleCallbacks & {
   status: 'staged' | 'uploading' | 'settled' | 'canceled';
@@ -116,6 +126,8 @@ type UploadRecovery = UploadLifecycleCallbacks & {
   composerIndex?: number;
   preserveOnError?: boolean;
   onFileSearchSuccess?: () => void;
+  /** A chip from `holdFiles` whose file has not arrived yet. */
+  held?: boolean;
 };
 const uploadErrorCallbacks = new Map<string, UploadRecovery>();
 const canceledUploadBodies = new WeakSet<FormData>();
@@ -247,6 +259,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const queryClient = useQueryClient();
   const { showToast } = useToastContext();
   const [errors, setErrors] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const startUploadWarning = useDelayedUploadToast();
   const { files, setFiles, conversation, index = 0 } = fileState;
   const owner = useMemo(
@@ -300,6 +313,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   );
   const { isTemporary } = useChatSettings();
   const pushError = (message: string) => setErrors((prevErrors) => [...prevErrors, message]);
+  const pushWarning = (message: string) =>
+    setWarnings((prevWarnings) => [...prevWarnings, message]);
   const setError: FileErrorReporter = (key, values) => pushError(localize(key, values));
 
   /** Names the files left out of a batch that is otherwise still uploading. Callers report a batch
@@ -390,6 +405,28 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
 
   const debouncedDisplayToast = useMemo(() => debounce(displayToast, 250), [displayToast]);
 
+  const displayWarnings = useCallback(() => {
+    const unique = Array.from(new Set(warnings));
+    if (unique.length > 1) {
+      const warningList = unique.map((w, i) => `${i > 0 ? '• ' : ''}${w}\n`).join('');
+      showToast({
+        message: warningList,
+        status: 'warning',
+        duration: Infinity,
+      });
+    } else if (unique.length === 1) {
+      showToast({
+        message: unique[0],
+        status: 'warning',
+        duration: Infinity,
+      });
+    }
+
+    setWarnings([]);
+  }, [warnings, showToast]);
+
+  const debouncedDisplayWarnings = useMemo(() => debounce(displayWarnings, 250), [displayWarnings]);
+
   useEffect(() => {
     if (errors.length > 0) {
       debouncedDisplayToast();
@@ -397,6 +434,14 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
 
     return () => debouncedDisplayToast.cancel();
   }, [errors, debouncedDisplayToast]);
+
+  useEffect(() => {
+    if (warnings.length > 0) {
+      debouncedDisplayWarnings();
+    }
+
+    return () => debouncedDisplayWarnings.cancel();
+  }, [warnings, debouncedDisplayWarnings]);
 
   const uploadFile = useUploadFileMutation(
     {
@@ -455,6 +500,13 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           false,
           recovery.isCurrent,
         );
+        if (data.warning) {
+          const uploadedFile = body.get('file');
+          const filename =
+            data.filename || (uploadedFile instanceof File ? uploadedFile.name : '') || 'File';
+          const warningKey = UPLOAD_WARNING_KEYS[data.warning];
+          pushWarning(warningKey ? localize(warningKey, { 0: filename }) : data.warning);
+        }
       },
       onError: (_error, body) => {
         const error = _error as TError | undefined;
@@ -645,6 +697,17 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     if (conversation?.agent_id != null && formData.get('agent_id') == null) {
       formData.append('agent_id', conversation.agent_id);
     }
+    const targetAgentId = agent_id || conversation?.agent_id;
+    const isSavedAgent =
+      targetAgentId != null && targetAgentId !== '' && !isEphemeralAgentId(targetAgentId);
+    if (
+      isConversationUpload &&
+      !isSavedAgent &&
+      extendedFile.tool_resource == null &&
+      fileState.executeCode === true
+    ) {
+      formData.append('execute_code', 'true');
+    }
     uploadWithRecovery(formData, extendedFile, uploadLifecycle);
   };
 
@@ -713,13 +776,19 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
      * upload's validation tallies. All other callers validate against the complete file map. */
     const filesForValidation = (() => {
       const replacesFileId = uploadLifecycle?.replacesFileId;
-      const stagedPasteId =
-        uploadLifecycle?.pastedText != null ? uploadLifecycle.fileId : undefined;
-      if (!replacesFileId && !stagedPasteId) {
+      /** A staged paste or a held chip (`holdFiles`) already shows this file under its id. */
+      const stagedId = uploadLifecycle?.fileId;
+      /** Chips whose files are still on the way may yet be refused, so they take no share of the
+       * count or size limits until their own file arrives and is checked. */
+      const heldIds = Array.from(existingFiles.keys()).filter(
+        (key) => uploadErrorCallbacks.get(key)?.held === true,
+      );
+      if (!replacesFileId && !stagedId && heldIds.length === 0) {
         return existingFiles;
       }
       const withoutSource = new Map(existingFiles);
-      if (stagedPasteId) withoutSource.delete(stagedPasteId);
+      if (stagedId) withoutSource.delete(stagedId);
+      for (const key of heldIds) withoutSource.delete(key);
       if (!replacesFileId) return withoutSource;
       for (const [key, existingFile] of existingFiles) {
         if (
@@ -1111,7 +1180,12 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         ? { ...lifecycle, status: 'staged', composerIndex: index }
         : undefined;
     if (assignedFileId && assignedRecovery) {
-      if (uploadErrorCallbacks.has(assignedFileId)) {
+      const previous = uploadErrorCallbacks.get(assignedFileId);
+      if (previous?.held === true) {
+        /** A held chip's X keeps removing it while its file waits for the queue and config;
+         * processing replaces this disposal once it stages the file. */
+        assignedRecovery.dispose = previous.dispose;
+      } else if (previous) {
         clearUploadRecovery(assignedFileId);
       }
       uploadErrorCallbacks.set(assignedFileId, assignedRecovery);
@@ -1178,6 +1252,58 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     }
   };
 
+  /** Shows a chip for each file whose bytes are still on the way, such as a SharePoint download,
+   * held like an upload in flight: Send waits for it and its X removes it. `attach` uploads the
+   * fetched file under the chip's id, so the chip keeps its place, and resolves false when the
+   * chip was removed first or the file was refused; `drop` removes a chip whose file never came. */
+  const holdFiles = (pending: Pick<ExtendedFile, 'filename' | 'type' | 'size'>[]) =>
+    pending.map((entry) => {
+      const file_id = v4();
+      const recovery: UploadRecovery = { status: 'staged', composerIndex: index, held: true };
+      const release = () =>
+        deleteFileById(file_id, (current) => {
+          const held = current.get(file_id);
+          return held != null && held.file == null;
+        });
+      recovery.dispose = () => {
+        recovery.dispose = undefined;
+        release();
+      };
+      uploadErrorCallbacks.set(file_id, recovery);
+      addFile({ ...entry, file_id, progress: 0 });
+      const take = () => {
+        if (uploadErrorCallbacks.get(file_id) !== recovery) return false;
+        uploadErrorCallbacks.delete(file_id);
+        return true;
+      };
+      return {
+        attach: async (
+          file: File,
+          toolResource?: string,
+          lifecycle?: UploadLifecycleCallbacks,
+        ): Promise<boolean> => {
+          /** `handleFiles` takes the chip over from this held recovery. */
+          if (uploadErrorCallbacks.get(file_id) !== recovery) return false;
+          try {
+            const accepted = await handleFiles([file], toolResource, {
+              ...lifecycle,
+              fileId: file_id,
+            });
+            if (!accepted) release();
+            return accepted;
+          } catch (error) {
+            take();
+            release();
+            throw error;
+          }
+        },
+        drop: () => {
+          take();
+          release();
+        },
+      };
+    });
+
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>, _toolResource?: string) => {
     event.stopPropagation();
     if (event.target.files) {
@@ -1201,6 +1327,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   return {
     handleFileChange,
     handleFiles,
+    holdFiles,
     captureUploadLifecycle,
     abortUpload,
     setFiles,
@@ -1215,6 +1342,9 @@ export const useFileHandlingNoChatContext = (
 
 const useFileHandling = (params?: UseFileHandling) => {
   const { files, setFiles, setFilesLoading, conversation, index } = useChatContext();
+  const ephemeralAgent = useRecoilValue(
+    ephemeralAgentByConvoId(conversation?.conversationId ?? Constants.NEW_CONVO),
+  );
 
   return useFileHandlingCore(params, {
     index,
@@ -1222,6 +1352,7 @@ const useFileHandling = (params?: UseFileHandling) => {
     setFiles,
     conversation,
     setFilesLoading,
+    executeCode: ephemeralAgent?.[EToolResources.execute_code] === true,
   });
 };
 

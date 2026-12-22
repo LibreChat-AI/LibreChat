@@ -2,14 +2,17 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { SlackWorkspaceStorage } from './slackWorkspace';
 import {
+  SLACK_APP_OWNER_PARTITION,
   createSlackWorkspaceModel,
   createSlackInstallModel,
   createSlackInstallGenerationModel,
 } from '~/models/slackWorkspace';
+import { migrateSlackWorkspaceAppIndex } from '~/migrations/slackWorkspaceIndexes';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
 import { closeResponseScopes } from './responseScope';
+import { eraseLateConnections } from './channelLate';
 
 jest.mock('~/config/winston', () => ({
   debug: jest.fn(),
@@ -503,63 +506,194 @@ describe('organization-owned Slack workspaces', () => {
     expect(await scoped('org-a', () => store.read(workspace.workspaceId))).toBeNull();
   });
 
-  it.each([
-    ['org-a', 'org-a'],
-    ['org-a', 'org-b'],
-  ])(
-    'allows one active workspace per app across concurrent %s and %s callbacks',
-    async (firstTenant, secondTenant) => {
-      await Promise.all([
-        scoped(firstTenant, () => start('single-app-first')),
-        scoped(secondTenant, () => start('single-app-second')),
-      ]);
-      const outcomes = await Promise.all([
-        scoped(firstTenant, () => finish('single-app-first', 'TFIRST')),
-        scoped(secondTenant, () => finish('single-app-second', 'TSECOND')),
-      ]);
-      expect(outcomes.filter((result) => result.ok)).toHaveLength(1);
-      expect(outcomes.find((result) => !result.ok)).toEqual({
-        ok: false,
-        code: 'workspace_in_use',
-      });
-      const active = await runAsSystem(() =>
-        createSlackWorkspaceModel(db).find({ appId: 'A123', status: 'active' }).lean(),
-      );
-      expect(active).toHaveLength(1);
-      expect(await scoped(firstTenant, () => store.appInUse('A123'))).toBe(true);
-      expect(await scoped(firstTenant, () => store.appInUse('A123', active[0].workspaceId))).toBe(
-        false,
-      );
-    },
-  );
-
-  it('requires disconnect before moving an app and retains the retired workspace', async () => {
+  it('allows multiple active workspaces for one app within the same tenant, and enforces single-tenant ownership across tenants', async () => {
     await scoped('org-a', async () => {
-      await start('first-team');
-      const first = await finish('first-team', 'TFIRST');
-      if (!first.ok) throw new Error('Test install failed');
-      await start('wrong-team');
-      expect(await finish('wrong-team', 'TSECOND')).toEqual({
+      await start('same-tenant-first');
+      const first = await finish('same-tenant-first', 'TFIRST');
+      expect(first.ok).toBe(true);
+      expect(await store.appInUse('A123')).toBe(false);
+      await start('same-tenant-second');
+      const second = await finish('same-tenant-second', 'TSECOND', 'second-ciphertext');
+      expect(second.ok).toBe(true);
+      expect((await store.list()).workspaces).toHaveLength(2);
+    });
+    expect(await scoped('org-b', () => store.appInUse('A123'))).toBe(true);
+    await scoped('org-b', async () => {
+      await start('foreign-third');
+      expect(await finish('foreign-third', 'TTHIRD')).toEqual({
         ok: false,
         code: 'workspace_in_use',
       });
+    });
+    const own = (await scoped('org-a', () => store.list())).workspaces;
+    await scoped('org-a', () => store.disconnect(own[0].workspaceId));
+    expect(await scoped('org-b', () => store.appInUse('A123'))).toBe(true);
+    await scoped('org-a', () => store.disconnect(own[1].workspaceId));
+    expect(await scoped('org-b', () => store.appInUse('A123'))).toBe(false);
+    await scoped('org-b', async () => {
+      await start('foreign-after-disconnect');
+      expect((await finish('foreign-after-disconnect', 'TTHIRD')).ok).toBe(true);
+    });
+  });
+
+  it('allows one active tenant owner per app across concurrent cross-tenant callbacks', async () => {
+    await Promise.all([
+      scoped('org-a', () => start('single-app-first')),
+      scoped('org-b', () => start('single-app-second')),
+    ]);
+    const outcomes = await Promise.all([
+      scoped('org-a', () => finish('single-app-first', 'TFIRST')),
+      scoped('org-b', () => finish('single-app-second', 'TSECOND')),
+    ]);
+    expect(outcomes.filter((result) => result.ok)).toHaveLength(1);
+    expect(outcomes.find((result) => !result.ok)).toEqual({
+      ok: false,
+      code: 'workspace_in_use',
+    });
+    const active = await runAsSystem(() =>
+      createSlackWorkspaceModel(db).find({ appId: 'A123', status: 'active' }).lean(),
+    );
+    expect(active).toHaveLength(1);
+    const winner = active[0].tenantId!;
+    const loser = winner === 'org-a' ? 'org-b' : 'org-a';
+    expect(await scoped(winner, () => store.appInUse('A123'))).toBe(false);
+    expect(await scoped(loser, () => store.appInUse('A123'))).toBe(true);
+  });
+
+  it('keeps legacy slack_active_app intact until migrated, rejects team swaps on reconnect, and unlocks multi-workspace after migration', async () => {
+    const model = createSlackWorkspaceModel(db);
+    // Simulate a database upgraded from the legacy 1-workspace-per-app unique index.
+    await model.collection.createIndex(
+      { appId: 1 },
+      { unique: true, partialFilterExpression: { status: 'active' }, name: 'slack_active_app' },
+    );
+    const freshStore = createSlackWorkspaceStorage(db);
+    await scoped('org-a', async () => {
+      await freshStore.startInstall({
+        stateHash: 'legacy-first',
+        userId: '000000000000000000000001',
+        appId: 'A123',
+        clientId: '123.456',
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      const claim1 = await freshStore.claimInstall(
+        'legacy-first',
+        '000000000000000000000001',
+        new Date(),
+      );
+      const first = await freshStore.completeInstall(
+        'legacy-first',
+        claim1!.callbackId,
+        {
+          appId: 'A123',
+          teamId: 'TFIRST',
+          teamName: 'First',
+          botUserId: 'U1',
+          scopes: ['chat:write'],
+          encryptedBotToken: 'enc-1',
+        },
+        new Date(),
+      );
+      if (!first.ok) throw new Error('Test install failed');
+      expect(await model.collection.indexExists('slack_active_app')).toBe(true);
+      await freshStore.startInstall({
+        stateHash: 'reconnect-wrong-team',
+        userId: '000000000000000000000001',
+        appId: 'A123',
+        clientId: '123.456',
+        expiresAt: new Date(Date.now() + 60_000),
+        workspaceId: first.workspace.workspaceId,
+        workspaceRevision: first.workspace.revision,
+      });
+      const claimSwap = await freshStore.claimInstall(
+        'reconnect-wrong-team',
+        '000000000000000000000001',
+        new Date(),
+      );
+      expect(
+        await freshStore.completeInstall(
+          'reconnect-wrong-team',
+          claimSwap!.callbackId,
+          {
+            appId: 'A123',
+            teamId: 'TSECOND',
+            teamName: 'Second',
+            botUserId: 'U2',
+            scopes: ['chat:write'],
+            encryptedBotToken: 'enc-2',
+          },
+          new Date(),
+        ),
+      ).toEqual({ ok: false, code: 'workspace_changed' });
       await start('same-team-refresh');
       const refreshed = await finish('same-team-refresh', 'TFIRST', 'refreshed-ciphertext');
       expect(refreshed.ok).toBe(true);
       expect((await store.read(first.workspace.workspaceId))?.encryptedBotToken).toBe(
         'refreshed-ciphertext',
       );
-      await store.disconnect(first.workspace.workspaceId);
-      expect(await store.appInUse('A123')).toBe(false);
-      await start('new-team');
-      const moved = await finish('new-team', 'TSECOND');
-      expect(moved.ok).toBe(true);
+      // Before migration, a second workspace for the same tenant fails closed without disturbing the first.
+      await start('second-before-migration');
+      expect(await finish('second-before-migration', 'TSECOND', 'second-ciphertext')).toEqual({
+        ok: false,
+        code: 'workspace_in_use',
+      });
+      expect((await store.list()).workspaces).toHaveLength(1);
+    });
+    await migrateSlackWorkspaceAppIndex(db.connection);
+    expect(await model.collection.indexExists('slack_active_app')).toBe(false);
+    await scoped('org-a', async () => {
+      await start('second-after-migration');
+      const second = await finish('second-after-migration', 'TSECOND', 'second-ciphertext');
+      expect(second.ok).toBe(true);
       const workspaces = (await store.list()).workspaces;
       expect(workspaces).toHaveLength(2);
-      expect(workspaces.find((workspace) => workspace.teamId === 'TFIRST')?.status).toBe(
-        'disconnected',
+      expect(workspaces.every((workspace) => workspace.status === 'active')).toBe(true);
+    });
+  });
+
+  it('fences older-release writers from another tenant during mixed-version activation', async () => {
+    const workspaces = createSlackWorkspaceModel(db);
+    const generations = createSlackInstallGenerationModel(db);
+    const foreignFlow = await scoped('org-b', () => start('older-writer-flow'));
+    // Simulate an older-release replica that already passed its active-workspace check and wrote
+    // a disconnected claim row before pausing ahead of its final activation update.
+    await runAsSystem(async () => {
+      await workspaces.create({
+        tenantId: 'org-b',
+        workspaceId: 'ws-older-claim',
+        appId: 'A123',
+        teamId: 'TFOREIGN',
+        teamName: 'Foreign',
+        botUserId: 'UFOREIGN',
+        scopes,
+        status: 'disconnected',
+        revision: 'older-claim-rev',
+        installOrder: foreignFlow.installOrder,
+        managers: { revision: 'older-claim-rev', userIds: [] },
+        unchecked: true,
+      });
+    });
+    await scoped('org-a', async () => {
+      await start('new-writer-flow');
+      expect((await finish('new-writer-flow', 'TOWN')).ok).toBe(true);
+    });
+    await runAsSystem(async () => {
+      const foreignGen = await generations.findOne({ partition: 'org-b', appId: 'A123' }).lean();
+      expect(foreignGen?.revision).not.toBe(foreignFlow.generation);
+      const olderAttempt = await workspaces.findOneAndUpdate(
+        {
+          appId: 'A123',
+          teamId: 'TFOREIGN',
+          workspaceId: 'ws-older-claim',
+          revision: 'older-claim-rev',
+          status: 'disconnected',
+        },
+        { $set: { status: 'active', encryptedBotToken: 'stale-token' } },
       );
-      expect(workspaces.find((workspace) => workspace.teamId === 'TSECOND')?.status).toBe('active');
+      expect(olderAttempt).toBeNull();
+      const active = await workspaces.find({ appId: 'A123', status: 'active' }).lean();
+      expect(active).toHaveLength(1);
+      expect(active[0].tenantId).toBe('org-a');
     });
   });
 
@@ -661,5 +795,40 @@ describe('organization-owned Slack workspaces', () => {
     expect(route).not.toHaveProperty('encryptedBotToken');
     const raw = await runAsSystem(async () => createSlackWorkspaceModel(db).findOne({}).lean());
     expect(raw).not.toHaveProperty('encryptedBotToken');
+  });
+
+  it('preserves live owner claims during cleanup and sweeps expired abandoned claims', async () => {
+    const generations = createSlackInstallGenerationModel(db);
+    await runAsSystem(async () => {
+      await generations.create({
+        partition: SLACK_APP_OWNER_PARTITION,
+        appId: 'A123',
+        ownerTenant: 'org-a',
+        revision: 'live-rev',
+        writes: 1,
+        unchecked: true,
+        claimExpiresAt: new Date(Date.now() + 30_000),
+      });
+      expect(await eraseLateConnections(db, 10)).toBe(false);
+      expect(
+        await generations.findOne({ partition: SLACK_APP_OWNER_PARTITION, appId: 'A123' }).lean(),
+      ).toMatchObject({ ownerTenant: 'org-a', revision: 'live-rev', unchecked: true });
+    });
+    expect(await scoped('org-b', () => store.appInUse('A123'))).toBe(true);
+    await runAsSystem(async () => {
+      await generations.updateOne(
+        { partition: SLACK_APP_OWNER_PARTITION, appId: 'A123' },
+        { $set: { claimExpiresAt: new Date(Date.now() - 1000) } },
+      );
+      expect(await eraseLateConnections(db, 10)).toBe(false);
+      expect(
+        await generations.findOne({ partition: SLACK_APP_OWNER_PARTITION, appId: 'A123' }).lean(),
+      ).toBeNull();
+    });
+    expect(await scoped('org-b', () => store.appInUse('A123'))).toBe(false);
+    await scoped('org-b', async () => {
+      await start('after-expired-claim');
+      expect((await finish('after-expired-claim', 'TSECOND')).ok).toBe(true);
+    });
   });
 });

@@ -228,10 +228,9 @@ describe('what a reply is still writing', () => {
     expect(store.get(exhibitAtom)).toBeNull();
   });
 
-  it('is not previewed where it may not open or there is no preview of its kind', () => {
+  it('is not previewed where it may not open or its kind is not known yet', () => {
     follow('one', {}, false);
     follow('two', { kind: undefined });
-    follow('three', { kind: 'react' });
     store.set(sideChatRequestAtom, {});
     follow('four');
     store.set(sideChatRequestAtom, null);

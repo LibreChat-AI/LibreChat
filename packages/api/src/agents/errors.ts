@@ -10,7 +10,6 @@ import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
-import { isOutputTruncationError } from './truncation';
 import { getRunRefusal } from '~/stream/admission';
 
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
@@ -22,20 +21,6 @@ export class AgentModelPolicyError extends Error {
 
   constructor() {
     super('The configured agent model is unavailable for this request.');
-  }
-}
-
-/** An API run refused because its agent shares files with its subagents, which needs a file host
- *  that only the web chat provides. */
-export class AgentFileSharingError extends Error {
-  readonly status = 400;
-  readonly code = 'file_sharing_unsupported';
-
-  constructor() {
-    super(
-      'This agent shares files with its subagents, which this API does not support. Turn off file sharing for its subagents to use it here.',
-    );
-    this.name = 'AgentFileSharingError';
   }
 }
 
@@ -66,6 +51,24 @@ export class AgentNotFoundError extends Error {
   }
 }
 
+/**
+ * A current-turn spreadsheet was uploaded for Code Interpreter without extracted text,
+ * and Run Code is disabled so its contents cannot be sent to the model.
+ */
+export class CodeInterpreterSpreadsheetUnavailableError extends Error {
+  readonly status = 400;
+  readonly statusCode = 400;
+  readonly code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE =
+    ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE;
+
+  constructor() {
+    super(
+      'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+    );
+    this.name = 'CodeInterpreterSpreadsheetUnavailableError';
+  }
+}
+
 const FATAL_AGENT_INITIALIZATION_CODES = new Set(
   [
     AGENT_ATTACHMENT_LIMIT_EXCEEDED,
@@ -73,6 +76,7 @@ const FATAL_AGENT_INITIALIZATION_CODES = new Set(
     ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
     ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
     ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+    ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
   ].filter((code): code is string => typeof code === 'string'),
 );
 
@@ -333,44 +337,11 @@ export function getStackFrames(error: unknown): string[] {
   return frames;
 }
 
-/**
- * Provider failure text for OpenAI-compatible responses, which carry raw strings rather than the
- * typed payloads the LibreChat client localizes.
- */
 /** What a run refused because an MCP server it needs did not load says; `mcp` names them. */
 export const MCP_NOT_READY_MESSAGE = 'An MCP server this agent needs is not ready.';
 /** Fixed safe message for remote APIs when output truncation cut off a tool call. */
 export const TOOL_CALL_TRUNCATED_MESSAGE =
   'The model reached its maximum output token limit before finishing a tool call.';
-
-export function getUserFacingProviderError(error: unknown, protectionEnabled: boolean): string {
-  if (
-    error instanceof AgentModelPolicyError ||
-    error instanceof AgentFileSharingError ||
-    error instanceof AgentRunBalanceError
-  ) {
-    return error.message;
-  }
-  if (error instanceof PreflightError) {
-    return MCP_NOT_READY_MESSAGE;
-  }
-  if (isOutputTruncationError(error)) {
-    if (protectionEnabled) {
-      return TOOL_CALL_TRUNCATED_MESSAGE;
-    }
-    return (
-      (error instanceof Error ? stripLangChainTroubleshootingUrl(error.message) : '') ||
-      TOOL_CALL_TRUNCATED_MESSAGE
-    );
-  }
-  if (protectionEnabled) {
-    return GENERIC_PROVIDER_ERROR;
-  }
-  if (!(error instanceof Error)) {
-    return 'An error occurred';
-  }
-  return stripLangChainTroubleshootingUrl(error.message) || GENERIC_PROVIDER_ERROR;
-}
 
 /** Bounded lookahead covers LangChain's appended troubleshooting label and URL. */
 const TROUBLESHOOTING_LOOKAHEAD = 256;
@@ -472,11 +443,12 @@ export function getAgentErrorMetadata(
   if (error instanceof AgentModelPolicyError) {
     return { status: 403, code: 'model_not_allowed' };
   }
-  if (error instanceof AgentFileSharingError) {
-    return { status: error.status, code: error.code };
-  }
   if (error instanceof AgentRunBalanceError) {
     return { status: error.status, code: error.code, type: error.type };
+  }
+  // Fixed host refusal code; names no submitted content so a content policy keeps it.
+  if (error instanceof CodeInterpreterSpreadsheetUnavailableError) {
+    return { status: error.status, code: error.code };
   }
   // The code names the servers' state, never anything submitted, so a content policy keeps it.
   if (error instanceof PreflightError) {
