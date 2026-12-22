@@ -52,6 +52,7 @@ import {
   isSSRFTarget,
   resolveHostnameSSRF,
   createSSRFSafeDispatcher,
+  createSSRFSafeProxyAgent,
   createSSRFSafeUndiciConnect,
 } from '~/auth';
 import {
@@ -61,6 +62,7 @@ import {
 } from './apps/budget';
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
+import { isHttpProxy, reportUnresolvedTarget, usesCheckedAddress } from './proxy';
 import { isOAuthServer, isToolAllowed, isUserSourced } from './utils';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
@@ -971,6 +973,9 @@ function createMCPDispatcher(options: {
   headersTimeout: number;
   proxyUrl?: string;
   proxyConnect?: ReturnType<typeof createSSRFSafeUndiciConnect>;
+  /** Gives the proxy an address checked here against `allowedAddresses`, not the host name. */
+  checkedAddress?: boolean;
+  allowedAddresses?: string[] | null;
   keepAliveTimeout?: number;
   keepAliveMaxTimeout?: number;
   connect?: ReturnType<typeof createSSRFSafeUndiciConnect>;
@@ -980,6 +985,8 @@ function createMCPDispatcher(options: {
     headersTimeout,
     proxyUrl,
     proxyConnect,
+    checkedAddress,
+    allowedAddresses,
     keepAliveTimeout,
     keepAliveMaxTimeout,
     connect,
@@ -993,12 +1000,20 @@ function createMCPDispatcher(options: {
   };
 
   if (proxyUrl) {
-    return new ProxyAgent({
-      uri: proxyUrl,
+    const proxyOptions = {
       ...baseOptions,
-      ...getTunnelOptions(baseOptions),
       ...(proxyConnect != null ? { proxyTls: proxyConnect } : {}),
-    });
+    };
+    if (checkedAddress) {
+      return createSSRFSafeProxyAgent(
+        proxyUrl,
+        allowedAddresses,
+        proxyOptions,
+        null,
+        reportUnresolvedTarget,
+      );
+    }
+    return new ProxyAgent({ uri: proxyUrl, ...proxyOptions, ...getTunnelOptions(baseOptions) });
   }
 
   return new Agent({
@@ -1050,15 +1065,17 @@ async function assertProxiedRequestTargetAllowed(
   if (isAddressAllowed(targetUrl.hostname, allowedAddresses, port)) {
     return;
   }
-  if (!parseIPLiteral(targetUrl.hostname)) {
+  const isLiteral = parseIPLiteral(targetUrl.hostname) != null;
+  if (!isLiteral && !isHttpProxy(proxyUrl)) {
     throw new Error(
       `SSRF protection: proxied MCP request target "${targetUrl.hostname}" must be an IP literal or an explicitly allowed host`,
     );
   }
 
+  /** The dispatcher looks a name up when it opens the tunnel, and checks that answer. */
   const isBlockedTarget =
     isSSRFTarget(targetUrl.hostname, allowedAddresses, port) ||
-    (await resolveHostnameSSRF(targetUrl.hostname, allowedAddresses, port));
+    (isLiteral && (await resolveHostnameSSRF(targetUrl.hostname, allowedAddresses, port)));
 
   if (!isBlockedTarget) {
     return;
@@ -1483,10 +1500,14 @@ export class MCPConnection extends EventEmitter {
       const proxyUrl = getProxyUrlForRequest(proxyConfig, targetUrlString);
       const targetPort = getUrlPort(targetUrlString);
       const needsSSRFConnect = !proxyUrl && (useSSRFProtection || forceSafeDirectConnect);
+      const checkedAddress =
+        useSSRFProtection &&
+        usesCheckedAddress(proxyUrl, targetUrlString, dispatcherAllowedAddresses);
+      const connectPolicy = needsSSRFConnect ? targetPort : 'open';
       const key = [
         bodyTimeout,
         proxyUrl ?? 'direct',
-        needsSSRFConnect ? targetPort : 'open',
+        checkedAddress ? 'checked' : connectPolicy,
         forceSafeDirectConnect ? 'redirect' : 'configured',
       ].join(':');
       const existingAgent = requestDispatchers.get(key);
@@ -1502,6 +1523,8 @@ export class MCPConnection extends EventEmitter {
         headersTimeout: effectiveTimeout,
         proxyUrl,
         proxyConnect: getProxyConnect(proxyConfig, allowedAddresses),
+        checkedAddress,
+        allowedAddresses: dispatcherAllowedAddresses,
         ...(connect != null ? { connect } : {}),
       });
       requestDispatchers.set(key, agent);
@@ -1879,7 +1902,11 @@ export class MCPConnection extends EventEmitter {
           const getSSEDispatcher = (targetUrlString: string): ManagedDispatcher => {
             const proxyUrl = getProxyUrlForRequest(this.proxyConfig, targetUrlString);
             const targetPort = getUrlPort(targetUrlString);
-            const key = `${proxyUrl ?? 'direct'}:${this.useSSRFProtection && !proxyUrl ? targetPort : 'open'}`;
+            const checkedAddress =
+              this.useSSRFProtection &&
+              usesCheckedAddress(proxyUrl, targetUrlString, this.allowedAddresses);
+            const connectPolicy = this.useSSRFProtection && !proxyUrl ? targetPort : 'open';
+            const key = `${proxyUrl ?? 'direct'}:${checkedAddress ? 'checked' : connectPolicy}`;
             const existingAgent = sseAgents.get(key);
             if (existingAgent) {
               return existingAgent;
@@ -1896,6 +1923,8 @@ export class MCPConnection extends EventEmitter {
               keepAliveMaxTimeout: sseTimeout * 2,
               proxyUrl,
               proxyConnect: getProxyConnect(this.proxyConfig, this.allowedAddresses),
+              checkedAddress,
+              allowedAddresses: this.allowedAddresses,
               ...(connect != null ? { connect } : {}),
             });
             sseAgents.set(key, agent);

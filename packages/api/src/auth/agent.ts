@@ -327,12 +327,16 @@ export function createSSRFSafeDispatcher(
   });
 }
 
+/** What a caller may set on the proxy agent besides timeouts: the proxy's own connection and reuse. */
+type ProxyAgentOptions = DispatcherTimeoutOptions &
+  Pick<ProxyAgent.Options, 'proxyTls' | 'keepAliveTimeout' | 'keepAliveMaxTimeout'>;
+
 /** Resolve the actual CONNECT destination locally. The proxy receives only the
  * approved address; Undici still verifies TLS against the original hostname. */
 export function createSSRFSafeProxyAgent(
   proxy: string,
   allowedAddresses: string[] | null | undefined,
-  timeouts: DispatcherTimeoutOptions = {},
+  timeouts: ProxyAgentOptions = {},
   requestSignal?: AbortSignal | null,
   onBlocked?: BlockedDestinationHandler,
 ): ProxyAgent {
