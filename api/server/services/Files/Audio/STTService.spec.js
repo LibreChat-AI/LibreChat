@@ -61,6 +61,7 @@ jest.mock('@librechat/api', () => ({
     return require('@librechat/api').getBlockedUninspectableFileField(filters, ['transcript']);
   }),
   handleSTTServiceError: jest.requireActual('@librechat/api').handleSTTServiceError,
+  removeStagedUpload: jest.requireActual('@librechat/api').removeStagedUpload,
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),

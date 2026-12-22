@@ -43,6 +43,7 @@ export * from './watermark';
 export * from './retention';
 export * from './serve';
 export * from './speech';
+export * from './staging';
 export * from './sse';
 export * from './stt';
 export * from './sweep';

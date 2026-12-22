@@ -4,6 +4,7 @@ const { logger } = require('@librechat/data-schemas');
 const {
   inspectContent,
   toClientImageURL,
+  removeStagedUpload,
   extractFileContent,
   hasActiveFileFieldPolicy,
   contentFilterBlockResponse,
@@ -65,7 +66,7 @@ router.post('/', async (req, res) => {
     res.status(500).json({ message });
   } finally {
     try {
-      await fs.unlink(req.file.path);
+      await removeStagedUpload(req.file.path);
       logger.debug('[/files/images/avatar] Temp. image upload file deleted');
     } catch {
       logger.debug('[/files/images/avatar] Temp. image upload file already deleted');

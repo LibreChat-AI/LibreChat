@@ -1,5 +1,5 @@
 const fs = require('fs').promises;
-const { resolveImportMaxFileSize } = require('@librechat/api');
+const { removeStagedUpload, resolveImportMaxFileSize } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { getImporter } = require('./importers');
 const { createImportBatchBuilder } = require('./importBatchBuilder');
@@ -42,7 +42,7 @@ const importConversations = async (job) => {
     throw error; // throw error all the way up so request does not return success
   } finally {
     try {
-      await fs.unlink(filepath);
+      await removeStagedUpload(filepath);
     } catch (error) {
       logger.error(`user: ${requestUserId} | Failed to delete file: ${filepath}`, error);
     }
