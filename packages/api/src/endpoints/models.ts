@@ -26,6 +26,7 @@ import {
   applyAxiosProxyConfig,
 } from '~/utils';
 import { getModelCacheTokenConfigKey, isScopedTokenConfigKey } from '~/endpoints/keys';
+import { filterUnshadowedHeaders, mergeHeaders } from '~/utils/headers';
 import { createSSRFSafeAgents, validateEndpointURL } from '~/auth';
 import { standardCache, tokenConfigCache } from '~/cache';
 
@@ -81,6 +82,8 @@ export interface FetchModelsParams extends CatalogDiscoveryOptions {
   name?: string;
   /** Native provider configured on a custom endpoint. */
   provider?: TEndpoint['provider'];
+  /** Send the API key as `Authorization: Bearer` instead of `x-api-key` on native Anthropic custom endpoints. */
+  bearerAuth?: boolean;
   /** Whether directEndpoint was configured */
   direct?: boolean;
   /** Whether to fetch from Azure */
@@ -242,6 +245,7 @@ export async function fetchModels({
   allowedAddresses,
   name = EModelEndpoint.openAI,
   provider,
+  bearerAuth = false,
   direct = false,
   azure = false,
   userIdQuery = false,
@@ -286,7 +290,7 @@ export async function fetchModels({
   // resolving headers against a specific user's identity.
   const hasUserScopedHeaders = !!headers && Object.keys(headers).length > 0 && !!userObject;
   const shouldCache = !skipCache && !(userIdQuery && user) && !hasUserScopedHeaders;
-  const cacheKey = shouldCache ? modelsCacheKey(baseURL ?? '', apiKey, provider) : '';
+  const cacheKey = shouldCache ? modelsCacheKey(baseURL ?? '', apiKey, provider, bearerAuth) : '';
   const requestTimeout = resolveModelFetchTimeout(timeout);
   /** Include effective timeout so concurrent callers with different budgets do not starve each other. */
   const inFlightKey = cacheKey ? `${cacheKey}:${requestTimeout}` : '';
@@ -361,11 +365,20 @@ export async function fetchModels({
     if (isCustomAnthropic || name === EModelEndpoint.anthropic) {
       // Keep configured custom headers (e.g. gateway metadata) while the
       // provider-managed auth/version headers stay authoritative.
-      options.headers = {
-        ...resolvedHeaders,
-        'x-api-key': apiKey,
-        'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
-      };
+      const useBearerAuth = isCustomAnthropic && bearerAuth === true;
+      const baseHeaders = useBearerAuth
+        ? filterUnshadowedHeaders({ Authorization: '', 'x-api-key': '' }, resolvedHeaders)
+        : resolvedHeaders;
+      const providerHeaders: Record<string, string> = useBearerAuth
+        ? {
+            Authorization: `Bearer ${apiKey}`,
+            'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
+          }
+        : {
+            'x-api-key': apiKey,
+            'anthropic-version': process.env.ANTHROPIC_VERSION || '2023-06-01',
+          };
+      options.headers = mergeHeaders(baseHeaders, providerHeaders) ?? providerHeaders;
     } else {
       // Only fall back to the apiKey-based Bearer when the configured
       // headers did not already supply an Authorization. This lets
@@ -430,8 +443,13 @@ export async function fetchModels({
   return models;
 }
 
-function modelsCacheKey(baseURL: string, apiKey: string, provider?: TEndpoint['provider']): string {
-  const key = JSON.stringify([baseURL, apiKey, provider ?? null]);
+function modelsCacheKey(
+  baseURL: string,
+  apiKey: string,
+  provider?: TEndpoint['provider'],
+  bearerAuth = false,
+): string {
+  const key = JSON.stringify([baseURL, apiKey, provider ?? null, bearerAuth === true]);
   return crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
 }
 

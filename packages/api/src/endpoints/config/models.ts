@@ -234,6 +234,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             BASE_URL,
             API_KEY,
             endpoint.provider ?? '',
+            endpoint.bearerAuth === true,
             headersFingerprint(endpointHeaders),
             fetchTimeout,
           ]),
@@ -249,6 +250,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
           fetchPromisesMap[uniqueKey] = fetchModels({
             name,
             provider: endpoint.provider,
+            bearerAuth: endpoint.bearerAuth === true,
             apiKey: API_KEY,
             baseURL: BASE_URL,
             baseURLIsUserProvided: false,
@@ -289,6 +291,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
               return fetchModels({
                 name,
                 provider: endpoint.provider,
+                bearerAuth: endpoint.bearerAuth === true,
                 apiKey: resolvedApiKey,
                 baseURL: resolvedBaseURL,
                 baseURLIsUserProvided,

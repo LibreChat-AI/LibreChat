@@ -3690,6 +3690,13 @@ export const endpointSchema = baseEndpointSchema.merge(
      * OpenAI-compatible endpoints.
      */
     provider: z.literal(EModelEndpoint.anthropic).optional(),
+    /**
+     * Sends the endpoint's resolved API key (operator or user-provided) as
+     * `Authorization: Bearer <key>` instead of `x-api-key` on native Anthropic
+     * (`provider: anthropic`) custom endpoints. Default (omitted or `false`)
+     * keeps `x-api-key`. Ignored for OpenAI-compatible custom endpoints.
+     */
+    bearerAuth: z.boolean().optional(),
     headers: z.record(z.string(), z.string()).optional(),
     addParams: addParamsSchema.optional(),
     dropParams: z.array(z.string()).optional(),

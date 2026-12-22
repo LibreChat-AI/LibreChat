@@ -1468,6 +1468,7 @@ function resolveSummarizationProvider(
         headers: resolvedHeaders,
         addParams: customEndpointConfig.addParams,
         dropParams: customEndpointConfig.dropParams,
+        bearerAuth: customEndpointConfig.bearerAuth === true,
         defaultParams: extractDefaultParams(customEndpointConfig.customParams?.paramDefinitions),
       });
       const { apiKey: resolvedApiKey, ...llmConfigOverrides } = llmConfig as Record<
