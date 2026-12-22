@@ -6474,7 +6474,7 @@ describe('initializeAgent — authorized run file snapshots', () => {
         disabledAfterCodeUpload.db,
       ),
     ).rejects.toMatchObject({
-      code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
       status: 400,
       message: expect.stringContaining('Enable Run Code'),
     });

@@ -221,16 +221,13 @@ export class AgentAttachmentLimitError extends Error {
 
 export class AgentAttachmentPolicyError extends Error {
   readonly code: typeof AGENT_ATTACHMENT_LIMIT_EXCEEDED = AGENT_ATTACHMENT_LIMIT_EXCEEDED;
-  readonly status: number;
-  readonly statusCode: number;
+  readonly status = 413;
+  readonly statusCode = 413;
 
-  constructor(
-    message = 'An attachment is not supported by every agent in this run. Remove it or use compatible agents and try again.',
-    status = 413,
-  ) {
-    super(message);
-    this.status = status;
-    this.statusCode = status;
+  constructor() {
+    super(
+      'An attachment is not supported by every agent in this run. Remove it or use compatible agents and try again.',
+    );
     this.name = 'AgentAttachmentPolicyError';
   }
 }

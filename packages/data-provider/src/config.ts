@@ -7857,6 +7857,10 @@ export enum ErrorTypes {
    */
   CODE_WORKSPACE_UNAVAILABLE = 'code_workspace_unavailable',
   /**
+   * An attached spreadsheet was uploaded for Code Interpreter without extracted text, and Run Code is disabled.
+   */
+  CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE = 'code_interpreter_spreadsheet_unavailable',
+  /**
    * Invalid Agent Provider (excluded by Admin)
    */
   INVALID_AGENT_PROVIDER = 'invalid_agent_provider',

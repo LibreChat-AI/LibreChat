@@ -135,11 +135,6 @@ import {
   retainAgentInferenceInput,
 } from './inference';
 import {
-  AgentAttachmentPolicyError,
-  assertAgentAttachmentLimits,
-  isModelBoundAttachmentFile,
-} from './attachments';
-import {
   recordConfiguredInstructions,
   captureConfiguredAdditionalInstructions,
 } from './instructionTail';
@@ -147,10 +142,15 @@ import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
+import {
+  CodeInterpreterSpreadsheetUnavailableError,
+  isFatalAgentInitializationError,
+} from './errors';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
+import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { narrowGrantedTools, omittedSignInServers } from '~/agents/authority/execution';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
 import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
@@ -179,7 +179,6 @@ import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getCodeFileLocation } from '~/files/code/priming';
-import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
@@ -3292,10 +3291,7 @@ export async function initializeAgent(
         !(typeof file.text === 'string' && file.text.length > 0),
     )
   ) {
-    throw new AgentAttachmentPolicyError(
-      'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or re-attach the file with Run Code disabled.',
-      400,
-    );
+    throw new CodeInterpreterSpreadsheetUnavailableError();
   }
   const currentRequestFileIds = new Set(requestFileIds);
   const currentRequestAttachments: TFile[] = (finalRequestAttachments ?? [])
