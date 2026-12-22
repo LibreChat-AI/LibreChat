@@ -1,10 +1,5 @@
+import { AuthType, EModelEndpoint, extractEnvVariable } from 'librechat-data-provider';
 import { getAtPath, setAtPath, unsetAtPath, webSearchUrlApiKeys } from '@librechat/data-schemas';
-import {
-  AuthType,
-  EModelEndpoint,
-  extractEnvVariable,
-  normalizeEndpointName,
-} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
   warnOnce,
@@ -150,18 +145,33 @@ function getSpeechAddresses(service: unknown, provider: string): string[] {
   return [url, getText(service, 'websocketUrl')];
 }
 
+/**
+ * Every address a summary may go to: the summarizer's own, else those of whatever its provider
+ * name can resolve to. A built-in name matches in lower case too, a custom endpoint in any case,
+ * and Azure is reached through its groups when there are any.
+ */
 function getSummarizationAddresses(config: AppConfig): string[] {
   const { provider = '', parameters } = config.summarization ?? {};
   const own = getDestinationValues(parameters);
   if (own.length > 0) {
     return own;
   }
-  const custom = config.endpoints?.[EModelEndpoint.custom];
-  const name = normalizeEndpointName(provider);
-  const endpoint = (Array.isArray(custom) ? custom : []).find(
-    (item) => normalizeEndpointName(item?.name ?? '') === name,
+  const listed = config.endpoints?.[EModelEndpoint.custom];
+  const lower = provider.toLowerCase();
+  const named = (Array.isArray(listed) ? listed : []).filter(
+    (endpoint) => endpoint?.name?.toLowerCase() === lower,
   );
-  return endpoint ? getEndpointAddresses(endpoint) : [getProviderAddress(config, provider) ?? ''];
+  const groups =
+    provider === EModelEndpoint.azureOpenAI
+      ? Object.values(config.endpoints?.[EModelEndpoint.azureOpenAI]?.groupMap ?? {})
+      : [];
+  const builtIn = getProviderAddress(config, provider) ?? getProviderAddress(config, lower) ?? '';
+  return [
+    ...(groups.length > 0
+      ? groups.flatMap((group) => getAzureGroupAddresses(group ?? {}))
+      : [builtIn]),
+    ...named.flatMap((endpoint) => getEndpointAddresses(endpoint)),
+  ];
 }
 
 /** The entry the string at `at` belongs to, with the addresses that entry sends it to. */

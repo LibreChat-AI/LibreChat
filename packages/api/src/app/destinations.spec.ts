@@ -519,9 +519,9 @@ describe('web search', () => {
 });
 
 describe('pairs', () => {
-  const custom = (baseURL: string, apiKey = REFERENCE) => ({
+  const custom = (baseURL: string, apiKey = REFERENCE, name = 'Gateway') => ({
     endpoints: {
-      custom: [{ name: 'Gateway', apiKey, baseURL, models: { default: ['llama3'] } }],
+      custom: [{ name, apiKey, baseURL, models: { default: ['llama3'] } }],
     },
   });
   const isRefused = async (address: string, pair: string, layers = [layer(custom(address))]) =>
@@ -589,6 +589,58 @@ describe('pairs', () => {
     const address = 'https://gateway.example.com/v1';
     await expect(isRefused(address, address, [summarizer, at(address)])).resolves.toBe(false);
     await expect(isRefused(address, elsewhere, [summarizer, at(address)])).resolves.toBe(true);
+  });
+
+  it('are compared with everything the provider name of a summarizer can resolve to', async () => {
+    const summarizer = (provider: string, name: string): Overrides => ({
+      summarization: { provider, model: 'm', parameters: { apiKey: `\${${name}}` } },
+    });
+    const gateway = (name: string, address: string) => custom(address, 'typed-key', name);
+    const refusedNames = async (overrides: Overrides, yaml?: Yaml) =>
+      (await serve([layer(overrides)], yaml)).refused.map(({ name }) => name);
+
+    process.env.ANTHROPIC_API_KEY = 'anthropic-key-value';
+    for (const provider of ['anthropic', 'Anthropic', 'ANTHROPIC']) {
+      await expect(refusedNames(summarizer(provider, 'ANTHROPIC_API_KEY'))).resolves.toEqual([]);
+      await expect(refusedNames(summarizer(provider, 'GATEWAY_KEY'))).resolves.toEqual([
+        'GATEWAY_KEY',
+      ]);
+    }
+    const url = 'https://gateway.example.com/v1';
+    await expect(
+      refusedNames(
+        { ...summarizer('openrouter', 'GATEWAY_KEY'), ...gateway('OpenRouter', url) },
+        listed(url),
+      ),
+    ).resolves.toEqual([]);
+    await expect(
+      refusedNames({
+        ...summarizer('Anthropic', 'ANTHROPIC_API_KEY'),
+        ...gateway('Anthropic', url),
+      }),
+    ).resolves.toEqual(['ANTHROPIC_API_KEY']);
+
+    process.env.AZURE_API_KEY = 'azure-key-value';
+    process.env.AZURE_OPENAI_API_INSTANCE_NAME = 'eu-resource';
+    const azure = (instanceName: string): Overrides => ({
+      ...summarizer('azureOpenAI', 'AZURE_API_KEY'),
+      endpoints: {
+        azureOpenAI: {
+          groups: [
+            {
+              group: 'eu',
+              apiKey: 'typed-key',
+              version: '2024-10-21',
+              instanceName,
+              deploymentName: 'gpt-4.1',
+              models: { 'gpt-4.1': true },
+            },
+          ],
+        },
+      },
+    });
+    await expect(refusedNames(azure('eu-resource'))).resolves.toEqual([]);
+    await expect(refusedNames(azure('us-resource'))).resolves.toEqual(['AZURE_API_KEY']);
   });
 
   it('do not come from a stamp the document has outgrown, or a tenant profile', async () => {
