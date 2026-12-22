@@ -336,7 +336,7 @@ describe('File library DataTable', () => {
     const user = userEvent.setup();
     const [file] = makeFiles(1);
     file.source = FileSources.execute_code;
-    file.filepath = `${base}/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}?route=x`;
+    file.filepath = `${base}/api/files/code/download/session-2/file-2?execution_profile=stateful`;
     renderTable({ data: [file], total: 1 });
 
     await user.click(screen.getByRole('button', { name: /com_files_action_for.*Document 000/ }));
