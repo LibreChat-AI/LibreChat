@@ -8,7 +8,9 @@ import type { AddressInfo } from 'node:net';
 import type { ServerRequest } from '~/types/http';
 import type { A2AServer } from './server.helper';
 import { startA2AServer } from './server.helper';
-import { describeA2AAgent } from './directory';
+import { createA2ADirectory } from './directory';
+import { connectA2AAgent } from './card';
+import { a2aHost } from './run';
 
 let server: A2AServer;
 
@@ -32,6 +34,9 @@ async function serve(role: string, card: Partial<AgentCard> = {}, address?: stri
       module: { module: './runtime.js', roles: ['USER'] },
     },
   });
+  const describeA2AAgent = createA2ADirectory({
+    connect: (options) => connectA2AAgent(options, a2aHost),
+  });
   const app = express();
   app.get('/a2a/:id', (req, res) => {
     const known = Object.assign(req, { config: { endpoints: { agents } }, user: { role } });
@@ -40,7 +45,7 @@ async function serve(role: string, card: Partial<AgentCard> = {}, address?: stri
   return (id: string) => request(app).get(`/a2a/${id}`);
 }
 
-describe('describeA2AAgent', () => {
+describe('createA2ADirectory', () => {
   it('answers with the words of the card and its host, and nothing else', async () => {
     const get = await serve('USER');
     const { status, body } = await get('travel');

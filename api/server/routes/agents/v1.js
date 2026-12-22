@@ -1,5 +1,11 @@
 const express = require('express');
-const { describeA2AAgent, generateCheckAccess, listModelSpecHandoffs } = require('@librechat/api');
+const {
+  a2aHost,
+  connectA2AAgent,
+  createA2ADirectory,
+  generateCheckAccess,
+  listModelSpecHandoffs,
+} = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
   configMiddleware,
@@ -49,7 +55,12 @@ router.get('/handoff-targets', checkAgentAccess, strictConfigMiddleware, listMod
  * Describes a remote A2A agent that the user's role may pick in the builder.
  * @route GET /agents/a2a/:id
  */
-router.get('/a2a/:id', checkAgentCreate, strictConfigMiddleware, describeA2AAgent);
+router.get(
+  '/a2a/:id',
+  checkAgentCreate,
+  strictConfigMiddleware,
+  createA2ADirectory({ connect: (options) => connectA2AAgent(options, a2aHost) }),
+);
 /**
  * Creates an agent.
  * @route POST /agents
