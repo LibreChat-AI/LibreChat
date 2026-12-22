@@ -1397,7 +1397,7 @@ describe('buildInlineMemoryContext', () => {
 });
 
 describe('createMemoryProcessor read failure', () => {
-  it('skips extraction and reuses the failed snapshot within the request', async () => {
+  it('skips extraction and reads again later in the request', async () => {
     const req = {};
     const getFormattedMemories = jest.fn().mockResolvedValue({
       withKeys: undefined,
@@ -1422,7 +1422,7 @@ describe('createMemoryProcessor read failure', () => {
     await expect(
       getRequestMemories({ req, userId: 'user-1', getFormattedMemories }),
     ).resolves.toMatchObject({ readFailed: true, withKeys: undefined, withoutKeys: undefined });
-    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+    expect(getFormattedMemories).toHaveBeenCalledTimes(2);
     expect(Run.create).not.toHaveBeenCalled();
   });
 });
@@ -1496,6 +1496,23 @@ describe('getRequestMemories caching', () => {
     expect(getFormattedMemories).toHaveBeenCalledTimes(2);
     await getRequestMemories({ req, userId: 'user-1', agentId: 'agent_a', getFormattedMemories });
     expect(getFormattedMemories).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('getRequestMemories after a failed read', () => {
+  const stored = { withKeys: '', withoutKeys: '', totalTokens: 10 };
+
+  it.each([
+    ['rejected', () => Promise.reject(new Error('read failed'))],
+    ['reported as failed', () => Promise.resolve({ ...stored, readFailed: true })],
+  ])('reads again when the earlier read %s', async (_case, fail) => {
+    const getFormattedMemories = jest.fn().mockImplementationOnce(fail).mockResolvedValue(stored);
+    const req = {};
+    const read = () => getRequestMemories({ req, userId: 'user-1', getFormattedMemories });
+
+    await read().catch(() => undefined);
+
+    await expect(read()).resolves.toEqual(stored);
   });
 });
 
