@@ -1,59 +1,68 @@
-jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
-  logger: { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() },
-}));
-jest.mock('~/models', () => ({ findUser: jest.fn(), updateUser: jest.fn() }));
-jest.mock('~/cache/accountBan', () => jest.fn().mockResolvedValue(false));
-
+const mongoose = require('mongoose');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 const { hashSecret } = require('@librechat/api');
-const { findUser } = require('~/models');
+const { createModels } = require('@librechat/data-schemas');
+
+createModels(mongoose);
 const localLogin = require('./localStrategy');
 
 const email = 'user@example.com';
 const password = 'correct-password';
+const banViolations = process.env.BAN_VIOLATIONS;
 
 function signIn() {
   return new Promise((resolve, reject) => {
     const strategy = localLogin();
-    strategy.success = (user) => resolve({ user });
+    strategy.success = (user) => resolve({ email: user.email });
     strategy.fail = (info) => resolve({ message: info.message });
     strategy.error = reject;
     strategy.authenticate({ body: { email, password }, ip: '127.0.0.1' });
   });
 }
 
+/** Writes the record as given, so it can lack fields that the schema would fill in. */
+async function store(fields) {
+  const users = mongoose.models.User.collection;
+  await users.deleteMany({});
+  await users.insertOne({ email, emailVerified: true, ...fields });
+}
+
 describe('localStrategy', () => {
+  let mongo;
   let hash;
 
   beforeAll(async () => {
+    process.env.BAN_VIOLATIONS = 'false';
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
     hash = await hashSecret(password, 4);
+  });
+
+  afterAll(async () => {
+    process.env.BAN_VIOLATIONS = banViolations;
+    await mongoose.disconnect();
+    await mongo?.stop();
   });
 
   it.each(['openid', 'saml', 'google', 'ldap'])(
     'answers a %s account with a stored password like one without a password',
     async (provider) => {
-      findUser.mockResolvedValueOnce({ _id: 'user', email, provider, emailVerified: true });
+      await store({ provider });
       const missing = await signIn();
-      findUser.mockResolvedValueOnce({
-        _id: 'user',
-        email,
-        provider,
-        password: hash,
-        emailVerified: true,
-      });
+      await store({ provider, password: hash });
 
       expect(await signIn()).toEqual(missing);
       expect(missing).toEqual({ message: 'Email does not exist.' });
     },
   );
 
-  it.each(['local', null, undefined])(
-    'signs in an account whose provider is %p',
-    async (provider) => {
-      const user = { _id: 'user', email, provider, password: hash, emailVerified: true };
-      findUser.mockResolvedValueOnce(user);
+  it.each([
+    ['local', { provider: 'local' }],
+    ['null', { provider: null }],
+    ['missing', {}],
+  ])('signs in an account whose provider is %s', async (_name, fields) => {
+    await store({ ...fields, password: hash });
 
-      expect(await signIn()).toEqual({ user });
-    },
-  );
+    expect(await signIn()).toEqual({ email });
+  });
 });
