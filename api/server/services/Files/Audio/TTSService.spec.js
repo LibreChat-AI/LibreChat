@@ -14,6 +14,7 @@ jest.mock('@librechat/api', () => ({
   pipeToResponse: jest.fn(),
   abortOnClose: jest.requireActual('@librechat/api').abortOnClose,
   createSpeechBudget: jest.requireActual('@librechat/api').createSpeechBudget,
+  getSpeechChunkChars: jest.requireActual('@librechat/api').getSpeechChunkChars,
 }));
 jest.mock('librechat-data-provider', () => ({
   /** Real constants: `validateTTSInput` comes from the built `@librechat/api`, which reads them. */
@@ -165,6 +166,39 @@ describe('TTSService input cap', () => {
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.send).toHaveBeenCalledWith('Missing text in request body');
     expect(ttsRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe('TTSService read aloud chunking', () => {
+  it.each([
+    ['sentence-sized chunks by default', {}, 300],
+    ['speech.tts.chunkChars', { chunkChars: 1000 }, 1000],
+  ])('splits text longer than one chunk with %s', async (_name, tts, chunkChars) => {
+    const { splitTextIntoChunks } = require('./streamAudio');
+    const service = new TTSService();
+    jest.spyOn(service, 'getVoice').mockResolvedValue('alloy');
+    splitTextIntoChunks.mockReturnValue([]);
+    const ttsRequest = jest.spyOn(service, 'ttsRequest').mockResolvedValue({ data: {} });
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      send: jest.fn(),
+      setHeader: jest.fn(),
+      once: jest.fn(),
+      end: jest.fn(),
+    };
+    const input = 'Sentence. '.repeat(120);
+
+    await service.processTextToSpeech(
+      {
+        body: { input },
+        config: { speech: { tts: { ...tts, openai: { apiKey: 'sk', model: 'tts-1' } } } },
+      },
+      res,
+    );
+
+    expect(splitTextIntoChunks).toHaveBeenLastCalledWith(input, chunkChars);
+    expect(ttsRequest).not.toHaveBeenCalled();
+    expect(res.end).toHaveBeenCalledTimes(1);
   });
 });
 
