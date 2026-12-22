@@ -4,6 +4,19 @@ import { PRODUCT_SESSION_END_EVENT, PRODUCT_SESSION_KEY_PREFIX } from './product
 import { FILE_SEARCH_CHOICE_PREFIX, clearFileSearchChoices } from './choices';
 
 export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
+/** The account whose choices and last conversation this browser's storage holds. */
+const STORAGE_OWNER_KEY = 'librechat-storage-owner';
+/** Choices that outlive a sign-out for the same account but do not pass to another one. */
+const ACCOUNT_CHOICE_PREFIXES = [
+  LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_,
+  LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_,
+  LocalStorageKeys.LAST_ARTIFACTS_TOGGLE_,
+  LocalStorageKeys.LAST_SKILLS_TOGGLE_,
+  LocalStorageKeys.PIN_MCP_,
+  LocalStorageKeys.LAST_AGENT_PROVIDER,
+  LocalStorageKeys.LAST_AGENT_MODEL,
+  LocalStorageKeys.LAST_PROMPT_CATEGORY,
+];
 
 export function getLocalStorageItems() {
   const items = {
@@ -86,6 +99,37 @@ export function clearLocalStorage(skipFirst?: boolean) {
       localStorage.removeItem(key);
     }
   });
+}
+
+/**
+ * Records the signed-in account as the owner of this browser's stored choices, dropping those of a
+ * different previous owner. Returns whether the owner changed. The same account signing in again
+ * keeps everything, and storage without a recorded owner is adopted as it is.
+ */
+export function claimLocalStorage(userId?: string | null): boolean {
+  if (!userId) {
+    return false;
+  }
+  try {
+    const owner = localStorage.getItem(STORAGE_OWNER_KEY);
+    if (owner === userId) {
+      return false;
+    }
+    const changed = owner != null;
+    if (changed) {
+      clearLocalStorage();
+      Object.keys(localStorage).forEach((key) => {
+        if (ACCOUNT_CHOICE_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+          localStorage.removeItem(key);
+        }
+      });
+    }
+    localStorage.setItem(STORAGE_OWNER_KEY, userId);
+    return changed;
+  } catch {
+    /** Blocked or full storage must not stop a sign-in. */
+    return false;
+  }
 }
 
 export function clearAllConversationStorage() {
