@@ -1964,6 +1964,82 @@ describe('AgentClient - interrupt discovery persistence', () => {
     );
   });
 
+  it.each([
+    ['charges the text of a resumed run without reported usage', [], false, ['after']],
+    ['skips the hidden text of a resumed chain', [], true, ['last']],
+    [
+      'charges no estimate when the provider reported usage',
+      [{ input_tokens: 10, output_tokens: 5 }],
+      false,
+      null,
+    ],
+  ])('%s', async (_case, collectedUsage, hidden, counted) => {
+    jest.clearAllMocks();
+    const { Tokenizer } = require('@librechat/api');
+    await Tokenizer.initEncoding('o200k_base');
+    const { spendTokens } = require('~/models');
+    const streamId = `conversation-resume-estimate-${hidden}-${collectedUsage.length}`;
+    const job = await GenerationJobManager.createJob(streamId, 'user-123', streamId);
+    const text = (value) => ({ type: ContentTypes.TEXT, text: value });
+    const contentParts = [];
+    mockCreateRun.mockImplementationOnce(async () => ({
+      Graph: null,
+      resume: jest.fn(async () => {
+        contentParts.push(text('after'), ...(hidden ? [text('last')] : []));
+      }),
+      processStream: jest.fn().mockResolvedValue(),
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    }));
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
+        config: { endpoints: { [EModelEndpoint.agents]: {} } },
+        ...asTurn({ streamId }),
+      },
+      res: {},
+      agent: {
+        id: 'agent-123',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+        hide_sequential_outputs: hidden,
+      },
+      contentParts,
+      collectedUsage,
+      artifactPromises: [],
+      jobCreatedAt: job.createdAt,
+    });
+    client.conversationId = streamId;
+    client.responseMessageId = `response-${streamId}`;
+
+    await client.resumeCompletion({
+      resumeValue: { decisions: [] },
+      seedContent: [text('before')],
+      streamId,
+      checkpointNamespace: 'resume-estimate',
+    });
+
+    if (counted == null) {
+      expect(spendTokens).not.toHaveBeenCalled();
+      return;
+    }
+    expect(spendTokens).toHaveBeenCalledTimes(1);
+    expect(spendTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ user: 'user-123', model: 'gpt-4', context: 'message' }),
+      {
+        promptTokens: undefined,
+        completionTokens: jest
+          .requireActual('@librechat/api')
+          .countFormattedMessageTokens(
+            { role: 'assistant', content: counted.map(text) },
+            'o200k_base',
+          ),
+      },
+    );
+  });
+
   it('publishes the inherited context meta before a fresh run streams', async () => {
     const streamId = 'conversation-context-meta-stream-seed';
     const job = await GenerationJobManager.createJob(streamId, 'user-123', streamId);

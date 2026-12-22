@@ -1,6 +1,11 @@
 import { logger } from '@librechat/data-schemas';
 import { UsageEvents } from 'librechat-data-provider';
-import type { TCustomConfig, TTokenUsageEvent, TTransactionsConfig } from 'librechat-data-provider';
+import type {
+  TCustomConfig,
+  TTokenUsageEvent,
+  TTransactionsConfig,
+  TMessageContentParts,
+} from 'librechat-data-provider';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type {
   RecordUsageDeps,
@@ -14,6 +19,7 @@ import type { EndpointTokenConfig } from '~/types/tokens';
 import type { sendEvent } from '~/utils/events';
 import type { TurnScope } from '../scope';
 import { computeUsageCostUSD, resolveAgentTokenConfig, recordFallbackTokenUsage } from '../usage';
+import { countFormattedMessageTokens } from '../client';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { readChatTurnState } from './state';
 
@@ -325,4 +331,53 @@ export function recordTurnFallbackUsage(
       },
     },
   );
+}
+
+type ContentParts = ReadonlyArray<TMessageContentParts | null | undefined>;
+
+/** How many parts from before a pause are left after the content was filtered, which keeps its order. */
+export function countSeededParts(
+  before: ContentParts,
+  after: ContentParts,
+  seeded: number,
+): number {
+  const parts = new Set(before.slice(0, seeded));
+  return after.filter((part) => parts.has(part)).length;
+}
+
+export type ResumedCharge = Omit<
+  FallbackCharge,
+  'model' | 'contentParts' | 'promptTokens' | 'completionTokens' | 'maxContextTokens'
+> & {
+  /** The whole response, with the parts from before the pause first. */
+  contentParts: ContentParts;
+  /** How many of those parts were there before the pause. */
+  seeded: number;
+  encoding: Parameters<typeof countFormattedMessageTokens>[1];
+  /** True for a turn that another service bills. */
+  unbilled?: boolean;
+};
+
+/**
+ * Charges what a resumed run wrote, by counted text, when the provider reported no usage for it.
+ * The paused run was already charged for its prompt and its own text, so neither counts again.
+ */
+export async function recordResumedFallbackUsage(
+  methods: Pick<UsageMethods, 'spendTokens'>,
+  turn: TurnUsage,
+  { seeded, encoding, unbilled, contentParts, ...charge }: ResumedCharge,
+): Promise<void> {
+  const written = contentParts.slice(seeded);
+  if (unbilled || !written.some((part) => part != null)) {
+    return;
+  }
+  await recordTurnFallbackUsage(methods, turn, {
+    ...charge,
+    model: turn.model,
+    contentParts: written,
+    completionTokens: countFormattedMessageTokens(
+      { role: 'assistant', content: written },
+      encoding,
+    ),
+  });
 }

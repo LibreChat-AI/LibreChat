@@ -398,7 +398,10 @@ async function persistRePauseProgress({
     {
       messageId: responseMessageId,
       conversationId,
-      ...(content.length > 0 && { content }),
+      ...(content.length > 0 && {
+        content,
+        tokenCount: client.getTokenCountForResponse?.({ content }),
+      }),
       ...(attachments.length > 0 && { attachments }),
       ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
       ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
@@ -547,6 +550,7 @@ async function finalizeResumedTurn({
     iconURL: meta.iconURL,
     model: meta.model,
     unfinished: persistence.interrupted || preemptIncomplete || stepLimitReached,
+    tokenCount: client?.getTokenCountForResponse?.({ content }),
     ...client?.metadata,
     ...(stepLimitReached && { finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON }),
     error: false,
