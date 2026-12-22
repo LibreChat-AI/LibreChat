@@ -745,17 +745,20 @@ export default function AgentPanel() {
   );
   /** A switch to a remote agent stored it without these fields, so the form drops them too. */
   const syncRemote = useCallback(
-    (switched: AgentUpdateParams['sdk_runtime']) => {
+    (saved: Agent, switched: AgentUpdateParams['sdk_runtime']) => {
       const { picked } = getRemoteChoice(endpointsConfig, switched);
-      if (!picked || getValues('sdk_runtime')?.id !== picked.id) {
+      if (!picked || getValues('id') !== saved.id || getValues('sdk_runtime')?.id !== picked.id) {
         return;
       }
       const defaults = getDefaultAgentFormValues();
       for (const name of CLEARED_FIELDS) {
-        resetField(name, { defaultValue: Reflect.get(defaults, name) });
+        const defaultValue = Reflect.get(defaults, name);
+        /** `resetField` leaves alone a field that no input registered, such as the tools. */
+        setValue(name, defaultValue, { shouldDirty: true });
+        resetField(name, { defaultValue });
       }
     },
-    [endpointsConfig, getValues, resetField],
+    [endpointsConfig, getValues, resetField, setValue],
   );
   const [isAvatarUploadInFlight, setIsAvatarUploadInFlight] = useState(false);
 
@@ -943,7 +946,7 @@ export default function AgentPanel() {
 
       syncSavedInstructions(data);
       syncSavedStarters(data);
-      syncRemote(submittedRef.current.payload?.sdk_runtime);
+      syncRemote(data, submittedRef.current.payload?.sdk_runtime);
 
       const agentOption = getValues('agent');
       if (isSavedAgentOption(agentOption, data.id)) {
