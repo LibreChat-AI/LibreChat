@@ -29,15 +29,16 @@ import {
 import { useSkillsInfiniteQuery, useDeleteAgentAction } from '~/data-provider';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
+import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { computeToggleAction } from './items/mutations';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import ItemDialog from './ItemDialog/ItemDialog';
-import { mcpAllToken } from './items/selectors';
 import { isEphemeralAgent } from '~/common';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
@@ -263,7 +264,20 @@ export default function ToolsSection({ agentId }: Props) {
    * the total the server exposes, so the count reflects what the agent can use. */
   const toolItems = useMemo(() => {
     const enabled = new Set(tools);
-    return [...selected, ...unlistedMcpItems]
+    const combined =
+      unlistedMcpItems.length === 0
+        ? selected
+        : [...selected, ...unlistedMcpItems].sort((a, b) => {
+            const kindDiff = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
+            if (kindDiff !== 0) {
+              return kindDiff;
+            }
+            if (a.kind === 'mcp' && b.kind === 'mcp') {
+              return compareMCPServerNames(a.name, a.id, b.name, b.id);
+            }
+            return 0;
+          });
+    return combined
       .filter((item) => item.kind !== 'skill')
       .map((item) =>
         item.kind === 'mcp'

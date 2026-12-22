@@ -4722,7 +4722,6 @@
   "com_ui_tool_call_limit_continue_prompt": "Keep going from where you stopped.",
   "com_ui_tool_call_limit_dismiss": "Dismiss this notice",
   "com_ui_tool_call_limit_title": "Reached the tool call limit for this turn",
-  "com_ui_tool_collection_prefix": "A collection of tools from",
   "com_ui_tool_credentials_saved": "Credentials saved",
   "com_ui_tool_failed": "failed",
   "com_ui_tool_name_ask_user_question": "Question",

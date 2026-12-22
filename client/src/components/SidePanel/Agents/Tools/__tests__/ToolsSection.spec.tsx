@@ -291,6 +291,45 @@ describe('ToolsSection', () => {
     );
   });
 
+  test('merges attached unlisted MCP servers into the sorted MCP group by display name', () => {
+    mockAgentTools = ['search_mcp_shared-alpha', 'search_mcp_zebra'];
+    mockMcpServers.set(
+      'shared-alpha',
+      makeMcpServer({
+        serverName: 'shared-alpha',
+        consumeOnly: true,
+        isConfigured: true,
+        metadata: makePlugin({ name: 'Alpha Shared', pluginKey: 'shared-alpha' }),
+      }),
+    );
+    mockSelected = [
+      {
+        kind: 'mcp',
+        id: 'zebra',
+        name: 'Zebra',
+        description: '',
+        iconKey: 'mcp',
+        toolCount: 1,
+        server: makeMcpServer({ serverName: 'zebra' }),
+      },
+      {
+        kind: 'tool',
+        id: 'dalle',
+        name: 'DALL-E',
+        description: '',
+        iconKey: 'tool',
+        plugin: makePlugin({ pluginKey: 'dalle', name: 'DALL-E' }),
+      },
+    ];
+
+    render(<ToolsSection agentId="a" />);
+
+    const rows = screen
+      .getAllByRole('button', { name: /^remove-/ })
+      .map((button) => button.getAttribute('aria-label'));
+    expect(rows).toEqual(['remove-shared-alpha', 'remove-zebra', 'remove-dalle']);
+  });
+
   test('counts every enumerable MCP tool when the server is attached by wildcard', () => {
     mockAgentTools = ['sys__all__sys_mcp_runtime'];
     mockSelected = [
