@@ -1,6 +1,7 @@
 const client = require('openid-client');
 const {
   isEnabled,
+  getDirectoryValues,
   createGraphClientOptions,
   createDirectoryTokenRunner,
   runDirectoryOperation,
@@ -179,10 +180,7 @@ const getUserEntraGroups = async (accessToken, sub) => {
     .api('/me/getMemberGroups')
     .post({ securityEnabledOnly: false });
 
-  if (!Array.isArray(response?.value)) {
-    throw new Error('[getUserEntraGroups] Graph reply has no value list');
-  }
-  return [...new Set(response.value.map((groupId) => String(groupId)))];
+  return [...new Set(getDirectoryValues(response).map((groupId) => String(groupId)))];
 };
 
 /**
@@ -200,10 +198,7 @@ const getUserOwnedEntraGroups = async (accessToken, sub) => {
 
   while (nextLink) {
     const response = await graphClient.api(nextLink).select('id').top(999).get();
-    if (!Array.isArray(response?.value)) {
-      throw new Error('[getUserOwnedEntraGroups] Graph reply has no value list');
-    }
-    allGroupIds.push(...response.value.map((group) => group.id));
+    allGroupIds.push(...getDirectoryValues(response).map((group) => group.id));
 
     nextLink = response['@odata.nextLink']
       ? response['@odata.nextLink'].replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/, '').trim() ||
