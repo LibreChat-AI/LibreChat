@@ -1,5 +1,5 @@
 import { Constants, EModelEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
-import { isContentFilterFinishReason } from '../../components/parts/ContentFilterNotice';
+import { isContentFilterFinishReason } from '../../core/parts/contentFilter';
 
 export type TUseGenerations = {
   error?: boolean;
