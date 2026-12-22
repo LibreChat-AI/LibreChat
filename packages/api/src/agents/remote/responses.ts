@@ -75,6 +75,7 @@ import { getMessageFilterPii, createApiModelCallbacks } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
+import { resolveA2ARequestTurn, toA2ARequestMessages } from '../a2a';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
@@ -490,6 +491,10 @@ export async function runRemoteResponse(
             { getMessages: deps.db.getMessages },
           )
         : [];
+      const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, {
+        instructions: request.instructions,
+        messages: [...toA2ARequestMessages(previousMessages), ...inputMessages],
+      });
       const submitted = bindStoredClientResults(inputMessages, previousMessages, previousMessageId);
       const inputChain = responseRuntime.inputChain(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
@@ -826,6 +831,7 @@ export async function runRemoteResponse(
             collectedUsage,
             options: {
               ...(await responseRuntime.graphOptions(runAgents)),
+              a2aTurn,
               messages: responseRuntime.graphMessages(formattedMessages),
               clientToolNames: clientTools.clientToolNames,
             },

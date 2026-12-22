@@ -10,6 +10,7 @@ import {
 import { ContentFilterError } from '../../middleware/contentFilter';
 import { validateEndpointURL } from '~/auth/domain';
 import { getHostErrorMessage } from './host';
+import { A2ARunError } from '../a2a/errors';
 
 describe('terminal agent-run error logging', () => {
   it('logs stable upstream metadata and deterministic trace correlation', () => {
@@ -778,4 +779,16 @@ it('maps OutputTruncationError to the tool_call_truncated code across request an
       'Generation failed',
     ),
   ).toBe(expected);
+});
+
+it('names the failure of a remote A2A agent by its code, wrapped or not', () => {
+  const error = new A2ARunError(ErrorTypes.A2A_TASK_FAILED);
+  const expected = JSON.stringify({ type: ErrorTypes.A2A_TASK_FAILED });
+  const observer = createTerminalRunErrorObserver({
+    logger: { error: jest.fn() },
+    source: 'test',
+    protectionEnabled: false,
+  });
+  expect(observer.getUserFacingError(error, () => 'fallback')).toBe(expected);
+  expect(getUserFacingRequestError('An error occurred', error, {})).toBe(expected);
 });

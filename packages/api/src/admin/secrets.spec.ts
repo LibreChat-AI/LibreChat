@@ -1977,6 +1977,17 @@ describe('remote SDK deployment credentials', () => {
     expect(redacted.endpoints.agents.sdkRuntimes.env.remote.secret).toBe('${SDK_RUNTIME_SECRET}');
     expect(JSON.stringify(redacted)).not.toContain('private-runtime-secret');
   });
+
+  it('redacts the credential of a remote A2A agent', () => {
+    const card = 'https://agent.example/card.json';
+    const runtime = (secret: string) => ({ a2a: { card, auth: { type: 'bearer', secret } } });
+    const sdkRuntimes = { travel: runtime('private-a2a-secret'), env: runtime('${A2A_SECRET}') };
+    const redacted = redactResolvedConfigSecrets({ endpoints: { agents: { sdkRuntimes } } });
+    expect(redacted.endpoints.agents.sdkRuntimes).toEqual({
+      env: runtime('${A2A_SECRET}'),
+      travel: { a2a: { card, auth: { type: 'bearer' } } },
+    });
+  });
 });
 
 describe('speech OpenAI headers secret map redaction', () => {

@@ -3,6 +3,7 @@
  */
 import React from 'react';
 import { getDefaultStore } from 'jotai';
+import { A2AQuestions } from 'librechat-data-provider';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
 import type { AskAnswerStatus } from '../../../../react/parts/ask';
@@ -70,6 +71,35 @@ const optionBatch: Agents.AskUserQuestionBatchItem[] = [
 
 /** Only the active step renders. */
 const isShown = (text: string) => screen.queryByText(text) != null;
+
+describe('the card of a remote agent', () => {
+  it('has our words in the language of the user, and the agent\u2019s own as they are', () => {
+    renderBatch('a2a-approval', [
+      {
+        id: A2AQuestions.APPROVAL,
+        header: 'raw',
+        question: 'refund (travel.example.com)',
+        options: [
+          { label: 'raw yes', value: 'approve' },
+          { label: 'raw no', value: 'reject' },
+        ],
+      },
+    ]);
+    expect(isShown('The agent needs approval to run a tool')).toBe(true);
+    expect(isShown('refund (travel.example.com)')).toBe(true);
+    expect(screen.getByRole('button', { name: /Approve/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Reject/ })).toBeInTheDocument();
+    expect(screen.queryByText(/raw/)).not.toBeInTheDocument();
+  });
+
+  it('leaves any other question alone', () => {
+    renderBatch('a2a-other', [
+      { id: 'constructor', header: 'Raw', question: 'Q', options: [{ label: 'A', value: 'done' }] },
+    ]);
+    expect(isShown('Raw')).toBe(true);
+    expect(screen.getByRole('button', { name: /A/ })).toBeInTheDocument();
+  });
+});
 
 describe('AskUserQuestions', () => {
   beforeEach(() => {

@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { ViolationTypes } from 'librechat-data-provider';
 import type { AppConfig, StoredResponseRecord } from '@librechat/data-schemas';
-import type { Agents } from 'librechat-data-provider';
+import type { Agent, Agents } from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
 import type {
   HeldBalance,
@@ -24,6 +24,7 @@ import { updateChatTurnState } from './chat/state';
 import { getBalanceConfig } from '~/app/config';
 import { AgentRunBalanceError } from './errors';
 import { countTokens } from '~/utils/tokenizer';
+import { isA2AAgent } from './a2a/context';
 
 export type AgentRunBalanceDeps = Omit<CheckBalanceDeps & TakeOverBalanceDeps, 'balanceConfig'>;
 
@@ -33,7 +34,7 @@ interface Owner {
   res: unknown;
   /** The run's owner, whose balance pays for it. */
   user: string;
-  appConfig?: Pick<AppConfig, 'balance'>;
+  appConfig?: Pick<AppConfig, 'balance' | 'endpoints'>;
 }
 
 export interface AgentRunBalanceParams extends Owner {
@@ -41,6 +42,8 @@ export interface AgentRunBalanceParams extends Owner {
   agent: {
     model?: string | null;
     endpoint?: string | null;
+    /** A remote agent's run costs nothing here, so it is never held for. */
+    sdk_runtime?: Agent['sdk_runtime'];
     endpointTokenConfig?: unknown;
     instructions?: string | null;
     model_parameters?: { model?: unknown };
@@ -240,6 +243,11 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
   return {
     async admit({ agent, prompt, ...owner }) {
       if (!getBalanceConfig(owner.appConfig)?.enabled) return undefined;
+      if (isA2AAgent(agent, owner.appConfig?.endpoints?.agents)) {
+        // A pause records it, so that an exhausted balance does not keep the user from answering.
+        updateChatTurnState(owner.req, { heldCredits: 0 });
+        return undefined;
+      }
       const model =
         agent.model ??
         (typeof agent.model_parameters?.model === 'string'

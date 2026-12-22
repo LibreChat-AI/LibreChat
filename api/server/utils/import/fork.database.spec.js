@@ -25,7 +25,12 @@ jest.mock('~/server/controllers/ModelController', () => ({
 }));
 
 createModels(mongoose);
-const { forkConversation, forkConversationWithAnchor, readForkTranscript } = require('./fork');
+const {
+  forkConversation,
+  readForkTranscript,
+  duplicateConversation,
+  forkConversationWithAnchor,
+} = require('./fork');
 
 const owner = 'fork-owner';
 const tenantId = 'fork-tenant';
@@ -182,6 +187,26 @@ describe('forkConversation with excludeFiles (database)', () => {
     expect(answer.parentMessageId).toBe(question.messageId);
     expect(answer.attachments ?? []).toEqual([]);
     expect(result.anchor).toEqual({ sourceMessageId: 'assistant-1', messageId: answer.messageId });
+  });
+
+  it('leaves the remote agent’s context with the original chat', async () => {
+    const contextMeta = { calibrationRatio: 1.2, a2a: { runtimeId: 'travel', contextId: 'ctx-1' } };
+    await runAsSystem(() =>
+      mongoose.models.Message.updateOne({ messageId: 'assistant-1' }, { $set: { contextMeta } }),
+    );
+    const copies = await Promise.all([
+      fork(),
+      tenantStorage.run({ tenantId, userId: owner }, () =>
+        duplicateConversation({ userId: owner, conversationId }),
+      ),
+    ]);
+    for (const { conversation } of copies) {
+      const { messages } = await readPersisted(conversation.conversationId);
+      const copied = messages.find(({ contextMeta: meta }) => meta != null);
+      expect(copied.contextMeta).toEqual({ calibrationRatio: 1.2 });
+    }
+    const source = await readPersisted(conversationId);
+    expect(JSON.stringify(source.messages)).toContain('ctx-1');
   });
 
   it('records one exact native fork across concurrent handoff copies and replay', async () => {

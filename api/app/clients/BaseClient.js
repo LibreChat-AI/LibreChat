@@ -1003,7 +1003,10 @@ class BaseClient {
     const transactionsConfig = getTransactionsConfig(appConfig);
     let completionResult;
     try {
-      if (supportsBalanceCheck[this.options.endpointType ?? this.options.endpoint]) {
+      if (
+        supportsBalanceCheck[this.options.endpointType ?? this.options.endpoint] &&
+        this.isUnbilled?.() !== true
+      ) {
         await balanceReservations.track(
           runBalance.admitTurn({
             req: this.options.req,

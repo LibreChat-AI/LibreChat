@@ -182,6 +182,7 @@
     "zod-to-json-schema": "^3.25.1"
   },
   "dependencies": {
+    "@a2a-js/sdk": "^1.3.0",
     "@langchain/langgraph-checkpoint": "^1.1.2",
     "@simplewebauthn/server": "^13.3.2",
     "acorn": "^8.15.0",

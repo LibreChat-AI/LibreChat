@@ -2496,6 +2496,122 @@ export const responsesToolSchemaLimitsSchema = z.object({
 });
 export type ResponsesToolSchemaLimits = z.infer<typeof responsesToolSchemaLimitsSchema>;
 
+const LOCAL_A2A_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Whether an A2A runtime may call an address: over HTTPS, or to this machine. Plain HTTP to
+ * another host needs `allowInsecureHttp`, and then reaches `allowedAddresses` only.
+ */
+export function isA2AUrlAllowed(
+  value: string,
+  {
+    allowInsecureHttp,
+    allowedAddresses,
+  }: { allowInsecureHttp?: boolean; allowedAddresses?: string[] },
+): boolean {
+  try {
+    const { protocol, hostname, port } = new URL(value);
+    if (protocol === 'https:') return true;
+    if (protocol !== 'http:') return false;
+    if (LOCAL_A2A_HOSTS.has(hostname)) return true;
+    const target = parseAllowedAddressEntry(`${hostname}:${port || 80}`);
+    if (!allowInsecureHttp || !allowedAddresses || !target) return false;
+    return allowedAddresses.some((entry) => {
+      const allowed = parseAllowedAddressEntry(entry);
+      return allowed?.address === target.address && allowed.port === target.port;
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** Without credentials or a query, which would be kept and shown as if they were no secret. */
+const a2aUrlSchema = z
+  .string()
+  .url()
+  .regex(/^https?:\/\/[^/?#@]+(\/[^?#]*)?$/, 'must be an HTTP(S) URL without credentials or query');
+
+/** A remote agent reached over A2A (Agent2Agent). It gets no host tools, models or files, and
+ * nothing of ours but the user's own message. */
+export const a2aRuntimeSchema = z
+  .object({
+    /** The agent card's full URL. */
+    card: a2aUrlSchema,
+    auth: z
+      .discriminatedUnion('type', [
+        z.object({ type: z.literal('none') }).strict(),
+        z.object({ type: z.literal('bearer'), secret: z.string().min(1) }).strict(),
+        z
+          .object({
+            type: z.literal('apiKey'),
+            secret: z.string().min(1),
+            header: z
+              .string()
+              .regex(/^[A-Za-z0-9-]{1,64}$/)
+              .default('X-API-Key'),
+          })
+          .strict(),
+      ])
+      .default({ type: 'none' }),
+    /** `auto` uses the card's JSON-RPC interface, or its HTTP+JSON one when it has no other. */
+    binding: z.enum(['auto', 'JSONRPC', 'HTTP+JSON']).default('auto'),
+    /** Origins the card's interfaces may use besides the card's own. */
+    allowedOrigins: z.array(a2aUrlSchema).default([]),
+    /** Private `host:port` targets this runtime may reach. */
+    allowedAddresses: allowedAddressesSchema,
+    /** Also allows plain HTTP to `allowedAddresses`. Off, only `localhost` is reached without TLS. */
+    allowInsecureHttp: z.boolean().default(false),
+    /** When set, a card without a valid signature by one of these keys is refused. */
+    trustedKeys: z
+      .union([
+        a2aUrlSchema,
+        z.object({ keys: z.array(z.object({ kid: z.string() }).passthrough()).min(1) }).strict(),
+      ])
+      .optional(),
+    sendFiles: z.boolean().default(false),
+    /**
+     * Downloads files the agent returns by URL, from the origins above or any public address.
+     * Off, they are shown as links.
+     */
+    fetchArtifactUrls: z.boolean().default(false),
+    /** Earlier turns sent as text when the remote agent has no context for the conversation. */
+    historyTurns: z.number().int().min(0).max(100).default(0),
+    cardTtlMs: z.number().int().min(1000).max(86_400_000).default(300_000),
+    connectTimeoutMs: z.number().int().min(100).max(120_000).default(10_000),
+    rpcTimeoutMs: z.number().int().min(100).max(600_000).default(60_000),
+    /** The longest silence on a live stream before it counts as cut. */
+    idleTimeoutMs: z.number().int().min(1000).max(3_600_000).default(120_000),
+    /** How long a cut stream may take to be attached again. Shorter than the silence allowed. */
+    maxDisconnectMs: z.number().int().min(100).max(120_000).default(15_000),
+    maxRunMs: z.number().int().min(1000).max(86_400_000).default(600_000),
+    /** Per server process. */
+    maxConcurrentRuns: z.number().int().min(1).max(10_000).default(32),
+    maxMessageBytes: z.number().int().min(1024).max(67_108_864).default(1_048_576),
+    maxArtifactBytes: z.number().int().min(1024).max(67_108_864).default(4_194_304),
+    maxFileBytes: z.number().int().min(1024).max(1_073_741_824).default(20_971_520),
+  })
+  .strict()
+  .refine(({ idleTimeoutMs, maxDisconnectMs }) => maxDisconnectMs < idleTimeoutMs, {
+    path: ['maxDisconnectMs'],
+    message: 'maxDisconnectMs must be shorter than idleTimeoutMs',
+  })
+  .superRefine((runtime, ctx) => {
+    const { card, allowedOrigins, trustedKeys } = runtime;
+    const check = (url: string, ...path: Array<string | number>) => {
+      if (isA2AUrlAllowed(url, runtime)) return;
+      ctx.addIssue({
+        path,
+        code: z.ZodIssueCode.custom,
+        message:
+          'must use https://, unless it is localhost or allowInsecureHttp allows its address',
+      });
+    };
+    check(card, 'card');
+    allowedOrigins.forEach((url, index) => check(url, 'allowedOrigins', index));
+    if (typeof trustedKeys === 'string') check(trustedKeys, 'trustedKeys');
+  });
+export type A2ARuntimeOptions = z.infer<typeof a2aRuntimeSchema>;
+
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
   .merge(
@@ -2585,6 +2701,12 @@ export const agentsEndpointSchema = baseEndpointSchema
                       path: ['recovery', 'maxDisconnectMs'],
                     },
                   ),
+                roles: z.array(z.string().min(1)).min(1).default(['ADMIN']),
+              })
+              .strict(),
+            z
+              .object({
+                a2a: a2aRuntimeSchema,
                 roles: z.array(z.string().min(1)).min(1).default(['ADMIN']),
               })
               .strict(),
@@ -7819,6 +7941,18 @@ export enum ViolationTypes {
   SHARE_LIMIT = 'share_limit',
 }
 
+/** What a remote A2A agent waits for. The id of its question card, which picks the card's words. */
+export enum A2AQuestions {
+  /** Its own question, in its own words. */
+  REPLY = 'reply',
+  /** It asks something, but does not say what. */
+  DETAILS = 'a2a_details',
+  /** It asks to run one of its tools. */
+  APPROVAL = 'a2a_approval',
+  /** It waits for a sign-in that happens elsewhere. */
+  SIGN_IN = 'a2a_sign_in',
+}
+
 /**
  * Enum for error message types that are not "violations" as above, used to identify client-facing errors.
  */
@@ -7960,6 +8094,22 @@ export enum ErrorTypes {
    * Model reached its output token limit before finishing a tool call's arguments
    */
   TOOL_CALL_TRUNCATED = 'tool_call_truncated',
+  /** The remote A2A agent could not be reached, or stopped answering. */
+  A2A_UNAVAILABLE = 'a2a_unavailable',
+  /** The remote A2A agent reported that its task failed. */
+  A2A_TASK_FAILED = 'a2a_task_failed',
+  /** The remote A2A agent refused the task, or canceled it itself. */
+  A2A_REJECTED = 'a2a_rejected',
+  /** The message, or the remote agent's answer, is over the configured size. */
+  A2A_TOO_LARGE = 'a2a_too_large',
+  /** The remote A2A agent takes no files, or none of this type. */
+  A2A_FILES_UNSUPPORTED = 'a2a_files_unsupported',
+  /** The remote A2A agent asked something that this run cannot put to the user. */
+  A2A_QUESTION_UNSUPPORTED = 'a2a_question_unsupported',
+  /** The request carries earlier turns that the remote A2A agent would never see. */
+  A2A_HISTORY_UNSUPPORTED = 'a2a_history_unsupported',
+  /** Not a failure: the remote agent's final answer contradicts what it had streamed. */
+  A2A_ANSWER_REVISED = 'a2a_answer_revised',
   /**
    * Model stopped without writing any answer text because it could not form a valid tool call
    * (Gemini's `MALFORMED_FUNCTION_CALL` and related finish reasons)

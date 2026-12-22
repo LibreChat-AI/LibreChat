@@ -4934,3 +4934,89 @@ it('requires an explicit opt-in for session sends', () => {
   expect(agentsEndpointSchema.parse({}).sessionSend).toBe(false);
   expect(agentsEndpointSchema.parse({ sessionSend: true }).sessionSend).toBe(true);
 });
+
+describe('A2A runtime config', () => {
+  const card = 'https://agent.example/.well-known/agent-card.json';
+  const parse = (a2a: object) =>
+    agentsEndpointSchema.safeParse({ sdkRuntimes: { travel: { a2a: { card, ...a2a } } } });
+
+  it('fills in every limit and leaves everything optional off', () => {
+    const { data } = parse({});
+    expect(data?.sdkRuntimes?.travel).toEqual({
+      roles: ['ADMIN'],
+      a2a: {
+        card,
+        auth: { type: 'none' },
+        binding: 'auto',
+        allowedOrigins: [],
+        allowInsecureHttp: false,
+        sendFiles: false,
+        fetchArtifactUrls: false,
+        historyTurns: 0,
+        cardTtlMs: 300_000,
+        connectTimeoutMs: 10_000,
+        rpcTimeoutMs: 60_000,
+        idleTimeoutMs: 120_000,
+        maxDisconnectMs: 15_000,
+        maxRunMs: 600_000,
+        maxConcurrentRuns: 32,
+        maxMessageBytes: 1_048_576,
+        maxArtifactBytes: 4_194_304,
+        maxFileBytes: 20_971_520,
+      },
+    });
+  });
+
+  it.each([
+    [{ card: 'file:///etc/passwd' }],
+    [{ auth: { type: 'bearer' } }],
+    [{ auth: { type: 'apiKey', secret: 'x', header: 'Bad Header' } }],
+    [{ binding: 'GRPC' }],
+    [{ trustedKeys: { keys: [] } }],
+    [{ maxDisconnectMs: 5000, idleTimeoutMs: 5000 }],
+    [{ unknown: true }],
+    [{ card: 'http://agent.example/card.json' }],
+    [{ card: 'http://localhost.agent.example/card.json' }],
+    [{ card: 'http://agent:8000/card.json', allowedAddresses: ['agent:8000'] }],
+    [{ card: 'https://user:pass@agent.example/card.json' }],
+    [{ card: 'https://agent.example/card.json?key=secret' }],
+    [{ allowedOrigins: ['http://agent.example'] }],
+    [{ trustedKeys: 'http://agent.example/jwks.json' }],
+    [{ card: 'http://agent.example/card.json', allowInsecureHttp: true }],
+    [{ trustedKeys: 'http://keys:80/jwks.json', allowInsecureHttp: true }],
+  ])('refuses %j', (a2a) => {
+    expect(parse(a2a).success).toBe(false);
+  });
+
+  it.each([
+    [{ card: 'http://localhost:8000/card.json' }],
+    [{ card: 'http://127.0.0.1:8000/card.json', allowedOrigins: ['http://[::1]:8001'] }],
+    [
+      {
+        card: 'http://agent:8000/card.json',
+        allowedOrigins: ['http://10.0.0.9'],
+        trustedKeys: 'http://keys:80/jwks.json',
+        allowedAddresses: ['agent:8000', '10.0.0.9:80', 'keys:80'],
+        allowInsecureHttp: true,
+      },
+    ],
+  ])('allows plain HTTP on this machine, and inside a network when told to: %j', (a2a) => {
+    expect(parse(a2a).success).toBe(true);
+  });
+
+  it('changes nothing for a config without such a runtime', () => {
+    const sdkRuntimes = {
+      local: { module: './local.cjs' },
+      worker: { remote: { url: 'wss://worker/sdk', secret: 'secret' } },
+    };
+    const parsed = agentsEndpointSchema.parse({ sdkRuntimes });
+    expect(JSON.stringify(agentsEndpointSchema.parse({}))).not.toMatch(/a2a/i);
+    expect(JSON.stringify(parsed)).not.toMatch(/a2a/i);
+    expect(parsed?.sdkRuntimes?.local).toEqual({ module: './local.cjs', roles: ['ADMIN'] });
+  });
+
+  it('is one kind of runtime at a time', () => {
+    const both = { module: './local.cjs', a2a: { card } };
+    expect(agentsEndpointSchema.safeParse({ sdkRuntimes: { both } }).success).toBe(false);
+  });
+});
