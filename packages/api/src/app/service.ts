@@ -681,7 +681,7 @@ function overrideCacheKey(
   const tenant = tenantId ? `${tenantId}:tenant` : '__default__:global';
   const principal =
     userId && role ? `${role}:${userId}` : userId || role || BASE_CONFIG_PRINCIPAL_ID;
-  return `_OVERRIDE_:${tenant}:${principal}:base-v3:${scopeVersion}`;
+  return `_OVERRIDE_:${tenant}:${principal}:base-v4:${scopeVersion}`;
 }
 
 /**

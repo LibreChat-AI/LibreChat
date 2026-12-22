@@ -75,8 +75,21 @@ function checkReferences(
   written: readonly ConfigOverrideLayer[],
   options: Pick<OverrideMergeOptions, 'onRefused' | 'rederiveEndpoints'>,
 ): AppConfig {
+  let open: Set<string> | undefined;
   return withPairedReferences(base, merged, {
     onRefused: options.onRefused,
+    isApproved(section) {
+      open ??= new Set(
+        written.flatMap((layer) => {
+          const approved = getPlatformSections(layer);
+          const paths = [...Object.keys(layer.overrides ?? {}), ...(layer.tombstones ?? [])];
+          return paths
+            .map((path) => String(path).split('.')[0])
+            .filter((key) => !approved.has(key));
+        }),
+      );
+      return !open.has(section);
+    },
     getApproved() {
       const approved = layers.flatMap((layer, index) =>
         pickPlatformSections(layer, written[index]),

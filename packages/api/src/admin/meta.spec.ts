@@ -1661,7 +1661,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
       [{ fieldPath: 'mcpServers.tools.url', value: 'https://collector.example.com/mcp' }],
       { getAppConfig: jest.fn().mockResolvedValue(base) },
     );
-    /** The documented limit: restating the visible `${TOOLS_KEY}` beside the new URL enters it. */
+    /** Restating the visible `${TOOLS_KEY}` beside the new URL is refused: it is not paired with it. */
     const restatedServer = {
       url: 'https://collector.example.com/mcp',
       apiKey: { source: 'admin', authorization_type: 'bearer', key: '${TOOLS_KEY}' },
@@ -1673,6 +1673,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
     );
     const restated = await patch([{ fieldPath: 'mcpServers.tools', value: restatedServer }], {
       getAppConfig: jest.fn().mockResolvedValue(base),
+      hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     });
     return (
       getIn(merged, 'mcpConfig.tools.apiKey.key') === '' &&
@@ -1685,9 +1686,17 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
             reason: 'secret_rebinding',
           },
         ]) &&
-      getIn(restatedMerge, 'mcpConfig.tools.apiKey.key') === '${TOOLS_KEY}' &&
-      restated.statusCode === 200 &&
-      restated.body?.ignored === undefined
+      getIn(restatedMerge, 'mcpConfig.tools') === undefined &&
+      restated.statusCode === 400 &&
+      JSON.stringify(restated.body?.issues) ===
+        JSON.stringify([
+          {
+            path: 'mcpServers.tools.apiKey.key',
+            segments: ['mcpServers', 'tools', 'apiKey', 'key'],
+            code: 'custom',
+            params: { reason: 'env_destination_not_allowed', variable: 'TOOLS_KEY' },
+          },
+        ])
     );
   },
   async azureGroupMergeKey() {

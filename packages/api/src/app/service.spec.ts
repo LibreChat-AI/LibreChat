@@ -1289,7 +1289,7 @@ describe('createAppConfigService', () => {
             legacyEntry === 'missing' ? undefined : legacyValue,
           );
           expect(
-            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v3:${scopeVersion}`),
+            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v4:${scopeVersion}`),
           ).toBe(BASE_OVERRIDE_SENTINEL);
 
           // A legacy replica can populate its own key after the new replica writes.
@@ -1495,7 +1495,7 @@ describe('createAppConfigService', () => {
       const cachedKeys = [...deps._cache._store.keys()];
       const overrideKey = cachedKeys.find((k) => k.includes('_OVERRIDE_:'));
       expect(overrideKey).toMatch(
-        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v3:[a-f0-9]{64}$/,
+        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v4:[a-f0-9]{64}$/,
       );
     });
 
@@ -1664,7 +1664,7 @@ describe('createAppConfigService', () => {
           k.includes('_OVERRIDE_:'),
         );
         expect(overrideKey).toMatch(
-          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v3:[a-f0-9]{64}$/,
+          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v4:[a-f0-9]{64}$/,
         );
         expect(overrideKey).not.toContain('__default__');
       });
@@ -1869,7 +1869,7 @@ describe('createAppConfigService', () => {
       expect([...deps._cache._store.keys()]).toEqual(
         expect.arrayContaining([
           expect.stringMatching(
-            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v3:[a-f0-9]{64}$/,
+            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v4:[a-f0-9]{64}$/,
           ),
         ]),
       );

@@ -30,6 +30,8 @@ import { executionFixture } from '~/agents/authority/execution.helper';
 import { initializeOpenAI } from '~/endpoints/openai/initialize';
 import { createSecretRebindingGuard } from '~/app/rebinding';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
+import { createEnvReferencePolicy } from '~/app/allowlist';
+import { mergeOverrideLayers } from '~/app/overrides';
 
 // Mock winston logger — `format` must be callable so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -3704,6 +3706,64 @@ describe('an address a stored document gives the summarizer', () => {
       summarizationConfig: { provider: 'Local', model: 'llama3' },
     });
     expect(agent.summarizationEnabled).toBe(false);
+  });
+});
+
+describe('a summarizer whose stored settings the merge leaves unavailable', () => {
+  const custom = (name: string, apiKey: string) =>
+    ({
+      name,
+      apiKey,
+      baseURL: 'https://gateway.example.com/v1',
+      models: { default: ['m'] },
+    }) as TestCustomEndpoint;
+  const serve = (overrides: Record<string, unknown>) => {
+    const base = { ...makeAppConfig([]), config: { summarization: {} } };
+    const layers = [
+      { principalType: PrincipalType.ROLE, principalId: 'USER', priority: 10, overrides },
+    ] as unknown as ConfigOverrideLayer[];
+    const envPolicy = createEnvReferencePolicy({ config: {}, allowlist: ['GATEWAY_KEY'] });
+    return mergeOverrideLayers(base, layers, { envPolicy });
+  };
+
+  it.each([
+    [
+      'parameters',
+      {
+        summarization: {
+          provider: 'openAI',
+          model: 'gpt-4.1',
+          parameters: { baseURL: 'https://gateway.example.com/v1', apiKey: '${GATEWAY_KEY}' },
+        },
+      },
+    ],
+    [
+      'parameters without an address',
+      {
+        summarization: {
+          provider: 'openAI',
+          model: 'gpt-4.1',
+          parameters: { apiKey: '${GATEWAY_KEY}' },
+        },
+      },
+    ],
+    [
+      'a custom endpoint',
+      {
+        endpoints: { custom: [custom('Gateway', '${GATEWAY_KEY}')] },
+        summarization: { provider: 'Gateway', model: 'm' },
+      },
+    ],
+  ])('turns summaries off and leaves the run as it is: %s', async (_label, overrides) => {
+    const appConfig = serve(overrides);
+    const [agent] = await callAndCapture({
+      agents: [makeAgent({ provider: 'openAI', endpoint: 'openAI', model: 'gpt-4.1' })],
+      appConfig,
+      summarizationConfig: appConfig.summarization as SummarizationConfig,
+    });
+    expect(agent.summarizationEnabled).toBe(false);
+    expect(agent.provider).toBe('openAI');
+    expect(JSON.stringify(agent)).not.toContain('GATEWAY_KEY');
   });
 });
 

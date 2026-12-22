@@ -4404,12 +4404,15 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
         const changed = actionable.filter((target) =>
           isChangedConfigLocation(target.segments, after, before),
         );
+        /** Values saved again as they were are recorded as such: that approved their sections. */
+        const recorded =
+          changed.length === 0 && previous?.priority === config.priority ? actionable : changed;
         await emitAudit(req, {
           action: previous == null ? 'config.created' : 'config.updated',
           target: configTarget(principalType, principalId),
           metadata: {
             operation: 'patch',
-            fieldPaths: changed.map(describeFieldTarget).join(','),
+            fieldPaths: recorded.map(describeFieldTarget).join(','),
             ...(previous != null &&
               previous.priority !== config.priority && { priority: config.priority }),
             ...(renames.renames.length > 0 && { renames: describeRenames(renames.renames) }),

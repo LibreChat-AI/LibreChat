@@ -333,14 +333,18 @@ function withoutEntry(config: AppConfig, { at, entry }: Reference): AppConfig {
   }
   if (section === 'webSearch') {
     const fields = [...webSearchUrlApiKeys].filter((pair) => pair.some((key) => key === at[1]));
-    const blank = Object.fromEntries([at[1], ...fields.flat()].map((key) => [key, '']));
-    return Object.assign(root, { webSearch: { ...config.webSearch, ...blank } });
+    const names = [at[1], ...fields.flat()];
+    /** Keenable needs no key, so a blank one does not turn it off. */
+    const blank = names.map((key) => [key, key === 'keenableApiUrl' ? REFUSED_ADDRESS : '']);
+    return Object.assign(root, {
+      webSearch: { ...config.webSearch, ...Object.fromEntries(blank) },
+    });
   }
   if (entry === at) {
     return Object.assign(root, setAtPath(root, at, ''));
   }
   const refused = {
-    ...asRecord(getAtPath(config, entry)),
+    ...asRecord(getAtPath(setAtPath(root, at, ''), entry)),
     headers: undefined,
     additionalHeaders: undefined,
     addParams: undefined,
@@ -366,20 +370,22 @@ function getRemedy(name: string, addresses: readonly string[]): string {
 /** The one line operators search for when a stored entry is not used. */
 export function reportRefusedReference({ name, segments, addresses }: RefusedReference): void {
   warnOnce(
-    `[config] ${JSON.stringify(segments.join('.'))} is not available: it was saved in the admin panel, and librechat.yaml does not pair \${${name}} with its address. ${getRemedy(name, addresses)}`,
+    `[config] ${JSON.stringify(segments.join('.'))} is not available: it was saved in the admin panel, and librechat.yaml does not pair \${${name}} with its address. The whole entry is off, with anything librechat.yaml sets for it. ${getRemedy(name, addresses)}`,
   );
 }
 
 /**
  * The merged config with every stored entry left unavailable whose `${NAME}` references are not
- * all paired with the address the entry sends them to. `getApproved` merges only the sections
- * platform admins saved, and is asked only when librechat.yaml's own pairs do not cover a
- * reference. No other key is used in place of a refused one.
+ * all paired with the address the entry sends them to. Asked only for what librechat.yaml's own
+ * pairs do not cover: `isApproved`, whether platform admins alone saved a section (by its
+ * librechat.yaml key), and `getApproved`, a merge of only the sections they saved. No other key is
+ * used in place of a refused one.
  */
 export function withPairedReferences(
   base: AppConfig,
   merged: AppConfig,
   options: {
+    isApproved: (section: string) => boolean;
     getApproved: () => AppConfig | null;
     onRefused?: (refused: RefusedReference) => void;
   },
@@ -389,7 +395,15 @@ export function withPairedReferences(
     return merged;
   }
   const pairs = getOperatorPairs(base);
-  let refused = references.filter((reference) => !isPaired(reference, pairs));
+  let refused = references.filter(
+    (reference) =>
+      !isPaired(reference, pairs) &&
+      !(
+        options.isApproved(toYamlSegments(merged, reference.at)[0]) &&
+        /** The summarizer may be sent to an address the `endpoints` section holds. */
+        (reference.at[0] !== 'summarization' || options.isApproved('endpoints'))
+      ),
+  );
   const approved = refused.length > 0 ? options.getApproved() : null;
   if (approved) {
     addPairs(pairs, collectReferences(approved, base));
