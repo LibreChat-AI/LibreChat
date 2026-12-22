@@ -194,6 +194,7 @@ function ToastCard({
   place,
   paused,
   onClose,
+  onEscape,
   onRemove,
   onMeasure,
 }: {
@@ -202,6 +203,7 @@ function ToastCard({
   place?: Place;
   paused: boolean;
   onClose: (key: number) => void;
+  onEscape: (event: KeyboardEvent) => void;
   onRemove: (key: number) => void;
   onMeasure: (key: number, height: number | null) => void;
 }) {
@@ -250,6 +252,7 @@ function ToastCard({
     <RadixToast.Root
       open={open}
       onOpenChange={(next) => !next && onClose(key)}
+      onEscapeKeyDown={open && index === 0 ? undefined : onEscape}
       /** Timed here instead, so every window counts down, pauses and updates together. */
       duration={Infinity}
       className="toast-root rounded-theme-popover focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden"
@@ -425,6 +428,21 @@ export function Toaster({
   }, []);
 
   const places = arrange(toasts, heights, fanned);
+  const [front] = places.keys();
+
+  /**
+   * Radix hands Escape to the toast that was mounted last, which may be on its way out already or
+   * sit behind one that was updated since. The reader means the one in front.
+   */
+  const escape = (event: KeyboardEvent) => {
+    const focused = (event.target as Element | null)?.closest?.('.toast-root') != null;
+    if (front == null || focused) {
+      return;
+    }
+    event.preventDefault();
+    close(front);
+  };
+
   const content = (
     <RadixToast.Provider
       announcerContainer={silent}
@@ -438,6 +456,7 @@ export function Toaster({
           place={places.get(toast.key)}
           paused={away || holds.length > 0}
           onClose={close}
+          onEscape={escape}
           onRemove={remove}
           onMeasure={measure}
         />

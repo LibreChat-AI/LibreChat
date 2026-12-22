@@ -101,6 +101,18 @@ describe('Toast lifetime', () => {
     expect(messages()).toEqual([]);
     expect(screen.getByText('Composer')).toHaveFocus();
   });
+
+  test('Escape closes the toast in front, even when it appeared before the others', () => {
+    setup();
+    request({ id: 'upload', message: 'Uploading', status: 'loading' });
+    request({ message: 'Too large', status: 'error', duration: Infinity });
+    request({ id: 'upload', message: 'Upload failed', status: 'error', duration: Infinity });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(messages()).toEqual(['Too large']);
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(messages()).toEqual([]);
+  });
 });
 
 describe('Repeated and updated toasts', () => {
