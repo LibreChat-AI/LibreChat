@@ -229,6 +229,7 @@ const {
   isInteractiveAssistantRequest,
   assertResumeRuntimeContentAllowed,
   collectReachableAgents,
+  collectFreshSkillPrimeNames,
   isStatefulCodeEnvironmentToolName,
   stampMcpServerIdentities,
   attachSubagentContent,

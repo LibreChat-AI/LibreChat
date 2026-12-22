@@ -14215,7 +14215,7 @@ describe('AgentClient - primed skill bundled file upload', () => {
     expect(capturedRunOptions.initialSessions).toEqual(initialSessions);
   });
 
-  it('calls primeInvokedSkills with payload only when no fresh manual or always-apply skills are primed', async () => {
+  it('passes no skill names to primeInvokedSkills when no fresh manual or always-apply skills are primed', async () => {
     const primeInvokedSkills = jest.fn().mockResolvedValue({ initialSessions: new Map() });
     const client = createPrimingClient({
       streamId: 'convo-no-primed-skills',
@@ -14232,7 +14232,7 @@ describe('AgentClient - primed skill bundled file upload', () => {
     await client.chatCompletion({ payload });
 
     expect(primeInvokedSkills).toHaveBeenCalledTimes(1);
-    expect(primeInvokedSkills).toHaveBeenCalledWith(payload);
+    expect(primeInvokedSkills).toHaveBeenCalledWith(payload, []);
   });
 
   it('does not prime fresh manual or always-apply skill names on a compaction turn', async () => {
@@ -14255,6 +14255,6 @@ describe('AgentClient - primed skill bundled file upload', () => {
     await client.chatCompletion({ payload });
 
     expect(primeInvokedSkills).toHaveBeenCalledTimes(1);
-    expect(primeInvokedSkills).toHaveBeenCalledWith(payload);
+    expect(primeInvokedSkills).toHaveBeenCalledWith(payload, []);
   });
 });
