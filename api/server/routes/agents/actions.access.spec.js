@@ -339,6 +339,7 @@ describe('Action writes and agent-mediated MCP access', () => {
 
   it('does not publish new OAuth metadata when token invalidation fails', async () => {
     const action = await createOAuthAction();
+    const before = await db.getAgent({ id: agent.id });
     const remove = jest.spyOn(db, 'deleteTokens').mockRejectedValue(new Error('fixture failure'));
     try {
       const response = await updateOAuthAction(action.action_id, {
@@ -349,6 +350,9 @@ describe('Action writes and agent-mediated MCP access', () => {
       expect(response.body).toEqual({ message: 'Trouble updating the Agent Action' });
       expect(await mongoose.models.Token.countDocuments({ userId: actorId })).toBe(2);
       expect((await mongoose.models.Action.findById(action._id)).metadata).toEqual(action.metadata);
+      const stored = await db.getAgent({ id: agent.id });
+      expect(stored.tools).toEqual(before.tools);
+      expect(stored.actions).toEqual(before.actions);
     } finally {
       remove.mockRestore();
     }
