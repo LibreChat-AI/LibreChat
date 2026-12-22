@@ -1,6 +1,6 @@
 import { useEffect, useCallback, useRef, useState, useMemo } from 'react';
 import isEqual from 'lodash/isEqual';
-import { useRecoilValue, useSetRecoilState } from 'recoil';
+import { useRecoilValue } from 'recoil';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -52,9 +52,9 @@ import {
 } from '~/hooks';
 import { MCP_SEARCH_PARAM, parseMcpQueryParam, resolveUrlMcpSelection } from './mcp';
 import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useChatContext, useChatFormContext } from '~/Providers';
 import { isHistoryRevalidating } from '~/hooks/Chat/ask/guards';
-import { ephemeralAgentByConvoId } from '~/store/agents';
 import { consumeComposerQuery } from '~/utils/drafts';
 import { consumeQueuedPrompt } from './queuedPrompt';
 import store from '~/store';
@@ -218,8 +218,9 @@ export default function useQueryParams({
   );
   mcpServersSettledRef.current = mcpServersQuery.data !== undefined || mcpServersQuery.isError;
 
-  const newEphemeralAgent = useRecoilValue(ephemeralAgentByConvoId(Constants.NEW_CONVO));
-  const setNewEphemeralAgent = useSetRecoilState(ephemeralAgentByConvoId(Constants.NEW_CONVO));
+  const { useEphemeralAgentState } = useChatSettings();
+  const { ephemeralAgent: newEphemeralAgent, setEphemeralAgent: setNewEphemeralAgent } =
+    useEphemeralAgentState(Constants.NEW_CONVO);
   const newEphemeralAgentRef = useRef(newEphemeralAgent);
   newEphemeralAgentRef.current = newEphemeralAgent;
 

@@ -9,7 +9,6 @@ jest.mock('recoil', () => {
       default: config.default,
     })),
     useRecoilValue: jest.fn(),
-    useSetRecoilState: jest.fn(() => jest.fn()),
   };
 });
 

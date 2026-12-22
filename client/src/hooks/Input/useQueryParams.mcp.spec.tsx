@@ -18,7 +18,9 @@ import type {
   MCPServersListResponse,
 } from 'librechat-data-provider';
 import type { MCPServerDefinition } from '~/hooks/MCP/useMCPServerManager';
+import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { ephemeralAgentByConvoId, useGetEphemeralAgent } from '~/store/agents';
+import { useEphemeralAgentState } from '~/routes/ChatSettings';
 import { useMCPSelect } from '~/hooks/MCP/useMCPSelect';
 import { startupConfigKey } from '~/data-provider';
 import { AuthContext } from '~/hooks/AuthContext';
@@ -141,7 +143,11 @@ function createHarness({
       <QueryClientProvider client={queryClient}>
         <AuthContext.Provider value={authValue}>
           <RecoilRoot>
-            <JotaiProvider store={jotaiStore}>{children}</JotaiProvider>
+            <ChatSettingsContext.Provider
+              value={{ ...defaultChatSettings, useEphemeralAgentState }}
+            >
+              <JotaiProvider store={jotaiStore}>{children}</JotaiProvider>
+            </ChatSettingsContext.Provider>
           </RecoilRoot>
         </AuthContext.Provider>
       </QueryClientProvider>

@@ -52,7 +52,6 @@ jest.mock('react-router-dom', () => ({
 jest.mock('recoil', () => ({
   ...jest.requireActual('recoil'),
   useRecoilValue: jest.fn(),
-  useSetRecoilState: jest.fn(() => jest.fn()),
 }));
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ isAuthenticated: true }),
