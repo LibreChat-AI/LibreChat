@@ -58,6 +58,7 @@ jest.mock('librechat-data-provider', () => ({
   CacheKeys: {},
   Constants: { mcp_delimiter: '::', mcp_prefix: 'mcp_' },
   FileSources: { text: 'text' },
+  PrincipalType: { USER: 'user' },
   getCodeEnvRefs: jest.fn(() => []),
 }));
 
@@ -133,6 +134,8 @@ jest.mock('~/models', () => ({
   deleteAllAgentApiKeys: jest.fn(),
   deleteLegacyAssistants: jest.fn(),
   deleteHandoffs: jest.fn(),
+  deleteAllAgentKeyRuns: jest.fn(),
+  deleteConfig: jest.fn(),
   deleteConversationTags: jest.fn(),
   deleteAllUserMemories: jest.fn(),
   deleteActions: jest.fn(),

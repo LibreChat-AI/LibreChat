@@ -156,6 +156,8 @@ jest.mock('~/models', () => ({
   deleteAllAgentApiKeys: jest.fn(),
   deleteLegacyAssistants: jest.fn(),
   deleteHandoffs: jest.fn(),
+  deleteAllAgentKeyRuns: jest.fn(),
+  deleteConfig: jest.fn(),
   deleteConversationTags: jest.fn(),
   deleteAllUserMemories: jest.fn(),
   deleteActions: jest.fn(),

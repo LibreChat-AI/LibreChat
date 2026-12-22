@@ -130,6 +130,8 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () =>
             deps.db.cancelUserToolFavoriteDeletion?.(userId, deletionAttemptId),
           ),
+        deleteConfig: (principalType, principalId) =>
+          inTargetTenant(async () => deps.db.deleteConfig(principalType, principalId)),
         deleteLegacyAssistants: (userId) =>
           inTargetTenant(async () => deps.db.deleteLegacyAssistants(userId)),
         eraseOwnerListings: (userId, attempts) =>

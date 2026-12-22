@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { FileSources, getCodeEnvRefs } from 'librechat-data-provider';
+import { FileSources, getCodeEnvRefs, PrincipalType } from 'librechat-data-provider';
 import type { TCheckpointerConfig, TFileConfig, MCPOptions, TFile } from 'librechat-data-provider';
 import type { AllMethods, IMongoFile } from '@librechat/data-schemas';
 import type {
@@ -35,6 +35,8 @@ type ErasureMethods = Pick<
   | 'deleteLegacyAssistants'
   | 'deleteHandoffs'
   | 'deleteAllAgentApiKeys'
+  | 'deleteAllAgentKeyRuns'
+  | 'deleteConfig'
   | 'deleteConversationTags'
   | 'deleteAllUserMemories'
   | 'deleteUserPrompts'
@@ -162,6 +164,9 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteUserAgents: DeleteUserRecords;
   deleteLegacyAssistants: DeleteUserRecords;
   deleteHandoffs: DeleteUserRecords;
+  deleteAllAgentKeyRuns: DeleteUserRecords;
+  /** Removes the user's own config override; other principals' documents stay. */
+  deleteConfig(principalType: PrincipalType, principalId: string): Promise<unknown>;
   /** Marketplace listings the user owns are removed and their reports deleted; installs keep working. */
   eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
   /** Marketplace install rows of the user, with their listings' install counts. */
@@ -588,6 +593,8 @@ async function runErasure<File extends ErasureSnapshot>(
     deps.deleteAllUserMemories(userId),
     deps.deleteLegacyAssistants(userId),
     deps.deleteHandoffs(userId),
+    deps.deleteAllAgentKeyRuns(userId),
+    deps.deleteConfig(PrincipalType.USER, userId),
   ]);
   await deps.deleteSharedLinks(userId);
   await deps.eraseOwnerListings?.(userId, params.reportRecountAttempts);
