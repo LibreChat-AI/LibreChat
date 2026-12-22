@@ -3,7 +3,6 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { A2AServer, Script } from '../../../../packages/api/src/agents/a2a/server.helper';
 import {
-  MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
   sendMessage,
   requestJson,
@@ -117,8 +116,9 @@ async function withAgent(page: Page, run: (id: string, token: string) => Promise
     body: {
       name: uniqueAgentName('A2A agent'),
       instructions: 'SECRET INSTRUCTIONS',
-      provider: MOCK_ENDPOINTS[0].label,
-      model: MOCK_ENDPOINTS[0].model,
+      /** This user has no key for it, and needs none. */
+      provider: 'openAI',
+      model: 'gpt-4o',
       sdk_runtime: { id: 'a2a-example', protocolVersion: 1 },
     },
   });

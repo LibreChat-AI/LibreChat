@@ -1718,17 +1718,21 @@ export async function initializeAgent(
   );
   const finalModelOptions = pinAgentModel(modelOptions, agent.model);
 
-  const options: InitializeResultBase = await getOptions({
-    runtime: {
-      appConfig,
-      user,
-      requestBody: runtime.requestBody,
-    },
-    endpoint: provider,
-    model_parameters: finalModelOptions,
-    inferenceParameters: inference.customParameters,
-    db,
-  });
+  /** A remote agent calls no model of ours, so a missing key for one must not stop it. */
+  const options: InitializeResultBase =
+    a2aTools != null
+      ? { llmConfig: { model: agent.model ?? undefined } }
+      : await getOptions({
+          runtime: {
+            appConfig,
+            user,
+            requestBody: runtime.requestBody,
+          },
+          endpoint: provider,
+          model_parameters: finalModelOptions,
+          inferenceParameters: inference.customParameters,
+          db,
+        });
 
   const llmConfig = options.llmConfig as Record<string, unknown>;
   const webSearchDenied =

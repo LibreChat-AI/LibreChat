@@ -283,6 +283,18 @@ describe('A2A run', () => {
     expect(sent[1].contextId).toBe(getA2ARunContext(first.run)?.contextId);
   });
 
+  it('shows a corrected draft before it asks about it', async () => {
+    const server = await serve(async (script) => {
+      script.artifact('Send $100.');
+      await until(() => deltas.includes('Send $100.'));
+      script.artifact('Send $1000.');
+      script.status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Shall I?');
+    });
+    const { start, answer, deltas } = await build({ server, conversationId: 'conversation-fix' });
+    await start();
+    expect(answer()).toBe('Send $100.\n\n---\n\nSend $1000.');
+  });
+
   it('shows the draft that a question is about', async () => {
     const server = await serve((script) => {
       script.artifact('Working on it. ', { id: 'one' });

@@ -154,14 +154,14 @@ export class ArtifactText {
   }
 
   /**
-   * The text to add now. One artifact is shown at a time, so a later one waits for an open one,
-   * but not at a pause: the question that follows may be about it.
+   * The text to add now. One artifact is shown at a time, so a later one waits for an open one.
+   * Nothing waits at a stop, which is the end or a question, since that may be about any of it.
    */
-  take(at: 'update' | 'pause' | 'end' = 'update'): string {
+  take(stop = false): string {
     let added = '';
     let first = true;
     for (const entry of this.entries.values()) {
-      const settled = at === 'end' || entry.closed;
+      const settled = stop || entry.closed;
       const { content, shown, earlier } = entry;
       if (content !== shown) {
         const heading =
@@ -176,7 +176,7 @@ export class ArtifactText {
         }
       }
       first = false;
-      if (!settled && at !== 'pause') break;
+      if (!settled) break;
     }
     this.shown ||= added !== '';
     return added;
