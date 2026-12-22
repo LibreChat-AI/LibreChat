@@ -1,9 +1,9 @@
-import fs from 'node:fs';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
   fileConfig,
   EModelEndpoint,
+  EToolResources,
   mergeFileConfig,
   splitMCPToolKey,
   isEphemeralAgentId,
@@ -28,6 +28,7 @@ import {
   isOpenIDTokenValid,
   OpenIDReauthRequiredError,
 } from '~/utils/oidc';
+import { getUploadExtractedTextPlan, UPLOAD_EXTRACTED_TEXT_PLANS } from '~/protection/files';
 import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
 import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
 import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
@@ -314,11 +315,21 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
   };
 }
 
-export type SpeechOpenIDRefreshTarget = 'tts' | 'stt' | 'fileUpload';
+export type SpeechOpenIDRefreshTarget = 'tts' | 'stt';
 
 export interface SpeechOpenIDTokenRefreshDeps
   extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'> {
   target: SpeechOpenIDRefreshTarget;
+}
+
+export interface UploadSpeechOpenIDRefreshParams
+  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'> {
+  req: ServerRequest;
+  res: Response;
+  endpoint?: string;
+  toolResource?: string;
+  ocrConfigured: boolean;
+  ragConfigured: boolean;
 }
 
 function speechSchemaNeedsOpenIDAccessToken(
@@ -338,7 +349,7 @@ function speechSchemaNeedsOpenIDAccessToken(
 }
 
 /**
- * Refreshes the user's OpenID access token before a speech (TTS/STT) or audio-upload request
+ * Refreshes the user's OpenID access token before a speech (TTS/STT) request
  * when the configured OpenAI-compatible speech headers require `{{LIBRECHAT_OPENID_ACCESS_TOKEN}}`.
  */
 export function createSpeechOpenIDTokenRefresh({
@@ -357,13 +368,6 @@ export function createSpeechOpenIDTokenRefresh({
     const speech = req.config?.speech;
     if (user == null || speech == null || req.authStrategy !== 'openidJwt') {
       return next();
-    }
-    if (target === 'fileUpload') {
-      const mimeType = req.file?.mimetype;
-      const supported = mergeFileConfig(req.config?.fileConfig).stt?.supportedMimeTypes ?? [];
-      if (!mimeType || !fileConfig.checkType(mimeType, supported)) {
-        return next();
-      }
     }
     const needsToken =
       target === 'tts'
@@ -387,11 +391,72 @@ export function createSpeechOpenIDTokenRefresh({
       reauthMessage: SPEECH_REAUTH_MESSAGE,
     });
     if (reauthError) {
-      if (req.file?.path) {
-        await fs.promises.unlink(req.file.path).catch(() => undefined);
-      }
       return next(reauthError);
     }
     next();
   };
+}
+
+/**
+ * Refreshes the user's OpenID access token for a file upload only when upload routing
+ * selects the STT transcription path and OpenAI STT headers require `{{LIBRECHAT_OPENID_ACCESS_TOKEN}}`.
+ * Throws {@link OpenIDReauthRequiredError} if refresh fails so the upload route returns 401 and cleans up.
+ */
+export async function refreshUploadSpeechOpenIDToken({
+  req,
+  res,
+  endpoint,
+  toolResource,
+  ocrConfigured,
+  ragConfigured,
+  createOpenIDSessionTokenProvider,
+}: UploadSpeechOpenIDRefreshParams): Promise<void> {
+  if (toolResource !== EToolResources.context) {
+    return;
+  }
+  const user = req.user;
+  const speech = req.config?.speech;
+  const mimeType = req.file?.mimetype;
+  if (user == null || speech == null || !mimeType || req.authStrategy !== 'openidJwt') {
+    return;
+  }
+  const mergedFileConfig = mergeFileConfig(req.config?.fileConfig);
+  const extractedTextPlan = getUploadExtractedTextPlan({
+    endpoint,
+    toolResource,
+    mimeType,
+    fileConfig: mergedFileConfig,
+    ocrConfigured,
+    ragConfigured,
+  });
+  if (
+    extractedTextPlan === UPLOAD_EXTRACTED_TEXT_PLANS.configuredOCR ||
+    extractedTextPlan === UPLOAD_EXTRACTED_TEXT_PLANS.documentParser
+  ) {
+    return;
+  }
+  const supported = mergedFileConfig.stt?.supportedMimeTypes ?? [];
+  if (!fileConfig.checkType(mimeType, supported)) {
+    return;
+  }
+  if (!speechSchemaNeedsOpenIDAccessToken(speech.stt?.openai, 'multipart/form-data')) {
+    return;
+  }
+  const tokenInfo = extractOpenIDTokenInfo(user);
+  if (tokenInfo == null || isOpenIDTokenValid(tokenInfo)) {
+    return;
+  }
+
+  const reauthError = await refreshSessionAccessToken({
+    req,
+    res,
+    user,
+    createOpenIDSessionTokenProvider,
+    logMessage:
+      '[refreshUploadSpeechOpenIDToken] OpenID session refresh failed before audio transcription',
+    reauthMessage: SPEECH_REAUTH_MESSAGE,
+  });
+  if (reauthError) {
+    throw reauthError;
+  }
 }

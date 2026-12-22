@@ -63,13 +63,7 @@ const initialize = async () => {
     });
   });
 
-  router.post(
-    '/',
-    upload.single('file'),
-    rejectNonStringUploadFields,
-    restoreTenantContextFromReq,
-    createSpeechOpenIDTokenRefresh({ createOpenIDSessionTokenProvider, target: 'fileUpload' }),
-  );
+  router.post('/', upload.single('file'), rejectNonStringUploadFields, restoreTenantContextFromReq);
   router.post(
     '/images',
     upload.single('file'),

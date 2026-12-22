@@ -29,6 +29,7 @@ const {
   createCodeExecutionRouteKey,
   getCodeExecutionBaseUrl,
   assertUploadContentAllowed,
+  refreshUploadSpeechOpenIDToken,
   hasActiveFilePolicy,
   sanitizeFilename,
   checkToolResourceUploadPermission,
@@ -55,6 +56,7 @@ const {
   resolveUploadEndpoint,
   resolveUploadAgent,
 } = require('~/server/services/Files/routing');
+const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { fileAccess } = require('~/server/middleware/accessResources/fileAccess');
 const { getOpenAIFileStream } = require('~/server/services/Files/OpenAI');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -781,6 +783,16 @@ const handleFileUpload = async (req, res) => {
       ocrConfigured: req.config?.ocr != null,
       ragConfigured: !!process.env.RAG_API_URL,
       readFile: fs.readFile,
+    });
+
+    await refreshUploadSpeechOpenIDToken({
+      req,
+      res,
+      endpoint: metadata.endpoint,
+      toolResource: effectiveToolResource,
+      ocrConfigured: req.config?.ocr != null,
+      ragConfigured: !!process.env.RAG_API_URL,
+      createOpenIDSessionTokenProvider,
     });
 
     metadata.temp_file_id = metadata.file_id;

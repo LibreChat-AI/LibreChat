@@ -3,7 +3,11 @@ import type { AppConfig, IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Agent, TConversation } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
-import { createOpenIDTokenRefresh, createSpeechOpenIDTokenRefresh } from './openid';
+import {
+  createOpenIDTokenRefresh,
+  createSpeechOpenIDTokenRefresh,
+  refreshUploadSpeechOpenIDToken,
+} from './openid';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { loadAddedAgent } from '~/agents/added';
 import { resolveHeaders } from '~/utils/env';
@@ -402,10 +406,7 @@ describe('createSpeechOpenIDTokenRefresh', () => {
     warn.mockRestore();
   });
 
-  function setupSpeech(
-    target: 'tts' | 'stt' | 'fileUpload',
-    result: () => Promise<OIDCTokens | null>,
-  ) {
+  function setupSpeech(target: 'tts' | 'stt', result: () => Promise<OIDCTokens | null>) {
     const provider = jest.fn(result);
     const createOpenIDSessionTokenProvider = jest.fn(() => provider);
     const middleware = createSpeechOpenIDTokenRefresh({
@@ -496,27 +497,123 @@ describe('createSpeechOpenIDTokenRefresh', () => {
     await expect(run(req)).resolves.toBeInstanceOf(OpenIDReauthRequiredError);
   });
 
-  it('skips refresh for non-audio uploads on target fileUpload', async () => {
-    const { provider, run } = setupSpeech('fileUpload', async () => FRESH);
-    const req = {
+  it('refreshes expired tokens for audio uploads routed to context STT and skips non-STT routes', async () => {
+    const provider = jest.fn(async () => FRESH);
+    const createOpenIDSessionTokenProvider = jest.fn(() => provider);
+    const res = {} as Response;
+    const baseConfig = {
+      speech: {
+        stt: {
+          openai: {
+            apiKey: 'sk-provider',
+            model: 'whisper-1',
+            headers: { 'x-user-token': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+          },
+        },
+      },
+    };
+
+    const codeReq = {
+      method: 'POST',
+      user: makeUser(),
+      authStrategy: 'openidJwt',
+      file: { mimetype: 'audio/mpeg', path: '/tmp/clip.mp3' },
+      config: baseConfig,
+    } as unknown as ServerRequest;
+    await expect(
+      refreshUploadSpeechOpenIDToken({
+        req: codeReq,
+        res,
+        endpoint: 'openAI',
+        toolResource: 'execute_code',
+        ocrConfigured: false,
+        ragConfigured: false,
+        createOpenIDSessionTokenProvider,
+      }),
+    ).resolves.toBeUndefined();
+    expect(provider).not.toHaveBeenCalled();
+
+    const nativeReq = {
+      method: 'POST',
+      user: makeUser(),
+      authStrategy: 'openidJwt',
+      file: { mimetype: 'audio/mpeg', path: '/tmp/clip.mp3' },
+      config: baseConfig,
+    } as unknown as ServerRequest;
+    await expect(
+      refreshUploadSpeechOpenIDToken({
+        req: nativeReq,
+        res,
+        endpoint: 'google',
+        toolResource: undefined,
+        ocrConfigured: false,
+        ragConfigured: false,
+        createOpenIDSessionTokenProvider,
+      }),
+    ).resolves.toBeUndefined();
+    expect(provider).not.toHaveBeenCalled();
+
+    const textReq = {
       method: 'POST',
       user: makeUser(),
       authStrategy: 'openidJwt',
       file: { mimetype: 'text/plain', path: '/tmp/note.txt' },
-      config: {
-        speech: {
-          stt: {
-            openai: {
-              apiKey: 'sk-provider',
-              model: 'whisper-1',
-              headers: { 'x-user-token': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
-            },
-          },
-        },
-      },
+      config: baseConfig,
     } as unknown as ServerRequest;
-
-    await expect(run(req)).resolves.toBeUndefined();
+    await expect(
+      refreshUploadSpeechOpenIDToken({
+        req: textReq,
+        res,
+        endpoint: 'openAI',
+        toolResource: 'context',
+        ocrConfigured: false,
+        ragConfigured: false,
+        createOpenIDSessionTokenProvider,
+      }),
+    ).resolves.toBeUndefined();
     expect(provider).not.toHaveBeenCalled();
+
+    const sttUser = makeUser();
+    const sttReq = {
+      method: 'POST',
+      user: sttUser,
+      authStrategy: 'openidJwt',
+      file: { mimetype: 'audio/mpeg', path: '/tmp/clip.mp3' },
+      config: baseConfig,
+    } as unknown as ServerRequest;
+    await expect(
+      refreshUploadSpeechOpenIDToken({
+        req: sttReq,
+        res,
+        endpoint: 'openAI',
+        toolResource: 'context',
+        ocrConfigured: false,
+        ragConfigured: false,
+        createOpenIDSessionTokenProvider,
+      }),
+    ).resolves.toBeUndefined();
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(sttUser.federatedTokens?.access_token).toBe('fresh-access-token');
+
+    const failingProvider = jest.fn(async () => {
+      throw new Error('refresh revoked');
+    });
+    await expect(
+      refreshUploadSpeechOpenIDToken({
+        req: {
+          method: 'POST',
+          user: makeUser(),
+          authStrategy: 'openidJwt',
+          file: { mimetype: 'audio/mpeg', path: '/tmp/clip.mp3' },
+          config: baseConfig,
+        } as unknown as ServerRequest,
+        res,
+        endpoint: 'openAI',
+        toolResource: 'context',
+        ocrConfigured: false,
+        ragConfigured: false,
+        createOpenIDSessionTokenProvider: jest.fn(() => failingProvider),
+      }),
+    ).rejects.toBeInstanceOf(OpenIDReauthRequiredError);
   });
 });

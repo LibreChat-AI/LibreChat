@@ -16,7 +16,12 @@ import {
   DEFAULT_TTS_MAX_INPUT_CHARS,
   DEFAULT_TTS_PREFETCH_CHUNKS,
 } from './speech';
-import { isClientDisconnect, isPrefetchCancel, ClientDisconnectedError } from '~/utils';
+import {
+  isClientDisconnect,
+  isPrefetchCancel,
+  ClientDisconnectedError,
+  OpenIDReauthRequiredError,
+} from '~/utils';
 
 const messageId = 'message-id';
 
@@ -799,6 +804,32 @@ describe('streamSpeechChunks', () => {
       expect(error).not.toHaveBeenCalled();
     } finally {
       error.mockRestore();
+    }
+  });
+
+  it('destroys an already-started stream when a later chunk hits OpenIDReauthRequiredError', async () => {
+    const { res, http } = listener();
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const first = Readable.from([Buffer.from('chunk-1')]);
+
+    try {
+      await streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['one', 'two']),
+        signal: new AbortController().signal,
+        prefetchChunks: 1,
+        synthesize: async (text) => {
+          if (text === 'one') {
+            return first;
+          }
+          throw new OpenIDReauthRequiredError('Session expired');
+        },
+      });
+
+      expect(res.destroyed).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Session expired'));
+    } finally {
+      warn.mockRestore();
     }
   });
 });

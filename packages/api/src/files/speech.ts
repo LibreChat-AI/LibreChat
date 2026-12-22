@@ -275,7 +275,11 @@ export async function streamSpeech({
           const audio = await synthesize(chunk.text);
           await pipeSegment(audio, res, { end: chunk.isFinished });
         } catch (error) {
+          const headersAlreadySent = res.headersSent;
           if (sendOpenIDReauthResponse(error, res)) {
+            if (headersAlreadySent && !res.destroyed) {
+              res.destroy();
+            }
             return;
           }
           logAxiosError({
@@ -493,7 +497,11 @@ export async function streamSpeechChunks({
 
         startChunk(index + concurrency);
       } catch (innerError) {
+        const headersAlreadySent = res.headersSent;
         if (sendOpenIDReauthResponse(innerError, res)) {
+          if (headersAlreadySent && !res.destroyed) {
+            res.destroy();
+          }
           return;
         }
         logAxiosError({
