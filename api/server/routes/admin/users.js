@@ -26,6 +26,7 @@ const {
   purgeAgentTriggerDeliveriesForUser,
 } = require('~/server/services/Agents/triggers');
 const { processDeleteRequest } = require('~/server/services/Files/process');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { invalidateCachedTools } = require('~/server/services/Config/getCachedTools');
 const { getMCPManager, getMCPServersRegistry } = require('~/config');
 const { maybeUninstallOAuthMCP } = require('~/server/services/MCP/oauthCleanup');
@@ -50,6 +51,7 @@ const resolveErasure = createErasureResolver({
   getAppConfig,
   getMCPManager,
   processDeleteRequest,
+  getFileDeleter: (source) => getStrategyFunctions(source).deleteFile,
   isRagEnabled: () => isRagEnabled(process.env.RAG_API_URL),
   invalidateCachedTools,
   mcpOAuth: {

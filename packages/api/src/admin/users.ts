@@ -23,6 +23,7 @@ import { parsePagination } from './pagination';
 const MAX_SEARCH_LENGTH = 200;
 
 const ERASURE_PROFILE_KEYS = [
+  'avatar',
   'name',
   'username',
   'email',

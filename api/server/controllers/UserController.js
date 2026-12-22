@@ -23,6 +23,8 @@ const {
   stopUserGenerations,
   deleteAllSharedLinksWithCleanup,
   eraseAccountData,
+  deleteReplacedAvatar,
+  getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
   deleteUserMCPServers,
@@ -48,6 +50,7 @@ const {
   persistMCPAuthorizationFenceRetry,
 } = require('~/server/services/MCPAuthorizationFenceRetry');
 const { processDeleteRequest } = require('~/server/services/Files/process');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
 const {
   drainAgentTriggerDeliveriesForUser,
@@ -445,6 +448,14 @@ const deleteUserController = async (req, res) => {
             files,
           }),
         ...createMCPServerCleanup(user.id),
+        deleteAvatar: () =>
+          deleteReplacedAvatar({
+            previous: user.avatar,
+            user: { id: user.id, tenantId },
+            config: appConfig,
+            strategy: getAvatarFileStrategy(appConfig, process.env.CDN_PROVIDER),
+            getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+          }),
         onSessionsDeleted: () => clearSessionHintCookie(res),
       },
     );

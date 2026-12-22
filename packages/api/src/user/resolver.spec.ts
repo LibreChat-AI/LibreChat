@@ -17,6 +17,7 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
     invalidateCachedTools: jest.fn().mockResolvedValue(undefined),
     getMCPManager: jest.fn(() => ({ disconnectUserConnection })),
     openCheckpointDeletion: jest.fn(),
+    getFileDeleter: jest.fn(),
     deleteSharedLinks: jest.fn(),
     deleteSubscriptions: jest.fn(),
     withdrawTokenConnections: jest.fn(),

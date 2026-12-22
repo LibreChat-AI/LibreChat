@@ -1,8 +1,8 @@
 import { logger } from '@librechat/data-schemas';
 import { FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { extractKeyFromS3Url, parseS3Key } from './s3/crud';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 /** The names LibreChat gives a user's avatar: an upload, or a hashed identity provider subject. */
 const AVATAR_FILE_NAME = /^(?:avatar-\d+|[a-f0-9]{64})\.(?:png|gif|jpe?g|webp)$/;

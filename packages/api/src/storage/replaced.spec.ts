@@ -1,8 +1,8 @@
 import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
-import { createLocalFileDeleter } from './local';
 import { deleteReplacedAvatar } from './replaced';
+import { createLocalFileDeleter } from './local';
 
 const userId = 'user-1';
 

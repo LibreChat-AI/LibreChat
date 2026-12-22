@@ -25,6 +25,23 @@ function createDeps(keyRuns: Set<string>, configs: Set<string>): AccountErasureD
 }
 
 describe('eraseAccountData records', () => {
+  it("removes the account's stored avatar", async () => {
+    const avatars = new Set(['user-1', 'user-2']);
+    const deps = createDeps(new Set(), new Set());
+
+    await eraseAccountData(
+      { userId: 'user-1' },
+      new Proxy(deps, {
+        get: (target, key) =>
+          key === 'deleteAvatar'
+            ? async () => void avatars.delete('user-1')
+            : Reflect.get(target, key),
+      }),
+    );
+
+    expect([...avatars]).toEqual(['user-2']);
+  });
+
   it("removes the user's key runs and own config override, and nothing else", async () => {
     const keyRuns = new Set(['user-1', 'user-2']);
     const configs = new Set([
