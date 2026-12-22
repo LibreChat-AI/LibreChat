@@ -99,6 +99,7 @@ export default function AgentConfig({
       type="button"
       onClick={() => setActivePanel(Panel.model)}
       aria-labelledby="agent-model-label provider-value"
+      aria-describedby="agent-model-required"
       title={modelDisplayName}
       className={cn(
         'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-ring-primary relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
@@ -148,7 +149,7 @@ export default function AgentConfig({
             type="text"
             placeholder={localize('com_agents_name_placeholder')}
             aria-label={localize('com_ui_agent_name')}
-            aria-required={workspace ? true : undefined}
+            aria-required={true}
             aria-invalid={!!errors.name}
             aria-describedby={errors.name ? 'agent-name-error' : undefined}
           />
@@ -208,6 +209,10 @@ export default function AgentConfig({
         </span>
       </Label>
       {modelButton}
+      {/* A button cannot carry `aria-required`, so its description says it instead. */}
+      <span id="agent-model-required" hidden>
+        {localize('com_ui_required')}
+      </span>
     </div>
   );
   const categoryField = (
@@ -292,7 +297,7 @@ export default function AgentConfig({
   );
 
   if (workspace) {
-    const modelMissing = isSubmitted && !model;
+    const modelMissing = isSubmitted && !model && remote.unlisted == null;
     /* Two columns of one build pane. The first holds what the author writes: who the agent
        is, which model runs it, how a chat opens and what it is told. The second holds what the author
        attaches, as one list. Every group opens with the same heading, so the columns and

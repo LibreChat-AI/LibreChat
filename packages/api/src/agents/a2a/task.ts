@@ -86,7 +86,7 @@ class TaskLeg {
   private status?: TaskStatus;
   private message?: Message;
   private thought = '';
-  private readonly used: A2AUsed;
+  private readonly used: Omit<A2AUsed, 'steps'>;
   private readonly thoughts: ArtifactThoughts;
   /**
    * Google ADK sends each message as a status, and the last one once more as the artifact. A
@@ -108,10 +108,9 @@ class TaskLeg {
     this.contextId = start.pause?.contextId ?? (start.type === 'send' ? start.contextId : '') ?? '';
     this.text = new ArtifactText(options, options.fetchArtifactUrls, start.pause?.seen);
     this.thoughts = new ArtifactThoughts(start.pause?.thoughts);
-    const { steps = [], used } = start.pause ?? {};
-    /** An older pause has no counts. It has at least one hash for each step. */
-    this.used = { ...(used ?? { steps: steps.length, text: 0, thinking: 0 }) };
-    this.steps = new StepFilter(input.maxSteps, steps, this.used.steps);
+    const { steps: seen, open, used } = start.pause ?? {};
+    this.used = { text: used?.text ?? 0, thinking: used?.thinking ?? 0 };
+    this.steps = new StepFilter(input.maxSteps, { seen, open, count: used?.steps });
     const deadline = AbortSignal.timeout(options.maxRunMs);
     this.signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   }
@@ -400,9 +399,11 @@ class TaskLeg {
     const auth = this.status?.state === TaskState.TASK_STATE_AUTH_REQUIRED;
     const call = steps.find(({ waits }) => waits);
     const question = this.count(text);
-    const used = { ...this.used, steps: this.steps.count };
+    const { seen: shown, open, count } = this.steps.snapshot();
+    const used = { ...this.used, steps: count };
     const pause: A2APause = { runtimeId, taskId, contextId, auth, seen, used };
-    pause.steps = this.steps.snapshot();
+    pause.steps = shown;
+    pause.open = open;
     pause.thoughts = this.thoughts.snapshot();
     if (call) pause.call = { id: call.id, name: call.name };
     yield { type: 'question', question: { text: question, call, pause } };

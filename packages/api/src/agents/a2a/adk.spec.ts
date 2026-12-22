@@ -567,6 +567,24 @@ describe('A2A agents that report their steps', () => {
         expect(names).toEqual(['c1-1', 'c1-2', 'c1-3', 'c2-1', 'c2-2']);
       });
 
+      it('counts a step once whose result comes after the question', async () => {
+        const { resume, parts } = await converse(
+          'conversation-adk-open',
+          { maxSteps: 2 },
+          (script, leg) => {
+            if (leg === 1) say(script, call('c1', 'book'));
+            if (leg === 2) say(script, result('c1', 'book', 'booked'));
+            if (leg === 3) say(script, call('c2', 'pay'), call('c3', 'late'));
+          },
+        );
+        await resume('Porto');
+        expect(parts().filter(Array.isArray)).toEqual([
+          ['book', '', undefined],
+          ['book', '', 'booked'],
+          ['pay', '', undefined],
+        ]);
+      });
+
       it('counts the text of the whole answer', async () => {
         const { resume, answer } = await converse(
           'conversation-adk-text',

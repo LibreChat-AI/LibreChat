@@ -72,6 +72,12 @@ describe('composeRuntimePayload', () => {
     expect(composeRuntimePayload(form, choice, saved)).toEqual(saved);
   });
 
+  it('keeps an unlisted agent that never had a model as it is stored', () => {
+    const form = { agent: stored('gone'), sdk_runtime: bind('gone') };
+    const blank = { provider: 'openAI', model: '', tools: [] };
+    expect(composeRuntimePayload(form, {}, blank)).toEqual({ ...blank, model: 'gone' });
+  });
+
   it('clears nothing on a later save, and adds no tool for files that are still attached', () => {
     const form = {
       agent: stored('travel', { tools: ['get_weather'] }),

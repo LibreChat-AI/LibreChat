@@ -115,9 +115,10 @@ export function composeRuntimePayload(
 ): Saved & Partial<AgentUpdateParams> {
   const binding = form.sdk_runtime ?? null;
   const changed = isRuntimeChanged(form);
-  if (!picked) return { provider, model, tools, ...(changed && { sdk_runtime: binding }) };
-  /** Never used, but an agent is not stored without them. A form that has a model keeps it. */
-  const stored = { provider: provider || EModelEndpoint.openAI, model: model || picked.id };
+  if (!binding) return { provider, model, tools, ...(changed && { sdk_runtime: null }) };
+  /** An agent is not stored without them, and one that never had a model has none in the form. */
+  const stored = { provider: provider || EModelEndpoint.openAI, model: model || binding.id };
+  if (!picked) return { ...stored, tools, ...(changed && { sdk_runtime: binding }) };
   if (!changed) {
     /** Attached files would switch their tools on again, which the remote agent cannot have. */
     const kept = new Set(form.agent?.tools);

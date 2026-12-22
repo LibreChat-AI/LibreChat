@@ -1421,7 +1421,7 @@ export default function AgentPanel() {
       createMutation={create}
       updateMutation={update}
       isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
-      remote={remote.picked != null}
+      remote={binding != null}
       activePanel={activePanel}
       setActivePanel={setActivePanel}
       setCurrentAgentId={setCurrentAgentId}

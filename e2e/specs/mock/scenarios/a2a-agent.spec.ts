@@ -529,6 +529,7 @@ test.describe('in the agent builder', () => {
     page: Page,
     runtime: string,
     run: (agent: AgentDetail, token: string) => Promise<void>,
+    stored: { model?: string } = {},
   ) {
     await page.goto(NEW_CHAT_PATH);
     const token = await getAccessToken(page);
@@ -546,7 +547,7 @@ test.describe('in the agent builder', () => {
     });
     const sdk_runtime = { id: runtime, protocolVersion: 1 };
     await withMongo((db) =>
-      db.collection('agents').updateOne({ id: agent.id }, { $set: { sdk_runtime } }),
+      db.collection('agents').updateOne({ id: agent.id }, { $set: { sdk_runtime, ...stored } }),
     );
     try {
       await run(agent, token);
@@ -554,6 +555,25 @@ test.describe('in the agent builder', () => {
       await cleanupAgent(page, agent.id);
     }
   }
+
+  test('edits an agent that never had a model when its remote agent is gone @scenario:a2a-agent', async ({
+    page,
+  }) => {
+    const run = async ({ id, name = '' }: AgentDetail, token: string) => {
+      const builder = await openAgent(page, name);
+      await expect(runsOn(builder)).toContainText('a2a-gone (not available)');
+      await builder.getByLabel('Agent description').fill('Edited');
+      const patched = page.waitForResponse((response) => response.request().method() === 'PATCH');
+      await builder.getByRole('button', { name: 'Save', exact: true }).click();
+      expect((await patched).status()).toBe(200);
+      expect(await readAgent(page, token, id)).toMatchObject({
+        model: 'a2a-gone',
+        description: 'Edited',
+        sdk_runtime: { id: 'a2a-gone' },
+      });
+    };
+    await withBinding(page, 'a2a-gone', run, { model: 'a2a-gone' });
+  });
 
   for (const [runtime, state, code] of [
     ['a2a-gone', 'is configured no more', 'sdk_runtime_unavailable'],

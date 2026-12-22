@@ -37,7 +37,7 @@ export default function AgentFooter({
 > & {
   updateMutation: ReturnType<typeof useUpdateAgentMutation>;
   isAvatarUploading?: boolean;
-  /** The agent runs on a remote agent, so it needs no model. */
+  /** The agent is bound to a runtime, also one that is not available here, and may have no model. */
   remote?: boolean;
   /** The form this footer saves, so its Save still submits from the page header. */
   formId?: string;

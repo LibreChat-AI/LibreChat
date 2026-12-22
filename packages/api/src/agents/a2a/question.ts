@@ -27,6 +27,8 @@ export interface A2APause {
   thoughts?: A2ASeenThoughts[];
   /** The hashes of the steps that were shown. */
   steps?: string[];
+  /** The hashes of the calls among them that have no result yet. */
+  open?: string[];
   used?: A2AUsed;
   /** The remote agent's own call that the answer is the result of. */
   call?: Pick<A2AStep, 'id' | 'name'>;
