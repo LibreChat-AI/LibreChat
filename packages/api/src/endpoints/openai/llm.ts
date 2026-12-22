@@ -275,11 +275,15 @@ function usesOpenAIHost(baseURL?: string | null, canonical = isCanonicalOpenAIBa
   return !gateway || /^(false|0|no)$/i.test(gateway);
 }
 
+function usesNativeCacheHost(baseURL?: string | null): boolean {
+  return usesOpenAIHost(baseURL, (url) => /^https:\/\/api\.openai\.com\/v1\/?$/i.test(url ?? ''));
+}
+
 export function supportsCacheLifetime(model?: string, baseURL?: string | null): boolean {
   return (
     typeof model === 'string' &&
     cacheModels.has(model.replace(/-\d{4}-\d{2}-\d{2}$/, '')) &&
-    usesOpenAIHost(baseURL, (url) => /^https:\/\/api\.openai\.com\/v1\/?$/i.test(url ?? ''))
+    usesNativeCacheHost(baseURL)
   );
 }
 
@@ -1450,10 +1454,11 @@ export function getOpenAILLMConfig({
   ) {
     llmConfig.promptCacheKeyEnabled = true;
     if (
-      firstPartyEndpoint &&
+      (firstPartyAzure || (firstPartyOpenAI && usesNativeCacheHost(baseURL))) &&
+      !directEndpoint &&
       llmConfig.useResponsesApi === true &&
       llmConfig.promptCacheExplicit !== true &&
-      modelKwargs.prompt_cache_options == null &&
+      (modelKwargs.model == null || modelKwargs.model === llmConfig.model) &&
       !dropParams?.includes('promptCacheBreakpoint') &&
       !isPromptCacheLeverDropped(PROMPT_CACHE_EXPLICIT_LEVER, dropParams)
     ) {

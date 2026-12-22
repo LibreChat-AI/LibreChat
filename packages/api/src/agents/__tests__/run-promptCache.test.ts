@@ -290,6 +290,7 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
     'keeps the keyed catalog stable on %s (%s) with marker=%s',
     async (endpoint, deploymentType, marked) => {
       const azure = endpoint === EModelEndpoint.azureOpenAI;
+      const options = azure ? undefined : { ttl: '12h', mode: 'implicit' };
       const catalog = 'Use the support skill for account questions. '.repeat(160);
       const { Run: SDKRun } =
         jest.requireActual<typeof import('@librechat/agents')>('@librechat/agents');
@@ -301,6 +302,7 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
           {
             promptCacheKeyEnabled: true,
             modelOptions: { model: 'gpt-5.6', useResponsesApi: true },
+            addParams: options && { prompt_cache_options: options },
             azure: azure && {
               azureOpenAIApiInstanceName: 'offline',
               azureOpenAIApiDeploymentName: 'production',
@@ -313,6 +315,7 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
         let body:
           | {
               prompt_cache_key: string;
+              prompt_cache_options?: typeof options;
               input: { content: string | { text: string }[] }[];
             }
           | undefined;
@@ -360,7 +363,7 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
         if (!body) throw new Error('Missing Responses request');
         const stable = `Support agent\n\n${catalog.trim()}`;
         const tail = `\n\nDate ${turn}\n\nRetrieved ${turn}`;
-        expect(body).not.toHaveProperty('prompt_cache_options');
+        expect(body.prompt_cache_options).toEqual(options);
         expect(body.input[0].content).toEqual(
           marked
             ? [
