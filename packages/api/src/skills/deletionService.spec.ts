@@ -46,6 +46,8 @@ it('records failed cleanup attempts before releasing the claim', async () => {
     releaseAbandonedSkillUploadIntentClaim: jest.fn(async () => undefined),
     scheduleSkillDeletionRecheck: jest.fn(async () => true),
     scheduleAbandonedSkillUploadIntentRecheck: jest.fn(async () => true),
+    ownsLegacySkillBlob: async () => false,
+    stopSkillUploadCleanup: async () => false,
     skillFileExistsForIntent: jest.fn(async () => false),
   };
   const service = createSkillDeletionService({
@@ -115,6 +117,8 @@ it.each([false, true])(
       releaseAbandonedSkillUploadIntentClaim: jest.fn(async () => released()),
       scheduleSkillDeletionRecheck: jest.fn(async () => true),
       scheduleAbandonedSkillUploadIntentRecheck: jest.fn(async () => true),
+      ownsLegacySkillBlob: async () => false,
+      stopSkillUploadCleanup: async () => false,
       skillFileExistsForIntent: jest.fn(async () => rowExists),
     };
     const service = createSkillDeletionService({
@@ -195,6 +199,8 @@ function claimedServiceHarness(isShuttingDown?: () => boolean) {
     noteAbandonedSkillUploadIntentAttempt: jest.fn(async () => undefined),
     releaseAbandonedSkillUploadIntentClaim: jest.fn(async () => undefined),
     scheduleAbandonedSkillUploadIntentRecheck: jest.fn(async () => true),
+    ownsLegacySkillBlob: async () => false,
+    stopSkillUploadCleanup: async () => false,
     skillFileExistsForIntent: jest.fn(async () => false),
   };
   const deleteFile = jest.fn(async (): Promise<void> => undefined);
