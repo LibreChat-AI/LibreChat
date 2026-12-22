@@ -178,6 +178,7 @@ import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { readUpstreamSource } from '~/auth/openid/upstream';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
@@ -1668,6 +1669,15 @@ export async function initializeAgent(
 
   const effectiveToolNames =
     extraAllowedToolNames.length > 0 ? [...baseToolNames, ...extraAllowedToolNames] : baseToolNames;
+  // The primary preflight cannot see children or the tools contributed by selected skills.
+  if (params.req && (!isInitialAgent || extraAllowedToolNames.length > 0)) {
+    const prepare = readUpstreamSource(params.req, user)?.prepare;
+    if (prepare) {
+      await prepare(
+        effectiveToolNames === baseToolNames ? agent : { ...agent, tools: effectiveToolNames },
+      );
+    }
+  }
   const requestedToolNames = effectiveToolNames;
   const provider = agent.provider;
   agent.endpoint = provider;

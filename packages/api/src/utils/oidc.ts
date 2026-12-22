@@ -326,7 +326,7 @@ export function selectReusableOpenIDBearer(
  * guard cannot capture it ahead of the explicit mapping.
  */
 export class OpenIDReauthRequiredError extends Error {
-  readonly statusCode = 401;
+  readonly statusCode: 401 | 403 = 401;
 
   constructor(message: string) {
     super(message);
@@ -413,8 +413,8 @@ export function extractOpenIDTokenInfo(
 }
 
 /** Advisory freshness check, not a security boundary: the ID token signature is not verified here. `exp` is REQUIRED in an ID token, so a missing value means the token is malformed or unparseable and fails closed. */
-function isIdTokenCurrent(tokenInfo: OpenIDTokenInfo): boolean {
-  if (tokenInfo.idTokenExpiresAt == null) {
+export function isIdTokenCurrent(tokenInfo: OpenIDTokenInfo | null): boolean {
+  if (tokenInfo?.idTokenExpiresAt == null) {
     return false;
   }
   return Math.floor(Date.now() / 1000) < tokenInfo.idTokenExpiresAt - OPENID_EXPIRY_BUFFER_SECONDS;

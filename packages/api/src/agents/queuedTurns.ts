@@ -196,7 +196,9 @@ export interface AgentQueuedTurnExecutionAdmission {
   generationCreatedAt: number;
 }
 
-function parseQueuedTurnAdmissionSource(raw: unknown): AgentContinuationAdmissionSource | null {
+export function parseQueuedTurnAdmissionSource(
+  raw: unknown,
+): AgentContinuationAdmissionSource | null {
   if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
   }

@@ -14,16 +14,22 @@ import type {
   ToolFilter,
   ToolFilterPattern,
 } from 'librechat-data-provider';
+import type { TokenPreference } from '~/auth/openid/types';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestBody } from '~/types';
 import {
   filterUserApiKeyHeaders,
+  getAdminApiKeyHeader,
   isApiKeyHeaderOverridden,
   isGeneratedUserApiKeyVariable,
 } from './headers';
+import {
+  isDirectOpenIDBearerRecoveryEnabled,
+  removeShadowedOpenIDAuthorization,
+} from '~/mcp/openid';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
-import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
+import { hasUserCredentialPlaceholder } from '~/utils/oidc';
 import { isEnabled } from '~/utils/common';
 
 /** The system prompt section of MCP server instructions, in the given server order. */
@@ -353,7 +359,7 @@ function hasRuntimeContextPlaceholder(value: PlaceholderValue): boolean {
   );
 }
 
-function hasPlaceholder(value: PlaceholderValue, pattern: RegExp): boolean {
+function hasPlaceholder(value: PlaceholderValue, pattern: Pick<RegExp, 'test'>): boolean {
   if (typeof value === 'string') {
     return pattern.test(value) || pattern.test(extractEnvVariable(value));
   }
@@ -407,6 +413,24 @@ function addRuntimeBodyPlaceholderFields(
 
 function canResolveRuntimePlaceholders(config: UserScopedConnectionConfig): boolean {
   return !isUserSourced(config) && !isPluginSourced(config);
+}
+
+/** Match the fields and trust boundary used by processMCPEnv, including request headers. */
+export function getOpenIDCredential(config: ParsedServerConfig): TokenPreference | undefined {
+  if (!canResolveRuntimePlaceholders(config)) return;
+  const effective = removeShadowedOpenIDAuthorization(applyRequestHeaders(config));
+  const admin = getAdminApiKeyHeader(effective.apiKey);
+  const fields = placeholderBearingFields(
+    admin && 'headers' in effective
+      ? { ...effective, headers: { ...effective.headers, [admin.name]: admin.value } }
+      : effective,
+  );
+  if (fields.some((value) => hasPlaceholder(value, /\{\{LIBRECHAT_OPENID_ID_TOKEN\}\}/))) {
+    return 'id_token';
+  }
+  if (fields.some((value) => hasPlaceholder(value, { test: hasUserCredentialPlaceholder }))) {
+    return 'access_token';
+  }
 }
 
 /**

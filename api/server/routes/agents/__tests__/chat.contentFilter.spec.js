@@ -30,6 +30,7 @@ jest.mock('@librechat/api', () => ({
   createMessageFilterPii: mockCreateMessageFilterPii,
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
   createOpenIDTokenRefresh: jest.fn(() => (_req, _res, next) => next()),
+  createQueuedSessionMiddleware: jest.fn(() => (_req, _res, next) => next()),
   skipAgentCheck: jest.fn(),
   createChatResumeContext: jest.requireActual('@librechat/api').createChatResumeContext,
   GenerationJobManager: {
