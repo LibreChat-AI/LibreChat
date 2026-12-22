@@ -10,6 +10,7 @@ const REDIS_STREAM_STARTUP_TIMEOUT_MS = 15_000;
 const REDIS_PING_TIMEOUT_MS = 10_000;
 let mongoServer;
 let mongoServerPromise;
+let mongoStopped = false;
 let scheduleTickServer;
 
 function decodeMongoValue(value) {
@@ -151,6 +152,7 @@ async function maybeStartMemoryMongo() {
     return;
   }
 
+  mongoStopped = false;
   registerShutdownTask(
     'e2e memory MongoDB',
     async () => {
@@ -158,6 +160,7 @@ async function maybeStartMemoryMongo() {
       const created = pending ? await pending.catch(() => undefined) : undefined;
       const instance = mongoServer ?? created;
       mongoServer = undefined;
+      mongoStopped = true;
       if (instance) {
         await instance.stop();
       }
@@ -173,9 +176,11 @@ async function maybeStartMemoryMongo() {
     },
   });
   mongoServerPromise = pendingMongo;
-  let created;
   try {
-    created = await pendingMongo;
+    const created = await pendingMongo;
+    if (!mongoStopped) {
+      mongoServer = created;
+    }
   } finally {
     if (mongoServerPromise === pendingMongo) {
       mongoServerPromise = undefined;
@@ -184,7 +189,6 @@ async function maybeStartMemoryMongo() {
   if (isShutdownInProgress()) {
     return;
   }
-  mongoServer = created;
   process.env.MONGO_URI = withDbName(mongoServer.getUri(), dbName);
   writeRuntimeEnv();
   console.log(`[e2e] Started memory MongoDB at ${process.env.MONGO_URI}`);
@@ -224,7 +228,7 @@ async function exposeScheduleTick() {
     return engine;
   };
 
-  scheduleTickServer = http.createServer(async (req, res) => {
+  const tickServer = http.createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/tick') {
       res.writeHead(404).end();
       return;
@@ -241,6 +245,7 @@ async function exposeScheduleTick() {
       res.writeHead(500).end();
     }
   });
+  scheduleTickServer = tickServer;
   registerShutdownTask(
     'e2e schedule tick server',
     async () => {
@@ -253,18 +258,17 @@ async function exposeScheduleTick() {
     { phase: 'pre-drain', priority: 100 },
   );
   await new Promise((resolve, reject) => {
-    scheduleTickServer.once('error', reject);
-    scheduleTickServer.listen(0, '127.0.0.1', resolve);
+    tickServer.once('error', reject);
+    tickServer.listen(0, '127.0.0.1', resolve);
   });
   if (isShutdownInProgress()) {
-    if (scheduleTickServer) {
-      const serverToClose = scheduleTickServer;
+    if (scheduleTickServer === tickServer) {
       scheduleTickServer = undefined;
-      await closeHttpServer(serverToClose);
     }
+    await closeHttpServer(tickServer);
     return;
   }
-  writeRuntimeEnv({ scheduleTickPort: scheduleTickServer.address().port });
+  writeRuntimeEnv({ scheduleTickPort: tickServer.address().port });
 }
 
 async function requireRedisStreams() {

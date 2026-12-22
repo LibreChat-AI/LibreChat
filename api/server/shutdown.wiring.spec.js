@@ -795,6 +795,7 @@ describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
 
   function loadE2eLauncher({
     env = {},
+    mongoCreate,
     mongoStop,
     scheduleTickClose,
     onApiRequire,
@@ -863,15 +864,20 @@ describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
           if (id === 'mongodb-memory-server') {
             return {
               MongoMemoryServer: {
-                create: async () => ({
-                  getUri: () => 'mongodb://127.0.0.1:27019/',
-                  stop: async () => {
-                    events.push('mongo-stop');
-                    if (mongoStop) {
-                      await mongoStop();
-                    }
-                  },
-                }),
+                create: async () => {
+                  if (mongoCreate) {
+                    await mongoCreate();
+                  }
+                  return {
+                    getUri: () => 'mongodb://127.0.0.1:27019/',
+                    stop: async () => {
+                      events.push('mongo-stop');
+                      if (mongoStop) {
+                        await mongoStop();
+                      }
+                    },
+                  };
+                },
               },
             };
           }
@@ -1010,5 +1016,55 @@ describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
     await startServer();
 
     expect(events).toEqual(['mongo-stop', 'launcher-exit:1']);
+  });
+
+  it('still stops memory MongoDB if create() resolves while an earlier post-drain task is running', async () => {
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined);
+    const originalSigterm = process.listeners('SIGTERM');
+    process.removeAllListeners('SIGTERM');
+
+    try {
+      let releaseMongoCreate;
+      let releaseLeaderResign;
+      registerShutdownTask('leader election', () => {
+        return new Promise((resolve) => {
+          releaseLeaderResign = resolve;
+        });
+      });
+
+      const { startServer, events } = loadE2eLauncher({
+        mongoCreate: () =>
+          new Promise((resolve) => {
+            releaseMongoCreate = resolve;
+          }),
+      });
+
+      const bootPromise = startServer();
+      await flush();
+
+      for (const listener of process.listeners('SIGTERM')) {
+        listener('SIGTERM');
+      }
+      await flush();
+
+      // Mongo finishes starting while leader resignation is still pending
+      releaseMongoCreate();
+      await bootPromise;
+      await flush();
+      expect(events).not.toContain('mongo-stop');
+
+      // Once leader resignation finishes, the deferred Mongo teardown must still stop the instance
+      releaseLeaderResign();
+      await flush();
+      await flush();
+      await flush();
+
+      expect(events).toEqual(['mongo-stop']);
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    } finally {
+      __resetShutdownStateForTests();
+      process.removeAllListeners('SIGTERM');
+      originalSigterm.forEach((l) => process.on('SIGTERM', l));
+    }
   });
 });
