@@ -1,4 +1,5 @@
 import yauzl from 'yauzl';
+import { SaxesParser } from 'saxes';
 import { megabyte } from 'librechat-data-provider';
 
 /**
@@ -133,91 +134,120 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
   });
 }
 
+/** Faults of a part that are read past before it is refused as no XML. */
+const XML_MAX_FAULTS = 100;
+
+interface XmlEvents {
+  /** `depth` counts the elements around this one, so the root has 0. */
+  open: (name: string, attributes: Record<string, string>, depth: number) => void;
+  close?: (name: string) => void;
+  text?: (value: string) => void;
+}
+
+/** Reads a part in one pass, so its cost grows only with its size, whatever it holds. */
+function readXml(xml: string, { open, close, text }: XmlEvents): void {
+  const parser = new SaxesParser();
+  let depth = 0;
+  let faults = 0;
+  parser.on('error', (error) => {
+    faults++;
+    if (faults > XML_MAX_FAULTS) {
+      throw error;
+    }
+  });
+  parser.on('opentag', ({ name, attributes }) => open(name, attributes, depth++));
+  parser.on('closetag', ({ name }) => {
+    depth--;
+    close?.(name);
+  });
+  if (text) {
+    parser.on('text', text);
+    parser.on('cdata', text);
+  }
+  parser.write(xml).close();
+}
+
 /**
  * Pull the visible text out of a slide XML. PPTX text lives in `<a:t>`
  * elements, grouped by `<a:p>` (paragraph). We keep paragraph boundaries so
  * the rendered slide preserves bullet/line structure, and a soft line break
  * (`<a:br>`) inside a paragraph as a newline.
- *
- * Pure regex (no DOMParser available in Node by default; the markup is
- * tightly defined by the OOXML spec, so regex is robust enough for the text-
- * only preview).
  */
 function extractSlideText(xml: string): { title: string; body: string[] } {
   const paragraphs: string[] = [];
-  const paragraphMatches = xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g);
-  for (const match of paragraphMatches) {
-    const innerXml = match[1];
-    const runs: string[] = [];
-    const runMatches = innerXml.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>|<a:br\b[^>]*>/g);
-    for (const run of runMatches) {
-      runs.push(run[1] == null ? '\n' : decodeXmlEntities(run[1]));
-    }
-    const text = runs.join('').trim();
-    if (text.length > 0) {
-      paragraphs.push(text);
-    }
-  }
-  const title = paragraphs[0] ?? '';
-  const body = paragraphs.slice(1);
+  let runs: string[] | undefined;
+  let inText = false;
+  readXml(xml, {
+    open: (name) => {
+      if (name === 'a:p') {
+        runs = [];
+      } else if (name === 'a:br') {
+        runs?.push('\n');
+      }
+      inText = name === 'a:t';
+    },
+    close: (name) => {
+      inText = false;
+      if (name !== 'a:p') {
+        return;
+      }
+      const text = runs?.join('').trim();
+      runs = undefined;
+      if (text) {
+        paragraphs.push(text);
+      }
+    },
+    text: (value) => {
+      if (inText) {
+        runs?.push(value);
+      }
+    },
+  });
+  const [title = '', ...body] = paragraphs;
   return { title, body };
 }
 
-const XML_ENTITIES: Record<string, string> = {
-  '&lt;': '<',
-  '&gt;': '>',
-  '&amp;': '&',
-  '&quot;': '"',
-  '&apos;': "'",
-};
-function decodeXmlEntities(input: string): string {
-  return input.replace(/&(?:lt|gt|amp|quot|apos|#\d+|#x[\da-f]+);/gi, (m) => {
-    if (m[1] !== '#') {
-      return XML_ENTITIES[m] ?? m;
-    }
-    const hex = m[2] === 'x' || m[2] === 'X';
-    const code = Number.parseInt(m.slice(hex ? 3 : 2, -1), hex ? 16 : 10);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
-  });
-}
-
-/** An XML attribute's value, in either quote style and with any spacing around the `=`. */
-function readAttribute(tag: string, name: string): string | undefined {
-  return tag.match(new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`))?.[2];
-}
+/** The name without its namespace prefix, which a writer is free to choose. */
+const localName = (name: string): string => name.slice(name.indexOf(':') + 1);
 
 /**
  * File-name numbers of the slides in the order the presentation shows them, which `p:sldIdLst`
  * gives through the relationships part. Undefined when the package does not say, as for a deck
- * without those parts or with a listed slide that has no readable id or whose target is not a
- * `slides/slideN.xml` path: a partial order would drop that slide.
+ * without those parts or with a listed slide that has no relationship id or whose target is not
+ * a `slides/slideN.xml` path: a partial order would drop that slide.
  */
 function slideOrder({ presentation, relationships }: PptxParts): number[] | undefined {
   if (!presentation || !relationships) {
     return undefined;
   }
   const targets = new Map<string, number>();
-  for (const [tag] of relationships.matchAll(/<Relationship\b[^>]*>/g)) {
-    const id = readAttribute(tag, 'Id');
-    const target = readAttribute(tag, 'Target');
-    const slide = target?.match(/^(?:\/ppt\/|\.\/)?slides\/slide(\d+)\.xml$/)?.[1];
-    if (id && slide) {
-      targets.set(id, Number.parseInt(slide, 10));
-    }
-  }
-  const list = presentation.match(/<p:sldIdLst\b[^>]*(?:\/>|>([\s\S]*?)<\/p:sldIdLst>)/);
-  if (!list) {
-    return undefined;
-  }
-  const order: number[] = [];
-  for (const [tag] of (list[1] ?? '').matchAll(/<p:sldId\b[^>]*>/g)) {
-    const number = targets.get(readAttribute(tag, 'r:id') ?? '');
-    if (number == null) {
-      return undefined;
-    }
-    order.push(number);
-  }
-  return order;
+  readXml(relationships, {
+    open: (name, { Id, Target }) => {
+      const slide = Target?.match(/^(?:\/ppt\/|\.\/)?slides\/slide(\d+)\.xml$/)?.[1];
+      if (localName(name) === 'Relationship' && Id && slide) {
+        targets.set(Id, Number.parseInt(slide, 10));
+      }
+    },
+  });
+  /** Undefined until the list is found. Sections further down hold lists of the same name. */
+  let listed: Array<number | undefined> | undefined;
+  let inList = false;
+  readXml(presentation, {
+    open: (name, attributes, depth) => {
+      if (depth === 1) {
+        inList = localName(name) === 'sldIdLst';
+        if (inList) {
+          listed ??= [];
+        }
+      } else if (inList && depth === 2 && localName(name) === 'sldId') {
+        /* `id` is the slide's own number; the relationship id has a prefix, usually `r:id`. */
+        const key = Object.keys(attributes).find((attribute) => attribute.endsWith(':id'));
+        listed?.push(key ? targets.get(attributes[key]) : undefined);
+      }
+    },
+  });
+  const order = listed?.filter((number) => number != null);
+  return order?.length === listed?.length ? order : undefined;
 }
 
 /** The slides of a presentation by file-name number, each with its paragraphs of text. */

@@ -122,6 +122,50 @@ describe('pptxToText', () => {
     );
   });
 
+  /** Rewrites one part of a deck whose slide 2 is shown before slide 1. */
+  async function edited(part: string, edit: (xml: string) => string): Promise<Buffer> {
+    const slides = { 1: paragraph('Agenda'), 2: paragraph('Opening') };
+    const zip = await JSZip.loadAsync(await pptx(slides, [2, 1]));
+    zip.file(part, edit((await zip.file(part)?.async('string')) ?? ''));
+    return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  }
+  const shown = 'Slide 1\nOpening\n\nSlide 2\nAgenda';
+
+  it('reads relationships whose elements have a namespace prefix', async () => {
+    const deck = await edited('ppt/_rels/presentation.xml.rels', (xml) =>
+      xml.replace(/<(\/?)Relationship/g, '<$1ns0:Relationship'),
+    );
+
+    expect(await pptxToText(deck)).toBe(shown);
+  });
+
+  it('takes the order from the slide list, not from a list of a section', async () => {
+    const sections = `<p:extLst><p14:sldIdLst><p14:sldId id="256"/></p14:sldIdLst></p:extLst>`;
+    const deck = await edited('ppt/presentation.xml', (xml) =>
+      xml.replace('<p:presentation>', `<p:presentation>${sections}`),
+    );
+
+    expect(await pptxToText(deck)).toBe(shown);
+  });
+
+  it.each([
+    ['ppt/presentation.xml', '<p:sldIdLst>', 'Slide 1\nOpening'],
+    ['ppt/slides/slide2.xml', '<a:p>', 'Slide 1\nOpening'],
+    ['ppt/slides/slide2.xml', '<a:p ', 'Slide 1\nOpening'],
+  ])('reads %s in one pass when a comment repeats %s', async (part, tag, start) => {
+    const deck = await edited(part, (xml) =>
+      xml.replace(/(<p:presentation>|<p:cSld>)/, `$1<!--${tag.repeat(500_000)}-->`),
+    );
+
+    expect((await pptxToText(deck)).startsWith(start)).toBe(true);
+  });
+
+  it('refuses a slide that is not XML', async () => {
+    const deck = await edited('ppt/slides/slide1.xml', () => '<a:p>'.repeat(1000));
+
+    await expect(pptxToText(deck)).rejects.toThrow('unclosed tag');
+  });
+
   it('falls back to file-name order when the package has no slide list', async () => {
     const deck = await pptx({ 10: paragraph('Tenth'), 2: paragraph('Second') });
 
