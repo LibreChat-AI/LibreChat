@@ -1,5 +1,6 @@
 import { Providers } from '@librechat/agents';
 import type { PromptCacheConfig } from './promptCache';
+import { isAnthropicBearerClientFactory } from '~/endpoints/anthropic/bearer';
 import { isStableContextEnabled } from './promptCache';
 
 /**
@@ -26,7 +27,8 @@ export function replaysSignedReasoning(
  * the `anthropic-beta` header.
  */
 export function callsAnthropicMessagesApi(llmConfig: object | null | undefined): boolean {
-  return (llmConfig as { createClient?: unknown } | null)?.createClient == null;
+  const createClient = (llmConfig as { createClient?: unknown } | null)?.createClient;
+  return createClient == null || isAnthropicBearerClientFactory(createClient);
 }
 
 /**

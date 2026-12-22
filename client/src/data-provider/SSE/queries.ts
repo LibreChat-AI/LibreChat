@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ACTIVE_JOBS_SUCCESSOR_GRACE_MS } from '@librechat/chat/react';
 import { useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
 import { apiBaseUrl, QueryKeys, request, dataService } from 'librechat-data-provider';
+import {
+  MAX_RETRIES,
+  getReconnectDelay,
+  getRetryAfterDelay,
+  isServerNotReadyError,
+} from '@librechat/chat';
 import type { ChatEvent, ChatTransport, TConversation } from 'librechat-data-provider';
 import type { StreamStatusResponse } from '@librechat/chat';
 import type { QueryClient } from '@tanstack/react-query';
@@ -27,6 +33,18 @@ export const fetchStreamStatus = async (conversationId: string): Promise<StreamS
   return { ...status, askedAt };
 };
 
+/**
+ * How long until the status is asked for again. The server's `Retry-After` is the shortest wait;
+ * the growing one keeps `MAX_RETRIES` tries asking past the 30 seconds after which the server
+ * recovers a save that never finished.
+ */
+const statusRetryDelay = (failures: number, error: unknown): number =>
+  Math.max(getRetryAfterDelay(error, 0), getReconnectDelay(failures + 1));
+
+/**
+ * Asks again only while the server answers that the conversation is not ready to be read, as it
+ * does while it saves a run that just ended. Any other failure is final.
+ */
 export function useStreamStatus(
   conversationId: string | undefined,
   enabled = true,
@@ -41,7 +59,8 @@ export function useStreamStatus(
     ...(visit && { cacheTime: 0 }),
     refetchOnMount: true,
     refetchOnWindowFocus: true,
-    retry: false,
+    retry: (failures, error) => failures < MAX_RETRIES && isServerNotReadyError(error),
+    retryDelay: statusRetryDelay,
   });
 }
 

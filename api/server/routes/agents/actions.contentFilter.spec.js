@@ -8,7 +8,6 @@ const mockDomainParser = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
-  isActionDomainAllowed: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('~/server/services/ActionService', () => ({
   decryptMetadata: mockDecryptMetadata,

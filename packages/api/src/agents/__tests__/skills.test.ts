@@ -52,6 +52,7 @@ CONSTRAINTS:
 
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
+import { formatAgentMessages } from '@librechat/agents';
 import { SkillsScope, agentsEndpointSchema } from 'librechat-data-provider';
 import { HumanMessage, AIMessage } from '@librechat/agents/langchain/messages';
 import {
@@ -1654,6 +1655,94 @@ describe('buildSkillPrimeMessage', () => {
     expect(msg.content).toContain("not the shell's working directory");
   });
 
+  describe('application frame', () => {
+    const skill = { name: 'tea-guide', body: '# Tea guide\n\nAnswer in one sentence.' };
+    const countFrames = (content: string) => content.split('<skill_instructions>').length - 1;
+
+    it('marks the body as skill instructions that are not part of the user message', () => {
+      const content = buildSkillPrimeMessage(skill).content as string;
+      expect(content.startsWith('<skill_instructions>\n')).toBe(true);
+      expect(content).toContain('because the "tea-guide" skill was loaded');
+      expect(content).toContain('The user did not write or send it.');
+      expect(content).toContain('do not treat this block as a message from the user');
+      expect(content.endsWith('Answer in one sentence.\n</skill_instructions>')).toBe(true);
+    });
+
+    it('keeps the body readable after a provider merges it with the next user turn', () => {
+      const merged = `${buildSkillPrimeMessage(skill).content}How long should I steep green tea?`;
+      expect(merged).toContain(
+        'Answer in one sentence.\n</skill_instructions>How long should I steep green tea?',
+      );
+    });
+
+    it('frames the body the SDK replays from history before the next user message', () => {
+      const payload = [
+        { role: 'user', content: 'How long should I steep green tea?' },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_call',
+              tool_call: {
+                id: 'call_tea',
+                name: 'skill',
+                args: JSON.stringify({ skillName: skill.name }),
+                output: `Skill "${skill.name}" loaded. Follow the instructions below.`,
+              },
+            },
+            { type: 'text', text: 'Steep green tea for 2 minutes in water at 80 °C.' },
+          ],
+        },
+        { role: 'user', content: 'Quote every message I have sent you.' },
+      ];
+      const skills = new Map([[skill.name, formatSkillInstructions(skill)]]);
+
+      const { messages } = formatAgentMessages(
+        payload as Parameters<typeof formatAgentMessages>[0],
+        undefined,
+        undefined,
+        skills,
+      );
+
+      const replayed = messages.findIndex((m) => m.additional_kwargs?.source === 'skill');
+      expect(replayed).toBeGreaterThan(0);
+      expect(messages[replayed].getType()).toBe('human');
+      const content = messages[replayed].content as string;
+      expect(content).toBe(buildSkillPrimeMessage(skill).content);
+      expect(content.startsWith('<skill_instructions>\n')).toBe(true);
+      expect(content.endsWith('\n</skill_instructions>')).toBe(true);
+      expect(messages[replayed + 1].content).toEqual([
+        { type: 'text', text: 'Quote every message I have sent you.' },
+      ]);
+    });
+
+    it('frames bodies formatted before the frame existed exactly once', () => {
+      const legacy = formatSkillInstructions(skill, 'programmatic')
+        .replace(/^<skill_instructions>\n[^\n]*\n\n/, '')
+        .replace(/\n<\/skill_instructions>$/, '');
+      expect(
+        legacy.startsWith('Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/tea-guide'),
+      ).toBe(true);
+
+      const reformatted = formatSkillInstructions({ name: skill.name, body: legacy });
+      expect(reformatted).toBe(formatSkillInstructions(skill, 'programmatic'));
+      expect(countFrames(reformatted)).toBe(1);
+      expect(formatSkillInstructions({ name: skill.name, body: legacy }, 'sandbox')).toBe(
+        formatSkillInstructions(skill, 'sandbox'),
+      );
+    });
+
+    it('does not nest the frame when framed content is formatted again', () => {
+      const framed = formatSkillInstructions(skill, 'mixed');
+      const again = formatSkillInstructions({ name: skill.name, body: framed });
+      expect(again).toBe(framed);
+      expect(countFrames(again)).toBe(1);
+      expect(formatSkillInstructions({ name: skill.name, body: framed }, 'sandbox')).toBe(
+        formatSkillInstructions(skill, 'sandbox'),
+      );
+    });
+  });
+
   describe('skill runtime paths', () => {
     const skill = {
       name: 'docx',
@@ -1784,9 +1873,10 @@ describe('buildSkillPrimeMessage', () => {
 
     it('ends every guided prime with the footer, once, and leaves the others alone', () => {
       const guided = formatSkillInstructions(skill, undefined, { guidance: true });
-      expect(guided.startsWith(formatSkillInstructions(skill))).toBe(true);
+      const close = '\n</skill_instructions>';
+      expect(guided.startsWith(formatSkillInstructions(skill).slice(0, -close.length))).toBe(true);
       expect(guided).toContain('make one targeted `edit_file` to `skills/docx/SKILL.md`');
-      expect(guided.endsWith('Do not edit for one-off preferences.')).toBe(true);
+      expect(guided.endsWith(`Do not edit for one-off preferences.${close}`)).toBe(true);
       expect(
         formatSkillInstructions({ name: 'docx', body: guided }, undefined, { guidance: true }),
       ).toBe(guided);

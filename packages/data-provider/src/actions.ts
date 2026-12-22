@@ -426,6 +426,8 @@ class RequestExecutor {
   async execute(options?: {
     httpAgent?: unknown;
     httpsAgent?: unknown;
+    /** Disable Axios proxy discovery when the supplied agents already handle it. */
+    proxy?: false;
     /** Milliseconds before the request is abandoned; unset waits indefinitely. */
     timeout?: number;
     maxResponseBytes?: number;
@@ -473,6 +475,7 @@ class RequestExecutor {
       validateStatus: (status) => status >= 200 && status < 400,
       ...(options?.httpAgent != null ? { httpAgent: options.httpAgent } : {}),
       ...(options?.httpsAgent != null ? { httpsAgent: options.httpsAgent } : {}),
+      ...(options?.proxy === false ? { proxy: false } : {}),
       ...(options?.timeout != null ? { timeout: options.timeout } : {}),
       ...requestSignal(options?.timeout, options?.signal),
     });

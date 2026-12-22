@@ -84,6 +84,11 @@ export interface AnthropicConfigOptions {
   vertexOptions?: VertexAIClientOptions;
   /** Full Vertex AI configuration including model mappings from YAML config */
   vertexConfig?: TVertexAISchema;
+  /**
+   * Send the resolved API key as `Authorization: Bearer <key>` instead of `x-api-key`
+   * on native Anthropic custom endpoints. Default `false`.
+   */
+  bearerAuth?: boolean;
 }
 
 /**

@@ -82,6 +82,8 @@ mcpSettings:
     # __E2E_MCP_APPS_ALLOWED_DOMAIN__
     # __E2E_DYNAMIC_MCP_ALLOWED_DOMAIN__
   allowedAddresses:
+    # The fixture has deployment permission to use loopback, but still needs an allowed domain.
+    - 127.0.0.1:8765
     - 127.0.0.1:8767
     # __E2E_MCP_ALLOWED_ADDRESSES__
 

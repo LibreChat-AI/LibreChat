@@ -3,6 +3,7 @@ import { logger, scopedCacheKey } from '@librechat/data-schemas';
 import {
   Time,
   getSpeechText,
+  extractEnvVariable,
   findLastSeparatorIndex,
   MAX_TTS_PREFETCH_CHUNKS,
   isSpeechProviderConfigured,
@@ -55,7 +56,7 @@ export function prepareOpenAITTSRequest(
   voice?: string,
   user?: Partial<RequestUser>,
 ): [string, OpenAITTSRequestData, OpenAITTSHeaders] {
-  const url = schema?.url || DEFAULT_OPENAI_TTS_URL;
+  const url = extractEnvVariable(schema?.url || '') || DEFAULT_OPENAI_TTS_URL;
 
   if (
     schema?.voices &&

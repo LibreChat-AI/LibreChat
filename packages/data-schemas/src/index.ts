@@ -400,6 +400,14 @@ export type { SlackWorkspaceIdentityMigrationResult } from './migrations/slackWo
 export { SLACK_WORKSPACE_IDENTITY_INDEX } from './models/channelIdentity';
 
 export { repairAuthorizationDuplicates } from './migrations/authorization';
+export { CodeUploadRecoveryError, recoverStuckCodeUploads } from './migrations/codeUploads';
+export type {
+  CodeUploadClassification,
+  CodeUploadRecoveryOptions,
+  CodeUploadRecoveryResult,
+  CodeUploadRecoveryTenantSummary,
+  StuckCodeUploadRecord,
+} from './migrations/codeUploads';
 
 export type {
   ConversationMetadata,

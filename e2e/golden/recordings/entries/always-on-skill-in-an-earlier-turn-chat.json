@@ -260,7 +260,7 @@
           "role": "system"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-standing-chat\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-chat/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-standing-chat\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-standing-chat\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-chat/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         },
         {
@@ -284,7 +284,7 @@
           "role": "system"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-standing-chat\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-chat/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-standing-chat\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-standing-chat\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-chat/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         },
         {
@@ -312,7 +312,7 @@
           "tool_call_id": "call_golden_101_1"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-standing-chat\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-chat/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-standing-chat\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-standing-chat\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-chat/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         }
       ],
@@ -360,7 +360,7 @@
           "role": "assistant"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-standing-chat\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-chat/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-standing-chat\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-standing-chat\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-chat/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         },
         {
