@@ -222,6 +222,26 @@ describe('createOpenIDTokenRefresh', () => {
     },
   );
 
+  it.each([true, false])(
+    'uses a separate queued summarizer only when enabled (%s)',
+    async (enabled) => {
+      const { run } = setup(async () => null);
+      const { req, user } = queued({ provider: 'plain' });
+      Object.assign(req.config!, {
+        summarization: { enabled, provider: 'gateway', model: 'summary' },
+      });
+      bindUpstreamTokens(req, user.id, async () => ({ ...FRESH, id_token: idToken() }));
+      await run(req);
+      if (!enabled) {
+        expect(user.federatedTokens).toEqual({});
+        return;
+      }
+      expect(resolveHeaders({ headers: BEARER, user })).toEqual({
+        Authorization: 'Bearer fresh-access-token',
+      });
+    },
+  );
+
   it('supplies a Graph exchange when only the MCP server needs a credential', async () => {
     const { run } = setup(async () => null);
     const { req, user } = queued({ provider: 'plain', tools: ['read_mcp_graph'] });

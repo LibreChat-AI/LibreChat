@@ -1529,12 +1529,6 @@ export async function initializeAgent(
     );
   }
 
-  // Connected agents and lazy subagents are first known after the primary turn's preflight.
-  if (!isInitialAgent && params.req) {
-    const prepare = readUpstreamSource(params.req, user)?.prepare;
-    if (prepare) await prepare(agent);
-  }
-
   /**
    * Manual and always-apply skill resolution is read-only. Resolve and inspect
    * those exact model-bound skill bodies before file usage/resource priming or
@@ -1675,6 +1669,15 @@ export async function initializeAgent(
 
   const effectiveToolNames =
     extraAllowedToolNames.length > 0 ? [...baseToolNames, ...extraAllowedToolNames] : baseToolNames;
+  // The primary preflight cannot see children or the tools contributed by selected skills.
+  if (params.req && (!isInitialAgent || extraAllowedToolNames.length > 0)) {
+    const prepare = readUpstreamSource(params.req, user)?.prepare;
+    if (prepare) {
+      await prepare(
+        effectiveToolNames === baseToolNames ? agent : { ...agent, tools: effectiveToolNames },
+      );
+    }
+  }
   const requestedToolNames = effectiveToolNames;
   const provider = agent.provider;
   agent.endpoint = provider;

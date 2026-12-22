@@ -231,9 +231,16 @@ async function getTurnTargets(
     savedAgentId ? resolveAddedAgent(req, savedAgentId, getAgent) : undefined,
   ]);
   const targets: Target[] = [];
+  const summary = readTurnKind(req) === 'queued' ? req.config?.summarization : undefined;
   const add = (endpoint?: string | null, model?: string | null) => {
     if (endpoint) {
       targets.push({ endpoint, model: model ?? undefined });
+      if (summary && summary.enabled !== false && (summary.provider || summary.model)) {
+        targets.push({
+          endpoint: summary.provider ?? endpoint,
+          model: summary.model ?? model ?? undefined,
+        });
+      }
     }
   };
   add(agent?.provider, agent?.model);

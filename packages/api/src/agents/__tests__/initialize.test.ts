@@ -533,40 +533,65 @@ describe('initializeAgent: allowed providers', () => {
     jest.clearAllMocks();
   });
 
-  it('loads the queued source when only a child model needs a bearer', async () => {
-    const { agent, req, res, loadTools, db } = createMocks();
-    const headers = { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' };
-    Object.assign(req, {
-      config: { endpoints: { openAI: { headers } } },
-      body: { endpointOption: { agent: Promise.resolve({ provider: 'plain' }) } },
-    });
-    Object.assign(req.user!, { provider: 'openid', openidId: 'subject' });
-    captureChatTurnOrigin(req, {
-      triggered: true,
-      body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
-    });
-    bindUpstreamTokens(req, req.user!.id, async () => ({ access_token: 'queued-access' }));
-    const refresh = createOpenIDTokenRefresh({
-      getAgent: async () => null,
-      getAccessibleMCPServers: async () => ({}),
-      createOpenIDSessionTokenProvider: () => async () => null,
-    });
-    await refresh(req, res, jest.fn());
-    await initializeAgent(
-      {
-        req,
-        res,
-        agent,
-        loadTools,
-        endpointOption: { endpoint: EModelEndpoint.agents },
-        allowedProviders: new Set([agent.provider]),
-      },
-      db,
-    );
-    expect(resolveHeaders({ headers, user: req.user })).toEqual({
-      Authorization: 'Bearer queued-access',
-    });
-  });
+  it.each(['child model', 'skill tool'])(
+    'loads the queued source when only a %s needs a bearer',
+    async (consumer) => {
+      const skill = consumer === 'skill tool';
+      const skillId = new Types.ObjectId();
+      const { agent, req, res, loadTools, db } = createMocks();
+      const headers = { 'X-User-Token': 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' };
+      Object.assign(req, {
+        config: { endpoints: skill ? {} : { openAI: { headers } } },
+        body: { endpointOption: { agent: Promise.resolve({ provider: 'plain' }) } },
+      });
+      Object.assign(req.user!, { provider: 'openid', openidId: 'subject' });
+      captureChatTurnOrigin(req, {
+        triggered: true,
+        body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
+      });
+      bindUpstreamTokens(req, req.user!.id, async () => ({ access_token: 'queued-access' }));
+      const refresh = createOpenIDTokenRefresh({
+        getAgent: async () => null,
+        getAccessibleMCPServers: async () => ({
+          warehouse: {
+            source: 'yaml',
+            type: 'streamable-http',
+            url: 'https://warehouse.test',
+            headers,
+          },
+        }),
+        createOpenIDSessionTokenProvider: () => async () => null,
+      });
+      await refresh(req, res, jest.fn());
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([agent.provider]),
+          isInitialAgent: skill,
+          accessibleSkillIds: skill ? [skillId] : undefined,
+          manualSkills: skill ? ['query'] : undefined,
+        },
+        {
+          ...db,
+          listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+          getSkillByName: jest.fn().mockResolvedValue({
+            _id: skillId,
+            name: 'query',
+            body: 'Query the warehouse',
+            author: req.user!.id,
+            allowedTools: ['read_mcp_warehouse'],
+          }),
+        },
+      );
+      expect(resolveHeaders({ headers, user: req.user })).toEqual({
+        'X-User-Token': 'Bearer queued-access',
+      });
+    },
+  );
 
   /** The effective config serves `endpoints.agents.allowedProviders` in served names, so a
    *  YAML `Ollama` arrives as `ollama`. The chat path's model check before this is covered in
