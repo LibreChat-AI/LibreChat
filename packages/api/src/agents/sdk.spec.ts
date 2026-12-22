@@ -5,6 +5,7 @@ import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { RunConfig } from '@librechat/agents';
 import { createSdkAgentRun, resolveSdkAgentBinding, applySdkAgentBindingWrite } from './sdk';
 import { agentManagementCreateSchema, projectAgentManagementResponse } from './management';
+import { createAgentUsage } from '~/insights/runs';
 import { createRun } from './run';
 
 const binding = { id: 'schema-advisor', protocolVersion: 1 as const };
@@ -171,8 +172,13 @@ describe('SDK agent registration and native execution', () => {
       run.Graph.overrideModel = new FakeChatModel({ responses: ['Shared native events'] });
       return run;
     });
+    const uses: string[] = [];
+    const usage = createAgentUsage((id, failed) => {
+      if (!failed) uses.push(id);
+    });
     const run = await createSdkAgentRun({
       ...args(),
+      onStart: usage.sdk,
       config: cfg,
       loadModule: () => ({ protocolVersion: 1, createRun: factory }),
     });
@@ -184,6 +190,8 @@ describe('SDK agent registration and native execution', () => {
       { messages: [new HumanMessage('hello')] },
       { configurable: { thread_id: identity.conversationId }, version: 'v2' },
     );
+    usage.finish(false);
+    expect(uses).toEqual([identity.agentId]);
     expect(events).toContain('delta');
     expect(run.getInterrupt()).toBeUndefined();
   });

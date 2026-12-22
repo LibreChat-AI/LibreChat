@@ -1,7 +1,15 @@
 import { useMemo } from 'react';
 import { Controller } from 'react-hook-form';
 import { SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
-import { Button, ControlCombobox, Input, MinutePicker, Radio, TimePicker } from '@librechat/client';
+import {
+  Button,
+  ControlCombobox,
+  Input,
+  MinutePicker,
+  Radio,
+  TimePicker,
+  TooltipAnchor,
+} from '@librechat/client';
 import type { ScheduleFrequency } from 'librechat-data-provider';
 import type { ScheduleForm } from './form';
 import { formatRunInstant, formatScheduleDay, formatScheduleDayNarrow } from './cadence';
@@ -117,28 +125,30 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
                     {weekdayOptions.map(({ day, label, narrow }) => {
                       const selected = field.value.includes(day);
                       return (
-                        <Button
+                        <TooltipAnchor
                           key={day}
-                          type="button"
-                          variant={selected ? 'secondary' : 'outline'}
-                          size="sm"
-                          aria-pressed={selected}
-                          aria-label={label}
-                          // The narrow labels repeat within a week ("T", "T"); position
-                          // disambiguates at a glance and the title names the day outright.
-                          title={label}
-                          data-testid={`schedule-day-${day}`}
-                          className="min-w-0 flex-1"
-                          onClick={() =>
-                            field.onChange(
-                              selected
-                                ? field.value.filter((value: number) => value !== day)
-                                : [...field.value, day].sort((a, b) => a - b),
-                            )
+                          description={label}
+                          render={
+                            <Button
+                              type="button"
+                              variant={selected ? 'secondary' : 'outline'}
+                              size="sm"
+                              aria-pressed={selected}
+                              aria-label={label}
+                              data-testid={`schedule-day-${day}`}
+                              className="min-w-0 flex-1"
+                              onClick={() =>
+                                field.onChange(
+                                  selected
+                                    ? field.value.filter((value: number) => value !== day)
+                                    : [...field.value, day].sort((a, b) => a - b),
+                                )
+                              }
+                            >
+                              {narrow}
+                            </Button>
                           }
-                        >
-                          {narrow}
-                        </Button>
+                        />
                       );
                     })}
                   </div>

@@ -44,12 +44,12 @@ test.describe('password reset failure', () => {
     );
     await page.goto('/reset-password?token=reset-token&userId=0123456789abcdef01234567');
 
-    await page.getByLabel('Password', { exact: true }).fill('Reset-Incomplete-1!');
+    await page.getByLabel('New password', { exact: true }).fill('Reset-Incomplete-1!');
     await page.getByLabel('Confirm password').fill('Reset-Incomplete-1!');
     await page.getByRole('button', { name: 'Submit registration' }).click();
 
     await expect(page.getByText('Your new password is active', { exact: false })).toBeVisible();
-    await expect(page.getByText('This password reset token is no longer valid.')).toHaveCount(0);
+    await expect(page.getByText('This link expired')).toHaveCount(0);
     await page.getByRole('button', { name: 'Sign in' }).click();
     /** The form, not only the URL: a live session passes through /login on its way to chat. */
     await expect(page.getByLabel('Email')).toBeVisible();
@@ -90,7 +90,7 @@ test.describe('password reset failure', () => {
           });
         });
         await page.goto('/reset-password?token=reset-token&userId=0123456789abcdef01234567');
-        await page.getByLabel('Password', { exact: true }).fill('Reset-Incomplete-1!');
+        await page.getByLabel('New password', { exact: true }).fill('Reset-Incomplete-1!');
         await page.getByLabel('Confirm password').fill('Reset-Incomplete-1!');
         await page.getByRole('button', { name: 'Submit registration' }).click();
         await expect(page.getByText('Your new password is active', { exact: false })).toBeVisible();

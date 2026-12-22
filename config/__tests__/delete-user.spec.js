@@ -52,14 +52,17 @@ const mockMongoFavorites = {
 };
 
 const mockPurgeSubscriptions = jest.fn(async () => 0);
+const mockWithdrawConnections = jest.fn(async () => 0);
 jest.mock('../connect', () => jest.fn(async () => undefined));
 jest.mock('mongoose', () => ({ disconnect: jest.fn(async () => undefined) }));
 jest.mock('@librechat/data-schemas', () => ({
   createModels: () => new Proxy({}, { get: (_target, prop) => mockModelFor(prop) }),
   createMethods: (_mongoose, deps) => ({ ...mockMethods, ...deps.toolFavorites }),
   createToolFavoriteMethods: () => mockMongoFavorites,
+  createFixedScheduleHold: () => ({ claim: jest.fn() }),
   runAsSystem: (operation) => operation(),
   tenantStorage: mockTenantStorage,
+  createConnections: () => ({ withdrawAdded: mockWithdrawConnections }),
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
 }));
 jest.mock('@librechat/api', () => ({
@@ -344,7 +347,10 @@ describe('Delete user CLI', () => {
   });
 
   it('erases account data through the shared cascade before committing the user', async () => {
-    const userConfig = { endpoints: { agents: { checkpointer: { ttl: 60 } } } };
+    const userConfig = {
+      endpoints: { agents: { checkpointer: { ttl: 60 } } },
+      fileConfig: { retainedFileCleanup: true },
+    };
     mockGetAppConfig.mockImplementation(async (options) => (options?.baseOnly ? {} : userConfig));
 
     expect(await runCli()).toBe(0);
@@ -361,6 +367,8 @@ describe('Delete user CLI', () => {
       userId: USER_ID,
       tenantId: 'tenant-1',
       checkpointer: { ttl: 60 },
+      fileConfig: userConfig.fileConfig,
+      ragEnabled: Boolean(process.env.RAG_API_URL?.trim()),
       keepTransactions: true,
       deletionAttemptId: mockMethods.beginAgentTriggerUserDeletion.mock.calls[0][2],
     });
@@ -370,10 +378,13 @@ describe('Delete user CLI', () => {
         openCheckpointDeletion: mockOpenCheckpointDeletion,
         deleteSharedLinks: expect.any(Function),
         deleteSubscriptions: expect.any(Function),
+        withdrawTokenConnections: expect.any(Function),
       }),
     );
     await deps.deleteSubscriptions(USER_ID);
     expect(mockPurgeSubscriptions).toHaveBeenCalledWith(USER_ID);
+    await deps.withdrawTokenConnections(USER_ID);
+    expect(mockWithdrawConnections).toHaveBeenCalledWith(USER_ID);
     await deps.deleteSharedLinks(USER_ID);
     expect(mockDeleteAllSharedLinksWithCleanup).toHaveBeenCalledWith(USER_ID, {
       awaitCleanup: true,

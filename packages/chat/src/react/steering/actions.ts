@@ -22,9 +22,7 @@ export default function useDuringRunActions({
   filesLoading,
   canSteer,
   canControlGeneration,
-  hasRealConvoId,
   duringRunActive,
-  pausedOnApproval,
   effectiveAction,
   pendingReasoningOverride,
   enqueue,
@@ -38,9 +36,7 @@ export default function useDuringRunActions({
   filesLoading: boolean;
   canSteer: boolean;
   canControlGeneration: boolean;
-  hasRealConvoId: boolean;
   duringRunActive: boolean;
-  pausedOnApproval: boolean;
   effectiveAction: DuringRunAction;
   pendingReasoningOverride: TMessage['reasoningOverride'];
   enqueue: QueueEnqueue['enqueue'];
@@ -144,13 +140,7 @@ export default function useDuringRunActions({
   /** Preempt the active step and continue the same response with the message. */
   const interruptSteer = useCallback(
     (text: string): boolean => {
-      if (
-        composerDisabledRef.current ||
-        filesLoading ||
-        pausedOnApproval ||
-        !canControlGeneration ||
-        !hasRealConvoId
-      ) {
+      if (composerDisabledRef.current || filesLoading || !canSteer) {
         return false;
       }
       /* A staged reasoning choice belongs to a new generation, which a steer
@@ -173,9 +163,7 @@ export default function useDuringRunActions({
     [
       composerDisabledRef,
       filesLoading,
-      pausedOnApproval,
-      canControlGeneration,
-      hasRealConvoId,
+      canSteer,
       pendingReasoningOverride,
       takeComposerFiles,
       takeComposerQuotes,

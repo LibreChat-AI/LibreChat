@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, resolveTraceViewerConfig } from 'librechat-data-provider';
 import { Button, Spinner, EmptyState, FilterInput, buttonVariants } from '@librechat/client';
 import {
+  SearchX,
   X,
   Clock,
   Layers,
@@ -14,7 +15,6 @@ import {
   ExternalLink,
   ChevronsUpDown,
   ChevronsDownUp,
-  TriangleAlert,
   ChartNoAxesGantt,
 } from 'lucide-react';
 import type {
@@ -49,6 +49,7 @@ import { traceModeAtom, traceScaleAtom } from './store';
 import { presentTool, presentRecord } from './present';
 import { appearanceOf, STATUS_LABEL } from './kinds';
 import { useAgentsMapContext } from '~/Providers';
+import { ErrorCard } from '~/components/ui';
 import { useTraceFormat } from './format';
 import { useLocalize } from '~/hooks';
 import Inspector from './Inspector';
@@ -386,15 +387,14 @@ export default function Viewer({
     if (recordsQuery.isError && recordsQuery.data == null) {
       return (
         <div className="flex flex-1 items-center justify-center p-4">
-          <EmptyState
-            icon={TriangleAlert}
-            title={localize('com_ui_trace_error_title')}
-            description={localize(errorMessageKey(recordsQuery.error))}
-            action={
-              <Button size="sm" variant="outline" onClick={refresh}>
-                {localize('com_ui_retry')}
-              </Button>
+          <ErrorCard
+            message={
+              <>
+                <strong>{localize('com_ui_trace_error_title')}</strong>
+                <p>{localize(errorMessageKey(recordsQuery.error))}</p>
+              </>
             }
+            action={{ label: localize('com_ui_retry'), onClick: refresh }}
           />
         </div>
       );
@@ -407,11 +407,6 @@ export default function Viewer({
             icon={ChartNoAxesGantt}
             title={localize('com_ui_trace_empty_title')}
             description={localize('com_ui_trace_empty_description')}
-            action={
-              <Button size="sm" variant="outline" onClick={refresh}>
-                {localize('com_ui_trace_refresh')}
-              </Button>
-            }
           />
         </div>
       );
@@ -527,9 +522,9 @@ export default function Viewer({
         <div className="relative flex min-h-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {rows.length === 0 ? (
-              <p role="status" className="text-text-secondary p-4 text-sm">
-                {localize('com_ui_trace_no_matches')}
-              </p>
+              <div role="status">
+                <EmptyState icon={SearchX} title={localize('com_ui_trace_no_matches')} />
+              </div>
             ) : (
               <Ledger
                 rows={rows}

@@ -1,0 +1,456 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "That is all",
+              "reasoning": "Easy.",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<time>",
+        "id": "<completion:1>",
+        "model": "<agent native>",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 1009,
+          "primary": {
+            "completion_tokens": 1009,
+            "prompt_tokens": 3009,
+            "total_tokens": 4018
+          },
+          "prompt_tokens": 3009,
+          "subagent": {
+            "completion_tokens": 0,
+            "prompt_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 4018
+        }
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "One? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1501,
+        "output": 501
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "One? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "text": "Noted",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "text": "Two? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1502,
+        "output": 502
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "One? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "text": "Noted",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "text": "Two? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "text": "Noted",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "text": "Three? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1503,
+        "output": 503
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "Noted",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "text": "Three? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "text": "Noted",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "text": "And now?",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": "Hold on, before you continue I need you to write me a checkpoint of everything so far. Your context window is filling up and this checkpoint replaces the messages above, so capture everything you need to pick right back up.\n\nDo not call tools, perform calculations, or continue the task. Summarize only the existing transcript.\n\nDon't second-guess or fact-check anything you did, your tool results reflect exactly what happened. If a tool result appears truncated, that's just a display artifact from context management: the tool executed fully. Just record what you did and what you observed. Only the checkpoint, don't respond to me or continue the conversation.\n\n## Checkpoint\n\n## Goal\nWhat I asked you to do and any sub-goals you identified.\n\n## Constraints & Preferences\nAny rules, preferences, or configuration I established.\n\n## Progress\n### Done\n- What you completed and the outcomes\n\n### In Progress\n- What you're currently working on\n\n## Key Decisions\nDecisions you made and why.\n\n## Next Steps\nConcrete task actions remaining, in priority order.\n\n## Critical Context\nExact identifiers, names, error messages, URLs, and details you need to preserve verbatim.\n\nRules:\n- Record what you did and observed, don't judge or re-evaluate it\n- For each tool call: the tool name, key inputs, and the outcome\n- Preserve exact identifiers, names, errors, and references verbatim\n- Short declarative sentences\n- Skip empty sections",
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1504,
+        "output": 504
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "<summary>\nThree questions were asked.\n</summary>\n\nThis is your own checkpoint: you wrote it to preserve context after compaction. Pick up where you left off based on the summary above. Do not repeat prior tasks, information or acknowledge this checkpoint message directly.",
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "text": "And now?",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1505,
+        "output": 505
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 1501,
+        "keyId": "<object:1>",
+        "outputTokens": 501,
+        "runId": "<completion:2>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 1502,
+        "keyId": "<object:1>",
+        "outputTokens": 502,
+        "runId": "<completion:3>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 1503,
+        "keyId": "<object:1>",
+        "outputTokens": 503,
+        "runId": "<completion:4>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 3009,
+        "keyId": "<object:1>",
+        "outputTokens": 1009,
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "inputTokens": -1501,
+        "keyId": "<object:1>",
+        "messageId": "<completion:2>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1501,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9006,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "inputTokens": -1502,
+        "keyId": "<object:1>",
+        "messageId": "<completion:3>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1502,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9012,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "inputTokens": -1503,
+        "keyId": "<object:1>",
+        "messageId": "<completion:4>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1503,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9018,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:4>",
+        "createdAt": "<time>",
+        "inputTokens": -1505,
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1505,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9030,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:2>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -501,
+        "tokenType": "completion",
+        "tokenValue": -3006,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:3>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -502,
+        "tokenType": "completion",
+        "tokenValue": -3012,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:4>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -503,
+        "tokenType": "completion",
+        "tokenValue": -3018,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:4>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -505,
+        "tokenType": "completion",
+        "tokenValue": -3030,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "summarization",
+        "conversationId": "<id:4>",
+        "createdAt": "<time>",
+        "inputTokens": -1504,
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1504,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9024,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "summarization",
+        "conversationId": "<id:4>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -504,
+        "tokenType": "completion",
+        "tokenValue": -3024,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

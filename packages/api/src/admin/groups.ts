@@ -9,7 +9,7 @@ import type {
   UpdateGroupRequest,
   GroupFilterOptions,
 } from '@librechat/data-schemas';
-import type { FilterQuery, ClientSession, DeleteResult } from 'mongoose';
+import type { QueryFilter, ClientSession, DeleteResult } from 'mongoose';
 import type { Response } from 'express';
 import type { ValidationError } from '~/types/error';
 import type { ServerRequest } from '~/types/http';
@@ -78,7 +78,7 @@ export interface AdminGroupsDeps {
     session?: ClientSession,
   ) => Promise<{ group: IGroup | null; changed: boolean }>;
   findUsers: (
-    searchCriteria: FilterQuery<IUser>,
+    searchCriteria: QueryFilter<IUser>,
     fieldsToSelect?: string | string[] | null,
   ) => Promise<IUser[]>;
   deleteConfig: (
@@ -638,7 +638,7 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
       const memberIds = allMemberIds.slice(offset, offset + limit);
 
       const validObjectIds = memberIds.filter(isValidObjectIdString);
-      const conditions: FilterQuery<IUser>[] = [{ idOnTheSource: { $in: memberIds } }];
+      const conditions: QueryFilter<IUser>[] = [{ idOnTheSource: { $in: memberIds } }];
       if (validObjectIds.length > 0) {
         conditions.push({ _id: { $in: validObjectIds } });
       }

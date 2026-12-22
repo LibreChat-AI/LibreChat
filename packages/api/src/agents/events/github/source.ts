@@ -39,7 +39,7 @@ const isToken = (installation: number | string): boolean =>
  */
 function gitHubReplying(app: Pick<App, 'comment'>): Replying {
   return {
-    async post(installation, target, body, _key, kind) {
+    async post({ installation }, target, body, _key, kind) {
       const pull = parseItemKey(target.item);
       const thread = target.thread != null ? Number(target.thread) : undefined;
       if (
@@ -89,7 +89,7 @@ function tokenAccess(client: TokenClient, store: TokenStore, ttlMs: number, deps
   return createAccessCheck(
     async (installation, repo, login) => {
       const held = await store.held(String(installation));
-      if (held == null) return null;
+      if (held == null || held.connection.removing === true) return null;
       try {
         const reply = await client.writes(held.token, repo, login);
         return reply.ok ? reply.value : null;
@@ -157,7 +157,8 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
       ttlMs: settings.accessTtlMs,
       ...(deps.now && { now: deps.now }),
     });
-  const store = deps.tokens;
+  const tokens = deps.tokens;
+  const store = tokens && { ...tokens, held: (id: string) => tokens.held(id, settings.host) };
   const client =
     store &&
     createTokenClient(

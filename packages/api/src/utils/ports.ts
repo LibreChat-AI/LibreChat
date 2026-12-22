@@ -15,7 +15,7 @@ export function parseTrustedProxyHops(value: string | undefined): number {
  * Bracket notation for the ip property avoids express-rate-limit v8's toString()
  * heuristic that scans for the literal substring "req.ip" (ERR_ERL_KEY_GEN_IPV6).
  */
-export function removePorts(req: Request): string | undefined {
+export function removePorts(req: Pick<Request, 'ip'>): string | undefined {
   const ip = req?.['ip'];
   if (!ip) {
     return ip;

@@ -46,7 +46,7 @@ function CompactAction({
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3" data-usage-stage="footer">
+    <div className="flex flex-wrap items-center justify-between gap-3">
       {hasReclaimableTokens && (
         <span className="text-text-secondary text-xs tabular-nums">
           {localize('com_ui_context_reclaimable', { 0: formatTokens(reclaimableTokens ?? 0) })}

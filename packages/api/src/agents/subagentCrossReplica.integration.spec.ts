@@ -178,6 +178,10 @@ describeWithRedis('subagent cross-replica orchestration', () => {
 
     const continuationEffects = new Map<string, { input: string; parentMessageId: string }>();
     let dropFirstReceipt = true;
+    /** Each sibling wakeup has its own lane, so both can be admitted at once. The
+     * chat route's generation epoch is what keeps them on one linear branch. */
+    let epoch = 0;
+    let fenced = 0;
     const fetcher = jest.fn<ReturnType<AgentTriggerFetch>, Parameters<AgentTriggerFetch>>(
       async (_input, init) => {
         const body = JSON.parse(String(init?.body)) as {
@@ -185,8 +189,23 @@ describeWithRedis('subagent cross-replica orchestration', () => {
           parentMessageId: string;
           conversationId: string;
           clientRequestId: string;
+          expectedPredecessorCreatedAt?: number;
         };
+        if (
+          !continuationEffects.has(body.clientRequestId) &&
+          body.expectedPredecessorCreatedAt !== epoch
+        ) {
+          fenced += 1;
+          return new Response(
+            JSON.stringify({
+              code: 'GENERATION_PREDECESSOR_MISMATCH',
+              error: 'predecessor changed',
+            }),
+            { status: 409, headers: { 'content-type': 'application/json' } },
+          );
+        }
         if (!continuationEffects.has(body.clientRequestId)) {
+          epoch += 1;
           const userMessageId = `${body.clientRequestId}:user`;
           const assistantMessageId = `${body.clientRequestId}:assistant`;
           await tenantStorage.run({ tenantId, userId }, async () => {
@@ -241,6 +260,7 @@ describeWithRedis('subagent cross-replica orchestration', () => {
     const resolver = createSubagentCompletionWakeupResolver({
       methods,
       getGenerationJob: async () => null,
+      getGenerationEpoch: async () => epoch,
     });
     triggerService = createAgentTriggerService({
       methods: methods as AllMethods & AgentTriggerDeliveryPersistence,
@@ -412,7 +432,9 @@ describeWithRedis('subagent cross-replica orchestration', () => {
     });
 
     expect(continuationEffects.size).toBe(2);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    /** One admission per result, one replay of the lost receipt, plus any sibling the
+     * epoch sent back to re-read the branch after the other was admitted first. */
+    expect(fetcher).toHaveBeenCalledTimes(3 + fenced);
     expect(deliveries.map((delivery) => delivery?.attempts).sort()).toEqual([1, 2]);
     expect([...continuationEffects.values()].map(({ input }) => input)).toEqual(
       expect.arrayContaining([

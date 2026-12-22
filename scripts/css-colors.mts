@@ -24,7 +24,7 @@ export const CSS_COLOR_ALLOWED_FILES = [
   'packages/client/src/theme/tokens.css',
 ];
 
-/** Rules that may hold a literal in an otherwise checked file: the Azure brand gradient (entry 2) and the select arrow's inline SVG (entry 9). */
+/** Rules that may hold a literal in an otherwise checked file: the Azure brand gradient (entry 2), the tokens of Click UI's code block (entry 7) and the select arrow's inline SVG (entry 9). */
 export interface AllowedRule {
   selector: string;
   /** Limits the exception to one property of the rule; every other declaration is still checked. */
@@ -33,6 +33,10 @@ export interface AllowedRule {
 
 export const CSS_COLOR_ALLOWED_RULES: Record<string, AllowedRule[]> = {
   'packages/chat/src/style.css': [{ selector: '.azure-bg-color' }],
+  'packages/chat/src/clickhouse.css': [
+    { selector: "[data-cui-theme='light'] .ch-code" },
+    { selector: "[data-cui-theme='dark'] .ch-code" },
+  ],
   'client/src/style.css': [{ selector: 'select', property: 'background-image' }],
 };
 

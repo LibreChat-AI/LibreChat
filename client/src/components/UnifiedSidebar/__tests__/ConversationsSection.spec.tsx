@@ -2,10 +2,11 @@ import React from 'react';
 import { getDefaultStore } from 'jotai';
 import { DndProvider } from 'react-dnd';
 import { BrowserRouter } from 'react-router-dom';
+import { QueryKeys } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { render, act, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { atom, RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
+import { render, act, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { SetterOrUpdater } from 'recoil';
 import type { SearchState } from '~/store/search';
 
@@ -30,6 +31,8 @@ const mockConversationsRender = jest.fn();
 /** The projects the section reads to word an empty Chats list; none, loaded, by default. */
 type ProjectsResult = {
   data?: { pages: { projects: unknown[]; nextCursor: null }[]; pageParams: undefined[] };
+  isLoading?: boolean;
+  isFetching?: boolean;
   isSuccess: boolean;
   isError?: boolean;
 };
@@ -91,7 +94,6 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ isAuthenticated: true }),
   useLocalStorage: () => [true, mockSetChatsExpanded],
   useNavScrolling: () => ({ moveToTop: mockMoveToTop }),
-  useScrollFade: () => ({ attach: jest.fn(), hasMore: false }),
   useFavorites: () => mockUseFavorites(),
   useShowMarketplace: () => false,
   useNewConvo: () => ({ newConversation: jest.fn() }),
@@ -120,7 +122,6 @@ jest.mock('~/Providers/ChatTransportContext', () => ({
 
 jest.mock('~/Providers', () => ({
   __esModule: true,
-  useAssistantsMapContext: () => ({}),
   useAgentsMapContext: () => ({}),
 }));
 
@@ -650,5 +651,128 @@ describe('ConversationsSection shared scroll surface', () => {
     });
 
     expect(surface!.scrollTop).toBe(0);
+  });
+});
+
+describe('ConversationsSection desktop search and projects loading stability', () => {
+  it('holds the desktop scroll pane behind a loading status until searchEnabled settles, then mounts without shifting', async () => {
+    const queryClient = createQueryClient();
+    let resolveSearch!: (enabled: boolean) => void;
+    const searchPromise = queryClient.fetchQuery(
+      [QueryKeys.searchEnabled],
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot
+          initializeState={({ set }) => {
+            set(store.search, {
+              query: '',
+              debouncedQuery: '',
+              enabled: null,
+              isTyping: false,
+              isSearching: false,
+            });
+          }}
+        >
+          <BrowserRouter>
+            <DndProvider backend={HTML5Backend}>
+              <ConversationsSection />
+            </DndProvider>
+          </BrowserRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId('convo-section-loading')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByTestId('searchbar-stub')).not.toBeInTheDocument();
+
+    resolveSearch(true);
+    await searchPromise;
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('convo-section-loading')).not.toBeInTheDocument();
+      expect(screen.getByTestId('searchbar-stub')).toBeInTheDocument();
+    });
+  });
+
+  it('omits SearchBar cleanly when searchEnabled resolves false', async () => {
+    const queryClient = createQueryClient();
+    queryClient.setQueryData([QueryKeys.searchEnabled], false);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot
+          initializeState={({ set }) => {
+            set(store.search, {
+              query: '',
+              debouncedQuery: '',
+              enabled: null,
+              isTyping: false,
+              isSearching: false,
+            });
+          }}
+        >
+          <BrowserRouter>
+            <DndProvider backend={HTML5Backend}>
+              <ConversationsSection />
+            </DndProvider>
+          </BrowserRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    await settleRenders();
+    expect(screen.queryByTestId('convo-section-loading')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('searchbar-stub')).not.toBeInTheDocument();
+  });
+
+  it('forwards isProjectsPending while initial projects are loading', async () => {
+    mockConversationsRender.mockClear();
+    mockUseProjectsInfiniteQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      isSuccess: false,
+    });
+
+    try {
+      renderSection();
+      await settleRenders();
+      const lastCall = mockConversationsRender.mock.calls.at(-1)?.[0] as
+        | { isProjectsPending?: boolean }
+        | undefined;
+      expect(lastCall?.isProjectsPending).toBe(true);
+    } finally {
+      mockUseProjectsInfiniteQuery.mockReset();
+    }
+  });
+
+  it('does not treat a disabled projects query as pending when role loading failed or permissions are absent', async () => {
+    mockConversationsRender.mockClear();
+    const prevAccess = mockProjectsAccess.current;
+    mockProjectsAccess.current = { loaded: false, canUse: false, canCreate: false };
+    mockUseProjectsInfiniteQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: false,
+      isSuccess: false,
+    });
+
+    try {
+      renderSection();
+      await settleRenders();
+      const lastCall = mockConversationsRender.mock.calls.at(-1)?.[0] as
+        | { isProjectsPending?: boolean }
+        | undefined;
+      expect(lastCall?.isProjectsPending).toBe(false);
+    } finally {
+      mockProjectsAccess.current = prevAccess;
+      mockUseProjectsInfiniteQuery.mockReset();
+    }
   });
 });

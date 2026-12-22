@@ -7,8 +7,8 @@ import type { OpenIDTokenInfo } from '~/utils/oidc';
 import type { MCPOAuthTokens } from './types';
 import { getSkewedTokenExpiresAtMs, getTokenExpiresAtMs } from '~/oauth/expiry';
 import { extractOpenIDTokenInfo, isOpenIDTokenValid } from '~/utils/oidc';
+import { getSafeErrorMetadata, isAbortError } from '~/utils/errors';
 import { detachOnAbort } from '~/utils/promises';
-import { isAbortError } from '~/utils/errors';
 
 export interface OboConfig {
   scopes: string;
@@ -306,7 +306,7 @@ export async function resolveOboToken(
     if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
       throw error;
     }
-    logger.error('[OBO] Upstream session refresh failed:', error);
+    logger.error('[OBO] Upstream session refresh failed:', getSafeErrorMetadata(error));
     const retryable = isRetryableOboExchangeError(error);
     throw new OboTokenResolutionError(
       'session_refresh_failed',

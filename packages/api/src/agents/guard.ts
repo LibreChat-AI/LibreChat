@@ -3,8 +3,11 @@ import type { ConversationMethods, IConversation } from '@librechat/data-schemas
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { SubagentThreadTaskStore } from './subagentThreads';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
+import { isTriggered, extendChatTurnOrigin } from './chat/origin';
 import { isReservedSubagentThreadId } from './subagentThreadIds';
+import { getRetiredConversationRefusal } from './conversation';
 import { isAgentEventRetentionActive } from './eventRetention';
+import { updateChatTurnState } from './chat/state';
 
 export const CHILD_THREAD_READ_ONLY_ERROR =
   'This subagent thread is view-only. Continue it from its parent agent or create a separate chat.';
@@ -98,6 +101,7 @@ export function backgroundChildJobRefusal(
 
 interface SubagentTurnBody {
   conversationId?: unknown;
+  overrideConvoId?: unknown;
   arg?: { conversationId?: unknown };
 }
 
@@ -110,6 +114,8 @@ interface SubagentTurnUser {
 export interface SubagentThreadWriteGuardDeps {
   getConvo: ConversationMethods['getConvo'];
   getEventBinding?: ConversationMethods['getAgentEventBinding'];
+  /** Needed with `isHumanResumeAllowed`: `getConvo` does not return a conversation's binding. */
+  getOwnedEventBinding?: ConversationMethods['getOwnedAgentEventBinding'];
   isHumanResumeAllowed?: (target: SubagentThreadWriteTarget) => Promise<boolean>;
   store: SubagentThreadTaskStore;
 }
@@ -129,31 +135,32 @@ interface SubagentThreadWriteResolution {
 
 interface ResolvedConversationRequest extends Request {
   resolvedConversation?: IConversation | null;
-  _isAgentTrigger?: boolean;
-  _agentEventBindingRetention?: {
-    isTemporary?: boolean;
-    expiredAt?: Date;
-  };
-  _agentEventBindingId?: string;
-  _agentEventBindingParentConversationId?: string;
-  _agentEventBindingParentAgentId?: string;
-  _agentEventBindingTenantId?: string;
+  resolvedRunConversation?: { id: string; conversation: IConversation | null };
 }
 
 function applyEventBindingContext(
   request: ResolvedConversationRequest,
   conversation: IConversation,
 ): void {
+  const { agentEventBinding: binding, subagentThread: lineage, tenantId } = conversation;
+  if (binding == null || lineage == null) {
+    throw new Error('An event actor turn needs a binding and a parent');
+  }
   request.resolvedConversation = conversation;
-  request._agentEventBindingRetention = {
-    ...(conversation.isTemporary == null ? {} : { isTemporary: conversation.isTemporary }),
-    ...(conversation.expiredAt == null ? {} : { expiredAt: conversation.expiredAt }),
-  };
-  request._agentEventBindingId = conversation.agentEventBinding?.bindingId;
-  request._agentEventBindingParentConversationId =
-    conversation.subagentThread?.parentConversationId;
-  request._agentEventBindingParentAgentId = conversation.subagentThread?.parentAgentId;
-  request._agentEventBindingTenantId = conversation.tenantId;
+  updateChatTurnState(request, {
+    retention: {
+      ...(conversation.isTemporary == null ? {} : { isTemporary: conversation.isTemporary }),
+      ...(conversation.expiredAt == null ? {} : { expiredAt: conversation.expiredAt }),
+    },
+  });
+  extendChatTurnOrigin(request, {
+    eventBinding: {
+      bindingId: binding.bindingId,
+      parentConversationId: lineage.parentConversationId,
+      parentAgentId: lineage.parentAgentId,
+      ...(tenantId != null && { tenantId }),
+    },
+  });
 }
 
 async function isBoundEventContinuation(
@@ -161,7 +168,7 @@ async function isBoundEventContinuation(
   request: ResolvedConversationRequest,
   target: SubagentThreadWriteTarget,
 ): Promise<IConversation | null> {
-  if (request._isAgentTrigger !== true || deps.getEventBinding == null) {
+  if (!isTriggered(request) || deps.getEventBinding == null) {
     return null;
   }
   const bindingId = request.get('x-lc-agent-event-binding');
@@ -177,11 +184,14 @@ async function isBoundEventContinuation(
   });
   if (
     binding?.conversationId !== target.conversationId ||
-    !isAgentEventRetentionActive(binding?.expiredAt)
+    (binding.tenantId ?? undefined) !== target.tenantId ||
+    !isAgentEventRetentionActive(binding.expiredAt)
   ) {
     return null;
   }
-  const parent = await deps.getConvo(target.userId, binding.lineage.parentConversationId);
+  const parent = await deps.getConvo(target.userId, binding.lineage.parentConversationId, {
+    omitMessages: true,
+  });
   if (
     parent == null ||
     parent.subagentThread != null ||
@@ -212,7 +222,7 @@ async function resolveSubagentThreadWrite(
   const readConversation = (): Promise<IConversation | null> =>
     target.conversation !== undefined
       ? Promise.resolve(target.conversation)
-      : getConvo(userId, conversationId);
+      : getConvo(userId, conversationId, { omitMessages: true });
   /** New child IDs are returned synchronously by the SDK before Mongo creation can
    * finish. Their reserved UUID namespace closes that brief window on every replica. */
   if (isReservedSubagentThreadId(conversationId)) {
@@ -234,17 +244,49 @@ export async function isSubagentThreadWriteBlocked(
   return (await resolveSubagentThreadWrite(deps, target)).blocked;
 }
 
+type ConversationWriteRequest = {
+  user: { id: string; tenantId?: string };
+  resolvedConversation?: Partial<IConversation> | null;
+};
+
+/** Reuses the ownership read for downstream message writes and their retention policy. */
+export function createConversationWriteGuard(
+  deps: SubagentThreadWriteGuardDeps,
+): (
+  req: ConversationWriteRequest,
+  res: Response,
+  conversationId: string,
+  reason?: { error: string; code?: string },
+) => Promise<boolean> {
+  return async (req, res, conversationId, reason = { error: CHILD_THREAD_READ_ONLY_ERROR }) => {
+    const { id: userId, tenantId } = req.user;
+    const { blocked, conversation } = await resolveSubagentThreadWrite(deps, {
+      userId,
+      conversationId,
+      ...(typeof tenantId === 'string' && tenantId !== '' ? { tenantId } : {}),
+    });
+    if (conversation !== undefined) req.resolvedConversation = conversation;
+    const refusal = getRetiredConversationRefusal(conversation) ?? (blocked ? reason : null);
+    if (!refusal) return false;
+    res.status(409).json(refusal);
+    return true;
+  };
+}
+
 /** Rejects model-bound turns for durable or provisionally-created child threads. */
 export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps): RequestHandler {
   return async (request: Request, res: Response, next: NextFunction): Promise<void> => {
     const body = request.body as SubagentTurnBody | undefined;
     const user = request.user as SubagentTurnUser | undefined;
     const candidateConversationId = body?.conversationId ?? body?.arg?.conversationId;
-    if (
-      typeof candidateConversationId !== 'string' ||
-      candidateConversationId === '' ||
-      candidateConversationId === Constants.NEW_CONVO
-    ) {
+    const rawOverride = body?.overrideConvoId;
+    const [overrideId] =
+      typeof rawOverride === 'string' ? rawOverride.split(Constants.COMMON_DIVIDER, 1) : [];
+    const hasSource =
+      typeof candidateConversationId === 'string' &&
+      candidateConversationId !== '' &&
+      candidateConversationId !== Constants.NEW_CONVO;
+    if (!overrideId && !hasSource) {
       next();
       return;
     }
@@ -259,6 +301,19 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
 
     try {
       const resolvedRequest = request as ResolvedConversationRequest;
+      if (overrideId && overrideId !== candidateConversationId) {
+        const conversation = await deps.getConvo(userId, overrideId, { omitMessages: true });
+        const refusal = getRetiredConversationRefusal(conversation);
+        if (refusal) {
+          res.status(409).json(refusal);
+          return;
+        }
+        resolvedRequest.resolvedRunConversation = { id: overrideId, conversation };
+      }
+      if (!hasSource) {
+        next();
+        return;
+      }
       const resolved = await resolveSubagentThreadWrite(deps, {
         userId,
         conversationId: candidateConversationId,
@@ -270,6 +325,11 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
       if (resolved.conversation !== undefined) {
         (request as ResolvedConversationRequest).resolvedConversation = resolved.conversation;
       }
+      const refusal = getRetiredConversationRefusal(resolved.conversation);
+      if (refusal) {
+        res.status(409).json(refusal);
+        return;
+      }
       if (!resolved.blocked) {
         next();
         return;
@@ -279,8 +339,10 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
       const humanResume = deps.isHumanResumeAllowed;
       if (
         request.path === '/resume' &&
-        resolvedConversation?.agentEventBinding != null &&
+        resolvedConversation != null &&
         lineage != null &&
+        deps.getOwnedEventBinding != null &&
+        (resolvedConversation.tenantId ?? undefined) === tenantId &&
         isAgentEventRetentionActive(resolvedConversation.expiredAt) &&
         humanResume != null &&
         (await humanResume({
@@ -289,14 +351,23 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
           ...(tenantId == null ? {} : { tenantId }),
         }))
       ) {
-        const parent = await deps.getConvo(userId, lineage.parentConversationId);
+        const [bound, parent] = await Promise.all([
+          deps.getOwnedEventBinding({
+            user: userId,
+            conversationId: candidateConversationId,
+            ...(tenantId == null ? {} : { tenantId }),
+          }),
+          deps.getConvo(userId, lineage.parentConversationId, { omitMessages: true }),
+        ]);
         if (
+          bound != null &&
           parent != null &&
           parent.subagentThread == null &&
           parent.agent_id === lineage.parentAgentId &&
           (parent.tenantId ?? undefined) === tenantId &&
           isAgentEventRetentionActive(parent.expiredAt)
         ) {
+          resolvedConversation.agentEventBinding = bound.binding;
           applyEventBindingContext(resolvedRequest, resolvedConversation);
           next();
           return;

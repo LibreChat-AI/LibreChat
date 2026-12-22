@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { ErrorTypes } from 'librechat-data-provider';
 import type {
   TLangfusePromptErrorBody,
   TLangfusePromptErrorCode,
@@ -80,7 +81,7 @@ function isContentFilterBlock(error: unknown): boolean {
   if (!axios.isAxiosError<{ error?: string }>(error)) {
     return false;
   }
-  return error.response?.data?.error === 'content_filter_block';
+  return error.response?.data?.error === ErrorTypes.CONTENT_FILTER_BLOCK;
 }
 
 /** A native group's prompt list loaded without the selected revision, for example

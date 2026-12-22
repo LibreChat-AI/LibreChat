@@ -357,7 +357,7 @@ describe('resolveActivityLabelModel model precedence', () => {
 
 describe('mapCollectedMetadataToUsage cache tokens', () => {
   it('carries Anthropic raw cache fields as normalized details', () => {
-    const [usage] = mapCollectedMetadataToUsage([
+    const raw = [
       {
         usage: {
           input_tokens: 100,
@@ -366,25 +366,30 @@ describe('mapCollectedMetadataToUsage cache tokens', () => {
           cache_creation_input_tokens: 10,
         },
       },
-    ]);
-    expect(usage).toEqual({
-      input_tokens: 100,
+    ];
+    const details = {
       output_tokens: 9,
       input_token_details: { cache_read: 80, cache_creation: 10 },
-    });
+    };
+    expect(mapCollectedMetadataToUsage(raw, 'anthropic')).toEqual([
+      { ...details, input_tokens: 190 },
+    ]);
+    expect(mapCollectedMetadataToUsage(raw, 'bedrock')).toEqual([
+      { ...details, input_tokens: 100 },
+    ]);
   });
 
-  it('maps OpenAI cached_tokens to cache_read', () => {
+  it('maps OpenAI cached_tokens and cache_write_tokens to cache_read and cache_creation', () => {
     const [usage] = mapCollectedMetadataToUsage([
       {
         usage: {
           prompt_tokens: 50,
           completion_tokens: 7,
-          prompt_tokens_details: { cached_tokens: 40 },
+          prompt_tokens_details: { cached_tokens: 40, cache_write_tokens: 6 },
         },
       },
     ]);
-    expect(usage.input_token_details).toEqual({ cache_read: 40, cache_creation: undefined });
+    expect(usage.input_token_details).toEqual({ cache_read: 40, cache_creation: 6 });
   });
 
   it('passes through LangChain-standard input_token_details', () => {

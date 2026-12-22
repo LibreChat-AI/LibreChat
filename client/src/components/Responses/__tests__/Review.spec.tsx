@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
 import translation from '~/locales/en/translation.json';
+import Controls from '../Controls';
 import Review from '../Review';
 
 jest.mock('~/hooks', () => ({
@@ -307,6 +308,35 @@ it.each([
   },
 );
 
+it.each([
+  ['an approval', tools, translation.com_ui_approve],
+  ['a rejection', tools, translation.com_ui_reject],
+  ['an answer', question, 'Staging'],
+])('names an empty balance as the reason and lets %s be sent again', async (_name, view, label) => {
+  post.mockRejectedValueOnce({
+    isAxiosError: true,
+    response: { status: 429, data: { error: 'token_balance' } },
+  });
+  mount(view());
+  const submit = () =>
+    userEvent.click(screen.getByRole('button', { name: translation.com_ui_submit }));
+  await userEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+  if (view === tools) await submit();
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_error_token_balance_hidden,
+  );
+  expect(document.body).not.toHaveTextContent(translation.com_ui_approval_error);
+  expect(document.body).not.toHaveTextContent(translation.com_ui_response_review_saved);
+  // A tool decision stays chosen; an answer is given again.
+  if (view === tools) await submit();
+  else await userEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+  expect(
+    await screen.findByText(translation.com_ui_response_review_decision_queued),
+  ).toBeInTheDocument();
+});
+
 it('keeps a rejected attempt immutable when an owner refresh finds a reserved decision', async () => {
   const review = question();
   post.mockRejectedValueOnce({
@@ -441,4 +471,64 @@ it('keeps long-lived decisions available across chunks and removes them at the r
   } finally {
     jest.useRealTimers();
   }
+});
+
+it('suppresses the unavailable notice while host policy is pending without enabling controls', async () => {
+  const review = question();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  const renderWithControls = (enabled: boolean, pending: boolean) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Controls responseId={review.responseId} userId="owner" tenantId="tenant" enabled={enabled}>
+          <Review
+            review={review}
+            userId="owner"
+            tenantId="tenant"
+            refresh={jest.fn().mockResolvedValue({ data: review, isError: false })}
+            pending={pending}
+          />
+        </Controls>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(renderWithControls(false, true));
+  expect(screen.queryByText(translation.com_ui_response_review_disabled)).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  const staging = screen.getByRole('button', { name: /Staging/ });
+  expect(staging).toBeDisabled();
+  await userEvent.click(staging);
+  expect(post).not.toHaveBeenCalled();
+
+  view.rerender(renderWithControls(false, false));
+  expect(screen.getByRole('status')).toHaveTextContent(translation.com_ui_response_review_disabled);
+  expect(screen.getByRole('textbox')).toBeDisabled();
+});
+
+it('still shows the expired notice when an action expires while host policy is pending', () => {
+  const review = question();
+  if (review.pendingAction) review.pendingAction.expiresAt = Date.now() - 1;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Controls responseId={review.responseId} userId="owner" tenantId="tenant" enabled={false}>
+          <Review
+            review={review}
+            userId="owner"
+            tenantId="tenant"
+            refresh={jest.fn().mockResolvedValue({ data: review, isError: false })}
+            pending
+          />
+        </Controls>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent(translation.com_ui_approval_expired);
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 });

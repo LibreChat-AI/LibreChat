@@ -47,9 +47,9 @@ export function Toast(): JSX.Element {
       className="toast-root mb-0"
       style={{ minHeight: '74px' }}
     >
-      <div className="w-full p-1 text-center md:w-auto md:text-justify">
+      <div className="w-full max-w-full p-1 text-center md:w-auto md:text-justify">
         <div
-          className={`alert-root text-text-on-status border-border-light pointer-events-auto inline-flex flex-row gap-2 rounded-md border px-3 py-2 font-bold ${
+          className={`alert-root text-text-on-status border-border-light pointer-events-auto inline-flex max-h-[50dvh] max-w-full flex-row gap-2 rounded-md border px-3 py-2 font-bold ${
             severityClassName[toast.severity]
           }`}
         >
@@ -73,13 +73,16 @@ export function Toast(): JSX.Element {
               </svg>
             </div>
           )}
-          <RadixToast.Description className="flex-1 justify-center gap-2">
-            <div className="text-start whitespace-pre-wrap">{toast.message}</div>
+          <RadixToast.Description
+            tabIndex={persistent ? 0 : undefined}
+            className="min-w-0 flex-1 overflow-y-auto overscroll-contain text-start wrap-anywhere whitespace-pre-wrap"
+          >
+            {toast.message}
           </RadixToast.Description>
           {persistent && (
             <RadixToast.Close
               aria-label={localize('com_ui_close')}
-              className="ms-2 inline-flex shrink-0 grow-0 items-center justify-center self-center rounded-sm opacity-80 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-current focus-visible:outline-hidden"
+              className="ms-2 inline-flex size-6 shrink-0 items-center justify-center self-start rounded-sm opacity-80 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-current focus-visible:outline-hidden motion-reduce:transition-none"
             >
               <X className="h-4 w-4" strokeWidth={3} />
             </RadixToast.Close>

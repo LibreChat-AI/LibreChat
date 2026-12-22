@@ -11,7 +11,8 @@ jest.mock('@librechat/chat/components', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<number, string>) =>
+    values?.[0] != null ? `${key}:${values[0]}` : key,
   useCopyToClipboard: () => jest.fn(),
 }));
 
@@ -71,9 +72,10 @@ const baseProps = {
 };
 
 describe('McpOAuthDialog', () => {
-  test('renders the continue button, copyable URL, and a QR toggle (collapsed by default)', () => {
+  test('renders the sign-in button with the server key fallback, copyable URL, and QR toggle', () => {
     render(<McpOAuthDialog {...baseProps} />);
-    expect(screen.getByText('com_ui_continue_oauth')).toBeInTheDocument();
+    expect(screen.getByText('com_nav_mcp_connect_server:srv')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_sign_in_to_domain:srv')).toBeInTheDocument();
     expect(screen.getByTestId('mcp-oauth-url')).toHaveValue(baseProps.oauthUrl);
     expect(screen.getByTestId('copy-url')).toBeInTheDocument();
     const toggle = screen.getByLabelText('com_ui_show_qr');
@@ -81,21 +83,42 @@ describe('McpOAuthDialog', () => {
     expect(screen.queryByLabelText('com_ui_hide_qr')).not.toBeInTheDocument();
   });
 
-  test('toggling flips the QR label and aria-expanded', () => {
+  test('uses displayName on the dialog title and sign-in button when set', () => {
+    render(<McpOAuthDialog {...baseProps} displayName="GitHub Enterprise" />);
+    expect(screen.getByText('com_nav_mcp_connect_server:GitHub Enterprise')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_sign_in_to_domain:GitHub Enterprise')).toBeInTheDocument();
+  });
+
+  test('toggling flips the QR label, aria-expanded, and disclosure grid accessibility state', () => {
     render(<McpOAuthDialog {...baseProps} />);
+    const qrLabel = screen.getByText('com_ui_mcp_oauth_scan_qr');
+    const grid = qrLabel.closest('.grid') as HTMLElement;
+    expect(grid).toHaveAttribute('aria-hidden', 'true');
+    expect(grid).toHaveAttribute('inert');
+    expect(grid).toHaveClass('resize-rows', 'grid-rows-[0fr]', 'motion-reduce:transition-none');
+    expect(grid).not.toHaveClass('transition-all');
+
     fireEvent.click(screen.getByLabelText('com_ui_show_qr'));
     const toggle = screen.getByLabelText('com_ui_hide_qr');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText('com_ui_mcp_oauth_scan_qr')).toBeInTheDocument();
+    expect(grid).not.toHaveAttribute('aria-hidden');
+    expect(grid).not.toHaveAttribute('inert');
+    expect(grid).toHaveClass('grid-rows-[1fr]');
+
+    fireEvent.click(toggle);
+    expect(screen.getByLabelText('com_ui_show_qr')).toHaveAttribute('aria-expanded', 'false');
+    expect(grid).toHaveAttribute('aria-hidden', 'true');
+    expect(grid).toHaveAttribute('inert');
+    expect(grid).toHaveClass('grid-rows-[0fr]');
   });
 
-  test('Continue is a real link to the OAuth URL, not a scripted click', () => {
+  test('Sign-in is a real link to the OAuth URL, not a scripted click', () => {
     const clickSpy = jest
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => undefined);
     const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
     render(<McpOAuthDialog {...baseProps} />);
-    const anchor = screen.getByText('com_ui_continue_oauth').closest('a');
+    const anchor = screen.getByText('com_ui_sign_in_to_domain:srv').closest('a');
     expect(anchor).not.toBeNull();
     expect(anchor).toHaveAttribute('href', baseProps.oauthUrl);
     expect(anchor).toHaveAttribute('target', '_blank');

@@ -10,6 +10,7 @@ const mockConfig = { current: {} as Record<string, number> };
 jest.mock('@librechat/client', () => {
   const React = jest.requireActual<typeof ReactModule>('react');
   return {
+    cn: (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(' '),
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
       React.createElement('button', props, children),
     Label: ({ children, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) =>
@@ -41,8 +42,8 @@ const renderDialog = () =>
   render(<ProjectCreateDialog open={true} onOpenChange={jest.fn()} onCreated={jest.fn()} />);
 
 const submit = (name: string) => {
-  fireEvent.change(screen.getByLabelText('com_ui_project_name'), { target: { value: name } });
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_create_project' }));
+  fireEvent.change(screen.getByLabelText('com_ui_name'), { target: { value: name } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
 };
 
 describe('ProjectCreateDialog', () => {
@@ -52,9 +53,19 @@ describe('ProjectCreateDialog', () => {
     mockShowToast.mockReset();
   });
 
-  it('offers a description by default', () => {
+  it('creates a project with a name and optional description', async () => {
     renderDialog();
-    expect(screen.getByRole('textbox', { name: /com_ui_description/ })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('com_ui_description'), {
+      target: { value: 'Research notes' },
+    });
+    submit('Alpha');
+
+    await waitFor(() =>
+      expect(mockMutateAsync).toHaveBeenCalledWith({
+        name: 'Alpha',
+        description: 'Research notes',
+      }),
+    );
   });
 
   it('hides the description and sends none when descriptions are turned off', async () => {

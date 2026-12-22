@@ -1,17 +1,21 @@
+import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { TMessageTrigger } from 'librechat-data-provider';
 import type { ScheduledTokenContext } from '~/schedules/context';
 import type { Delivery, RunTrigger } from './trigger';
 import type { ExecutionPrincipal } from './principal';
 import type { AgentRunProtocol } from '../envelope';
 import { readScheduleFireContext } from '~/schedules/trigger';
+import { readChatTurnState } from '~/agents/chat/state';
 import { toDelivery, readRunTrigger } from './trigger';
 import { toDetail, toNotice } from '../events/turn';
+import { isTriggered } from '~/agents/chat/origin';
 
 /**
  * The source type of a delivery an event subscription matched. Only code inside the server
  * enqueues one: the public event route stamps every delivery it takes with the API key.
  */
 export const SUBSCRIPTION_SOURCE = 'subscription';
+export { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 
 export type { ExecutionPrincipal } from './principal';
 
@@ -46,8 +50,9 @@ export interface ExecutionContext {
   readonly source: ExecutionSource;
   /**
    * Nobody can follow a sign-in prompt for this run: a remote API run with no generation
-   * stream answers an API client, not a person. Decided here, so nothing that loads tools
-   * for the run works it out again.
+   * stream answers an API client, and a run an event started, posted with an API key or
+   * matched by a subscription, answers nobody. Decided here, so nothing that loads tools for
+   * the run works it out again.
    */
   readonly unattended: boolean;
 }
@@ -89,9 +94,9 @@ function triggered(
       resumed,
     }),
     // Nobody follows a run an outside event started, on any of its turns, so it never asks
-    // for a sign-in. For any other subject the chat route runs these as it always has:
-    // whether such a run may publish a sign-in prompt is not decided here.
-    unattended: trigger.subject?.kind === 'subscription',
+    // for a sign-in: a server or an action that needs one is refused at once. A schedule's
+    // run and a turn with no subject may still publish a prompt.
+    unattended: trigger.subject?.kind === 'subscription' || trigger.subject?.kind === 'key',
   });
 }
 
@@ -121,7 +126,7 @@ function triggered(
  * with no context would run it with no grant.
  */
 export function createTriggerExecutionContext(req: TriggerRequest): ExecutionContext | undefined {
-  if (req?._isAgentTrigger !== true) return;
+  if (!isTriggered(req)) return;
   const body = req.body;
   const fire = record(body?.agentTrigger);
   const bound = fire ? undefined : record(body?.agentEventDelivery);
@@ -146,7 +151,13 @@ export function createTriggerExecutionContext(req: TriggerRequest): ExecutionCon
     if (id.length === 0 || !carried)
       throw new Error('Agent trigger names a subscription as its source without identifying it.');
     const who = Object.freeze({ kind: 'subscription', id } as const);
-    return triggered(req, body?.agent_id, { subject: who, delivery: carried }, false, false);
+    return triggered(
+      req,
+      body?.agent_id,
+      { subject: who, delivery: carried },
+      fire != null && carried.event.type === MANUAL_SUBSCRIPTION_EVENT,
+      false,
+    );
   }
   if (source?.type !== 'remote_api_key') {
     // Only a delivery the server made for itself reports work an earlier run began: a task's
@@ -207,7 +218,6 @@ function toEvent(delivery?: Delivery): TMessageTrigger['event'] | undefined {
 
 /** The request a subscription's turn is served on, as far as `toMessageTrigger` reads it. */
 interface DetailRequest {
-  _isAgentTrigger?: boolean;
   body?: { agentTrigger?: unknown; agentEvent?: unknown } | null;
 }
 
@@ -222,7 +232,7 @@ interface DetailRequest {
  * event id and the type as it was sent stay on the job.
  *
  * On a turn an event subscription started it also records what the event was about, which
- * the trigger host put beside the event on the request only it can make (`_isAgentTrigger`):
+ * the trigger host put beside the event on the request only it can make (`isTriggered`):
  * the pull request (`toDetail`), or for an event about no item what was posted (`toNotice`).
  * Each field is read again and bounded; any other request, and any other subject, gets none.
  */
@@ -236,7 +246,7 @@ export function toMessageTrigger(
   if (!event) return;
   const began = toEvent(source.origin?.delivery);
   const payload =
-    source.subject?.kind === 'subscription' && req?._isAgentTrigger === true
+    source.subject?.kind === 'subscription' && req != null && isTriggered(req)
       ? (record(req.body?.agentTrigger)?.detail ?? record(req.body?.agentEvent)?.detail)
       : undefined;
   const detail = payload === undefined ? undefined : toDetail(payload);
@@ -250,21 +260,16 @@ export function toMessageTrigger(
   };
 }
 
-/** The request a turn is served on, where the chat route keeps what `toMessageTrigger` returned. */
-interface TurnRequest {
-  _messageTrigger?: TMessageTrigger;
-}
-
 /**
  * A first message of the turn a request serves, recording what started the turn. The message
  * is returned as it is when the turn has no such record, so a caller stamps every first
  * message it builds without asking whether a trigger started it.
  */
 export function stampMessageTrigger<T extends object | null | undefined>(
-  req: TurnRequest | undefined,
+  req: object | undefined,
   message: T,
 ): T {
-  const trigger = req?._messageTrigger;
+  const trigger = readChatTurnState(req).trigger;
   return trigger == null || message == null ? message : { ...message, trigger };
 }
 
@@ -323,7 +328,8 @@ export function restoreExecutionContext(
     // A turn that reports earlier work keeps the root agent of the run that began it.
     complete ? (saved?.origin?.agentId ?? metadata.agent_id) : undefined,
     { subject: who, delivery: saved?.delivery, origin: saved?.origin },
-    metadata.scheduleManual === true,
+    metadata.scheduleManual === true ||
+      (who?.kind === 'subscription' && saved?.delivery?.event.type === MANUAL_SUBSCRIPTION_EVENT),
     true,
   );
 }

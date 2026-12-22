@@ -93,7 +93,8 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
         });
       }
       const reasons = new Map([
-        ['assistants_history_locked', 'com_ui_delete_message_assistants_unavailable'],
+        ['assistants_history_locked', 'com_ui_conversation_read_only'],
+        ['CONVERSATION_ENDPOINT_RETIRED', 'com_ui_conversation_read_only'],
         ['agent_history_locked', 'com_ui_delete_message_agent_thread'],
         ['compaction_history_locked', 'com_ui_delete_message_compacted'],
         ['conversation_busy', 'com_ui_delete_message_busy'],
@@ -101,6 +102,7 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       const code = getResponseErrorCode<
         | 'agent_history_locked'
         | 'assistants_history_locked'
+        | 'CONVERSATION_ENDPOINT_RETIRED'
         | 'compaction_history_locked'
         | 'conversation_busy'
       >(_error);
@@ -138,7 +140,7 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
     >
       <OGDialogTemplate
         className="max-w-md"
-        title={localize('com_ui_delete_message')}
+        title={localize('com_ui_delete_message_title')}
         description={localize('com_ui_delete_message_confirm')}
         selection={
           <Button

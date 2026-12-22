@@ -3,11 +3,20 @@ import type {
   ChannelRunView,
   ChannelRunPrincipal,
   ChannelDeliveryReceipt,
+  ChannelIngestedFile,
+  ChannelSkippedFile,
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
-export interface ChannelRunRecord extends Omit<ChannelRunView, 'revision'> {
+export interface ChannelRunInboundFiles {
+  ingested: ChannelIngestedFile[];
+  skipped: ChannelSkippedFile[];
+}
+
+export interface ChannelRunRecord
+  extends Omit<ChannelRunView, 'revision' | 'live' | 'conversationUrl' | 'inboundFiles'> {
+  inboundFiles?: ChannelRunInboundFiles;
   tenantId: string;
   agentId: string;
   workspaceId?: string;
@@ -32,6 +41,10 @@ export interface ChannelRunRecord extends Omit<ChannelRunView, 'revision'> {
     generationCreatedAt?: number;
     deliveryKey?: string;
     enqueueAttemptedAt?: number;
+    /** Pinned hydrated Slack thread context for deterministic Responses replay across retries. */
+    threadContext?: string;
+    /** Pinned Slack Assistant viewed channel metadata cue (`null` when a prior channel cue cleared). */
+    viewedChannelId?: string | null;
   };
   errorCode?: string;
   deliveredAt?: number;
@@ -46,13 +59,23 @@ export interface ChannelLaneRecord {
   activeRunId?: string;
   conversationId?: string;
   responseId?: string;
+  /** Latest consumed Slack input message key in this actor lane's completed runs. */
+  lastExternalMessageKey?: string;
+  /** Confirmed Slack message keys delivered by the last completed run in this actor lane. */
+  lastDeliveredMessageKeys?: string[];
+  /** Most recent Slack Assistant viewed channel cue surfaced in this actor lane. */
+  lastViewedChannelId?: string;
   stopObservation?: {
     scopeId: string;
     eventAt: number;
     before: number;
     runId?: string;
     epoch?: number;
+    /** The lane of the run, when a document of its own holds the observation. */
+    laneId?: string;
   };
+  /** Stored, and not yet compared with the deletion of its account. */
+  unchecked?: boolean;
 }
 
 export function createChannelRunModel(
@@ -121,7 +144,9 @@ export function createChannelRunModel(
       execution: Schema.Types.Mixed,
       snapshot: Schema.Types.Mixed,
       progress: Schema.Types.Mixed,
+      preview: Schema.Types.Mixed,
       plan: Schema.Types.Mixed,
+      inboundFiles: Schema.Types.Mixed,
       receipts: { type: [receipt], required: true, default: [] },
       cancellationRequested: { type: Boolean, required: true, default: false },
       errorCode: String,
@@ -131,6 +156,7 @@ export function createChannelRunModel(
   );
   schema.index({ tenantId: 1, runId: 1 }, { unique: true });
   schema.index({ tenantId: 1, 'principal.userId': 1 });
+  schema.index({ tenantId: 1, 'principal.userId': 1, receivedAt: -1 });
   schema.index(
     {
       tenantId: 1,
@@ -176,6 +202,8 @@ export function createChannelRunModel(
   schema.index({ workspaceId: 1, 'receipts.externalMessageKey': 1 });
   schema.index({ workspaceId: 1, 'progress.externalMessageKey': 1 });
   schema.index({ tenantId: 1, channelId: 1, 'receipts.externalMessageKey': 1 });
+  /** The newest message of a connection, for its admin page. */
+  schema.index({ tenantId: 1, channelId: 1, receivedAt: -1 });
   applyTenantIsolation(schema);
   return mongoose.models.ChannelRun ?? mongoose.model<ChannelRunRecord>('ChannelRun', schema);
 }
@@ -193,6 +221,9 @@ export function createChannelLaneModel(
       activeRunId: String,
       conversationId: String,
       responseId: String,
+      lastExternalMessageKey: String,
+      lastDeliveredMessageKeys: [String],
+      lastViewedChannelId: String,
       stopObservation: {
         type: new Schema(
           {
@@ -201,13 +232,16 @@ export function createChannelLaneModel(
             before: Number,
             runId: String,
             epoch: Number,
+            laneId: String,
           },
           { _id: false },
         ),
       },
+      unchecked: Boolean,
     },
     { timestamps: true },
   );
+  schema.index({ unchecked: 1 }, { sparse: true });
   schema.index({ tenantId: 1, laneId: 1 }, { unique: true });
   schema.index(
     { tenantId: 1, channelId: 1, 'stopObservation.scopeId': 1 },

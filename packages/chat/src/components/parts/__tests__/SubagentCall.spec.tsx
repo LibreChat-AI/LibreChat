@@ -1171,6 +1171,26 @@ describe('SubagentCall', () => {
     expect(screen.getByRole('button', { name: 'Ran agent' })).toBeDisabled();
   });
 
+  it('gates detail chevron hover motion behind no-touch and reduced-motion preferences', () => {
+    renderWithState({ toolCallId: 'chevron-motion', initialProgress: 1 });
+    const card = screen.getByRole('button', { name: 'Ran agent' });
+    expect(card).toHaveClass('group');
+
+    const icons = card.querySelectorAll('svg');
+    const chevron = icons[icons.length - 1];
+    expect(chevron).toHaveAttribute('aria-hidden', 'true');
+    expect(chevron).toHaveClass(
+      'transition-transform',
+      'motion-reduce:transition-none',
+      'motion-safe:no-touch:group-hover:translate-x-0.5',
+      'rtl:-scale-x-100',
+      'rtl:motion-safe:no-touch:group-hover:-translate-x-0.5',
+    );
+    expect(chevron).not.toHaveClass('transition');
+    expect(chevron).not.toHaveClass('group-hover:translate-x-0.5');
+    expect(chevron).not.toHaveClass('rtl:group-hover:-translate-x-0.5');
+  });
+
   /** Search results render this same card through `Part`, and that route is not
    *  a chat surface, so there is no panel on it to open. The card still has to
    *  render; it just cannot be opened from there. */
@@ -1187,7 +1207,10 @@ describe('SubagentCall', () => {
       </Providers>,
     );
 
-    expect(screen.getByRole('button', { name: 'Ran agent' })).toBeDisabled();
+    const card = screen.getByRole('button', { name: 'Ran agent' });
+    expect(card).toBeDisabled();
+    expect(card).not.toHaveClass('group');
+    expect(card.querySelectorAll('svg')).toHaveLength(1);
   });
 
   /** A tool inside the run saves its MCP App under the child call id, so the

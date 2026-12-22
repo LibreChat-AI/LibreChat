@@ -1,7 +1,7 @@
 import { TooltipAnchor } from '@librechat/client';
 import { cn } from '~/utils';
 
-const RADIUS = 12;
+const RADIUS = 14;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 /**
@@ -22,8 +22,10 @@ export default function UsageRing({
   /** The complete reading, for the tooltip and the accessible name. */
   label: string;
 }) {
-  const filled = Math.min(Math.max(ratio, 0), 1);
+  const safeRatio = Number.isFinite(ratio) ? ratio : 0;
+  const filled = Math.min(Math.max(safeRatio, 0), 1);
   const full = filled >= 1;
+  const compact = text.length >= 4;
   let stroke = 'stroke-text-primary';
   if (full) {
     stroke = 'stroke-text-destructive';
@@ -40,7 +42,7 @@ export default function UsageRing({
           role="img"
           tabIndex={0}
           aria-label={label}
-          className="focus-visible:ring-ring-primary relative flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2"
+          className="focus-visible:ring-text-primary relative flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2"
         >
           <svg
             viewBox="0 0 32 32"
@@ -52,7 +54,7 @@ export default function UsageRing({
               cy="16"
               r={RADIUS}
               fill="none"
-              strokeWidth="2.5"
+              strokeWidth="2"
               className="stroke-border-medium"
             />
             <circle
@@ -60,20 +62,22 @@ export default function UsageRing({
               cy="16"
               r={RADIUS}
               fill="none"
-              strokeWidth="2.5"
+              strokeWidth="2"
               strokeLinecap="round"
               strokeDasharray={CIRCUMFERENCE}
               strokeDashoffset={CIRCUMFERENCE * (1 - filled)}
               className={cn(
-                'transition-all duration-300 ease-out motion-reduce:transition-none',
+                'transition-stroke-dashoffset duration-300 ease-out motion-reduce:transition-none',
                 stroke,
               )}
             />
           </svg>
           <span
+            dir="ltr"
             aria-hidden="true"
             className={cn(
-              'text-2xs relative font-medium tabular-nums',
+              'text-3xs relative max-w-full truncate leading-none font-medium tabular-nums',
+              compact && 'scale-80 tracking-tighter',
               full ? 'text-text-destructive' : 'text-text-secondary',
             )}
           >

@@ -218,21 +218,19 @@ describe('Artifacts fullscreen preview', () => {
     const closeButton = screen.getByRole('button', { name: 'Close' });
     const panel = closeButton.parentElement?.parentElement?.parentElement;
 
-    expect(panel).toHaveStyle({ height: '90vh' });
+    expect(panel).toHaveStyle({ height: '90%' });
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Enter full screen' }));
     });
 
     expect(panel).toHaveStyle({ height: '100%' });
-    expect(panel).toHaveClass('inset-0', 'rounded-none');
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }));
     });
 
-    expect(panel).toHaveStyle({ height: '90vh' });
-    expect(panel).toHaveClass('inset-x-0', 'bottom-0', 'rounded-t-[20px]');
+    expect(panel).toHaveStyle({ height: '90%' });
   });
 
   it('keeps the mobile version menu above the fullscreen panel', async () => {

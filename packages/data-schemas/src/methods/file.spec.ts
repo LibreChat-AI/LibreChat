@@ -1911,10 +1911,16 @@ describe('File Methods', () => {
         text: 'private extracted content',
         metadata: { ...metadata, destinationChosen: true, embeddedEntities: ['private-agent'] },
       });
-      const options = { fileIds: ['converted-project-file'], userId, tenantId: 'tenant-a' };
+      const options = {
+        files: [{ file_id: 'converted-project-file', user: userId }],
+        tenantId: 'tenant-a',
+      };
       const [projectFile] = await fileMethods.getProjectFiles(options);
       const [withContent] = await fileMethods.getProjectFiles({ ...options, includeContent: true });
-      const available = await fileMethods.getAvailableProjectFiles(options);
+      const available = await fileMethods.getAvailableProjectFiles({
+        userId,
+        tenantId: 'tenant-a',
+      });
       for (const record of [projectFile, withContent, available.files[0]]) {
         expect(record.type).toBe('image/jpeg');
         expect(record.metadata).toEqual(metadata);
@@ -1951,8 +1957,10 @@ describe('File Methods', () => {
         { ...base, file_id: 'declined', metadata: { destinationChosen: true } },
       ]);
       const files = await fileMethods.getProjectFiles({
-        fileIds: ['repair', 'foreign', 'other-tenant', 'agent', 'declined'],
-        userId,
+        files: ['repair', 'foreign', 'other-tenant', 'agent', 'declined'].map((file_id) => ({
+          file_id,
+          user: userId,
+        })),
         tenantId: 'tenant-a',
       });
       expect(files).toEqual([
@@ -2002,8 +2010,7 @@ describe('File Methods', () => {
       ]);
 
       const metadata = await fileMethods.getProjectFiles({
-        fileIds: ['project-owned', 'project-foreign'],
-        userId,
+        files: ['project-owned', 'project-foreign'].map((file_id) => ({ file_id, user: userId })),
         tenantId: 'tenant-a',
       });
       expect(metadata.map((file) => file.file_id)).toEqual(['project-owned']);
@@ -2017,12 +2024,43 @@ describe('File Methods', () => {
       expect(metadata[0]).not.toHaveProperty('text');
 
       const withContent = await fileMethods.getProjectFiles({
-        fileIds: ['project-owned'],
-        userId,
+        files: [{ file_id: 'project-owned', user: userId }],
         tenantId: 'tenant-a',
         includeContent: true,
       });
       expect(withContent[0]?.text).toBe('private project content');
+    });
+
+    it('finds a file only in the library of the person it is named with', async () => {
+      const [owner, editor] = [0, 1].map(() => new mongoose.Types.ObjectId().toString());
+      const base = {
+        tenantId: 'tenant-a',
+        embedded: true,
+        context: FileContext.message_attachment,
+        filepath: '/uploads/a.txt',
+        type: 'text/plain',
+        bytes: 1,
+      };
+      await File.create([
+        { ...base, file_id: 'same-id', user: owner, filename: 'owner.txt' },
+        { ...base, file_id: 'same-id', user: editor, filename: 'editor.txt' },
+        { ...base, file_id: 'mine', user: owner, filename: 'mine.txt' },
+        { ...base, file_id: 'unshared', user: editor, filename: 'unshared.txt' },
+        { ...base, file_id: 'trashed', user: editor, filename: 'x.txt', trashedAt: new Date() },
+        { ...base, file_id: 'away', user: editor, filename: 'x.txt', tenantId: 'tenant-b' },
+      ]);
+      const files = await fileMethods.getProjectFiles({
+        files: [
+          { file_id: 'same-id', user: editor },
+          { file_id: 'mine', user: owner },
+          { file_id: 'unshared', user: owner },
+          { file_id: 'trashed', user: editor },
+          { file_id: 'away', user: editor },
+        ],
+        tenantId: 'tenant-a',
+      });
+      expect(files.map((file) => file.filename).sort()).toEqual(['editor.txt', 'mine.txt']);
+      expect(await fileMethods.getProjectFiles({ files: [], tenantId: 'tenant-a' })).toEqual([]);
     });
   });
 
@@ -2330,6 +2368,68 @@ describe('File Methods', () => {
       const files = await fileMethods.getFiles({ file_id: fileId });
       expect(files).toHaveLength(1);
       expect(files![0].text).toBeUndefined();
+    });
+  });
+
+  describe('getAzureFiles', () => {
+    const base = 'https://account.blob.core.windows.net/files/images';
+    const user = new mongoose.Types.ObjectId().toString();
+    const url = `${base}/${user}/photo.png`;
+    const create = (file_id: string, fields: Record<string, unknown> = {}) =>
+      File.create({
+        user,
+        file_id,
+        filename: 'photo.png',
+        filepath: url,
+        source: FileSources.azure_blob,
+        type: 'image/png',
+        bytes: 1,
+        ...fields,
+      });
+
+    it('finds only live records of that user stored at exactly that blob', async () => {
+      await create('plain', { tenantId: 'tenant-a' });
+      await create('signed', { filepath: `${url}?sv=1&sig=old` });
+      await create('longer-name', { filepath: `${url}.webp` });
+      await create('any-character', { filepath: url.replace('.png', 'xpng') });
+      await create('trashed', { trashedAt: new Date() });
+      await create('local', { source: FileSources.local });
+      await create('other-user', { user: new mongoose.Types.ObjectId() });
+
+      const files = await fileMethods.getAzureFiles(user, [url, `${base}/${user}/none.png`]);
+
+      expect(files.map(({ file_id }) => file_id).sort()).toEqual(['plain', 'signed']);
+      expect(files).toContainEqual({
+        file_id: 'plain',
+        user,
+        tenantId: 'tenant-a',
+        filepath: url,
+      });
+    });
+
+    it('reads the index for that blob, not every file of the user', async () => {
+      await File.createIndexes();
+      await File.insertMany(
+        Array.from({ length: 200 }, (_, index) => ({
+          user,
+          file_id: `file-${index}`,
+          filename: 'photo.png',
+          filepath: `${base}/${user}/photo-${index}.png`,
+          source: FileSources.azure_blob,
+          type: 'image/png',
+          bytes: 1,
+        })),
+      );
+      const find = jest.spyOn(File, 'find');
+      await fileMethods.getAzureFiles(user, [`${base}/${user}/photo-7.png`]);
+      const filter = find.mock.calls[0][0];
+      find.mockRestore();
+
+      const plan = await File.collection
+        .find({ ...filter, user: new mongoose.Types.ObjectId(user) })
+        .explain('executionStats');
+      expect(plan.executionStats.nReturned).toBe(1);
+      expect(plan.executionStats.totalKeysExamined).toBeLessThan(10);
     });
   });
 
@@ -3538,6 +3638,63 @@ describe('File Methods', () => {
     });
   });
 
+  describe('getOwnedFiles', () => {
+    const owner = new mongoose.Types.ObjectId().toString();
+    async function save(user: string, tenantId?: string) {
+      const file_id = uuidv4();
+      await runAsSystem(() =>
+        fileMethods.createFile({
+          file_id,
+          user: new mongoose.Types.ObjectId(user),
+          ...(tenantId && { tenantId }),
+          filename: 'note.txt',
+          filepath: '/uploads/note.txt',
+          source: 'local',
+          type: 'text/plain',
+          bytes: 5,
+        }),
+      );
+      return file_id;
+    }
+    const ids = (files: { file_id: string }[]) => files.map((file) => file.file_id);
+
+    it('returns only files of this user and tenant, and says nothing about the others', async () => {
+      const mine = await save(owner, 'tenant-a');
+      const asked = [
+        mine,
+        await save(owner, 'tenant-b'),
+        await save(owner),
+        await save(new mongoose.Types.ObjectId().toString(), 'tenant-a'),
+        'missing',
+      ];
+      const files = await runAsSystem(() =>
+        fileMethods.getOwnedFiles(asked, { userId: owner, tenantId: 'tenant-a' }),
+      );
+      expect(ids(files)).toEqual([mine]);
+      expect(files[0]).toMatchObject({ filename: 'note.txt', source: 'local', bytes: 5 });
+    });
+
+    it.each([undefined, null])(
+      'returns only files without a tenant to an owner without one (%s)',
+      async (tenantId) => {
+        const mine = await save(owner);
+        const asked = [mine, await save(owner, 'tenant-a')];
+        const files = await runAsSystem(() =>
+          fileMethods.getOwnedFiles(asked, { userId: owner, tenantId }),
+        );
+        expect(ids(files)).toEqual([mine]);
+      },
+    );
+
+    it('throws when the query fails, so an outage is not read as a missing file', async () => {
+      const find = jest.spyOn(File, 'find').mockImplementationOnce(() => {
+        throw new Error('down');
+      });
+      await expect(fileMethods.getOwnedFiles(['any'], { userId: owner })).rejects.toThrow('down');
+      find.mockRestore();
+    });
+  });
+
   describe('getUserCodeFiles', () => {
     it('returns only authenticated owner code-env uploads', async () => {
       const ownerId = new mongoose.Types.ObjectId();
@@ -4133,6 +4290,105 @@ describe('File Methods', () => {
     });
   });
 
+  describe('recordFilesUsage', () => {
+    it('increments each ID once per call and clears only temporary fields on active owner/tenant matches', async () => {
+      const user = new mongoose.Types.ObjectId();
+      const owner = { userId: String(user), tenantId: 'one' };
+      const initial = {
+        user,
+        file_id: 'shared-id',
+        tenantId: 'one',
+        usage: 7,
+        expiresAt: new Date('2099-01-01'),
+        expiredAt: new Date('2099-02-01'),
+        temp_file_id: 'temporary',
+        updatedAt: new Date('2026-01-01'),
+      };
+      const { insertedIds } = await File.collection.insertMany([
+        { ...initial },
+        { ...initial },
+        { ...initial, tenantId: 'two' },
+        { ...initial, user: new mongoose.Types.ObjectId() },
+        { ...initial, trashedAt: new Date() },
+      ]);
+      const files = [initial, initial, { file_id: 'missing' }];
+      // The tenant wrapper must apply request context, just as query middleware does.
+      await tenantStorage.run({ tenantId: 'one' }, async () => {
+        await expect(
+          fileMethods.recordFilesUsage(files, { userId: String(user) }),
+        ).resolves.toBeUndefined();
+      });
+      expect(await File.collection.countDocuments({ usage: 8 })).toBe(1);
+      await fileMethods.recordFilesUsage(files, owner);
+
+      const rows = await File.collection.find().toArray();
+      expect(rows).toHaveLength(5);
+      const changed = rows.filter((row) => row.usage !== initial.usage);
+      // Each call updates one row per ID, even with duplicates in the input and in Mongo.
+      expect(changed.reduce((count, row) => count + (row.usage - initial.usage), 0)).toBe(2);
+      for (const row of changed) {
+        expect([insertedIds[0], insertedIds[1]]).toContainEqual(row._id);
+        expect(row).toMatchObject({ expiredAt: initial.expiredAt, updatedAt: initial.updatedAt });
+        expect(row).not.toHaveProperty('expiresAt');
+        expect(row).not.toHaveProperty('temp_file_id');
+      }
+      for (const row of rows.filter((row) => row.usage === initial.usage)) {
+        expect(row).toMatchObject({
+          expiresAt: initial.expiresAt,
+          temp_file_id: initial.temp_file_id,
+        });
+      }
+    });
+
+    it('bounds Mongo commands, performs no reads, and skips empty input', async () => {
+      const user = new mongoose.Types.ObjectId();
+      const files = Array.from({ length: 201 }, (_, i) => ({ file_id: `file-${i}` }));
+      await File.collection.insertMany(files.map((file) => ({ ...file, user, usage: 0 })));
+      const update = jest.spyOn(File, 'bulkWrite');
+      const find = jest.spyOn(File, 'find');
+      const findAndUpdate = jest.spyOn(File, 'findOneAndUpdate');
+      try {
+        const owner = { userId: String(user) };
+        await fileMethods.recordFilesUsage([], owner);
+        expect(update).not.toHaveBeenCalled();
+        await fileMethods.recordFilesUsage(files.concat(files[0]), owner);
+        expect(update.mock.calls.map(([ops]) => ops.length)).toEqual([100, 100, 1]);
+        expect(find).not.toHaveBeenCalled();
+        expect(findAndUpdate).not.toHaveBeenCalled();
+        expect(await File.collection.countDocuments({ usage: 1 })).toBe(201);
+      } finally {
+        update.mockRestore();
+        find.mockRestore();
+        findAndUpdate.mockRestore();
+      }
+    });
+
+    it('rejects missing scope and propagates a failed Mongo write without retry or later chunks', async () => {
+      const user = new mongoose.Types.ObjectId();
+      const files = Array.from({ length: 101 }, (_, i) => ({ file_id: `file-${i}` }));
+      await File.collection.insertMany([
+        { ...files[0], user, usage: null },
+        { ...files[1], user, usage: 0 },
+        { ...files[100], user, usage: 0 },
+      ]);
+      const update = jest.spyOn(File, 'bulkWrite');
+      try {
+        await expect(fileMethods.recordFilesUsage(files, { userId: '' })).rejects.toThrow(
+          'requires an owner',
+        );
+        expect(update).not.toHaveBeenCalled();
+        await expect(
+          fileMethods.recordFilesUsage(files, { userId: String(user) }),
+        ).rejects.toThrow();
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(await File.collection.findOne(files[1])).toMatchObject({ usage: 1 });
+        expect(await File.collection.findOne(files[100])).toMatchObject({ usage: 0 });
+      } finally {
+        update.mockRestore();
+      }
+    });
+  });
+
   describe('extendFilesTTL', () => {
     const HOUR = 3_600_000;
     const HOLD = { renewMs: 24 * HOUR, maxLifetimeMs: 48 * HOUR };
@@ -4414,6 +4670,119 @@ describe('File Methods', () => {
       expect(after?.file_ids).toEqual([]);
       expect(after?.contextRevision).toBe(5);
       expect((await ChatProject.findById(untouched._id).lean())?.file_ids).toHaveLength(1);
+    });
+
+    describe('in the projects of others', () => {
+      /** Both people own a file called `same`; the project refers to the editor's. */
+      async function share() {
+        const [owner, editor] = [0, 1].map(() => new mongoose.Types.ObjectId().toString());
+        const ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProject>;
+        const upload = (user: string, file_id: string) =>
+          fileMethods.createFile({
+            file_id,
+            user: new mongoose.Types.ObjectId(user),
+            filename: `${file_id}.txt`,
+            filepath: `/uploads/${user}/${file_id}.txt`,
+            type: 'text/plain',
+            bytes: 1,
+          });
+        const [same, own, added] = [uuidv4(), uuidv4(), uuidv4()];
+        await upload(owner, same);
+        await upload(owner, own);
+        await upload(editor, same);
+        await upload(editor, added);
+        const project = await ChatProject.create({
+          user: owner,
+          name: 'Shared',
+          file_ids: [own, same, added],
+          contributed: [
+            { file_id: same, user: editor },
+            { file_id: added, user: editor },
+          ],
+          contextRevision: 4,
+        });
+        const read = async () => ChatProject.findById(project._id).lean();
+        return { owner, editor, same, own, added, read };
+      }
+
+      it('pulls a file its adder deletes', async () => {
+        const { editor, same, own, added, read } = await share();
+        await fileMethods.deleteFileByFilter({ file_id: added, user: editor });
+        expect(await read()).toMatchObject({
+          file_ids: [own, same],
+          contributed: [{ file_id: same, user: editor }],
+          contextRevision: 5,
+        });
+      });
+
+      it('keeps it when somebody else deletes a file of the same id', async () => {
+        const { owner, same, own, added, read } = await share();
+        await fileMethods.deleteFileByFilter({ file_id: same, user: owner });
+        expect(await read()).toMatchObject({ file_ids: [own, same, added], contextRevision: 4 });
+        await fileMethods.deleteFileByFilter({ file_id: own, user: owner });
+        expect(await read()).toMatchObject({ file_ids: [same, added], contextRevision: 5 });
+      });
+
+      it('keeps a file of the same id the owner attached during the clean-up', async () => {
+        const { editor, same, own, added, read } = await share();
+        const ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProject>;
+        const updateOne = ChatProject.updateOne.bind(ChatProject);
+        const spy = jest
+          .spyOn(ChatProject, 'updateOne')
+          .mockImplementationOnce(((...args: Parameters<typeof updateOne>) =>
+            updateOne(
+              { file_ids: same },
+              { $pull: { contributed: { file_id: same } }, $inc: { contextRevision: 2 } },
+            ).then(() => updateOne(...args))) as never);
+
+        await fileMethods.deleteFileByFilter({ file_id: same, user: editor });
+
+        expect(spy).toHaveBeenCalledTimes(1);
+        spy.mockRestore();
+        expect(await read()).toMatchObject({
+          file_ids: [own, same, added],
+          contributed: [{ file_id: added, user: editor }],
+          contextRevision: 6,
+        });
+      });
+
+      it('still pulls the file when the project changed otherwise during the clean-up', async () => {
+        const { editor, same, own, added, read } = await share();
+        const ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProject>;
+        const updateOne = ChatProject.updateOne.bind(ChatProject);
+        const spy = jest
+          .spyOn(ChatProject, 'updateOne')
+          .mockImplementationOnce(((...args: Parameters<typeof updateOne>) =>
+            updateOne(
+              { file_ids: added },
+              { $set: { instructions: 'changed' }, $inc: { contextRevision: 1 } },
+            ).then(() => updateOne(...args))) as never);
+
+        await fileMethods.deleteFileByFilter({ file_id: added, user: editor });
+
+        spy.mockRestore();
+        expect(await read()).toMatchObject({
+          instructions: 'changed',
+          file_ids: [own, same],
+          contextRevision: 6,
+        });
+      });
+
+      it('pulls every file of an adder whose files all go, and no other', async () => {
+        const { editor, own, read } = await share();
+        await fileMethods.deleteFiles([], editor);
+        expect(await read()).toMatchObject({
+          file_ids: [own],
+          contributed: [],
+          contextRevision: 5,
+        });
+      });
+
+      it("keeps the adders' files when all of the owner's go", async () => {
+        const { owner, same, added, read } = await share();
+        await fileMethods.deleteFiles([], owner);
+        expect(await read()).toMatchObject({ file_ids: [same, added], contextRevision: 5 });
+      });
     });
 
     it('still reports a completed delete when the project cleanup fails', async () => {
@@ -4702,6 +5071,58 @@ describe('File Methods', () => {
         expect(after?.status).toBe('failed');
         expect(after?.previewError).toBe('orphaned');
       });
+    });
+  });
+
+  it('persists metadata.mcpFileTransfer through createFile for non-standard code MIME types', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const fileId = uuidv4();
+    const sha256 = 'a'.repeat(64);
+    const created = await fileMethods.createFile(
+      {
+        user,
+        file_id: fileId,
+        filename: 'message.eml',
+        originalName: 'message.eml',
+        filepath: `/uploads/${fileId}__message.eml`,
+        bytes: 512,
+        type: 'message/rfc822',
+        source: FileSources.local,
+        context: FileContext.message_attachment,
+        llmDeliveryPath: 'none',
+        metadata: {
+          destinationChosen: true,
+          codeDestination: true,
+          mcpFileTransfer: {
+            serverName: 'mail',
+            toolName: 'get_attachment',
+            uri: 'file:///inbox/message.eml',
+            sha256,
+            sandboxFilename: 'message.eml',
+          },
+        },
+      },
+      true,
+    );
+
+    expect(created?.metadata?.mcpFileTransfer).toEqual({
+      serverName: 'mail',
+      toolName: 'get_attachment',
+      uri: 'file:///inbox/message.eml',
+      sha256,
+      sandboxFilename: 'message.eml',
+    });
+    expect(created?.metadata?.codeDestination).toBe(true);
+    expect(created?.metadata?.destinationChosen).toBe(true);
+    expect(created?.llmDeliveryPath).toBe('none');
+
+    const reloaded = await fileMethods.findFileById(fileId);
+    expect(reloaded?.metadata?.mcpFileTransfer).toEqual({
+      serverName: 'mail',
+      toolName: 'get_attachment',
+      uri: 'file:///inbox/message.eml',
+      sha256,
+      sandboxFilename: 'message.eml',
     });
   });
 });

@@ -1,0 +1,118 @@
+/**
+ * The reader is a page of its own on the artifact origin, without the app's stylesheet. It takes
+ * the theme's values and code colors from the shared package and adds only how written content is
+ * laid out.
+ */
+@import '../../../../packages/client/src/theme/defaults.css';
+@import '../../../../packages/client/src/theme/syntax.css';
+
+:root {
+  color-scheme: light;
+}
+:root.dark {
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: rgb(var(--surface-primary));
+  color: rgb(var(--text-primary));
+  font-family: system-ui, sans-serif;
+  font-size: 1rem;
+  line-height: 1.65;
+}
+main {
+  padding: 1.75rem;
+}
+article {
+  max-width: 46rem;
+  margin: 0 auto;
+  overflow-wrap: break-word;
+}
+article > :first-child {
+  margin-top: 0;
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  margin: 1.6em 0 0.6em;
+  line-height: 1.25;
+}
+h1 {
+  font-size: 1.75rem;
+}
+h2 {
+  font-size: 1.375rem;
+}
+h3 {
+  font-size: 1.125rem;
+}
+h4,
+h5,
+h6 {
+  font-size: 1rem;
+}
+a {
+  color: rgb(var(--link));
+}
+img,
+svg {
+  max-width: 100%;
+  height: auto;
+}
+blockquote {
+  margin: 1em 0;
+  padding: 0.1em 1em;
+  border-inline-start: 3px solid rgb(var(--border-medium));
+  color: rgb(var(--text-secondary));
+}
+hr {
+  border: 0;
+  border-top: 1px solid rgb(var(--border-medium));
+  margin: 2em 0;
+}
+pre {
+  overflow: auto;
+  padding: 0.9rem 1rem;
+  border: 1px solid rgb(var(--border-light));
+  border-radius: 0.6rem;
+  background: rgb(var(--surface-secondary));
+}
+code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.875em;
+}
+:not(pre) > code {
+  padding: 0.15em 0.35em;
+  border-radius: 0.3em;
+  background: rgb(var(--surface-tertiary));
+}
+[data-part='table'] {
+  overflow: auto;
+  margin: 1em 0;
+}
+table {
+  border-collapse: collapse;
+}
+th,
+td {
+  padding: 0.5rem 0.9rem;
+  border: 1px solid rgb(var(--border-medium));
+  text-align: start;
+}
+th {
+  background: rgb(var(--surface-secondary));
+}
+[data-part='diagram'] {
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+}
+[data-part='failure'] > [role='alert'] {
+  color: rgb(var(--text-destructive));
+}

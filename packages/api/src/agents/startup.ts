@@ -1,14 +1,16 @@
 import { performance } from 'node:perf_hooks';
 import { ApprovalEvents, StepEvents } from 'librechat-data-provider';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { AgentStartupMilestone, AgentStartupResult } from './phases';
-import type { ServerRequest, ServerSentEvent } from '~/types';
+import type { ServerSentEvent } from '~/types';
 import {
   isMetricsConfigured,
   recordAgentStartupMilestone,
   recordAgentStartupResult,
 } from '~/app/metrics';
+import { allowsProtectedTrace, protectsChatTelemetry } from '~/protection/telemetry';
 import { agentStartupMilestones, agentStartupResults } from './phases';
 import { getSafeSpanException } from '~/telemetry/safeException';
 
@@ -46,6 +48,7 @@ interface AgentStartupTelemetryOptions {
   now?: () => number;
   startedAt?: number;
   spanStartedAt?: number;
+  traceAllowed?: boolean;
 }
 
 interface AgentStartupState {
@@ -53,16 +56,20 @@ interface AgentStartupState {
   telemetry: AgentStartupTelemetry;
 }
 
-const requestTelemetry = new WeakMap<ServerRequest, AgentStartupState>();
-const AGENT_STARTUP_STARTED_AT = Symbol('agentStartupStartedAt');
+type StartupRequest = { method: string; path: string; config?: AppConfig };
+
+const requestTelemetry = new WeakMap<object, AgentStartupState>();
+const ingress = new WeakMap<object, AgentStartupIngressTime>();
 const EXCLUDED_AGENT_CHAT_PATHS = new Set(['/abort', '/resume', '/steer', '/steer/cancel']);
 
 interface AgentStartupIngressTime {
   monotonic: number;
   epoch: number;
+  observing: boolean;
+  ended: boolean;
 }
 
-function isInitialAgentChatRequest(req: ServerRequest): boolean {
+function isInitialAgentChatRequest(req: StartupRequest): boolean {
   return req.method === 'POST' && !EXCLUDED_AGENT_CHAT_PATHS.has(req.path);
 }
 
@@ -110,15 +117,16 @@ export function createAgentStartupTelemetry(
     kind: SpanKind.INTERNAL,
     ...(options.spanStartedAt != null && { startTime: options.spanStartedAt }),
   };
-  const span = trace
-    .getTracer('librechat.telemetry')
-    .startSpan(SPAN_NAME, spanOptions, context.active());
-  const tracingEnabled = span.isRecording();
+  const span =
+    options.traceAllowed === false
+      ? undefined
+      : trace.getTracer('librechat.telemetry').startSpan(SPAN_NAME, spanOptions, context.active());
+  const recording = span?.isRecording() ? span : undefined;
   const metricsEnabled = isMetricsConfigured();
-  if (!tracingEnabled) {
-    span.end();
+  if (!recording) {
+    span?.end();
   }
-  if (!tracingEnabled && !metricsEnabled) {
+  if (!recording && !metricsEnabled) {
     return undefined;
   }
   const milestones = new Set<AgentStartupMilestone>();
@@ -133,8 +141,8 @@ export function createAgentStartupTelemetry(
 
     milestones.add(milestone);
     const elapsedMs = elapsedMilliseconds();
-    if (tracingEnabled) {
-      span.addEvent(milestone, {
+    if (recording) {
+      recording.addEvent(milestone, {
         'librechat.agent.startup.elapsed_ms': elapsedMs,
       });
     }
@@ -147,8 +155,8 @@ export function createAgentStartupTelemetry(
     if (ended || !streamId) {
       return;
     }
-    if (tracingEnabled) {
-      span.setAttribute('librechat.stream.id', streamId);
+    if (recording) {
+      recording.setAttribute('librechat.stream.id', streamId);
     }
   };
 
@@ -159,8 +167,8 @@ export function createAgentStartupTelemetry(
 
     ended = true;
     const normalizedResult: AgentStartupResult = RESULTS.has(result) ? result : 'error';
-    if (tracingEnabled) {
-      span.setAttributes({
+    if (recording) {
+      recording.setAttributes({
         'librechat.agent.startup.duration_ms': elapsedMilliseconds(),
         'librechat.agent.startup.milestones.count': milestones.size,
         'librechat.agent.startup.result': normalizedResult,
@@ -170,15 +178,15 @@ export function createAgentStartupTelemetry(
       recordAgentStartupResult(normalizedResult);
     }
 
-    if (tracingEnabled && error) {
-      span.recordException(getSafeSpanException(error));
+    if (recording && error) {
+      recording.recordException(getSafeSpanException(error));
     }
-    if (tracingEnabled && (normalizedResult === 'aborted' || normalizedResult === 'error')) {
-      span.setStatus({ code: SpanStatusCode.ERROR });
+    if (recording && (normalizedResult === 'aborted' || normalizedResult === 'error')) {
+      recording.setStatus({ code: SpanStatusCode.ERROR });
     }
 
-    if (tracingEnabled) {
-      span.end();
+    if (recording) {
+      recording.end();
     }
   };
 
@@ -205,11 +213,11 @@ export function createAgentStartupTelemetry(
   return { mark, setStreamId, recordGenerationEvent, end };
 }
 
-export function getAgentStartupTelemetry(req: ServerRequest): AgentStartupTelemetry | undefined {
+export function getAgentStartupTelemetry(req: object): AgentStartupTelemetry | undefined {
   return requestTelemetry.get(req)?.telemetry;
 }
 
-export function acceptAgentStartupTelemetry(req: ServerRequest, streamId: string): void {
+export function acceptAgentStartupTelemetry(req: object, streamId: string): void {
   const state = requestTelemetry.get(req);
   if (state) {
     state.accepted = true;
@@ -217,27 +225,45 @@ export function acceptAgentStartupTelemetry(req: ServerRequest, streamId: string
   }
 }
 
-/**
- * Capture the outer request timestamp before body parsing and auth. The recorder is
- * created later, after the HTTP tracing middleware has installed its active context.
- */
+/** Record early outcomes without opening a span before tenant policy resolves. */
+function observeStartup(req: StartupRequest, res: Response, timing: AgentStartupIngressTime): void {
+  timing.observing = true;
+  const end = (result: AgentStartupResult): void => {
+    if (timing.ended) return;
+    timing.ended = true;
+    const state = requestTelemetry.get(req);
+    if (state?.accepted) {
+      if (result !== 'aborted') state.telemetry.mark('ack_sent');
+    } else if (state) {
+      state.telemetry.end(result);
+    } else if (isMetricsConfigured()) {
+      recordAgentStartupResult(result);
+    }
+  };
+  res.once('finish', () => end(res.statusCode >= 500 ? 'error' : 'rejected'));
+  res.once('close', () => end('aborted'));
+}
+
 export function agentStartupIngressMiddleware(
-  req: ServerRequest,
+  req: StartupRequest,
   res: Response,
   next: NextFunction,
 ): void {
   if (isInitialAgentChatRequest(req)) {
-    const ingressTime: AgentStartupIngressTime = {
+    const timing = {
       monotonic: performance.now(),
       epoch: Date.now(),
+      observing: false,
+      ended: false,
     };
-    (res.locals as Record<PropertyKey, unknown>)[AGENT_STARTUP_STARTED_AT] = ingressTime;
+    ingress.set(req, timing);
+    if (isMetricsConfigured()) observeStartup(req, res, timing);
   }
   next();
 }
 
 export function agentStartupTelemetryMiddleware(
-  req: ServerRequest,
+  req: StartupRequest,
   res: Response,
   next: NextFunction,
 ): void {
@@ -246,12 +272,16 @@ export function agentStartupTelemetryMiddleware(
     return;
   }
 
-  const locals = res.locals as Record<PropertyKey, unknown>;
-  const ingressTime = locals[AGENT_STARTUP_STARTED_AT] as AgentStartupIngressTime | undefined;
-  delete locals[AGENT_STARTUP_STARTED_AT];
+  const timing = ingress.get(req);
+  if (timing?.ended || res.writableEnded || res.destroyed) {
+    next();
+    return;
+  }
   const telemetry = createAgentStartupTelemetry({
-    startedAt: ingressTime?.monotonic,
-    spanStartedAt: ingressTime?.epoch,
+    traceAllowed:
+      req.config != null && (!protectsChatTelemetry(req.config) || allowsProtectedTrace()),
+    startedAt: timing?.monotonic,
+    spanStartedAt: timing?.epoch,
   });
   if (!telemetry) {
     next();
@@ -260,27 +290,9 @@ export function agentStartupTelemetryMiddleware(
   const state: AgentStartupState = { accepted: false, telemetry };
   requestTelemetry.set(req, state);
 
-  let responseEnded = false;
-  const endBeforeAcceptance = (result: AgentStartupResult): void => {
-    if (responseEnded) {
-      return;
-    }
-    responseEnded = true;
-    if (!state.accepted) {
-      telemetry.end(result);
-    }
-  };
-
-  res.once('finish', () => {
-    if (state.accepted) {
-      telemetry.mark('ack_sent');
-      return;
-    }
-    endBeforeAcceptance(res.statusCode >= 500 ? 'error' : 'rejected');
-  });
-  res.once('close', () => {
-    endBeforeAcceptance('aborted');
-  });
+  if (!timing?.observing) {
+    observeStartup(req, res, timing ?? { monotonic: 0, epoch: 0, observing: false, ended: false });
+  }
 
   next();
 }

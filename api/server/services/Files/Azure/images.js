@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
-const { convertImageBuffer } = require('@librechat/api');
+const { convertImageBuffer, stripAzureAvatarURL } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { resizeImageBuffer } = require('../images/resize');
 const { updateUser, updateFile } = require('~/models');
@@ -117,7 +117,7 @@ async function processAzureAvatar({
       containerName,
     });
     const isManual = manual === 'true';
-    const url = `${downloadURL}?manual=${isManual}`;
+    const url = stripAzureAvatarURL(`${downloadURL}?manual=${isManual}`);
 
     // Only update user record if this is a user avatar (manual === 'true')
     if (isManual && !agentId) {

@@ -5,6 +5,7 @@ const {
   openCheckpointDeletion,
   deleteAllSharedLinksWithCleanup,
   createErasureResolver,
+  isRagEnabled,
   createAdminUsersHandlers,
   revokeUserCodeEnvironmentWorkers,
 } = require('@librechat/api');
@@ -12,7 +13,9 @@ const {
   runAsSystem,
   tenantStorage,
   SystemCapabilities,
+  createConnections,
   createSubscriptions,
+  ownsDiscordApplication,
 } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -47,6 +50,7 @@ const resolveErasure = createErasureResolver({
   getAppConfig,
   getMCPManager,
   processDeleteRequest,
+  isRagEnabled: () => isRagEnabled(process.env.RAG_API_URL),
   invalidateCachedTools,
   mcpOAuth: {
     getRegistry: getMCPServersRegistry,
@@ -56,6 +60,7 @@ const resolveErasure = createErasureResolver({
   openCheckpointDeletion,
   deleteSharedLinks: (userId) => deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true }),
   deleteSubscriptions: createSubscriptions(mongoose).purge,
+  withdrawTokenConnections: createConnections(mongoose).withdrawAdded,
 });
 
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
@@ -65,6 +70,7 @@ const requireReadUsers = requireCapability(SystemCapabilities.READ_USERS);
 const handlers = createAdminUsersHandlers({
   findUsers: db.findUsers,
   countUsers: db.countUsers,
+  ownsDiscordApplication: (userId, tenantId) => ownsDiscordApplication(mongoose, userId, tenantId),
   beginAgentTriggerUserDeletion: db.beginAgentTriggerUserDeletion,
   isAgentTriggerUserDeletionOwner: db.isAgentTriggerUserDeletionOwner,
   cancelAgentTriggerUserDeletion: db.cancelAgentTriggerUserDeletion,

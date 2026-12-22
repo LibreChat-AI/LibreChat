@@ -170,3 +170,29 @@ export function resolveAgentUploadBasePath(
   }
   return inferredMimeType?.startsWith('image') ? 'images' : 'uploads';
 }
+
+const MARKDOWN_MIME_TYPES = new Set([
+  'text/markdown',
+  'text/x-markdown',
+  'text/md',
+  'application/markdown',
+  'application/x-markdown',
+]);
+
+const MARKDOWN_EXTENSIONS_RE = /\.(md|markdown|mdown|mkdn|mkd|mdwn)$/i;
+
+function normalizeMimeType(mimetype: string): string {
+  if (!mimetype) {
+    return '';
+  }
+  const semi = mimetype.indexOf(';');
+  const base = semi === -1 ? mimetype : mimetype.slice(0, semi);
+  return base.trim().toLowerCase();
+}
+
+export function isMarkdownFile(file: { mimetype?: string; originalname?: string }): boolean {
+  if (MARKDOWN_MIME_TYPES.has(normalizeMimeType(file.mimetype ?? ''))) {
+    return true;
+  }
+  return MARKDOWN_EXTENSIONS_RE.test(file.originalname ?? '');
+}

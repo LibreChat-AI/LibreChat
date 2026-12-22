@@ -1,9 +1,11 @@
 import mongoose, { Schema } from 'mongoose';
 import type { IMessage } from '~/types/message';
 import { agentFadingContextDefinition } from './fading';
+import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     messageId: {
       type: String,
       required: true,
@@ -59,9 +61,15 @@ const messageSchema: Schema<IMessage> = new Schema(
     summary: {
       type: String,
     },
+    chatCompletionReceipt: { type: mongoose.Schema.Types.Mixed, select: false },
     privateText: { type: String, select: false },
+    responseFileReplay: { type: String, select: false },
     privacyRevision: { type: String },
     privateTextTokens: { type: [String], select: false, default: undefined },
+    /** Server-written only (`saveMessage` metadata, `setMessageContextAnchor`); may hold memory
+     *  text, so both stay out of ordinary reads, shares and forks. */
+    contextUpdates: { type: [contextEntrySchema], select: false, default: undefined },
+    contextAnchor: { type: [contextEntrySchema], select: false, default: undefined },
     isCreatedByUser: {
       type: Boolean,
       required: true,
@@ -158,9 +166,8 @@ const messageSchema: Schema<IMessage> = new Schema(
       default: undefined,
       meiliIndex: true,
     },
-    thread_id: {
-      type: String,
-    },
+    /** Server-written by `saveMessage`; encrypted reasoning, so it stays out of every ordinary read. */
+    providerItems: { type: Schema.Types.Mixed, select: false },
     /* frontend components */
     iconURL: {
       type: String,
@@ -464,6 +471,9 @@ messageSchema.index({
  */
 messageSchema.index({ conversationId: 1, user: 1, createdAt: 1, _id: 1 });
 
+/** Bounds direct-child lookups when an interactive send follows an automatic wake-up. */
+messageSchema.index({ conversationId: 1, user: 1, parentMessageId: 1 });
+
 /**
  * Serves the cursor-paginated message read when sorted by `updatedAt`, the
  * default of `GET /api/messages`; the `createdAt` sort uses the index above.
@@ -491,5 +501,8 @@ messageSchema.index(
 
 // index for MeiliSearch sync operations
 messageSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
+
+// Tenant and owner are equality prefixes of the session event page.
+messageSchema.index({ conversationId: 1, user: 1, tenantId: 1, createdAt: -1, _id: -1 });
 
 export default messageSchema;

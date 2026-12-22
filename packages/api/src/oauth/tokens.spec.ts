@@ -4,6 +4,7 @@ import { logger, decryptV2 } from '@librechat/data-schemas';
 import { TokenExchangeMethodEnum } from 'librechat-data-provider';
 import type { AxiosRequestConfig } from 'axios';
 import { getAccessToken, refreshAccessToken } from './tokens';
+import { DEFAULT_OAUTH_TOKEN_TTL_SECONDS } from './expiry';
 
 jest.mock('axios');
 
@@ -327,6 +328,35 @@ describe('action OAuth token exchange validation', () => {
     );
 
     expect(accessConfig.httpsAgent).toBe(refreshConfig.httpsAgent);
+  });
+
+  /** Keycloak reports the refresh lifetime as `refresh_expires_in`, and `0` for an offline token. */
+  it.each([
+    { reported: 1800, stored: 1800 },
+    { reported: 0, stored: DEFAULT_OAUTH_TOKEN_TTL_SECONDS },
+  ])('stores the refresh token for refresh_expires_in: $reported', async ({ reported, stored }) => {
+    mockedAxios.mockResolvedValue({
+      data: {
+        access_token: 'access-token',
+        expires_in: 300,
+        refresh_token: 'new-refresh-token',
+        refresh_expires_in: reported,
+      },
+    });
+    const methods = createTokenMethods();
+
+    await refreshAccessToken(
+      {
+        ...baseFields,
+        refresh_token: 'refresh-token',
+        token_exchange_method: TokenExchangeMethodEnum.DefaultPost,
+      },
+      methods,
+    );
+
+    expect(methods.createToken).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'oauth_refresh', expiresIn: stored }),
+    );
   });
 
   describe('URL-encoded stored credentials', () => {

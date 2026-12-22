@@ -1,12 +1,11 @@
 import type { ScheduledPause } from '~/agents/hitl/admission';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { resolveScheduledPause } from '~/agents/hitl/admission';
 import { createTriggerExecutionContext } from './context';
 import { findMCPRequestContext } from '~/mcp/request';
 import { grantExecution } from './execution';
 
-type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0] & {
-  _isScheduledFire?: boolean;
-};
+type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
 /**
  * What a request's turn is to an event subscription: the run a delivery started or a resume
@@ -15,7 +14,7 @@ type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0] & {
  * owner's own request, so it is read from the grant the run was put under again.
  */
 function subscribed(req?: TriggerRequest): 'run' | 'report' | undefined {
-  if (req?._isAgentTrigger === true) {
+  if (req != null && isTriggered(req)) {
     const source = createTriggerExecutionContext(req)?.source;
     if (source?.type === 'trigger' && source.subject?.kind === 'subscription')
       return source.origin ? 'report' : 'run';
@@ -31,7 +30,22 @@ function subscribed(req?: TriggerRequest): 'run' | 'report' | undefined {
  * only once the store every replica reads holds it and its checkpoint is proven durable.
  */
 export function waitsUnattended(req?: TriggerRequest): boolean {
-  return req?._isScheduledFire === true || subscribed(req) === 'run';
+  return readScheduled(req) === true || subscribed(req) === 'run';
+}
+
+/**
+ * Whether a person follows this request's run and sees its approval cards as it asks: a chat
+ * turn, or its resume, with no trigger, schedule or grant behind it. A trigger's, a
+ * schedule's or a subscription's run waits for an owner who is not watching, so it is not.
+ */
+export function showsApprovalCard(req?: TriggerRequest): boolean {
+  return (
+    req != null &&
+    !isTriggered(req) &&
+    !waitsUnattended(req) &&
+    subscribed(req) == null &&
+    grantExecution(findMCPRequestContext(req)) == null
+  );
 }
 
 /**

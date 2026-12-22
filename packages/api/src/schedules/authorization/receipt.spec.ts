@@ -34,6 +34,7 @@ import { retainScheduleMCPCompletion } from './continuation';
 import { createScheduleMCPRuntimeHost } from './runtime';
 import { createRunPolicy } from '~/agents/authority/run';
 import { createMCPRequestContext } from '~/mcp/request';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 /** Initializes a request under the schedule subject alone, as the chat route does. */
 const underSchedule = <T>(
@@ -152,7 +153,7 @@ async function setup(legacy = false, detaches = true) {
     findBalance: async () => null,
     upsertBalance: async () => null,
     initializeNullBalance: async () => null,
-    getChatProject: async () => null,
+    getChatProjectGrant: async () => null,
     resolveAgentFireAccess: async () => 'ok',
     isUserDeleting: async () => false,
     preflightMCP: async () => [],
@@ -734,8 +735,7 @@ it('runs a completion turn under the grant the schedule holds when the turn star
       const initialize = jest.fn(async () => scheduleExecution(context));
       const req = {
         user: { id: f.execution.identity.ownerId, tenantId: 'tenant' },
-        _isAgentTrigger: true,
-        _isScheduledFire: false,
+        ...asTurn({ triggered: true, scheduled: false }),
         body: { conversationId: 'stream', agent_id: 'root', agentCompletion: marker },
       };
       // The turn is given the schedule's grant, resolved now: not the unrestricted run the
@@ -881,7 +881,7 @@ it('keeps a legacy continuation guarded if confirmation lands after request admi
     context,
     req: {
       user: { id: f.execution.identity.ownerId, tenantId: 'tenant' },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         conversationId: 'stream',
         agent_id: 'child',
@@ -988,8 +988,7 @@ it('gives a resumed completion turn nothing to act with once the schedule was au
   const provider = jest.fn(async () => scheduleExecution(context));
   const req = {
     user: { id: identity.ownerId, tenantId: 'tenant' },
-    _isAgentTrigger: false,
-    _isScheduledFire: false,
+    ...asTurn({ triggered: false, scheduled: false }),
     body: {
       conversationId: 'stream',
       agent_id: 'child',
@@ -1043,7 +1042,7 @@ it('persists completion identity before tool construction and restores its monit
   });
   const req = {
     user: { id: f.execution.identity.ownerId, tenantId: 'tenant' },
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       conversationId: 'stream',
       agent_id: 'child',
@@ -1074,7 +1073,7 @@ it('persists completion identity before tool construction and restores its monit
     const context = createMCPRequestContext();
     await underSchedule(
       {
-        req: { ...req, _isAgentTrigger: false },
+        req: { ...req, ...asTurn({ triggered: false }, req) },
         context,
         restoredJob: { scheduleMCPCompletion: lineage },
       },
@@ -1091,7 +1090,7 @@ it('persists completion identity before tool construction and restores its monit
   const context = createMCPRequestContext();
   await underSchedule(
     {
-      req: { ...req, _isAgentTrigger: false },
+      req: { ...req, ...asTurn({ triggered: false }, req) },
       context,
       restoredJob: { scheduleMCPCompletion: lineage },
     },
@@ -1236,8 +1235,7 @@ it('stores only a safe preparation outage when initial authorization fails after
   let failure: unknown;
   const fire = {
     user: { id: f.scope.userId, tenantId: 'tenant' },
-    _isScheduledFire: true,
-    _isAgentTrigger: true,
+    ...asTurn({ scheduled: true, triggered: true }),
     body: {
       agent_id: 'root',
       agentTrigger: {
@@ -1330,7 +1328,7 @@ it.each(
           context,
           req: {
             user: { id: f.scope.userId, tenantId: 'tenant' },
-            _isAgentTrigger: true,
+            ...asTurn({ triggered: true }),
             body: {
               conversationId: 'stream',
               agent_id: 'root',

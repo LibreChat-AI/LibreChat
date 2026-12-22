@@ -18,3 +18,4 @@ export * from './receipt';
 export * from './scope';
 export * from './snapshot';
 export * from './text';
+export * from './upload';

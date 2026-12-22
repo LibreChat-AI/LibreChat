@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page, Route } from '@playwright/test';
+import ar from '../../../../client/src/locales/ar/translation.json';
 import { openSidebar } from './sidebar';
 
 /**
@@ -171,30 +172,24 @@ async function swipe(page: Page, toast: Locator, dx: number) {
 test('a toast swipes away toward the inline end @scenario:toast-swipes-toward-inline-end', async ({
   page,
 }) => {
-  await page.route(/\/api\/convos\/import(?:\?.*)?$/, (route: Route) =>
+  await page.route(/\/api\/convos\/archive\/all(?:\?.*)?$/, (route: Route) =>
     route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }),
   );
   await seedStorage(page, { lang: JSON.stringify('en-US') });
   await page.goto('/c/new', { timeout: 30000 });
   const dialog = await openSettings(page);
 
-  /* A failed import raises an error toast; the dialog stays open across the language switch. */
-  const raiseToast = async () => {
+  /* A failed archive raises an error toast and keeps Settings open across the language switch. */
+  const raiseToast = async (archive: string) => {
     await openTab(dialog, 'data');
-    await dialog
-      .locator('input[type="file"]')
-      .first()
-      .setInputFiles({
-        name: 'chats.json',
-        mimeType: 'application/json',
-        buffer: Buffer.from('{}'),
-      });
+    await dialog.locator('button[aria-labelledby="archive-all-chats-label"]').click();
+    await page.getByRole('dialog').getByRole('button', { name: archive, exact: true }).click();
     const toast = page.locator('.toast-root[data-state="open"]').last();
     await expect(toast).toBeVisible({ timeout: 15000 });
     return toast;
   };
 
-  const ltrToast = await raiseToast();
+  const ltrToast = await raiseToast('Archive');
   await expect(ltrToast).toHaveAttribute('data-swipe-direction', 'right');
   await expect(ltrToast).toBeHidden({ timeout: 10000 });
 
@@ -202,10 +197,10 @@ test('a toast swipes away toward the inline end @scenario:toast-swipes-toward-in
   await chooseOption(page, languageSelect(dialog), 'العربية');
   await expect.poll(() => documentDirection(page)).toEqual({ lang: 'ar', dir: 'rtl' });
 
-  const rtlToast = await raiseToast();
+  const rtlToast = await raiseToast(ar.com_ui_archive);
   await expect(rtlToast).toHaveAttribute('data-swipe-direction', 'left');
-  /* Escape would dismiss the toast itself, so the dialog is closed by its button. */
-  await dialog.getByRole('button', { name: 'Close Settings' }).click();
+  /* Escape would dismiss the toast itself, so the dialog is closed by its button, now in Arabic. */
+  await dialog.getByRole('button', { name: ar.com_ui_close_settings, exact: true }).click();
   await expect(dialog).toBeHidden();
 
   /* Dragging toward the inline start is refused; toward the inline end (left) dismisses. */

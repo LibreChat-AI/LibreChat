@@ -455,6 +455,25 @@ describe('createEventApplier', () => {
       expect(textOf(read())).toEqual(['whole answer']);
     });
 
+    it('writes the held tokens when the final frame carries no reply', () => {
+      const frame = scheduler();
+      const { applyEvent } = createEventApplier({ schedule: frame.schedule });
+      const { context, read } = createList();
+      applyEvent(snapshot(''), context);
+      applyEvent(token('s0', 'kept'), context);
+
+      applyEvent(
+        {
+          type: 'final',
+          data: { final: true, reconcile: true, reconcileReason: 'terminal_payload_missing' },
+        },
+        context,
+      );
+      frame.run();
+
+      expect(textOf(read())).toEqual(['kept']);
+    });
+
     it.each<ChatEvent>([{ type: 'abort' }, { type: 'error', status: 500 }])(
       'writes the held tokens at once when the turn stops ($type)',
       (stop) => {
@@ -989,6 +1008,22 @@ describe('a turn whose shape the server states', () => {
       applyEvent(createdAs({ responseMessageId: 'resp-1' }), context);
 
       expect(read().map((message) => message.messageId)).toContain('user-1');
+    });
+
+    it('writes a regeneration into the empty reply drawn for it', () => {
+      /** Named after the reply it writes again, not after the prompt. */
+      const again: TMessage = { ...placeholder, messageId: 'resp-0_', parentMessageId: 'user-1' };
+      const { applyEvent } = createEventApplier({
+        turn: () => turn({ userMessage: user, initialResponse: again, isRegenerate: true }),
+      });
+      const { context, read } = createList([user, again]);
+
+      applyEvent(createdAs({ responseMessageId: 'resp-1', isRegenerate: true }), context);
+      applyEvent(opened('s0', 0), context);
+      applyEvent(token('s0', 'Again'), context);
+
+      expect(read().map((message) => message.messageId)).toEqual(['user-1', 'resp-1']);
+      expect(texts(read(), 'resp-1')).toEqual(['Again']);
     });
 
     it('does not take a rerun for a message it drew', () => {

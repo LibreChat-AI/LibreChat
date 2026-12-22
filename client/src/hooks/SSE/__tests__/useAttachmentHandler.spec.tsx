@@ -15,9 +15,9 @@
  */
 
 import { RecoilRoot } from 'recoil';
-import { Tools } from 'librechat-data-provider';
 import { QueryClient } from '@tanstack/react-query';
 import { renderHook, act } from '@testing-library/react';
+import { QueryKeys, Tools } from 'librechat-data-provider';
 import { Provider as JotaiProvider, useAtomValue } from 'jotai';
 import type {
   TFile,
@@ -82,11 +82,13 @@ function setup() {
     { wrapper },
   );
   return {
-    handle: (data: TAttachment) => act(() => result.current({ data, submission })),
+    handle: (data: TAttachment, replayed?: boolean) =>
+      act(() => result.current({ data, submission, replayed })),
     get list(): TAttachment[] {
       return ref.current[messageId] ?? [];
     },
     removeSpy,
+    queryClient,
   };
 }
 
@@ -147,6 +149,20 @@ describe('useAttachmentHandler upsert-by-file_id', () => {
     ctx.handle(noFileId);
     expect(ctx.list).toHaveLength(2);
   });
+
+  it.each([Tools.ui_resources, Tools.file_search, Tools.memory])(
+    'keeps one %s result when a resumed stream sends it again',
+    (type) => {
+      const ctx = setup();
+      const result = (value: string) =>
+        ({ messageId, toolCallId: 'tc-1', type, [type]: { value } }) as unknown as TAttachment;
+      ctx.handle(result('a'));
+      ctx.handle(result('a'), true);
+      expect(ctx.list).toHaveLength(1);
+      ctx.handle(result('b'), true);
+      expect(ctx.list).toHaveLength(2);
+    },
+  );
 
   it('replaces a re-emitted web-search snapshot instead of stacking it', () => {
     /* The search helper rewrites and re-emits the WHOLE payload after every
@@ -352,6 +368,34 @@ describe('useAttachmentHandler upsert-by-file_id', () => {
         (c) => Array.isArray(c[0]) && c[0][0] === 'filePreview',
       );
       expect(previewEvictions).toHaveLength(0);
+    });
+
+    it('leaves a memory and a file the reader has since deleted alone on a replay', () => {
+      const ctx = setup();
+      const memories = { memories: [], totalTokens: 0, tokenLimit: null, usagePercentage: null };
+      ctx.queryClient.setQueryData([QueryKeys.memories], memories);
+      ctx.queryClient.setQueryData([QueryKeys.files], []);
+      const memory: TAttachment = {
+        messageId,
+        toolCallId: 'tc-memory',
+        conversationId: 'conv-1',
+        type: Tools.memory,
+        [Tools.memory]: { key: 'colour', value: 'blue', tokenCount: 1, type: 'update' },
+      };
+
+      ctx.handle(memory, true);
+      ctx.handle(makeAttachment({ status: 'ready' }), true);
+      expect(ctx.list).toHaveLength(2);
+      expect(ctx.queryClient.getQueryData([QueryKeys.memories])).toEqual(memories);
+      expect(ctx.queryClient.getQueryData([QueryKeys.files])).toEqual([]);
+      expect(ctx.removeSpy).toHaveBeenCalledWith([QueryKeys.filePreview, 'fid-1']);
+
+      ctx.handle(memory);
+      ctx.handle(makeAttachment({ status: 'ready' }));
+      expect(ctx.queryClient.getQueryData([QueryKeys.memories])).toMatchObject({
+        memories: [{ key: 'colour', value: 'blue' }],
+      });
+      expect(ctx.queryClient.getQueryData([QueryKeys.files])).toHaveLength(1);
     });
 
     it('does NOT use invalidateQueries (would leave stale cache readable per round-3 review)', () => {

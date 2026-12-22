@@ -7,8 +7,13 @@ const {
   uaParser,
   checkBan,
 } = require('~/server/middleware');
-const { isFileMetadataPath, restoreTenantContextFromReq } = require('@librechat/api');
-const { avatar: asstAvatarRouter } = require('~/server/routes/assistants/v1');
+const {
+  isFileMetadataPath,
+  restoreTenantContextFromReq,
+  rejectNonStringUploadFields,
+  createSpeechOpenIDTokenRefresh,
+} = require('@librechat/api');
+const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { avatar: agentAvatarRouter } = require('~/server/routes/agents/v1');
 const { createMulterInstance } = require('./multer');
 
@@ -25,7 +30,17 @@ const initialize = async () => {
   router.use(uaParser);
 
   const upload = await createMulterInstance();
-  router.post('/speech/stt', upload.single('audio'), restoreTenantContextFromReq);
+  router.post(
+    '/speech/stt',
+    upload.single('audio'),
+    rejectNonStringUploadFields,
+    restoreTenantContextFromReq,
+    createSpeechOpenIDTokenRefresh({ createOpenIDSessionTokenProvider, target: 'stt' }),
+  );
+  router.use(
+    '/speech/tts',
+    createSpeechOpenIDTokenRefresh({ createOpenIDSessionTokenProvider, target: 'tts' }),
+  );
 
   /* Important: speech route must be added before the upload limiters */
   router.use('/speech', speech);
@@ -48,17 +63,23 @@ const initialize = async () => {
     });
   });
 
-  router.post('/', upload.single('file'), restoreTenantContextFromReq);
-  router.post('/images', upload.single('file'), restoreTenantContextFromReq);
-  router.post('/images/avatar', upload.single('file'), restoreTenantContextFromReq);
+  router.post('/', upload.single('file'), rejectNonStringUploadFields, restoreTenantContextFromReq);
   router.post(
-    '/images/agents/:agent_id/avatar',
+    '/images',
     upload.single('file'),
+    rejectNonStringUploadFields,
     restoreTenantContextFromReq,
   );
   router.post(
-    '/images/assistants/:assistant_id/avatar',
+    '/images/avatar',
     upload.single('file'),
+    rejectNonStringUploadFields,
+    restoreTenantContextFromReq,
+  );
+  router.post(
+    '/images/agents/:agent_id/avatar',
+    upload.single('file'),
+    rejectNonStringUploadFields,
     restoreTenantContextFromReq,
   );
 
@@ -66,7 +87,6 @@ const initialize = async () => {
   router.use('/images', images);
   router.use('/images/avatar', avatar);
   router.use('/images/agents', agentAvatarRouter);
-  router.use('/images/assistants', asstAvatarRouter);
   return router;
 };
 

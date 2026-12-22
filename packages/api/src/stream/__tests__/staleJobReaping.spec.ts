@@ -13,6 +13,17 @@
 /** Suppress winston Console transport output (survives jest.resetModules) */
 jest.spyOn(console, 'log').mockImplementation();
 
+/** Each test resets the module registry to load the code under test afresh, which also re-evaluated
+ * these packages every time. They hold no state, so one copy serves every load. The names are
+ * specific to this file: without an import it is a script to TypeScript, and top-level names
+ * would join the global scope shared by every spec. */
+const mockReapDataProvider = jest.requireActual('librechat-data-provider');
+const mockReapDataSchemas = jest.requireActual('@librechat/data-schemas');
+const mockReapAgents = jest.requireActual('@librechat/agents');
+jest.mock('librechat-data-provider', () => mockReapDataProvider);
+jest.mock('@librechat/data-schemas', () => mockReapDataSchemas);
+jest.mock('@librechat/agents', () => mockReapAgents);
+
 describe('InMemoryJobStore - stale running-job failsafe', () => {
   beforeEach(() => {
     jest.resetModules();

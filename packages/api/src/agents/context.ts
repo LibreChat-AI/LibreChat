@@ -1,4 +1,5 @@
 import { Constants } from 'librechat-data-provider';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { Agent, TEphemeralAgent } from 'librechat-data-provider';
 import type { LCTool } from '@librechat/agents';
@@ -11,6 +12,9 @@ import type {
 } from '~/mcp/types';
 import type { MCPClientCapabilityProfile } from '~/mcp/capabilities';
 import type { MCPManager } from '~/mcp/MCPManager';
+import { captureConfiguredAdditionalInstructions } from './instructionTail';
+import { ContextPartKeys, contributeContext } from './systemParts';
+import { getMCPSignInRunner } from '~/mcp/signin';
 
 /**
  * Agent type with optional tools array that can contain DynamicStructuredTool or string.
@@ -49,7 +53,8 @@ export function extractMCPServers(agent: AgentWithTools): string[] {
   /** Check tool definitions (event-driven mode) */
   if (agent?.toolDefinitions?.length) {
     for (const toolDef of agent.toolDefinitions) {
-      if (toolDef.name?.includes(Constants.mcp_delimiter)) {
+      /** A sign-in tool stands for a server none of whose tools are here to give guidance on. */
+      if (toolDef.name?.includes(Constants.mcp_delimiter) && !getMCPSignInRunner(toolDef)) {
         const serverName = toolDef.serverName ?? toolDef.name.split(Constants.mcp_delimiter).pop();
         if (serverName) {
           mcpServers.add(serverName);
@@ -98,6 +103,27 @@ export async function getMCPInstructionsForServers(
   }
 }
 
+type ResolveMCPConfig = () => Promise<Record<string, ParsedServerConfig>>;
+
+/** Keep the originating request's async context even if a lazy agent is prepared later. */
+export function createMCPConfigResolver(resolve: ResolveMCPConfig): ResolveMCPConfig {
+  const load = AsyncLocalStorage.bind(resolve);
+  let pending: ReturnType<ResolveMCPConfig> | undefined;
+  return () => (pending ??= load());
+}
+
+/** Overlap config resolution with independent work when a loaded agent already needs it. */
+export function prefetchMCPConfig(
+  agents: Iterable<AgentWithTools | undefined>,
+  resolve: ResolveMCPConfig,
+): ReturnType<ResolveMCPConfig> | undefined {
+  for (const agent of agents) {
+    if (agent?.id && extractMCPServers(agent).length > 0) {
+      return resolve();
+    }
+  }
+}
+
 /**
  * Builds stable instructions for an agent by combining agent-specific context and MCP context.
  * Order: baseInstructions -> mcpInstructions
@@ -119,20 +145,16 @@ export function buildAgentInstructions({
   return combined || undefined;
 }
 
-/**
- * Builds dynamic system-tail instructions for an agent.
- * Order: existing additional instructions -> shared run context.
- */
-export function buildAgentAdditionalInstructions({
-  additionalInstructions,
-  sharedRunContext,
-}: {
-  additionalInstructions?: string;
-  sharedRunContext?: string;
-}): string | undefined {
-  const parts = [additionalInstructions, sharedRunContext].filter(Boolean);
-  const combined = parts.join('\n\n').trim();
-  return combined || undefined;
+/** Request-scoped context for the system tail, from `AgentClient.buildMessages`. */
+export interface AgentRunContext {
+  /** Context retrieved for the current message (RAG). */
+  rag?: string;
+  /** Formatted memory the agent may see. */
+  memory?: string;
+  /** Extracted text of the agent's own context files. */
+  agentFiles?: string;
+  /** Servers whose instructions to add; `[]` when the turn context renders them from its anchor. */
+  mcpServers?: string[];
 }
 
 /**
@@ -141,7 +163,7 @@ export function buildAgentAdditionalInstructions({
  *
  * @param {Object} params
  * @param {Agent} params.agent - The agent to update
- * @param {string} params.sharedRunContext - Run-level shared context
+ * @param {AgentRunContext} [params.runContext] - Request-scoped context for the system tail
  * @param {MCPManager} params.mcpManager - MCP manager instance
  * @param {Object} [params.ephemeralAgent] - Retained for caller compatibility; MCP instruction selection follows loaded tools only
  * @param {string} [params.agentId] - Agent ID for logging
@@ -151,31 +173,36 @@ export function buildAgentAdditionalInstructions({
  */
 export async function applyContextToAgent({
   agent,
-  sharedRunContext,
+  runContext = {},
   mcpManager,
   agentId,
   logger,
   configServers,
+  resolveMCPConfig,
   user,
   requestScopedConnections,
   capabilityProfile,
 }: {
   agent: AgentWithTools;
-  sharedRunContext: string;
+  runContext?: AgentRunContext;
   mcpManager: MCPManager;
   ephemeralAgent?: TEphemeralAgent;
   agentId?: string;
   logger?: Logger;
   configServers?: Record<string, ParsedServerConfig>;
+  resolveMCPConfig?: ResolveMCPConfig;
   user?: MCPLookupUser;
   requestScopedConnections?: RequestScopedMCPConnectionStore;
   capabilityProfile?: MCPClientCapabilityProfile;
 }): Promise<void> {
   const baseInstructions = agent.instructions || '';
-  const additionalInstructions = agent.additional_instructions || '';
+  captureConfiguredAdditionalInstructions(agent);
+  contributeContext(agent, ContextPartKeys.rag, runContext.rag);
+  contributeContext(agent, ContextPartKeys.memory, runContext.memory);
+  contributeContext(agent, ContextPartKeys.agentFiles, runContext.agentFiles);
 
   try {
-    const mcpServers = extractMCPServers(agent);
+    const mcpServers = runContext.mcpServers ?? extractMCPServers(agent);
     const resolvedRequestConnections = requestScopedConnections ?? agent.requestScopedConnections;
     const instructionOptions: MCPInstructionsOptions | undefined =
       resolvedRequestConnections != null || capabilityProfile != null
@@ -191,7 +218,8 @@ export async function applyContextToAgent({
       mcpServers,
       mcpManager,
       logger,
-      configServers,
+      configServers ??
+        (mcpServers.length && resolveMCPConfig ? await resolveMCPConfig() : undefined),
       user,
       instructionOptions,
     );
@@ -199,10 +227,6 @@ export async function applyContextToAgent({
     agent.instructions = buildAgentInstructions({
       baseInstructions,
       mcpInstructions,
-    });
-    agent.additional_instructions = buildAgentAdditionalInstructions({
-      additionalInstructions,
-      sharedRunContext,
     });
 
     if (agentId && logger) {
@@ -212,10 +236,6 @@ export async function applyContextToAgent({
     agent.instructions = buildAgentInstructions({
       baseInstructions,
       mcpInstructions: '',
-    });
-    agent.additional_instructions = buildAgentAdditionalInstructions({
-      additionalInstructions,
-      sharedRunContext,
     });
 
     if (logger) {

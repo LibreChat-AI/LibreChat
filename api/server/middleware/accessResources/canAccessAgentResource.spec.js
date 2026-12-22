@@ -347,6 +347,38 @@ describe('canAccessAgentResource middleware', () => {
     });
   });
 
+  describe('loaded agent record', () => {
+    test.each([
+      ['the default loader', {}],
+      ['the version-count loader', { includeVersionCount: true }],
+    ])('gives string ids from %s', async (_label, options) => {
+      const agent = await createAgent({
+        id: `agent_${Date.now()}`,
+        name: 'Owned Agent',
+        provider: 'openai',
+        model: 'gpt-4',
+        author: testUser._id,
+      });
+      await AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: testUser._id,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        permBits: 15,
+        grantedBy: testUser._id,
+      });
+      req.params.id = agent.id;
+
+      await canAccessAgentResource({ requiredPermission: 2, ...options })(req, res, next);
+
+      expect(next).toHaveBeenCalled();
+      const { resourceInfo } = req.resourceAccess;
+      expect(resourceInfo.author).toBe(testUser._id.toString());
+      expect(resourceInfo._id).toBe(agent._id.toString());
+    });
+  });
+
   describe('integration with agent operations', () => {
     test('should work with agent CRUD operations', async () => {
       const agentId = `agent_${Date.now()}`;

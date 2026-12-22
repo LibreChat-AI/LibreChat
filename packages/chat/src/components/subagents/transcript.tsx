@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useContext, useRef, useState } from 'react';
-import { Maximize2, Minimize2 } from 'lucide-react';
+import { Maximize2, Minimize2 } from 'lucide';
 import { ContentTypes } from 'librechat-data-provider';
-import { Alert, Button, cn, useLocalize } from '@librechat/client';
+import { Alert, Button, MorphIcon, cn, useLocalize } from '@librechat/client';
 import type { SearchResultData, TMessageContentParts } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
 import type { ReactNode, UIEvent } from 'react';
@@ -408,7 +408,7 @@ function SubagentPrompt({ prompt }: { prompt: string }) {
           aria-label={toggleLabel}
           title={toggleLabel}
         >
-          {expanded ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
+          <MorphIcon icon={expanded ? Minimize2 : Maximize2} size={14} />
           <span className="hidden sm:inline">{toggleLabel}</span>
         </Button>
       </div>

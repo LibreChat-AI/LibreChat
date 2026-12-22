@@ -1,16 +1,27 @@
 import React from 'react';
 import { getDefaultStore } from 'jotai';
+import { buildTurn } from '@librechat/chat';
 import { submissionByIndex } from '@librechat/chat/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import {
+  Constants,
+  QueryKeys,
+  SystemRoles,
+  createPayload,
+  EModelEndpoint,
+} from 'librechat-data-provider';
 import type { TConversation, TPreset, TSubmission } from 'librechat-data-provider';
+import type { TAuthContext } from '~/common';
 import { adoptDraftApproval, mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 import { useRunningConversationsQuery } from '~/data-provider/queries';
+import { AuthContext } from '~/hooks/AuthContext';
+import { useGetRole } from '~/data-provider';
 import ChatRoute from '../ChatRoute';
 
 const mockSetConversation = jest.fn();
+const mockSend = jest.fn();
 const mockFetchConversation = jest.fn();
 const mockGetIfFound = jest.fn();
 const mockPrefetchMessages = jest.fn();
@@ -45,13 +56,14 @@ let mockAgentByIdQuery: (id?: string | null) => {
   isError: false,
 });
 let mockProcessValidSettings = (_params: Record<string, string>): Record<string, string> => ({});
-const mockRoles = { USER: {} };
-let mockAssistantListMap = {};
-const mockNewConversation = jest.fn(({ template }: { template?: Partial<TConversation> }) => {
-  mockConversation = { conversationId: 'new', ...template };
-  getDefaultStore().set(submissionByIndex(0), {} as TSubmission);
-  mockSetConversation();
-});
+const mockGetRole = jest.fn();
+const mockNewConversation = jest.fn(
+  ({ template, preset }: { template?: Partial<TConversation>; preset?: TPreset }) => {
+    mockConversation = { ...preset, conversationId: 'new', ...template } as Partial<TConversation>;
+    getDefaultStore().set(submissionByIndex(0), {} as TSubmission);
+    mockSetConversation();
+  },
+);
 /** A first turn's submission, as the pane holds it from the send until the pane is reset. */
 const firstTurn = { conversation: { conversationId: 'new' } } as TSubmission;
 
@@ -71,7 +83,7 @@ jest.mock('~/store', () => ({
 jest.mock('~/store/temporary', () => ({ __esModule: true, default: {} }));
 jest.mock('../useAuthRedirect', () => ({
   __esModule: true,
-  default: () => ({ isAuthenticated: true, roles: mockRoles }),
+  default: () => ({ isAuthenticated: true }),
 }));
 jest.mock('librechat-data-provider/react-query', () => ({
   useGetModelsQuery: () => ({ data: mockConfig }),
@@ -85,10 +97,17 @@ jest.mock('librechat-data-provider', () => {
       getConversationById: (id: string) => mockFetchConversation(id),
       getConversationIfFound: (id: string) => mockGetIfFound(id),
       getSharedLink: async () => ({ shareId: null }),
+      getRole: (name: string) => mockGetRole(name),
     },
   };
 });
+/** The app's provider requests the roles; here the harness does, and hands them down the same way. */
+jest.mock('~/hooks/AuthContext', () => ({
+  AuthContext: jest.requireActual<typeof import('react')>('react').createContext(undefined),
+}));
 jest.mock('~/data-provider', () => ({
+  useGetRole: (name: string, config?: object) =>
+    jest.requireActual('~/data-provider/roles').useGetRole(name, config),
   usePrefetchConversationMessages: (id: string, enabled: boolean) =>
     mockPrefetchMessages(id, enabled),
   useGetStartupConfig: () => mockStartupQuery,
@@ -104,7 +123,7 @@ jest.mock('~/data-provider', () => ({
 }));
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
-  useAssistantListMap: () => mockAssistantListMap,
+  useChatRoles: () => jest.requireActual('~/hooks/Roles/useChatRoles').default(),
   useIdChangeEffect: () => {},
   useAppStartup: () => {},
   useNewConvo: () => ({ newConversation: mockNewConversation }),
@@ -141,22 +160,59 @@ jest.mock('~/utils', () => {
 });
 jest.mock('~/components/Chat/ChatView', () => ({
   __esModule: true,
-  default: ({ historyReady }: { historyReady: boolean }) => (
+  default: ({
+    historyReady,
+    startFailed,
+    onRetryStart,
+  }: {
+    historyReady: boolean;
+    startFailed: boolean;
+    onRetryStart: () => void;
+  }) => (
     <div data-testid="composer" data-history-ready={historyReady}>
       {mockConversation?.conversationId}
       <input aria-label="Draft" />
+      <button type="button" onClick={() => mockSend(mockConversation)}>
+        {'Send'}
+      </button>
+      {startFailed && (
+        <p role="alert">
+          <button type="button" onClick={onRetryStart}>
+            {'com_ui_retry'}
+          </button>
+        </p>
+      )}
     </div>
   ),
 }));
 
+const role = { name: SystemRoles.USER, permissions: {} };
+
 function Harness() {
   const [, update] = React.useReducer((n: number) => n + 1, 0);
   mockSetConversation.mockImplementation(update);
-  return <ChatRoute />;
+  const { data } = useGetRole(SystemRoles.USER);
+  const auth = {
+    isAuthenticated: true,
+    user: { id: 'user-1', role: SystemRoles.USER },
+    roles: { [SystemRoles.USER]: data },
+  } as unknown as TAuthContext;
+  return (
+    <AuthContext.Provider value={auth}>
+      <ChatRoute />
+    </AuthContext.Provider>
+  );
 }
 
-function setup(initialEntries = ['/c/chat-a'], initialIndex = initialEntries.length - 1) {
+function setup(
+  initialEntries = ['/c/chat-a'],
+  initialIndex = initialEntries.length - 1,
+  roleLoaded = true,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (roleLoaded) {
+    client.setQueryData([QueryKeys.roles, SystemRoles.USER], role);
+  }
   const router = createMemoryRouter([{ path: '/c/:conversationId', element: <Harness /> }], {
     initialEntries,
     initialIndex,
@@ -173,6 +229,7 @@ beforeEach(() => {
   mockPrefetchMessages.mockClear();
   mockRefetchStartup.mockReset();
   mockRefetchEndpoints.mockReset();
+  mockGetRole.mockReset();
   mockStartupQuery = { data: mockConfig, isError: false, refetch: mockRefetchStartup };
   mockEndpointsQuery = {
     data: mockConfig,
@@ -185,7 +242,6 @@ beforeEach(() => {
   mockProcessValidSettings = () => ({});
   mockConversation = { conversationId: 'chat-a' };
   mockHasSetConversation.current = true;
-  mockAssistantListMap = {};
   mockFetchConversation.mockImplementation(async (id: string) => ({ conversationId: id }));
   getDefaultStore().set(submissionByIndex(0), null);
 });
@@ -433,8 +489,7 @@ it('allows retry after a failed history load without replacing the departing dra
   expect(consoleError).toHaveBeenCalledWith(new Error('offline'));
 });
 
-it('waits for the conversation record even when assistant catalogs are already loaded', async () => {
-  mockAssistantListMap = { assistants: {}, azureAssistants: {} };
+it('waits for the conversation record even when endpoint catalogs are already loaded', async () => {
   mockFetchConversation.mockReturnValue(new Promise(() => {}));
   const { router } = setup(['/c/chat-b', '/c/chat-a']);
   await act(async () => {
@@ -449,6 +504,58 @@ it('reconciles a remounted chat route with conversation state retained by the sh
   setup(['/c/chat-b']);
   await waitFor(() => expect(screen.getByTestId('composer')).toHaveTextContent('chat-b'));
   expect(mockFetchConversation).toHaveBeenCalledWith('chat-b');
+});
+
+it('builds the first Marketplace send for the selected agent without the retained chat ID', async () => {
+  mockConversation = {
+    conversationId: 'chat-a',
+    endpoint: EModelEndpoint.agents,
+    agent_id: 'agent-a',
+  };
+  mockProcessValidSettings = jest.requireActual(
+    '~/utils/createChatSearchParams',
+  ).processValidSettings;
+  setup(['/c/new?endpoint=agents&agent_id=agent-b']);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Send' }));
+  expect(mockSend).toHaveBeenCalledTimes(1);
+  const conversation: TConversation = mockSend.mock.calls[0][0];
+  const turn = buildTurn({
+    text: 'Hello',
+    params: { text: 'Hello' },
+    options: {},
+    conversation,
+    conversationId: conversation.conversationId,
+    latestMessage: null,
+    canClearFiles: false,
+    routeProjectId: null,
+    isTemporary: false,
+    ephemeralAgent: null,
+    getSender: () => 'Assistant',
+    userKey: undefined,
+    manualSkills: [],
+    quotes: [],
+    reasoningOverride: undefined,
+    code: { approvalMode: undefined, environmentMode: undefined, workspaces: undefined },
+  });
+  expect(createPayload(turn.submission).payload).toMatchObject({
+    endpoint: EModelEndpoint.agents,
+    agent_id: 'agent-b',
+    conversationId: null,
+    parentMessageId: Constants.NO_PARENT,
+  });
+  expect(mockFetchConversation).not.toHaveBeenCalled();
+});
+
+it('reconciles a remounted new-chat route when a first-turn submission is still active', async () => {
+  mockConversation = { conversationId: 'new' };
+  getDefaultStore().set(submissionByIndex(0), firstTurn);
+  setup(['/c/new']);
+
+  await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+  expect(getDefaultStore().get(submissionByIndex(0))).toEqual({});
+  expect(mockFetchConversation).not.toHaveBeenCalled();
+  expect(screen.getByTestId('composer')).toBeVisible();
 });
 
 it('renders a cold new-chat composer while configuration and endpoint metadata are pending', async () => {
@@ -480,6 +587,31 @@ it('renders a cold new-chat composer while configuration and endpoint metadata a
   expect(screen.getByRole('textbox', { name: 'Draft' })).toBe(input);
   expect(input).toHaveValue('Written before startup finishes');
 });
+
+it.each([
+  ['a new chat', '/c/new'],
+  ['a saved chat', '/c/chat-b'],
+])(
+  'asks for a role that could not be loaded again on Retry, then starts %s',
+  async (_kind, path) => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockConversation = null;
+    mockHasSetConversation.current = false;
+    mockGetRole.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(role);
+    setup([path], 0, false);
+
+    await screen.findByRole('alert');
+    expect(mockGetRole).toHaveBeenCalledTimes(1);
+    expect(mockNewConversation).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+    expect(mockGetRole.mock.calls).toEqual([[SystemRoles.USER], [SystemRoles.USER]]);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('composer')).toBeVisible();
+    consoleError.mockRestore();
+  },
+);
 
 it('does not hide a restored chat behind unrelated catalog loading', () => {
   mockEndpointsQuery = {

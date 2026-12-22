@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Radio } from '@librechat/client';
 import { ChevronRight, Plus, X } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { SkillsScope, resolveAgentSkillsScope } from 'librechat-data-provider';
+import { SectionIcons, EmptyState, InfoHoverCard, Button, Radio } from '@librechat/client';
 import type { TSkillSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
@@ -183,13 +183,19 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
       }
       setValue('skills_enabled', scope !== SkillsScope.none, { shouldDirty: true });
       setValue('skills_scope', scope, { shouldDirty: true });
-      /** Authoring is a separate capability, but `off` must mean no skills at
-       *  all — leaving it set would still inject the skill-authoring tools. */
+      /** Authoring is a separate capability: turning skills Off clears a live
+       *  flag without stamping `false` onto agents that never set it, and
+       *  re-enabling skills from Off restores a previously cleared flag while
+       *  All <-> Selected switches keep an explicit API opt-out intact. */
       if (scope === SkillsScope.none) {
-        setValue('skill_authoring_enabled', false, { shouldDirty: true });
+        if (authoringEnabledValue === true) {
+          setValue('skill_authoring_enabled', false, { shouldDirty: true });
+        }
+      } else if (mode === SkillsScope.none && authoringEnabledValue === false) {
+        setValue('skill_authoring_enabled', true, { shouldDirty: true });
       }
     },
-    [mode, setValue],
+    [authoringEnabledValue, mode, setValue],
   );
 
   const modeOptions = useMemo(
@@ -212,13 +218,11 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
     void refetchStates?.();
   }, [refetch, refetchStates]);
 
-  /** Once something is selected the list carries its own affordance in the
-   *  header, so the dashed card is only the empty state. */
-  const showAddInHeader = mode === SkillsScope.selected && items.length > 0;
+  const showAddInHeader = mode === SkillsScope.selected;
 
   return (
     <div className={workspace ? 'flex w-full flex-col pb-2' : 'mb-3 flex w-full flex-col'}>
-      {workspace && (
+      {workspace ? (
         <RowHead
           id="skills-mode-label"
           label={localize('com_ui_skills')}
@@ -235,34 +239,38 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
             aria-labelledby="skills-mode-label"
           />
         </RowHead>
-      )}
-      <div className={workspace ? 'hidden' : 'flex items-center justify-between gap-3'}>
-        <span
-          id={workspace ? undefined : 'skills-mode-label'}
-          className="text-text-secondary block text-xs font-medium tracking-wide uppercase"
-        >
-          {localize('com_ui_skills')}
-        </span>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {showAddInHeader && (
-            <button
-              type="button"
-              onClick={onAdd}
-              aria-label={localize('com_ui_skills_add_row')}
-              className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
+      ) : (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              id="skills-mode-label"
+              className="text-text-secondary truncate text-xs font-medium tracking-wide uppercase"
             >
-              <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          )}
-          <Radio
-            options={modeOptions}
-            value={mode}
-            onChange={handleModeChange}
-            size="sm"
-            aria-labelledby="skills-mode-label"
-          />
+              {localize('com_ui_skills')}
+            </span>
+            <InfoHoverCard text={localize('com_ui_skills_empty_hint')} />
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {showAddInHeader && (
+              <button
+                type="button"
+                onClick={onAdd}
+                aria-label={localize('com_ui_skills_add_row')}
+                className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
+              >
+                <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            )}
+            <Radio
+              options={modeOptions}
+              value={mode}
+              onChange={handleModeChange}
+              size="sm"
+              aria-labelledby="skills-mode-label"
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/** One animator for the whole body: opening from Off, swapping All for
        *   Selected, and expanding the available list all tween the same
@@ -399,20 +407,8 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                   ))}
                 </ul>
               )}
-              {/** Same dashed card `dev` and `main` use for "No skills yet". Only
-               *   the empty state: once rows exist, Add lives in the header. */}
               {items.length === 0 && (
-                <button
-                  type="button"
-                  onClick={onAdd}
-                  className="border-border-medium text-text-secondary hover:border-border-heavy hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-2 py-4 transition-colors focus:outline-hidden focus-visible:ring-2"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span className="text-xs">{localize('com_ui_skills_add_row')}</span>
-                  <span className="text-text-secondary text-2xs">
-                    {localize('com_ui_skills_empty_hint')}
-                  </span>
-                </button>
+                <EmptyState icon={SectionIcons.skills} title={localize('com_ui_skills_empty')} />
               )}
             </div>
           )}

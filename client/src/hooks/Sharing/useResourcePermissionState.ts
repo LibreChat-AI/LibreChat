@@ -11,12 +11,14 @@ import { getResourceConfig } from '~/utils';
  * @param resourceType - Type of resource (e.g., ResourceType.AGENT, ResourceType.PROMPTGROUP, ResourceType.MCPSERVER)
  * @param resourceDbId - Database ID of the resource
  * @param isModalOpen - Whether the modal is open (for effect dependencies)
+ * @param enabled - Whether to load the permissions now
  * @returns Object with permission state and update mutation
  */
 export const useResourcePermissionState = (
   resourceType: ResourceType,
   resourceDbId: string | null | undefined,
   isModalOpen: boolean = false,
+  enabled: boolean = true,
 ) => {
   const config = getResourceConfig(resourceType);
 
@@ -30,7 +32,7 @@ export const useResourcePermissionState = (
     error: permissionsError,
     refetch: refetchPermissions,
   } = useGetResourcePermissionsQuery(resourceType, resourceDbId || '', {
-    enabled: isValidResourceId,
+    enabled: enabled && isValidResourceId,
   });
 
   const updatePermissionsMutation = useUpdateResourcePermissionsMutation();

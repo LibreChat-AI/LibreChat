@@ -30,7 +30,7 @@ const targets = [
     minModules: 20,
     /**
      * Grandfathered: the core type modules (schemas, config, api-endpoints,
-     * types/{assistants,agents,runs,web}) hold six pre-existing type-only
+     * types/{agents,runs,web}) hold pre-existing type-only
      * knots that need their own untangling PR. Runtime edges are still
      * enforced; the exclusion is logged on every run so it cannot read as
      * full coverage.

@@ -21,11 +21,12 @@ test('revoking a disconnected MCP account requires confirmation @scenario:mcp-re
     await route.fulfill({ json: { message: 'Success' } });
   });
   await page.goto('/c/new');
-  const settings = page.getByRole('button', { name: 'MCP Settings' });
+  const settings = page.getByRole('button', { name: 'MCP Servers', exact: true });
   if ((await settings.getAttribute('aria-pressed')) !== 'true') await settings.click();
   const card = page.getByRole('listitem').filter({ hasText: 'E2E Memory' });
   await card.hover();
-  const revoke = card.getByRole('button', { name: 'Revoke', exact: true });
+  await card.getByRole('button', { name: 'More options' }).click();
+  const revoke = page.getByRole('menuitem', { name: 'Revoke', exact: true });
   await revoke.click();
   const dialog = page.getByRole('alertdialog', { name: 'Revoke access for e2e-memory?' });
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();

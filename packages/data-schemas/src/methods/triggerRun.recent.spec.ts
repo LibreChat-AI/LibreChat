@@ -242,6 +242,7 @@ describe("posting a subscription run's answer back", () => {
 
 describe('a person asking an item to stop', () => {
   const session = { item: 'linear:session:s-1' };
+  const stop = { ...session, subjects: ['sub_a'], cutoff: at.getTime() };
 
   it("flags the item's running turns in one update, and its own end then says it stopped", async () => {
     await runs.reserve(
@@ -249,34 +250,55 @@ describe('a person asking an item to stop', () => {
       fired(1, { conversationId: 'c-1', jobCreatedAt: at, reply: session }),
     );
     await runs.reserve(ref('s2'), fired(2, { reply: { item: 'linear:session:other' } }));
-    const { running, answered } = await runs.requestStop(session.item);
+    await runs.reserve(ref('s3'), fired(3, { stopItem: session.item }));
+    await runs.reserve(ref('s4'), fired(4, { stopItem: 'linear:session:other', reply: session }));
+    await runs.reserve(ref('s5'), fired(5, { tenantId: 'tenant-a', reply: session }));
+    const { running, answered } = await runs.requestStop(stop);
     expect(answered).toBe(false);
-    expect(running).toEqual([
-      {
-        ref: {
-          subject: { kind: 'subscription', id: 'sub_a' },
-          delivery: { key: 's1', event: { occurredAt: at.getTime() } },
+    expect(running).toHaveLength(2);
+    expect(running).toEqual(
+      expect.arrayContaining([
+        {
+          ref: {
+            subject: { kind: 'subscription', id: 'sub_a' },
+            delivery: { key: 's1', event: { occurredAt: at.getTime() } },
+          },
+          owner: String(owner),
+          conversationId: 'c-1',
+          jobCreatedAt: at,
         },
-        owner: String(owner),
-        conversationId: 'c-1',
-        jobCreatedAt: at,
-      },
-    ]);
+        { ref: ref('s3'), owner: String(owner) },
+      ]),
+    );
     // The reply is not held: the run's end claims it once, and learns it was asked to stop.
     await runs.finish(ref('s1'), { status: 'interrupted' });
     expect(await runs.answering(ref('s1'))).toMatchObject({ stopRequested: true });
     expect(await runs.answering(ref('s1'))).toBeNull();
-    // Another item's run is untouched.
-    await runs.finish(ref('s2'), { status: 'success' });
-    expect(await runs.answering(ref('s2'))).not.toHaveProperty('stopRequested');
+    await expect(ScheduleRun.findOne({ deliveryKey: 's3' }).lean()).resolves.toMatchObject({
+      stopRequested: true,
+    });
+    // Other items and partitions stay untouched, even when their reply points to this item.
+    for (const key of ['s2', 's4', 's5']) {
+      await runs.finish(ref(key), { status: 'success' });
+      expect(await runs.answering(ref(key))).not.toHaveProperty('stopRequested');
+    }
   });
 
   it('says when nothing is running whether the item was already answered', async () => {
-    expect(await runs.requestStop('linear:session:none')).toEqual({ running: [], answered: false });
+    expect(await runs.requestStop({ ...stop, item: 'linear:session:none' })).toEqual({
+      running: [],
+      answered: false,
+    });
     await runs.reserve(ref('d1'), fired(1, { reply: session }));
     await runs.finish(ref('d1'), { status: 'success' });
     await runs.answering(ref('d1'));
     await runs.answered(ref('d1'), { state: 'sent' });
-    expect(await runs.requestStop(session.item)).toEqual({ running: [], answered: true });
+    await runs.reserve(ref('d2'), fired(2, { stopItem: 'linear:session:other', reply: session }));
+    await runs.finish(ref('d2'), { status: 'success' });
+    expect(await runs.requestStop(stop)).toEqual({ running: [], answered: true });
+    expect(await runs.requestStop({ ...stop, tenantId: 'tenant-a' })).toEqual({
+      running: [],
+      answered: false,
+    });
   });
 });

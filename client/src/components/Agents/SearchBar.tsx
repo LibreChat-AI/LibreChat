@@ -15,6 +15,10 @@ interface SearchBarProps {
    * its own, so the caller owns sizing (e.g. `max-w-[420px]` in a toolbar row).
    */
   className?: string;
+  /** Placeholder and accessible name; defaults to the agents copy. */
+  label?: string;
+  /** What a screen reader hears about the search, when it is not the agents one. */
+  instructions?: string;
 }
 
 /**
@@ -24,7 +28,13 @@ interface SearchBarProps {
  * Includes proper ARIA attributes for accessibility and visual indicators.
  * Uses 300ms debounce delay to prevent excessive API calls during typing.
  */
-const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }) => {
+const SearchBar: React.FC<SearchBarProps> = ({
+  value,
+  onSearch,
+  className = '',
+  label,
+  instructions,
+}) => {
   const localize = useLocalize();
   const [searchTerm, setSearchTerm] = useState(value);
   const [syncedValue, setSyncedValue] = useState(value);
@@ -74,12 +84,13 @@ const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }
     <div className={`relative w-full ${className}`} role="search">
       <FilterInput
         inputId="agent-search"
-        label={localize('com_agents_search_aria')}
+        label={label ?? localize('com_agents_search_aria')}
         type="text"
         ref={inputRef}
         value={searchTerm}
         onChange={handleChange}
-        className="focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:ring-inset"
+        containerClassName="min-w-0 w-full"
+        className="focus-visible:ring-text-primary min-w-0 focus-visible:ring-2 focus-visible:ring-inset"
         onClear={handleClear}
         aria-describedby="search-instructions search-results-count"
         autoComplete="off"
@@ -88,7 +99,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }
 
       {/* Hidden instructions for screen readers */}
       <div id="search-instructions" className="sr-only">
-        {localize('com_agents_search_instructions')}
+        {instructions ?? localize('com_agents_search_instructions')}
       </div>
     </div>
   );

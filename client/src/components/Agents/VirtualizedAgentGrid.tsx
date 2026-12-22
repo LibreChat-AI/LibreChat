@@ -1,20 +1,13 @@
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
-import { DIALOG_SCRIM_CLASS, OGDialog } from '@librechat/client';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { OGDialog, useMediaQuery } from '@librechat/client';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import type { Range } from '@tanstack/react-virtual';
 import type t from 'librechat-data-provider';
-import {
-  BACKDROP_ENTER_TRANSITION,
-  BACKDROP_EXIT_TRANSITION,
-  MORPH_HANDOFF_MS,
-  readSurfaceRadius,
-} from './morph';
+import type { MorphOffset } from './morph';
+import { computeCardOffset, MORPH_CLOSE_MS, ZERO_MORPH_OFFSET } from './morph';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import AgentDetailContent from './AgentDetailContent';
 import AgentCard from './AgentCard';
-import { cn } from '~/utils';
 
 const isAgentUnavailableError = (error: unknown): boolean => {
   if (
@@ -55,15 +48,13 @@ interface VirtualizedAgentGridProps {
    * under it, which is the case for a row the reader had already scrolled past.
    */
   placeholderInset?: number;
+  /** The scroll frame is shared with other content: never reset or re-anchor its scroll. */
+  embedded?: boolean;
 }
 
 const OVERSCAN_ROWS = 2;
 const WINDOW_THRESHOLD = 32;
 const FOCUSABLE = 'button:not(:disabled), a[href]';
-/** Just under the dialog's own overlay layer, so the dim covers the grid only. */
-const BACKDROP_Z_INDEX = 129;
-/** Above sibling cards, below the dim, so a morphing card never clips a neighbour. */
-const LIFTED_ROW_Z_INDEX = 20;
 
 /** One measured row per virtual item preserves the existing 1–4-column card layout. */
 export default function VirtualizedAgentGrid({
@@ -76,6 +67,7 @@ export default function VirtualizedAgentGrid({
   onSelectAgent,
   placeholder,
   placeholderInset = 0,
+  embedded,
 }: VirtualizedAgentGridProps) {
   const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
   const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
@@ -84,48 +76,19 @@ export default function VirtualizedAgentGrid({
   layoutRef.current = layout;
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
   /**
-   * `closing` keeps the dialog mounted after Radix reports the close so its
-   * dialog-only content can leave before the shared surface is handed back to
-   * the card; the card stays put for both phases so the grid never reflows.
+   * `closing` keeps the dialog mounted briefly after Radix reports a close so the
+   * compositor exit can finish and Radix's focus restoration lands cleanly on the
+   * originating card before unmount.
    */
   const [selection, setSelection] = useState<{
     agent: t.Agent;
     phase: 'open' | 'closing';
+    origin: MorphOffset;
   } | null>(null);
-  /**
-   * The card whose surface is taking part in the morph. It outlives `selection`
-   * because the contraction runs after the dialog has already handed the
-   * surface back, and it has to stay above its neighbours until then.
-   */
-  const [liftedAgentId, setLiftedAgentId] = useState<string | null>(null);
-  /**
-   * The radius token resolved for the whole list, not per morph: the projection
-   * keeps a `borderRadius` it has been handed once, so a value that came and
-   * went with a selection would pin a morphed card's corner to whatever the
-   * theme was at the time. Re-resolved when the theme rewrites the root.
-   */
-  const [surfaceRadius, setSurfaceRadius] = useState(readSurfaceRadius);
-  useEffect(() => {
-    const root = document.documentElement;
-    const observer = new MutationObserver(() => setSurfaceRadius(readSurfaceRadius()));
-    observer.observe(root, { attributes: true, attributeFilter: ['style', 'class'] });
-    return () => observer.disconnect();
-  }, []);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const closeTimerRef = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(closeTimerRef.current), []);
   const selectedTriggerRef = useRef<HTMLButtonElement>(null);
-  /**
-   * Each mounted card's description paragraph, by agent. The dialog morphs its
-   * copy out of the wrapping the card gave it, and asks for the paragraph again
-   * on the way out, so the lookup is by agent rather than a ref that follows
-   * the selection: a card reports its paragraph when it mounts, which is the
-   * only time `motion.p` resolves the ref it forwards.
-   */
-  const descriptionNodes = useRef(new Map<string, HTMLParagraphElement>());
-  const findDescription = useCallback((agentId: string) => {
-    return descriptionNodes.current.get(agentId) ?? null;
-  }, []);
   /**
    * Where focus goes when the dialog closes. Normally the card it expanded from, but that
    * card can be gone before the dialog is — a refresh that revoked access, deleted the
@@ -153,8 +116,6 @@ export default function VirtualizedAgentGrid({
   const focusedRow = focusedIndex == null ? undefined : Math.floor(focusedIndex / layout.columns);
   const selectedRow =
     selectedIndex == null ? undefined : Math.floor(selectedIndex / layout.columns);
-  const liftedIndex = liftedAgentId == null ? undefined : indexById.get(liftedAgentId);
-  const liftedRow = liftedIndex == null ? undefined : Math.floor(liftedIndex / layout.columns);
   /**
    * Missing from the cursor window is not proof of deletion: sorting, paging, and scope
    * changes can all move a row out of the loaded pages. Ask the per-agent endpoint instead;
@@ -179,8 +140,6 @@ export default function VirtualizedAgentGrid({
       void revalidateSelectedAgent();
     }
   }, [revalidateSelectedAgent, selectedAgentId, selectedIndex]);
-  /** No source card in the list, or reduced motion: the dialog just fades. */
-  const morphing = reducedMotion !== true && selection != null && selectedIndex != null;
   /**
    * The open dialog reads the row the list holds now, not the one it was opened from: a
    * background refresh can land a newer description, avatar, support contact or
@@ -213,14 +172,14 @@ export default function VirtualizedAgentGrid({
   const rangeExtractor = useCallback(
     (range: Range) => {
       const indexes = defaultRangeExtractor(range);
-      for (const row of [focusedRow, selectedRow, liftedRow]) {
+      for (const row of [focusedRow, selectedRow]) {
         if (row != null && row < range.count && !indexes.includes(row)) {
           indexes.push(row);
         }
       }
       return indexes.sort((a, b) => a - b);
     },
-    [focusedRow, liftedRow, selectedRow],
+    [focusedRow, selectedRow],
   );
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     enabled: listElement != null && layout.width > 0 && scrollElementRef.current != null,
@@ -239,7 +198,9 @@ export default function VirtualizedAgentGrid({
     if (!listElement || !frame) {
       return;
     }
-    frame.scrollTop = 0;
+    if (!embedded) {
+      frame.scrollTop = 0;
+    }
     const updateLayout = () => {
       const rect = listElement.getBoundingClientRect();
       if (rect.width === 0) {
@@ -271,12 +232,23 @@ export default function VirtualizedAgentGrid({
       layoutRef.current = next;
       setLayout(next);
     };
-    updateLayout();
     const observer = new ResizeObserver(updateLayout);
-    observer.observe(listElement);
-    observer.observe(frame);
-    return () => observer.disconnect();
-  }, [listElement, scrollElementRef, virtualizer]);
+    /* Content above the grid (a banner, a rail) moves it without resizing it or the frame. */
+    const observeChildren = () => {
+      observer.disconnect();
+      observer.observe(listElement);
+      observer.observe(frame);
+      Array.from(frame.children).forEach((child) => observer.observe(child));
+      updateLayout();
+    };
+    observeChildren();
+    const mutations = new MutationObserver(observeChildren);
+    mutations.observe(frame, { childList: true });
+    return () => {
+      observer.disconnect();
+      mutations.disconnect();
+    };
+  }, [listElement, scrollElementRef, virtualizer, embedded]);
 
   useLayoutEffect(() => {
     const anchor = resizeAnchorRef.current;
@@ -284,10 +256,13 @@ export default function VirtualizedAgentGrid({
       return;
     }
     resizeAnchorRef.current = null;
+    if (embedded) {
+      return;
+    }
     virtualizer.scrollToIndex(Math.min(rowCount - 1, Math.floor(anchor / layout.columns)), {
       align: 'start',
     });
-  }, [layout.columns, rowCount, virtualizer]);
+  }, [layout.columns, rowCount, virtualizer, embedded]);
 
   const virtualRows = virtualizer.getVirtualItems();
   const visibleEnd = virtualizer.range?.endIndex;
@@ -305,20 +280,21 @@ export default function VirtualizedAgentGrid({
   const handleSelect = useCallback(
     (agent: t.Agent) => {
       clearTimeout(closeTimerRef.current);
+      const index = indexById.get(agent.id);
+      const cardElement =
+        index != null && listElement != null
+          ? listElement.querySelector<HTMLElement>(`[data-agent-index="${index}"]`)
+          : null;
+      const origin = reducedMotion ? ZERO_MORPH_OFFSET : computeCardOffset(cardElement);
       setFocusedAgentId(agent.id);
-      setSelection({ agent, phase: 'open' });
-      if (reducedMotion !== true) {
-        setLiftedAgentId(agent.id);
-      }
+      setSelection({ agent, phase: 'open', origin });
       onSelectAgent?.(agent);
     },
-    [onSelectAgent, reducedMotion],
+    [indexById, listElement, onSelectAgent, reducedMotion],
   );
   /**
    * Radix reports the close for every route out of the dialog — close button,
-   * Escape and backdrop — so the reverse morph is driven from one place. The
-   * card is remounted with the dialog in a single commit, which is what lets
-   * the projection hand the surface straight back without a crossfade. The
+   * Escape and backdrop — so the exit transition is driven from one place. The
    * selection is never dropped synchronously: `OGDialog` restores focus to the
    * selected card's trigger in a macrotask, so that card has to stay mounted
    * until after it runs, reduced motion included.
@@ -329,10 +305,15 @@ export default function VirtualizedAgentGrid({
         return;
       }
       clearTimeout(closeTimerRef.current);
-      setSelection((current) => (current == null ? current : { ...current, phase: 'closing' }));
+      const closeOrigin = reducedMotion
+        ? ZERO_MORPH_OFFSET
+        : computeCardOffset(selectedTriggerRef.current);
+      setSelection((current) =>
+        current == null ? current : { ...current, phase: 'closing', origin: closeOrigin },
+      );
       closeTimerRef.current = setTimeout(
         () => setSelection(null),
-        reducedMotion === true ? 0 : MORPH_HANDOFF_MS,
+        reducedMotion ? 0 : MORPH_CLOSE_MS,
       );
     },
     [reducedMotion],
@@ -403,11 +384,12 @@ export default function VirtualizedAgentGrid({
    * Virtual row keys intentionally follow the first agent in each row so measured rows can be
    * recycled. When a reorder changes that key, React removes the focused trigger; restore the
    * same agent only when that removal actually left focus on the document body, never when the
-   * user has moved focus elsewhere.
+   * user has moved focus elsewhere or while a detail dialog is open over the grid.
    */
   useLayoutEffect(() => {
     const focusedElement = focusedElementRef.current;
     if (
+      selection?.phase === 'open' ||
       focusedAgentId == null ||
       focusedElement == null ||
       focusedElement.isConnected ||
@@ -426,7 +408,7 @@ export default function VirtualizedAgentGrid({
       focusedElementRef.current = target;
       target.focus();
     }
-  }, [focusedAgentId, indexById, listElement, virtualRows]);
+  }, [focusedAgentId, indexById, listElement, selection?.phase, virtualRows]);
 
   /**
    * The pinned placeholder reserves its height at the top of the content, so the rows
@@ -510,25 +492,13 @@ export default function VirtualizedAgentGrid({
                     aria-posinset={index + 1}
                     aria-setsize={agents.length}
                     data-agent-index={index}
-                    className={
-                      agent.id === liftedAgentId ? 'relative h-full min-w-0' : 'h-full min-w-0'
-                    }
-                    style={agent.id === liftedAgentId ? { zIndex: LIFTED_ROW_Z_INDEX } : undefined}
+                    className="h-full min-w-0"
                   >
                     <AgentCard
                       agent={agent}
                       onSelect={handleSelect}
-                      expanded={selected}
-                      morphing={agent.id === liftedAgentId}
-                      surfaceRadius={surfaceRadius}
+                      expanded={selected && selection.phase === 'open'}
                       ref={selected ? selectedTriggerRef : undefined}
-                      descriptionRef={(node) => {
-                        if (node == null) {
-                          descriptionNodes.current.delete(agent.id);
-                        } else {
-                          descriptionNodes.current.set(agent.id, node);
-                        }
-                      }}
                     />
                   </div>,
                 );
@@ -550,7 +520,6 @@ export default function VirtualizedAgentGrid({
                       transform: windowed
                         ? `translateY(${row.start - layout.margin}px)`
                         : undefined,
-                      zIndex: row.index === liftedRow ? LIFTED_ROW_Z_INDEX : undefined,
                     } as React.CSSProperties
                   }
                 >
@@ -561,35 +530,12 @@ export default function VirtualizedAgentGrid({
           </div>
         )}
       </div>
-      {createPortal(
-        <AnimatePresence onExitComplete={() => setLiftedAgentId(null)}>
-          {/* Dropped on the close itself rather than when the dialog unmounts:
-              the surface cannot start contracting until the handover is over, so
-              the dim leaving is what answers the click. Its exit spans the
-              handover and the contraction, which is also what keeps the card
-              lifted above its neighbours until the surface has landed. */}
-          {morphing && selection?.phase === 'open' && (
-            <motion.div
-              key="agent-detail-backdrop"
-              aria-hidden="true"
-              className={cn('pointer-events-none fixed inset-0', DIALOG_SCRIM_CLASS)}
-              style={{ zIndex: BACKDROP_Z_INDEX }}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: BACKDROP_ENTER_TRANSITION }}
-              exit={{ opacity: 0, transition: BACKDROP_EXIT_TRANSITION }}
-            />
-          )}
-        </AnimatePresence>,
-        document.body,
-      )}
       {selection != null && selectedAgent != null && (
         <AgentDetailContent
+          key={selectedAgent.id}
           agent={selectedAgent}
-          /* Without a mounted source card — the filters or the search moved on
-             — there is nothing to morph from, so the dialog just fades. */
-          morph={morphing ? selection.phase : undefined}
-          surfaceRadius={surfaceRadius}
-          descriptionSource={findDescription}
+          morph={selection.phase}
+          originOffset={selection.origin}
           actionsUnavailable={selectedAgentUnavailable}
           actionsDisabled={selectedAgentChecking}
         />

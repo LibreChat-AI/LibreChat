@@ -162,7 +162,7 @@ export default function BookmarkCardActions({
           selection={{
             selectHandler: confirmDelete,
             selectClasses:
-              'bg-surface-destructive text-text-on-status transition-all duration-200 hover:bg-surface-destructive-hover',
+              'bg-surface-destructive text-text-on-status duration-theme-fast transition-colors ease-out hover:bg-surface-destructive-hover motion-reduce:transition-none',
             selectText: localize('com_ui_delete'),
           }}
         />

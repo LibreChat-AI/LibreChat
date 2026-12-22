@@ -1,14 +1,16 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
+import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryKeys, dataService } from 'librechat-data-provider';
-import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { EventSetupAccess, TStartupConfig } from 'librechat-data-provider';
 import AccountSettings from '../AccountSettings';
 
 const mockStartup: { data?: Partial<TStartupConfig> } = { data: {} };
+const defaultUser = { id: 'user-1', name: 'Ops', username: 'ops-user', email: 'ops@example.test' };
+let mockUser: { id: string; name?: string; username?: string; email?: string } = { ...defaultUser };
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -18,7 +20,7 @@ jest.mock('~/components/Nav/SettingsTabs/General/ArchivedChatsModal', () => ({
 }));
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({
-    user: { id: 'user-1', name: 'Ops', email: 'ops@example.test' },
+    user: mockUser,
     logout: jest.fn(),
   }),
 }));
@@ -34,14 +36,14 @@ jest.mock('librechat-data-provider', () => ({
 }));
 
 const service = dataService as jest.Mocked<typeof dataService>;
-const ENTRY = 'com_nav_event_connections';
 
 function renderMenu(
   enabled: boolean | undefined,
   access: EventSetupAccess,
   cached?: EventSetupAccess,
+  unavailable?: TStartupConfig['automationsUnavailable'],
 ) {
-  mockStartup.data = enabled == null ? {} : { agentEventsEnabled: enabled };
+  mockStartup.data = { agentEventsEnabled: enabled, automationsUnavailable: unavailable };
   service.getAgentEventSetupAccess.mockResolvedValue(access);
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -54,7 +56,10 @@ function renderMenu(
         <MemoryRouter initialEntries={['/c/new']}>
           <Routes>
             <Route path="/c/new" element={<AccountSettings />} />
-            <Route path="/automations" element={<main data-testid="connect-page" />} />
+            <Route
+              path="/workspace/automations/activity"
+              element={<main data-testid="connect-page" />}
+            />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -67,69 +72,48 @@ const open = () =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUser = { ...defaultUser };
 });
 
-describe('the event connections entry in the account menu', () => {
-  it('asks nothing before the menu opens, then asks once', async () => {
-    renderMenu(true, { read: true, manage: true });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(service.getAgentEventSetupAccess).not.toHaveBeenCalled();
+describe('account identifiers, tooltips, and menu stability', () => {
+  it('falls back from blank name to username and then to the generic user label', () => {
+    mockUser = { id: 'u-blank', name: '   ', username: 'ops-handle', email: 'ops@example.test' };
+    const { unmount } = render(
+      <RecoilRoot>
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <AccountSettings />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </RecoilRoot>,
+    );
+    const trigger = screen.getByTestId('nav-user');
+    expect(trigger).toHaveTextContent('ops-handle');
+    expect(trigger).not.toHaveAttribute('title');
+    expect(trigger).toHaveClass(
+      'transition-colors',
+      'duration-theme-fast',
+      'ease-out',
+      'motion-reduce:transition-none',
+    );
+    expect(trigger).not.toHaveClass('transition-all');
+    unmount();
 
-    await open();
-
-    expect(await screen.findByRole('menuitem', { name: ENTRY })).toBeInTheDocument();
-    expect(service.getAgentEventSetupAccess).toHaveBeenCalledTimes(1);
+    mockUser = { id: 'u-empty', name: '', username: '   ', email: '   ' };
+    renderMenu(false, { read: false, manage: false });
+    expect(screen.getByTestId('nav-user')).toHaveTextContent('com_nav_user');
   });
 
-  it.each([
-    ['may only read', { read: true, manage: false }],
-    ['may manage', { read: true, manage: true }],
-    ['owns or uses a connection without a grant', { read: false, manage: false, use: true }],
-  ])('is offered to someone who %s', async (_name, access) => {
-    renderMenu(true, access);
+  it('truncates long emails cleanly without a native title attribute', async () => {
+    const longEmail = 'bartholomew.fitzgerald@northwind-industries-holdings.example.com';
+    mockUser = { id: 'u-long', name: 'Aleksandra', email: longEmail };
+    renderMenu(false, { read: false, manage: false });
     await open();
-    expect(await screen.findByRole('menuitem', { name: ENTRY })).toBeInTheDocument();
-  });
 
-  it('is not offered to someone with no events grant', async () => {
-    renderMenu(true, { read: false, manage: false });
-    await open();
-    await waitFor(() => expect(service.getAgentEventSetupAccess).toHaveBeenCalled());
-    await screen.findByRole('menuitem', { name: 'com_nav_settings' });
-    expect(screen.queryByRole('menuitem', { name: ENTRY })).toBeNull();
-  });
-
-  it.each([
-    ['turned off', false],
-    ['not said by an older server', undefined],
-  ])('is not offered, and nothing is asked, where events are %s', async (_name, enabled) => {
-    renderMenu(enabled, { read: true, manage: true });
-    await open();
-    await screen.findByRole('menuitem', { name: 'com_nav_settings' });
-    expect(screen.queryByRole('menuitem', { name: ENTRY })).toBeNull();
-    expect(service.getAgentEventSetupAccess).not.toHaveBeenCalled();
-  });
-
-  it('is not offered where events are off, even with a grant already read for the Events panel', async () => {
-    renderMenu(false, { read: true, manage: true }, { read: true, manage: true });
-    await open();
-    await screen.findByRole('menuitem', { name: 'com_nav_settings' });
-    expect(screen.queryByRole('menuitem', { name: ENTRY })).toBeNull();
-  });
-
-  it('uses the grant the Events panel already read, without asking again', async () => {
-    renderMenu(true, { read: false, manage: false }, { read: true, manage: false });
-    await open();
-    expect(await screen.findByRole('menuitem', { name: ENTRY })).toBeInTheDocument();
-    expect(service.getAgentEventSetupAccess).not.toHaveBeenCalled();
-  });
-
-  it('leads to the event connections page, from the keyboard as well', async () => {
-    renderMenu(true, { read: true, manage: false });
-    await open();
-    const entry = await screen.findByRole('menuitem', { name: ENTRY });
-    entry.focus();
-    await userEvent.keyboard('{Enter}');
-    expect(await screen.findByTestId('connect-page')).toBeInTheDocument();
+    const note = await screen.findByRole('note');
+    expect(note).toHaveTextContent(longEmail);
+    expect(note).toHaveClass('truncate', 'min-w-0');
+    expect(note).toHaveAttribute('dir', 'ltr');
+    expect(note).not.toHaveAttribute('title');
   });
 });

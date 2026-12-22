@@ -707,6 +707,71 @@ describe('useFoldPath', () => {
     pointer('pointermove', rows.b2, 150);
     expect(b.rail.dataset.foldLit).toBe('1');
   });
+
+  it('stays idle without observing ancestors until pointer enters, disconnects on leave/cancel, and reads fresh geometry on re-entry', async () => {
+    const { root, a, b, rows } = foldFixture();
+    const transcript = document.createElement('div');
+    transcript.append(root);
+    document.body.append(transcript);
+    const { unmount } = renderHook(() => useFoldPath({ current: root }, true));
+
+    /* Idle open fold attaches zero ResizeObserver targets until pointer enters. */
+    expect(observe).not.toHaveBeenCalled();
+
+    /* Entering activates full ancestor observation (including transcript). */
+    pointer('pointermove', rows.b2, 150);
+    expect(observe.mock.calls.some(([element]) => element === transcript)).toBe(true);
+    expect(b.rail.dataset.foldLit).toBe('1');
+
+    /* Initial ResizeObserver delivery records baseline sizes without a redundant re-hit. */
+    hit.mockClear();
+    const initialEntry = {
+      target: transcript,
+      contentRect: { width: 600, height: 300 },
+      borderBoxSize: [{ inlineSize: 600, blockSize: 300 }],
+    } as unknown as ResizeObserverEntry;
+    resize([initialEntry], {} as ResizeObserver);
+    flushFrames();
+    expect(hit).not.toHaveBeenCalled();
+
+    /* Actual ancestor size growth triggers a re-hit while hovered. */
+    hit.mockReturnValue(rows.b1);
+    const grownEntry = {
+      target: transcript,
+      contentRect: { width: 600, height: 360 },
+      borderBoxSize: [{ inlineSize: 600, blockSize: 360 }],
+    } as unknown as ResizeObserverEntry;
+    resize([grownEntry], {} as ResizeObserver);
+    flushFrames();
+    expect(hit).toHaveBeenCalledTimes(1);
+
+    /* Leaving disconnects observers immediately. */
+    pointer('pointerleave', root, 0);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(b.rail.dataset.foldLit).toBeUndefined();
+
+    /* DOM mutations while un-hovered must be reflected with fresh geometry on re-entry. */
+    const added = rows.b3.cloneNode() as HTMLElement;
+    added.getBoundingClientRect = () => ({ top: 200, height: 20 }) as DOMRect;
+    b.el.append(added);
+    await Promise.resolve();
+
+    observe.mockClear();
+    pointer('pointermove', added, 205);
+    expect(observe.mock.calls.some(([element]) => element === transcript)).toBe(true);
+    expect(b.rail.dataset.foldLit).toBe('3');
+    expect(a.rail.dataset.foldLit).toBe('1');
+
+    /* pointercancel also clears the lit path and disconnects observers. */
+    pointer('pointercancel', root, 215);
+    expect(disconnect).toHaveBeenCalledTimes(2);
+    expect(b.rail.dataset.foldLit).toBeUndefined();
+    expect(a.rail.dataset.foldLit).toBeUndefined();
+
+    unmount();
+    /* Already disconnected on pointercancel, so unmount does not double-disconnect. */
+    expect(disconnect).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('FoldRail branches', () => {

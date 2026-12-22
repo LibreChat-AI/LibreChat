@@ -1,4 +1,3 @@
-import { TStartupConfig } from 'librechat-data-provider';
 import {
   GoogleIcon,
   FacebookIcon,
@@ -8,18 +7,79 @@ import {
   AppleIcon,
   SamlIcon,
 } from '@librechat/client';
-
+import type { TStartupConfig } from 'librechat-data-provider';
+import type { ComponentType } from 'react';
+import type { TranslationKeys } from '~/hooks';
 import PasskeySignIn from './PasskeySignIn';
 import SocialButton from './SocialButton';
 import { useLocalize } from '~/hooks';
 
+type Provider = {
+  enabled?: boolean;
+  Icon: ComponentType;
+  label: string;
+  /** The brand alone, for the grid. Absent for a provider the deployment named itself, whose
+   *  label is the only name it has, so it keeps a full row. */
+  name?: string;
+  imageUrl?: string;
+};
+
+/** From this many providers on, the built-in ones share a two-column grid. */
+const GRID_FROM = 5;
+
+type BuiltIn = {
+  flag: keyof TStartupConfig;
+  Icon: ComponentType;
+  key: TranslationKeys;
+  name: string;
+};
+
+const builtIn: Record<string, BuiltIn | undefined> = {
+  discord: {
+    flag: 'discordLoginEnabled',
+    Icon: DiscordIcon,
+    key: 'com_auth_discord_login',
+    name: 'Discord',
+  },
+  facebook: {
+    flag: 'facebookLoginEnabled',
+    Icon: FacebookIcon,
+    key: 'com_auth_facebook_login',
+    name: 'Facebook',
+  },
+  github: {
+    flag: 'githubLoginEnabled',
+    Icon: GithubIcon,
+    key: 'com_auth_github_login',
+    name: 'GitHub',
+  },
+  google: {
+    flag: 'googleLoginEnabled',
+    Icon: GoogleIcon,
+    key: 'com_auth_google_login',
+    name: 'Google',
+  },
+  apple: {
+    flag: 'appleLoginEnabled',
+    Icon: AppleIcon,
+    key: 'com_auth_apple_login',
+    name: 'Apple',
+  },
+};
+
+/**
+ * The ways in other than the email form: a passkey and each configured identity provider, in
+ * the configured order, separated from the preceding form when present.
+ */
 function SocialLoginRender({
   startupConfig,
   /** Passkeys sign an existing account in, so they are offered on login only. */
   showPasskey = false,
+  hasForm = false,
 }: {
   startupConfig: TStartupConfig | null | undefined;
   showPasskey?: boolean;
+  hasForm?: boolean;
 }) {
   const localize = useLocalize();
 
@@ -27,122 +87,93 @@ function SocialLoginRender({
     return null;
   }
 
-  const providerComponents = {
-    discord: startupConfig.discordLoginEnabled && (
-      <SocialButton
-        key="discord"
-        enabled={startupConfig.discordLoginEnabled}
-        serverDomain={startupConfig.serverDomain}
-        oauthPath="discord"
-        Icon={DiscordIcon}
-        label={localize('com_auth_discord_login')}
-        id="discord"
-      />
-    ),
-    facebook: startupConfig.facebookLoginEnabled && (
-      <SocialButton
-        key="facebook"
-        enabled={startupConfig.facebookLoginEnabled}
-        serverDomain={startupConfig.serverDomain}
-        oauthPath="facebook"
-        Icon={FacebookIcon}
-        label={localize('com_auth_facebook_login')}
-        id="facebook"
-      />
-    ),
-    github: startupConfig.githubLoginEnabled && (
-      <SocialButton
-        key="github"
-        enabled={startupConfig.githubLoginEnabled}
-        serverDomain={startupConfig.serverDomain}
-        oauthPath="github"
-        Icon={GithubIcon}
-        label={localize('com_auth_github_login')}
-        id="github"
-      />
-    ),
-    google: startupConfig.googleLoginEnabled && (
-      <SocialButton
-        key="google"
-        enabled={startupConfig.googleLoginEnabled}
-        serverDomain={startupConfig.serverDomain}
-        oauthPath="google"
-        Icon={GoogleIcon}
-        label={localize('com_auth_google_login')}
-        id="google"
-      />
-    ),
-    apple: startupConfig.appleLoginEnabled && (
-      <SocialButton
-        key="apple"
-        enabled={startupConfig.appleLoginEnabled}
-        serverDomain={startupConfig.serverDomain}
-        oauthPath="apple"
-        Icon={AppleIcon}
-        label={localize('com_auth_apple_login')}
-        id="apple"
-      />
-    ),
-    openid: startupConfig.openidLoginEnabled && (
-      <SocialButton
-        key="openid"
-        enabled={startupConfig.openidLoginEnabled}
-        serverDomain={startupConfig.serverDomain}
-        oauthPath="openid"
-        Icon={() =>
-          startupConfig.openidImageUrl ? (
-            <img src={startupConfig.openidImageUrl} alt="OpenID Logo" className="h-5 w-5" />
-          ) : (
-            <OpenIDIcon />
-          )
-        }
-        label={startupConfig.openidLabel}
-        id="openid"
-      />
-    ),
-    saml: startupConfig.samlLoginEnabled && (
-      <SocialButton
-        key="saml"
-        enabled={startupConfig.samlLoginEnabled}
-        serverDomain={startupConfig.serverDomain}
-        oauthPath="saml"
-        Icon={() =>
-          startupConfig.samlImageUrl ? (
-            <img src={startupConfig.samlImageUrl} alt="SAML Logo" className="h-5 w-5" />
-          ) : (
-            <SamlIcon />
-          )
-        }
-        label={startupConfig.samlLabel ? startupConfig.samlLabel : localize('com_auth_saml_login')}
-        id="saml"
-      />
-    ),
+  const provider = (id: string): Provider | undefined => {
+    const known = builtIn[id];
+    if (known) {
+      return {
+        enabled: startupConfig[known.flag] === true,
+        Icon: known.Icon,
+        label: localize(known.key),
+        name: known.name,
+      };
+    }
+    if (id === 'openid') {
+      return {
+        enabled: startupConfig.openidLoginEnabled,
+        Icon: OpenIDIcon,
+        label: startupConfig.openidLabel,
+        imageUrl: startupConfig.openidImageUrl,
+      };
+    }
+    if (id === 'saml') {
+      return {
+        enabled: startupConfig.samlLoginEnabled,
+        Icon: SamlIcon,
+        label: startupConfig.samlLabel || localize('com_auth_saml_login'),
+        name: startupConfig.samlLabel ? undefined : 'SAML',
+        imageUrl: startupConfig.samlImageUrl,
+      };
+    }
+    return undefined;
   };
 
   const passkeyEnabled = showPasskey && startupConfig.passkeyLoginEnabled === true;
-  const socialEnabled =
-    startupConfig.socialLoginEnabled === true && (startupConfig.socialLogins?.length ?? 0) > 0;
+  const socialEnabled = startupConfig.socialLoginEnabled === true;
+  const providers = socialEnabled
+    ? (startupConfig.socialLogins ?? []).flatMap((id) => {
+        const entry = provider(id);
+        return entry?.enabled ? [{ id, ...entry }] : [];
+      })
+    : [];
 
-  if (!passkeyEnabled && !socialEnabled) {
+  if (!passkeyEnabled && providers.length === 0) {
     return null;
   }
 
+  const grid = providers.length >= GRID_FROM;
+  /** In configured order: a provider with a custom label takes a full row, and each run of
+   *  providers between such rows shares a two-column grid. */
+  const blocks = providers.reduce<Array<typeof providers>>((all, entry) => {
+    const last = all[all.length - 1];
+    const cell = grid && entry.name != null;
+    if (cell && last != null && last[0].name != null) {
+      last.push(entry);
+      return all;
+    }
+    all.push([entry]);
+    return all;
+  }, []);
+
+  const button = ({ id, Icon, label, name, imageUrl }: (typeof providers)[number]) => (
+    <SocialButton
+      key={id}
+      id={id}
+      enabled
+      serverDomain={startupConfig.serverDomain}
+      oauthPath={id}
+      Icon={Icon}
+      imageUrl={imageUrl}
+      label={label}
+      name={grid ? name : undefined}
+    />
+  );
+
   return (
     <>
-      {startupConfig.emailLoginEnabled && (
-        <>
-          <div className="border-border-medium relative mt-6 flex w-full items-center justify-center border border-t uppercase">
-            <div className="bg-surface-primary text-text-primary absolute px-3 text-xs">
-              {localize('com_auth_or')}
-            </div>
-          </div>
-          <div className="mt-8" />
-        </>
+      {hasForm && (
+        <p className="text-text-tertiary text-1xs text-center">{localize('com_auth_or')}</p>
       )}
-      <div className="mt-2">
+      <div className="flex w-full flex-col gap-2.5">
         <PasskeySignIn enabled={passkeyEnabled} />
-        {socialEnabled &&
-          startupConfig.socialLogins?.map((provider) => providerComponents[provider] || null)}
+        {blocks.map((block) =>
+          grid && block[0].name != null ? (
+            <div key={block[0].id} className="grid grid-cols-2 gap-2.5">
+              {block.map(button)}
+            </div>
+          ) : (
+            block.map(button)
+          ),
+        )}
       </div>
     </>
   );

@@ -5,6 +5,7 @@ import type { MCPToolAlias } from '~/tools/classification';
 import type { ToolApprovalHookContext } from './hooks';
 import { healToolApprovalPolicy, isHITLEnabled, matchesToolApprovalPatterns } from './policy';
 import { buildToolApprovalHooks, resolvedToolApprovalHooksCanMatch } from './hooks';
+import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
 import { isStatefulCodeEnvironmentToolName } from './byom';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -46,7 +47,7 @@ export function isToolAllowAlwaysEnabled(
  * The name is stored and matched literally, so it must not contain the glob wildcard.
  * Admin `deny` and `ask` matches are ineligible (an `ask` entry is the admin's
  * "always prompt" rule), and LibreChat's native code tools stay under the code
- * approval picker instead.
+ * approval picker instead. Session writes require one-time approval of the exact payload.
  */
 export function isToolAllowAlwaysEligible(
   policy: TToolApprovalPolicy | undefined,
@@ -63,7 +64,11 @@ export function isToolAllowAlwaysEligible(
   ) {
     return false;
   }
-  if (isStatefulCodeEnvironmentToolName(toolName)) {
+  if (
+    toolName === SEND_MESSAGE ||
+    toolName === START_SESSION ||
+    isStatefulCodeEnvironmentToolName(toolName)
+  ) {
     return false;
   }
   return (

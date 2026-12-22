@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { FilterQuery, Model, UpdateQuery } from 'mongoose';
+import type { QueryFilter, Model, UpdateQuery } from 'mongoose';
 import type { IConversation, PlaygroundPublication } from '~/types';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { activeExpirationFilter } from '~/utils/retention';
 import { tenantStorage } from '~/config/tenantContext';
+import { noFixedScheduleHold } from './fixedSchedule';
 import { LEASE_TTL_MS } from '~/utils/lease';
 
 type Scope = { user: string; conversationId: string };
@@ -26,8 +27,9 @@ interface Publication {
 export function playgroundPublication(
   Conversation: Model<IConversation>,
   now: () => Date = () => new Date(),
+  guardFixedSchedule = false,
 ): Publication {
-  const update = (filter: FilterQuery<IConversation>, changes: UpdateQuery<IConversation>) =>
+  const update = (filter: QueryFilter<IConversation>, changes: UpdateQuery<IConversation>) =>
     withoutMeiliIndexing(Conversation.updateOne(filter, changes, { timestamps: false }));
   const expires = (date: Date) => new Date(date.getTime() + LEASE_TTL_MS);
   const held = (scope: Scope, ticket: Ticket, date: Date) => ({
@@ -53,12 +55,13 @@ export function playgroundPublication(
           messageHistoryRevision: base,
           messageDeletionInProgress: null,
           playgroundPublication: null,
+          ...(guardFixedSchedule && noFixedScheduleHold),
         },
         {
           $set: { playgroundPublication: { ...ticket, until: expires(date), published: false } },
           $inc: { playgroundSequence: 1 },
         },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ),
     )
       .select('+playgroundSequence')
@@ -88,7 +91,7 @@ export function playgroundPublication(
             'playgroundPublication.until': expires(date),
           },
         },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ),
     )
       .select('+playgroundSequence')
@@ -126,6 +129,7 @@ export function playgroundPublication(
             messageHistoryRevision: base,
             messageDeletionInProgress: null,
             'playgroundPublication.published': false,
+            ...(guardFixedSchedule && noFixedScheduleHold),
           },
           {
             $set: {

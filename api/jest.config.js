@@ -1,6 +1,8 @@
 const { maxWorkers, workerIdleMemoryLimit } = require('../config/jest.workers.cjs');
+const swcTransformer = require.resolve('../config/jest.swc.cjs');
 
 const esModules = [
+  'mongodb',
   '@librechat/agents',
   'openid-client',
   'oauth4webapi',
@@ -11,7 +13,10 @@ const esModules = [
   '@mistralai/mistralai',
   '@modelcontextprotocol/ext-apps',
   'uuid',
+  'sse\\.js',
   'sanitize-html',
+  'css-what',
+  'parse5',
   'htmlparser2',
   'domhandler',
   'domelementtype',
@@ -40,15 +45,7 @@ module.exports = {
     '^openid-client$': '<rootDir>/test/__mocks__/openid-client.js',
   },
   transform: {
-    '\\.[cm]?[jt]sx?$': [
-      'babel-jest',
-      {
-        presets: [
-          ['@babel/preset-env', { targets: { node: 'current' } }],
-          '@babel/preset-typescript',
-        ],
-      },
-    ],
+    '\\.[cm]?[jt]sx?$': swcTransformer,
   },
   transformIgnorePatterns: [`/node_modules/(?!(${esModules})/).*/`],
 };

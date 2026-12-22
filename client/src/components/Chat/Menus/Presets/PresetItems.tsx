@@ -4,7 +4,9 @@ import * as Ariakit from '@ariakit/react';
 import { Close } from '@radix-ui/react-popover';
 import { Flipper, Flipped } from 'react-flip-toolkit';
 import { BookCopy, FileUp, FileX2, Ellipsis } from 'lucide-react';
+import { getEndpointField, getModelLabel } from 'librechat-data-provider';
 import {
+  EmptyState,
   Button,
   PinIcon,
   EditIcon,
@@ -122,6 +124,11 @@ const PresetItems: FC<{
             </p>
           )}
         </div>
+        {onSaveAsPreset && (
+          <Button variant="outline" size="sm" type="button" onClick={onSaveAsPreset}>
+            {localize('com_endpoint_save_as_preset')}
+          </Button>
+        )}
         <DropdownPopup
           portal={true}
           menuId="preset-options-menu"
@@ -173,7 +180,7 @@ const PresetItems: FC<{
             event.preventDefault();
             invoker.focus();
           }}
-          className="rounded-theme-surface sm:rounded-theme-surface w-11/12 max-w-md"
+          className="w-11/12 max-w-md"
         >
           <AlertDialogHeader>
             <AlertDialogTitle>{localize('com_ui_clear_presets')}</AlertDialogTitle>
@@ -193,24 +200,11 @@ const PresetItems: FC<{
         </AlertDialogContent>
       </AlertDialog>
       {presets && presets.length === 0 && (
-        <div className="flex min-h-40 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
-          <div className="bg-surface-secondary text-text-secondary rounded-full p-2.5">
-            <BookCopy className="size-5" aria-hidden="true" />
-          </div>
-          <div className="space-y-1">
-            <p className="text-text-primary text-sm font-medium">
-              {localize('com_endpoint_no_presets')}
-            </p>
-            <p className="text-text-secondary max-w-sm text-xs leading-5">
-              {localize('com_endpoint_no_presets_description')}
-            </p>
-          </div>
-          {onSaveAsPreset && (
-            <Button variant="default" size="sm" type="button" onClick={onSaveAsPreset}>
-              {localize('com_endpoint_save_as_preset')}
-            </Button>
-          )}
-        </div>
+        <EmptyState
+          icon={BookCopy}
+          title={localize('com_endpoint_no_presets')}
+          description={localize('com_endpoint_no_presets_description')}
+        />
       )}
       <Flipper
         flipKey={presets
@@ -230,7 +224,12 @@ const PresetItems: FC<{
               endpoint: preset.endpoint,
               endpointsConfig,
             });
-            const presetTitle = getPresetTitle(preset);
+            const modelLabels = getEndpointField(endpointsConfig, preset.endpoint, 'modelLabels');
+            const presetTitle = getPresetTitle(
+              preset,
+              undefined,
+              getModelLabel(modelLabels, preset.model),
+            );
 
             return (
               <Close asChild key={`preset-${presetId}`}>

@@ -10,7 +10,6 @@ import {
   subscribe,
   latestRuns,
   allowTools,
-  openEvents,
   EVENT_REPLY,
   SUBSCRIPTIONS,
   reviewComment,
@@ -22,6 +21,7 @@ import {
   pendingDeliveries,
   restoreRuntimeEvents,
 } from '../events.helpers';
+import { openAgentEventEditor } from '../automations.helpers';
 import { getAccessToken, sendMessageAndWaitForCompletion } from '../helpers';
 
 /**
@@ -203,8 +203,9 @@ test.describe('agent events that start runs', () => {
     await card
       .getByRole('button', { name: 'Open the event subscription that started this turn' })
       .click();
-    const events = page.getByRole('region', { name: 'Automations', exact: true });
-    await expect(events.getByTestId('event-card')).toBeFocused();
+    const editor = page.getByTestId('automations-event-panel-editor');
+    await expect(editor).toBeVisible();
+    await expect(editor.getByRole('heading', { level: 2 })).toBeFocused();
   });
 
   test('a grouped conversation begins with its whole first burst in one turn @scenario:event-group-first-burst-one-turn', async ({
@@ -331,10 +332,8 @@ test.describe('agent events that start runs', () => {
     await drained(subscription.id);
     await settled(request, token, subscription.id, ['success']);
     expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
-    const region = await openEvents(page, staged.agent.name);
-    await expect(region.locator('[data-step="conditions"]')).toContainText(
-      'Runs only when its condition holds',
-    );
+    const editor = await openAgentEventEditor(page, staged.agent.name);
+    await expect(editor.getByRole('button', { name: /Conditions/ })).toContainText('1 rule');
   });
 
   test("a subscription that replies posts its run's answer back on the pull request, once @scenario:event-answer-posted-back", async ({
@@ -373,12 +372,12 @@ test.describe('agent events that start runs', () => {
         timeout: 15_000,
       })
       .toEqual({ status: 'sent' });
-    const region = await openEvents(page, staged.agent.name);
-    // The card's pipeline ends with the step after the run, which is the reply.
-    await expect(region.locator('[data-step="after"]')).toContainText(
-      'Replies where the event came from',
-    );
-    await expect(region.getByTestId('event-last-reply')).toHaveText('The answer was posted back.');
+    const editor = await openAgentEventEditor(page, staged.agent.name);
+    await editor.getByRole('button', { name: /Conversation and reply/ }).click();
+    await expect(
+      editor.getByRole('checkbox', { name: 'Reply where the event came from' }),
+    ).toBeChecked();
+    await expect(editor.getByTestId('event-last-reply')).toHaveText('The answer was posted back.');
 
     /** The same review delivered again is the same run: nothing more is posted. */
     const again = await deliver(request, 'pull_request_review', review(71, 7101));
@@ -408,19 +407,19 @@ test.describe('agent events that start runs', () => {
 
     /** Nothing has arrived, and the deployment can record a run: no notice about an upgrade. */
     expect((await listSubscriptions(request, token, staged.agent.id)).recorded).not.toBe(false);
-    let region = await openEvents(page, staged.agent.name);
-    await expect(region.getByTestId('event-card')).toHaveCount(1);
-    await expect(region.getByText('No event has arrived yet.')).toBeVisible();
-    await expect(region.getByText('Events cannot start runs on this deployment')).toHaveCount(0);
+    let editor = await openAgentEventEditor(page, staged.agent.name);
+    await expect(editor.getByText('No event has arrived yet.')).toBeVisible();
+    await expect(editor.getByText('Events cannot start runs on this deployment')).toHaveCount(0);
 
     /** An event that runs to the end. */
     const ran = await deliver(request, 'pull_request_review', review(43, 4301));
     expect(ran.body).toMatchObject({ code: 'routed', enqueued: 1 });
     await drained(subscription.id);
-    /** The card reads the runs once when it opens, so it opens after the run has ended. */
+    /** Reopen the editor so Recent runs fetches the settled run. */
     await settled(request, token, subscription.id, ['success']);
-    region = await openEvents(page, staged.agent.name);
-    await expect(region.getByTestId('event-last-run')).toContainText('Last run finished');
+    await editor.getByRole('button', { name: 'Back to automations' }).click();
+    editor = await openAgentEventEditor(page, staged.agent.name);
+    await expect(editor.getByTestId('event-last-run')).toContainText('Last run finished');
 
     /** An event whose subscription is turned off before it fires: refused, with the reason. */
     const held = await deliver(request, 'pull_request_review', review(44, 4401));
@@ -431,11 +430,12 @@ test.describe('agent events that start runs', () => {
       expect.objectContaining({ status: 'refused', reason: 'binding_mismatch' }),
       expect.objectContaining({ status: 'success' }),
     ]);
-    region = await openEvents(page, staged.agent.name);
-    const line = region.getByTestId('event-last-run');
+    await editor.getByRole('button', { name: 'Back to automations' }).click();
+    editor = await openAgentEventEditor(page, staged.agent.name);
+    const line = editor.getByTestId('event-last-run');
     await expect(line).toContainText('Last event did not start a run');
     await expect(
-      region.getByText(
+      editor.getByText(
         'The subscription was off or changed, or its tool access no longer matched it.',
       ),
     ).toBeVisible();

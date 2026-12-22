@@ -182,6 +182,19 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: [String],
       default: [],
     },
+    mcpServerGrants: {
+      type: [
+        new Schema(
+          {
+            name: { type: String, required: true },
+            source: { type: String, enum: ['user', 'config'], required: true },
+            dbId: String,
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
     /** Per-tool configuration (defer_loading, allowed_callers, run_in_background, describe_intent) */
     tool_options: {
       type: Schema.Types.Mixed,
@@ -218,6 +231,17 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: Date,
       select: false,
     },
+    /** Set on a Marketplace copy; `disabled` is a takedown that chat honors at load. */
+    marketplace: {
+      type: new Schema(
+        {
+          listingId: { type: Schema.Types.ObjectId, required: true },
+          disabled: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     tenantId: {
       type: String,
       index: true,
@@ -248,6 +272,11 @@ agentSchema.index(
   { partialFilterExpression: { favoriteRaisedAt: { $exists: true } } },
 );
 agentSchema.index({ 'edges.to': 1 });
+/** Takedown finds a listing's copies by id order. */
+agentSchema.index(
+  { 'marketplace.listingId': 1, _id: 1 },
+  { partialFilterExpression: { 'marketplace.listingId': { $exists: true } } },
+);
 /** Reference checks before code environment removal match either field; each `$or` branch needs its own index. */
 agentSchema.index(
   { code_environment_id: 1 },
@@ -263,5 +292,8 @@ agentSchema.index(
     partialFilterExpression: { code_environment_ids: { $exists: true } },
   },
 );
+
+// Bounded candidate pages for owner-scoped session inspection.
+agentSchema.index({ tenantId: 1, _id: -1 });
 
 export default agentSchema;

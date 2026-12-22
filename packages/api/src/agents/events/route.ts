@@ -557,6 +557,7 @@ export function createRoute(deps: RouteDeps): Route {
         payload: {
           ...payload(occurrence, key),
           watch: watch.id,
+          subscriptionRevision: subscription.revision,
           ...(subscription.window?.scope === 'group' && { groupWindow: true }),
         },
       },
@@ -676,7 +677,12 @@ export function createRoute(deps: RouteDeps): Route {
       known(occurrence.item.provider)?.itemless?.includes(occurrence.type) === true;
     /** How long a subscription's events are gathered for under this delivery's settings. */
     const span = (subscription: Subscription, occurrence: Occurrence) =>
-      window == null || alone(occurrence) ? 0 : windowOf(subscription, window);
+      window == null ||
+      alone(occurrence) ||
+      // Session prompts on opposite sides of a Stop must remain independently admissible.
+      (occurrence.item.provider === 'linear' && occurrence.item.kind === 'session')
+        ? 0
+        : windowOf(subscription, window);
     /** What tells this delivery from another: the id its provider signed, or its body's digest. */
     const identity = verified.key ?? verified.digest;
     const at = now();

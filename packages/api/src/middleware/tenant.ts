@@ -219,7 +219,7 @@ type UploadFile = {
   path?: string;
 };
 
-type UploadRequest = ServerRequest & {
+type UploadRequest = {
   file?: UploadFile;
   files?: UploadFile[] | Record<string, UploadFile[]>;
 };
@@ -248,8 +248,8 @@ function collectUploadPaths(req: UploadRequest): string[] {
   return [...paths];
 }
 
-async function cleanupUploadedFiles(req: ServerRequest): Promise<void> {
-  const paths = collectUploadPaths(req as UploadRequest);
+export async function cleanupUploadedFiles(req: UploadRequest): Promise<void> {
+  const paths = collectUploadPaths(req);
   if (paths.length === 0) {
     return;
   }

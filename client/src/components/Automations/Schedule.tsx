@@ -22,7 +22,7 @@ export const NEW_SCHEDULE = 'new';
  * slots the other editors write their header into: the way back on the left, what can be done
  * on the right.
  */
-function Frame({ children }: { children: React.ReactNode }) {
+export function AutomationFrame({ children }: { children: React.ReactNode }) {
   const mobile = useDrawerViewport();
   const [search, setSearch] = useState<HTMLDivElement | null>(null);
   const [actions, setActions] = useState<HTMLDivElement | null>(null);
@@ -47,15 +47,15 @@ function Frame({ children }: { children: React.ReactNode }) {
  * and the browser's Back both return to the list. It waits for the list, and says so when the
  * schedule is gone, the list could not be read, or the caller may not create one.
  */
-export default function Schedule(props: { id: string; onLeave: () => void }) {
+export default function Schedule(props: { id: string; agentId?: string; onLeave: () => void }) {
   return (
-    <Frame>
+    <AutomationFrame>
       <Editor {...props} />
-    </Frame>
+    </AutomationFrame>
   );
 }
 
-function Editor({ id, onLeave }: { id: string; onLeave: () => void }) {
+function Editor({ id, agentId, onLeave }: { id: string; agentId?: string; onLeave: () => void }) {
   const localize = useLocalize();
   const { data, isLoading, isError, refetch, isFetching } = useSchedulesQuery();
   const canCreate = useHasAccess({
@@ -115,6 +115,7 @@ function Editor({ id, onLeave }: { id: string; onLeave: () => void }) {
     <SchedulePage
       key={id}
       schedule={stored}
+      agentId={agentId}
       consentEnabled={data?.limits.mcpConsent === true}
       onLeave={onLeave}
     />

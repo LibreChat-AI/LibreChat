@@ -1,5 +1,10 @@
 import z from 'zod';
-import { EModelEndpoint, supportsContext1m, gptPointReleaseFamily } from 'librechat-data-provider';
+import {
+  EModelEndpoint,
+  gptVariantBase,
+  supportsContext1m,
+  gptPointReleaseFamily,
+} from 'librechat-data-provider';
 import type { EndpointTokenConfig, TokenConfig } from '~/types';
 
 /**
@@ -64,6 +69,7 @@ const openAIModels = {
   'gpt-5.6': 1050000,
   'gpt-5.6-terra': 1050000,
   'gpt-5.6-luna': 1050000,
+  'gpt-5.6-cyber': 400000,
   'gpt-6-cyber': 1050000,
   'gpt-6-astra': 1050000, // >272K input prices at the long-context tier (2x input/cache, 1.5x output)
   'gpt-6-sol': 1050000, // >272K input prices at the long-context tier (2x input/cache, 1.5x output)
@@ -95,6 +101,10 @@ const mistralModels = {
   'mistral-medium-3': 131000,
   'mistral-medium-3.5': 262144,
   'mistral-medium-3-5': 262144,
+  'mistral-5-flash': 1000000,
+  'mistral-5-0-flash': 1000000,
+  'mistral-5-nano': 1000000,
+  'mistral-5-0-nano': 1000000,
   'ministral-8b-2512': 262144,
   'ministral-14b-2512': 262144,
 };
@@ -155,6 +165,7 @@ const googleModels = {
   'gemini-4-carbon': 1048576,
   'gemini-4-neon': 1048576,
   'gemini-4-hydrogen': 1048576,
+  'gemini-helium': 1048576,
 };
 
 const anthropicModels = {
@@ -238,6 +249,7 @@ const deepseekModels = {
   'deepseek-v3.2': 163840,
   'deepseek-v3.2-speciale': 131072,
   'deepseek-v4': 1048576,
+  'deepseek-flash': 1048576,
   'deepseek-v4-flash': 1048576,
   'deepseek-v4-pro': 1048576,
 };
@@ -506,6 +518,8 @@ const xAIModels = {
   'grok-3-mini-fast': 131072,
   'grok-code-fast': 256000, // 256K context
   'grok-4': 256000, // 256K context
+  'grok-4.20': 1000000, // 1M context
+  'grok-4-20': 1000000,
   'grok-4-fast': 2000000, // 2M context
   'grok-4-1-fast': 2000000, // 2M context (covers reasoning & non-reasoning variants)
   'grok-4.5': 500000,
@@ -609,13 +623,20 @@ function findLongestKey(lowerModelName: string, tokensMap: ModelKeyedMap): strin
  *
  * A GPT point release with no key of its own (`gpt-6.1-sol`) resolves to its
  * family's (`gpt-6-sol`), for context windows, output limits and pricing alike.
+ * A vendor variant with no key of its own (`gpt-daybreak-blue-6-sol`) resolves
+ * the same way through its base release (`gpt-6-sol`).
  */
 export function findMatchingPattern(modelName: string, tokensMap: ModelKeyedMap): string | null {
   const direct = findVendorAwarePattern(modelName, tokensMap);
   if (direct != null) {
     return direct;
   }
-  const family = gptPointReleaseFamily(modelName);
+  const base = gptVariantBase(modelName);
+  const release = base == null ? null : findVendorAwarePattern(base, tokensMap);
+  if (release != null) {
+    return release;
+  }
+  const family = gptPointReleaseFamily(base ?? modelName);
   return family == null ? null : findVendorAwarePattern(family, tokensMap);
 }
 

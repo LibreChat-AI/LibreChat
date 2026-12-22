@@ -184,12 +184,15 @@ const FRESHNESS_DATE_FIELDS = ['updatedAt', 'credentialsChangedAt', 'twoFactorEn
 /** Scalar fields `req.user` authorization reads. */
 const FRESHNESS_VALUE_FIELDS = ['role', 'tenantId', 'twoFactorEnabled'] as const;
 
+/** The account deletion fence, which the user schema leaves out of a read unless asked for. */
+export const AUTH_USER_DELETION_FENCE_FIELD = '+agentTriggerDeletionStartedAt';
+
 /** What a cache hit reads to prove the cached document is still the stored one. */
 export const AUTH_USER_FRESHNESS_PROJECTION: string = [
   '_id',
   ...FRESHNESS_DATE_FIELDS,
   ...FRESHNESS_VALUE_FIELDS,
-  '+agentTriggerDeletionStartedAt',
+  AUTH_USER_DELETION_FENCE_FIELD,
 ].join(' ');
 
 type FreshnessFields = Pick<
@@ -252,22 +255,43 @@ export async function getCurrentCachedAuthUserDoc(
   return isCachedAuthUserDocCurrent(cached, stored) ? cached : undefined;
 }
 
+type UserFieldSelection = string | string[] | null | undefined;
+
+/** A user finder in the shape of the `findUser` database method. */
+export type AuthUserFinder<Criteria> = (
+  criteria: Criteria,
+  fieldsToSelect?: UserFieldSelection,
+) => Promise<IUser | null>;
+
+function selectDeletionFence(fieldsToSelect: UserFieldSelection): string | string[] {
+  if (Array.isArray(fieldsToSelect)) {
+    return [...fieldsToSelect, AUTH_USER_DELETION_FENCE_FIELD];
+  }
+  return fieldsToSelect
+    ? `${fieldsToSelect} ${AUTH_USER_DELETION_FENCE_FIELD}`
+    : AUTH_USER_DELETION_FENCE_FIELD;
+}
+
 /**
- * Whether an authenticated user may proceed past the account deletion fence. A document served
- * by `getCurrentCachedAuthUserDoc` already read the fence, so only a database-loaded user costs
- * the separate fence read.
+ * Wraps a user finder so every read it makes, however many a lookup chains, also loads the
+ * account deletion fence. A strategy that admits users found this way decides with
+ * `isAuthUserDeletionFenced` from the same document instead of a second, serial user read.
  */
-export async function isAuthUserAdmissible(
-  userId: string,
-  {
-    fenceChecked,
-    isPrincipalActive,
-  }: {
-    fenceChecked: boolean;
-    isPrincipalActive: (userId: string) => Promise<boolean>;
-  },
-): Promise<boolean> {
-  return fenceChecked || isPrincipalActive(userId);
+export function withAuthUserDeletionFence<Criteria>(
+  findUser: AuthUserFinder<Criteria>,
+): AuthUserFinder<Criteria> {
+  return (criteria, fieldsToSelect) => findUser(criteria, selectDeletionFence(fieldsToSelect));
+}
+
+/**
+ * Whether account deletion has fenced this user. Valid only for a document read through
+ * `withAuthUserDeletionFence`, or one served by `getCurrentCachedAuthUserDoc`, whose freshness
+ * read already refused a fenced user.
+ */
+export function isAuthUserDeletionFenced(
+  user: Pick<CachedAuthUser, 'agentTriggerDeletionStartedAt'>,
+): boolean {
+  return user.agentTriggerDeletionStartedAt != null;
 }
 
 /**

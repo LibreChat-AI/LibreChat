@@ -18,12 +18,15 @@ import {
   SUBAGENT_TRANSCRIPT_PAGE_LIMIT,
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
 } from './message';
+import { thinkReplayHash, MAX_PROVIDER_ITEMS_CHARS } from '~/utils/providerItems';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { createChatPublicationMethods } from './chatPublication';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
 import { createConversationRetention } from './retention';
 import { historyLeaseKey } from '~/utils/lease';
 import { createShareMethods } from './share';
 import { createModels } from '../models';
+import { createMethods } from './index';
 import logger from '~/config/winston';
 
 const waitForTimestampTick = () => new Promise((resolve) => setTimeout(resolve, 2));
@@ -49,6 +52,7 @@ let updateMessage: ReturnType<typeof createMessageMethods>['updateMessage'];
 let updateToolCallResult: ReturnType<typeof createMessageMethods>['updateToolCallResult'];
 let deleteMessages: ReturnType<typeof createMessageMethods>['deleteMessages'];
 let bulkSaveMessages: ReturnType<typeof createMessageMethods>['bulkSaveMessages'];
+let setMessageContextAnchor: ReturnType<typeof createMessageMethods>['setMessageContextAnchor'];
 let claimSubagentTaskResult: ReturnType<typeof createMessageMethods>['claimSubagentTaskResult'];
 let recordSubagentTaskControlReceipt: ReturnType<
   typeof createMessageMethods
@@ -97,6 +101,7 @@ beforeAll(async () => {
   updateToolCallResult = methods.updateToolCallResult;
   deleteMessages = methods.deleteMessages;
   bulkSaveMessages = methods.bulkSaveMessages;
+  setMessageContextAnchor = methods.setMessageContextAnchor;
   claimSubagentTaskResult = methods.claimSubagentTaskResult;
   recordSubagentTaskControlReceipt = methods.recordSubagentTaskControlReceipt;
   getSubagentTaskControlReceipt = methods.getSubagentTaskControlReceipt;
@@ -113,6 +118,8 @@ afterAll(async () => {
   await mongoose.disconnect();
   await mongoServer?.stop();
 });
+
+const NO_PARENT: string = Constants.NO_PARENT;
 
 describe('Message Operations', () => {
   it('admits only one concurrent artifact edit and returns its revision @scenario:atomic', async () => {
@@ -145,7 +152,7 @@ describe('Message Operations', () => {
     expect(() => createMessageMethods(unregistered as unknown as typeof mongoose)).not.toThrow();
   });
 
-  it.each([Constants.NO_PARENT, 'parent'])(
+  it.each([NO_PARENT, 'parent'])(
     'promotes all direct children to %s and preserves later turns and file grants',
     async (parentMessageId) => {
       const scope = { user: 'owner', conversationId: uuidv4() };
@@ -155,14 +162,14 @@ describe('Message Operations', () => {
         file_ids: ['private', 'shared'],
       });
       const ancestors =
-        parentMessageId === Constants.NO_PARENT
+        parentMessageId === NO_PARENT
           ? []
           : [
               (
                 await Message.create({
                   ...scope,
                   messageId: parentMessageId,
-                  parentMessageId: Constants.NO_PARENT,
+                  parentMessageId: NO_PARENT,
                 })
               )._id,
             ];
@@ -233,7 +240,7 @@ describe('Message Operations', () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
     const rows = await Message.insertMany([
-      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+      { ...scope, messageId: 'root', parentMessageId: NO_PARENT },
       { ...scope, messageId: 'parent', parentMessageId: 'root' },
       { ...scope, messageId: 'private', parentMessageId: 'parent', playgroundOrigin: true },
       { ...scope, messageId: 'child', parentMessageId: 'private' },
@@ -258,7 +265,7 @@ describe('Message Operations', () => {
       const scope = { user: 'owner', conversationId: uuidv4() };
       await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
       const rows = await Message.insertMany([
-        { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+        { ...scope, messageId: 'root', parentMessageId: NO_PARENT },
         { ...scope, messageId: 'private', parentMessageId: 'root', playgroundOrigin: true },
         { ...scope, messageId: 'middle', parentMessageId: 'private' },
         { ...scope, messageId: 'child', parentMessageId: 'middle' },
@@ -315,7 +322,7 @@ describe('Message Operations', () => {
       endpoint: EModelEndpoint.agents,
     });
     const messageId = uuidv4();
-    await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    await Message.create({ ...scope, messageId, parentMessageId: NO_PARENT });
     await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
     const records = mongoose.connection.collection('messageDeletionJournal');
     expect(await records.findOne({ expiredAt })).toMatchObject({ done: true });
@@ -328,7 +335,7 @@ describe('Message Operations', () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
     const messageId = uuidv4();
-    await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    await Message.create({ ...scope, messageId, parentMessageId: NO_PARENT });
     await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
     const records = mongoose.connection.collection('messageDeletionJournal');
     expect(await records.findOne(scope)).not.toHaveProperty('expiredAt');
@@ -345,7 +352,7 @@ describe('Message Operations', () => {
     await tenantStorage.run({ tenantId: 'company' }, async () => {
       await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
       const messageId = uuidv4();
-      await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+      await Message.create({ ...scope, messageId, parentMessageId: NO_PARENT });
       await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
     });
     const deadline = await runAsSystem(() =>
@@ -364,7 +371,7 @@ describe('Message Operations', () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
     const messageId = uuidv4();
-    const row = await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    const row = await Message.create({ ...scope, messageId, parentMessageId: NO_PARENT });
     const share = await mongoose.models.SharedLink.create({
       ...scope,
       shareId: uuidv4(),
@@ -421,7 +428,7 @@ describe('Message Operations', () => {
     const first = await Message.create({
       ...scope,
       messageId: 'published',
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
     });
     await Message.create({ ...scope, messageId: 'unpublished', parentMessageId: 'published' });
     const shareId = uuidv4();
@@ -474,7 +481,7 @@ describe('Message Operations', () => {
     const root = await Message.create({
       ...scope,
       messageId: 'root',
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
       files: [{ file_id }],
     });
     const child = await Message.create({ ...scope, messageId: 'child', parentMessageId: 'root' });
@@ -502,7 +509,7 @@ describe('Message Operations', () => {
     const root = await Message.create({
       ...scope,
       messageId: 'root',
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
     });
     const child = await Message.create({ ...scope, messageId: 'child', parentMessageId: 'root' });
     const Share = mongoose.models.SharedLink;
@@ -521,7 +528,7 @@ describe('Message Operations', () => {
     await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'root' }, fence);
     expect(await Message.exists({ _id: root._id })).toBeNull();
     expect(await Message.findById(child._id)).toMatchObject({
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
     });
     expect(
       await mongoose.models.Conversation.exists({
@@ -538,7 +545,7 @@ describe('Message Operations', () => {
     [EModelEndpoint.openAI, 'after'],
   ] as const)('reconciles a %s reply saved %s child promotion', async (endpoint, order) => {
     const scope = { user: 'race-owner', conversationId: uuidv4() };
-    const target = { ...scope, messageId: uuidv4(), parentMessageId: String(Constants.NO_PARENT) };
+    const target = { ...scope, messageId: uuidv4(), parentMessageId: String(NO_PARENT) };
     await Message.create(target);
     const child = {
       ...scope,
@@ -573,7 +580,7 @@ describe('Message Operations', () => {
       await deletion;
     }
     expect(await Message.findOne({ ...scope, messageId: child.messageId })).toMatchObject({
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
       text: child.text,
     });
     expect(await Message.exists({ ...scope, messageId: target.messageId })).toBeNull();
@@ -586,7 +593,7 @@ describe('Message Operations', () => {
       _id: expect.any(String),
       ...scope,
       done: true,
-      parent: Constants.NO_PARENT,
+      parent: NO_PARENT,
       source: expect.anything(),
     });
   });
@@ -608,7 +615,7 @@ describe('Message Operations', () => {
           user,
           conversationId,
           messageId,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         });
         await deleteMessage({ user, conversationId, messageId });
       });
@@ -622,9 +629,9 @@ describe('Message Operations', () => {
   it('keeps a previously hidden branch private when promoting a root changes its depth', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     const [root, hidden, published] = await Message.create([
-      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT, text: 'remove' },
+      { ...scope, messageId: 'root', parentMessageId: NO_PARENT, text: 'remove' },
       { ...scope, messageId: 'hidden', parentMessageId: 'root', text: 'unpublished' },
-      { ...scope, messageId: 'published', parentMessageId: Constants.NO_PARENT, text: 'published' },
+      { ...scope, messageId: 'published', parentMessageId: NO_PARENT, text: 'published' },
     ]);
     const shareId = uuidv4();
     await mongoose.models.SharedLink.create({
@@ -647,7 +654,7 @@ describe('Message Operations', () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     const { deleteMessage } = createMessageMethods(mongoose);
     await Message.create([
-      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+      { ...scope, messageId: 'root', parentMessageId: NO_PARENT },
       { ...scope, messageId: 'checkpoint', parentMessageId: 'root', summary: 'Earlier context' },
       { ...scope, messageId: 'later', parentMessageId: 'checkpoint' },
       { ...scope, messageId: 'sibling', parentMessageId: 'root' },
@@ -704,7 +711,7 @@ describe('Message Operations', () => {
       const target = await Message.create({
         ...scope,
         messageId: 'selected',
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const row = {
         conversationId: scope.conversationId,
@@ -725,7 +732,7 @@ describe('Message Operations', () => {
         await expect(publish()).resolves.toBeNull();
         expect(await Message.exists({ ...scope, messageId: 'summary' })).toBeNull();
         const current = await mongoose.models.Conversation.findOne(scope);
-        row.parentMessageId = Constants.NO_PARENT;
+        row.parentMessageId = NO_PARENT;
         expect(await publish(current?.get('messageHistoryRevision'))).toBeTruthy();
       }
     },
@@ -738,7 +745,7 @@ describe('Message Operations', () => {
     await Message.create({
       ...scope,
       messageId,
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
       checkpointReservation: {
         token: 'crashed',
         scope: historyLeaseKey(scope.user, scope.conversationId),
@@ -752,7 +759,7 @@ describe('Message Operations', () => {
   it('revokes a delayed publication after validation and before its message write', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
-    await Message.create({ ...scope, messageId: 'earlier', parentMessageId: Constants.NO_PARENT });
+    await Message.create({ ...scope, messageId: 'earlier', parentMessageId: NO_PARENT });
     const methods = createMessageMethods(mongoose);
     const write = Message.collection.findOneAndUpdate.bind(Message.collection);
     const intercepted = jest
@@ -776,18 +783,23 @@ describe('Message Operations', () => {
     expect(await Message.countDocuments(scope)).toBe(0);
   });
 
-  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
-    'refuses deletion on %s before changing the message tree',
-    async (endpoint) => {
-      const scope = { user: 'owner', conversationId: uuidv4() };
-      await mongoose.models.Conversation.create({ ...scope, endpoint });
-      const row = await Message.create({ ...scope, messageId: 'protected' });
-      await expect(
-        createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'protected' }),
-      ).resolves.toBe('assistants_history_locked');
-      expect(await Message.exists({ _id: row._id })).toBeTruthy();
-    },
-  );
+  it.each([
+    { conversation: { endpoint: 'assistants', endpointType: EModelEndpoint.openAI } },
+    { conversation: { endpointType: 'azureAssistants' } },
+    { message: { endpoint: 'assistants' } },
+  ])('refuses deletion on archived history: %j', async ({ conversation, message }) => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({
+      ...scope,
+      endpoint: EModelEndpoint.openAI,
+      ...conversation,
+    });
+    const row = await Message.create({ ...scope, ...message, messageId: 'protected' });
+    await expect(
+      createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'protected' }),
+    ).resolves.toBe('assistants_history_locked');
+    expect(await Message.exists({ _id: row._id })).toBeTruthy();
+  });
 
   it.each([
     { agentEventActor: { checkpoint: { checkpointId: 'active' } } },
@@ -836,6 +848,16 @@ describe('Message Operations', () => {
       text: 'Hello, world!',
       user: 'user123',
     };
+  });
+
+  it('records terminal response failures and clears the flag when a tool call recovers', async () => {
+    const failure = { type: 'tool_call', tool_call: { output: 'Error processing tool: timeout' } };
+    const persist = (content: unknown[]) =>
+      saveMessage(mockCtx, { ...mockMessageData, isCreatedByUser: false, content });
+    expect((await persist([failure]))?.error).toBe(true);
+    expect((await persist([failure, { type: 'text', text: 'Recovered' }]))?.error).toBe(false);
+    expect((await persist([{ type: 'error', error: 'Generation failed' }]))?.error).toBe(true);
+    expect((await saveMessage(mockCtx, { ...mockMessageData, tokenCount: 1 }))?.error).toBe(true);
   });
 
   describe('stopped compaction response', () => {
@@ -967,7 +989,7 @@ describe('Message Operations', () => {
         const query = original(...args);
         const execute = query.exec.bind(query);
         query.exec = async () => {
-          if (inject && (args[0] as Record<string, unknown>)?.__v != null) {
+          if (inject && query.getFilter().__v != null) {
             inject = false;
             await updateToolCallResult({
               userId: 'user123',
@@ -1152,6 +1174,121 @@ describe('Message Operations', () => {
   });
 
   describe('saveMessage', () => {
+    describe('context updates and anchors', () => {
+      const updates = [
+        { key: 'artifacts', value: 'default' },
+        { key: 'project', value: null },
+      ];
+      const anchor = [{ key: 'memory', value: 'Likes tea.' }];
+      const readStored = async (messageId = 'msg123') =>
+        Message.findOne({ messageId }).select('+contextUpdates +contextAnchor').lean();
+
+      it('stores the entries passed as metadata on a user message, out of ordinary reads', async () => {
+        await saveMessage(
+          mockCtx,
+          { ...mockMessageData, isCreatedByUser: true },
+          { contextUpdates: updates },
+        );
+        expect((await readStored())?.contextUpdates).toEqual(updates);
+        expect(await Message.findOne({ messageId: 'msg123' }).lean()).not.toHaveProperty(
+          'contextUpdates',
+        );
+        const [plain] = await getMessages({ messageId: 'msg123' });
+        expect(plain).not.toHaveProperty('contextUpdates');
+        const [client] = await getMessages({ messageId: 'msg123' }, CLIENT_MESSAGE_SELECT);
+        expect(client).not.toHaveProperty('contextUpdates');
+        const [history] = await getMessages(
+          { messageId: 'msg123' },
+          '+contextUpdates +contextAnchor',
+        );
+        expect(history.contextUpdates).toEqual(updates);
+        /** The regenerate read names the hidden field in an inclusive projection. */
+        const [regenerated] = await getMessages(
+          { messageId: 'msg123' },
+          'messageId isCreatedByUser createdAt contextUpdates',
+        );
+        expect(regenerated.contextUpdates).toEqual(updates);
+        expect(regenerated).not.toHaveProperty('text');
+      });
+
+      it('ignores entries and anchors submitted as message fields', async () => {
+        const forged = { contextUpdates: updates, contextAnchor: anchor };
+        await saveMessage(mockCtx, {
+          ...mockMessageData,
+          isCreatedByUser: true,
+          ...forged,
+        } as never);
+        await updateMessage('user123', { messageId: 'msg123', ...forged });
+        await bulkSaveMessages([{ ...mockMessageData, messageId: 'bulk-1', ...forged }]);
+        for (const messageId of ['msg123', 'bulk-1']) {
+          const stored = await readStored(messageId);
+          expect(stored).toBeTruthy();
+          expect(stored).not.toHaveProperty('contextUpdates');
+          expect(stored).not.toHaveProperty('contextAnchor');
+        }
+      });
+
+      it('ignores dotted paths under contextUpdates and contextAnchor on saves, updates and imports', async () => {
+        await saveMessage(
+          mockCtx,
+          { ...mockMessageData, isCreatedByUser: true },
+          { contextUpdates: updates },
+        );
+        await setMessageContextAnchor({ user: 'user123', messageId: 'msg123', anchor });
+
+        const dotted = {
+          'contextUpdates.0.value': 'forged',
+          'contextAnchor.0.value': 'forged',
+        };
+        await saveMessage(mockCtx, {
+          ...mockMessageData,
+          isCreatedByUser: true,
+          ...dotted,
+        } as never);
+        await updateMessage('user123', { messageId: 'msg123', ...dotted });
+        await bulkSaveMessages([
+          { ...mockMessageData, messageId: 'bulk-dotted', ...dotted } as never,
+        ]);
+
+        const stored = await readStored('msg123');
+        expect(stored?.contextUpdates).toEqual(updates);
+        expect(stored?.contextAnchor).toEqual(anchor);
+        const imported = await readStored('bulk-dotted');
+        expect(imported).toBeTruthy();
+        expect(imported).not.toHaveProperty('contextUpdates');
+        expect(imported).not.toHaveProperty('contextAnchor');
+      });
+
+      it("stores a segment anchor once, on the owner's message only", async () => {
+        await saveMessage(mockCtx, { ...mockMessageData, isCreatedByUser: false });
+        await expect(
+          setMessageContextAnchor({ user: 'someone-else', messageId: 'msg123', anchor }),
+        ).resolves.toBe(false);
+        await expect(
+          setMessageContextAnchor({ user: 'user123', messageId: 'missing', anchor }),
+        ).resolves.toBe(false);
+        await expect(
+          setMessageContextAnchor({ user: 'user123', messageId: 'msg123', anchor }),
+        ).resolves.toBe(true);
+        await expect(
+          setMessageContextAnchor({
+            user: 'user123',
+            messageId: 'msg123',
+            anchor: [{ key: 'memory', value: 'Likes coffee.' }],
+          }),
+        ).resolves.toBe(true);
+        expect((await readStored())?.contextAnchor).toEqual(anchor);
+        const [plain] = await getMessages({ messageId: 'msg123' });
+        expect(plain).not.toHaveProperty('contextAnchor');
+        const [pinned] = await getMessages({ messageId: 'msg123' }, 'messageId contextAnchor');
+        expect(pinned).toEqual({
+          _id: expect.anything(),
+          messageId: 'msg123',
+          contextAnchor: anchor,
+        });
+      });
+    });
+
     describe('createdAtOnInsert', () => {
       const turnStartedAt = new Date('2026-01-02T03:04:05.678Z');
 
@@ -1188,6 +1325,103 @@ describe('Message Operations', () => {
         );
         const stored = await Message.findOne({ messageId: 'msg123' }).lean();
         expect(stored?.createdAt).toEqual(turnStartedAt);
+      });
+
+      it('orders materialized Chat input and reply after existing history in both readers', async () => {
+        const scope = { user: mockCtx.userId, conversationId: uuidv4() };
+        await mongoose.models.Conversation.create({ ...scope, endpoint: 'agents' });
+        const inputTime = new Date(Date.now() - 1000);
+        await saveMessage(
+          mockCtx,
+          { ...scope, messageId: 'old' },
+          {
+            createdAtOnInsert: new Date(0),
+          },
+        );
+        const publication = await createChatPublicationMethods(mongoose).reserveChatPublication(
+          scope.user,
+          scope.conversationId,
+          true,
+          1,
+        );
+        const [inputRow, replyRow] = publication!.messageRefs;
+        const input = await saveMessage(
+          mockCtx,
+          { ...scope, messageId: 'input', isCreatedByUser: true },
+          {
+            insertOnly: true,
+            chatPublicationRow: inputRow,
+            createdAtOnInsert: inputTime,
+          },
+        );
+        const reply = await saveMessage(
+          mockCtx,
+          {
+            ...scope,
+            messageId: 'reply',
+            parentMessageId: 'input',
+            isCreatedByUser: false,
+          },
+          { insertOnly: true, chatPublicationRow: replyRow },
+        );
+        expect(String(input?._id)).toBe(inputRow);
+        expect(String(reply?._id)).toBe(replyRow);
+        expect((await getMessages(scope)).map((row) => row.messageId)).toEqual([
+          'old',
+          'input',
+          'reply',
+        ]);
+        expect(input?.createdAt).toEqual(inputTime);
+        expect(reply?.createdAt?.getTime()).toBeGreaterThan(inputTime.getTime());
+        const { getMessagesByCursor } = createMessageMethods(mongoose);
+        const page = await getMessagesByCursor(scope, { limit: 2 });
+        expect(page.messages.map((row) => row.messageId)).toEqual(['reply', 'input']);
+        const rest = await getMessagesByCursor(scope, { limit: 2, cursor: page.nextCursor });
+        expect(rest.messages).toMatchObject([{ messageId: 'old', createdAt: new Date(0) }]);
+      });
+
+      it('keeps a consumed Chat reservation and its creation time immutable on retry', async () => {
+        const scope = { user: mockCtx.userId, conversationId: uuidv4() };
+        const publications = createChatPublicationMethods(mongoose);
+        const publication = await publications.reserveChatPublication(
+          scope.user,
+          scope.conversationId,
+          false,
+          0,
+        );
+        const [chatPublicationRow] = publication!.messageRefs;
+        const params = {
+          ...scope,
+          messageId: 'canonical',
+          text: 'original',
+          userSubmittedPaths: ['/text'],
+        };
+        const metadata = { insertOnly: true, chatPublicationRow, createdAtOnInsert: turnStartedAt };
+        const attempts = await Promise.all([
+          saveMessage(mockCtx, params, metadata),
+          saveMessage(mockCtx, params, metadata),
+        ]);
+        expect(attempts.filter(Boolean)).toHaveLength(1);
+        expect(attempts.find(Boolean)?.createdAt).toEqual(turnStartedAt);
+        const retry = { ...metadata, createdAtOnInsert: new Date('2027-01-01') };
+        expect(await saveMessage(mockCtx, { ...params, text: 'retry' }, retry)).toBeNull();
+        expect(await saveMessage(mockCtx, { ...params, messageId: 'different' }, retry)).toBeNull();
+        expect(await saveMessage({ userId: 'another-user' }, params, retry)).toBeNull();
+        expect(await Message.findById(chatPublicationRow).lean()).toMatchObject({
+          ...scope,
+          messageId: 'canonical',
+          text: 'original',
+          createdAt: turnStartedAt,
+        });
+        expect(
+          await publications.reconcileChatPublication(
+            scope.user,
+            scope.conversationId,
+            publication!,
+          ),
+        ).toBe(false);
+        expect(await saveMessage(mockCtx, params, retry)).toBeNull();
+        expect(await Message.countDocuments({ conversationId: scope.conversationId })).toBe(0);
       });
 
       it('applies on the insert-only writer', async () => {
@@ -1693,7 +1927,8 @@ describe('Message Operations', () => {
     });
 
     it('should throw an error for unauthenticated user', async () => {
-      mockCtx.userId = null as unknown as string;
+      // @ts-expect-error Exercise an unauthenticated request.
+      mockCtx.userId = null;
       await expect(saveMessage(mockCtx, mockMessageData)).rejects.toThrow('User not authenticated');
     });
 
@@ -3807,6 +4042,118 @@ describe('Message Operations', () => {
     });
   });
 
+  describe('saveMessage provider items', () => {
+    const providerItems = {
+      origin: 'digest',
+      items: [{ id: 'rs_1', encrypted_content: 'opaque' }],
+    };
+    const replay = {
+      anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+    };
+    const toolCall = { id: 'call_1', name: 'lookup', args: '{}' };
+    const response = (withItems = true) => ({
+      ...mockMessageData,
+      isCreatedByUser: false,
+      content: [
+        { type: 'think', think: 'plan', ...(withItems && { provider_replay: replay }) },
+        { type: 'tool_call', tool_call: withItems ? { ...toolCall, providerItems } : toolCall },
+      ],
+    });
+    const readStored = async () =>
+      Message.findOne({ messageId: 'msg123' }).select('+providerItems').lean();
+
+    it('moves provider items and signed reasoning out of content into a select:false field', async () => {
+      const returned = await saveMessage(mockCtx, response() as never);
+      expect(JSON.stringify(returned)).not.toContain('opaque');
+      expect(JSON.stringify(returned)).not.toContain('SIG_1');
+
+      const stored = await readStored();
+      expect(stored?.providerItems).toEqual({
+        'tool:1:call_1': providerItems,
+        'think:0': { hash: thinkReplayHash('plan'), replay },
+      });
+      expect(JSON.stringify(stored?.content)).not.toContain('opaque');
+      expect(JSON.stringify(stored?.content)).not.toContain('SIG_1');
+
+      for (const read of [
+        await Message.findOne({ messageId: 'msg123' }).lean(),
+        (await getMessages({ messageId: 'msg123' }))[0],
+        (await getMessages({ messageId: 'msg123' }, CLIENT_MESSAGE_SELECT))[0],
+      ]) {
+        expect(read).not.toHaveProperty('providerItems');
+        expect(JSON.stringify(read)).not.toContain('SIG_1');
+      }
+
+      const [history] = await getMessages({ messageId: 'msg123' }, '+providerItems');
+      expect(history.providerItems).toEqual(stored?.providerItems);
+
+      // Paused-then-resumed save preserves earlier keys when rebuilt content omits them,
+      // merges new keys within budget, and drops providerItems if accumulated size exceeds 2 MB.
+      await saveMessage(mockCtx, response(false) as never);
+      expect((await readStored())?.providerItems).toEqual(stored?.providerItems);
+
+      const next = { origin: 'digest', items: [{ id: 'rs_2', encrypted_content: 'opaque-2' }] };
+      await saveMessage(mockCtx, {
+        ...response(false),
+        content: [
+          ...response(false).content,
+          { type: 'tool_call', tool_call: { id: 'call_2', name: 'lookup', providerItems: next } },
+        ],
+      } as never);
+      expect((await readStored())?.providerItems).toEqual({
+        ...stored?.providerItems,
+        'tool:2:call_2': next,
+      });
+
+      const halfCap = 'x'.repeat(Math.floor(MAX_PROVIDER_ITEMS_CHARS * 0.6));
+      await saveMessage(mockCtx, {
+        ...response(false),
+        messageId: 'cap-merge',
+        content: [
+          { type: 'tool_call', tool_call: { id: 'call_a', providerItems: { d: halfCap } } },
+        ],
+      } as never);
+      await saveMessage(mockCtx, {
+        ...response(false),
+        messageId: 'cap-merge',
+        content: [
+          { type: 'tool_call', tool_call: { id: 'call_b', providerItems: { d: halfCap } } },
+        ],
+      } as never);
+      const capped = await Message.findOne({ messageId: 'cap-merge' })
+        .select('+providerItems')
+        .lean();
+      expect(capped).not.toHaveProperty('providerItems');
+    });
+
+    it('rejects provider items on user messages, user-submitted rows, updates, and bulk saves', async () => {
+      const forged = {
+        providerItems: { call_1: providerItems },
+        'providerItems.call_2': providerItems,
+      };
+      await saveMessage(mockCtx, { ...response(), isCreatedByUser: true, ...forged } as never);
+      await saveMessage(mockCtx, {
+        ...response(),
+        messageId: 'submitted-1',
+        isUserSubmitted: true,
+        ...forged,
+      } as never);
+      await updateMessage('user123', {
+        messageId: 'msg123',
+        content: response().content,
+        ...forged,
+      });
+      await bulkSaveMessages([{ ...response(), messageId: 'bulk-1', ...forged }]);
+      for (const messageId of ['msg123', 'submitted-1', 'bulk-1']) {
+        const stored = await Message.findOne({ messageId }).select('+providerItems').lean();
+        expect(stored).toBeTruthy();
+        expect(stored).not.toHaveProperty('providerItems');
+        expect(JSON.stringify(stored?.content)).not.toContain('SIG_1');
+        expect(JSON.stringify(stored?.content)).not.toContain('opaque');
+      }
+    });
+  });
+
   describe('CLIENT_MESSAGE_SELECT projection', () => {
     it('returns what started a turn to the client read and to no other', async () => {
       const conversationId = uuidv4();
@@ -3850,6 +4197,74 @@ describe('Message Operations', () => {
       }
       for (const message of wire(await getMessages(filter, 'text messageId'))) {
         expect(message).not.toHaveProperty('trigger');
+      }
+    });
+
+    it('keeps _id-only message reads pure inclusion when playground history witnessing is wired', async () => {
+      const conversationId = uuidv4();
+      const userId = 'docdb-proj-user';
+      const first = await Message.create({
+        messageId: 'docdb-msg-1',
+        conversationId,
+        user: userId,
+        isCreatedByUser: true,
+        sender: 'User',
+        text: 'full body that must not be over-fetched',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        playgroundEdge: 'pending-op',
+      });
+      const second = await Message.create({
+        messageId: 'docdb-msg-2',
+        conversationId,
+        user: userId,
+        isCreatedByUser: false,
+        sender: 'Agent',
+        text: 'second page body',
+        createdAt: new Date('2026-01-01T00:01:00.000Z'),
+      });
+      const wired = createMethods(mongoose);
+      const projections: Array<Record<string, number> | undefined> = [];
+      const originalFind = Message.collection.find.bind(Message.collection);
+      const findSpy = jest
+        .spyOn(Message.collection, 'find')
+        .mockImplementation((queryFilter, options) => {
+          projections.push(options?.projection);
+          return originalFind(queryFilter, options);
+        });
+      try {
+        const listed = await wired.getMessages({ conversationId, user: userId }, '_id');
+        const page1 = await wired.getMessagesByCursor(
+          { conversationId, user: userId },
+          { select: '_id', limit: 1 },
+        );
+        const page2 = await wired.getMessagesByCursor(
+          { conversationId, user: userId },
+          { select: '_id', limit: 1, cursor: page1.nextCursor },
+        );
+        const saved = await wired.saveConvo(
+          { userId },
+          { conversationId, endpoint: EModelEndpoint.agents, title: 'DocDB test' },
+        );
+
+        expect(listed).toEqual([{ _id: first._id }, { _id: second._id }]);
+        expect(page1.messages).toEqual([{ _id: second._id }]);
+        expect(page1.nextCursor).toBeTruthy();
+        expect(page2.messages).toEqual([{ _id: first._id }]);
+        expect(page2.nextCursor).toBeNull();
+        expect(saved).toMatchObject({ messages: [first._id, second._id] });
+      } finally {
+        findSpy.mockRestore();
+      }
+      expect(projections.length).toBeGreaterThanOrEqual(4);
+      for (const projection of projections) {
+        expect(projection).toBeDefined();
+        expect(Object.values(projection!)).not.toContain(0);
+        expect(projection).toMatchObject({
+          _id: 1,
+          playgroundEdge: 1,
+          playgroundTurn: 1,
+          playgroundSequence: 1,
+        });
       }
     });
 
@@ -4067,6 +4482,36 @@ describe('Message Operations', () => {
       expect(messages).toHaveLength(2);
       expect(messages[0].text).toBe('First message');
       expect(messages[1].text).toBe('Second message');
+    });
+
+    it('loads a history longer than the default first batch in one round trip', async () => {
+      /* The driver's first batch holds 101 rows, so every chat longer than that cost an
+         extra getMore round trip even though the whole history is always read. */
+      const conversationId = uuidv4();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Message.collection.insertMany(
+        Array.from({ length: 150 }, (_, i) => ({
+          messageId: uuidv4(),
+          conversationId,
+          user: 'user123',
+          text: `Message ${i}`,
+          isCreatedByUser: i % 2 === 0,
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+
+      await db.command({ profile: 2 });
+      const messages = await getMessages({ conversationId, user: 'user123' });
+      await db.command({ profile: 0 });
+      const getMores = await db
+        .collection('system.profile')
+        .countDocuments({ ns: `${db.databaseName}.messages`, op: 'getmore' });
+      await db.collection('system.profile').drop();
+
+      expect(messages).toHaveLength(150);
+      expect(getMores).toBe(0);
     });
   });
 
@@ -4912,7 +5357,7 @@ describe('Message Operations', () => {
           isCreatedByUser: false,
           createdAt: new Date(`2026-08-20T10:0${index}:00.000Z`),
           updatedAt: new Date(`2026-08-20T10:0${index}:00.000Z`),
-          subagentTask: { attemptKey: taskId, status: 'completed' },
+          subagentTask: { attemptKey: taskId, status: 'completed' as const },
         })),
         ...Array.from({ length: 9 }, (_, index) => ({
           user: 'user123',
@@ -4921,7 +5366,7 @@ describe('Message Operations', () => {
           isCreatedByUser: false,
           createdAt: new Date(`2026-08-21T10:${String(index).padStart(2, '0')}:00.000Z`),
           updatedAt: new Date(`2026-08-21T10:${String(index).padStart(2, '0')}:00.000Z`),
-          subagentTask: { attemptKey: `busy-${index}`, status: 'completed' },
+          subagentTask: { attemptKey: `busy-${index}`, status: 'completed' as const },
         })),
       ]);
 
@@ -5647,38 +6092,38 @@ describe('Message Operations', () => {
       conversationId,
       user,
       pageSize = 25,
-      cursor = null as string | null,
+      cursor = null,
       sortBy = 'createdAt',
       sortDirection = 'desc',
     }: {
       conversationId: string;
       user: string;
       pageSize?: number;
-      cursor?: string | null;
+      cursor?: string | Date | null;
       sortBy?: string;
       sortDirection?: string;
     }) => {
       const sortOrder = sortDirection === 'asc' ? 1 : -1;
-      const sortField = ['createdAt', 'updatedAt'].includes(sortBy) ? sortBy : 'createdAt';
+      const sortField = sortBy === 'updatedAt' ? 'updatedAt' : 'createdAt';
       const cursorOperator = sortDirection === 'asc' ? '$gt' : '$lt';
 
       const filter: Record<string, unknown> = { conversationId, user };
       if (cursor) {
-        filter[sortField] = { [cursorOperator]: new Date(cursor) };
+        filter[sortField] = {
+          [cursorOperator]: cursor instanceof Date ? cursor : new Date(cursor),
+        };
       }
 
       const messages = await Message.find(filter)
         .sort({ [sortField]: sortOrder })
         .limit(pageSize + 1)
-        .lean();
+        .lean<Array<IMessage & { createdAt: Date; updatedAt: Date }>>();
 
-      let nextCursor: string | null = null;
+      let nextCursor: Date | null = null;
       if (messages.length > pageSize) {
         messages.pop(); // Remove extra item used to detect next page
         // Create cursor from the last RETURNED item (not the popped one)
-        nextCursor = (messages[messages.length - 1] as Record<string, unknown>)[
-          sortField
-        ] as string;
+        nextCursor = messages[messages.length - 1][sortField];
       }
 
       return { messages, nextCursor };
@@ -5904,7 +6349,7 @@ describe('Message Operations', () => {
       }
 
       // Fetch with pageSize 1
-      let cursor: string | null = null;
+      let cursor: Date | null = null;
       const allMessages: unknown[] = [];
 
       for (let page = 0; page < 5; page++) {
@@ -6058,7 +6503,7 @@ describe('Message Operations', () => {
         user: 'user123',
         conversationId,
         messageId: `${taskId}:user`,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
         sender: 'User',
         text: 'Do the work',
         endpoint: 'agents',
@@ -6205,7 +6650,7 @@ describe('Message Operations', () => {
             tenantId,
             conversationId,
             messageId: `${taskId}:user`,
-            parentMessageId: Constants.NO_PARENT,
+            parentMessageId: NO_PARENT,
             sender: 'User',
             text: 'Do the tenant work',
             endpoint: 'agents',
@@ -6363,7 +6808,7 @@ describe('Message Operations', () => {
         user: 'user123',
         conversationId: ordinaryConversationId,
         messageId: 'ordinary-task:user',
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
         sender: 'User',
         text: 'An ordinary message with a colliding id.',
         endpoint: 'agents',

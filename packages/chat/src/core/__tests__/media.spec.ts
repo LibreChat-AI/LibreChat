@@ -7,8 +7,10 @@ import {
   stripSandboxScheme,
   buildConversationFilesIndex,
   buildConversationFilesByName,
+  findAttachmentByPath,
   resolveInlineMedia,
   toAbsoluteFilePath,
+  toAbsoluteLinkPath,
 } from '../media';
 import { attachmentIdentity } from '../attachments';
 
@@ -155,6 +157,41 @@ describe('resolveInlineMedia', () => {
   });
 });
 
+describe('findAttachmentByPath', () => {
+  const file = attachment({
+    filename: 'chart.png',
+    filepath: '/images/u1/chart.png',
+    width: 800,
+    height: 450,
+  } as Partial<TAttachment>);
+  const byName = buildAttachmentsByName([file]);
+
+  it('matches an explicit server path to the exact stored attachment', () => {
+    expect(findAttachmentByPath('/images/u1/chart.png', byName, '')).toBe(file);
+    expect(
+      findAttachmentByPath('/images/u1/chart.png', byName, 'https://chat.example.com/sub'),
+    ).toBe(file);
+    expect(
+      findAttachmentByPath(
+        'https://chat.example.com/sub/images/u1/chart.png',
+        byName,
+        'https://chat.example.com/sub',
+      ),
+    ).toBe(file);
+  });
+
+  it('does not match a different path that merely shares the same basename', () => {
+    expect(findAttachmentByPath('/images/other/chart.png', byName, '')).toBeUndefined();
+    expect(findAttachmentByPath('https://cdn.example.com/chart.png', byName, '')).toBeUndefined();
+  });
+
+  it('returns undefined when source or map is empty', () => {
+    expect(findAttachmentByPath(undefined, byName, '')).toBeUndefined();
+    expect(findAttachmentByPath('/images/u1/chart.png', undefined, '')).toBeUndefined();
+    expect(findAttachmentByPath('/images/u1/chart.png', new Map(), '')).toBeUndefined();
+  });
+});
+
 describe('attachmentIdentity', () => {
   it('prefers file_id over filepath', () => {
     expect(attachmentIdentity(attachment({ file_id: 'f1' } as Partial<TAttachment>))).toBe('f1');
@@ -218,6 +255,9 @@ describe('toAbsoluteFilePath', () => {
   it.each([
     ['a code-execution download', '/api/files/code/download/sess/abc/5_dti.png'],
     ['a share route', '/api/share/abc/img.png'],
+    ['a project-shared chat file', '/api/projects/proj-1/chats/chat-1/files/file-1'],
+    ['an artifact file', '/api/artifacts/art-1/versions/1/files/chart.png'],
+    ['a skill file', '/api/skills/abc/files/img.png'],
     ['an uploaded image', '/images/user/pic.png'],
   ])('prefixes the API base onto %s', (_label, path) => {
     // Without this every generated chart 404s against the origin root on a
@@ -230,22 +270,34 @@ describe('toAbsoluteFilePath', () => {
     ['a data URI', 'data:image/png;base64,AAAA'],
     ['a bare relative name', '5_dti.png'],
     ['an unserved root path', '/static/a.png'],
+    ['another app API path', '/api/ping'],
     ['an empty path', ''],
   ])('leaves %s alone', (_label, path) => {
     expect(toAbsoluteFilePath(path, base)).toBe(path);
   });
 
-  it('serves exactly the paths resolution declines to look up', () => {
-    // Both read SERVED_PATH_PATTERN. If they ever disagree, an explicitly
-    // addressed file either loses its base URL or gets swapped for another
-    // attachment sharing its basename.
-    for (const path of ['/images/user/a.png', '/api/files/x/a.png']) {
-      expect(toAbsoluteFilePath(path, base)).toBe(`${base}${path}`);
+  it.each([
+    '/librechat/images/chart.png',
+    '/librechat/api/files/code/download/a/b?route=x',
+    '/librechat/api/projects/proj-1/chats/chat-1/files/file-1',
+  ])('uses the backend origin for %s without duplicating the prefix', (path) => {
+    expect(toAbsoluteFilePath(path, base)).toBe(`https://chat.example.com${path}`);
+  });
+
+  it.each(['/api/chat', '/images/chat'])('resolves a stored path just once under %s', (prefix) => {
+    const path = '/images/user/pic.png?v=2';
+    expect(toAbsoluteFilePath(path, prefix)).toBe(`${prefix}${path}`);
+    expect(toAbsoluteFilePath(`${prefix}${path}`, prefix)).toBe(`${prefix}${path}`);
+  });
+
+  it.each(['/images/user/a.png', '/api/files/x/a.png', '/api/other/a.png'])(
+    'does not replace %s with an attachment sharing its basename',
+    (path) => {
       expect(
         resolveInlineMedia(path, buildAttachmentsByName([attachment({ filename: 'a.png' })])),
       ).toBeUndefined();
-    }
-  });
+    },
+  );
 });
 
 describe('attachmentRenderKey', () => {
@@ -535,4 +587,42 @@ describe('stripSandboxScheme', () => {
   ])('ignores non-sandbox URL %s', (url) => {
     expect(stripSandboxScheme(url)).toBeUndefined();
   });
+});
+
+describe('toAbsoluteLinkPath', () => {
+  const base = 'https://chat.example.com/sub';
+
+  it.each([
+    '/a/art-1',
+    '/c/new',
+    '/login?x=1',
+    '/share/abc',
+    '/images/u/a.png',
+    '/api/files/download/u/f',
+  ])('prefixes the base onto %s', (path) => {
+    expect(toAbsoluteLinkPath(path, base)).toBe(`${base}${path}`);
+  });
+
+  it.each(['/cookbook/c/new', '/api/ping', 'https://example.com/c/new', 'c/new', ''])(
+    'leaves %s alone',
+    (path) => {
+      expect(toAbsoluteLinkPath(path, base)).toBe(path);
+    },
+  );
+
+  it('leaves app pages unchanged when the app is served from the root', () => {
+    expect(toAbsoluteLinkPath('/c/new', '')).toBe('/c/new');
+  });
+
+  it.each([
+    ['/login', '/login', '/login/login'],
+    ['/forgot-password', '/forgot-password', '/forgot-password/forgot-password'],
+    ['/c/new', '/c', '/c/c/new'],
+  ])(
+    'prefixes %s once when the base path %s collides with an app route',
+    (path, prefix, expected) => {
+      expect(toAbsoluteLinkPath(path, prefix)).toBe(expected);
+      expect(toAbsoluteLinkPath(expected, prefix)).toBe(expected);
+    },
+  );
 });

@@ -88,7 +88,7 @@ test.describe('MCP server description tooltips and wrapping', () => {
 
     await stubMcpServers(page);
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-    await openPanel(page, 'mcp-builder', 'MCP Settings');
+    await openPanel(page, 'mcp-builder', 'MCP Servers');
 
     const longDesc = page.getByText(LONG_DESC, { exact: true }).first();
     const shortDesc = page.getByText(SHORT_DESC, { exact: true }).first();
@@ -110,7 +110,9 @@ test.describe('MCP server description tooltips and wrapping', () => {
 
     await page.keyboard.press('Tab');
     await longDesc.focus();
-    await expect(page.getByRole('tooltip')).toHaveText(LONG_DESC, { timeout: 5000 });
+    await expect(page.locator('[role="tooltip"]:not([inert])')).toHaveText(LONG_DESC, {
+      timeout: 5000,
+    });
     await page.keyboard.press('Escape');
     await expect(page.getByRole('tooltip')).toHaveCount(0, { timeout: 5000 });
   });
@@ -122,7 +124,7 @@ test.describe('MCP server description tooltips and wrapping', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await stubMcpServers(page);
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-    await openPanel(page, 'mcp-builder', 'MCP Settings');
+    await openPanel(page, 'mcp-builder', 'MCP Servers');
 
     const longDesc = page.getByText(LONG_DESC, { exact: true }).first();
     const shortDesc = page.getByText(SHORT_DESC, { exact: true }).first();

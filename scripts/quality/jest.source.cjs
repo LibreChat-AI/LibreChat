@@ -4,6 +4,7 @@
 // `rootDir` and this file's own requires resolve relative to `process.cwd()` at load time.
 const fs = require('fs');
 const path = require('path');
+const babel = require('./babel.cjs');
 
 const ROOT = process.cwd();
 const API = path.join(ROOT, 'api');
@@ -68,27 +69,9 @@ module.exports = {
     '^@librechat/api/telemetry$': path.join(SRC, 'telemetry.ts'),
     '^@librechat/api/credentials$': path.join(SRC, 'credentials.ts'),
   },
-  // packages/api/src compiles to loose CommonJS: plain `exports.x = x` assignments, as in the
-  // built dist bundle. Babel's default output defines re-exports as non-configurable getters,
-  // which `jest.spyOn` cannot replace and an import cycle can read before they are set.
-  // `modules: false` would leave `import()` for Node, which Jest rejects without
-  // `--experimental-vm-modules`, so the dynamic-import plugin transforms it. Both plugins are
-  // dependencies of @babel/preset-env and resolve from the measured checkout like the presets.
-  // The resolver's mirror of packages/api/src compiles the same way.
+  // Use the same source-level instrumentation as the native Change Quality pass.
   transform: {
-    [`^(${escapeRegExp(SRC)}|${escapeRegExp(MIRROR)})/.+\\.[cm]?[jt]sx?$`]: [
-      'babel-jest',
-      {
-        presets: [
-          ['@babel/preset-env', { targets: { node: 'current' }, modules: false }],
-          '@babel/preset-typescript',
-        ],
-        plugins: [
-          '@babel/plugin-transform-dynamic-import',
-          ['@babel/plugin-transform-modules-commonjs', { loose: true }],
-        ],
-      },
-    ],
+    [`^(${escapeRegExp(SRC)}|${escapeRegExp(MIRROR)})/.+\\.[cm]?[jt]sx?$`]: ['babel-jest', babel],
     ...base.transform,
   },
   coveragePathIgnorePatterns: ['/node_modules/'],

@@ -2,10 +2,19 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { render } from '@testing-library/react';
-import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
+import { render, screen } from '@testing-library/react';
+import {
+  Tools,
+  Constants,
+  ContentTypes,
+  ToolCallTypes,
+  actionDelimiter,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
+} from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import { extendPartRenderers, partRenderers } from '../partRenderers';
+import { initEnglish } from '../../__fixtures__/i18n';
 import { Part } from '../Part';
 
 function mockStub(testId: string) {
@@ -119,7 +128,88 @@ const agentCall = (name: string, args = '{}') =>
     [ContentTypes.TOOL_CALL]: { id: 'call_1', name, args, output: 'done', progress: 1 },
   });
 
-const assistantsCall = (toolCall: Record<string, unknown>) =>
+describe('workspace quarantine', () => {
+  beforeAll(initEnglish);
+
+  const output = `Error: ${WORKSPACE_QUARANTINED_NOTICE}\n Please fix your mistakes.`;
+  const tool = (fields: Record<string, unknown>) =>
+    asPart({
+      type: ContentTypes.TOOL_CALL,
+      [ContentTypes.TOOL_CALL]: { name: 'edit_file', args: '{}', output, ...fields },
+    });
+
+  it('explains the quarantine without an action or the raw code', () => {
+    render(
+      <Part part={tool({})} isSubmitting={false} showCursor={false} isCreatedByUser={false} />,
+    );
+
+    expect(
+      screen.getByText(/The workspace is locked because an earlier operation/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Leave the original worktree as it is/)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText(/WORKSPACE_QUARANTINED/)).not.toBeInTheDocument();
+  });
+
+  it('explains an interrupted change once, in the same place', () => {
+    render(
+      <Part
+        part={tool({
+          output: `Error: ${WORKSPACE_INTERRUPTED_NOTICE}\n Please fix your mistakes.`,
+        })}
+        isSubmitting={false}
+        showCursor={false}
+        isCreatedByUser={false}
+      />,
+    );
+
+    expect(screen.getByText(/interrupted when its machine restarted/)).toBeInTheDocument();
+    expect(screen.queryByText(/WORKSPACE_INTERRUPTED/)).not.toBeInTheDocument();
+  });
+
+  it('explains a notice a background run persisted in its failure envelope', () => {
+    render(
+      <Part
+        part={tool({
+          name: 'bash_tool',
+          output: `Error: [bash_tool] tool call failed: ${WORKSPACE_INTERRUPTED_NOTICE}`,
+        })}
+        isSubmitting={false}
+        showCursor={false}
+        isCreatedByUser={false}
+      />,
+    );
+
+    expect(screen.getByText(/interrupted when its machine restarted/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['an MCP tool', `echo${Constants.mcp_delimiter}server`],
+    ['an action', `echo${actionDelimiter}example.com`],
+  ])('ignores the complete envelope from %s', (_case, name) => {
+    render(
+      <Part
+        part={tool({ name })}
+        isSubmitting={false}
+        showCursor={false}
+        isCreatedByUser={false}
+      />,
+    );
+
+    expect(screen.queryByText(/The workspace is locked/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [{ output: 'stdout: WORKSPACE_QUARANTINED' }, 'file-authoring-call'],
+    [{ output: WORKSPACE_QUARANTINED_NOTICE }, 'file-authoring-call'],
+    [{ runStepStatus: 'cancelled' }, 'file-authoring-call'],
+    [{ clientToolCall: true }, 'tool-call'],
+  ])('keeps the ordinary tool card for %j', (fields, card) => {
+    expect(drawn(tool(fields))).toBe(card);
+  });
+});
+
+const historicalCall = (toolCall: Record<string, unknown>) =>
   asPart({ type: ContentTypes.TOOL_CALL, [ContentTypes.TOOL_CALL]: { progress: 1, ...toolCall } });
 
 const INHERITED = ['constructor', '__proto__', 'toString', 'hasOwnProperty'];
@@ -164,17 +254,17 @@ const PART_TYPES: [string, TMessageContentParts, string | null][] = [
   ],
   [
     'code interpreter call',
-    assistantsCall({
+    historicalCall({
       type: ToolCallTypes.CODE_INTERPRETER,
       [ToolCallTypes.CODE_INTERPRETER]: { input: '', outputs: [] },
     }),
     'code-analyze',
   ],
-  ['retrieval call', assistantsCall({ type: ToolCallTypes.RETRIEVAL }), 'retrieval-call'],
-  ['file search call', assistantsCall({ type: ToolCallTypes.FILE_SEARCH }), 'retrieval-call'],
+  ['retrieval call', historicalCall({ type: ToolCallTypes.RETRIEVAL }), 'retrieval-call'],
+  ['file search call', historicalCall({ type: ToolCallTypes.FILE_SEARCH }), 'retrieval-call'],
   [
     'image function call',
-    assistantsCall({
+    historicalCall({
       type: ToolCallTypes.FUNCTION,
       function: { name: 'dalle', arguments: '{}', output: 'ok' },
     }),
@@ -182,7 +272,7 @@ const PART_TYPES: [string, TMessageContentParts, string | null][] = [
   ],
   [
     'function call',
-    assistantsCall({
+    historicalCall({
       type: ToolCallTypes.FUNCTION,
       function: { name: 'lookup', arguments: '{}', output: 'ok' },
     }),

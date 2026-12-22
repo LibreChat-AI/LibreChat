@@ -9,7 +9,7 @@ import {
   PermissionTypes,
   normalizeServerName,
 } from 'librechat-data-provider';
-import type { Model, ClientSession, RootFilterQuery } from 'mongoose';
+import type { Model, ClientSession, QueryFilter } from 'mongoose';
 import type {
   IRole,
   IUser,
@@ -114,6 +114,8 @@ interface AgentProjection {
   _id: Types.ObjectId;
   id: string;
   mcpServerNames?: string[];
+  mcpServerGrants?: IAgent['mcpServerGrants'];
+  author?: Types.ObjectId;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -1235,6 +1237,8 @@ export function createMCPAuthorityMethods(
           id: 1,
           createdAt: 1,
           updatedAt: 1,
+          author: 1,
+          mcpServerGrants: 1,
           mcpServerNames: {
             $filter: {
               input: { $ifNull: ['$mcpServerNames', []] },
@@ -1293,6 +1297,35 @@ export function createMCPAuthorityMethods(
       MAX_MCP_AUTHORITY_AGENTS,
       'Selected MCP Agent linkage',
     );
+    const authors = [
+      ...new Set(
+        agents
+          .map((agent) => agent.author?.toHexString())
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const authorUsers =
+      authors.length > 0
+        ? await pinAuthoritativeRead(
+            User.find({
+              _id: { $in: authors.map((id) => new Types.ObjectId(id)) },
+              ...tenantScope,
+            }).select('_id role idOnTheSource'),
+            session,
+          ).lean<Array<Pick<UserProjection, '_id' | 'role' | 'idOnTheSource'>>>()
+        : [];
+    const authorMembers = authorUsers.map(
+      (author) => author.idOnTheSource || author._id.toHexString(),
+    );
+    const authorGroups =
+      authorMembers.length > 0
+        ? await pinAuthoritativeRead(
+            Group.find({ memberIds: { $in: authorMembers }, ...tenantScope }).select(
+              '_id memberIds',
+            ),
+            session,
+          ).lean<Array<{ _id: Types.ObjectId; memberIds: string[] }>>()
+        : [];
     const credentialCount = await pinAuthoritativeRead(credentialCountQuery, session);
     const credentials = await pinAuthoritativeRead(credentialQuery, session).lean<
       PluginAuthProjection[]
@@ -1312,12 +1345,33 @@ export function createMCPAuthorityMethods(
       'Selected MCP OAuth grants',
     );
 
+    const userSlots = principalClauses([...slots, { principalType: PrincipalType.PUBLIC }]);
+    const matchesSlot = (
+      entry: AclProjection,
+      candidates: ReturnType<typeof principalClauses>,
+    ): boolean =>
+      candidates.some((slot) => {
+        if (slot.principalType !== entry.principalType) return false;
+        if (slot.principalId == null) return true;
+        if (typeof slot.principalId === 'object' && '$in' in slot.principalId) {
+          return slot.principalId.$in.some((id) => String(id) === String(entry.principalId));
+        }
+        return String(slot.principalId) === String(entry.principalId);
+      });
     const serverIds = servers.map((server) => server._id);
     const agentIds = agents.map((agent) => agent._id);
     let aclEntries: AclProjection[] = [];
     if (serverIds.length > 0 || agentIds.length > 0) {
       const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
       const principals = principalClauses([
+        ...authorUsers.flatMap((author) => [
+          { principalType: PrincipalType.USER, principalId: author._id },
+          ...(author.role ? [{ principalType: PrincipalType.ROLE, principalId: author.role }] : []),
+        ]),
+        ...authorGroups.map((group) => ({
+          principalType: PrincipalType.GROUP,
+          principalId: group._id,
+        })),
         { principalType: PrincipalType.USER, principalId: new Types.ObjectId(userId) },
         { principalType: PrincipalType.ROLE, principalId: roleName },
         { principalType: PrincipalType.PUBLIC },
@@ -1326,7 +1380,7 @@ export function createMCPAuthorityMethods(
           principalId: group._id,
         })),
       ]);
-      const resources: RootFilterQuery<IAclEntry>[] = [];
+      const resources: QueryFilter<IAclEntry>[] = [];
       if (serverIds.length > 0) {
         resources.push({ resourceType: ResourceType.MCPSERVER, resourceId: { $in: serverIds } });
       }
@@ -1367,6 +1421,7 @@ export function createMCPAuthorityMethods(
       appendIndexValue(serversByNormalizedName, server.normalizedServerName, server);
     }
     const selectedServerNameSet = new Set(selectedServerNames);
+    const serverByName = new Map(servers.map((server) => [server.serverName, server]));
     const agentsByServerName = new Map<string, AgentProjection[]>();
     for (const agent of agents) {
       if (
@@ -1377,7 +1432,16 @@ export function createMCPAuthorityMethods(
         reject('proof_unavailable', 'MCP Agent linkage proof is malformed');
       }
       const selectedLinks = new Set(
-        (agent.mcpServerNames ?? []).filter((serverName) => selectedServerNameSet.has(serverName)),
+        (agent.mcpServerNames ?? []).filter(
+          (name) =>
+            selectedServerNameSet.has(name) &&
+            (agent.mcpServerGrants ?? []).some(
+              (grant) =>
+                grant.name === name &&
+                grant.source === 'user' &&
+                grant.dbId === serverByName.get(name)?._id.toHexString(),
+            ),
+        ),
       );
       for (const serverName of selectedLinks) {
         appendIndexValue(agentsByServerName, serverName, agent);
@@ -1533,8 +1597,30 @@ export function createMCPAuthorityMethods(
       const linkedAgentIds = linkedAgents.map((agent) => agent._id.toHexString());
       const directAcl = databaseId ? (directAclByServerId.get(databaseId) ?? []) : [];
       const agentAcl = linkedAgentIds.flatMap((id) => agentAclByAgentId.get(id) ?? []);
-      const directAccess = directAcl.some((entry) => isActiveViewAcl(entry, now));
-      const agentAccess = agentAcl.some((entry) => isActiveViewAcl(entry, now));
+      const directAccess = directAcl.some(
+        (entry) => isActiveViewAcl(entry, now) && matchesSlot(entry, userSlots),
+      );
+      const agentAccess = linkedAgents.some((agent) => {
+        const author = authorUsers.find((row) => row._id.equals(agent.author));
+        if (!author) return false;
+        const member = author.idOnTheSource || author._id.toHexString();
+        const groups = authorGroups.filter((group) => group.memberIds.includes(member));
+        const authorSlots = principalClauses([
+          { principalType: PrincipalType.USER, principalId: author._id },
+          ...(author.role ? [{ principalType: PrincipalType.ROLE, principalId: author.role }] : []),
+          { principalType: PrincipalType.PUBLIC },
+          ...groups.map((group) => ({
+            principalType: PrincipalType.GROUP,
+            principalId: group._id,
+          })),
+        ]);
+        return (
+          (agentAclByAgentId.get(agent._id.toHexString()) ?? []).some(
+            (entry) => isActiveViewAcl(entry, now) && matchesSlot(entry, userSlots),
+          ) &&
+          directAcl.some((entry) => isActiveViewAcl(entry, now) && matchesSlot(entry, authorSlots))
+        );
+      });
       if (target.source === 'database' && !directAccess && !agentAccess) {
         reject('access_revoked', 'Selected MCP server access is not current', target.serverName);
       }
@@ -1543,6 +1629,8 @@ export function createMCPAuthorityMethods(
           id: agent._id.toHexString(),
           agentId: agent.id,
           serverNames: [...(agent.mcpServerNames ?? [])].sort(),
+          grants: agent.mcpServerGrants ?? [],
+          author: agent.author?.toHexString(),
           createdAt: agent.createdAt ?? null,
           updatedAt: agent.updatedAt ?? null,
         })),

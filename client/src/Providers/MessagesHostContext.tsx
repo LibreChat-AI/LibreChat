@@ -19,7 +19,7 @@ import type {
   ForkConversation,
   MessageAudioProps,
 } from '@librechat/chat/react';
-import type { Assistant, TMessage } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
 import {
   hasCopyableText,
   useNavigateToConvo,
@@ -39,13 +39,14 @@ import { FLAT_THREAD } from '~/components/Chat/Messages/Thread/flag';
 import DeleteDialog from '~/components/Chat/Messages/DeleteDialog';
 import MessageAudio from '~/components/Chat/Messages/MessageAudio';
 import MessageUsage from '~/components/Chat/Input/TokenUsage/Turn';
-import { useAssistantsMapContext } from './AssistantsMapContext';
 import { useFileMapContext } from '~/Providers/FileMapContext';
 import { useScreenshot } from '~/hooks/ScreenshotContext';
 import { useAgentsMapContext } from './AgentsMapContext';
+import { getSessionPrincipal } from '~/utils/session';
 import useClockFormat from '~/hooks/useClockFormat';
 import { autoScrollAtom } from '~/store/autoScroll';
 import { useShareContext } from './ShareContext';
+import { enqueue } from '~/utils/queue';
 import store from '~/store';
 
 function useAppForkPreferences(): ForkPreferences {
@@ -130,17 +131,20 @@ function useAppConversationMessages(
   return useCachedMessages(conversationId ?? '').data;
 }
 
-function useAppAssistant(
-  endpoint: string | null | undefined,
-  model: string | null | undefined,
-): Assistant | undefined {
-  const map = useAssistantsMapContext();
-  return map?.[endpoint ?? '']?.[model ?? ''];
-}
-
 function useAppMessageFeedback(conversationId: string, messageId: string): MessageFeedbackWrite {
-  const { mutate } = useUpdateFeedbackMutation(conversationId, messageId);
-  return mutate;
+  const { mutateAsync } = useUpdateFeedbackMutation(conversationId, messageId);
+  return useCallback<MessageFeedbackWrite>(
+    (payload, events) => {
+      const owner = getSessionPrincipal();
+      void enqueue(`feedback:${owner}:${conversationId}:${messageId}`, () => {
+        if (owner == null || owner !== getSessionPrincipal()) {
+          throw new Error('Feedback cancelled after account change');
+        }
+        return mutateAsync(payload);
+      }).then(events.onSuccess, events.onError);
+    },
+    [conversationId, messageId, mutateAsync],
+  );
 }
 
 function useAppHasPendingTurn(conversationId: string): boolean {
@@ -177,7 +181,6 @@ export const appMessagesHost: MessagesHost = {
   useHasPendingTurn: useAppHasPendingTurn,
   useConversationMessages: useAppConversationMessages,
   useIsCompactionCovered,
-  useAssistant: useAppAssistant,
   useGetAddedConvo,
   useStreamedAttachments,
   useMessageFeedback: useAppMessageFeedback,

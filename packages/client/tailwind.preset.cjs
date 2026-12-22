@@ -3,7 +3,7 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
-        'theme-ui': ['var(--theme-font-family, Inter, sans-serif)'],
+        'theme-ui': ["var(--theme-font-family, Inter, 'Inter Fallback', sans-serif)"],
         /** A dialog title's family, the display family unless a theme names its own. */
         'theme-dialog-title': [
           'var(--theme-dialog-title-font-family, var(--theme-display-font-family, inherit))',
@@ -34,7 +34,7 @@ module.exports = {
         'theme-field-lg': 'max(var(--theme-field-height-lg, 3rem), var(--lc-field-floor, 0px))',
         /** The sign-in form's floating-label field, held at the same floor, and submit button. */
         'theme-auth-field':
-          'max(var(--theme-auth-field-height, 2.75rem), var(--lc-field-floor, 0px))',
+          'max(var(--theme-auth-field-height, 3.25rem), var(--lc-field-floor, 0px))',
         'theme-auth-button': 'var(--theme-auth-button-height, 3rem)',
         'theme-auth-action': 'var(--theme-auth-action-height, 2.5rem)',
         /** WCAG 2.5.8's 24px target minimum, fixed so a theme can draw controls larger, never
@@ -95,7 +95,7 @@ module.exports = {
          *  target and never over the stock 2.25rem the field's end padding reserves: the password
          *  field's reveal and copy buttons. */
         'theme-auth-field-action':
-          'clamp(24px, calc(var(--theme-auth-field-height, 2.75rem) - 0.5rem), 2.25rem)',
+          'clamp(24px, calc(var(--theme-auth-field-height, 3.25rem) - 0.5rem), 2.25rem)',
         /** A theme-sized control's inline padding and gap, falling back to the shared spacing it
          *  read before, for a stylesheet that predates the roles. */
         'theme-button-x': 'var(--theme-button-padding-x, 1rem)',
@@ -153,9 +153,8 @@ module.exports = {
         },
         /** Radix Collapsible exposes its own height variable, not the accordion one. Lives in
          *  the preset because chat components that ship from @librechat/chat animate with it.
-         *  The fade rides along so the rows dissolve instead of squashing. Opening
-         *  decelerates into place; closing accelerates away, because a decelerating
-         *  close stalls over its final pixels before the unmount. */
+         *  The fade rides along so the rows dissolve instead of squashing. Both open and close
+         *  decelerate smoothly with ease-out so dismissals respond immediately on input. */
         'collapsible-down': {
           from: { height: 0, opacity: 0 },
           to: { height: 'var(--radix-collapsible-content-height)', opacity: 1 },
@@ -181,7 +180,7 @@ module.exports = {
         'collapsible-down':
           'collapsible-down var(--collapsible-duration, 0.3s) var(--collapsible-ease, cubic-bezier(0, 0, 0.2, 1))',
         'collapsible-up':
-          'collapsible-up var(--collapsible-duration, 0.2s) var(--collapsible-ease, cubic-bezier(0.4, 0, 1, 1))',
+          'collapsible-up var(--collapsible-duration, 0.2s) var(--collapsible-ease, cubic-bezier(0.23, 1, 0.32, 1))',
         'hold-width': 'hold-width 0.3s',
       },
       /**
@@ -191,13 +190,17 @@ module.exports = {
        */
       borderRadius: {
         'theme-control': 'var(--theme-control-radius, 0.75rem)',
+        /** Inner corner of a control nested inside a `rounded-theme-control` container, concentric
+         *  with the outer radius (`outer - inset`), clamped at 0px for sharp themes. */
+        'theme-control-inset':
+          'max(0px, calc(var(--theme-control-radius, 0.75rem) - var(--theme-control-inset, calc(0.25rem + 1px))))',
         'theme-control-round': 'var(--theme-round-control-radius, 9999px)',
         'theme-surface': 'var(--theme-surface-radius, 1rem)',
         'theme-popover': 'var(--theme-popover-radius, 1rem)',
         'theme-menu-panel': 'var(--theme-menu-panel-radius, 0.75rem)',
         'theme-compact-panel': 'var(--theme-compact-panel-radius, 0.5rem)',
         'theme-composer-action': 'var(--theme-composer-action-radius, 9999px)',
-        'theme-auth-control': 'var(--theme-auth-control-radius, 1rem)',
+        'theme-auth-control': 'var(--theme-auth-control-radius, 0.75rem)',
         'theme-auth-action': 'var(--theme-auth-action-radius, 0.5rem)',
         'theme-surface-lg': 'var(--theme-large-surface-radius, 1.5rem)',
         'theme-tab': 'var(--theme-tab-radius, 0.185rem)',
@@ -230,6 +233,18 @@ module.exports = {
         'stroke-dashoffset': 'stroke-dashoffset',
         /** A card that widens or narrows as a panel inside it opens or closes. */
         width: 'width',
+        /** A container easing only its measured height (e.g. `AutoHeight`). */
+        height: 'height',
+        /** A disclosure grid easing only its track height (`0fr` <-> `1fr`). */
+        'grid-rows': 'grid-template-rows',
+        /** A disclosure chevron fading in on hover and rotating when expanded. */
+        chevron: 'opacity, transform, rotate',
+        /** A compact control easing only its horizontal label track (`0fr` <-> `1fr`). */
+        'grid-cols': 'grid-template-columns',
+        /** Stacked status labels swapping vertically via opacity and translate. */
+        slide: 'opacity, translate',
+        /** A visibility-gated overlay easing opacity and transform before hiding. */
+        overlay: 'opacity, transform, visibility',
       },
       blur: {
         /** The soft blur a crossfading label passes through on its way out or in. */

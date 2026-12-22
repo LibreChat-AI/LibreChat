@@ -12,11 +12,13 @@ jest.mock('~/server/services/Files/Code/preflight', () => ({
       })),
   ),
 }));
+jest.mock('~/server/services/Files/retention', () => ({ getRetentionExpiry: jest.fn() }));
 jest.mock('~/server/services/Files/Citations', () => ({ processFileCitations: jest.fn() }));
 jest.mock('~/server/services/Files/process', () => ({ saveBase64Image: jest.fn() }));
 
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
 const { preflightCodeOutputBatch } = require('~/server/services/Files/Code/preflight');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { createBackgroundCodeResultHandler } = require('./callbacks');
 
 const req = { user: { id: 'user-1' } };
@@ -80,6 +82,22 @@ describe('createBackgroundCodeResultHandler', () => {
     expect(result).toEqual({
       attachments: [{ file_id: 'f1', filename: 'plot.png', toolCallId: 'call_code' }],
     });
+  });
+
+  it('gives saved files the deadline of the run that started the task', async () => {
+    const deadline = { expiredAt: new Date('2030-01-01T00:00:00.000Z') };
+    getRetentionExpiry.mockResolvedValueOnce(deadline);
+    processCodeOutput.mockResolvedValue({ file: { file_id: 'f1' } });
+    const handler = createBackgroundCodeResultHandler({
+      req,
+      updateToolCallResult: jest.fn().mockResolvedValue({ matched: true, unfinished: false }),
+    });
+
+    await handler(baseParams);
+
+    const [{ getExpiry }] = processCodeOutput.mock.calls[0];
+    await expect(getExpiry()).resolves.toBe(deadline);
+    expect(getRetentionExpiry).toHaveBeenCalledWith(req);
   });
 
   it('anchors the stale-output guard to dispatch time when provided', async () => {

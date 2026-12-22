@@ -33,6 +33,7 @@ const {
   keyvRedisClient,
   cacheConfig,
   createPullRequestUserTokenFromEnv,
+  createIntegrationPullRequestToken,
   createConversationPullRequestsHandler,
   backgroundTaskRegistry,
   createSubagentThreadViewHandler,
@@ -41,6 +42,7 @@ const {
   createMarkConvoSeenHandler,
   createMarkConvoUnreadHandler,
   createFileExclusionHandler,
+  createCodeApprovalModeHandler,
   createFileExclusionReadHandler,
   createGetConversationHandler,
   createSavedSpecTargetResolver,
@@ -58,6 +60,7 @@ const {
   withToolCallPreviews,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
+const integrations = require('~/server/services/Integrations');
 const { CacheKeys, EModelEndpoint } = require('librechat-data-provider');
 const {
   createImportLimiters,
@@ -82,11 +85,7 @@ const {
 const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
 
-const assistantClients = {
-  [EModelEndpoint.azureAssistants]: require('~/server/services/Endpoints/azureAssistants'),
-  [EModelEndpoint.assistants]: require('~/server/services/Endpoints/assistants'),
-};
-
+const imports = require('./imports');
 const router = express.Router();
 const archiveAllHandler = createArchiveAllHandler({ archiveAllConvos: db.archiveAllConvos });
 const archiveHandler = createArchiveHandler({
@@ -217,6 +216,9 @@ const fileExclusionHandler = createFileExclusionHandler({
 const fileExclusionReadHandler = createFileExclusionReadHandler({
   getConvoExcludedFiles: db.getConvoExcludedFiles,
 });
+const codeApprovalModeHandler = createCodeApprovalModeHandler({
+  changeConvoCodeApprovalMode: db.changeConvoCodeApprovalMode,
+});
 const backgroundTaskPolicy = createBackgroundTaskPolicyMiddleware({ getAppConfig });
 const backgroundTaskIndexHandler = createBackgroundTaskIndexHandler({
   registry: backgroundTaskRegistry,
@@ -230,10 +232,16 @@ const pullRequestLookup = createPullRequestLookup({
   source: createPullRequestSource({ fetchFn: createProxyAwareFetch() }),
   store: createPullRequestLookupStore({ client: keyvRedisClient, config: cacheConfig }),
 });
-const pullRequestUserToken = createPullRequestUserTokenFromEnv({
+const pullRequestGrant = createPullRequestUserTokenFromEnv({
   store: db,
   fetchFn: createProxyAwareFetch(),
   env: process.env,
+});
+/** The user's default GitHub integration account first, then the pull request sign-in grant. */
+const pullRequestUserToken = createIntegrationPullRequestToken({
+  service: integrations.service,
+  env: process.env,
+  fallback: pullRequestGrant,
 });
 const conversationPullRequestHandler = createConversationPullRequestHandler({
   getConvoLaneGit: db.getConvoLaneGit,
@@ -333,6 +341,7 @@ router.post('/pull-requests', conversationPullRequestsHandler);
 router.get('/:conversationId/pull-request', conversationPullRequestHandler);
 router.get('/:conversationId/files/exclusion', fileExclusionReadHandler);
 router.post('/:conversationId/files/exclusion', fileExclusionHandler);
+router.post('/:conversationId/code-approval-mode', codeApprovalModeHandler);
 router.get('/:conversationId/background-tasks', backgroundTaskPolicy, backgroundTaskIndexHandler);
 router.post(
   '/:conversationId/background-tasks/cancel',
@@ -551,14 +560,14 @@ async function deleteOwnerConversationPersistence(userId, filter, tenantId, chec
 
 router.delete('/', configMiddleware, async (req, res) => {
   let filter = {};
-  const { conversationId, source, thread_id, endpoint } = req.body?.arg ?? {};
+  const { conversationId, source } = req.body?.arg ?? {};
 
   if (conversationId != null && typeof conversationId !== 'string') {
     return res.status(400).json({ error: 'Invalid conversationId' });
   }
 
-  // Prevent deletion of all conversations
-  if (!conversationId && !source && !thread_id && !endpoint) {
+  // Retired provider thread IDs and endpoint names are not local delete targets.
+  if (!conversationId && !source) {
     return res.status(400).json({
       error: 'no parameters provided',
     });
@@ -568,20 +577,6 @@ router.delete('/', configMiddleware, async (req, res) => {
     filter = { conversationId };
   } else if (source === 'button') {
     return res.status(200).send('No conversationId provided');
-  }
-
-  if (
-    typeof endpoint !== 'undefined' &&
-    Object.prototype.propertyIsEnumerable.call(assistantClients, endpoint)
-  ) {
-    /** @type {{ openai: OpenAI }} */
-    const { openai } = await assistantClients[endpoint].initializeClient({ req, res });
-    try {
-      const response = await openai.beta.threads.delete(thread_id);
-      logger.debug('Deleted OpenAI thread:', response);
-    } catch (error) {
-      logger.error('Error deleting OpenAI thread:', error);
-    }
   }
 
   try {
@@ -782,6 +777,18 @@ router.post(
 );
 
 const { importIpLimiter, importUserLimiter } = createImportLimiters();
+router.get('/import/jobs', imports.status);
+router.post(
+  '/import/jobs',
+  importIpLimiter,
+  importUserLimiter,
+  configMiddleware,
+  imports.upload,
+  restoreTenantContextFromReq,
+  imports.inspect,
+);
+router.post('/import/jobs/:id', imports.update);
+
 /** Fork and duplicate share one rate-limit budget (same "clone" operation class) */
 const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
 const importMaxFileSize = resolveImportMaxFileSize();
@@ -820,7 +827,7 @@ router.post(
   async (req, res) => {
     try {
       /* TODO: optimize to return imported conversations and add manually */
-      await importConversations({
+      const summary = await importConversations({
         filepath: req.file.path,
         requestUserId: req.user.id,
         userRole: req.user.role,
@@ -830,7 +837,7 @@ router.post(
           ? {}
           : { legacyPii: req.config.messageFilter.pii }),
       });
-      res.status(201).json({ message: 'Conversation(s) imported successfully' });
+      res.status(201).json({ message: 'Conversation(s) imported successfully', ...summary });
     } catch (error) {
       if (isContentFilterError(error)) {
         return res.status(error.statusCode).json(error.body);

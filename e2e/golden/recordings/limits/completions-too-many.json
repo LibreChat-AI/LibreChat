@@ -1,0 +1,24 @@
+{
+  "caller": {
+    "refused": {
+      "body": {
+        "error": {
+          "code": "rate_limit_exceeded",
+          "message": "Agent run rate limit exceeded.",
+          "param": null,
+          "type": "rate_limit_error"
+        }
+      },
+      "status": 429,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [],
+    "messages": [],
+    "usage": []
+  }
+}

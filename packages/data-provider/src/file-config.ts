@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import type { EndpointFileConfig, FileConfig, RegexLike } from './types/files';
 import type { ResponsesApiRouting } from './types';
-import { EModelEndpoint, isAgentsEndpoint, isDocumentSupportedProvider } from './schemas';
+import {
+  EModelEndpoint,
+  isAgentsEndpoint,
+  isRetiredEndpoint,
+  omitRetiredEndpointKeys,
+  isDocumentSupportedProvider,
+} from './schemas';
 import { gpt6Tier, gpt6Release, gptPointReleaseFamily } from './families';
 import { normalizeEndpointName } from './utils';
 
@@ -13,8 +19,6 @@ export const DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY = 8;
 export const supportsFiles = {
   [EModelEndpoint.openAI]: true,
   [EModelEndpoint.google]: true,
-  [EModelEndpoint.assistants]: true,
-  [EModelEndpoint.azureAssistants]: true,
   [EModelEndpoint.agents]: true,
   [EModelEndpoint.azureOpenAI]: true,
   [EModelEndpoint.anthropic]: true,
@@ -204,6 +208,13 @@ export const isMessageFileUpload = (value?: boolean | string | null): boolean =>
  * the string "true".
  */
 export const isResponsesApiUpload = (value?: boolean | string | null): boolean =>
+  value === true || value === 'true';
+
+/**
+ * Whether an ephemeral upload request has Code Interpreter enabled. Multipart form data
+ * has no booleans, so it arrives as the string "true".
+ */
+export const isCodeInterpreterUpload = (value?: boolean | string | null): boolean =>
   value === true || value === 'true';
 
 /**
@@ -403,6 +414,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   py: 'text/x-python', // .py - Python source
   rb: 'text/x-ruby', // .rb - Ruby source
   tex: 'text/x-tex', // .tex - LaTeX source
+  typ: 'text/plain', // .typ - Typst source
   java: 'text/x-java', // .java - Java source
   js: 'text/javascript', // .js - JavaScript source
   sh: 'application/x-sh', // .sh - Shell script
@@ -419,9 +431,11 @@ export const codeTypeMapping: { [key: string]: string } = {
   jsonl: 'text/plain', // .jsonl - JSON Lines
   ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
+  wprp: 'application/xml', // .wprp - Windows Performance Recorder profile (XML)
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
   css: 'text/css', // .css - CSS file
+  vtt: 'text/vtt', // .vtt - WebVTT captions
   yml: 'application/yaml', // .yml - YAML
   yaml: 'application/yaml', // .yaml - YAML
   sql: 'application/sql', // .sql - SQL (IANA registered)
@@ -445,6 +459,9 @@ export const codeTypeMapping: { [key: string]: string } = {
   elm: 'text/plain', // .elm - Elm source
   eml: 'message/rfc822', // .eml - Email message (RFC 822)
   msg: 'application/vnd.ms-outlook', // .msg - Outlook email message
+  zfo: 'application/vnd.software602.filler.form-xml-zip', // .zfo - Czech data-box message
+  asice: 'application/vnd.etsi.asic-e+zip', // .asice - ETSI ASiC-E container
+  asics: 'application/vnd.etsi.asic-s+zip', // .asics - ETSI ASiC-S container
   erl: 'text/plain', // .erl - Erlang source
   hrl: 'text/plain', // .hrl - Erlang header
   ex: 'text/plain', // .ex - Elixir source
@@ -524,6 +541,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   ods: 'application/vnd.oasis.opendocument.spreadsheet', // .ods - OpenDocument Spreadsheet
   odp: 'application/vnd.oasis.opendocument.presentation', // .odp - OpenDocument Presentation
   odg: 'application/vnd.oasis.opendocument.graphics', // .odg - OpenDocument Graphics
+  pdf: 'application/pdf', // .pdf - Portable Document Format
   doc: 'application/msword', // .doc - Word (legacy)
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx - Word
   xls: 'application/vnd.ms-excel', // .xls - Excel (legacy)
@@ -565,6 +583,9 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   /** freedesktop shared-mime-info and IANA MIME types for .rst */
   'text/x-rst': 'text/plain',
   'text/prs.fallenstein.rst': 'text/plain',
+  /** IANA and freedesktop shared-mime-info MIME type for .typ, and its deprecated alias */
+  'text/vnd.typst': 'text/plain',
+  'text/x-typst': 'text/plain',
   /** freedesktop shared-mime-info MIME type for .reg */
   'text/x-ms-regedit': 'text/plain',
   /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
@@ -583,7 +604,7 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-msg': 'application/vnd.ms-outlook',
 };
 
-const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+export const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
 
 function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
@@ -637,7 +658,7 @@ const defaultSkillImportSizeLimit = mbToBytes(50);
 const defaultTokenLimit = 100000;
 const defaultContextSizeLimit = mbToBytes(128);
 const defaultContextCharLimit = 1_000_000;
-const assistantsFileConfig = {
+const agentsFileConfig = {
   fileLimit: 10,
   fileSizeLimit: defaultSizeLimit,
   totalSizeLimit: defaultSizeLimit,
@@ -665,9 +686,7 @@ export const fileConfig = {
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
   endpoints: {
-    [EModelEndpoint.assistants]: assistantsFileConfig,
-    [EModelEndpoint.azureAssistants]: assistantsFileConfig,
-    [EModelEndpoint.agents]: assistantsFileConfig,
+    [EModelEndpoint.agents]: agentsFileConfig,
     [EModelEndpoint.anthropic]: {
       fileLimit: 10,
       fileSizeLimit: defaultSizeLimit,
@@ -708,6 +727,7 @@ export const fileConfig = {
   },
   text: {
     supportedMimeTypes: defaultTextMimeTypes,
+    allowWindows1252Fallback: true,
   },
   stt: {
     supportedMimeTypes: defaultSTTMimeTypes,
@@ -775,7 +795,123 @@ export const pptxMetafileConfigSchema = z.object({
 
 export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;
 
+export const pdfPageCountSchema = z.object({
+  timeoutMs: z.number().int().min(250).max(10_000).default(3_000),
+  maxMemoryMiB: z.number().int().min(128).max(384).default(256),
+});
+
+export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
+export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
+
+export const IMAGE_WATERMARK_POSITIONS = [
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+] as const;
+
+export type ImageWatermarkPosition = (typeof IMAGE_WATERMARK_POSITIONS)[number];
+
+export const DEFAULT_IMAGE_WATERMARK_TEXT = 'AI-generated';
+export const DEFAULT_IMAGE_WATERMARK_POSITION: ImageWatermarkPosition = 'bottom-right';
+export const MAX_IMAGE_WATERMARK_TEXT_LENGTH = 64;
+
+/** Rejects XML 1.0 forbidden code points and unpaired UTF-16 surrogates. */
+export function hasXmlInvalidChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (
+      (code <= 0x001f && code !== 0x0009 && code !== 0x000a && code !== 0x000d) ||
+      code === 0x007f ||
+      code === 0xfffe ||
+      code === 0xffff
+    ) {
+      return true;
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) {
+        return true;
+      }
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a trimmed watermark label contains at least one visible non-format character. */
+export function hasVisibleWatermarkText(value: string): boolean {
+  return /[^\p{White_Space}\p{Cf}\p{Mn}\p{Mc}\p{Me}]/u.test(value);
+}
+
+export const imageWatermarkSchema = z.object({
+  enabled: z.boolean().optional(),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_IMAGE_WATERMARK_TEXT_LENGTH)
+    .refine((value) => !hasXmlInvalidChars(value), {
+      message: 'Watermark text must not contain control or XML-invalid characters.',
+      params: { reason: 'xml_invalid_characters' },
+    })
+    .refine((value) => hasVisibleWatermarkText(value), {
+      message: 'Watermark text must contain at least one visible character.',
+      params: { reason: 'invisible_watermark_text' },
+    })
+    .optional(),
+  position: z.enum(IMAGE_WATERMARK_POSITIONS).optional(),
+  includeMcp: z.boolean().optional(),
+});
+
+export type TImageWatermarkConfig = z.infer<typeof imageWatermarkSchema>;
+
+export const imageGenerationConfigSchema = z
+  .object({
+    percentage: z.number().min(0).max(100).optional(),
+    px: z.number().min(0).optional(),
+    /** Store generated PNG, JPEG, WebP and GIF images exactly as the image service returned
+     * them, with no resize or re-encode, so signed provenance metadata (C2PA Content
+     * Credentials) survives. Takes precedence over `percentage` and `px`. */
+    keepOriginal: z.boolean().optional(),
+    /** Burn a visible text pill onto generated images before storage. Off by default.
+     * Cannot be combined with `keepOriginal: true`, because watermarking re-encodes the
+     * image and drops signed provenance metadata (such as C2PA Content Credentials). */
+    watermark: imageWatermarkSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.keepOriginal === true && value.watermark?.enabled === true) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['watermark', 'enabled'],
+        params: { reason: 'watermark_conflicts_with_keep_original' },
+        message:
+          'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled because watermarking re-encodes the image and drops signed provenance metadata (such as C2PA).',
+      });
+    }
+  });
+
+export type TImageGenerationConfig = z.infer<typeof imageGenerationConfigSchema>;
+
 export const fileConfigSchema = z.object({
+  /** Deployment-owned HTTPS origins from which the Responses API may read document bodies. */
+  remoteDocumentOrigins: z
+    .array(
+      z
+        .string()
+        .url()
+        .refine((value) => {
+          try {
+            const url = new URL(value);
+            return url.protocol === 'https:' && url.origin === value;
+          } catch {
+            return false;
+          }
+        }, 'Provide a canonical HTTPS origin without a path, credentials or query.'),
+    )
+    .optional(),
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
   /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
@@ -783,9 +919,13 @@ export const fileConfigSchema = z.object({
   /** UTC cutoff chosen after all legacy writers and rollback targets are retired. */
   vectorOwnershipTrackingStart: z.string().datetime().optional(),
   vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
-  endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
+  endpoints: z.preprocess(
+    omitRetiredEndpointKeys,
+    z.record(z.string(), endpointFileConfigSchema).optional(),
+  ),
   skills: skillFileConfigSchema.optional(),
   pptxMetafile: pptxMetafileConfigSchema.optional(),
+  pdfPageCount: pdfPageCountSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),
@@ -793,12 +933,7 @@ export const fileConfigSchema = z.object({
   fileContextCharLimit: z.number().min(0).optional(),
   codeEnvLivenessSafeWindowMs: z.number().min(0).optional(),
   legacySearchProbeTimeoutMs: z.number().min(1).optional(),
-  imageGeneration: z
-    .object({
-      percentage: z.number().min(0).max(100).optional(),
-      px: z.number().min(0).optional(),
-    })
-    .optional(),
+  imageGeneration: imageGenerationConfigSchema.optional(),
   clientImageResize: z
     .object({
       enabled: z.boolean().optional(),
@@ -815,6 +950,7 @@ export const fileConfigSchema = z.object({
   text: z
     .object({
       supportedMimeTypes: supportedMimeTypesSchema.optional(),
+      allowWindows1252Fallback: z.boolean().optional(),
     })
     .optional(),
   stt: z
@@ -973,7 +1109,7 @@ const mimeAcceptCategories: ReadonlyArray<{
 ];
 
 /** Document/text MIME types paired with the extension(s) browsers filter on in the file picker. */
-const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]> = [
+export const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['application/pdf', ['.pdf']],
   ['application/msword', ['.doc']],
   ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['.docx']],
@@ -1013,6 +1149,9 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
   ['text/calendar', ['.ics']],
   ['message/rfc822', ['.eml']],
   ['application/vnd.ms-outlook', ['.msg']],
+  ['application/vnd.software602.filler.form-xml-zip', ['.zfo']],
+  ['application/vnd.etsi.asic-e+zip', ['.asice']],
+  ['application/vnd.etsi.asic-s+zip', ['.asics']],
 ];
 
 /** Preferred extension for a known document MIME type, including its leading dot. */
@@ -1025,7 +1164,7 @@ export function getDocumentFileExtension(mimeType?: string): string | undefined 
 const documentMimeSet = new Set(documentMimeExtensions.map(([mimeType]) => mimeType));
 
 /** Every MIME type LibreChat may accept, used to detect patterns that reach beyond the representable set. */
-const knownMimeUniverse: readonly string[] = Array.from(
+export const knownMimeUniverse: readonly string[] = Array.from(
   new Set<string>([
     ...fullMimeTypesList,
     ...documentMimeExtensions.map(([mimeType]) => mimeType),
@@ -1260,6 +1399,9 @@ export function getEndpointFileConfig(params: {
   endpointType?: string | null;
 }): EndpointFileConfig {
   const { fileConfig: mergedFileConfig, endpoint, endpointType } = params;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(endpointType)) {
+    return { disabled: true };
+  }
 
   if (!mergedFileConfig?.endpoints) {
     return fileConfig.endpoints.default;
@@ -1286,8 +1428,6 @@ export function getEndpointFileConfig(params: {
   const standardEndpoints = new Set([
     'default',
     EModelEndpoint.agents,
-    EModelEndpoint.assistants,
-    EModelEndpoint.azureAssistants,
     EModelEndpoint.openAI,
     EModelEndpoint.azureOpenAI,
     EModelEndpoint.anthropic,
@@ -1321,7 +1461,7 @@ export function getEndpointFileConfig(params: {
         endpoint,
       );
     }
-    /** 4. Fallback to 'agents' (all custom endpoints are non-assistants) */
+    /** 4. Fallback to 'agents' */
     if (mergedFileConfig.endpoints[EModelEndpoint.agents]) {
       return mergeWithDefault(
         mergedFileConfig.endpoints[EModelEndpoint.agents],

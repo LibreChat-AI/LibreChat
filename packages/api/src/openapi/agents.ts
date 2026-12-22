@@ -141,6 +141,12 @@ export const agentContracts: EndpointContract[] = [
     responses: [
       { status: 201, description: 'The created agent', schema: agentResponseSchema },
       ...errorResponses,
+      {
+        status: 409,
+        description:
+          'A referenced code environment is being removed, or the bound account is being deleted',
+        schema: z.union([agentManagementErrorSchema, accountDeletionResponseSchema]),
+      },
     ],
   },
   {
@@ -181,6 +187,12 @@ export const agentContracts: EndpointContract[] = [
     responses: [
       { status: 200, description: 'The updated agent', schema: agentResponseSchema },
       ...errorResponses,
+      {
+        status: 409,
+        description:
+          'The agent changed during the write, a referenced code environment is being removed, or the bound account is being deleted',
+        schema: z.union([agentManagementErrorSchema, accountDeletionResponseSchema]),
+      },
     ],
   },
   {

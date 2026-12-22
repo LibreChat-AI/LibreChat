@@ -314,24 +314,6 @@ test.describe.serial('source-aware content filters', () => {
           'Blocked agent must not be persisted',
         );
 
-        const blockedAssistantName = `E2E blocked assistant ${suffix}`;
-        const blockedAssistant = await requestResult(request, {
-          path: '/api/assistants/v1',
-          token,
-          method: 'POST',
-          data: { name: blockedAssistantName, instructions: markers.agentInstructions },
-        });
-        expectContentFilterBlock(blockedAssistant, {
-          source: 'agent_instruction',
-          field: 'instructions',
-          marker: markers.agentInstructions,
-        });
-        await expectNoStoredDocument(
-          'assistants',
-          { name: blockedAssistantName },
-          'Blocked assistant must not be persisted',
-        );
-
         const safe = await requestResult(request, {
           path: '/api/agents',
           token,

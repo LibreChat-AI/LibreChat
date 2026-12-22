@@ -1,30 +1,35 @@
-import { waitForPause } from './test-helpers';
+import mongoose from 'mongoose';
+import { overtaken, topologies } from './test-helpers';
 
-it('reaches a pause without waiting for the blocked operation', async () => {
-  await expect(
-    waitForPause(Promise.resolve(), new Promise<void>(() => undefined)),
-  ).resolves.toBeUndefined();
-});
-
-it('rejects an operation that completes without reaching its pause', async () => {
-  await expect(
-    waitForPause(new Promise<void>(() => undefined), Promise.resolve('finished')),
-  ).rejects.toThrow('Operation completed before reaching its pause');
-});
-
-it('preserves an operation failure before its pause', async () => {
-  const failure = new Error('write failed');
-  await expect(
-    waitForPause(new Promise<void>(() => undefined), Promise.reject(failure)),
-  ).rejects.toBe(failure);
-});
-
-it('observes a late operation failure after its pause was reached', async () => {
-  let fail!: (reason: Error) => void;
-  const operation = new Promise<void>((_resolve, reject) => {
-    fail = reject;
+describe('overtaken', () => {
+  let stop: () => Promise<unknown>;
+  beforeAll(async () => {
+    const server = await topologies.standalone();
+    stop = server.stop;
+    await mongoose.connect(server.uri);
   });
-  await expect(waitForPause(Promise.resolve(), operation)).resolves.toBeUndefined();
-  fail(new Error('late write failure'));
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await stop();
+  });
+
+  it('returns only after its event, even when the work fails while the event runs', async () => {
+    const rows = mongoose.connection.db!.collection('overtaken');
+    await rows.insertOne({ name: 'row' });
+    let finished = false;
+    const event = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await rows.deleteMany({});
+      finished = true;
+    };
+    // The read starts the event; the refusal beside it ends the work before the event is done.
+    const work = () => Promise.all([rows.findOne({}), Promise.reject(new Error('refused'))]);
+
+    const { ran, outcome } = await overtaken(mongoose, 1, Infinity, event, work, { reads: true });
+
+    expect(ran).toBe(true);
+    expect(outcome).toEqual({ error: 'refused' });
+    expect(finished).toBe(true);
+    expect(await rows.countDocuments({})).toBe(0);
+  });
 });

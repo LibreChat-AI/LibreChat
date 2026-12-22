@@ -209,7 +209,7 @@ describe('refreshListAvatars', () => {
 
     expect(stats.updated).toBe(1);
     expect(stats.urlCache).toEqual({ agent1: { filepath: 'old-path.jpg', url: 'new-path.jpg' } });
-    expect(mockRefreshS3Url).toHaveBeenCalledWith(agent.avatar, 3600);
+    expect(mockRefreshS3Url).toHaveBeenCalledWith(agent.avatar, 3600, agent.id);
     expect(mockUpdateAgent).toHaveBeenCalledWith({
       id: 'agent1',
       avatar: { filepath: 'new-path.jpg', source: FileSources.s3 },
@@ -391,7 +391,11 @@ describe('refreshListAvatars', () => {
       coverageTtl: 2 * 60 * 60 * 1000,
     });
 
-    expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), 4 * 60 * 60);
+    expect(mockRefreshS3Url).toHaveBeenCalledWith(
+      expect.anything(),
+      4 * 60 * 60,
+      expect.any(String),
+    );
   });
 
   it.each([0, -1, 1.5, Number.NaN])(
@@ -407,7 +411,7 @@ describe('refreshListAvatars', () => {
         coverageTtl,
       });
 
-      expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
+      expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600, expect.any(String));
     },
   );
 
@@ -969,7 +973,7 @@ describe('refreshListAvatars', () => {
     });
 
     expect(mockRefreshS3Url).toHaveBeenCalledTimes(agents.length);
-    expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
+    expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600, expect.any(String));
     expect(concurrency.peak).toBe(DEFAULT_AVATAR_REFRESH_BATCH_SIZE);
     expect(Object.keys(entry?.coveredIds ?? {})).toHaveLength(agents.length);
     expect(entry?.coveredIds.agent0).toBe(30 * 60 * 1000);
@@ -997,7 +1001,7 @@ describe('refreshListAvatars', () => {
       updateAgent: mockUpdateAgent,
     });
 
-    expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), expected);
+    expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), expected, expect.any(String));
   });
 
   describe('a URL that expires before a long window ends', () => {

@@ -1,16 +1,15 @@
 import type { ZodError } from 'zod';
 import type {
-  TAzureGroups,
   TAzureGroupMap,
   TAzureModelGroupMap,
   TValidatedAzureConfig,
   TAzureConfigValidationResult,
-} from '../src/config';
+} from './config';
 import { extractEnvVariable, envVarRegex } from '../src/utils';
-import { azureGroupConfigsSchema } from '../src/config';
+import { azureGroupConfigsSchema } from './config';
 import { errorsToString } from '../src/parsers';
 
-export function validateAzureGroups(configs: TAzureGroups): TAzureConfigValidationResult {
+export function validateAzureGroups(configs: unknown): TAzureConfigValidationResult {
   let isValid = true;
   const modelNames: string[] = [];
   const modelGroupMap: TAzureModelGroupMap = {};

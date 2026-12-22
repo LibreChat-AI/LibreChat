@@ -49,9 +49,16 @@ jest.mock('~/hooks/Files/useSharePointFileHandling', () => ({
   default: jest.fn(),
   useSharePointFileHandlingNoChatContext: jest.fn(() => ({
     handleSharePointFiles: jest.fn().mockResolvedValue(undefined),
-    isProcessing: false,
-    downloadProgress: undefined,
   })),
+}));
+
+/** SharePoint is offered exactly when the startup config switches it on; which users can use it
+ * is the gate's own concern. */
+jest.mock('~/hooks/Files/useSharePointEnabled', () => ({
+  __esModule: true,
+  default: () =>
+    jest.requireMock('~/data-provider').useGetStartupConfig()?.data?.sharePointFilePickerEnabled ===
+    true,
 }));
 
 jest.mock('~/data-provider', () => ({
@@ -279,22 +286,6 @@ describe('useAttachItems', () => {
       ).toContain('local:image');
     });
 
-    /* Assistants carry their own file configuration and the old menu handed
-       them an unfiltered picker; scoping them to the image capability, which
-       the provider check would, silently dropped PDF support. */
-    it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
-      'offers one unfiltered upload for %s and no tool destinations',
-      (endpoint) => {
-        const ids = renderEntries({
-          endpoint,
-          contextEnabled: true,
-          fileSearchEnabled: true,
-          codeEnabled: true,
-        });
-        expect(ids).toEqual(['local:assistants']);
-      },
-    );
-
     it('reads a provider whatever its casing, which OpenRouter arrives in', () => {
       expect(renderEntries({ provider: 'OpenRouter' })).toContain('local:provider');
     });
@@ -439,20 +430,6 @@ describe('useAttachItems', () => {
         expect.anything(),
       );
     });
-
-    it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
-      'keeps unified %s uploads on their existing source rows',
-      (endpoint) => {
-        expect(
-          renderEntries({
-            ...allCapabilities,
-            isUnifiedMode: true,
-            sharePointEnabled: true,
-            endpoint,
-          }),
-        ).toEqual(['local:unified', 'sharepoint:unified']);
-      },
-    );
 
     it('labels and folds SharePoint tool destinations separately from local uploads', () => {
       const { result } = renderAttach({ isUnifiedMode: true, sharePointEnabled: true });

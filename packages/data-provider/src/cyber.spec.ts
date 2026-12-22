@@ -2,7 +2,7 @@ import { paramSettings, applyModelAwareDefaults } from './parameterSettings';
 import { defaultModels, initialModelsConfig } from './config';
 import { EModelEndpoint } from './schemas';
 
-it('keeps the restricted model out of universal and Assistants catalogs', () => {
+it('keeps the restricted model out of universal catalogs', () => {
   for (const models of [...Object.values(defaultModels), ...Object.values(initialModelsConfig)]) {
     expect(models).not.toContain('gpt-6-cyber');
   }

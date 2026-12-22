@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { ContentTypes } from 'librechat-data-provider';
-import { formatAgentMessages } from '@librechat/agents';
+import { ContentTypes, EModelEndpoint } from 'librechat-data-provider';
+import { formatAgentMessages, inspectProviderSourceMessageIds } from '@librechat/agents';
 import type { ResponseOwner } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { StoredForegroundResponseDependencies } from './stored';
 import type { ServerRequest } from '~/types/http';
 import type { InternalMessage } from './service';
 import { validateResponseRequest, sendResponsesErrorResponse } from './service';
+import { formattedResponseItems, submittedResponseItem } from './replayItem';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { storedClientToolCalls } from './stored';
@@ -18,40 +19,115 @@ const references = new WeakMap<
   ResponseOwner & ContinuationReference & { responseId: string }
 >();
 
+/** The stored handoff and the caller's validated results are two rows of one assistant tool round. */
+function joinClientToolRounds(payload: InternalMessage[]): InternalMessage[] {
+  const history: InternalMessage[] = [];
+  for (const message of payload) {
+    const previous = history[history.length - 1];
+    if (
+      message.role === 'assistant' &&
+      message.clientToolOrigin &&
+      previous?.role === 'assistant' &&
+      previous.messageId === message.clientToolOrigin.responseId &&
+      Array.isArray(previous.content) &&
+      Array.isArray(message.content)
+    ) {
+      history[history.length - 1] = {
+        ...message,
+        messageId: previous.messageId,
+        content: [...previous.content, ...message.content],
+      };
+    } else history.push(message);
+  }
+  return history;
+}
+
 export function formatResponseMessages(
   payload: InternalMessage[],
   tools: Set<string>,
+  preserveReasoningContent = false,
+  preserveTextContent = false,
+  /** The skills of earlier `skill` calls, except those whose instructions this turn adds itself. */
+  { bodies, fresh }: { bodies?: Map<string, string>; fresh?: Set<string> } = {},
 ): ReturnType<typeof formatAgentMessages> {
-  if (!payload.some((message) => message.clientToolOrigin))
-    return formatAgentMessages(payload, {}, tools);
-  const names = new Map<string, string>();
-  const prefix = `client_${randomUUID().replaceAll('-', '')}_`;
-  const history = payload.map((message) => {
-    if (!message.clientToolOrigin || !Array.isArray(message.content)) return message;
-    const ids = new Set(message.clientToolOrigin.callIds);
-    const content = message.content.map((part) => {
-      if (
-        part.type !== ContentTypes.TOOL_CALL ||
-        !('tool_call' in part) ||
-        !ids.has(part.tool_call.id)
-      )
-        return part;
-      const alias = `${prefix}${names.size}`;
-      names.set(alias, part.tool_call.name);
-      return { ...part, tool_call: { ...part.tool_call, name: alias } };
-    });
-    return { ...message, content };
-  });
-  if (names.size === 0) return formatAgentMessages(payload, {}, tools);
-  const formatted = formatAgentMessages(history, {}, new Set([...tools, ...names.keys()]));
-  for (const message of formatted.messages) {
-    if ('tool_calls' in message) {
-      for (const call of message.tool_calls ?? []) call.name = names.get(call.name) ?? call.name;
+  const aliases = new Map<string, { name: string; itemId?: string }>();
+  let prefix: string | undefined;
+  const rounds = payload.some((message) => message.clientToolOrigin)
+    ? joinClientToolRounds(payload)
+    : payload;
+  const itemSources = new Map<string, string>();
+  const history = rounds.map((message) => {
+    const itemId = message[submittedResponseItem];
+    if (preserveTextContent && itemId) {
+      // Give the formatter a request-local provenance ID. Public IDs never become storage IDs.
+      const source = randomUUID();
+      itemSources.set(source, itemId);
+      message = { ...message, messageId: source };
     }
-    if (message.role === 'tool' && message.name && names.has(message.name)) {
-      const name = names.get(message.name)!;
-      message.name = name;
-      message.lc_kwargs.name = name;
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
+    const ids = message.clientToolOrigin && new Set(message.clientToolOrigin.callIds);
+    let content: typeof message.content | undefined;
+    for (let index = 0; index < message.content.length; index++) {
+      const part = message.content[index];
+      if (part.type !== ContentTypes.TOOL_CALL || !('tool_call' in part) || !part.tool_call) {
+        continue;
+      }
+      const { responseItemId } = part;
+      const { id, name } = part.tool_call;
+      if (!ids?.has(id) && !(responseItemId && tools.has(name))) continue;
+      prefix ??= `client_${randomUUID().replaceAll('-', '')}_`;
+      const alias = `${prefix}${aliases.size}`;
+      aliases.set(alias, { name, itemId: responseItemId });
+      (content ??= message.content.slice())[index] = {
+        ...part,
+        tool_call: { ...part.tool_call, name: alias },
+      };
+    }
+    return content ? { ...message, content } : message;
+  });
+  const options =
+    preserveReasoningContent || preserveTextContent || fresh?.size
+      ? { preserveReasoningContent, preserveTextContent, skipSkillBodyNames: fresh }
+      : undefined;
+  if (!aliases.size && !itemSources.size)
+    return formatAgentMessages(rounds, {}, tools, bodies, options);
+  const formatted = formatAgentMessages(
+    history,
+    {},
+    new Set([...tools, ...aliases.keys()]),
+    bodies,
+    options,
+  );
+  for (const message of formatted.messages) {
+    if (itemSources.size && message.getType() === 'ai') {
+      const sources = inspectProviderSourceMessageIds(message);
+      if (sources.status === 'valid' && sources.sourceMessageIds.length === 1) {
+        const itemId = itemSources.get(sources.sourceMessageIds[0]);
+        if (itemId) formattedResponseItems.set(message, itemId);
+      }
+    }
+    if ('tool_calls' in message) {
+      const items: Array<[string, string]> = [];
+      for (const call of message.tool_calls ?? []) {
+        const alias = aliases.get(call.name);
+        if (!alias) continue;
+        call.name = alias.name;
+        if (call.id && alias.itemId) items.push([call.id, alias.itemId]);
+      }
+      if (items.length > 0) {
+        // LangChain's Responses serializer keeps item IDs separate from tool call IDs.
+        const key = '__openai_function_call_ids__';
+        message.additional_kwargs[key] = {
+          ...(message.additional_kwargs[key] as Record<string, string> | undefined),
+          ...Object.fromEntries(items),
+        };
+      }
+    }
+    if (message.role !== 'tool' || !message.name) continue;
+    const alias = aliases.get(message.name);
+    if (alias) {
+      message.name = alias.name;
+      message.lc_kwargs.name = alias.name;
     }
   }
   return formatted;
@@ -89,7 +165,12 @@ export function createStoredToolContinuation(
       !body.previous_response_id.startsWith('resp_')
     )
       return next();
-    const validation = validateResponseRequest(body, { deferStoredToolOutputs: true });
+    const toolSchemaLimits = (req as ServerRequest).config?.endpoints?.[EModelEndpoint.agents]
+      ?.responsesToolSchemaLimits;
+    const validation = validateResponseRequest(body, {
+      deferStoredToolOutputs: true,
+      toolSchemaLimits,
+    });
     if (!validation.valid || !validation.request)
       return void sendResponsesErrorResponse(
         res,
@@ -166,7 +247,7 @@ export function createStoredToolContinuation(
                 ),
               ],
       };
-      const complete = validateResponseRequest(normalized);
+      const complete = validateResponseRequest(normalized, { toolSchemaLimits });
       if (!complete.valid)
         return void sendResponsesErrorResponse(
           res,

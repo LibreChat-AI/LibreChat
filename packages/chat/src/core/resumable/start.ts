@@ -143,6 +143,8 @@ export type StartGenerationResult =
       status: 'stream';
       streamId: string;
       resumed: boolean;
+      parentMessageId?: string;
+      responseMessageId?: string;
       generationCreatedAt?: number;
       generationProtocolVersion: GenerationProtocolVersion;
     }

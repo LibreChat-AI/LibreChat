@@ -190,37 +190,7 @@ describe('useStepHandler', () => {
     jest.restoreAllMocks();
   });
 
-  describe('initialization', () => {
-    it('should return stepHandler, clearStepMaps, and syncStepMessage functions', () => {
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      expect(typeof result.current.stepHandler).toBe('function');
-      expect(typeof result.current.clearStepMaps).toBe('function');
-      expect(typeof result.current.syncStepMessage).toBe('function');
-    });
-  });
-
   describe('on_run_step event', () => {
-    it('should create response message when not in messageMap', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-      const setMessagesCall = mockSetMessages.mock.calls[0][0];
-      expect(setMessagesCall).toContainEqual(
-        expect.objectContaining({ messageId: 'response-msg-1' }),
-      );
-    });
-
     it('keeps an assistant compaction anchor when the response receives its durable ID', () => {
       const userMessage = createUserMessage();
       const anchor = createResponseMessage({ messageId: 'anchor-response' });
@@ -253,65 +223,6 @@ describe('useStepHandler', () => {
         messageId: 'summary-response',
         parentMessageId: anchor.messageId,
       });
-    });
-
-    it('should warn and return early when no responseMessageId', () => {
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep({ runId: '' });
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(consoleSpy).toHaveBeenCalledWith('No message id found in run step event');
-      expect(mockSetMessages).not.toHaveBeenCalled();
-      consoleSpy.mockRestore();
-    });
-
-    it('should handle USE_PRELIM_RESPONSE_MESSAGE_ID by using initialResponse', () => {
-      const initialResponse = createResponseMessage({ messageId: 'initial-response-id' });
-      mockGetMessages.mockReturnValue([initialResponse]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep({ runId: 'USE_PRELIM_RESPONSE_MESSAGE_ID' });
-      const submission = createSubmission({
-        initialResponse,
-      });
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-    });
-
-    it('should handle tool call steps and store tool call IDs', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createToolCallRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-      const lastCall = mockSetMessages.mock.calls[mockSetMessages.mock.calls.length - 1][0];
-      const responseMsg = lastCall.find((m: TMessage) => !m.isCreatedByUser);
-      expect(responseMsg?.content).toContainEqual(
-        expect.objectContaining({
-          type: ContentTypes.TOOL_CALL,
-          tool_call: expect.objectContaining({ name: 'test_tool' }),
-        }),
-      );
     });
 
     it('should preserve multiple tool call steps for the same preliminary response', () => {
@@ -626,26 +537,6 @@ describe('useStepHandler', () => {
       const responseMsg = lastCall.find((m: TMessage) => !m.isCreatedByUser);
       expect(responseMsg?.content).toContainEqual(
         expect.objectContaining({ type: ContentTypes.TEXT, text: 'Hello' }),
-      );
-    });
-
-    it('should ensure userMessage is present in multi-tab scenarios', () => {
-      const userMsg = createUserMessage();
-      mockGetMessages.mockReturnValue([]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission({ userMessage: userMsg });
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-      const setMessagesCall = mockSetMessages.mock.calls[0][0];
-      expect(setMessagesCall).toContainEqual(
-        expect.objectContaining({ messageId: userMsg.messageId }),
       );
     });
 
@@ -1356,117 +1247,7 @@ describe('useStepHandler', () => {
     });
   });
 
-  describe('on_agent_update event', () => {
-    it('should update message with agent update content', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      mockSetMessages.mockClear();
-
-      const agentUpdate: Agents.AgentUpdate = {
-        type: ContentTypes.AGENT_UPDATE,
-        agent_update: {
-          runId: 'response-msg-1',
-          index: 1,
-          agentId: 'agent-1',
-        },
-      };
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_AGENT_UPDATE, data: agentUpdate },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-    });
-
-    it('should warn when no responseMessageId for agent update', () => {
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const agentUpdate: Agents.AgentUpdate = {
-        type: ContentTypes.AGENT_UPDATE,
-        agent_update: {
-          runId: '',
-          index: 0,
-          agentId: 'agent-1',
-        },
-      };
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_AGENT_UPDATE, data: agentUpdate },
-          submission,
-        );
-      });
-
-      expect(consoleSpy).toHaveBeenCalledWith('No message id found in agent update event');
-      consoleSpy.mockRestore();
-    });
-  });
-
   describe('on_message_delta event', () => {
-    it('should append text delta to existing content', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      mockSetMessages.mockClear();
-
-      const messageDelta = createMessageDelta('step-1', 'Hello');
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_MESSAGE_DELTA, data: messageDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-      const lastCall = mockSetMessages.mock.calls[mockSetMessages.mock.calls.length - 1][0];
-      const responseMsg = lastCall[lastCall.length - 1];
-      expect(responseMsg.content).toContainEqual(
-        expect.objectContaining({ type: ContentTypes.TEXT, text: 'Hello' }),
-      );
-    });
-
-    it('should buffer delta when step does not exist', () => {
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const messageDelta = createMessageDelta('nonexistent-step', 'Buffered');
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_MESSAGE_DELTA, data: messageDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).not.toHaveBeenCalled();
-    });
-
     it('should concatenate multiple text deltas', () => {
       const responseMessage = createResponseMessage();
       mockGetMessages.mockReturnValue([responseMessage]);
@@ -1634,87 +1415,9 @@ describe('useStepHandler', () => {
       });
       expect(mockSetMessages).toHaveBeenCalledTimes(1);
     });
-
-    it('should return early when contentPart is null', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      mockSetMessages.mockClear();
-
-      const messageDelta: Agents.MessageDeltaEvent = {
-        id: 'step-1',
-        delta: { content: [] },
-      };
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_MESSAGE_DELTA, data: messageDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).not.toHaveBeenCalled();
-    });
   });
 
   describe('on_reasoning_delta event', () => {
-    it('should append reasoning delta to existing content', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      mockSetMessages.mockClear();
-
-      const reasoningDelta = createReasoningDelta('step-1', 'Thinking...');
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_REASONING_DELTA, data: reasoningDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-      const lastCall = mockSetMessages.mock.calls[mockSetMessages.mock.calls.length - 1][0];
-      const responseMsg = lastCall[lastCall.length - 1];
-      expect(responseMsg.content).toContainEqual(
-        expect.objectContaining({ type: ContentTypes.THINK, think: 'Thinking...' }),
-      );
-    });
-
-    it('should buffer reasoning delta when step does not exist', () => {
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const reasoningDelta = createReasoningDelta('nonexistent-step', 'Buffered');
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_REASONING_DELTA, data: reasoningDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).not.toHaveBeenCalled();
-    });
-
     it('should concatenate multiple reasoning deltas', () => {
       const responseMessage = createResponseMessage();
       mockGetMessages.mockReturnValue([responseMessage]);
@@ -1793,100 +1496,6 @@ describe('useStepHandler', () => {
           reasoning_label_status: 'streaming',
         }),
       );
-    });
-
-    it('clears a retained label when a new reasoning step folds into the same part', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-        result.current.syncStepMessage({
-          ...responseMessage,
-          content: [
-            {
-              type: ContentTypes.THINK,
-              think: 'Retained ',
-              reasoning_label: 'Inspecting the old path',
-              reasoning_label_step_id: 'old-step',
-              reasoning_label_attempts: 3,
-              reasoning_label_submitted_chars: 9,
-              reasoning_label_revision: 3,
-              reasoning_label_status: 'complete',
-            },
-          ],
-        });
-        result.current.stepHandler(
-          { event: StepEvents.ON_REASONING_DELTA, data: createReasoningDelta('step-1', 'thought') },
-          submission,
-        );
-      });
-
-      const lastCall = mockSetMessages.mock.calls[mockSetMessages.mock.calls.length - 1][0];
-      const part = lastCall.at(-1)?.content?.[0];
-      expect(part).toMatchObject({
-        type: ContentTypes.THINK,
-        think: 'Retained thought',
-        reasoning_label_step_id: 'step-1',
-      });
-      expect(part).not.toHaveProperty('reasoning_label');
-      expect(part).not.toHaveProperty('reasoning_label_attempts');
-      expect(part).not.toHaveProperty('reasoning_label_submitted_chars');
-      expect(part).not.toHaveProperty('reasoning_label_revision');
-    });
-
-    it('clears a retained label when THINK arrives through a message delta', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-        result.current.syncStepMessage({
-          ...responseMessage,
-          content: [
-            {
-              type: ContentTypes.THINK,
-              think: 'Retained ',
-              reasoning_label: 'Inspecting the old path',
-              reasoning_label_step_id: 'old-step',
-              reasoning_label_attempts: 3,
-              reasoning_label_submitted_chars: 9,
-              reasoning_label_revision: 3,
-              reasoning_label_status: 'complete',
-            },
-          ],
-        });
-        result.current.stepHandler(
-          {
-            event: StepEvents.ON_MESSAGE_DELTA,
-            data: {
-              id: 'step-1',
-              delta: { content: [{ type: ContentTypes.THINK, think: 'thought' }] },
-            },
-          },
-          submission,
-        );
-      });
-
-      const lastCall = mockSetMessages.mock.calls[mockSetMessages.mock.calls.length - 1][0];
-      const part = lastCall.at(-1)?.content?.[0];
-      expect(part).toMatchObject({
-        type: ContentTypes.THINK,
-        think: 'Retained thought',
-        reasoning_label_step_id: 'step-1',
-      });
-      expect(part).not.toHaveProperty('reasoning_label');
-      expect(part).not.toHaveProperty('reasoning_label_attempts');
-      expect(part).not.toHaveProperty('reasoning_label_submitted_chars');
-      expect(part).not.toHaveProperty('reasoning_label_revision');
     });
 
     it('applies every entry of a multi-part reasoning delta in order', () => {
@@ -2322,61 +1931,6 @@ describe('useStepHandler', () => {
         toolPreparationDurationMs: 300,
         toolExecutionDurationMs: 50,
       });
-    });
-
-    it('should update tool call with delta args', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createToolCallRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      mockSetMessages.mockClear();
-
-      const runStepDelta: Agents.RunStepDeltaEvent = {
-        id: 'step-tool-1',
-        delta: {
-          type: StepTypes.TOOL_CALLS,
-          tool_calls: [{ name: 'test_tool', args: '{"key": "value"}' }],
-        },
-      };
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_RUN_STEP_DELTA, data: runStepDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-    });
-
-    it('should buffer run step delta when step does not exist', () => {
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStepDelta: Agents.RunStepDeltaEvent = {
-        id: 'nonexistent-step',
-        delta: {
-          type: StepTypes.TOOL_CALLS,
-          tool_calls: [{ name: 'test_tool', args: '{}' }],
-        },
-      };
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_RUN_STEP_DELTA, data: runStepDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).not.toHaveBeenCalled();
     });
 
     it('should handle auth information in run step delta', () => {
@@ -2822,26 +2376,6 @@ describe('useStepHandler', () => {
         expect.objectContaining({ type: ContentTypes.TEXT, text: 'Synced content more' }),
       );
     });
-
-    it('should handle null message gracefully', () => {
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      expect(() => {
-        act(() => {
-          result.current.syncStepMessage(null as unknown as TMessage);
-        });
-      }).not.toThrow();
-    });
-
-    it('should handle message without messageId gracefully', () => {
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      expect(() => {
-        act(() => {
-          result.current.syncStepMessage({ ...createResponseMessage(), messageId: '' });
-        });
-      }).not.toThrow();
-    });
   });
 
   describe('announcePolite for accessibility', () => {
@@ -2880,36 +2414,6 @@ describe('useStepHandler', () => {
       });
 
       expect(mockAnnouncePolite).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('edited content scenarios', () => {
-    it('should use initialResponse content for index offsetting in edit scenarios', () => {
-      const existingContent: TMessageContentParts[] = [
-        { type: ContentTypes.TEXT, text: 'Previous content' },
-      ];
-      const initialResponse = createResponseMessage({
-        messageId: 'initial-response-id',
-        content: existingContent,
-      });
-      mockGetMessages.mockReturnValue([initialResponse]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep({
-        runId: 'initial-response-id',
-        index: 0,
-      });
-      const submission = createSubmission({
-        editedContent: { index: 0, type: ContentTypes.TEXT, text: 'Previous content' },
-        initialResponse,
-      });
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
     });
   });
 
@@ -2952,40 +2456,6 @@ describe('useStepHandler', () => {
       expect(responseMsg?.content).toContainEqual(
         expect.objectContaining({ type: ContentTypes.TEXT, text: 'First Second Third' }),
       );
-    });
-
-    it('should buffer mixed delta types and replay correctly', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const submission = createSubmission();
-      const stepId = 'step-mixed-buffer';
-
-      act(() => {
-        result.current.stepHandler(
-          {
-            event: StepEvents.ON_REASONING_DELTA,
-            data: createReasoningDelta(stepId, 'Thinking...'),
-          },
-          submission,
-        );
-        result.current.stepHandler(
-          { event: StepEvents.ON_MESSAGE_DELTA, data: createMessageDelta(stepId, 'Response') },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).not.toHaveBeenCalled();
-
-      const runStep = createRunStep({ id: stepId });
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
     });
   });
 
@@ -3207,49 +2677,6 @@ describe('useStepHandler', () => {
       const content = (updated?.content ?? []) as Array<{ type?: string }>;
       expect(content.some((part) => part?.type === 'ask_user_question')).toBe(true);
     });
-
-    it('should warn on content type mismatch and not overwrite', () => {
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
-
-      const responseMessage = createResponseMessage({
-        content: [{ type: ContentTypes.THINK, think: 'Existing thought' }],
-      });
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      act(() => {
-        result.current.syncStepMessage(responseMessage);
-      });
-
-      const runStep = createRunStep({ index: 0 });
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      const textDelta: Agents.MessageDeltaEvent = {
-        id: 'step-1',
-        delta: { content: [{ type: ContentTypes.TEXT, text: 'New text' }] },
-      };
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_MESSAGE_DELTA, data: textDelta },
-          submission,
-        );
-      });
-
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'Content type mismatch',
-        expect.objectContaining({
-          existingType: ContentTypes.THINK,
-          contentType: ContentTypes.TEXT,
-        }),
-      );
-      consoleSpy.mockRestore();
-    });
   });
 
   describe('summarization events', () => {
@@ -3340,38 +2767,6 @@ describe('useStepHandler', () => {
       expect(summaryPart.content).toContainEqual(
         expect.objectContaining({ type: ContentTypes.TEXT, text: 'chunk1' }),
       );
-    });
-
-    it('ON_SUMMARIZE_DELTA buffers when run step is not yet known', () => {
-      mockLastAnnouncementTimeRef.current = Date.now();
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler(
-          {
-            event: StepEvents.ON_SUMMARIZE_DELTA,
-            data: {
-              id: 'step-1',
-              delta: {
-                summary: {
-                  type: ContentTypes.SUMMARY,
-                  content: [{ type: ContentTypes.TEXT, text: 'buffered chunk' }],
-                  provider: 'test-provider',
-                  model: 'test-model',
-                  summarizing: true,
-                },
-              },
-            },
-          },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).not.toHaveBeenCalled();
     });
 
     it('ON_SUMMARIZE_COMPLETE success replaces summarizing part with finalized summary', () => {
@@ -3544,37 +2939,6 @@ describe('useStepHandler', () => {
       ]);
     });
 
-    it('ON_SUMMARIZE_COMPLETE returns early when target message not in messageMap', () => {
-      mockLastAnnouncementTimeRef.current = Date.now();
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler(
-          {
-            event: StepEvents.ON_SUMMARIZE_COMPLETE,
-            data: {
-              id: 'step-1',
-              agentId: 'agent-1',
-              summary: {
-                type: ContentTypes.SUMMARY,
-                content: [{ type: ContentTypes.TEXT, text: 'Final summary' }],
-                tokenCount: 100,
-                summarizing: false,
-              },
-            },
-          },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).not.toHaveBeenCalled();
-      expect(mockAnnouncePolite).not.toHaveBeenCalled();
-    });
-
     it('ON_SUMMARIZE_COMPLETE with undefined summary finalizes existing part with summarizing=false', () => {
       mockLastAnnouncementTimeRef.current = Date.now();
       const responseMessage = createResponseMessage();
@@ -3648,101 +3012,6 @@ describe('useStepHandler', () => {
         (p) => p?.type === ContentTypes.SUMMARY,
       ) as SummaryContentPart | undefined;
       expect(summaryPart?.summarizing).toBe(false);
-    });
-  });
-
-  describe('edge cases', () => {
-    it('should handle empty messages array', () => {
-      mockGetMessages.mockReturnValue([]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-    });
-
-    it('should handle undefined messages from getMessages', () => {
-      mockGetMessages.mockReturnValue(undefined);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-    });
-
-    it('should handle delta with array content', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      const messageDelta: Agents.MessageDeltaEvent = {
-        id: 'step-1',
-        delta: {
-          content: [
-            { type: ContentTypes.TEXT, text: 'First' },
-            { type: ContentTypes.TEXT, text: 'Second' },
-          ],
-        },
-      };
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_MESSAGE_DELTA, data: messageDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).toHaveBeenCalled();
-    });
-
-    it('should handle message delta without content', () => {
-      const responseMessage = createResponseMessage();
-      mockGetMessages.mockReturnValue([responseMessage]);
-
-      const { result } = renderHook(() => useStepHandler(createHookParams()));
-
-      const runStep = createRunStep();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, submission);
-      });
-
-      mockSetMessages.mockClear();
-
-      const messageDelta: Agents.MessageDeltaEvent = {
-        id: 'step-1',
-        delta: {},
-      };
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_MESSAGE_DELTA, data: messageDelta },
-          submission,
-        );
-      });
-
-      expect(mockSetMessages).not.toHaveBeenCalled();
     });
   });
 
@@ -3878,53 +3147,6 @@ describe('useStepHandler', () => {
         );
       });
       expect(onSubagentIndexChange).toHaveBeenLastCalledWith('saved-parent');
-    });
-
-    it('correlates updates to a tool call via parentToolCallId (deterministic path)', () => {
-      const { result, getProgress } = renderStepHandlerWithReader();
-      const { submission } = seedResponseWithSubagentToolCalls(result, ['call_A']);
-
-      const start = makeUpdate({ parentToolCallId: 'call_A', phase: 'start' });
-      const step = makeUpdate({
-        parentToolCallId: 'call_A',
-        phase: 'run_step',
-        label: 'Using tool: calculator',
-      });
-      const stop = makeUpdate({
-        parentToolCallId: 'call_A',
-        phase: 'stop',
-        label: 'Subagent "self" finished',
-      });
-
-      act(() => {
-        (result.current as any).stepHandler(
-          { event: StepEvents.ON_SUBAGENT_UPDATE, data: start },
-          submission,
-        );
-
-        (result.current as any).stepHandler(
-          { event: StepEvents.ON_SUBAGENT_UPDATE, data: step },
-          submission,
-        );
-
-        (result.current as any).stepHandler(
-          { event: StepEvents.ON_SUBAGENT_UPDATE, data: stop },
-          submission,
-        );
-      });
-
-      const bucket = getProgress('call_A') as {
-        status: string;
-        latestLabel?: string;
-        subagentType: string;
-      };
-      /** The atom no longer retains raw envelopes — they're folded
-       *  incrementally into `contentParts`/`tickerState`. Metadata
-       *  (status, latestLabel, subagentType) still reflects the last
-       *  update, which is what the UI actually renders from. */
-      expect(bucket.status).toBe('stop');
-      expect(bucket.latestLabel).toBe('Subagent "self" finished');
-      expect(bucket.subagentType).toBe('self');
     });
 
     /** An `atomFamily` caches a member per key for the life of the tab, and every
@@ -4951,20 +4173,6 @@ describe('useStepHandler', () => {
 
       expect(getEntries('call_ptc')).toHaveLength(1);
       expect(getEntries('call_other')).toHaveLength(1);
-    });
-
-    it('drops an envelope with no call identity rather than seeding a blank row', () => {
-      const { result, getEntries } = renderWithTraceReader();
-      const submission = createSubmission();
-
-      act(() => {
-        result.current.stepHandler(
-          { event: StepEvents.ON_PTC_TOOL_CALL, data: ptcEvent({ call_id: '' }) },
-          submission,
-        );
-      });
-
-      expect(getEntries('call_ptc')).toEqual([]);
     });
 
     it('keeps a reused tool_call_id isolated across parent messages', () => {

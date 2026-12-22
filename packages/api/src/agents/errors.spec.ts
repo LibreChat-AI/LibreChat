@@ -7,15 +7,14 @@ import { GraphRecursionError } from '@langchain/langgraph';
 import type { AddressInfo } from 'node:net';
 import type { ModelErrorTrackerCallback } from './failures/tracker';
 import {
-  GENERIC_PROVIDER_ERROR,
   getLangChainErrorCode,
   getProviderErrorMessage,
   resolveLangChainError,
-  getUserFacingProviderError,
   isFatalAgentInitializationError,
   getAgentErrorMetadata,
   AgentNotFoundError,
   AgentModelPolicyError,
+  CodeInterpreterSpreadsheetUnavailableError,
   AGENT_ATTACHMENT_LIMIT_EXCEEDED,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
   isStepLimitError,
@@ -73,6 +72,7 @@ describe('isFatalAgentInitializationError', () => {
       ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
       ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
       ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+      ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
       AGENT_ATTACHMENT_LIMIT_EXCEEDED,
       AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
     ].filter((code): code is string => typeof code === 'string'),
@@ -182,49 +182,6 @@ describe('LangChain provider error text', () => {
     it('leaves codes without localized copy to the provider message', () => {
       const error = Object.assign(new Error('failed'), { lc_error_code: 'OUTPUT_PARSING_FAILURE' });
       expect(resolveLangChainError(error)).toBeUndefined();
-    });
-  });
-
-  describe('getUserFacingProviderError', () => {
-    it('keeps a model-policy rejection safe and actionable under content protection', () => {
-      const error = new AgentModelPolicyError();
-      expect(getUserFacingProviderError(error, true)).toBe(error.message);
-      expect(getAgentErrorMetadata(error, true)).toMatchObject({
-        status: 403,
-        code: 'model_not_allowed',
-      });
-    });
-    it.each(['model_not_allowed', 'ERR_REMOTE'])(
-      'withholds provider code %s under protection',
-      (code) => {
-        const error = Object.assign(new Error('private provider text'), { status: 403, code });
-        expect(getAgentErrorMetadata(error, true)).toEqual({ status: 403 });
-        expect(getUserFacingProviderError(error, true)).toBe(GENERIC_PROVIDER_ERROR);
-      },
-    );
-
-    it('strips the docs URL from the forwarded provider message', () => {
-      const error = new Error(`429 budget exceeded${troubleshooting('MODEL_RATE_LIMIT')}`);
-      expect(getUserFacingProviderError(error, false)).toBe('429 budget exceeded');
-    });
-
-    it('withholds provider text when content protection is enabled', () => {
-      const error = new Error(`429 budget exceeded${troubleshooting('MODEL_RATE_LIMIT')}`);
-      expect(getUserFacingProviderError(error, true)).toBe(GENERIC_PROVIDER_ERROR);
-    });
-
-    it('falls back when stripping leaves nothing behind', () => {
-      const error = new Error(troubleshooting('MODEL_RATE_LIMIT').trim());
-      expect(getUserFacingProviderError(error, false)).toBe(GENERIC_PROVIDER_ERROR);
-    });
-
-    it('does not attempt to read a message off a non-Error rejection', () => {
-      expect(getUserFacingProviderError('boom', false)).toBe('An error occurred');
-    });
-
-    it('coerces an Error whose message was overwritten with an object', () => {
-      const error = Object.assign(new Error('replaced'), { message: { error: 'rate limited' } });
-      expect(getUserFacingProviderError(error, false)).toBe('[object Object]');
     });
   });
 
@@ -354,6 +311,21 @@ describe('isStepLimitError', () => {
 });
 
 describe('getAgentErrorMetadata', () => {
+  it('keeps the code of a model-policy rejection under content protection', () => {
+    expect(getAgentErrorMetadata(new AgentModelPolicyError(), true)).toMatchObject({
+      status: 403,
+      code: 'model_not_allowed',
+    });
+  });
+
+  it.each(['model_not_allowed', 'ERR_REMOTE'])(
+    'withholds provider code %s under protection',
+    (code) => {
+      const error = Object.assign(new Error('private provider text'), { status: 403, code });
+      expect(getAgentErrorMetadata(error, true)).toEqual({ status: 403 });
+    },
+  );
+
   it.each([
     'binding_mismatch',
     'provider_missing',
@@ -427,6 +399,19 @@ describe('getAgentErrorMetadata', () => {
       code: ErrorTypes.AGENT_NOT_FOUND,
     });
     expect(error.message).toBe('Agent not found');
+  });
+
+  it('keeps the code of an unextracted spreadsheet refusal even under content protection', () => {
+    const error = new CodeInterpreterSpreadsheetUnavailableError();
+
+    expect(getAgentErrorMetadata(error)).toEqual({
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
+    expect(getAgentErrorMetadata(error, true)).toEqual({
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
   });
 
   it('keeps status precedence and code-only provider failures', () => {

@@ -1,10 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useForm, useWatch } from 'react-hook-form';
+import { useToastContext } from '@librechat/client';
 import { LocalStorageKeys, PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { PromptValues } from '../page/values';
-import { usePromptGroupsContext } from '~/Providers';
+import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useLocalize, useHasAccess } from '~/hooks';
+import { getPromptMutationErrorKey } from '~/utils';
 import { useCreatePrompt } from '~/data-provider';
 import { EMPTY_VALUES } from '../page/values';
 
@@ -25,8 +27,15 @@ export default function useCreatePromptForm({
   onSuccess?: (groupId: string) => void;
 }) {
   const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const [failed, setFailed] = useState(false);
   const navigate = useNavigate();
-  const { hasAccess: hasUseAccess } = usePromptGroupsContext() ?? {};
+  /* Read from the role, not from the prompt groups provider: the editor host that opens this
+     form beside the sidebar is mounted outside that provider. */
+  const hasUseAccess = useHasAccess({
+    permissionType: PermissionTypes.PROMPTS,
+    permission: Permissions.USE,
+  });
   const hasCreateAccess = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.CREATE,
@@ -59,6 +68,7 @@ export default function useCreatePromptForm({
 
   const createPromptMutation = useCreatePrompt({
     onSuccess: (response) => {
+      setFailed(false);
       const groupId = response.prompt.groupId;
       const leave = afterCreate.current;
       afterCreate.current = null;
@@ -69,8 +79,13 @@ export default function useCreatePromptForm({
       }
       leave?.();
     },
-    onError: () => {
+    onError: (error) => {
       afterCreate.current = null;
+      setFailed(true);
+      showToast({
+        status: 'error',
+        message: localize(getPromptMutationErrorKey(error, 'com_ui_prompt_create_error')),
+      });
     },
   });
   const isCreating = createPromptMutation.isLoading;
@@ -89,6 +104,7 @@ export default function useCreatePromptForm({
     if (data.command.length > 0) {
       group.command = data.command;
     }
+    setFailed(false);
     createPromptMutation.mutate({ prompt: { type: 'text', prompt: data.prompt }, group });
   };
 
@@ -99,6 +115,8 @@ export default function useCreatePromptForm({
     formRef.current?.requestSubmit();
   };
 
+  useSaveShortcut(formRef, hasAccess === true, isCreating);
+
   return {
     methods,
     formRef,
@@ -106,6 +124,8 @@ export default function useCreatePromptForm({
     hasAccess: hasAccess === true,
     isCreating,
     canCreate,
+    failed,
+    dismissFailed: () => setFailed(false),
     localize,
     submit: methods.handleSubmit(onSubmit, () => {
       afterCreate.current = null;

@@ -551,7 +551,7 @@ describe('EditContentParts', () => {
   });
 
   /**
-   * The Assistants thread sync stores a response carrying file citations as
+   * A saved response can carry file citations as
    * `{ value, annotations }`, and the editor reads that through the same union it
    * reads a bare string with. Writing the draft over the whole value dropped the
    * citations from the transcript, and they stayed dropped until a refetch.

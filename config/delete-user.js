@@ -8,12 +8,14 @@ const {
   createModels,
   runAsSystem,
   tenantStorage,
+  createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const { User } = createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const {
   eraseAccountData,
+  isRagEnabled,
   createUserDeletionAttempt,
   GenerationJobManager,
   createStreamServices,
@@ -213,9 +215,6 @@ async function gracefulExit(code = 0) {
     initializeFileStorage(userAppConfig);
     const fileRequest = {
       user: { id: uid, _id: user._id, role: user.role, tenantId: user.tenantId },
-      /** Assistants client setup reads these Express request fields. */
-      baseUrl: '',
-      query: {},
       body: {},
       config: userAppConfig,
     };
@@ -231,6 +230,8 @@ async function gracefulExit(code = 0) {
           deletionAttemptId: deletionAttempt.id,
           tenantId: user.tenantId,
           checkpointer: userAppConfig?.endpoints?.agents?.checkpointer,
+          fileConfig: userAppConfig?.fileConfig,
+          ragEnabled: isRagEnabled(process.env.RAG_API_URL),
           keepTransactions: !deleteTx,
         },
         {
@@ -238,6 +239,7 @@ async function gracefulExit(code = 0) {
           openCheckpointDeletion,
           deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
           deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
+          withdrawTokenConnections: (id) => createConnections(mongoose).withdrawAdded(id),
           deleteStoredFiles: (files) =>
             runInUserTenant(async () => processDeleteRequest({ req: fileRequest, files })),
           /** Server names are unique per tenant, so these lookups stay in the deleted user's tenant. */

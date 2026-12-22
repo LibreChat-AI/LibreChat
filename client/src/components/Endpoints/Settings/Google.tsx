@@ -10,11 +10,13 @@ import type { SettingsConfiguration, SettingDefinition } from 'librechat-data-pr
 import type { TModelSelectProps } from '~/common';
 import { componentMapping } from '~/components/SidePanel/Parameters/components';
 import { useGetEndpointsQuery } from '~/data-provider';
+import { getModelLabel } from '~/utils';
 
 export default function GoogleSettings({
   conversation,
   setOption,
   models,
+  modelLabels,
   readonly,
 }: TModelSelectProps) {
   const { data: endpointsConfig } = useGetEndpointsQuery();
@@ -107,7 +109,16 @@ export default function GoogleSettings({
     };
 
     if (key === 'model') {
-      return <Component {...props} options={models} />;
+      return (
+        <Component
+          {...props}
+          options={models}
+          items={models.map((model) => ({
+            label: getModelLabel(modelLabels, model) ?? model,
+            value: model,
+          }))}
+        />
+      );
     }
 
     return <Component {...props} />;

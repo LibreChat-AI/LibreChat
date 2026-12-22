@@ -1,5 +1,11 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
+import {
+  getToolCallId,
+  cleanTextToolCallIds,
+  isUnexecutedToolCall,
+  isFailedEmptyToolCall,
+} from '~/agents/truncation';
 
 type ActivityLabelPart = Extract<TMessageContentParts, { type: ContentTypes.ACTIVITY_LABEL }>;
 type SummaryPart = Extract<TMessageContentParts, { type: ContentTypes.SUMMARY }>;
@@ -74,9 +80,38 @@ function rebaseBound(bound: number, retainedBefore: number[], sourceLength: numb
  * Markers are copied rather than mutated: the caller's array stays in its own
  * coordinate space, which the live stream and the resume snapshot still use.
  */
+function hasToolCallTruncatedError(
+  contentParts: readonly (TMessageContentParts | null | undefined)[],
+): boolean {
+  for (const part of contentParts) {
+    if (part?.type !== ContentTypes.ERROR) {
+      continue;
+    }
+    const raw = (part as { error?: unknown }).error;
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(raw) as { type?: unknown };
+      if (parsed?.type === ErrorTypes.TOOL_CALL_TRUNCATED) {
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+function isDroppedTruncatedToolCall(part: TMessageContentParts, truncatedTurn: boolean): boolean {
+  return truncatedTurn ? isUnexecutedToolCall(part) : isFailedEmptyToolCall(part);
+}
+
 function compactContentParts(contentParts: TMessageContentParts[]): TMessageContentParts[] {
+  const truncatedTurn = hasToolCallTruncatedError(contentParts);
   const retained: TMessageContentParts[] = [];
   const retainedBefore: number[] = new Array<number>(contentParts.length + 1);
+  const droppedToolCallIds = new Set<string>();
   let phaseMarkerCount = 0;
 
   for (let index = 0; index < contentParts.length; index += 1) {
@@ -85,12 +120,33 @@ function compactContentParts(contentParts: TMessageContentParts[]): TMessageCont
     if (!isRetainablePart(part)) {
       continue;
     }
+    if (isDroppedTruncatedToolCall(part, truncatedTurn)) {
+      const id = getToolCallId(part);
+      if (id != null) {
+        droppedToolCallIds.add(id);
+      }
+      continue;
+    }
     if (isPhaseMarker(part)) {
       phaseMarkerCount += 1;
     }
     retained.push(part);
   }
   retainedBefore[contentParts.length] = retained.length;
+
+  if (droppedToolCallIds.size > 0) {
+    for (let index = 0; index < retained.length; index += 1) {
+      const part = retained[index];
+      const cleaned = cleanTextToolCallIds(
+        part as unknown as Record<string, unknown>,
+        droppedToolCallIds,
+        false,
+      );
+      if (cleaned !== (part as unknown)) {
+        retained[index] = cleaned as TMessageContentParts;
+      }
+    }
+  }
 
   if (phaseMarkerCount === 0 || retained.length === contentParts.length) {
     return retained;

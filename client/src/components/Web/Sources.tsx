@@ -17,9 +17,9 @@ import {
 } from '@librechat/client';
 import type { ValidSource, ImageResult } from 'librechat-data-provider';
 import { FaviconImage, getCleanDomain } from '~/components/Web/SourceHovercard';
+import { useOptionalMessagesConversation, useSearchContext } from '~/Providers';
 import SourcesErrorBoundary from './SourcesErrorBoundary';
 import { useFileDownload } from '~/data-provider';
-import { useSearchContext } from '~/Providers';
 import { cn, triggerDownload } from '~/utils';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
@@ -39,7 +39,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
         href={source.link}
         target="_blank"
         rel="noopener noreferrer"
-        className="bg-surface-primary-contrast hover:bg-surface-tertiary flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300"
+        className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
       >
         <div className="flex items-center gap-2">
           <FaviconImage domain={domain} />
@@ -69,7 +69,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
                 href={source.link}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="bg-surface-primary-contrast hover:bg-surface-tertiary flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300"
+                className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
               >
                 <div className="flex items-center gap-2">
                   <FaviconImage domain={domain} />
@@ -147,7 +147,7 @@ function ImageItem({ image }: { image: ImageResult }) {
       href={image.imageUrl}
       target="_blank"
       rel="noopener noreferrer"
-      className="group bg-surface-secondary hover:bg-surface-tertiary overflow-hidden rounded-lg transition-all duration-300"
+      className="group bg-surface-secondary hover:bg-surface-tertiary duration-theme-fast overflow-hidden rounded-lg transition-colors ease-out motion-reduce:transition-none"
     >
       {image.imageUrl && (
         <div className="relative aspect-square w-full overflow-hidden">
@@ -214,8 +214,10 @@ const FileItem = React.memo(function FileItem({
   const user = useRecoilValue(store.user);
   const { showToast } = useToastContext();
 
+  const projectId = useOptionalMessagesConversation().conversation?.chatProjectId;
   const { refetch: downloadFile } = useFileDownload(user?.id ?? '', file.file_id, {
     source: file.source,
+    projectId,
   });
 
   // Extract error message logic to avoid duplication
@@ -291,7 +293,7 @@ const FileItem = React.memo(function FileItem({
       <button
         onClick={isLocalFile ? undefined : handleDownload}
         disabled={isLoading}
-        className={`bg-surface-primary-contrast flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300 disabled:opacity-50 ${
+        className={`bg-surface-primary-contrast duration-theme-fast transition-reveal flex w-full flex-col rounded-lg px-3 py-2 text-sm ease-out disabled:opacity-50 motion-reduce:transition-none ${
           isLocalFile ? 'cursor-default' : 'hover:bg-surface-tertiary'
         }`}
         aria-label={
@@ -332,7 +334,7 @@ const FileItem = React.memo(function FileItem({
     <button
       onClick={isLocalFile ? undefined : handleDownload}
       disabled={isLoading}
-      className={`bg-surface-primary-contrast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300 disabled:opacity-50 ${
+      className={`bg-surface-primary-contrast duration-theme-fast transition-reveal flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm ease-out disabled:opacity-50 motion-reduce:transition-none ${
         isLocalFile ? 'cursor-default' : 'hover:bg-surface-tertiary'
       }`}
       aria-label={
@@ -391,17 +393,19 @@ const SourcesGroup = React.memo(function SourcesGroup({
           </div>
         ))}
         {hasMoreSources && (
-          <OGDialogTrigger className="bg-surface-primary-contrast hover:bg-surface-tertiary flex flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300">
-            <div className="flex items-center gap-2">
-              <StackedFavicons sources={remainingSources} />
-              <span className="text-text-secondary truncate text-xs font-medium">
-                {localize('com_sources_more_sources', { count: remainingSources.length })}
-              </span>
+          <OGDialogTrigger className="flex">
+            <div className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none">
+              <div className="flex items-center gap-2">
+                <StackedFavicons sources={remainingSources} />
+                <span className="text-text-secondary truncate text-xs font-medium">
+                  {localize('com_sources_more_sources', { count: remainingSources.length })}
+                </span>
+              </div>
             </div>
           </OGDialogTrigger>
         )}
-        <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden rounded-lg p-0 md:max-w-[37.5rem]">
-          <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b px-3 py-2">
+        <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden md:max-w-[37.5rem]">
+          <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b pb-2">
             <OGDialogTitle className="text-base font-medium">
               {localize('com_sources_title')}
             </OGDialogTitle>
@@ -412,7 +416,7 @@ const SourcesGroup = React.memo(function SourcesGroup({
               <X className="size-4" aria-hidden="true" />
             </OGDialogClose>
           </div>
-          <div className="flex-1 overflow-y-auto px-3 py-2">
+          <div className="flex-1 overflow-y-auto">
             <div className="flex flex-col gap-2">
               {[...visibleSources, ...remainingSources].map((source, i) => (
                 <a
@@ -480,24 +484,26 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
           </div>
         ))}
         {hasMoreFiles && (
-          <OGDialogTrigger className="bg-surface-primary-contrast hover:bg-surface-tertiary flex flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300">
-            <div className="flex items-center gap-2">
-              <div className="relative flex">
-                {remainingFiles.slice(0, 3).map((_, i) => (
-                  <File
-                    key={`file-icon-${i}`}
-                    className={`size-4 ${i > 0 ? 'ms-[-0.375rem]' : ''}`}
-                  />
-                ))}
+          <OGDialogTrigger className="flex">
+            <div className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none">
+              <div className="flex items-center gap-2">
+                <div className="relative flex">
+                  {remainingFiles.slice(0, 3).map((_, i) => (
+                    <File
+                      key={`file-icon-${i}`}
+                      className={`size-4 ${i > 0 ? 'ms-[-0.375rem]' : ''}`}
+                    />
+                  ))}
+                </div>
+                <span className="text-text-secondary truncate text-xs font-medium">
+                  {localize('com_sources_more_files', { count: remainingFiles.length })}
+                </span>
               </div>
-              <span className="text-text-secondary truncate text-xs font-medium">
-                {localize('com_sources_more_files', { count: remainingFiles.length })}
-              </span>
             </div>
           </OGDialogTrigger>
         )}
-        <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden rounded-lg p-0 md:max-w-[37.5rem]">
-          <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b px-3 py-2">
+        <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden md:max-w-[37.5rem]">
+          <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b pb-2">
             <OGDialogTitle className="text-base font-medium">
               {localize('com_sources_agent_files')}
             </OGDialogTitle>
@@ -508,7 +514,7 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
               <X className="size-4" aria-hidden="true" />
             </OGDialogClose>
           </div>
-          <div className="flex-1 overflow-y-auto px-3 py-2">
+          <div className="flex-1 overflow-y-auto">
             <div className="flex flex-col gap-2">
               {[...visibleFiles, ...remainingFiles].map((file, i) => (
                 <FileItem

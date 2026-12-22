@@ -187,6 +187,7 @@ function RuleRow({
   rule,
   offered,
   carried,
+  portal,
   onChange,
   onRemove,
 }: {
@@ -195,6 +196,7 @@ function RuleRow({
   rule: DraftRule;
   offered: string[];
   carried: boolean;
+  portal: boolean;
   onChange: (rule: DraftRule) => void;
   onRemove: () => void;
 }) {
@@ -229,7 +231,7 @@ function RuleRow({
         ]}
         ariaLabel={valueLabel}
         variant="field"
-        portal={false}
+        portal={portal}
       />
     );
   } else if (arity === 'one' && type === 'enum') {
@@ -244,7 +246,7 @@ function RuleRow({
         ariaLabel={valueLabel}
         placeholder={localize('com_ui_events_condition_value_pick')}
         variant="field"
-        portal={false}
+        portal={portal}
       />
     );
   } else if (arity === 'one') {
@@ -276,7 +278,7 @@ function RuleRow({
           aria-invalid={!carried}
           aria-describedby={carried ? undefined : `${id}-uncarried`}
           variant="field"
-          portal={false}
+          portal={portal}
         />
         <Dropdown
           value={rule.op}
@@ -292,7 +294,7 @@ function RuleRow({
           }))}
           ariaLabel={`${localize('com_ui_events_condition_op')} ${position}`}
           variant="field"
-          portal={false}
+          portal={portal}
         />
         <div className="flex min-w-0 flex-1 items-start gap-2">
           {control}
@@ -329,6 +331,7 @@ export default function Conditions({
   draft,
   onChange,
   limit = SUBSCRIPTION_RULES_DEFAULT,
+  portal = false,
 }: {
   id: string;
   events: readonly string[];
@@ -336,6 +339,7 @@ export default function Conditions({
   onChange: (draft: Draft) => void;
   /** The most conditions the deployment lets one subscription hold. */
   limit?: number;
+  portal?: boolean;
 }) {
   const localize = useLocalize();
   const offered = testable(events).map((entry) => entry.name);
@@ -378,6 +382,7 @@ export default function Conditions({
               rule={rule}
               offered={offered}
               carried={offered.includes(rule.field)}
+              portal={portal}
               onChange={(next) => set(draft.rules.map((each, at) => (at === index ? next : each)))}
               onRemove={() => set(draft.rules.filter((_, at) => at !== index))}
             />

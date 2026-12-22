@@ -1,9 +1,9 @@
 import React, { memo, useRef, useMemo, useState, useCallback } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { ComposerChip as Chip } from '@librechat/chat/components';
-import { Mic, Plus, Check, Square, ChevronDown } from 'lucide-react';
-import { IconButton, TooltipAnchor, SendIcon } from '@librechat/client';
+import { Mic, Check, Square, ChevronDown } from 'lucide-react';
+import { ComposerTool as Tool } from '@librechat/chat/components';
 import { useElementSize, useElementSizeSelect } from '@librechat/chat/react';
+import { IconButton, TooltipAnchor, SendIcon, useMenuEscape } from '@librechat/client';
 import type { TConversation, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { PaletteEntry, PaletteMode } from '~/hooks/Input/usePaletteEntries';
 import type { Dictation } from '~/hooks/Input/useDictation';
@@ -12,7 +12,7 @@ import { SERVERS_KEY, ServersChip, ServersCatalog, useServersEntry } from './Ser
 import usePaletteEntries from '~/hooks/Input/usePaletteEntries';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import useToolFavorites from '~/hooks/Input/useToolFavorites';
-import useChipPacking from '~/hooks/Input/useChipPacking';
+import useChipWidths from '~/hooks/Input/useChipWidths';
 import { useBadgeRowContext } from '~/Providers';
 import TokenUsage from '../TokenUsage';
 import { useLocalize } from '~/hooks';
@@ -70,9 +70,21 @@ export function chipMenuModes(modes?: PaletteMode[]) {
   return modes?.filter((mode) => mode.icon == null) ?? [];
 }
 
-/** Projects palette state into the persistent quick controls in one pass. */
+/** Projects palette state into bar chips: pinned shortcuts first, then unpinned active tools. */
 export function projectBarEntries(entries: PaletteEntry[]): PaletteEntry[] {
-  return entries.filter((entry) => entry.section !== 'skill' && (entry.active || entry.pinned));
+  const pinned: PaletteEntry[] = [];
+  const active: PaletteEntry[] = [];
+  for (const entry of entries) {
+    if (entry.section === 'skill') {
+      continue;
+    }
+    if (entry.pinned) {
+      pinned.push(entry);
+    } else if (entry.active) {
+      active.push(entry);
+    }
+  }
+  return [...pinned, ...active];
 }
 
 interface RoundButtonProps {
@@ -81,6 +93,9 @@ interface RoundButtonProps {
   children: React.ReactNode;
   primary?: boolean;
   disabled?: boolean;
+  /** Why the control cannot work here. A disabled button gets no pointer events, so the
+   *  reason rides on a focusable wrapper that can still show a tooltip. */
+  unavailable?: string | null;
 }
 
 function RoundButton({
@@ -89,35 +104,49 @@ function RoundButton({
   children,
   primary = false,
   disabled = false,
+  unavailable = null,
 }: RoundButtonProps) {
-  return (
-    <TooltipAnchor
-      description={label}
-      disabled={disabled}
-      render={
-        <IconButton
-          label={label}
-          size="md"
-          shape="composer"
-          variant={primary ? 'primary' : 'ghost'}
-          onClick={onClick}
-          disabled={disabled}
-        >
-          {/* IconButton owns its own text color; this fills the button so the
-              icon (currentColor) starts muted and brightens on hover, without
-              restyling the primitive itself. */}
-          <span
-            className={cn(
-              'flex h-full w-full items-center justify-center',
-              !primary && 'text-text-secondary hover:text-text-primary transition-colors',
-            )}
-          >
-            {children}
-          </span>
-        </IconButton>
-      }
-    />
+  const button = (
+    <IconButton
+      label={label}
+      size="md"
+      shape="composer"
+      variant={primary ? 'primary' : 'ghost'}
+      onClick={onClick}
+      disabled={disabled || unavailable != null}
+    >
+      {/* IconButton owns its own text color; this fills the button so the
+          icon (currentColor) starts muted and brightens on hover, without
+          restyling the primitive itself. */}
+      <span
+        className={cn(
+          'flex h-full w-full items-center justify-center',
+          !primary && 'text-text-secondary hover:text-text-primary transition-colors',
+        )}
+      >
+        {children}
+      </span>
+    </IconButton>
   );
+  if (unavailable != null) {
+    return (
+      <TooltipAnchor
+        description={unavailable}
+        className="cursor-default"
+        render={
+          <span
+            role="group"
+            tabIndex={0}
+            aria-label={`${label}: ${unavailable}`}
+            className="inline-flex"
+          />
+        }
+      >
+        {button}
+      </TooltipAnchor>
+    );
+  }
+  return <TooltipAnchor description={label} disabled={disabled} render={button} />;
 }
 
 /**
@@ -133,9 +162,11 @@ export function ChipModes({ modes }: ChipModesProps) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const active = modes.find((mode) => mode.active);
+  const menu = Ariakit.useMenuStore({ open, setOpen, placement: 'bottom' });
+  const handleEscape = useMenuEscape(menu);
 
   return (
-    <Ariakit.MenuProvider open={open} setOpen={setOpen} placement="bottom">
+    <Ariakit.MenuProvider store={menu}>
       <Ariakit.MenuButton
         aria-label={
           active != null
@@ -143,7 +174,7 @@ export function ChipModes({ modes }: ChipModesProps) {
             : localize('com_ui_mode')
         }
         onClick={(e) => e.stopPropagation()}
-        className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-border-xheavy -mr-0.5 flex shrink-0 items-center gap-0.5 rounded px-1 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+        className="bg-accent-primary/15 text-accent-primary-hover hover:bg-accent-primary/25 aria-expanded:bg-accent-primary/25 border-accent-primary/25 rounded-e-theme-control focus-visible:ring-text-primary flex shrink-0 items-center gap-0.5 border-s px-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
       >
         {active != null && <span className="max-w-[7rem] truncate">{active.label}</span>}
         <ChevronDown
@@ -157,6 +188,7 @@ export function ChipModes({ modes }: ChipModesProps) {
       <Ariakit.Menu
         portal
         gutter={6}
+        hideOnEscape={handleEscape}
         unmountOnHide
         onClick={(event) => event.stopPropagation()}
         className="animate-composer-popover border-border-menu bg-surface-menu rounded-theme-menu-panel z-50 min-w-[10rem] border p-1 shadow-lg outline-hidden"
@@ -195,7 +227,7 @@ interface BarProps {
   canAttach: boolean;
   /** The composer box, which the palette anchors to instead of its own button. */
   anchorRef: React.RefObject<HTMLElement>;
-  /** Mirrors the old `showEphemeralBadges` gate: agents and assistants carry
+  /** Mirrors the old `showEphemeralBadges` gate: agents carry
    *  their own tool config, and a spec can suppress the row outright. */
   showTools: boolean;
   isSubmitting: boolean;
@@ -285,9 +317,7 @@ function Bar({
     const projected = projectBarEntries(entries);
     return serversEntry != null ? [serversEntry, ...projected] : projected;
   }, [entries, serversEntry]);
-  /* Catalog order puts long skill and MCP names mid-row, stranding the rest of
-     that row; packing widest-first fills the rows instead. */
-  const { ordered: packedEntries, rootRef, widths } = useChipPacking(barEntries);
+  const { rootRef, widths } = useChipWidths(barEntries);
 
   const { ref: plusRef, width: plusWidth } = useElementSize<HTMLSpanElement>();
   const { ref: controlsRef, width: controlsWidth } = useElementSize<HTMLDivElement>();
@@ -299,8 +329,8 @@ function Bar({
      chat opens or closes, and the bar must not render for each of them. */
   const chipsFitRow = useCallback(
     ({ width }: { width: number }) =>
-      chipsFitInline(packedEntries, widths, width - plusWidth - controlsWidth - CHIP_GAP * 2),
-    [packedEntries, widths, plusWidth, controlsWidth],
+      chipsFitInline(barEntries, widths, width - plusWidth - controlsWidth - CHIP_GAP * 2),
+    [barEntries, widths, plusWidth, controlsWidth],
   );
   const { ref: rowRef, value: inlineChips } = useElementSizeSelect<HTMLDivElement, boolean>(
     chipsFitRow,
@@ -328,8 +358,8 @@ function Bar({
     setRestingInline(inlineChips);
   }
   const chipsInline = dictating ? restingInline : inlineChips;
-  const above = chipsInline ? EMPTY_ENTRIES : packedEntries;
-  const inline = chipsInline ? packedEntries : EMPTY_ENTRIES;
+  const above = chipsInline ? EMPTY_ENTRIES : barEntries;
+  const inline = chipsInline ? barEntries : EMPTY_ENTRIES;
 
   const rowClass = 'flex flex-wrap items-center gap-1.5';
   const barClass = 'flex flex-col gap-1.5 px-2 pb-2';
@@ -338,42 +368,27 @@ function Bar({
     if (entry.key === SERVERS_KEY) {
       return <ServersChip key={entry.key} entry={entry} triggerRef={serversTriggerRef} />;
     }
-    const pinnedInactive = entry.pinned && !entry.active;
     const menuModes = chipMenuModes(entry.modes);
-    const modeMenu = menuModes.length > 0 ? <ChipModes modes={menuModes} /> : null;
-    const activate = pinnedInactive ? (
-      <IconButton
-        label={localize('com_ui_select_var', { 0: entry.label })}
-        size="xs"
-        className="-mr-1"
-        onClick={entry.onSelect}
-      >
-        {/* Matches the chip's own `tone="surface"` text color: IconButton owns
-            its own color, so the glyph carries it directly rather than
-            inheriting through the button. */}
-        <Plus className="text-text-secondary size-3" aria-hidden="true" />
-      </IconButton>
-    ) : null;
-
     return (
-      <Chip
+      <Tool
         key={entry.key}
         label={entry.label}
         icon={entry.icon}
-        trailing={
-          modeMenu != null || activate != null ? (
-            <span className="flex items-center gap-0.5">
-              {modeMenu}
-              {activate}
-            </span>
-          ) : undefined
-        }
-        onRemove={pinnedInactive ? () => entry.onPinChange?.(false) : entry.onSelect}
-        removeLabel={
-          pinnedInactive
-            ? localize('com_ui_unpin')
-            : localize('com_ui_remove_var', { 0: entry.label })
-        }
+        pressed={entry.active}
+        hint={localize(entry.active ? 'com_ui_tool_turn_off' : 'com_ui_tool_turn_on', {
+          0: entry.label,
+        })}
+        onClick={(event) => {
+          /* Turned off from the keyboard (a click with no pointer count), a tool that is not
+             pinned leaves the bar with focus on it: hand focus to the message field rather
+             than drop it on the page. A pointer or touch keeps focus where it is. */
+          const leaving = event.detail === 0 && entry.active && !entry.pinned;
+          entry.onSelect();
+          if (leaving) {
+            anchorRef.current?.querySelector<HTMLElement>('[data-testid="text-input"]')?.focus();
+          }
+        }}
+        addon={menuModes.length > 0 ? <ChipModes modes={menuModes} /> : undefined}
         data-testid={`composer-active-${entry.itemType}`}
       />
     );
@@ -392,13 +407,16 @@ function Bar({
         aria-hidden={above.length === 0 || dictating}
         {...(above.length === 0 || dictating ? { inert: '' } : {})}
         className={cn(
-          'grid transition-all duration-200 ease-out motion-reduce:transition-none',
-          above.length > 0 && !dictating
-            ? 'grid-rows-[1fr] opacity-100'
-            : 'grid-rows-[0fr] opacity-0',
+          'duration-theme-normal transition-grid-rows grid ease-out motion-reduce:transition-none',
+          above.length > 0 && !dictating ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
         )}
       >
-        <div className="overflow-hidden">
+        <div
+          className={cn(
+            'duration-theme-normal overflow-hidden transition-opacity ease-out motion-reduce:transition-none',
+            above.length > 0 && !dictating ? 'opacity-100' : 'opacity-0',
+          )}
+        >
           {/* Travels down as the row above closes over it, so the chips read as
               moving out of the way rather than being wiped from the bottom up. */}
           <div
@@ -406,7 +424,7 @@ function Bar({
             aria-label={localize('com_ui_composer_tools')}
             className={cn(
               rowClass,
-              'pb-1.5 transition-transform duration-200 ease-out',
+              'duration-theme-normal pb-1.5 transition-transform ease-out motion-reduce:transition-none',
               dictating ? 'translate-y-3' : 'translate-y-0',
             )}
           >
@@ -447,8 +465,8 @@ function Bar({
           aria-label={localize('com_ui_composer_tools')}
           aria-hidden={dictating}
           /* Hidden from a reader and unreachable by a pointer, but every chip
-             still holds a remove button that Tab would land on. `inert` is what
-             takes those out of the tab order along with everything else. */
+             is still a button that Tab would land on. `inert` is what takes
+             those out of the tab order along with everything else. */
           {...(dictating ? { inert: '' } : {})}
           className={cn(
             'flex min-w-0 flex-wrap items-center gap-1.5',
@@ -471,9 +489,9 @@ function Bar({
           data-icon-motion="off"
         >
           {/* One cell holding both: the settled controls drop out of it as the
-              elapsed time rises into their place, and the row keeps one width
-              throughout so nothing beside it shifts. */}
-          <div className="grid">
+              elapsed time rises into their place, and the row keeps at least one
+              control width so hydrating TokenUsage beside 0:00 never shifts it. */}
+          <div className="grid min-w-[max(var(--theme-control-height,2.25rem),1.5rem)]">
             <div
               aria-hidden={dictating}
               {...(dictating ? { inert: '' } : {})}
@@ -519,6 +537,7 @@ function Bar({
             <RoundButton
               label={dictating ? localize('com_ui_stop') : localize('com_ui_use_micrphone')}
               onClick={dictating ? dictation.stopToComposer : dictation.start}
+              unavailable={dictating ? null : dictation.unavailable}
               /* Once the take is handed to the transcriber there is nothing left
                  to stop, and pressing either of these again would only rewrite
                  how a take that has already been committed gets spent. Cancel,

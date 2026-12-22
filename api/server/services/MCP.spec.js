@@ -1555,6 +1555,7 @@ describe('User parameter passing tests', () => {
       getRoleByName.mockResolvedValue({
         permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } },
       });
+      const agentTools = { keys: [`sys__all__sys${D}vision-server`], serverNames: [] };
       mockGetMCPManager.mockReturnValue({ callTool });
       mockReinitMCPServer.mockResolvedValue({
         tools: [{ name: 'take-shot' }],
@@ -1574,12 +1575,19 @@ describe('User parameter passing tests', () => {
         serverName: 'vision-server',
         provider: 'My Gateway',
         imageInputMimeTypes,
+        agentId: 'agent_root',
+        agentTools,
         userMCPAuthMap: {},
       });
 
       expect(tools).toHaveLength(1);
       await tools[0]._call({});
-      expect(callTool).toHaveBeenCalledWith(expect.objectContaining({ imageInputMimeTypes }));
+      expect(callTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          imageInputMimeTypes,
+          agent: { id: 'agent_root', tools: agentTools },
+        }),
+      );
     });
 
     it.each(['success', 'legacy', 'failure', 'cancelled', 'none', 'retirement_failure'])(
@@ -1701,44 +1709,6 @@ describe('User parameter passing tests', () => {
   });
 
   describe('createMCPTool', () => {
-    it('preserves the full MCP tuple for the Assistants required-action sink', async () => {
-      const mockUser = { id: 'assistants-app-user', role: 'USER' };
-      const mockRes = { write: jest.fn(), flush: jest.fn() };
-      const mcpApps = { enabled: true, legacyHtmlEnabled: true };
-      const artifact = { ui_resources: { data: [{ uri: 'ui://app' }] } };
-      const callTool = jest.fn().mockResolvedValue(['ordinary output', artifact]);
-      const { getRoleByName } = require('~/models');
-      getRoleByName.mockResolvedValue({
-        permissions: {
-          [PermissionTypes.MCP_SERVERS]: {
-            [Permissions.USE]: true,
-          },
-        },
-      });
-      mockGetMCPManager.mockReturnValue({ callTool });
-
-      const mcpTool = await createMCPTool({
-        res: mockRes,
-        user: mockUser,
-        config: { url: 'https://assistants.example.com/mcp' },
-        toolKey: `test-tool${D}test-server`,
-        provider: 'assistants',
-        mcpApps,
-        userMCPAuthMap: {},
-        availableTools: {
-          [`test-tool${D}test-server`]: {
-            function: {
-              description: 'Cached tool',
-              parameters: { type: 'object', properties: {} },
-            },
-          },
-        },
-      });
-
-      await expect(mcpTool._call({})).resolves.toEqual(['ordinary output', artifact]);
-      expect(callTool).toHaveBeenCalledWith(expect.objectContaining({ mcpApps }));
-    });
-
     it("passes the endpoint's accepted image input types to the MCP call", async () => {
       const imageInputMimeTypes = ['image/png', 'image/jpeg'];
       const callTool = jest.fn().mockResolvedValue(['ok', undefined]);

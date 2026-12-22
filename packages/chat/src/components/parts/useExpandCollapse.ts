@@ -2,8 +2,14 @@ import { useRef, useLayoutEffect, useMemo } from 'react';
 import { useMediaQuery } from '@librechat/client';
 import type { CSSProperties } from 'react';
 
+/**
+ * Tool and phase group disclosures intentionally pass through intermediate
+ * heights during collapse (guarded by `fold-tree.spec.ts`), so this measured
+ * exception keeps a tightened 200ms ease-out `grid-template-rows` transition
+ * (down from 300ms) while leaf content disclosures snap rows in 0.01ms.
+ */
 export const EXPAND_TRANSITION =
-  'grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
+  'grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1)';
 
 /**
  * Reduced motion shortens the duration instead of removing the transition.

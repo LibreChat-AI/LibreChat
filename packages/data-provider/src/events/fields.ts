@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Subscription } from '../types/subscriptions';
 import type { AgentEventType } from '../types/eventTypes';
 import { AGENT_EVENT_TYPES, WEBHOOK_EVENT_TYPE } from '../types/eventTypes';
 
@@ -219,6 +220,27 @@ export function placeholders(prompt: string): string[] {
   const names = new Set<string>();
   for (const match of prompt.matchAll(PLACEHOLDER)) names.add(match[1]);
   return [...names];
+}
+
+/** Whether the saved subscription can run without a provider event. */
+export function canRunSubscriptionManually(
+  subscription: Pick<
+    Subscription,
+    'enabled' | 'target' | 'group' | 'watch' | 'window' | 'when' | 'filters' | 'after' | 'prompt'
+  >,
+): boolean {
+  return (
+    subscription.enabled &&
+    subscription.target === 'new' &&
+    (subscription.group?.by ?? 'event') === 'event' &&
+    subscription.group?.only !== true &&
+    !subscription.watch &&
+    subscription.window == null &&
+    subscription.when == null &&
+    Object.keys(subscription.filters ?? {}).length === 0 &&
+    !subscription.after?.length &&
+    placeholders(subscription.prompt).length === 0
+  );
 }
 
 /**

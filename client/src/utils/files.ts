@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { isInlineablePastedText } from '@librechat/chat';
 import {
   Tools,
@@ -25,6 +26,8 @@ import type {
   RegexLike,
 } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
+import type { TOptions } from 'i18next';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { ExtendedFile } from '~/common';
 
 export { hydrateFileDeliveryMetadata, usesImagePreview } from '@librechat/chat';
@@ -39,46 +42,59 @@ export function hasIncompleteFiles(files: Map<string, ExtendedFile>): boolean {
   return false;
 }
 
+const FULL_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+};
+
+const COMPACT_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'numeric',
+  day: 'numeric',
+  year: '2-digit',
+};
+
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getDateFormatter(locale: string | undefined, isSmallScreen: boolean): Intl.DateTimeFormat {
+  const key = `${locale ?? ''}|${isSmallScreen ? '1' : '0'}`;
+  const cached = dateFormatterCache.get(key);
+  if (cached) {
+    return cached;
+  }
+
+  const options = isSmallScreen ? COMPACT_DATE_OPTIONS : FULL_DATE_OPTIONS;
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat(locale, options);
+  } catch {
+    formatter = new Intl.DateTimeFormat(undefined, options);
+  }
+
+  if (dateFormatterCache.size >= 32) {
+    dateFormatterCache.clear();
+  }
+  dateFormatterCache.set(key, formatter);
+  return formatter;
+}
+
 /**
- * Format a date string to a human readable format
+ * Format a date string to a localized human-readable format.
  * @example
- * formatDate('2020-01-01T00:00:00.000Z') // '1 Jan 2020'
+ * formatDate('2020-01-01T12:00:00.000Z', false, 'de') // '1. Jan. 2020'
  */
-export function formatDate(dateString: string, isSmallScreen = false) {
+export function formatDate(dateString: string, isSmallScreen = false, locale?: string): string {
   if (!dateString) {
     return '';
   }
 
   const date = new Date(dateString);
-
-  if (isSmallScreen) {
-    return date.toLocaleDateString('en-US', {
-      month: 'numeric',
-      day: 'numeric',
-      year: '2-digit',
-    });
+  if (Number.isNaN(date.getTime())) {
+    return '';
   }
 
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-
-  const day = date.getDate();
-  const month = months[date.getMonth()];
-  const year = date.getFullYear();
-
-  return `${day} ${month} ${year}`;
+  const resolvedLocale = locale || i18n.resolvedLanguage || i18n.language || undefined;
+  return getDateFormatter(resolvedLocale, isSmallScreen).format(date);
 }
 
 /**
@@ -158,10 +174,13 @@ export function formatFileSize(bytes: number): string {
 
 const { checkType } = defaultFileConfig;
 
+/** Receives a validation failure as a translation key and its values; the caller localizes it. */
+export type FileErrorReporter = (key: TranslationKeys, values?: TOptions) => void;
+
 type FileSizeValidationParams = {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
   endpointFileConfig: EndpointFileConfig;
 };
 
@@ -209,11 +228,13 @@ export const validateFileSizes = ({
   const fileSizeLimit = getFileSizeLimit(endpointFileConfig);
 
   if (fileSizeLimit != null) {
-    for (const file of fileList) {
-      if (file.size >= fileSizeLimit) {
-        setError(`File size limit exceeded: ${fileSizeLimit / megabyte} MB`);
-        return false;
-      }
+    const oversized = fileList.filter((file) => file.size >= fileSizeLimit);
+    if (oversized.length > 0) {
+      setError('com_error_files_size_limit', {
+        0: `${fileSizeLimit / megabyte}`,
+        1: oversized.map((file) => file.name).join(', '),
+      });
+      return false;
     }
   }
 
@@ -224,7 +245,7 @@ export const validateFileSizes = ({
     );
     const incomingTotalSize = fileList.reduce((total, file) => total + file.size, 0);
     if (currentTotalSize + incomingTotalSize > totalSizeLimit) {
-      setError(`Total file size limit exceeded: ${totalSizeLimit / megabyte} MB`);
+      setError('com_error_files_total_size_limit', { 0: `${totalSizeLimit / megabyte}` });
       return false;
     }
   }
@@ -240,7 +261,7 @@ export const validateFileLimit = ({
 }: FileSizeValidationParams): boolean => {
   const { fileLimit } = endpointFileConfig;
   if (fileLimit && fileList.length + files.size > fileLimit) {
-    setError(`File limit reached: ${fileLimit} files`);
+    setError('com_error_files_limit', { count: fileLimit });
     return false;
   }
   return true;
@@ -333,7 +354,7 @@ export const partitionUploads = ({
 type FileDuplicateValidationParams = {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
 };
 
 export const validateFileDuplicates = ({
@@ -372,7 +393,7 @@ export const validateFiles = ({
 }: {
   fileList: File[];
   files: Map<string, ExtendedFile>;
-  setError: (error: string) => void;
+  setError: FileErrorReporter;
   endpointFileConfig: EndpointFileConfig;
   toolResource?: string;
   fileConfig: FileConfig | null;
@@ -414,7 +435,7 @@ export const validateFiles = ({
 
     // Check if the file type is still empty after the extension check
     if (!fileType) {
-      setError('Unable to determine file type for: ' + originalFile.name);
+      setError('com_error_files_type_unknown', { 0: originalFile.name });
       return false;
     }
 
@@ -426,7 +447,7 @@ export const validateFiles = ({
     }
 
     if (!checkType(originalFile.type, mimeTypesToCheck)) {
-      setError(`Unsupported file type: ${originalFile.type}`);
+      setError('com_error_files_unsupported_type', { 0: originalFile.type });
       return false;
     }
   }
@@ -1036,7 +1057,6 @@ export type PasteAsFileContext = {
   /** The user's `pasteLongTextAsFile` preference. */
   enabled: boolean;
   uploadsDisabled: boolean;
-  isAssistants: boolean;
   /** Names already attached to the composer, used to keep successive pastes distinct. */
   attachedFilenames: Set<string>;
   /** The file config the destination check reads has not arrived yet. */
@@ -1061,7 +1081,6 @@ export const nextPastedTextFilename = (taken: Set<string>): string => {
 
 export type PastedTextAttachment = {
   file: File;
-  /** Context for non-assistant attachments; assistants resolve their destination on upload. */
   toolResource?: EToolResources;
 };
 
@@ -1081,11 +1100,7 @@ export const resolvePastedTextFile = (
 
   const name = nextPastedTextFilename(ctx.attachedFilenames);
   const file = new File([text], name, { type: 'text/plain' });
-  if (ctx.isAssistants) {
-    return { file };
-  }
-
-  /** `context` is the only automatic non-assistant destination because retrieval-based routes
+  /** `context` is the only automatic destination because retrieval-based routes
    * can change what the model sees. Pasting text must never pop a destination picker.
    *
    * That check reads MIME lists that arrive with the file config, so declining while the config

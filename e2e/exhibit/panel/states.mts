@@ -1,0 +1,34 @@
+/** An address signed now, one signed three hours ago, one nobody answers, or no address. */
+export type Source = 'now' | 'old' | 'away' | 'loading' | 'gone' | 'error';
+
+/** Each state of the panel: the artifact, what LibreChat answers first, and each time after. */
+export const states: Record<string, { label: string; id: string; first: Source; then: Source }> = {
+  page: { label: 'Page', id: 'dashboard', first: 'now', then: 'now' },
+  document: { label: 'Document', id: 'document', first: 'now', then: 'now' },
+  diagram: { label: 'Diagram', id: 'diagram', first: 'now', then: 'now' },
+  loading: { label: 'Loading', id: 'dashboard', first: 'loading', then: 'loading' },
+  slow: { label: 'Takes long to start', id: 'slow', first: 'now', then: 'now' },
+  renewed: { label: 'Expired, renewed by itself', id: 'dashboard', first: 'old', then: 'now' },
+  expired: { label: 'Expired', id: 'dashboard', first: 'old', then: 'old' },
+  away: { label: 'Cannot be reached', id: 'dashboard', first: 'away', then: 'away' },
+  failed: { label: 'Cannot be displayed', id: 'unreadable', first: 'now', then: 'now' },
+  gone: { label: 'Deleted or no access', id: 'dashboard', first: 'gone', then: 'gone' },
+  error: { label: 'LibreChat does not answer', id: 'dashboard', first: 'error', then: 'now' },
+};
+
+/** An artifact with several versions: which one, and the version that is opened. */
+export const opened: Record<
+  string,
+  { label: string; id: string; version: number; isChanging?: true }
+> = {
+  versions: { label: 'Versions', id: 'garden', version: 6 },
+  changing: { label: 'A call writes the next version', id: 'garden', version: 6, isChanging: true },
+  older: { label: 'An older version', id: 'garden', version: 3 },
+  visitor: { label: 'An older version, only viewing', id: 'visitor', version: 3 },
+  pruned: { label: 'A version no longer kept', id: 'garden', version: 1 },
+  files: { label: 'Files of all sorts', id: 'assorted', version: 1 },
+  faulty: { label: 'Problems', id: 'shelved-faulty', version: 1 },
+  undrawn: { label: 'Problem in a diagram', id: 'shelved-broken', version: 1 },
+  empty: { label: 'Shows nothing', id: 'shelved-blank', version: 1 },
+  contested: { label: 'Someone else changes it', id: 'contested', version: 3 },
+};

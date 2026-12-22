@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext } from '@playwright/test';
 import {
   stage,
@@ -13,6 +14,7 @@ import {
   pendingDeliveries,
   restoreRuntimeEvents,
 } from '../events.helpers';
+import { openAutomations, newAutomation } from '../automations.helpers';
 import { getAccessToken } from '../helpers';
 
 type Schedule = { id: string; name: string; lastRun?: { firedAt?: string } };
@@ -38,7 +40,7 @@ test.describe('automations', () => {
   test.use({ actionTimeout: 15_000 });
   const undo = undoAfterEach();
 
-  test('lists a schedule and an event subscription as pipelines, starts either kind, and shows what both did @scenario:automations-page', async ({
+  test('lists schedules and event triggers in the panel, shows all runs in Activity table, redirects legacy URLs, and passes axe @scenario:automations-page', async ({
     page,
     request,
   }) => {
@@ -108,59 +110,60 @@ test.describe('automations', () => {
       })
       .toEqual(['success']);
 
-    /** Both kinds, under their agent, each with its trigger first. */
-    await page.goto('/automations');
-    await expect(page.getByRole('heading', { level: 1, name: 'Automations' })).toBeVisible();
-    const agent = page.getByRole('region', { name: staged.agent.name });
-    const scheduleRow = agent.locator(`[data-schedule="${schedule.id}"]`);
-    await expect(scheduleRow.locator('[data-step="source"]')).toContainText('Schedule');
-    const subscriptionRow = agent.locator(`[data-subscription="${subscription.id}"]`);
-    await expect(subscriptionRow.locator('[data-step="source"]')).toContainText('GitHub');
+    /** Reload after enabling runtime events so startupConfig picks up agentEventsEnabled. */
+    await page.goto('/c/new');
+    /** Both kinds in the Automations side panel, searchable across schedules and event triggers. */
+    const panel = await openAutomations(page);
+    const scheduleRow = panel.locator(`[data-automation-id="${schedule.id}"]`);
+    const subscriptionRow = panel.locator(`[data-automation-id="${subscription.id}"]`);
+    await expect(scheduleRow).toBeVisible();
+    await expect(subscriptionRow).toBeVisible();
 
-    // The name filter still narrows both kinds in the restyled toolbar.
-    const filter = page.getByRole('textbox', { name: 'Filter by name...' });
+    const filter = panel.getByRole('textbox', { name: 'Search automations' });
     await filter.fill(schedule.name);
     await expect(scheduleRow).toBeVisible();
     await expect(subscriptionRow).toHaveCount(0);
     await filter.clear();
     await expect(subscriptionRow).toBeVisible();
 
-    /** A subscription's step opens its dialog on that step. */
-    await subscriptionRow.locator('[data-step="conditions"]').click();
-    const edit = page.getByRole('dialog', { name: 'Edit event subscription' });
-    await expect(edit.getByRole('heading', { name: 'Conditions' })).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(edit).toBeHidden();
-
-    /** New automation offers each trigger the caller can use; Schedule opens its page. */
-    await page.getByTestId('automations-new').click();
+    /** Create menu opens the in-panel schedule editor cleanly. */
+    await newAutomation(page).click();
     await page.getByRole('menuitem', { name: 'Schedule' }).click();
     const create = page.getByRole('form', { name: 'New schedule' });
     await expect(create).toBeVisible();
     await page.getByRole('button', { name: 'Back to automations' }).click();
     await expect(create).toBeHidden();
 
-    /** Activity lists every scheduled run among the events, each naming its agent. */
-    await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+    /** The Activity page renders Activity in VirtualizedDataTable with every scheduled run and event. */
+    await page.goto('/automations');
+    await expect(page.getByRole('heading', { level: 1, name: 'Activity' })).toBeVisible();
     const entries = page.getByTestId('event-activity-entry').filter({ hasText: staged.agent.name });
-    await expect(entries.filter({ hasText: 'Scheduled run' })).toHaveCount(2);
+    await expect(entries.filter({ hasText: schedule.name })).toHaveCount(2);
     await expect(entries.filter({ hasText: 'A pull request review is submitted' })).toHaveCount(1);
 
-    await page.goto('/automations?trigger=schedule');
-    await expect(scheduleRow).toBeVisible();
-    await expect(subscriptionRow).toHaveCount(0);
+    const activityScan = await new AxeBuilder({ page })
+      .include('[data-testid="automations-activity-page"]')
+      .analyze();
+    expect(activityScan.violations).toEqual([]);
 
-    /** The old Events address still lands here. */
+    /** Filtering Activity by ?automation= narrows to just that schedule's runs. */
+    await page.goto(`/automations?automation=schedule:${encodeURIComponent(schedule.id)}`);
+    const filteredEntries = page.getByTestId('event-activity-entry');
+    await expect(filteredEntries.filter({ hasText: schedule.name })).toHaveCount(2);
+    await expect(
+      filteredEntries.filter({ hasText: 'A pull request review is submitted' }),
+    ).toHaveCount(0);
+
+    /** Legacy `/events` and `?tab=` URLs redirect cleanly. */
     await page.goto('/events?tab=activity');
-    await expect(page).toHaveURL(/\/automations\?tab=activity$/);
+    await expect(page).toHaveURL(/\/workspace\/automations\/activity$/);
+
+    await page.goto('/events?tab=all');
+    await expect(page).toHaveURL(/\/workspace\/automations\/activity\?scope=everyone$/);
 
     await page.goto('/c/new');
     const section = await openEvents(page, staged.agent.name);
     await expect(section.getByRole('heading', { name: 'Automations', exact: true })).toHaveCount(1);
     await expect(section.getByRole('heading', { name: 'Events', exact: true })).toHaveCount(0);
-    const list = section.getByTestId('agent-automation-list');
-    await expect(list.locator(`[data-schedule="${schedule.id}"]`)).toBeVisible();
-    await expect(list.locator(`[data-subscription="${subscription.id}"]`)).toBeVisible();
-    await expect(section.getByTestId('automations-new')).toHaveCount(1);
   });
 });

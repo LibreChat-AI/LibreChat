@@ -1,4 +1,5 @@
-import type { Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import type { TStartupConfig } from 'librechat-data-provider';
 
 export const SCHEDULES_NOT_READY_CODE = 'SCHEDULES_NOT_READY';
 export const SCHEDULES_UNAVAILABLE_CODE = 'SCHEDULES_UNAVAILABLE';
@@ -18,6 +19,37 @@ export type ScheduleEngineState = 'starting' | 'armed' | 'unavailable';
  * no longer fire, must keep working even where nothing is armed.
  */
 const ENGINE_OPTIONAL_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'DELETE']);
+
+/** Expose the clustered limitation without caching it across server variants. */
+export function resolveAutomationsAvailability(
+  req: Request,
+  res: Response,
+): Pick<TStartupConfig, 'automationsUnavailable'> | undefined {
+  if (!isClustered(req)) {
+    return;
+  }
+  res.set('Cache-Control', 'private, no-store');
+  return { automationsUnavailable: 'clustered' };
+}
+
+function isClustered(req: Request): boolean {
+  return req.app.locals.automationsUnavailable === 'clustered';
+}
+
+/** Cluster workers still allow schedule reads and cleanup after authentication. */
+export function rejectClusteredScheduleWrites(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Response | void {
+  if (!isClustered(req) || ENGINE_OPTIONAL_METHODS.has(req.method)) {
+    return next();
+  }
+  return res.status(501).json({
+    code: 'SCHEDULES_NOT_SUPPORTED',
+    error: 'Scheduled chats are not available in clustered mode.',
+  });
+}
 
 export interface ScheduleWriteGateOptions {
   getState: () => ScheduleEngineState;

@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import type { TAttachment } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import type { FilesHost, AttachmentDownloadTarget } from '../../../react/files';
@@ -270,5 +270,202 @@ describe('stable tool outputs', () => {
     );
     expect(screen.queryByRole('button', { name: 'results.zip' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'second.zip' })).toBeInTheDocument();
+  });
+});
+
+describe('attachment settle lifecycle and reduced motion', () => {
+  const realMatchMedia = window.matchMedia;
+  const mockReducedMotion = (reduced: boolean) => {
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: query === '(prefers-reduced-motion: reduce)' && reduced,
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      }) as unknown as MediaQueryList) as typeof window.matchMedia;
+  };
+
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('transitions entering -> settling -> settled on guarded transitionend without transition-all', () => {
+    mockReducedMotion(false);
+    const rafQueue: FrameRequestCallback[] = [];
+    jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+
+    const { container } = renderRow(<Attachment attachment={file()} />);
+    const wrapper = container.querySelector('.attachment-settle') as HTMLElement;
+    expect(wrapper).not.toBeNull();
+    expect(wrapper).toHaveAttribute('data-settle', 'entering');
+    expect(wrapper.className).not.toContain('transition-all');
+
+    // Double-rAF moves from entering to settling.
+    act(() => {
+      rafQueue.shift()?.(16);
+      rafQueue.shift()?.(32);
+    });
+    expect(wrapper).toHaveAttribute('data-settle', 'settling');
+
+    const dispatchTransitionEnd = (target: HTMLElement, propertyName: string) => {
+      const event = Object.assign(new Event('transitionend', { bubbles: true }), {
+        propertyName,
+      });
+      fireEvent(target, event);
+    };
+
+    // Child transitionend bubbling must NOT settle the wrapper early.
+    const button = screen.getByRole('button', { name: 'results.zip' });
+    dispatchTransitionEnd(button, 'opacity');
+    expect(wrapper).toHaveAttribute('data-settle', 'settling');
+
+    // Unrelated property on wrapper must NOT settle it either.
+    dispatchTransitionEnd(wrapper, 'background-color');
+    expect(wrapper).toHaveAttribute('data-settle', 'settling');
+
+    // Own opacity/transform transitionend clears transient settle state.
+    dispatchTransitionEnd(wrapper, 'opacity');
+    expect(wrapper).not.toHaveAttribute('data-settle');
+    expect(wrapper.className).not.toContain('transition-all');
+  });
+
+  it('settles cleanly on transitioncancel or bounded fallback timer and cancels timers on unmount', () => {
+    jest.useFakeTimers();
+    mockReducedMotion(false);
+    const rafQueue: FrameRequestCallback[] = [];
+    jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelSpy = jest
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => undefined);
+
+    const { container, unmount } = renderRow(
+      <Attachment
+        attachment={file({
+          filename: 'metrics.json',
+          text: '{"ok":true}',
+        })}
+      />,
+    );
+    const wrapper = container.querySelector('.attachment-settle') as HTMLElement;
+    expect(wrapper).toHaveAttribute('data-settle', 'entering');
+
+    act(() => {
+      rafQueue.shift()?.(16);
+      rafQueue.shift()?.(32);
+    });
+    expect(wrapper).toHaveAttribute('data-settle', 'settling');
+
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    expect(wrapper).not.toHaveAttribute('data-settle');
+    unmount();
+
+    // Unmounting mid-entering cancels queued animation frame cleanly, and a
+    // paused-rAF entering attachment still settles via the bounded fallback timer.
+    const second = renderRow(<Attachment attachment={file()} />);
+    const secondWrapper = second.container.querySelector('.attachment-settle') as HTMLElement;
+    expect(secondWrapper).toHaveAttribute('data-settle', 'entering');
+    act(() => {
+      secondWrapper.dispatchEvent(new Event('transitioncancel', { bubbles: false }));
+    });
+    expect(secondWrapper).not.toHaveAttribute('data-settle');
+    second.unmount();
+
+    const third = renderRow(<Attachment attachment={file({ file_id: 'paused-raf' })} />);
+    const thirdWrapper = third.container.querySelector('.attachment-settle') as HTMLElement;
+    expect(thirdWrapper).toHaveAttribute('data-settle', 'entering');
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    expect(thirdWrapper).not.toHaveAttribute('data-settle');
+    third.unmount();
+
+    const fourth = renderRow(<Attachment attachment={file({ file_id: 'unmount-entering' })} />);
+    expect(fourth.container.querySelector('.attachment-settle')).toHaveAttribute(
+      'data-settle',
+      'entering',
+    );
+    cancelSpy.mockClear();
+    fourth.unmount();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles immediately when a pending preview changes status mid-settle (failed/retry/ready)', () => {
+    mockReducedMotion(false);
+    let status: 'pending' | 'failed' | 'ready' = 'pending';
+    const host: Partial<FilesHost> = {
+      useAttachmentPreview: () => ({
+        status,
+        previewError: status === 'failed' ? 'Preview failed' : undefined,
+      }),
+    };
+    const attachment = file({ filename: 'deck.pptx' });
+    const frame = () => (
+      <FilesHostProvider host={{ ...baseHost, ...host }}>
+        <MessagePartsHostProvider host={createMessagePartsHost()}>
+          <Attachment attachment={attachment} />
+        </MessagePartsHostProvider>
+      </FilesHostProvider>
+    );
+
+    const { container, rerender } = render(frame());
+    const wrapper = container.querySelector('.attachment-settle') as HTMLElement;
+    expect(wrapper).toHaveAttribute('data-settle', 'entering');
+
+    status = 'failed';
+    rerender(frame());
+    expect(container.querySelector('.attachment-settle')).not.toHaveAttribute('data-settle');
+
+    status = 'ready';
+    rerender(frame());
+    expect(container.querySelector('.attachment-settle')).not.toHaveAttribute('data-settle');
+    expect(screen.getByRole('button', { name: 'deck.pptx' })).toBeInTheDocument();
+  });
+
+  it('renders immediately settled under prefers-reduced-motion without animations', () => {
+    mockReducedMotion(true);
+    const { container } = renderRow(
+      <>
+        <Attachment attachment={file()} />
+        <Attachment
+          attachment={file({
+            file_id: 'text-1',
+            filename: 'notes.json',
+            text: '{"a":1}',
+          })}
+        />
+        <AttachmentGroup
+          attachments={[
+            file({ file_id: 'g-1', filename: 'a.zip' }),
+            file({ file_id: 'g-2', filename: 'b.zip' }),
+          ]}
+        />
+      </>,
+    );
+
+    const settles = container.querySelectorAll('.attachment-settle');
+    expect(settles.length).toBeGreaterThanOrEqual(4);
+    for (const node of Array.from(settles)) {
+      expect(node).not.toHaveAttribute('data-settle');
+      expect(node.className).not.toContain('transition-all');
+    }
+
+    // Group disclosure chevron also honors reduced motion.
+    const chevron = container.querySelector('svg.lucide-chevron-down');
+    expect(chevron?.getAttribute('class')).toContain('motion-reduce:transition-none');
   });
 });

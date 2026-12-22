@@ -13,6 +13,7 @@ import {
 } from 'react-router-dom';
 import {
   Constants,
+  EModelEndpoint,
   isAgentsEndpoint,
   isEphemeralAgentId,
   isForcedTemporaryRetention,
@@ -44,11 +45,13 @@ import {
 import {
   useNewConvo,
   useLocalize,
+  useChatRoles,
   useAppStartup,
   useIdChangeEffect,
   useProjectsAccess,
 } from '~/hooks';
 import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
+import { rememberedModel } from '~/utils/buildDefaultConvo';
 import { applyDraftApproval } from '~/utils/draftApproval';
 import { hasRetiredSavedSpec } from '~/utils/convos';
 import { ToolCallsMapProvider } from '~/Providers';
@@ -64,7 +67,8 @@ const isValidChatProjectId = (projectId: string | null): projectId is string =>
 export default function ChatRoute() {
   const startupQuery = useGetStartupConfig();
   const startupConfig = startupQuery.data;
-  const { isAuthenticated, user, roles } = useAuthRedirect();
+  const { isAuthenticated, user } = useAuthRedirect();
+  const roles = useChatRoles();
   const queryClient = useQueryClient();
 
   const defaultTemporaryChat = useRecoilValue(temporaryStore.defaultTemporaryChat);
@@ -91,12 +95,6 @@ export default function ChatRoute() {
   const { hasSetConversation, conversation } = store.useCreateConversationAtom(index);
   const [submission, setSubmission] = useAtom(submissionByIndex(index));
   const started = submission != null && Object.keys(submission).length > 0;
-  const [routeState, setRouteState] = useState({
-    key,
-    conversationId,
-    pending:
-      conversationId !== Constants.NEW_CONVO && conversation?.conversationId !== conversationId,
-  });
   /** History navigation changes the route without running the sidebar's conversation setter.
    * Only a route change may request reconciliation: a newly submitted conversation can acquire
    * its server id before the URL catches up, and must not be reset to a new chat. Back and
@@ -106,6 +104,11 @@ export default function ChatRoute() {
   const holds =
     conversation?.conversationId === conversationId &&
     (conversationId !== Constants.NEW_CONVO || !started);
+  const [routeState, setRouteState] = useState({
+    key,
+    conversationId,
+    pending: (conversationId !== Constants.NEW_CONVO || conversation != null) && !holds,
+  });
   if (routeState.conversationId !== conversationId || routeState.key !== key) {
     const moved =
       routeState.conversationId !== conversationId || navigationType === NavigationType.Pop;
@@ -238,8 +241,6 @@ export default function ChatRoute() {
    *  Adjusting this may have unintended consequences on the conversation state.
    */
   useEffect(() => {
-    // Wait for roles to load so hasAgentAccess has a definitive value in useNewConvo
-    const rolesLoaded = roles?.USER != null && (!user?.role || roles?.[user.role] != null);
     const isNewConvo = conversationId === Constants.NEW_CONVO;
     const isDraftNewConvo = conversation?.conversationId === Constants.NEW_CONVO;
     const draftProjectMismatch = verifiedChatProjectId
@@ -249,7 +250,8 @@ export default function ChatRoute() {
       isNewConvo && (!conversation || (isDraftNewConvo && draftProjectMismatch));
     const shouldSetConvo =
       (startupConfig &&
-        rolesLoaded &&
+        // So hasAgentAccess has a definitive value in useNewConvo
+        roles.loaded &&
         (!hasSetConversation.current || newConvoNeedsInit || routeState.pending)) ??
       false;
     // Configuration and permissions resolve independently of discovery.
@@ -263,7 +265,13 @@ export default function ChatRoute() {
 
     const queryParams: Record<string, string> = {};
     searchParams.forEach((value, key) => {
-      if (key !== 'prompt' && key !== 'q' && key !== 'submit' && key !== 'projectId') {
+      if (
+        key !== 'prompt' &&
+        key !== 'q' &&
+        key !== 'submit' &&
+        key !== 'projectId' &&
+        key !== 'mcp'
+      ) {
         queryParams[key] = value;
       }
     });
@@ -347,6 +355,14 @@ export default function ChatRoute() {
       if (specPreset) {
         return specPreset;
       }
+      if (
+        storedSelection?.endpoint &&
+        storedSelection.model &&
+        !storedSelection.spec &&
+        endpointsQuery.data?.[storedSelection.endpoint]?.type === EModelEndpoint.custom
+      ) {
+        return { ...storedSelection, model: undefined, [rememberedModel]: storedSelection.model };
+      }
       return storedSelection;
     };
 
@@ -410,8 +426,7 @@ export default function ChatRoute() {
   }, [
     conversationId,
     routeState.pending,
-    roles,
-    user?.role,
+    roles.loaded,
     agentsMap,
     storedAgentQuery.data,
     storedAgentQuery.isFetched,
@@ -455,11 +470,13 @@ export default function ChatRoute() {
   const routeFailure =
     (initialConvoQuery.isError && !initialConvoQuery.isFetching) ||
     startupQuery.isError ||
-    endpointsQuery.isError;
+    endpointsQuery.isError ||
+    roles.failed;
   const retryRoute = () => {
     if (initialConvoQuery.isError) void initialConvoQuery.refetch();
     if (startupQuery.isError) void startupQuery.refetch();
     if (endpointsQuery.isError) void endpointsQuery.refetch();
+    if (roles.failed) roles.retry();
   };
 
   return (
@@ -481,6 +498,8 @@ export default function ChatRoute() {
           index={index}
           project={verifiedChatProjectId ? projectQuery.data : undefined}
           routePending={routeState.pending || conversation == null}
+          startFailed={conversation == null && roles.failed}
+          onRetryStart={roles.retry}
           historyReady={
             conversationId === Constants.NEW_CONVO ||
             conversation?.conversationId === conversationId ||

@@ -459,6 +459,35 @@ describe('omitEmptyOptionalToolArgs', () => {
     ).toBe(input);
   });
 
+  it('preserves arguments when property refs exhaust the shared traversal budget', () => {
+    const args = { optional: '' };
+    const properties = Object.fromEntries(
+      Array.from({ length: 200 }, (_, index) => [`field${index}`, { $ref: '#/$defs/shared' }]),
+    );
+    const schema = {
+      properties,
+      $defs: {
+        shared: { anyOf: Array.from({ length: 100 }, () => ({ type: 'number' })) },
+      },
+    };
+
+    expect(omitEmptyOptionalToolArgs(args, schema)).toBe(args);
+    expect(
+      omitEmptyOptionalToolArgs(args, { ...schema, properties: { field: properties.field0 } }),
+    ).toEqual({});
+  });
+
+  it.each(['properties', 'allOf'])('bounds deeply nested %s schema traversal', (keyword) => {
+    const args = { optional: '' };
+    let schema = {};
+    for (let level = 0; level < 128; level++) {
+      schema = { allOf: [schema] };
+    }
+
+    const root = keyword === 'properties' ? { properties: { optional: schema } } : schema;
+    expect(omitEmptyOptionalToolArgs(args, root)).toBe(args);
+  });
+
   it('leaves non-object arguments unchanged and handles prototype property names safely', () => {
     const schema = {
       type: 'object',

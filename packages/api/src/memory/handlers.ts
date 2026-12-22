@@ -1,5 +1,8 @@
-import { isValidMemoryKey } from '@librechat/data-schemas';
-import { hasActivePiiPatterns } from 'librechat-data-provider';
+import {
+  isValidMemoryKey,
+  hasActivePiiPatterns,
+  MEMORY_KEY_ERROR_MESSAGE,
+} from 'librechat-data-provider';
 import type { MemoryMethods } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
@@ -93,9 +96,7 @@ export function createMemoryManagementHandlers(deps: MemoryManagementHandlersDep
       });
     }
     if (key != null && !isValidMemoryKey(key)) {
-      return res
-        .status(400)
-        .json({ error: 'Key must only contain lowercase letters and underscores.' });
+      return res.status(400).json({ error: MEMORY_KEY_ERROR_MESSAGE });
     }
     if (value.length > charLimit) {
       return res.status(400).json({

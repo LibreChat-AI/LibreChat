@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Folder } from 'lucide-react';
 import { Button, ControlCombobox } from '@librechat/client';
 import { useChatProjectPicker } from '~/components/SidePanel/Schedules/useScheduleProjects';
+import { ProjectIcon } from '~/components/Projects/icon';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
 import { useProjectQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -12,12 +12,14 @@ export default function Project({
   canUse,
   canSelect,
   onChange,
+  portal = false,
 }: {
   id: string;
   value: string | null;
   canUse: boolean;
   canSelect: boolean;
   onChange: (value: string | null) => void;
+  portal?: boolean;
 }) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
@@ -48,11 +50,11 @@ export default function Project({
         searchPlaceholder={localize('com_ui_search_projects')}
         items={[{ value: '', label: none }, ...(canSelect ? picker.items : [])]}
         setValue={(next) => onChange(next || null)}
-        SelectIcon={<Folder className="text-text-secondary h-4 w-4" aria-hidden="true" />}
+        SelectIcon={<ProjectIcon className="text-text-secondary h-4 w-4" aria-hidden="true" />}
         isCollapsed={false}
         showCarat={true}
         placement="bottom-start"
-        portal={false}
+        portal={portal}
         variant="field"
         matchTriggerWidth={true}
         onOpenChange={setOpen}

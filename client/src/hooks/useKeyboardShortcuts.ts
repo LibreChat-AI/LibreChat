@@ -5,7 +5,12 @@ import { useToastContext } from '@librechat/client';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
 import { reachRow, useIsSubmitting, finishProgressiveRowMounts } from '@librechat/chat/react';
-import { PermissionTypes, Permissions, isForcedTemporaryRetention } from 'librechat-data-provider';
+import {
+  PermissionTypes,
+  Permissions,
+  SettingsTabValues,
+  isForcedTemporaryRetention,
+} from 'librechat-data-provider';
 import {
   bindingDisplayString,
   bindingFromEvent,
@@ -22,6 +27,7 @@ import { useArchiveConvoMutation, useGetStartupConfig } from '~/data-provider';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { mainTextareaId, NotificationSeverity } from '~/common';
+import { openSettingsAtom } from '~/components/Nav/Settings';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
 import useNewChat from '~/hooks/Conversations/useNewChat';
@@ -224,14 +230,6 @@ export const shortcutDefinitions = {
     displayOther: 'Ctrl+Shift+V',
     ariaMac: 'Meta+Shift+V',
     ariaOther: 'Control+Shift+V',
-  },
-  openAssistants: {
-    labelKey: 'com_shortcut_open_assistants',
-    groupKey: 'com_shortcut_group_panels',
-    displayMac: '',
-    displayOther: '',
-    ariaMac: '',
-    ariaOther: '',
   },
   openAgents: {
     labelKey: 'com_shortcut_open_agents',
@@ -523,6 +521,15 @@ export function useShortcutActions(): ShortcutAction[] {
   const { setSidebarOpen, toggleSidebar } = useSidebarToggle();
   const setShowShortcutsDialog = useSetRecoilState(store.showShortcutsDialog);
   const setShowFilesDialog = useSetAtom(showFilesDialogAtom);
+  const openSettingsTab = useSetAtom(openSettingsAtom);
+  const canUseMemories = useHasAccess({
+    permissionType: PermissionTypes.MEMORIES,
+    permission: Permissions.USE,
+  });
+  const canReadMemories = useHasAccess({
+    permissionType: PermissionTypes.MEMORIES,
+    permission: Permissions.READ,
+  });
   const setIsTemporary = useSetRecoilState(store.isTemporary);
   const setDeleteTarget = useSetRecoilState(store.keyboardDeleteTarget);
   const hasAccessToTemporaryChat = useHasAccess({
@@ -707,20 +714,20 @@ export function useShortcutActions(): ShortcutAction[] {
   const handleScrollToTop = useCallback(() => {
     const container = getMainScrollContainer();
     if (container) {
-      container.scrollTo({ top: 0, behavior: 'smooth' });
+      container.scrollTo({ top: 0, behavior: 'auto' });
       return true;
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return true;
   }, []);
 
   const handleScrollToBottom = useCallback(() => {
     const container = getMainScrollContainer();
     if (container) {
-      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
       return true;
     }
-    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' });
     return true;
   }, []);
 
@@ -906,10 +913,15 @@ export function useShortcutActions(): ShortcutAction[] {
     [sidebarExpanded, setSidebarOpen],
   );
 
-  const handleOpenAssistants = useCallback(() => handleOpenPanel('assistants'), [handleOpenPanel]);
   const handleOpenAgents = useCallback(() => handleOpenPanel('agents'), [handleOpenPanel]);
   const handleOpenPrompts = useCallback(() => handleOpenPanel('prompts'), [handleOpenPanel]);
-  const handleOpenMemories = useCallback(() => handleOpenPanel('memories'), [handleOpenPanel]);
+  const handleOpenMemories = useCallback(() => {
+    if (!canUseMemories || !canReadMemories) {
+      return false;
+    }
+    openSettingsTab({ tab: SettingsTabValues.MEMORIES });
+    return true;
+  }, [canUseMemories, canReadMemories, openSettingsTab]);
   const handleOpenParameters = useCallback(() => handleOpenPanel('parameters'), [handleOpenPanel]);
   /* The file manager moved out of the side panel and into a dialog, so there is
      no `nav-panel-files` button left for `handleOpenPanel` to find. */
@@ -945,7 +957,6 @@ export function useShortcutActions(): ShortcutAction[] {
       bookmarkConversation: handleBookmarkConversation,
       continueResponse: handleContinueResponse,
       readAloudLastResponse: handleReadAloudLastResponse,
-      openAssistants: handleOpenAssistants,
       openAgents: handleOpenAgents,
       openPrompts: handleOpenPrompts,
       openMemories: handleOpenMemories,
@@ -978,7 +989,6 @@ export function useShortcutActions(): ShortcutAction[] {
       handleBookmarkConversation,
       handleContinueResponse,
       handleReadAloudLastResponse,
-      handleOpenAssistants,
       handleOpenAgents,
       handleOpenPrompts,
       handleOpenMemories,

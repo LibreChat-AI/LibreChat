@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { ArrowUpRight, ScrollText } from 'lucide-react';
-import { cn, Button, useLocalize, TooltipAnchor } from '@librechat/client';
+import { ArrowUpRight } from 'lucide-react';
+import { cn, Button, useLocalize, SectionIcons, TooltipAnchor } from '@librechat/client';
 import type { TAttachment, PartMetadata } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
@@ -93,7 +93,7 @@ export default function SkillCall({
             finishedText={finishedText}
             durationMs={runStepDurationMs}
             icon={
-              <ScrollText
+              <SectionIcons.skills
                 className={cn(
                   'text-text-secondary size-4 shrink-0',
                   phase === 'running' && 'animate-pulse',

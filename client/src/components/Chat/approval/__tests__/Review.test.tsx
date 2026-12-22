@@ -2,6 +2,7 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   activeGenerationCreatedAtByConvoId,
   pendingApprovalActionFamily,
@@ -123,17 +124,19 @@ describe('app composer review panel', () => {
     jotaiStore.set(pendingApprovalActionFamily('conversation-1'), pendingAction);
     jotaiStore.set(activeGenerationCreatedAtByConvoId('conversation-1'), 1000);
     render(
-      <RecoilRoot>
-        <JotaiProvider store={jotaiStore}>
-          <ChatSettingsContext.Provider value={{ ...defaultChatSettings, getEphemeralAgent }}>
-            <ChatContext.Provider value={chatContextValue}>
-              <ApprovalProvider pendingAction={pendingAction}>
-                <PendingToolApprovalPanel conversationId="conversation-1" />
-              </ApprovalProvider>
-            </ChatContext.Provider>
-          </ChatSettingsContext.Provider>
-        </JotaiProvider>
-      </RecoilRoot>,
+      <QueryClientProvider client={new QueryClient()}>
+        <RecoilRoot>
+          <JotaiProvider store={jotaiStore}>
+            <ChatSettingsContext.Provider value={{ ...defaultChatSettings, getEphemeralAgent }}>
+              <ChatContext.Provider value={chatContextValue}>
+                <ApprovalProvider pendingAction={pendingAction}>
+                  <PendingToolApprovalPanel conversationId="conversation-1" />
+                </ApprovalProvider>
+              </ChatContext.Provider>
+            </ChatSettingsContext.Provider>
+          </JotaiProvider>
+        </RecoilRoot>
+      </QueryClientProvider>,
     );
 
     await screen.findByRole('region', { name: 'Review 2 actions' });
