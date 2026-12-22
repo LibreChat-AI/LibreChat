@@ -1,26 +1,22 @@
 import { formatAgentMessages as defaultFormatAgentMessages } from '@librechat/agents';
 import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider';
-import type { IMongoFile, MemoryMethods } from '@librechat/data-schemas';
+import type { MemoryMethods } from '@librechat/data-schemas';
 import type { Logger } from 'winston';
-import type {
-  AgentAttachmentEndpointsByAgentId,
-  AgentContextAttachmentsByAgentId,
-} from '../attachments';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
+import type { FormatTranscriptDeps, TranscriptAgent } from '../transcript';
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
-import type { ConvertedChatMessage } from '../openai/service';
+import type { buildAgentScopedContext } from '../attachments';
 import type { InternalMessage } from '../responses/service';
+import type { RunInstructions } from '../instructions/run';
+import type { InputItem } from '../responses/types';
 import type { ChatMessage } from '../openai/types';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ServerRequest } from '~/types/http';
+import type { FileInputHost } from './documents';
 import type { AgentWithTools } from '../context';
 import type { RunToolSetConfig } from '../tools';
-import {
-  buildAgentContextAttachmentsByAgentId as defaultBuildAgentContextAttachmentsByAgentId,
-  buildAgentScopedContext as defaultBuildAgentScopedContext,
-} from '../attachments';
 import {
   convertMessages as defaultConvertMessages,
   mergeLeadingSystemMessages,
@@ -30,32 +26,39 @@ import { collectModelBoundAgentFiles as defaultCollectModelBoundAgentFiles } fro
 import { reportLocatorTraversalFailure as defaultReportLocatorTraversalFailure } from '~/app/metrics';
 import { stripActivityLabelParts as defaultStripActivityLabelParts } from '../activityLabels/wiring';
 import { formatResponseMessages as defaultFormatResponseMessages } from '../responses/continuation';
+import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } from '../truncation';
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
 import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../memory';
-import { applyContextToAgent as defaultApplyContextToAgent } from '../context';
-import { injectSkillPrimes as defaultInjectSkillPrimes } from '../skills';
-import { buildRunToolSet as defaultBuildRunToolSet } from '../tools';
+import { collectLoadedAgents, completeInstructions } from '../instructions/run';
+import { fitRemotePages, resolveRemoteInputFiles } from './documents';
+import { hasResponseReasoning } from '../responses/reasoning';
+import { replayChatToolHistory } from '../openai/toolHistory';
+import { prepareStoredResponseFileTurn } from './fileReplay';
+import { shouldReplayReasoningContent } from '../run';
+import { formatTranscript } from '../transcript';
+import { readAgentFiles } from '../attachments';
 
 type InlineMemoryAgentParam = Parameters<typeof defaultBuildInlineMemoryContext>[0]['agent'];
-type ModelBoundSubmittedMessages = Parameters<
-  typeof defaultAssertModelBoundContent
->[0]['submittedMessages'];
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
-type AttachmentAgents = Parameters<typeof defaultBuildAgentContextAttachmentsByAgentId>[0];
+type FileAgents = Parameters<typeof readAgentFiles>[0];
 type FormatAgentMessagesPayload = Parameters<typeof defaultFormatAgentMessages>[0];
 
 export interface RemotePromptAgent extends SkillInstructionLocationAgent {
   id: string;
   endpoint?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  model_parameters?: { model?: string | null };
+  includeReasoningHistory?: boolean | null;
   instructions?: string | null;
-  additional_instructions?: string;
+  additional_instructions?: string | null;
   manualSkillPrimes?: InjectSkillPrimesParams['manualSkillPrimes'];
   alwaysApplySkillPrimes?: InjectSkillPrimesParams['alwaysApplySkillPrimes'];
   attachments?: readonly (FileContentInput | null | undefined)[];
   requestAttachments?: readonly (FileContentInput | null | undefined)[];
   agentContextAttachments?: readonly (FileContentInput | null | undefined)[];
   dynamicToolContextMap?: Record<string, unknown>;
-  subagentAgentConfigs?: ReadonlyMap<string, RemotePromptAgent>;
+  subagentAgentConfigs?: readonly RemotePromptAgent[] | ReadonlyMap<string, RemotePromptAgent>;
   subagentGraphConfigs?: Array<{ memberConfigs: RemotePromptAgent[] }>;
 }
 
@@ -64,6 +67,7 @@ export interface OpenAIRunContextParams {
   req: ServerRequest;
   userId: string;
   memoryAvailable: boolean;
+  getUserMemories: MemoryMethods['getUserMemories'];
   getFormattedMemories: MemoryMethods['getFormattedMemories'];
   mcpManager: MCPManager;
   configServers?: Record<string, ParsedServerConfig>;
@@ -72,25 +76,24 @@ export interface OpenAIRunContextParams {
 }
 
 export interface OpenAIRunContextDeps {
-  buildAgentContextAttachmentsByAgentId?: typeof defaultBuildAgentContextAttachmentsByAgentId;
-  buildAgentScopedContext?: typeof defaultBuildAgentScopedContext;
+  buildAgentScopedContext?: typeof buildAgentScopedContext;
   buildInlineMemoryContext?: typeof defaultBuildInlineMemoryContext;
-  applyContextToAgent?: typeof defaultApplyContextToAgent;
+  applyContextToAgent?: RunInstructions['applyContext'];
 }
 
 export interface PrepareOpenAIRunPromptParams {
+  onSkillPrimed?: InjectSkillPrimesParams['onSkillPrimed'];
   messages: ChatMessage[];
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
   logger?: Pick<Logger, 'warn'>;
 }
 
-export interface PrepareOpenAIRunPromptDeps {
-  convertMessages?: (messages: ChatMessage[]) => ConvertedChatMessage[];
-  buildRunToolSet?: typeof defaultBuildRunToolSet;
+export interface PrepareOpenAIRunPromptDeps extends FormatTranscriptDeps {
+  convertMessages?: typeof defaultConvertMessages;
   formatAgentMessages?: typeof defaultFormatAgentMessages;
   stripActivityLabelParts?: typeof defaultStripActivityLabelParts;
-  injectSkillPrimes?: typeof defaultInjectSkillPrimes;
+  stripUnresolvedToolCallParts?: typeof defaultStripUnresolvedToolCallParts;
 }
 
 export interface PreparedOpenAIRunPrompt {
@@ -100,23 +103,55 @@ export interface PreparedOpenAIRunPrompt {
   applyContext: (params: OpenAIRunContextParams, deps?: OpenAIRunContextDeps) => Promise<void>;
 }
 
-function collectSkillPromptAgents(runAgents: readonly RemotePromptAgent[]): RemotePromptAgent[] {
-  const byId = new Map<string, RemotePromptAgent>();
-  const pending = [...runAgents];
-  for (let index = 0; index < pending.length; index++) {
-    const runAgent = pending[index];
-    if (!runAgent?.id || byId.has(runAgent.id)) {
-      continue;
-    }
-    byId.set(runAgent.id, runAgent);
-    for (const subagent of runAgent.subagentAgentConfigs?.values?.() ?? []) {
-      pending.push(subagent);
-    }
-    for (const graph of runAgent.subagentGraphConfigs ?? []) {
-      pending.push(...graph.memberConfigs);
-    }
-  }
-  return [...byId.values()];
+/**
+ * Completes the instructions of a remote run's loaded agents: with the text of each one's own files,
+ * read as web chat reads them, and what each one is told about the person.
+ */
+export async function applyRemoteAgentContext(
+  contextParams: OpenAIRunContextParams,
+  contextDeps: OpenAIRunContextDeps = {},
+): Promise<void> {
+  const buildInlineMemoryContext =
+    contextDeps.buildInlineMemoryContext ?? defaultBuildInlineMemoryContext;
+
+  const contextAgents = collectLoadedAgents(contextParams.runAgents);
+  /** API-only: a caller sends its files inside the messages, which are admitted apart, so no
+   *  file of the turn is read beside an agent's own. */
+  const agentScopedContext = await readAgentFiles(contextAgents as unknown as FileAgents, {
+    scope: { req: contextParams.req, agent: contextParams.runAgents[0] },
+    read: contextDeps.buildAgentScopedContext,
+  });
+
+  await Promise.all(
+    contextAgents.map((runAgent) =>
+      completeInstructions(
+        runAgent as unknown as AgentWithTools,
+        agentScopedContext.get(runAgent.id),
+        {
+          applyContext: contextDeps.applyContextToAgent,
+          user: contextParams.user,
+          logger: contextParams.logger,
+          mcpManager: contextParams.mcpManager,
+          configServers: contextParams.configServers,
+          /** API-only: the API's own memory rule, kept apart from web chat's on purpose. Only an
+           *  agent that can change memories is told them, and the content filter has checked them
+           *  by the time they are returned. */
+          readMemories: async () => ({
+            contents: [],
+            // eslint-disable-next-line no-restricted-syntax -- the API's own memory rule, above
+            context: await buildInlineMemoryContext({
+              agent: runAgent as unknown as InlineMemoryAgentParam,
+              req: contextParams.req,
+              userId: contextParams.userId,
+              memoryAvailable: contextParams.memoryAvailable,
+              getUserMemories: contextParams.getUserMemories,
+              getFormattedMemories: contextParams.getFormattedMemories,
+            }),
+          }),
+        },
+      ),
+    ),
+  );
 }
 
 /**
@@ -125,115 +160,47 @@ function collectSkillPromptAgents(runAgents: readonly RemotePromptAgent[]): Remo
  * so the stable agent + MCP prefix precedes per-request client prompts.
  */
 export function prepareOpenAIRunPrompt(
-  { messages, primaryConfig, handoffAgents, logger }: PrepareOpenAIRunPromptParams,
+  { messages, primaryConfig, handoffAgents, logger, onSkillPrimed }: PrepareOpenAIRunPromptParams,
   deps: PrepareOpenAIRunPromptDeps = {},
 ): PreparedOpenAIRunPrompt {
   const convertMessages = deps.convertMessages ?? defaultConvertMessages;
-  const buildRunToolSet = deps.buildRunToolSet ?? defaultBuildRunToolSet;
   const formatAgentMessages = deps.formatAgentMessages ?? defaultFormatAgentMessages;
   const stripActivityLabelParts = deps.stripActivityLabelParts ?? defaultStripActivityLabelParts;
-  const injectSkillPrimes = deps.injectSkillPrimes ?? defaultInjectSkillPrimes;
+  const stripUnresolvedToolCallParts =
+    deps.stripUnresolvedToolCallParts ?? defaultStripUnresolvedToolCallParts;
 
   const handoffList = [...handoffAgents];
-  const convertedMessages = convertMessages(messages);
+  const convertedMessages = replayChatToolHistory(messages, convertMessages(messages));
   const { messages: openaiMessages } = mergeLeadingSystemMessages(convertedMessages);
 
-  const toolSet = buildRunToolSet(
-    primaryConfig as RunToolSetConfig,
-    handoffList as Iterable<RunToolSetConfig>,
-    undefined,
-    openaiMessages,
+  const { formatted, indexTokenCountMap } = formatTranscript(
+    {
+      rows: openaiMessages,
+      primary: primaryConfig as TranscriptAgent,
+      others: handoffList as Iterable<RunToolSetConfig>,
+      skillAgents: collectLoadedAgents([primaryConfig, ...handoffList]),
+      /** A caller sends neither reasoning nor skill calls, so nothing more is asked for. */
+      format: ({ tools }) =>
+        formatAgentMessages(
+          stripUnresolvedToolCallParts(
+            stripActivityLabelParts(openaiMessages),
+          ) as unknown as FormatAgentMessagesPayload,
+          {},
+          tools,
+        ),
+      onSkillPrimed,
+      logger,
+      label: 'OpenAI API',
+    },
+    deps,
   );
-  const formatted = formatAgentMessages(
-    stripActivityLabelParts(openaiMessages) as unknown as FormatAgentMessagesPayload,
-    {},
-    toolSet,
-  );
-  const formattedMessages = formatted.messages;
-  const initialSummary = formatted.summary;
-  let indexTokenCountMap = formatted.indexTokenCountMap;
-
-  const manualSkillPrimes = primaryConfig.manualSkillPrimes;
-  const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
-  if (
-    (manualSkillPrimes && manualSkillPrimes.length > 0) ||
-    (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
-  ) {
-    const primeResult = injectSkillPrimes({
-      initialMessages: formattedMessages,
-      indexTokenCountMap,
-      manualSkillPrimes,
-      alwaysApplySkillPrimes,
-      agents: collectSkillPromptAgents([primaryConfig, ...handoffList]),
-    });
-    indexTokenCountMap = primeResult.indexTokenCountMap;
-    if (primeResult.alwaysApplyDropped > 0) {
-      logger?.warn(
-        `[OpenAI API] Dropped ${primeResult.alwaysApplyDropped} always-apply prime(s) to stay within MAX_PRIMED_SKILLS_PER_TURN.`,
-      );
-    }
-  }
+  const { messages: formattedMessages, summary: initialSummary } = formatted;
 
   const applyContext = async (
     contextParams: OpenAIRunContextParams,
     contextDeps: OpenAIRunContextDeps = {},
   ): Promise<void> => {
-    const buildAgentContextAttachmentsByAgentId =
-      contextDeps.buildAgentContextAttachmentsByAgentId ??
-      defaultBuildAgentContextAttachmentsByAgentId;
-    const buildAgentScopedContext =
-      contextDeps.buildAgentScopedContext ?? defaultBuildAgentScopedContext;
-    const buildInlineMemoryContext =
-      contextDeps.buildInlineMemoryContext ?? defaultBuildInlineMemoryContext;
-    const applyContextToAgent = contextDeps.applyContextToAgent ?? defaultApplyContextToAgent;
-
-    const contextAgentsById = new Map<string, RemotePromptAgent>(
-      contextParams.runAgents.map((runAgent) => [runAgent.id, runAgent]),
-    );
-    for (const runAgent of contextParams.runAgents) {
-      for (const graph of runAgent.subagentGraphConfigs ?? []) {
-        for (const memberConfig of graph.memberConfigs) {
-          contextAgentsById.set(memberConfig.id, memberConfig);
-        }
-      }
-    }
-    const contextAgents = [...contextAgentsById.values()];
-    const attachmentsByAgentId = buildAgentContextAttachmentsByAgentId(
-      contextAgents as unknown as AttachmentAgents,
-    ) as AgentContextAttachmentsByAgentId<IMongoFile>;
-    const endpointsByAgentId: AgentAttachmentEndpointsByAgentId = new Map(
-      contextAgents.map((runAgent) => [runAgent.id, { endpoint: runAgent.endpoint ?? undefined }]),
-    );
-    const agentScopedContext = await buildAgentScopedContext({
-      agentIds: contextAgents.map(({ id }) => id),
-      attachmentsByAgentId,
-      req: contextParams.req,
-      endpoint: primaryConfig.endpoint,
-      endpointsByAgentId,
-    });
-
-    await Promise.all(
-      contextAgents.map(async (runAgent) => {
-        const memoryContext = await buildInlineMemoryContext({
-          agent: runAgent as unknown as InlineMemoryAgentParam,
-          req: contextParams.req,
-          userId: contextParams.userId,
-          memoryAvailable: contextParams.memoryAvailable,
-          getFormattedMemories: contextParams.getFormattedMemories,
-        });
-        return applyContextToAgent({
-          agent: runAgent as unknown as AgentWithTools,
-          agentId: runAgent.id,
-          logger: contextParams.logger,
-          mcpManager: contextParams.mcpManager,
-          configServers: contextParams.configServers,
-          user: contextParams.user,
-          sharedRunContext: [memoryContext, agentScopedContext.get(runAgent.id)]
-            .filter(Boolean)
-            .join('\n\n'),
-        });
-      }),
-    );
+    await applyRemoteAgentContext(contextParams, contextDeps);
 
     const runTargets = new Set<RemotePromptAgent>([primaryConfig, ...handoffList]);
     for (const target of runTargets) {
@@ -253,22 +220,25 @@ export function prepareOpenAIRunPrompt(
 }
 
 export interface PrepareResponseRunPromptParams {
+  onSkillPrimed?: InjectSkillPrimesParams['onSkillPrimed'];
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
   modelBoundAgents: readonly RemotePromptAgent[];
   previousMessages: InternalMessage[];
+  requestInput?: string | InputItem[];
   submitted: InternalMessage[];
   inputMessages: InternalMessage[];
+  /** The instructions of the skills that the previous messages call, by name. */
+  skills?: Map<string, string>;
   appConfig?: { filters?: FiltersConfig; messageFilter?: MessageFilterConfig };
   logger?: Pick<Logger, 'warn'>;
 }
 
-export interface PrepareResponseRunPromptDeps {
-  buildRunToolSet?: typeof defaultBuildRunToolSet;
+export interface PrepareResponseRunPromptDeps extends FormatTranscriptDeps {
   formatResponseMessages?: typeof defaultFormatResponseMessages;
   stripActivityLabelParts?: typeof defaultStripActivityLabelParts;
   stripUnusableSummaryParts?: typeof defaultStripUnusableSummaryParts;
-  injectSkillPrimes?: typeof defaultInjectSkillPrimes;
+  stripUnresolvedToolCallParts?: typeof defaultStripUnresolvedToolCallParts;
   collectModelBoundAgentFiles?: typeof defaultCollectModelBoundAgentFiles;
   assertModelBoundContent?: typeof defaultAssertModelBoundContent;
   reportLocatorTraversalFailure?: LocatorTraversalReporter;
@@ -289,21 +259,24 @@ export function prepareResponseRunPrompt(
   {
     primaryConfig,
     handoffAgents,
+    onSkillPrimed,
     modelBoundAgents,
     previousMessages,
+    requestInput,
     submitted,
     inputMessages,
+    skills,
     appConfig,
     logger,
   }: PrepareResponseRunPromptParams,
   deps: PrepareResponseRunPromptDeps = {},
 ): PreparedResponseRunPrompt {
-  const buildRunToolSet = deps.buildRunToolSet ?? defaultBuildRunToolSet;
   const formatResponseMessages = deps.formatResponseMessages ?? defaultFormatResponseMessages;
   const stripActivityLabelParts = deps.stripActivityLabelParts ?? defaultStripActivityLabelParts;
   const stripUnusableSummaryParts =
     deps.stripUnusableSummaryParts ?? defaultStripUnusableSummaryParts;
-  const injectSkillPrimes = deps.injectSkillPrimes ?? defaultInjectSkillPrimes;
+  const stripUnresolvedToolCallParts =
+    deps.stripUnresolvedToolCallParts ?? defaultStripUnresolvedToolCallParts;
   const collectModelBoundAgentFiles =
     deps.collectModelBoundAgentFiles ?? defaultCollectModelBoundAgentFiles;
   const assertModelBoundContent = deps.assertModelBoundContent ?? defaultAssertModelBoundContent;
@@ -314,40 +287,33 @@ export function prepareResponseRunPrompt(
   const rawMessages = [...previousMessages, ...submitted];
   const { messages: allMessages } = mergeLeadingSystemMessages(rawMessages);
 
-  const toolSet = buildRunToolSet(
-    primaryConfig as RunToolSetConfig,
-    handoffList as Iterable<RunToolSetConfig>,
-    undefined,
-    allMessages,
+  const {
+    formatted,
+    indexTokenCountMap,
+    skills: addedSkills,
+  } = formatTranscript(
+    {
+      rows: allMessages,
+      primary: primaryConfig as TranscriptAgent,
+      others: handoffList as Iterable<RunToolSetConfig>,
+      skillAgents: modelBoundAgents,
+      format: ({ tools, fresh }) =>
+        formatResponseMessages(
+          stripUnresolvedToolCallParts(
+            stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
+          ),
+          tools,
+          modelBoundAgents.some(shouldReplayReasoningContent),
+          hasResponseReasoning(previousMessages, requestInput),
+          { bodies: skills, fresh },
+        ),
+      onSkillPrimed,
+      logger,
+      label: 'Responses API',
+    },
+    deps,
   );
-  const formatted = formatResponseMessages(
-    stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
-    toolSet,
-  );
-  const formattedMessages = formatted.messages;
-  const initialSummary = formatted.summary;
-  let indexTokenCountMap = formatted.indexTokenCountMap;
-
-  const manualSkillPrimes = primaryConfig.manualSkillPrimes;
-  const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
-  if (
-    (manualSkillPrimes && manualSkillPrimes.length > 0) ||
-    (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
-  ) {
-    const primeResult = injectSkillPrimes({
-      initialMessages: formattedMessages,
-      indexTokenCountMap,
-      manualSkillPrimes,
-      alwaysApplySkillPrimes,
-      agents: modelBoundAgents,
-    });
-    indexTokenCountMap = primeResult.indexTokenCountMap;
-    if (primeResult.alwaysApplyDropped > 0) {
-      logger?.warn(
-        `[Responses API] Dropped ${primeResult.alwaysApplyDropped} always-apply prime(s) to stay within MAX_PRIMED_SKILLS_PER_TURN.`,
-      );
-    }
-  }
+  const { messages: formattedMessages, summary: initialSummary } = formatted;
 
   const modelBoundFiles = collectModelBoundAgentFiles(
     modelBoundAgents as unknown as readonly ModelBoundFilesAgent[],
@@ -356,9 +322,9 @@ export function prepareResponseRunPrompt(
     onTraversalFailure: reportLocatorTraversalFailure,
     filters: appConfig?.filters,
     legacyPii: appConfig?.messageFilter?.pii,
-    submittedMessages: inputMessages as unknown as ModelBoundSubmittedMessages,
+    submittedMessages: inputMessages,
     agents: modelBoundAgents as unknown as readonly AgentContentInput[],
-    skills: [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])],
+    skills: addedSkills,
     files: modelBoundFiles,
   });
 
@@ -372,5 +338,66 @@ export function prepareResponseRunPrompt(
     initialSummary,
     indexTokenCountMap,
     modelBoundFiles,
+  };
+}
+
+/** Admit remote file references before a streaming response commits its HTTP status. */
+export async function prepareRemoteChatPrompt(
+  params: PrepareOpenAIRunPromptParams,
+  deps: PrepareOpenAIRunPromptDeps & { files: FileInputHost },
+): Promise<PreparedOpenAIRunPrompt> {
+  const files = await resolveRemoteInputFiles('chat', params.messages, deps.files);
+  const convert = deps.convertMessages ?? defaultConvertMessages;
+  const prompt = prepareOpenAIRunPrompt(params, {
+    ...deps,
+    convertMessages: (messages) => convert(messages, files),
+  });
+  fitRemotePages(prompt.formattedMessages, deps.files);
+  return prompt;
+}
+
+/** Prepare model and storage histories under one file admission and persistence decision. */
+export async function prepareRemoteResponsePrompt<
+  T extends InternalMessage & { messageId: string },
+  H extends InternalMessage & { messageId: string },
+>(
+  params: Omit<PrepareResponseRunPromptParams, 'previousMessages' | 'requestInput'> & {
+    previousMessages: H[];
+    input: string | InputItem[];
+    chain: T[];
+    store?: boolean;
+    background: boolean;
+    conversationId: string;
+  },
+  deps: PrepareResponseRunPromptDeps & { files: FileInputHost },
+): Promise<
+  PreparedResponseRunPrompt & {
+    storedMessages: Omit<H, 'responseFileReplay'>[];
+    inputChainMessages: T[];
+  }
+> {
+  const turn = await prepareStoredResponseFileTurn({
+    input: params.input,
+    submitted: params.submitted,
+    chain: params.chain,
+    history: params.previousMessages,
+    store: params.store === true || params.background,
+    conversationId: params.conversationId,
+    host: deps.files,
+  });
+  const prompt = prepareResponseRunPrompt(
+    {
+      ...params,
+      requestInput: params.input,
+      previousMessages: turn.previousMessages,
+      submitted: turn.submitted,
+    },
+    deps,
+  );
+  fitRemotePages(prompt.formattedMessages, deps.files);
+  return {
+    ...prompt,
+    storedMessages: turn.previousMessages,
+    inputChainMessages: turn.messages,
   };
 }

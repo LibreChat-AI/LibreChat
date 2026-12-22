@@ -1,4 +1,5 @@
 import type { Locator, Page, Request } from '@playwright/test';
+import en from '../../../client/src/locales/en/translation.json';
 import {
   conversationRow,
   MOCK_ENDPOINTS,
@@ -283,7 +284,7 @@ test.describe('conversation management', () => {
     await sendAndExpectReply(page, uniqueLabel('portal-context'));
     await page.getByRole('button', { name: 'Chat options' }).click();
     await page.getByTestId('share-conversation-menu-item').click();
-    const dialog = page.getByRole('dialog', { name: 'Share link to chat' });
+    const dialog = page.getByRole('dialog', { name: 'Share chat' });
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: 'Create a shared link' }).click();
     const input = dialog.getByTestId('shared-link-url');
@@ -488,13 +489,13 @@ test.describe('conversation management', () => {
       await expect.poll(titleRequested).toBe(true);
       const href = new URL(`/c/${conversationId}`, page.url()).href;
       const row = conversationRow(page, href);
-      await expect(row).toContainText('New Chat');
+      await expect(row).toContainText(en.com_ui_new_chat);
 
       // A follow-up neither waits for the held title nor cancels it.
       const followUp = await sendMessageAndWaitForCompletion(page, replyPrompt(second));
       expect((await followUp.json()).conversationId).toBe(conversationId);
       await expect(messagesView(page).getByText(replyText(second))).toBeVisible();
-      await expect(row).toContainText('New Chat');
+      await expect(row).toContainText(en.com_ui_new_chat);
       await expect.poll(() => titleRequests.streams).toBeGreaterThanOrEqual(2);
 
       await request.post(`${fixture}/__e2e/release`);

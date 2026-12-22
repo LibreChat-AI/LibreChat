@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, FireResult, FireableSchedule } from './types';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
 import type { JsonValue } from '../agents/json';
@@ -13,6 +12,7 @@ import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service'
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
 import { computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { PreflightError } from '~/agents/authority/preflight';
+import { skipUnready } from '~/agents/authority/readiness';
 import { renderSchedulePrompt } from './placeholders';
 import { resolveScheduleProjectId } from './types';
 import { skippedMCPServers } from './trigger';
@@ -58,7 +58,7 @@ function buildScheduleTriggerEnvelope(
   manual: boolean,
   chatProjectId?: string,
   /** MCP servers that were not ready, which the run is started without, among those checked. */
-  skipped: { skip: string[]; servers: string[] } = { skip: [], servers: [] },
+  skipped: ReturnType<typeof skippedMCPServers> = { skip: [], servers: [], signIn: [] },
   anchor?: string,
 ): AgentTriggerEnvelope {
   const occurrenceId = buildFireClientRequestId(schedule.id, scheduledFor);
@@ -108,34 +108,10 @@ function buildScheduleTriggerEnvelope(
           configRevision: schedule.configRevision,
         }),
         ...(skipped.skip.length > 0 && { skip: skipped.skip, servers: skipped.servers }),
+        ...(skipped.signIn.length > 0 && { signIn: skipped.signIn }),
       },
     },
   });
-}
-
-/**
- * How a server that was not ready is recorded on a run that starts without it: where, why
- * and what its owner can do about it, marked as skipped.
- *
- * `automaticReplay` and `detail` are left off. A run row that carries `automaticReplay:
- * false` beside a reason, or `detail`, is a denial of the run: it is settled as an error and
- * its schedule suspended, by replicas from before this mark existed as well. The reason is
- * kept, since the owner's way out depends on it (authorize the schedule, not reconnect the
- * server), and the unattended-auth diagnosis is kept as the reason it amounts to.
- */
-function skipUnready(outcome: ScheduleMCPOutcome): ScheduleMCPOutcome {
-  if (outcome.status === 'ready') return outcome;
-  const reason =
-    outcome.reason ??
-    (outcome.detail === 'unattended_auth_required' ? ('provider_missing' as const) : undefined);
-  return {
-    server: outcome.server,
-    ...(outcome.agentId != null && { agentId: outcome.agentId }),
-    ...(reason != null && { reason }),
-    ...(outcome.recovery != null && { recovery: outcome.recovery }),
-    status: outcome.status,
-    skipped: true,
-  };
 }
 
 async function enqueueScheduleTrigger(
@@ -349,6 +325,7 @@ export async function fireSchedule(
     // Re-check the owner's live schedule permission: a role that lost
     // SCHEDULES access after the schedule was created must stop firing.
     if (!(await deps.hasScheduleAccess(user))) {
+      await deps.onAccessLost?.(user);
       await methods.disableSchedule(schedule.id, 'permission_revoked', claimToken);
       await advance();
       return { fired: false, skipped: 'permission_revoked' as const };
@@ -368,6 +345,19 @@ export async function fireSchedule(
       );
       await advance();
       return { fired: false, skipped: 'terms_not_accepted' as const };
+    }
+
+    // The owner's stored sign-in is missing or ended. Only they can renew it, so the schedule is
+    // turned off and says why. A store or provider outage throws, and the occurrence is retried.
+    if (await deps.isSignInRequired?.(user)) {
+      if (options?.manual) {
+        // The owner is looking at the answer, so there is nothing to turn off.
+        await releaseManualLease();
+        return { fired: false, skipped: 'sign_in_required' as const };
+      }
+      await methods.disableSchedule(schedule.id, 'sign_in_required', claimToken);
+      await advance();
+      return { fired: false, skipped: 'sign_in_required' as const };
     }
 
     // The owner-config generation this occurrence was CLAIMED under, stamped onto every

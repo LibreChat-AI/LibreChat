@@ -398,10 +398,10 @@ export function guardUnavailableSubagent<TContext, TConfig>({
   codeWorkspaceUnavailable,
   resolve,
 }: {
-  description?: string;
+  description?: string | null;
   codeWorkspaceUnavailable?: CodeWorkspaceSelectionErrorReason;
   resolve: (context: TContext) => Promise<TConfig>;
-}): { description?: string; resolve: (context: TContext) => Promise<TConfig> } {
+}): { description?: string | null; resolve: (context: TContext) => Promise<TConfig> } {
   if (!codeWorkspaceUnavailable) {
     return { description, resolve };
   }

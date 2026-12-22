@@ -4,11 +4,21 @@ import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
 /** An organization installation; the person who installed it is not its execution owner. */
-export interface SlackWorkspaceRecord extends SlackWorkspace {
+export interface SlackWorkspaceRecord extends Omit<SlackWorkspace, 'lastEventAt'> {
   encryptedBotToken?: string;
+  /** When the gateway last resolved an event from this team; written at most once per interval. */
+  lastEventAt?: Date;
   installOrder: number;
   removedAt?: Date;
+  /** Raised to change the document, so that an older server's transaction on it conflicts. */
   authorityWrites?: number;
+  /**
+   * Who manages the bot, valid for one revision of the workspace. Without a valid list the
+   * permission entries decide, which older servers write. Newer ones keep them as a copy.
+   */
+  managers?: { revision: string; userIds: string[] };
+  /** The permission entries may not match the list yet. */
+  unchecked?: boolean;
 }
 
 export interface SlackInstallRecord {
@@ -27,6 +37,8 @@ export interface SlackInstallRecord {
 
 export type SlackClaimedInstall = SlackInstallRecord & { callbackId: string };
 
+export const SLACK_APP_OWNER_PARTITION = '#owner';
+
 export interface SlackInstallGeneration {
   tenantId?: string;
   partition: string;
@@ -37,6 +49,12 @@ export interface SlackInstallGeneration {
   name?: string;
   encryptedClientSecret?: string;
   encryptedSigningSecret?: string;
+  /** Tenant owning active workspaces for this app on the global `#owner` sentinel row. */
+  ownerTenant?: string;
+  /** True while the first workspace activation or transfer for this app is still settling. */
+  unchecked?: boolean;
+  /** Lease deadline for an unchecked `#owner` claim so cleanup never deletes an in-flight install. */
+  claimExpiresAt?: Date;
 }
 
 export function createSlackWorkspaceModel(
@@ -57,19 +75,28 @@ export function createSlackWorkspaceModel(
       installOrder: { type: Number, required: true },
       authorityWrites: { type: Number, default: 0 },
       removedAt: Date,
+      managers: {
+        type: new Schema(
+          {
+            revision: { type: String, required: true },
+            userIds: { type: [String], required: true },
+          },
+          { _id: false },
+        ),
+      },
+      unchecked: Boolean,
+      lastEventAt: Date,
     },
     { timestamps: true },
   );
   schema.index({ workspaceId: 1 }, { unique: true });
   // Slack sends one event stream per app/workspace. Its tenant owner must be unambiguous.
   schema.index({ appId: 1, teamId: 1 }, { unique: true });
-  schema.index(
-    { appId: 1 },
-    { unique: true, partialFilterExpression: { status: 'active' }, name: 'slack_active_app' },
-  );
+  schema.index({ appId: 1, status: 1 }, { name: 'slack_app_status' });
   schema.index({ tenantId: 1, workspaceId: 1 });
   // Team names for a page of Slack links are read by tenant and team.
   schema.index({ tenantId: 1, teamId: 1 });
+  schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return (
     mongoose.models.SlackWorkspace ?? mongoose.model<SlackWorkspaceRecord>('SlackWorkspace', schema)
@@ -115,8 +142,13 @@ export function createSlackInstallGenerationModel(
     name: { type: String, trim: true, maxlength: 100 },
     encryptedClientSecret: { type: String, select: false },
     encryptedSigningSecret: { type: String, select: false },
+    ownerTenant: String,
+    unchecked: Boolean,
+    claimExpiresAt: Date,
   });
   schema.index({ partition: 1, appId: 1 }, { unique: true });
+  schema.index({ appId: 1 });
+  schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return (
     mongoose.models.SlackInstallGeneration ??

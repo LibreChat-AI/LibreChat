@@ -32,6 +32,7 @@ import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
 import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
+import { listedProjects } from '~/data-provider/Projects/lists';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
@@ -89,8 +90,7 @@ const ConversationsSection = memo(() => {
   /** Only a loaded, empty project list proves the account has nothing yet. While the
    *  projects are loading or failed to load, an empty Chats list claims no more than
    *  that nothing sits outside a project. */
-  const hasProjects =
-    !projectsOff && (!projectsLoaded || (projectsData?.pages[0]?.projects?.length ?? 0) > 0);
+  const hasProjects = !projectsOff && (!projectsLoaded || listedProjects(projectsData).length > 0);
   /** By default each project chat shows only under its project. Turning the preference on
    *  lists it under Chats too, badged with its folder, for users who look for recent work
    *  there first. Search and the archived view stay whole either way: both are places the user
@@ -235,7 +235,7 @@ const ConversationsSection = memo(() => {
   return (
     <ProjectNamesProvider data={projectsData} isPending={!projectsLoaded && !projectsFailed}>
       <div
-        className="flex h-full min-h-0 flex-col overflow-hidden pt-2 pb-3"
+        className="flex h-full min-h-0 flex-col overflow-hidden pb-3"
         role="region"
         aria-label={localize('com_ui_chats')}
       >
@@ -258,7 +258,7 @@ const ConversationsSection = memo(() => {
               Chats heading, where the list they act on is labelled. On mobile the field
               itself lives in the drawer's bottom bar, within thumb reach. */}
             {!isSmallScreen && searchEnabledStatus === 'enabled' && (
-              <div className="flex items-center px-3">
+              <div className="flex items-center px-3 pt-2">
                 <SearchBar isSmallScreen={isSmallScreen} />
               </div>
             )}
@@ -268,10 +268,10 @@ const ConversationsSection = memo(() => {
                 className={cn(
                   'min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto',
                   fadeInset,
-                  /* Each section opens with its own `pt-3`, so the first header needs only the 8px
-                     that bring it to the end of the 20px top fade; the full inset would stack
-                     another 24px on that padding. */
-                  'pt-2',
+                  /* Each section opens with its own `pt-3`, so the first header sits the same
+                     distance from the top as every other header; any inset here would stack on it. The region
+                     adds none either, so that header lines up with the first icon of the rail. */
+                  'pt-0',
                 )}
               >
                 {/* `min-h-full` keeps the sections filling a tall sidebar, so the chats

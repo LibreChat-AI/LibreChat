@@ -6,9 +6,11 @@ import {
   rejectChangedResumeProjectContext,
 } from './resume';
 import { getChatProjectContextKey } from './context';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const project = {
   _id: 'project-a',
+  user: 'user-a',
   tenantId: 'tenant-a',
   instructions: 'Use the project policy.',
   contextRevision: 3,
@@ -24,7 +26,7 @@ const currentKey = getChatProjectContextKey({
   projectId: 'project-a',
   contextRevision: 3,
   instructions: project.instructions,
-  file_ids: [],
+  files: [],
   resources: [],
 });
 
@@ -63,8 +65,7 @@ describe('resolveResumeProjectContext', () => {
   it('uses the event binding tenant for a bound child conversation', async () => {
     const req = createReq({
       user: { id: 'user-a', tenantId: 'tenant-user' },
-      _agentEventBindingParentConversationId: 'parent',
-      _agentEventBindingTenantId: 'tenant-a',
+      ...asTurn({ eventBinding: { parentConversationId: 'parent', tenantId: 'tenant-a' } }),
     });
     const context = await resolveResumeProjectContext(req, 'conversation-a', false, createDeps());
     expect(context?.projectId).toBe('project-a');

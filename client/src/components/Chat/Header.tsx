@@ -23,6 +23,7 @@ import ExportAndShareMenu from './ExportAndShareMenu';
 import SubagentThreadLink from './SubagentThreadLink';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useHandoffAction } from './Handoff/action';
+import { OpenInSlack, SlackChip } from './Slack';
 import { PullRequestChip } from './PullRequest';
 import BookmarkMenu from './Menus/BookmarkMenu';
 import { useChatContext } from '~/Providers';
@@ -141,6 +142,12 @@ function Header({
    *  config answers, neither is drawn, so a deployment without the rail never shows its control. */
   const sessionRail = startupConfig != null && interfaceConfig.sessionRail !== false;
 
+  /** The Slack thread this chat came from; the context can still hold the previous chat. */
+  const slack =
+    !isNewChat && conversation?.conversationId === routeConversationId
+      ? conversation?.channel
+      : undefined;
+
   /** The drawer covers the header on mobile; keep its controls out of the tab order. */
   const hiddenBehindNav = navVisible === true && isSmallScreen && 'hidden';
 
@@ -181,9 +188,11 @@ function Header({
         {!isSmallScreen && showPullRequest && (
           <PullRequestChip key={`pr-${routeConversationId}`} conversationId={routeConversationId} />
         )}
+        {!isSmallScreen && slack && <SlackChip channel={slack} />}
       </div>
 
       <div className={cn('flex shrink-0 items-center gap-2', hiddenBehindNav)}>
+        {slack && <OpenInSlack channel={slack} compact={isSmallScreen} />}
         {showTemporaryChat && <TemporaryChatIndicator />}
         {!isNewChat && <NewChat className={isSmallScreen ? undefined : 'hidden'} />}
         {sessionRail && sessionConversationId != null && parentConversationId == null && (

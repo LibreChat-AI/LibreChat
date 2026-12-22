@@ -39,8 +39,8 @@ const needsOf = (job) => [job.needs ?? []].flat();
 
 /**
  * Resolves which jobs of a workflow run for one event, assuming every job that runs succeeds
- * unless `forced` gives it another result. `outputs` supplies job outputs (the codegraph
- * decision). Returns each job's result plus the Playwright matrix when the workflow has one.
+ * unless `forced` gives it another result. `outputs` supplies job outputs. Returns
+ * each job's result plus the Playwright matrix when the workflow has one.
  */
 function simulate(workflow, github, { outputs = {}, forced = {}, inputs = {}, vars = {} } = {}) {
   const jobs = {};
@@ -120,11 +120,10 @@ const mergeGroup = (
     },
   },
 });
-const SELECT = 'codegraph_select';
 /** Playwright's nightly coverage lookup, which runs on the schedule alone. */
 const NIGHTLY = 'coverage';
-/** Jobs a gate accepts as skipped by design: the selector, and the schedule-only lookup. */
-const OPTIONAL = new Set([SELECT, NIGHTLY]);
+/** Jobs a gate accepts as skipped by design: the schedule-only lookup. */
+const OPTIONAL = new Set([NIGHTLY]);
 const ran = (jobs) => Object.keys(jobs).filter((id) => jobs[id].result === 'success');
 const skipped = (jobs) => Object.keys(jobs).filter((id) => jobs[id].result === 'skipped');
 
@@ -206,12 +205,10 @@ test('a required context is the name of exactly one gate job and of nothing else
   );
 });
 
-test('a merge group runs every job in full and skips only the selector and the nightly lookup', () => {
+test('a merge group runs every job in full and skips only the nightly lookup', () => {
   for (const suite of SUITES) {
     const workflow = workflows[suite.workflow];
-    const jobs = simulate(workflow, mergeGroup(), {
-      outputs: { [SELECT]: { api_run: 'false', client_run: 'false' } },
-    });
+    const jobs = simulate(workflow, mergeGroup());
     assert.deepEqual(
       skipped(jobs),
       [...OPTIONAL].filter((id) => id in workflow.jobs),
@@ -285,35 +282,15 @@ test('the Playwright merge group matrix is the pull request profile with no lane
   assert.equal(gatePasses(e2e, opened, pullRequest('opened')), true);
 });
 
-test('pull request runs keep their selection: full when opened, narrowed on synchronize', () => {
-  const backend = workflows['backend-review.yml'];
-  const suite = SUITES.find((entry) => entry.workflow === 'backend-review.yml');
-  const opened = simulate(backend, pullRequest('opened'));
-  assert.deepEqual(skipped(opened), [SELECT]);
-  assert.equal(gatePasses(suite, opened), true);
-
-  const decision = { [SELECT]: { decided: 'true', api_run: 'false', pkgapi_run: 'true' } };
-  const narrowed = simulate(backend, pullRequest('synchronize'), { outputs: decision });
-  assert.deepEqual(skipped(narrowed), ['test-api']);
-  assert.equal(gatePasses(suite, narrowed), true);
-
-  const undecided = simulate(backend, pullRequest('synchronize'));
-  undecided['test-api'].result = 'skipped';
-  assert.equal(gatePasses(suite, undecided), false);
-
-  const killed = simulate(backend, pullRequest('synchronize'), {
-    outputs: decision,
-    vars: { CODEGRAPH_GATING: 'off' },
-  });
-  assert.deepEqual(skipped(killed), [SELECT]);
-
-  const frontend = workflows['frontend-review.yml'];
-  const frontendSuite = SUITES.find((entry) => entry.workflow === 'frontend-review.yml');
-  const trimmed = simulate(frontend, pullRequest('synchronize'), {
-    outputs: { [SELECT]: { client_run: 'false', clientpkg_run: 'false' } },
-  });
-  assert.deepEqual(skipped(trimmed), ['test-packages-client', 'test-ubuntu']);
-  assert.equal(gatePasses(frontendSuite, trimmed), true);
+test('opening a pull request and every later push to it run every job in full', () => {
+  for (const file of ['backend-review.yml', 'frontend-review.yml']) {
+    const suite = SUITES.find((entry) => entry.workflow === file);
+    for (const action of ['opened', 'synchronize']) {
+      const jobs = simulate(workflows[file], pullRequest(action));
+      assert.deepEqual(skipped(jobs), [], `${file} ${action}`);
+      assert.equal(gatePasses(suite, jobs), true, `${file} ${action}`);
+    }
+  }
 });
 
 test('a failing job fails the pull request gate, which still runs to report it', () => {
@@ -337,7 +314,7 @@ test('push and manual runs still succeed job by job, as main promotion requires'
     for (const [name, github] of Object.entries(events)) {
       assert.ok(name in workflows[file].on, `${file} ${name}`);
       const jobs = simulate(workflows[file], github);
-      assert.deepEqual(skipped(jobs), [SELECT], `${file} ${name}`);
+      assert.deepEqual(skipped(jobs), [], `${file} ${name}`);
       assert.equal(gatePasses(suite, jobs), true, `${file} ${name}`);
     }
   }

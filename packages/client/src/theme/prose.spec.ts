@@ -16,6 +16,9 @@ const published = Array.from(
 /** The LibreChat app loads its own stylesheet after the library's, as its `main.jsx` imports them. */
 const app = read('../../../../client/src/style.css');
 
+/** The chat package's own rules, which an embedding host loads beside the library's. */
+const chat = read('../../../chat/src/style.css');
+
 /** The classes a message's text carries. */
 const MESSAGE = new Set(['markdown', 'prose', 'message-content']);
 
@@ -83,7 +86,8 @@ describe('the custom properties the published stylesheet reads', () => {
   });
 
   it('sizes a heading from the message size, or from a length where an app sets none', () => {
-    const sized = published.join('\n').match(/^\.markdown h[1-5] \{[^}]*font-size:[^;]*;/gm) ?? [];
+    const sized =
+      published.join('\n').match(/^\.markdown h[1-5]\S* [^{]*\{[^}]*font-size:[^;]*;/gm) ?? [];
     expect(sized).toHaveLength(5);
     for (const rule of sized) {
       expect(rule).toContain('var(--markdown-font-size, var(--font-size-base, 1rem))');
@@ -92,6 +96,18 @@ describe('the custom properties the published stylesheet reads', () => {
 });
 
 describe('how a message’s text is set', () => {
+  it('leaves what a host draws inside `not-prose` alone, in every rule that reaches into it', () => {
+    const inside = /^(?:html\S* )?\.(?:markdown|prose|message-content)[ >]/;
+    const unguarded: string[] = [];
+    postcss.parse([...published, chat].join('\n')).walkRules(({ selectors }) => {
+      unguarded.push(
+        ...selectors.filter((css) => inside.test(css) && !css.includes("[class~='not-prose'] *")),
+      );
+    });
+    /* The bold link rule is for the reply's own paragraphs, which hold no host element. */
+    expect(unguarded).toEqual(['.message-content p.whitespace-pre-wrap a']);
+  });
+
   it('builds the published stylesheet from the typography and the parts', () => {
     expect(published.length).toBeGreaterThan(1);
     expect(published.join('\n')).toMatch(/^\.markdown \{/m);

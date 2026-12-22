@@ -1,8 +1,9 @@
 import { useId } from 'react';
 import { useAtom } from 'jotai';
-import { Label, Switch, InfoHoverCard, ESide } from '@librechat/client';
+import { Switch } from '@librechat/client';
 import { sidebarLabelsAtom, resolveSidebarLabels } from '~/store/sidebarLabels';
 import { useGetStartupConfig } from '~/data-provider';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 export default function SidebarLabels() {
@@ -14,15 +15,12 @@ export default function SidebarLabels() {
   const id = useId();
 
   return (
-    <div className="flex w-full items-center justify-between gap-4">
-      <div className="flex items-center gap-2">
-        <Label variant="row" id={`${id}-label`} htmlFor={id}>
-          {localize('com_nav_sidebar_labels')}
-        </Label>
-        {enforced && (
-          <InfoHoverCard side={ESide.Bottom} text={localize('com_nav_sidebar_enforced')} />
-        )}
-      </div>
+    <Row
+      id={`${id}-label`}
+      htmlFor={id}
+      label={localize('com_nav_sidebar_labels')}
+      info={enforced ? localize('com_nav_sidebar_enforced') : undefined}
+    >
       <Switch
         id={id}
         checked={resolveSidebarLabels(preference, configured)}
@@ -31,6 +29,6 @@ export default function SidebarLabels() {
         data-testid="sidebar-labels-switch"
         aria-labelledby={`${id}-label`}
       />
-    </div>
+    </Row>
   );
 }

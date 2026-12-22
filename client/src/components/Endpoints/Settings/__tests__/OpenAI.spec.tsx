@@ -8,8 +8,15 @@ import {
   resolveAgentParameterSettings,
 } from '~/components/SidePanel/Agents/parameters';
 import { render, screen, fireEvent, waitFor } from 'test/layout-test-utils';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { ChatContext } from '~/Providers';
 import OpenAISettings from '../OpenAI';
+
+const createQueryClient = () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(startupConfigKey(false), {});
+  return client;
+};
 
 const context = { preset: null } as React.ContextType<typeof ChatContext>;
 describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
@@ -26,7 +33,7 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
           reasoning_effort: ReasoningEffort.minimal,
           temperature: 0.7,
         } as TModelSelectProps['conversation'];
-        const queryClient = new QueryClient();
+        const queryClient = createQueryClient();
         queryClient.setQueryData([QueryKeys.endpoints], {});
         const view = (model: string) => (
           <QueryClientProvider client={queryClient}>
@@ -57,7 +64,7 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
       'shows effective Responses routing for unset %s while preserving explicit false',
       (model) => {
         const setOption: TSetOption = jest.fn(() => jest.fn());
-        const queryClient = new QueryClient();
+        const queryClient = createQueryClient();
         queryClient.setQueryData([QueryKeys.endpoints], {
           [endpoint]: { responsesApiRouting: { [model]: { default: true, on: true, off: false } } },
         });
@@ -83,7 +90,7 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
 
     it('updates the routing switch from the unsaved web-search setting', () => {
       const model = 'gpt-6-sol';
-      const queryClient = new QueryClient();
+      const queryClient = createQueryClient();
       queryClient.setQueryData([QueryKeys.endpoints], {
         [endpoint]: {
           responsesApiRouting: {
@@ -130,7 +137,7 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
     it.each([false, true])(
       'displays an admin-forced route %s without replacing a saved opposite toggle',
       (effective) => {
-        const queryClient = new QueryClient();
+        const queryClient = createQueryClient();
         const model = 'gpt-6-sol';
         queryClient.setQueryData([QueryKeys.endpoints], {
           [endpoint]: {
@@ -187,7 +194,7 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
 describe('OpenRouter custom endpoint effort list', () => {
   const model = 'openai/gpt-6.1-sol';
   const renderSettings = (capabilities?: Record<string, unknown>) => {
-    const queryClient = new QueryClient();
+    const queryClient = createQueryClient();
     queryClient.setQueryData([QueryKeys.endpoints], {
       OpenRouter: {
         type: EModelEndpoint.custom,
@@ -228,4 +235,47 @@ describe('OpenRouter custom endpoint effort list', () => {
   it('hides the effort control while the capabilities are still loading', () => {
     expect(renderSettings()).not.toBeInTheDocument();
   });
+});
+
+it('shows the Responses API note for custom OpenAI-compatible presets only when web search switches the API', () => {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData([QueryKeys.endpoints], {
+    OVHcloud: { order: 0, type: EModelEndpoint.custom },
+  });
+
+  function PresetDraft() {
+    const [conversation, setConversation] = useState({
+      endpoint: 'OVHcloud',
+      endpointType: EModelEndpoint.custom,
+      model: 'qwen3.5-397b',
+    });
+    return (
+      <OpenAISettings
+        conversation={conversation as TModelSelectProps['conversation']}
+        setOption={(key) => (value) => setConversation((prev) => ({ ...prev, [key]: value }))}
+        models={['qwen3.5-397b']}
+      />
+    );
+  }
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ChatContext.Provider value={context}>
+        <PresetDraft />
+      </ChatContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  const search = screen.getByRole('switch', { name: 'Web Search' });
+  search.focus();
+  fireEvent.click(search);
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Web Search switches this endpoint to the Responses API instead of Chat Completions.',
+  );
+  expect(screen.getByRole('switch', { name: 'Web Search' })).toBe(search);
+  expect(document.activeElement).toBe(search);
+  fireEvent.click(screen.getByRole('switch', { name: 'Use Responses API' }));
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.getByRole('switch', { name: 'Web Search' })).toBe(search);
 });

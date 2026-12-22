@@ -38,6 +38,7 @@ jest.mock('@librechat/api', () => ({
   getOutboundDispatcher: jest.requireActual('@librechat/api').getOutboundDispatcher,
   configuredRequestBudget: jest.requireActual('@librechat/api').configuredRequestBudget,
   getImageGenClientOptions: jest.requireActual('@librechat/api').getImageGenClientOptions,
+  resolveImageEditFiles: jest.requireActual('@librechat/api').resolveImageEditFiles,
   resolveImageOutputFormat: jest.requireActual('@librechat/api').resolveImageOutputFormat,
   appendImageEditOptions: jest.requireActual('@librechat/api').appendImageEditOptions,
 }));
@@ -413,6 +414,19 @@ describe('OpenAIImageTools - approved error text', () => {
     expect(text).toBe(FALLBACK);
     expect(logged(SECRET)).toBe(false);
   });
+
+  it.each([{ image_ids: ['missing'] }, { image_ids: ['source-image', 'missing'] }])(
+    'rejects edits with unresolved IDs before upload ($image_ids)',
+    async ({ image_ids }) => {
+      const [, edit] = createTools();
+
+      await expect(edit.func({ prompt: 'combine', image_ids })).rejects.toMatchObject({
+        name: 'ToolInputError',
+        message: expect.stringMatching(/missing.*source-image/),
+      });
+      expect(axios.post).not.toHaveBeenCalled();
+    },
+  );
 
   it('words a failing edit from its status, never the provider message', async () => {
     axios.post.mockRejectedValue(providerError(401));

@@ -433,7 +433,7 @@ describe('agent trigger delivery methods', () => {
           claimToken: 'old-claim',
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     expect(oldClaim).toBeNull();
 
@@ -2291,7 +2291,7 @@ describe('agent trigger delivery methods', () => {
           claimToken: 'old-success-claim',
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     expect(legacyClaim).toMatchObject({
       status: 'capability_leased',

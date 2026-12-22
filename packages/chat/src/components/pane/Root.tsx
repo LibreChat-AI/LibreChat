@@ -1,18 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DndProvider } from 'react-dnd';
 import { createInstance } from 'i18next';
 import { createStore, Provider } from 'jotai';
 import { I18nextProvider } from 'react-i18next';
 import { createDragDropManager } from 'dnd-core';
-import { QueryKeys } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librechat/client';
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import { FilePreviews } from './FilePreviews';
-import { backendId } from './backend';
+import { useChatInterface } from './config';
 import { Results } from './Results';
 import { locales } from './locales';
 
@@ -47,8 +46,11 @@ export function ChatRoot({
     });
     return { i18n, store: createStore(), query: new QueryClient() };
   });
+  useRelease(resources.query);
   return (
-    <div ref={setRoot} className="librechat bg-surface-primary h-full font-sans">
+    /* Its width is its own: a flex or grid host need not stretch it, and the panel below is a size
+       container, which gives a box that fits its content no width at all. */
+    <div ref={setRoot} className="librechat bg-surface-primary h-full w-full min-w-0 font-sans">
       {root && (
         <Scope
           root={root}
@@ -63,6 +65,22 @@ export function ChatRoot({
       )}
     </div>
   );
+}
+
+/** Lets go of what the chat read once it is gone. The cache would hold it for five more minutes, on a
+ *  timer for each query. It waits for the parts below to stop reading, and for Strict Mode, which
+ *  mounts the chat again at once. */
+function useRelease(query: QueryClient): void {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => {
+        if (!mounted.current) query.clear();
+      });
+    };
+  }, [query]);
 }
 
 function Scope({
@@ -115,16 +133,8 @@ function DeploymentTheme({
   children,
 }: ChatRootProps & { root: HTMLElement }): ReactElement {
   const override = useMemo(() => resolveDeploymentTheme(theme), [theme]);
-  const { data: deployment } = useQuery({
-    queryKey: [QueryKeys.chatDeploymentTheme, backendId(backend)],
-    enabled: backend != null && override == null,
-    staleTime: Infinity,
-    queryFn: async ({ signal }) => {
-      if (!backend) return null;
-      const config = await backend.getStartupConfig(signal);
-      return resolveDeploymentTheme(config?.interface?.theme) ?? null;
-    },
-  });
+  const ui = useChatInterface(backend, override == null);
+  const deployment = useMemo(() => resolveDeploymentTheme(ui?.theme), [ui]);
   const definition = override ?? deployment ?? undefined;
   return (
     <ThemeProvider target={root} themeDefinition={definition} initialTheme={mode}>

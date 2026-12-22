@@ -274,6 +274,41 @@ describe('SkillsSection mode writes', () => {
     });
   });
 
+  test('re-enabling skills from Off restores authoring while All <-> Selected preserves an opt-out', () => {
+    mockFormValues = {
+      skills: ['s1'],
+      skills_enabled: false,
+      skills_scope: SkillsScope.none,
+      skill_authoring_enabled: false,
+    };
+
+    const { rerender } = renderSection([makeItem('s1', 'Selected skill')]);
+    fireEvent.click(getRadio('com_ui_skills_mode_all'));
+
+    expect(mockSetValue).toHaveBeenCalledWith('skill_authoring_enabled', true, {
+      shouldDirty: true,
+    });
+
+    mockSetValue.mockClear();
+    mockFormValues = {
+      skills: ['s1'],
+      skills_enabled: true,
+      skills_scope: SkillsScope.all,
+      skill_authoring_enabled: false,
+    };
+    rerender(
+      <SkillsSection
+        items={[makeItem('s1', 'Selected skill')]}
+        onInfo={jest.fn()}
+        onRemove={jest.fn()}
+        onAdd={jest.fn()}
+      />,
+    );
+    fireEvent.click(getRadio('com_ui_skills_mode_selected'));
+
+    expectNoFieldWrite('skill_authoring_enabled');
+  });
+
   test('clicking Selected enables skills without changing the allowlist', () => {
     mockFormValues = { skills: ['s1'], skills_enabled: false, skills_scope: SkillsScope.none };
 
@@ -582,51 +617,9 @@ describe('SkillsSection Selected mode body', () => {
     const rows = within(screen.getByRole('list')).getAllByRole('listitem');
     expect(rows).toHaveLength(2);
 
-    // Exactly one Add affordance, and it is the header button rather than the
-    // dashed empty-state card.
     const add = screen.getByRole('button', { name: /com_ui_skills_add_row/ });
-    expect(add).not.toHaveTextContent('com_ui_skills_add_row');
-    expect(
-      add.compareDocumentPosition(screen.getByRole('radiogroup')) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(add.compareDocumentPosition(rows[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
     fireEvent.click(add);
     expect(onAdd).toHaveBeenCalledTimes(1);
-  });
-
-  test('has no header Add button while the selection is empty', () => {
-    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: [] };
-
-    renderSection([]);
-
-    // The only affordance is the dashed card, identified by its visible text.
-    const add = screen.getByRole('button', { name: /com_ui_skills_add_row/ });
-    expect(add).toHaveTextContent('com_ui_skills_add_row');
-  });
-
-  test('renders only the Add card, with its hint, when no skills are selected', () => {
-    const onAdd = jest.fn();
-    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: [] };
-
-    renderSection([], { onAdd });
-
-    expect(screen.queryByRole('list')).not.toBeInTheDocument();
-    const add = screen.getByRole('button', { name: /com_ui_skills_add_row/ });
-    expect(add).toHaveTextContent('com_ui_skills_empty_hint');
-    fireEvent.click(add);
-    expect(onAdd).toHaveBeenCalledTimes(1);
-  });
-
-  test('drops the Add card hint once something is selected', () => {
-    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: ['s1'] };
-
-    renderSection([makeItem('s1', 'First skill')]);
-
-    expect(screen.getByRole('button', { name: /com_ui_skills_add_row/ })).not.toHaveTextContent(
-      'com_ui_skills_empty_hint',
-    );
   });
 
   test('has exactly one Add affordance in Selected and none in Off or All', () => {
@@ -658,5 +651,15 @@ describe('SkillsSection accessibility', () => {
     expect(screen.getAllByRole('radiogroup')).toHaveLength(1);
     expect(screen.getAllByRole('radio')).toHaveLength(3);
     expect(screen.getByRole('radiogroup')).toHaveAttribute('aria-labelledby', 'skills-mode-label');
+  });
+
+  test('moves the empty hint into an info button beside the Skills heading', () => {
+    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: [] };
+
+    renderSection();
+
+    expect(screen.getByText('com_ui_skills_empty')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_skills_empty_hint')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_skills_empty_hint' })).toBeInTheDocument();
   });
 });

@@ -166,7 +166,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
         },
         $unset: { expiresAt: '' },
       },
-      { new: false, timestamps: false },
+      { returnDocument: 'before', timestamps: false },
     )
       .select({ 'storageOperations.deletionPending': 1, 'storageOperations.deletionComplete': 1 })
       .lean();

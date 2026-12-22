@@ -195,7 +195,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
           $setOnInsert: { createdAt: new Date() },
         },
         {
-          new: true,
+          returnDocument: 'after',
           upsert: true,
           lean: true,
         },
@@ -205,7 +205,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
         await Conversation.findOneAndUpdate(
           { user, conversationId },
           { $addToSet: { tags: tag } },
-          { new: true },
+          { returnDocument: 'after' },
         );
       }
 
@@ -289,7 +289,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       }
 
       return await ConversationTag.findOneAndUpdate({ user, tag: oldTag }, updateData, {
-        new: true,
+        returnDocument: 'after',
         lean: true,
       });
     } catch (error) {
@@ -394,7 +394,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       const updatedConversation = await Conversation.findOneAndUpdate(
         { user, conversationId },
         { $set: { tags: [...newTags] } },
-        { new: true, projection: { tags: 1 } },
+        { returnDocument: 'after', projection: { tags: 1 } },
       ).lean<{ tags: string[] }>();
 
       return (updatedConversation as { tags: string[] }).tags;

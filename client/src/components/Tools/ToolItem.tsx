@@ -1,4 +1,5 @@
 import { Button } from '@librechat/client';
+import { resolveAppUrl } from 'librechat-data-provider';
 import { XCircle, PlusCircleIcon, Wrench } from 'lucide-react';
 import type { TPlugin, AgentToolType } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
@@ -35,7 +36,7 @@ function ToolItem({ tool, onAddTool, onRemoveTool, isInstalled = false }: ToolIt
           <div className="relative h-full w-full">
             {icon ? (
               <img
-                src={icon}
+                src={resolveAppUrl(icon)}
                 alt={localize('com_ui_logo', { 0: name })}
                 className="bg-surface-fixed h-full w-full rounded-[5px]"
               />

@@ -64,13 +64,16 @@ describe.each(['standalone', 'replica set'])(
       webBase: 'https://chat.test',
       timing: async () => ({ workerPollMs: 1000, requestTimeoutMs: 2000 }),
     };
+    let wallOffset = 0;
     const work = createDiscordCommandWorker({
+      now: () => Date.now() + wallOffset,
       effects,
       ask,
       execute,
       dropped,
       keys,
       webhook: createDiscordWebhookClient({
+        now: () => Date.now() + wallOffset,
         fetch: request,
         pause: createDiscordWebhookPause(db),
         rate: jest.fn(),
@@ -190,6 +193,7 @@ describe.each(['standalone', 'replica set'])(
         expect.objectContaining({ ask: { prompt: 'question', public: false }, sender: owner }),
         owner.agentId,
         expect.any(Buffer),
+        expect.any(AbortSignal),
       );
       request.mockResolvedValueOnce(Response.json({ id: '55' }));
       await work();
@@ -210,6 +214,7 @@ describe.each(['standalone', 'replica set'])(
           expect.anything(),
           owner.agentId,
           Buffer.alloc(32, legacy ? 2 : 1),
+          expect.any(AbortSignal),
         );
       },
     );
@@ -221,7 +226,7 @@ describe.each(['standalone', 'replica set'])(
         replaced: true as const,
       };
       const expectedLink =
-        'Continuing in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
+        'Open the conversation in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
       ask.authorize.mockResolvedValue(owner);
       ask.generation.start.mockResolvedValue(replacedReceipt);
       ask.generation.answer.mockResolvedValue({ content: expectedLink });
@@ -295,9 +300,63 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(request.mock.calls[1][1]?.method).toBe('PATCH');
       expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(
-        'The agent could not start this answer.',
+        "Couldn't start your answer. Try /ask again.",
       );
     });
+
+    it.each([false, true])(
+      'tells only the member where to sign in when the run needs it (public %s)',
+      async (visible) => {
+        ask.generation.start.mockRejectedValueOnce(
+          new AgentTriggerExecutionError('private reason', {
+            mode: 'fire',
+            certainty: 'definite',
+            retryable: false,
+            code: 'background_sign_in_required',
+          }),
+        );
+        ask.authorize.mockResolvedValue(owner);
+        const eventId = visible ? '39' : '38';
+        request.mockImplementation(async (_url, init) =>
+          init?.method === 'DELETE'
+            ? new Response(null, { status: 204 })
+            : Response.json({ id: '55' }),
+        );
+        await submit(eventId, 'ask', new Date(), 60000, visible);
+        await scoped(() => mark(applicationId, eventId));
+        /** Jobs of earlier tests may be due too, so only the calls of this one are read. */
+        for (let round = 0; round < 4; round++) await work();
+        const calls = request.mock.calls
+          .filter(([url]) => String(url).includes(`private-${eventId}`))
+          .map(([, init]) => init);
+        expect(calls.map((init) => init?.method)).toEqual(
+          visible ? ['GET', 'DELETE', 'POST'] : ['GET', 'PATCH'],
+        );
+        const reply = JSON.parse(String(calls[calls.length - 1]?.body));
+        expect(reply.content).toContain('Then run /ask again.');
+        expect(reply.components[0].components).toEqual([
+          { type: 2, style: 5, label: 'Sign in', url: 'https://chat.test/background-sign-in' },
+        ]);
+        if (visible) expect(reply.flags).toBe(64);
+      },
+    );
+
+    it.each([-60_000, 60_000])(
+      'honors a fresh Mongo lease with a worker clock offset of %i ms',
+      async (offset) => {
+        wallOffset = offset;
+        try {
+          await submit('811', 'status');
+          await scoped(() => mark(applicationId, '811'));
+          request.mockResolvedValue(new Response(null, { status: 204 }));
+          expect(await work()).toBe(true);
+          expect(await work()).toBe(true);
+          expect(request).toHaveBeenCalled();
+        } finally {
+          wallOffset = 0;
+        }
+      },
+    );
 
     it('does not count normal generation polls as failed webhook deliveries', async () => {
       ask.generation.start.mockResolvedValue(receipt);
@@ -399,6 +458,70 @@ describe.each(['standalone', 'replica set'])(
       ]);
       expect(leases.mock.calls).toEqual([[1], [-1], [1], [-1], [1], [-1], [1], [-1]]);
       expect(invalid.mock.calls).toEqual([[429]]);
+    });
+
+    it('tells the member a command failed after repeated errors instead of dropping it', async () => {
+      execute
+        .mockRejectedValueOnce(new Error('storage offline'))
+        .mockRejectedValueOnce(new Error('storage offline'));
+      await submit('76', 'status');
+      await scoped(() => mark(applicationId, '76'));
+      // Earlier delivery retries do not count toward the processing cap.
+      await db.models.DiscordInbox.collection.updateOne(
+        { eventId: '76' },
+        { $set: { attempts: 4 } },
+      );
+      await expect(work()).resolves.toBe(true);
+      const retried = await db.models.DiscordInbox.collection.findOne({ eventId: '76' });
+      expect(retried).toMatchObject({ state: 'processing', attempts: 5, failures: 1 });
+      await db.models.DiscordInbox.collection.updateOne(
+        { eventId: '76' },
+        { $set: { failures: 4, availableAt: new Date(0) } },
+      );
+      await expect(work()).resolves.toBe(true);
+      expect(dropped).not.toHaveBeenCalled();
+      const row = await db.models.DiscordInbox.collection.findOne({ eventId: '76' });
+      expect(row?.state).toBe('reply');
+      await expect(
+        keys.open('inbox', row?.encryptedReply, discordInboxScope(tenantId, applicationId, '76')),
+      ).resolves.toContain('Something went wrong');
+    });
+
+    it('idles after a sweep in which every application is blocked behind a leased head', async () => {
+      const at = Date.now();
+      const lane = (app: string, head: string, waiting: string) => [
+        {
+          tenantId,
+          applicationId: app,
+          eventId: head,
+          fingerprint: 'f',
+          state: 'processing',
+          actorKey: 'actor',
+          channelKey: 'channel',
+          leaseId: randomUUID(),
+          leaseUntil: new Date(at + 60_000),
+          createdAt: new Date(at - 2000),
+          expiresAt: new Date(at + 60_000),
+          purgeAt: new Date(at + 60_000),
+        },
+        {
+          tenantId,
+          applicationId: app,
+          eventId: waiting,
+          fingerprint: 'f',
+          state: 'queued',
+          actorKey: 'actor',
+          channelKey: 'channel',
+          createdAt: new Date(at - 1000),
+          expiresAt: new Date(at + 60_000),
+          purgeAt: new Date(at + 60_000),
+        },
+      ];
+      await db.models.DiscordInbox.collection.insertMany([
+        ...lane('123', '91', '92'),
+        ...lane('124', '93', '94'),
+      ]);
+      expect([await work(), await work(), await work()]).toEqual([false, false, false]);
     });
 
     it('executes a payload stored in the earlier format and seals its reply', async () => {

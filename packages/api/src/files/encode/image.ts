@@ -10,8 +10,9 @@ import {
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
 import type { AxiosInstance } from 'axios';
-import type { ServerRequest, StrategyFunctions } from '~/types';
+import type { RequestBody, StrategyFunctions } from '~/types';
 import type { MissingAttachmentHandler } from './utils';
+import type { TurnCaller } from '~/agents/scope';
 import {
   getOutboundTimeoutMs,
   outboundRequestBudget,
@@ -42,7 +43,7 @@ type ImageEntry = [ImageEncodingFile, string | null];
 
 interface ImageStrategy extends StrategyFunctions {
   prepareImagePayload?: (
-    req: ServerRequest,
+    req: ImageCaller,
     file: ImageEncodingFile,
   ) => Promise<[ImageEncodingFile, string]>;
 }
@@ -81,6 +82,8 @@ const blobStorageSources = new Set<string>([
   FileSources.cloudfront,
 ]);
 
+/** The body may choose the detail an image is sent with. */
+export type ImageCaller = TurnCaller & { body: Pick<RequestBody, 'imageDetail'> };
 export class AttachmentStorageError extends Error {
   readonly code = 'ATTACHMENT_STORAGE_ERROR';
 
@@ -92,7 +95,7 @@ export class AttachmentStorageError extends Error {
 
 /** Owns source selection, guarded reads, validation and provider-specific image formatting. */
 export async function encodeAndFormatImages(
-  req: ServerRequest,
+  req: ImageCaller,
   files: ImageEncodingFile[] | null | undefined,
   params: {
     provider?: string;

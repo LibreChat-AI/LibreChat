@@ -46,6 +46,8 @@ it('records failed cleanup attempts before releasing the claim', async () => {
     releaseAbandonedSkillUploadIntentClaim: jest.fn(async () => undefined),
     scheduleSkillDeletionRecheck: jest.fn(async () => true),
     scheduleAbandonedSkillUploadIntentRecheck: jest.fn(async () => true),
+    ownsLegacySkillBlob: async () => false,
+    stopSkillUploadCleanup: async () => false,
     skillFileExistsForIntent: jest.fn(async () => false),
   };
   const service = createSkillDeletionService({
@@ -115,6 +117,8 @@ it.each([false, true])(
       releaseAbandonedSkillUploadIntentClaim: jest.fn(async () => released()),
       scheduleSkillDeletionRecheck: jest.fn(async () => true),
       scheduleAbandonedSkillUploadIntentRecheck: jest.fn(async () => true),
+      ownsLegacySkillBlob: async () => false,
+      stopSkillUploadCleanup: async () => false,
       skillFileExistsForIntent: jest.fn(async () => rowExists),
     };
     const service = createSkillDeletionService({
@@ -139,7 +143,7 @@ it.each([false, true])(
   },
 );
 
-function claimedServiceHarness() {
+function claimedServiceHarness(isShuttingDown?: () => boolean) {
   const skillId = '507f1f77bcf86cd799439011';
   const journal = { skillId, completedAt: undefined as Date | undefined };
   const files = [
@@ -195,6 +199,8 @@ function claimedServiceHarness() {
     noteAbandonedSkillUploadIntentAttempt: jest.fn(async () => undefined),
     releaseAbandonedSkillUploadIntentClaim: jest.fn(async () => undefined),
     scheduleAbandonedSkillUploadIntentRecheck: jest.fn(async () => true),
+    ownsLegacySkillBlob: async () => false,
+    stopSkillUploadCleanup: async () => false,
     skillFileExistsForIntent: jest.fn(async () => false),
   };
   const deleteFile = jest.fn(async (): Promise<void> => undefined);
@@ -209,6 +215,7 @@ function claimedServiceHarness() {
     getStrategyFunctions: jest.fn(() => ({ deleteFile })),
     runAsSystem: async (callback) => callback(),
     logger,
+    isShuttingDown,
   });
   return { skillId, persistence, deleteFile, loadConfig, logger, service };
 }
@@ -587,4 +594,90 @@ it('does not delete a file row after the heartbeat reports a lost claim', async 
   } finally {
     jest.useRealTimers();
   }
+});
+
+describe('startSkillDeletionSweep shutdown lifecycle', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('awaits an in-flight pass including pending claim heartbeats, is idempotent, and blocks later ticks', async () => {
+    jest.useFakeTimers();
+    const h = claimedServiceHarness();
+    let releaseBlob!: () => void;
+    let blobStarted!: () => void;
+    const onBlobStarted = new Promise<void>((resolve) => {
+      blobStarted = resolve;
+    });
+    h.deleteFile.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseBlob = resolve;
+          blobStarted();
+        }),
+    );
+
+    let releaseHeartbeat!: () => void;
+    let heartbeatStarted!: () => void;
+    const onHeartbeatStarted = new Promise<void>((resolve) => {
+      heartbeatStarted = resolve;
+    });
+    let refreshCalls = 0;
+    h.persistence.refreshSkillDeletionClaim.mockImplementation(() => {
+      refreshCalls += 1;
+      if (refreshCalls === 3) {
+        return new Promise<boolean>((resolve) => {
+          releaseHeartbeat = () => resolve(true);
+          heartbeatStarted();
+        });
+      }
+      return Promise.resolve(true);
+    });
+
+    const sweep = h.service.startSkillDeletionSweep({
+      sweepIntervalMs: 10_000,
+      claimLeaseMs: 4_000,
+    });
+    await onBlobStarted;
+    await jest.advanceTimersByTimeAsync(1_000);
+    await onHeartbeatStarted;
+
+    let stopSettled = false;
+    const stop1 = sweep.stop().then(() => {
+      stopSettled = true;
+    });
+    const stop2 = sweep.stop();
+
+    await Promise.resolve();
+    expect(stopSettled).toBe(false);
+
+    releaseBlob();
+    for (let i = 0; i < 5; i += 1) {
+      await Promise.resolve();
+    }
+    // Still waiting for the in-flight heartbeat refresh to finish before releasing the claim.
+    expect(stopSettled).toBe(false);
+
+    releaseHeartbeat();
+    await Promise.all([stop1, stop2]);
+    expect(stopSettled).toBe(true);
+
+    const callsAfterStop = h.persistence.discoverUnjournaledDeletions.mock.calls.length;
+    await jest.advanceTimersByTimeAsync(30_000);
+    await sweep.runOnce();
+    await sweep.stop();
+    expect(h.persistence.discoverUnjournaledDeletions).toHaveBeenCalledTimes(callsAfterStop);
+  });
+
+  it('refuses to start a sweep when graceful shutdown is already in progress', async () => {
+    jest.useFakeTimers();
+    const h = claimedServiceHarness(() => true);
+
+    const sweep = h.service.startSkillDeletionSweep({ sweepIntervalMs: 1_000 });
+    await jest.advanceTimersByTimeAsync(5_000);
+    await sweep.runOnce();
+    await sweep.stop();
+
+    expect(h.persistence.discoverUnjournaledDeletions).not.toHaveBeenCalled();
+  });
 });

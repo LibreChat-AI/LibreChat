@@ -198,6 +198,7 @@ export type AdminConfigErrorCode =
   | 'PROCESS_MCP_CONFIG'
   | 'PROCESS_MCP_SERVER_OVERRIDE'
   | 'LANGFUSE_HEADERS_CONFIG'
+  | 'SPEECH_HEADERS_CONFIG'
   | 'SECRET_PATH'
   | 'UNKNOWN_SECTION'
   | 'CONFIG_UNSAFE_KEY'
@@ -1255,6 +1256,7 @@ export const AUDIT_CATEGORIES = [
   'acl',
   'credential',
   'audit',
+  'marketplace',
 ] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
 
@@ -1303,6 +1305,8 @@ export const AUDIT_ACTIONS = [
   'acl.granted',
   'acl.revoked',
   'acl.public_changed',
+  /** A chat project deleted with its grants; target `{ type: 'project', id }`. */
+  'project.deleted',
   'mcp_server.created',
   'mcp_server.updated',
   'mcp_server.deleted',
@@ -1337,6 +1341,39 @@ export const AUDIT_ACTIONS = [
   'event_source.rotated',
   'event_source.retired',
   'event_source.removed',
+  /**
+   * Marketplace v2 publishing and moderation; target `{ type: 'listing', id, name }`. A
+   * moderator approving their own listing records `self_approve`, never `approve`.
+   */
+  'marketplace.publish',
+  'marketplace.approve',
+  'marketplace.self_approve',
+  'marketplace.reject',
+  'marketplace.unlist',
+  'marketplace.relist',
+  'marketplace.restore',
+  'marketplace.dismiss',
+  'marketplace.takedown',
+  'marketplace.promote',
+  'marketplace.demote',
+  'marketplace.report',
+  /**
+   * The public link of an artifact, which opens it to people without an account; target
+   * `{ type: 'artifact', id }`. No entry holds the address. All but `withdrawn` are written
+   * `pending` before the action and again with its outcome.
+   */
+  'artifact_link.created',
+  'artifact_link.updated',
+  'artifact_link.replaced',
+  'artifact_link.withdrawn',
+  /**
+   * A person's decision on a tool call that waited for approval, when `audit.toolDecisions` is on;
+   * target `{ type: 'tool_call', id, name }`. No entry holds arguments, results or written text.
+   */
+  'tool_call.approved',
+  'tool_call.rejected',
+  'tool_call.edited',
+  'tool_call.responded',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1372,6 +1409,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'acl.granted': 'acl',
   'acl.revoked': 'acl',
   'acl.public_changed': 'acl',
+  'project.deleted': 'acl',
   'mcp_server.created': 'mcp',
   'mcp_server.updated': 'mcp',
   'mcp_server.deleted': 'mcp',
@@ -1392,6 +1430,26 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'event_source.rotated': 'credential',
   'event_source.retired': 'credential',
   'event_source.removed': 'credential',
+  'marketplace.publish': 'marketplace',
+  'marketplace.approve': 'marketplace',
+  'marketplace.self_approve': 'marketplace',
+  'marketplace.reject': 'marketplace',
+  'marketplace.unlist': 'marketplace',
+  'marketplace.relist': 'marketplace',
+  'marketplace.restore': 'marketplace',
+  'marketplace.dismiss': 'marketplace',
+  'marketplace.takedown': 'marketplace',
+  'marketplace.promote': 'marketplace',
+  'marketplace.demote': 'marketplace',
+  'marketplace.report': 'marketplace',
+  'artifact_link.created': 'acl',
+  'artifact_link.updated': 'acl',
+  'artifact_link.replaced': 'acl',
+  'artifact_link.withdrawn': 'acl',
+  'tool_call.approved': 'approval',
+  'tool_call.rejected': 'approval',
+  'tool_call.edited': 'approval',
+  'tool_call.responded': 'approval',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

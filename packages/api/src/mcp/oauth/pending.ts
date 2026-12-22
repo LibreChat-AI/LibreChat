@@ -1,8 +1,10 @@
 import { logger, getTenantId } from '@librechat/data-schemas';
 import type { MCPOAuthFlowMetadata, MCPOAuthTokens } from './types';
+import type { OAuthPromptUnattendedError } from './unattended';
 import type { FlowStateManager } from '~/flow/manager';
 import type { FlowState } from '~/flow/types';
 import type * as t from '~/mcp/types';
+import { registerOAuthRefusal, refuseUnattendedOAuth } from './unattended';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { PENDING_STALE_MS } from '~/flow/manager';
 import { invokeOAuthStart } from './publication';
@@ -124,6 +126,7 @@ export class OAuthLifecycleRelay {
     if (oauthStart) {
       this.oauthStarts.add(oauthStart);
     }
+    registerOAuthRefusal(this.start, () => this.refuse());
     if (oauthEnd) {
       this.oauthEnds.add(oauthEnd);
     }
@@ -171,6 +174,21 @@ export class OAuthLifecycleRelay {
     );
     if (completed.length > 0 && errors.length === completed.length) throw errors[0].reason;
   };
+
+  /**
+   * A sign-in is required: every caller behind this relay that nobody can sign in for leaves.
+   * The refusal is the relay's own only when no caller behind it could follow a prompt.
+   */
+  private refuse(): OAuthPromptUnattendedError | undefined {
+    let refusal: OAuthPromptUnattendedError | undefined;
+    let attended = this.oauthStarts.size === 0;
+    for (const handler of Array.from(this.oauthStarts)) {
+      const error = refuseUnattendedOAuth(handler);
+      if (error) refusal ??= error;
+      else attended = true;
+    }
+    return attended ? undefined : refusal;
+  }
 
   /** Completion notifications are best effort and cannot invalidate received OAuth tokens. */
   public readonly end: OAuthEndHandler = async () => {

@@ -23,10 +23,10 @@ export interface ChannelLinksSummary {
 export interface ChannelProviderLink {
   linkId: string;
   revision: string;
-  scopeType: 'guild' | 'channel' | 'dm' | 'agent';
+  scopeType: 'guild' | 'channel' | 'dm' | 'agent' | 'workspace';
   workspaceName?: string;
   channelName?: string;
-  /** Slack only: the linked agent, so the client can show its name. */
+  /** Legacy per-channel Slack links only: the linked agent, so the client can show its name. */
   agentId?: string;
   actorHandle?: string;
   state: ChannelLinkState;

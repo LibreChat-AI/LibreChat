@@ -15,8 +15,9 @@ import {
 
 /**
  * A unified attachment is embedded on its first search from a temp copy named
- * `provision-<file_id>-<uuid>`, which the RAG API stores as the chunk's source. The
- * result must still carry the attachment's own name and link to it (#17313).
+ * `provision-<file_id>-<uuid>`. Vector upload forwards the attachment's own name
+ * to the RAG API rather than the temp path, and the search result still carries
+ * the attachment's own name and links to it (#17313, #17317).
  */
 test.describe('file_search result names', () => {
   test('a lazily embedded attachment is named after the file in the search results @scenario:file-search-names-provisioned-file', async ({
@@ -42,7 +43,7 @@ test.describe('file_search result names', () => {
 
     await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${uniqueName('rag-hit')}`);
     const embed = (await getRagEmbedded(page)).find((entry) => entry.file_id === fileId);
-    expect(embed?.filename, 'the file is embedded from its temp copy').toMatch(/^provision-/);
+    expect(embed?.filename, 'lazy provisioning forwards the attachment filename').toBe(fileName);
 
     const view = messagesView(page);
     await view.getByRole('button', { name: /searched your files/i }).click();

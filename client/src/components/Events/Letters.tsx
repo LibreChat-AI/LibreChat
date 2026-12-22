@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
-import { Ellipsis, RotateCcw, Trash } from 'lucide-react';
+import { Mail, Ellipsis, RotateCcw, Trash } from 'lucide-react';
 import {
+  EmptyState,
   Chip,
   Alert,
   Label,
@@ -99,7 +100,7 @@ export default function Letters({
         </div>
       )}
       {page != null && page.total === 0 && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_events_dead_empty')}</p>
+        <EmptyState icon={Mail} title={localize('com_ui_events_dead_empty')} />
       )}
       {letters.length > 0 && (
         <ul className="flex flex-col gap-0.5">

@@ -4,6 +4,11 @@ import type { AgentItem } from '../items/types';
 import MarketplaceCatalog from '../MarketplaceCatalog';
 import { itemKey } from '../items/selectors';
 
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAuthContext: () => ({ user: { id: 'u1' } }),

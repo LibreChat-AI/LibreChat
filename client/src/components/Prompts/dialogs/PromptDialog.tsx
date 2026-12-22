@@ -89,7 +89,7 @@ function PromptCreate({
                 <Fields readOnly={false} />
                 <Body readOnly={false} portal={false} minRows={10} />
               </div>
-              <Settings readOnly={false} portal={false} divided={false} />
+              <Settings readOnly={false} portal={false} heading={false} />
               <Variables />
             </fieldset>
           </form>
@@ -278,7 +278,7 @@ function PromptEditForm({
                   <LangfusePromptMeta resolved={content.resolved} />
                 )}
               </div>
-              <Settings readOnly={readOnly} portal={false} divided={false} />
+              <Settings readOnly={readOnly} portal={false} heading={false} />
               <Variables />
             </div>
             {shown === 'versions' && (

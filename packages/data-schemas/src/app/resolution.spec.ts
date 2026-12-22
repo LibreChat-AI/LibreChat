@@ -382,6 +382,33 @@ describe('mergeConfigOverrides', () => {
     });
   });
 
+  it('keeps the librechat.yaml protected-trace policy against what the base principal stores', () => {
+    const stored = (protectedTraces?: object) =>
+      fakeConfig(
+        { langfuse: { enabled: true, publicKey: 'pk-base', protectedTraces } },
+        10,
+        undefined,
+        BASE_CONFIG_PRINCIPAL_ID,
+      );
+    const off = { mode: 'off', maxCharacters: 1_024 };
+    const base = { ...baseConfig, langfuse: { protectedTraces: off } } as AppConfig;
+
+    expect(mergeConfigOverrides(base, [stored({ mode: 'masked' })]).langfuse).toEqual({
+      enabled: true,
+      publicKey: 'pk-base',
+      protectedTraces: off,
+    });
+    expect(mergeConfigOverrides(base, [stored()]).langfuse?.protectedTraces).toEqual(off);
+    expect(
+      mergeConfigOverrides(baseConfig, [stored({ mode: 'off' })]).langfuse?.protectedTraces,
+    ).toBeUndefined();
+    expect(
+      mergeConfigOverrides(base, [
+        fakeConfig({}, 10, ['langfuse.protectedTraces'], BASE_CONFIG_PRINCIPAL_ID),
+      ]).langfuse?.protectedTraces,
+    ).toEqual(off);
+  });
+
   it('ignores tenant-wide Langfuse tombstones outside the base principal', () => {
     const base = {
       ...baseConfig,
@@ -4535,6 +4562,29 @@ describe('issue params', () => {
       JSON.stringify({ code, params }).includes(sentinel),
     );
     expect(leaked).toEqual([]);
+  });
+});
+
+describe('artifact library overrides', () => {
+  it('switches the library on for one role and keeps every other value', async () => {
+    const base = await AppService({ config: {} });
+    expect(base.exhibits).toMatchObject({ enabled: false, maxFiles: 200, uploadConcurrency: 5 });
+    const merged = mergeConfigOverrides(base, [
+      fakeConfig(
+        {
+          exhibits: {
+            enabled: true,
+            maxFiles: 10,
+            uploadConcurrency: 50,
+            sweep: { batchSize: 1 },
+            origin: { url: 'https://other.example.com' },
+            tools: { checkStartMs: 300_000 },
+          },
+        },
+        10,
+      ),
+    ]);
+    expect(merged.exhibits).toEqual({ ...base.exhibits, enabled: true, maxFiles: 10 });
   });
 });
 

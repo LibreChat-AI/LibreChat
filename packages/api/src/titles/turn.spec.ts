@@ -2,6 +2,7 @@ import { Constants } from 'librechat-data-provider';
 import type { TitleAttempt, TitleRun, TitleTasks } from './task';
 import type { TitleGeneration } from './generate';
 import type { TurnTitleRequest } from './turn';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { admitTurnTitle } from './turn';
 
 const createTasks = () => {
@@ -63,7 +64,9 @@ describe('admitTurnTitle', () => {
       },
     };
     const deps = { tasks, generate: jest.fn() };
-    expect(await admitTurnTitle(deps, { ...req, _isAgentTrigger: true }, firstTurn)).toBeNull();
+    expect(
+      await admitTurnTitle(deps, { ...req, ...asTurn({ triggered: true }, req) }, firstTurn),
+    ).toBeNull();
     expect(tasks.admit).not.toHaveBeenCalled();
     expect(await admitTurnTitle(deps, req, firstTurn)).not.toBeNull();
   });

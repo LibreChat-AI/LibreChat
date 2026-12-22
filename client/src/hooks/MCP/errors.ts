@@ -15,6 +15,8 @@ export function getMCPReinitializeErrorMessage(
       });
     case 'oauth_required':
       return localize('com_ui_mcp_reauthentication_required', { 0: response.serverName });
+    case 'credentials_rejected':
+      return localize('com_ui_mcp_credentials_rejected', { 0: response.serverName });
     default:
       return localize('com_ui_mcp_init_failed');
   }

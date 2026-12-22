@@ -1,9 +1,14 @@
+const express = require('express');
 const mongoose = require('mongoose');
+const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { ViolationTypes } = require('librechat-data-provider');
+const { keyvMongo } = require('@librechat/api');
 const { deleteAllUserSessions } = require('~/models');
 const getLogStores = require('./getLogStores');
 const banViolation = require('./banViolation');
+const checkBan = require('~/server/middleware/checkBan');
+const { setTurn } = require('../test/helpers/turn');
 
 // Mock deleteAllUserSessions since we're testing ban logic, not session deletion
 jest.mock('~/models', () => ({
@@ -90,7 +95,7 @@ describe('banViolation', () => {
       const banLogs = getLogStores(ViolationTypes.BAN);
       await banLogs.delete(ip);
       req.ip = ip;
-      req._isAgentTrigger = true;
+      setTurn(req, { triggered: true });
       errorMessage.violation_count = 20;
 
       await banViolation(req, res, errorMessage);
@@ -105,6 +110,117 @@ describe('banViolation', () => {
       expect(req.ip).toBe(ip);
     },
   );
+
+  it('stores the ban for a violation found after the response was sent', async () => {
+    errorMessage.violation_count = 20;
+    let settled;
+    const app = express();
+    app.post('/chat', (_req, outgoing) => {
+      outgoing.json({ status: 'started' });
+      settled = banViolation(req, outgoing, errorMessage);
+      settled.catch(() => undefined);
+    });
+
+    expect((await request(app).post('/chat')).body).toEqual({ status: 'started' });
+    await expect(settled).resolves.toBeUndefined();
+
+    expect(await getLogStores(ViolationTypes.BAN).get(errorMessage.user_id)).toEqual(
+      expect.objectContaining({ violation_count: 20 }),
+    );
+    expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: errorMessage.user_id });
+    expect(errorMessage.ban).toBe(true);
+  });
+
+  it.each([
+    ['IPv4', '203.0.113.7:48198', '203.0.113.7:51002', '203.0.113.7'],
+    ['bracketed IPv6', '[2001:db8::7]:48198', '[2001:db8::7]:51002', '2001:db8::7'],
+  ])(
+    'keeps an IP ban for the next connection behind a proxy that adds the port: %s',
+    async (_label, first, next, address) => {
+      const banLogs = getLogStores(ViolationTypes.BAN);
+      const app = express();
+      app.set('trust proxy', 1);
+      app.post('/violate', async (incoming, outgoing) => {
+        errorMessage.violation_count = 20;
+        await banViolation(incoming, outgoing, errorMessage);
+        outgoing.json({ ok: true });
+      });
+      app.post('/open', checkBan, (_req, outgoing) => outgoing.json({ ok: true }));
+      const send = (path, ip) => request(app).post(path).set('X-Forwarded-For', ip);
+
+      try {
+        expect((await send('/open', next)).status).toBe(200);
+        expect((await send('/violate', first)).status).toBe(200);
+        expect(await banLogs.get(address)).toEqual(
+          expect.objectContaining({ user_id: errorMessage.user_id }),
+        );
+        expect((await send('/open', next)).status).toBe(403);
+        expect((await send('/open', '198.51.100.9:48198')).status).toBe(200);
+      } finally {
+        await banLogs.delete(address);
+      }
+    },
+  );
+
+  it('blocks nobody by a ban that was stored with a port', async () => {
+    const banLogs = getLogStores(ViolationTypes.BAN);
+    const stored = '203.0.113.8:48198';
+    await banLogs.set(stored, { type: 'someViolation', expiresAt: Date.now() + 60_000 }, 60_000);
+    const app = express();
+    app.set('trust proxy', 1);
+    app.post('/open', checkBan, (_req, outgoing) => outgoing.json({ ok: true }));
+
+    const opened = await request(app).post('/open').set('X-Forwarded-For', stored);
+
+    expect(opened.status).toBe(200);
+    await banLogs.delete(stored);
+  });
+
+  it('keeps the rate-limit response path when ban persistence fails', async () => {
+    const banLogs = getLogStores(ViolationTypes.BAN);
+    const set = jest.spyOn(banLogs, 'set').mockRejectedValueOnce(new Error('database unavailable'));
+    try {
+      errorMessage.violation_count = 20;
+      await expect(banViolation(req, res, errorMessage)).resolves.toBeUndefined();
+      expect(errorMessage.ban).toBeUndefined();
+      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
+    } finally {
+      set.mockRestore();
+    }
+  });
+
+  it('treats an expired Keyv ban as absent even when deleting it fails', async () => {
+    const banLogs = getLogStores(ViolationTypes.BAN);
+    const get = jest.spyOn(keyvMongo, 'get').mockResolvedValueOnce({
+      value: { expiresAt: 1 },
+      expires: 1,
+    });
+    const remove = jest
+      .spyOn(keyvMongo, 'delete')
+      .mockRejectedValueOnce(new Error('delete failed'));
+    try {
+      await expect(banLogs.get(errorMessage.user_id)).resolves.toBeUndefined();
+      expect(remove).toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
+  it('fails closed when the authoritative Mongo ban read rejects', async () => {
+    const err = new Error('database unavailable');
+    const get = jest.spyOn(keyvMongo, 'get').mockImplementation(async (key) => {
+      if (key.includes('ban-cache-v2')) return undefined;
+      throw err;
+    });
+    const next = jest.fn();
+    try {
+      await checkBan({ ...req, user: { id: errorMessage.user_id } }, res, next);
+      expect(next).toHaveBeenCalledWith(err);
+    } finally {
+      get.mockRestore();
+    }
+  });
 
   it('still bans the IP when an ordinary request sends a trigger header', async () => {
     req.headers = { 'x-lc-agent-trigger': '1' };

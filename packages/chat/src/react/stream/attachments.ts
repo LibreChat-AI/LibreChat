@@ -1,44 +1,32 @@
 import { useSetAtom } from 'jotai';
-import { Tools } from 'librechat-data-provider';
 import type { EventSubmission, TAttachment, TFile } from 'librechat-data-provider';
+import { replaceSearchSnapshot } from '../../core/attachments';
 import { messageAttachmentsMapAtom } from './atoms';
 
-/** Identity of a re-emitted web-search snapshot: its tool call, turn, agent,
- *  and host step. Scoped to `web_search` because that is the flow whose server
- *  helper rebuilds and rewrites the whole payload on each highlight. The
- *  provider reuses ids such as `call_0` across turns and the host can reuse a
- *  turn number within one message, so the SDK step is part of the identity. */
-const searchSnapshotKeyOf = (attachment: TAttachment): string | undefined => {
-  if (attachment.type !== Tools.web_search) {
-    return undefined;
-  }
-  const toolCallId = (attachment as { toolCallId?: string }).toolCallId;
-  if (!toolCallId) {
-    return undefined;
-  }
-  const agentId = (attachment as { agentId?: string }).agentId ?? '';
-  const turn = attachment[Tools.web_search]?.turn;
-  const stepId = attachment.stepId ?? '';
-  return `${Tools.web_search}:${agentId}:${toolCallId}:${turn ?? 0}:${stepId}`;
-};
-
-/** Applies one streamed attachment event. */
-export type AttachmentHandler = (event: { data: TAttachment; submission: EventSubmission }) => void;
+/**
+ * Applies one streamed attachment event. `replayed` marks one that a resumed stream sends again,
+ * which this client may already hold from before its connection dropped.
+ */
+export type AttachmentHandler = (event: {
+  data: TAttachment;
+  submission: EventSubmission;
+  replayed?: boolean;
+}) => void;
 
 /**
  * Collects attachments that arrive while a message streams, by message id, ahead of the saved
  * copy. `onAttachment` lets the host update its own caches (file lists, memories, previews) for
- * each event before it is merged.
+ * each event before it is merged, and tells it when the event is a replay.
  */
 export function useAttachmentHandler(
-  onAttachment?: (attachment: TAttachment) => void,
+  onAttachment?: (attachment: TAttachment, replayed?: boolean) => void,
 ): AttachmentHandler {
   const setAttachmentsMap = useSetAtom(messageAttachmentsMapAtom);
 
-  return ({ data }) => {
+  return ({ data, replayed }) => {
     const { messageId } = data;
 
-    onAttachment?.(data);
+    onAttachment?.(data, replayed);
 
     setAttachmentsMap((prevMap) => {
       const messageAttachments =
@@ -114,22 +102,21 @@ export function useAttachmentHandler(
           return { ...prevMap, [messageId]: merged };
         }
       }
-      /** Search attachments are full snapshots rather than deltas: the server
-       *  re-emits the entire payload after every highlight update, keeping the
-       *  same type, toolCallId and turn. They carry no `file_id`, so the upsert
-       *  above never saw them and each snapshot was appended, stacking one copy
-       *  of every image, product and place per update. Replace the previous
-       *  snapshot in place; a wholesale swap is right because the incoming
-       *  payload is complete. */
-      const searchSnapshotKey = searchSnapshotKeyOf(data);
-      if (searchSnapshotKey) {
-        const existingIndex = messageAttachments.findIndex(
-          (a) => searchSnapshotKeyOf(a) === searchSnapshotKey,
+      const replaced = replaceSearchSnapshot(messageAttachments, data);
+      if (replaced) {
+        return { ...prevMap, [messageId]: replaced };
+      }
+      /** A replay of a result with no key of its own repeats the held one exactly. */
+      if (replayed) {
+        const serialized = JSON.stringify(data);
+        const held = messageAttachments.some(
+          (a) =>
+            a.type === data.type &&
+            a.toolCallId === data.toolCallId &&
+            JSON.stringify(a) === serialized,
         );
-        if (existingIndex > -1) {
-          const merged = [...messageAttachments];
-          merged[existingIndex] = data;
-          return { ...prevMap, [messageId]: merged };
+        if (held) {
+          return prevMap;
         }
       }
       return {

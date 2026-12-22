@@ -1,6 +1,22 @@
+import os from 'os';
+import path from 'path';
 import sharp from 'sharp';
-import { resizeImageToFit, createImageToolArtifact, getImageAttachmentContent } from './resize';
+import { promises as fs } from 'fs';
+import { Response as UndiciResponse } from 'undici';
+import {
+  resizeImageToFit,
+  describeImageBuffer,
+  prepareGeneratedImage,
+  createImageToolArtifact,
+  writeGeneratedImageFile,
+  saveDirectGeneratedImage,
+  getImageAttachmentContent,
+  resolveImageGenerationOutput,
+  buildDirectImageUploadRequest,
+  shouldBufferGeneratedImageUrl,
+} from './resize';
 import { MODEL_ONLY_ARTIFACT_KEY, isModelOnlyArtifact } from '~/agents/tools';
+import { createRemoteFileDownloader } from '~/storage/url';
 
 /** Fills a raw RGB buffer with incompressible noise so the encoded PNG stays large. */
 function randomRawBuffer(width: number, height: number, channels: 3 | 4 = 3): Buffer {
@@ -158,5 +174,309 @@ describe('generated image artifacts', () => {
 
   it('rejects invalid generated image bytes before model delivery', async () => {
     await expect(createImageToolArtifact(Buffer.alloc(6 * 1024 * 1024))).rejects.toThrow();
+  });
+});
+
+describe('resolveImageGenerationOutput', () => {
+  it('defaults omitted or empty object settings to high resolution without keepOriginal', () => {
+    expect(resolveImageGenerationOutput(undefined)).toEqual({
+      keepOriginal: false,
+      resolution: 'high',
+    });
+    expect(resolveImageGenerationOutput({})).toEqual({
+      keepOriginal: false,
+      resolution: 'high',
+    });
+    expect(resolveImageGenerationOutput({ keepOriginal: false })).toEqual({
+      keepOriginal: false,
+      resolution: 'high',
+    });
+  });
+
+  it('preserves explicit preset or size settings and strips non-size keys from resolution', () => {
+    expect(resolveImageGenerationOutput('low')).toEqual({
+      keepOriginal: false,
+      resolution: 'low',
+    });
+    expect(resolveImageGenerationOutput({ keepOriginal: true, px: 256 })).toEqual({
+      keepOriginal: true,
+      resolution: { px: 256 },
+    });
+    expect(resolveImageGenerationOutput({ percentage: 80 })).toEqual({
+      keepOriginal: false,
+      resolution: { percentage: 80 },
+      watermark: undefined,
+    });
+  });
+
+  it('rejects keepOriginal together with watermark.enabled across direct or configured overrides', () => {
+    expect(() =>
+      resolveImageGenerationOutput({ keepOriginal: true, watermark: { enabled: true } }),
+    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+    expect(() =>
+      resolveImageGenerationOutput('low', { keepOriginal: true, watermark: { enabled: true } }),
+    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+    expect(() =>
+      resolveImageGenerationOutput({ keepOriginal: true }, { watermark: { enabled: true } }),
+    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+    expect(resolveImageGenerationOutput('low', { watermark: { enabled: true } })).toEqual({
+      keepOriginal: false,
+      resolution: 'low',
+      watermark: { enabled: true },
+    });
+  });
+});
+
+describe('describeImageBuffer and prepareGeneratedImage', () => {
+  it.each(['png', 'jpeg', 'webp', 'gif'] as const)(
+    'describes %s bytes without re-encoding',
+    async (format) => {
+      const input = await sharp(await createSmallPng())
+        .toFormat(format)
+        .toBuffer();
+
+      const described = await describeImageBuffer(input);
+
+      expect(described).toEqual({
+        buffer: input,
+        bytes: input.length,
+        width: 8,
+        height: 8,
+        type: `image/${format}`,
+      });
+      expect(described?.buffer).toBe(input);
+    },
+  );
+
+  it('uses displayed dimensions for EXIF-rotated JPEGs without modifying bytes', async () => {
+    const jpeg = await sharp({
+      create: { width: 40, height: 16, channels: 3, background: { r: 1, g: 2, b: 3 } },
+    })
+      .jpeg()
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+
+    const described = await describeImageBuffer(jpeg);
+
+    expect(described).toEqual({
+      buffer: jpeg,
+      bytes: jpeg.length,
+      width: 16,
+      height: 40,
+      type: 'image/jpeg',
+    });
+  });
+
+  it('returns null for SVG and TIFF so callers convert them', async () => {
+    const svg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="green"/></svg>',
+    );
+    const tiff = await sharp(await createSmallPng())
+      .tiff()
+      .toBuffer();
+
+    expect(await describeImageBuffer(svg)).toBeNull();
+    expect(await describeImageBuffer(tiff)).toBeNull();
+  });
+
+  it('keeps supported rasters when keepOriginal is enabled and falls back to resize for SVG', async () => {
+    const png = await createSmallPng();
+    const svg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="blue"/></svg>',
+    );
+    const resized = { buffer: png, bytes: png.length, width: 8, height: 8, type: 'image/png' };
+    const resize = jest.fn(async () => resized);
+
+    const kept = await prepareGeneratedImage(png, {
+      setting: { keepOriginal: true, px: 256 },
+      endpoint: 'openAI',
+      resize,
+    });
+    expect(kept.buffer).toBe(png);
+    expect(resize).not.toHaveBeenCalled();
+
+    const converted = await prepareGeneratedImage(svg, {
+      setting: { keepOriginal: true, px: 256 },
+      endpoint: 'openAI',
+      resize,
+    });
+    expect(converted).toBe(resized);
+    expect(resize).toHaveBeenCalledWith(svg, { px: 256 }, 'openAI', undefined);
+  });
+
+  it('applies watermark after resize only for eligible tools and leaves bytes untouched when off', async () => {
+    const png = await sharp({
+      create: { width: 256, height: 256, channels: 3, background: { r: 230, g: 235, b: 240 } },
+    })
+      .png()
+      .toBuffer();
+    const resized = { buffer: png, bytes: png.length, width: 256, height: 256, type: 'image/png' };
+    const resize = jest.fn(async () => resized);
+
+    const off = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: false } },
+      endpoint: 'openAI',
+      toolName: 'image_gen_oai',
+      resize,
+    });
+    expect(off.buffer).toBe(png);
+    expect(resize).toHaveBeenLastCalledWith(png, 'high', 'openAI', undefined);
+
+    const builtIn = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: true } },
+      endpoint: 'openAI',
+      toolName: 'image_gen_oai',
+      resize,
+    });
+    expect(builtIn.buffer.equals(png)).toBe(false);
+    expect(resize).toHaveBeenLastCalledWith(png, 'high', 'openAI', { keepExif: true });
+
+    const mcpSkipped = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: true } },
+      endpoint: 'openAI',
+      toolName: 'draw_mcp_studio',
+      resize,
+    });
+    expect(mcpSkipped.buffer).toBe(png);
+
+    const mcpIncluded = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: true, includeMcp: true } },
+      endpoint: 'openAI',
+      toolName: 'draw_mcp_studio',
+      resize,
+    });
+    expect(mcpIncluded.buffer.equals(png)).toBe(false);
+  });
+
+  it('writes legacy Stable Diffusion files atomically with optional watermarking', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lc-watermark-'));
+    try {
+      const png = await sharp({
+        create: { width: 256, height: 256, channels: 3, background: { r: 230, g: 235, b: 240 } },
+      })
+        .png()
+        .toBuffer();
+      const plainPath = path.join(dir, 'plain.png');
+      await writeGeneratedImageFile({
+        buffer: png,
+        filepath: plainPath,
+        setting: { watermark: { enabled: false } },
+        toolName: 'stable-diffusion',
+      });
+      expect((await fs.readFile(plainPath)).equals(png)).toBe(true);
+
+      const labelledPath = path.join(dir, 'labelled.png');
+      await writeGeneratedImageFile({
+        buffer: png,
+        filepath: labelledPath,
+        setting: { watermark: { enabled: true, text: 'AI-generated' } },
+        toolName: 'stable-diffusion',
+      });
+      const written = await fs.readFile(labelledPath);
+      expect(written.equals(png)).toBe(false);
+      expect((await sharp(written).metadata()).format).toBe('png');
+      expect((await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('buffers direct URL image outputs only when watermarking applies and rejects keepOriginal conflict', () => {
+    expect(shouldBufferGeneratedImageUrl(undefined, 'flux')).toBe(false);
+    expect(shouldBufferGeneratedImageUrl({ watermark: { enabled: false } }, 'flux')).toBe(false);
+    expect(shouldBufferGeneratedImageUrl({ watermark: { enabled: true } }, 'flux')).toBe(true);
+    expect(() =>
+      shouldBufferGeneratedImageUrl({ keepOriginal: true, watermark: { enabled: true } }, 'flux'),
+    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+
+    const directReq = buildDirectImageUploadRequest({
+      userId: 'user-1',
+      tenantId: 'tenant-a',
+      fileStrategy: 'local',
+      fileStrategies: { image: 's3' },
+      imageGeneration: { watermark: { enabled: true } },
+    });
+    expect(directReq).toEqual({
+      user: { id: 'user-1', tenantId: 'tenant-a' },
+      config: {
+        fileStrategy: 'local',
+        fileStrategies: { image: 's3' },
+        fileConfig: { imageGeneration: { watermark: { enabled: true } } },
+      },
+    });
+  });
+
+  it('saveDirectGeneratedImage delegates to processFileURL when off and uses bounded remote reader when enabled', async () => {
+    const processFileURL = jest.fn(async () => ({ filepath: '/images/plain.png' }));
+    const uploadImageBuffer = jest.fn(async () => ({ filepath: '/images/labelled.png' }));
+    const rawBytes = Buffer.from([1, 2, 3, 4]);
+    const readRemoteFileBuffer = jest.fn(async () => rawBytes);
+
+    const plain = await saveDirectGeneratedImage({
+      imageUrl: 'https://example.com/a.png',
+      imageName: 'a.png',
+      toolName: 'flux',
+      userId: 'user-1',
+      fileStrategy: 'local',
+      readRemoteFileBuffer,
+      processFileURL,
+      uploadImageBuffer,
+    });
+    expect(plain).toEqual({ filepath: '/images/plain.png' });
+    expect(processFileURL).toHaveBeenCalledTimes(1);
+    expect(readRemoteFileBuffer).not.toHaveBeenCalled();
+    expect(uploadImageBuffer).not.toHaveBeenCalled();
+
+    const labelled = await saveDirectGeneratedImage({
+      imageUrl: 'https://example.com/b.png',
+      imageName: 'b.png',
+      toolName: 'flux',
+      userId: 'user-1',
+      fileStrategy: 'local',
+      imageGeneration: { watermark: { enabled: true } },
+      readRemoteFileBuffer,
+      processFileURL,
+      uploadImageBuffer,
+    });
+    expect(labelled).toEqual({ filepath: '/images/labelled.png' });
+    expect(readRemoteFileBuffer).toHaveBeenCalledWith('https://example.com/b.png');
+    expect(uploadImageBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolName: 'flux',
+        resize: false,
+        metadata: expect.objectContaining({ buffer: rawBytes, filename: 'b.png' }),
+      }),
+    );
+
+    const bounded = createRemoteFileDownloader({
+      getMaxBytes: () => 2,
+      transport: async () =>
+        new UndiciResponse(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { 'content-length': '4' },
+        }),
+    });
+    await expect(
+      saveDirectGeneratedImage({
+        imageUrl: 'https://example.com/too-big.png',
+        imageName: 'too-big.png',
+        toolName: 'flux',
+        imageGeneration: { watermark: { enabled: true } },
+        readRemoteFileBuffer: bounded.readRemoteFileBuffer,
+        processFileURL,
+        uploadImageBuffer,
+      }),
+    ).rejects.toThrow(/too large/i);
+
+    await expect(
+      saveDirectGeneratedImage({
+        imageUrl: 'https://example.com/missing-reader.png',
+        imageName: 'missing-reader.png',
+        toolName: 'flux',
+        imageGeneration: { watermark: { enabled: true } },
+        processFileURL,
+        uploadImageBuffer,
+      }),
+    ).rejects.toThrow(/readRemoteFileBuffer/i);
   });
 });

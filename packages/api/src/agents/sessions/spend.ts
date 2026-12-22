@@ -3,7 +3,7 @@ import type { TMessageContentParts } from 'librechat-data-provider';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { AssistantConfig } from '~/protection/assistant';
 import type { SessionSpendFetch } from './budget';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import {
   prepareSessionSpend,
   sessionBudgetFailure,
@@ -14,9 +14,7 @@ import { runAssistantSideEffect } from '~/protection/assistant';
 import { isEnabled } from '~/utils/common';
 
 type SpendOptions = {
-  req?: Pick<ServerRequest, 'body' | 'user' | 'resolvedConversation'> & {
-    _isAgentTrigger?: boolean;
-  };
+  req?: Pick<TurnSource, 'body' | 'user' | 'resolvedConversation'>;
   units?: number;
   agents: Parameters<typeof prepareSessionSpend>[1];
   stream?: string;

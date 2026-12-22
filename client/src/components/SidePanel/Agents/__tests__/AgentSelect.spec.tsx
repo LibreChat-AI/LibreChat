@@ -21,26 +21,34 @@ jest.mock('~/hooks', () => ({
   useAgentDefaultPermissionLevel: () => 1,
 }));
 
-jest.mock('@librechat/client', () => ({
-  ControlCombobox: ({
-    searchActions,
-    items,
-  }: {
-    searchActions?: React.ReactNode;
-    items: { label: string; value: string }[];
-  }) => (
-    <div data-testid="agent-select-combobox">
-      {searchActions}
-      {items.map((item) => (
-        <span key={item.value}>{item.label}</span>
-      ))}
-    </div>
-  ),
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
-  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
-}));
+jest.mock('@librechat/client', () => {
+  const { createMorphIconMock } = jest.requireActual('~/../test/mockMorphIcon');
+  const { UserRound, UserRoundCheck } = jest.requireActual('lucide');
+  return {
+    ControlCombobox: ({
+      searchActions,
+      items,
+    }: {
+      searchActions?: React.ReactNode;
+      items: { label: string; value: string }[];
+    }) => (
+      <div data-testid="agent-select-combobox">
+        {searchActions}
+        {items.map((item) => (
+          <span key={item.value}>{item.label}</span>
+        ))}
+      </div>
+    ),
+    Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
+      <button {...props}>{children}</button>
+    ),
+    MorphIcon: createMorphIconMock([
+      [UserRound, 'user-round'],
+      [UserRoundCheck, 'user-round-check'],
+    ]),
+    TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
+  };
+});
 
 /**
  * Renders `AgentSelect` with an already-successful `agentQuery`, which drives its
@@ -218,7 +226,7 @@ describe('AgentSelect ownership filter', () => {
     render(<Harness agent={createAgent()} onMethods={() => undefined} />);
     const toggle = screen.getByRole('button', { name: 'com_agents_my_agents' });
     fireEvent.click(toggle);
-    expect(toggle.querySelector('.lucide-user-round-check')).toBeInTheDocument();
+    expect(toggle.querySelector('[data-icon="user-round-check"]')).toBeInTheDocument();
   });
 
   it('defaults to the original query and an unpressed filter', () => {

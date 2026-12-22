@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
+const { createModels } = require('@librechat/data-schemas');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { ErrorTypes, ViolationTypes } = require('librechat-data-provider');
+const { asTurn } = require('../../test/helpers/turn');
 
 /** Violation logs are file-backed in production; keep the real namespaced Keyv, swap only the store. */
 jest.mock('~/cache/getLogStores', () => {
@@ -57,6 +59,7 @@ describe('checkBan with namespaced Keyv stores and ObjectId user ids', () => {
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
     await mongoose.connect(mongoServer.getUri());
+    createModels(mongoose);
   });
 
   afterAll(async () => {
@@ -81,7 +84,7 @@ describe('checkBan with namespaced Keyv stores and ObjectId user ids', () => {
       ip: '::1',
       user: { id: userId.toString() },
       headers: {},
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
     };
     const errorMessage = { type: ViolationTypes.CONCURRENT };
 
@@ -105,6 +108,45 @@ describe('checkBan with namespaced Keyv stores and ObjectId user ids', () => {
     expect(bannedUserNext).not.toHaveBeenCalled();
     expect(bannedUserRes.status).toHaveBeenCalledWith(403);
     expect(req.banned).toBe(true);
+  });
+
+  it('does not turn an anonymous IP ban into a user ban', async () => {
+    const user = await mongoose.models.User.create({
+      email: 'ban-cache-target@example.test',
+      name: 'Cache target',
+      username: 'ban_cache_target',
+    });
+    const ip = '10.0.0.10';
+    const banLogs = require('~/cache').getLogStores(ViolationTypes.BAN);
+    await banLogs.set(ip, { expiresAt: Date.now() + 60_000 });
+    const req = createOAuthCallbackReq(user._id, ip);
+    delete req.user;
+    req.body = { email: user.email };
+    const denied = jest.fn();
+    await checkBan(req, createRes(), denied);
+    expect(denied).not.toHaveBeenCalled();
+    expect(req.banned).toBe(true);
+
+    const next = jest.fn();
+    await checkBan(createOAuthCallbackReq(user._id, '10.0.0.11'), createRes(), next);
+    expect(next).toHaveBeenCalledWith();
+  });
+
+  it('does not disclose account ban status from an unauthenticated email', async () => {
+    const user = await mongoose.models.User.create({
+      email: 'banned-account@example.test',
+      name: 'Banned user',
+      username: 'banned_account',
+    });
+    const banLogs = require('~/cache').getLogStores(ViolationTypes.BAN);
+    await banLogs.set(user._id.toString(), { expiresAt: Date.now() + 60_000 });
+    const req = createOAuthCallbackReq(user._id, '10.0.0.12');
+    delete req.user;
+    req.body = { email: user.email };
+    const next = jest.fn();
+    await checkBan(req, createRes(), next);
+    expect(next).toHaveBeenCalledWith();
+    expect(req.banned).toBeUndefined();
   });
 
   it('enforces a ban recorded for the same user from another address', async () => {

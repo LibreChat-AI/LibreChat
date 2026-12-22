@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { skillLearningModes } from 'librechat-data-provider';
 import type { ISkillDocument } from '~/types/skill';
 
 /** Max length for a skill `name` (kebab-case identifier). */
@@ -184,10 +185,11 @@ const skillSchema: Schema<ISkillDocument> = new Schema(
      * - `inline` — authored directly inside LibreChat.
      * - `github` — mirrored from a configured GitHub skill sync source.
      * - `notion` — reserved for future external sync integrations.
+     * - `marketplace`: a copy installed from a Marketplace listing.
      */
     source: {
       type: String,
-      enum: ['inline', 'github', 'notion'],
+      enum: ['inline', 'github', 'notion', 'marketplace'],
       default: 'inline',
     },
     /**
@@ -201,6 +203,17 @@ const skillSchema: Schema<ISkillDocument> = new Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+    /** Set on a Marketplace copy; `disabled` is a takedown that the runtime honors. */
+    marketplace: {
+      type: new Schema(
+        {
+          listingId: { type: Schema.Types.ObjectId, required: true },
+          disabled: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: undefined,
     },
     /** Hidden immediately after deletion begins; retained until dependent cleanup completes. */
     deletingAt: { type: Date, default: undefined },
@@ -218,6 +231,19 @@ const skillSchema: Schema<ISkillDocument> = new Schema(
       type: Boolean,
       default: false,
       index: true,
+    },
+    /**
+     * How agent edits to this skill are handled. No default: absent means the admin default.
+     * Set only by the author through `updateSkill`, never derived from frontmatter or body.
+     */
+    learning: {
+      type: String,
+      enum: skillLearningModes,
+      default: undefined,
+    },
+    /** The revision attempt that wrote the current version; see `ISkill.revisionAttempt`. */
+    revisionAttempt: {
+      type: String,
     },
     tenantId: {
       type: String,
@@ -237,6 +263,11 @@ skillSchema.index(
   { sparse: true },
 );
 skillSchema.index({ name: 1, author: 1, tenantId: 1 }, { unique: true });
+/** Takedown finds a listing's copies by id order. */
+skillSchema.index(
+  { 'marketplace.listingId': 1, _id: 1 },
+  { partialFilterExpression: { 'marketplace.listingId': { $exists: true } } },
+);
 skillSchema.index({ source: 1, 'sourceMetadata.upstreamId': 1, tenantId: 1 });
 skillSchema.index({ source: 1, 'sourceMetadata.sourceId': 1, tenantId: 1 });
 

@@ -1,5 +1,6 @@
 /** v0.8.9 */
 const { maxWorkers } = require('../config/jest.workers.cjs');
+const swcTransformer = require.resolve('../config/jest.swc.cjs');
 
 module.exports = {
   roots: ['<rootDir>/src'],
@@ -51,10 +52,10 @@ module.exports = {
   coverageReporters: ['text', 'cobertura', 'lcov'],
   resolver: '<rootDir>/jest.resolver.cjs',
   transform: {
-    '\\.[jt]sx?$': 'babel-jest',
+    '\\.[jt]sx?$': [swcTransformer, { react: true, importMeta: true }],
     /** The chat package's build loads its highlighter and markdown plugins with `import()`, which
-     *  jest cannot run natively in a CommonJS file; babel turns it into a `require`. */
-    '/packages/chat/dist/.+\\.cjs$': 'babel-jest',
+     *  jest cannot run natively in a CommonJS file; SWC turns it into a `require`. */
+    '/packages/chat/dist/.+\\.cjs$': swcTransformer,
     '\\.(jpg|jpeg|png|gif|eot|otf|webp|svg|ttf|woff|woff2|mp4|webm|wav|mp3|m4a|aac|oga)$':
       'jest-file-loader',
   },

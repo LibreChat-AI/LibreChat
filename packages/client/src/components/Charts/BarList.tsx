@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { stripedBar } from './stripes';
 import { cn } from '~/utils';
 
 export interface BarListRow {
@@ -14,11 +15,12 @@ export interface BarListRow {
 }
 
 /** A ranked list where each row's track shows its share of the largest row. */
-export const BarList: React.FC<{ rows: BarListRow[]; label: string; className?: string }> = ({
-  rows,
-  label,
-  className,
-}) => {
+export const BarList: React.FC<{
+  rows: BarListRow[];
+  label: string;
+  striped?: boolean;
+  className?: string;
+}> = ({ rows, label, striped, className }) => {
   /** The largest row is the whole track whatever the unit; 1 only stands in when none is above
    *  zero. */
   const maximum = Math.max(0, ...rows.map((row) => row.value)) || 1;
@@ -40,8 +42,13 @@ export const BarList: React.FC<{ rows: BarListRow[]; label: string; className?: 
           </div>
           <div aria-hidden="true" className="bg-surface-tertiary mt-1.5 h-1.5 rounded-full">
             <div
-              className="bg-series-1 h-full rounded-full"
-              style={{ width: `${Math.max(1, (row.value / maximum) * 100)}%` }}
+              className={cn(
+                'h-full',
+                striped ? cn(stripedBar, 'text-series-1') : 'bg-series-1 rounded-full',
+              )}
+              style={{
+                width: `${Math.max(striped && row.value <= 0 ? 0 : 1, (row.value / maximum) * 100)}%`,
+              }}
             />
           </div>
         </li>

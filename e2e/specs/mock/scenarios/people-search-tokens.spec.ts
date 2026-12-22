@@ -20,7 +20,7 @@ import { withMongo, getMongoUri } from '../db';
  * (see `principal-type-labels.spec.ts`).
  */
 
-const SEARCH_LABEL = 'Search for people or groups by name or email';
+const SEARCH_LABEL = 'Search people or groups';
 const SEARCH_PATH = '/api/permissions/search-principals';
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
 

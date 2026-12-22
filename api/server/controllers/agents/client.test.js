@@ -38,6 +38,7 @@ const BaseClient = require('~/app/clients/BaseClient');
 const { disposeClient } = require('~/server/cleanup');
 const AgentClient = require('./client');
 const { resolveConfigServers } = require('~/server/services/MCP');
+const { asTurn, setTurn } = require('../../../test/helpers/turn');
 
 describe('AgentClient code approval persistence', () => {
   it('persists a validated mode in agent conversation options', () => {
@@ -83,13 +84,15 @@ describe('AgentClient code approval persistence', () => {
       },
       req: {
         body: { codeApprovalMode: 'acceptEdits' },
-        _codeEnvironmentDecision: {
-          mode: 'attached',
-          codeWorkspaces: [
-            { environmentId: 'attached-vm', workspaceId: 'project-a' },
-            { environmentId: 'team-vm', workspaceId: 'project-b' },
-          ],
-        },
+        ...asTurn({
+          codeEnvironment: {
+            mode: 'attached',
+            codeWorkspaces: [
+              { environmentId: 'attached-vm', workspaceId: 'project-a' },
+              { environmentId: 'team-vm', workspaceId: 'project-b' },
+            ],
+          },
+        }),
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
       },
     };
@@ -115,7 +118,7 @@ describe('AgentClient code approval persistence', () => {
       agent,
       req: {
         body: { conversationId: 'convo-1', codeApprovalMode: requested },
-        _codeEnvironmentDecision: { mode: 'without_attached' },
+        ...asTurn({ codeEnvironment: { mode: 'without_attached' } }),
         resolvedConversation: {
           conversationId: 'convo-1',
           codeEnvironmentMode: 'without_attached',
@@ -201,10 +204,12 @@ describe('AgentClient code approval persistence', () => {
       agent: { id: 'attached-agent' },
       req: {
         body: { conversationId: 'convo-1' },
-        _codeEnvironmentDecision: {
-          mode: 'attached',
-          codeWorkspaces: [{ environmentId: 'mac', workspaceId: 'primary' }],
-        },
+        ...asTurn({
+          codeEnvironment: {
+            mode: 'attached',
+            codeWorkspaces: [{ environmentId: 'mac', workspaceId: 'primary' }],
+          },
+        }),
         resolvedConversation: {
           conversationId: 'convo-1',
           codeEnvironmentMode: 'attached',
@@ -229,7 +234,7 @@ describe('AgentClient code approval persistence', () => {
       agent: { id: 'attached-agent' },
       req: {
         body: { conversationId: 'convo-1' },
-        _codeEnvironmentDecision: { mode: 'attached', codeWorkspaces },
+        ...asTurn({ codeEnvironment: { mode: 'attached', codeWorkspaces } }),
         resolvedConversation: { conversationId: 'convo-1', codeWorkspaces },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
       },
@@ -250,7 +255,7 @@ describe('AgentClient code approval persistence', () => {
         body: {
           codeWorkspaces: [{ environmentId: 'attached-vm', workspaceId: 'stale-project' }],
         },
-        _codeEnvironmentDecision: { mode: 'without_attached' },
+        ...asTurn({ codeEnvironment: { mode: 'without_attached' } }),
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
       },
     };
@@ -283,6 +288,8 @@ jest.mock('@librechat/api', () => ({
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   checkAccess: jest.fn(),
   createRun: (...args) => mockCreateRun(...args),
+  createRunLoop: (graph) =>
+    jest.requireActual('@librechat/api').createRunLoop(graph, { createRun: mockCreateRun }),
   countFormattedMessageTokens: jest.fn(() => 42),
   countTokens: jest.fn((text) => Math.ceil(String(text ?? '').length / 4)),
   createCachedTokenCounter: jest.fn(async () => jest.fn(() => 0)),
@@ -1609,7 +1616,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1679,7 +1686,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1736,7 +1743,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1795,7 +1802,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1857,7 +1864,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1926,7 +1933,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1965,7 +1972,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -2020,7 +2027,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -2060,7 +2067,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -2106,11 +2113,13 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: { checkpointer: { ttl: 3600 } } } },
-        _agentEventBindingRetention: {
-          /** RetentionMode.ALL conversations are not temporary but still have a deadline. */
-          isTemporary: false,
-          expiredAt: new Date(now + 5_000),
-        },
+        ...asTurn({
+          retention: {
+            /** RetentionMode.ALL conversations are not temporary but still have a deadline. */
+            isTemporary: false,
+            expiredAt: new Date(now + 5_000),
+          },
+        }),
       },
       res: {},
       agent: {
@@ -2156,10 +2165,12 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: { checkpointer: { ttl: 3600 } } } },
-        _agentEventBindingRetention: {
-          isTemporary: false,
-          expiredAt: new Date(Date.now() - 1),
-        },
+        ...asTurn({
+          retention: {
+            isTemporary: false,
+            expiredAt: new Date(Date.now() - 1),
+          },
+        }),
       },
       res: {},
       agent: {
@@ -2204,7 +2215,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _isScheduledFire: true,
+        ...asTurn({ scheduled: true }),
       },
       res: {},
       agent: {
@@ -2250,7 +2261,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _isScheduledFire: true,
+        ...asTurn({ scheduled: true }),
       },
       res: {},
       agent: {
@@ -2321,6 +2332,7 @@ jest.mock('~/models', () => ({
   getFiles: jest.fn(),
   getMessages: jest.fn(),
   saveMessage: jest.fn(),
+  getConvoContextAnchor: jest.fn(),
   getRoleByName: jest.fn(),
   getUserMemories: jest.fn(),
   getFormattedMemories: jest.fn(),
@@ -2638,8 +2650,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-hitl-no-redis',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-hitl-no-redis' }),
       },
       res: {},
       agent: {
@@ -2673,8 +2684,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-hitl-no-checkpointer',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-hitl-no-checkpointer' }),
       },
       res: {},
       agent: {
@@ -2711,8 +2721,7 @@ describe('AgentClient - startup telemetry', () => {
           user: { id: 'user-123' },
           body: {},
           config: { endpoints: { [EModelEndpoint.agents]: {} } },
-          _isScheduledFire: true,
-          _resumableStreamId: id,
+          ...asTurn({ scheduled: true, streamId: id }),
         },
         res: {},
         agent: {
@@ -2772,8 +2781,7 @@ describe('AgentClient - startup telemetry', () => {
             },
           },
         },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-background-tool',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-background-tool' }),
       },
       res: {},
       agent: {
@@ -2887,8 +2895,7 @@ describe('AgentClient - startup telemetry', () => {
           user: { id: 'user-123' },
           body: {},
           config: { endpoints: { [EModelEndpoint.agents]: { toolApproval } } },
-          _isScheduledFire: true,
-          _resumableStreamId: 'scheduled-non-pausing-policy',
+          ...asTurn({ scheduled: true, streamId: 'scheduled-non-pausing-policy' }),
         },
         res: {},
         agent: {
@@ -2965,8 +2972,7 @@ describe('AgentClient - startup telemetry', () => {
               },
             },
           },
-          _isScheduledFire: true,
-          _resumableStreamId: 'scheduled-agent-mode',
+          ...asTurn({ scheduled: true, streamId: 'scheduled-agent-mode' }),
         },
         res: {},
         agent: {
@@ -3012,8 +3018,7 @@ describe('AgentClient - startup telemetry', () => {
               },
             },
           },
-          _isScheduledFire: true,
-          _resumableStreamId: 'scheduled-legacy-hook',
+          ...asTurn({ scheduled: true, streamId: 'scheduled-legacy-hook' }),
         },
         res: {},
         agent: {
@@ -3065,8 +3070,7 @@ describe('AgentClient - startup telemetry', () => {
             },
           },
         },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-request-scoped-hook',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-request-scoped-hook' }),
       },
       res: {},
       agent: {
@@ -3093,6 +3097,104 @@ describe('AgentClient - startup telemetry', () => {
     expect(mockCreateRun.mock.calls.at(-1)?.[0]?.resolvedToolApprovalHooks).toEqual([]);
   });
 
+  describe('the approval automatic memory gets', () => {
+    const toolApproval = { enabled: true, mode: 'bypass', ask: ['delete_memory'] };
+    const plugins = { hasHooks: () => false, register: () => 0 };
+    const previousSource = getPluginHookSource();
+    let unregister;
+
+    beforeEach(() => {
+      mockIsHITLEnabled.mockReturnValue(true);
+      unregister = registerToolApprovalHook(() => async () => ({ decision: 'ask' }));
+      setPluginHookSource(plugins);
+    });
+
+    afterEach(() => {
+      unregister();
+      setPluginHookSource(previousSource);
+    });
+
+    const start = (name, facts, body = {}) => {
+      const run = {
+        Graph: null,
+        resume: jest.fn().mockResolvedValue(),
+        processStream: jest.fn().mockResolvedValue(),
+        getCalibrationRatio: jest.fn(() => 0),
+        getInterrupt: jest.fn(() => undefined),
+      };
+      mockCreateRun.mockResolvedValueOnce(run);
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body,
+          config: { endpoints: { [EModelEndpoint.agents]: { toolApproval } } },
+          ...asTurn({ ...facts, streamId: name }),
+        },
+        res: {},
+        agent: {
+          id: 'agent-123',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          model_parameters: { model: 'gpt-4' },
+          hide_sequential_outputs: false,
+          tools: [],
+          tool_options: { set_memory: { approval_mode: 'ask' } },
+        },
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts: [],
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = name;
+      client.checkpointNamespace = `${name}-generation`;
+      client.responseMessageId = `${name}-response`;
+      client.parentMessageId = `${name}-parent`;
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+      const processMemory = jest.fn().mockResolvedValue([]);
+      client.processMemory = processMemory;
+      return { client, processMemory, run };
+    };
+    const call = {
+      hook_event_name: 'PreToolUse',
+      runId: 'run',
+      executingAgentId: 'agent-123',
+      toolName: 'set_memory',
+      toolInput: {},
+      toolUseId: 'call',
+    };
+
+    it.each([
+      ['a new message', {}, {}],
+      ['an edited answer', {}, { isContinued: true, editedContent: { index: 0, text: 'x' } }],
+      ['a regenerated answer', {}, { isRegenerate: true }],
+      ['a scheduled run', { scheduled: true }, {}],
+      ['an event or a background completion', { triggered: true, eventBinding: {} }, {}],
+    ])('is that of the chat run for %s', async (_case, facts, body) => {
+      const { client, processMemory } = start('memory-approval', facts, body);
+      await client.sendCompletion([]);
+
+      expect(processMemory).toHaveBeenCalledTimes(1);
+      const approval = processMemory.mock.calls[0][4];
+      expect(approval.policy).toEqual(toolApproval);
+      expect(approval.hooks).toHaveLength(1);
+      expect(approval.hooks).toBe(mockCreateRun.mock.calls.at(-1)[0].resolvedToolApprovalHooks);
+      expect(approval.plugins).toBe(plugins);
+      expect(await approval.modes(call)).toEqual({ decision: 'ask' });
+    });
+
+    it('is not needed after an approval: a resumed run starts no automatic memory', async () => {
+      const { client, processMemory, run } = start('memory-resume', {});
+      await client.resumeCompletion({
+        resumeValue: { decisions: [] },
+        streamId: 'memory-resume',
+        checkpointNamespace: 'memory-resume-generation',
+      });
+      expect(run.resume).toHaveBeenCalledTimes(1);
+      expect(processMemory).not.toHaveBeenCalled();
+    });
+  });
+
   it('admits deployment PreToolUse hooks as pause-capable for scheduled runs', async () => {
     mockIsHITLEnabled.mockReturnValue(true);
     const previousSource = getPluginHookSource();
@@ -3112,8 +3214,7 @@ describe('AgentClient - startup telemetry', () => {
             },
           },
         },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-deployment-hook',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-deployment-hook' }),
       },
       res: {},
       agent: {
@@ -3177,7 +3278,7 @@ describe('AgentClient - startup telemetry', () => {
         config: {
           endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
         },
-        _resumableStreamId: 'conversation-123',
+        ...asTurn({ streamId: 'conversation-123' }),
       },
       res: {},
       agent: {
@@ -3231,7 +3332,7 @@ describe('AgentClient - startup telemetry', () => {
     expect(processStream).not.toHaveBeenCalled();
 
     runCreation.resolve(run);
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
 
     expect(startupTelemetry.mark.mock.calls.map(([milestone]) => milestone)).toEqual([
       'run_input_prepared',
@@ -3308,7 +3409,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'semantic-index-conversation',
+        ...asTurn({ streamId: 'semantic-index-conversation' }),
       },
       res: {},
       agent: {
@@ -3359,6 +3460,81 @@ describe('AgentClient - startup telemetry', () => {
       expect.objectContaining({ compactionSemanticIndex }),
     );
     expect(processStream).toHaveBeenCalledTimes(1);
+  });
+
+  describe('signed reasoning replay option', () => {
+    const formatWith = async ({ stableContext, provider, model_parameters }) => {
+      jest.clearAllMocks();
+      mockIsHITLEnabled.mockReturnValue(false);
+      mockFormatAgentMessages.mockReturnValueOnce({ messages: [], indexTokenCountMap: {} });
+      mockCreateRun.mockResolvedValueOnce({
+        Graph: null,
+        processStream: jest.fn().mockResolvedValue(),
+        getCalibrationRatio: jest.fn(() => 0),
+        getInterrupt: jest.fn(() => undefined),
+      });
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body: {},
+          config: {
+            endpoints: {
+              [EModelEndpoint.agents]: stableContext
+                ? { promptCache: { stableContext: true } }
+                : {},
+            },
+          },
+          _resumableStreamId: 'replay-conv',
+        },
+        res: {},
+        agent: { id: 'agent-primary', endpoint: provider, provider, model_parameters },
+        agentConfigs: new Map(),
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts: [],
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = 'replay-conv';
+      client.responseMessageId = 'replay-res';
+      client.parentMessageId = 'replay-parent';
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+      await client.chatCompletion({ payload: [] });
+      return mockFormatAgentMessages.mock.calls[0][4];
+    };
+
+    it('passes replayProviderReasoning for Anthropic and Bedrock Claude only with stableContext', async () => {
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'anthropic',
+          model_parameters: { model: 'claude-test' },
+        }),
+      ).toMatchObject({ replayProviderReasoning: { provider: 'anthropic', model: 'claude-test' } });
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'bedrock',
+          model_parameters: { modelName: 'us.anthropic.claude-test-v1:0' },
+        }),
+      ).toMatchObject({
+        replayProviderReasoning: { provider: 'bedrock', model: 'us.anthropic.claude-test-v1:0' },
+      });
+      expect(
+        await formatWith({
+          stableContext: false,
+          provider: 'anthropic',
+          model_parameters: { model: 'claude-test' },
+        }),
+      ).not.toHaveProperty('replayProviderReasoning');
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'anthropic',
+          model_parameters: { model: 'claude-test', createClient: () => ({}) },
+        }),
+      ).not.toHaveProperty('replayProviderReasoning');
+    });
   });
 
   it('preserves provider messages while deriving the full semantic index', () => {
@@ -3525,7 +3701,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-policy',
+        ...asTurn({ streamId: 'conversation-policy' }),
       },
       res: {},
       agent: {
@@ -3572,7 +3748,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-step-limit',
+        ...asTurn({ streamId: 'conversation-step-limit' }),
       },
       res: {},
       agent: {
@@ -3620,7 +3796,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-plain-error',
+        ...asTurn({ streamId: 'conversation-plain-error' }),
       },
       res: {},
       agent: {
@@ -3670,7 +3846,7 @@ describe('AgentClient - startup telemetry', () => {
             endpoints: { [EModelEndpoint.agents]: {} },
             messageFilter: { pii: { enabled: true } },
           },
-          _resumableStreamId: 'conversation-output-budget',
+          ...asTurn({ streamId: 'conversation-output-budget' }),
         },
         res: {},
         agent: {
@@ -3720,6 +3896,80 @@ describe('AgentClient - startup telemetry', () => {
 
       expect(client.metadata).toEqual({ finish_reason: 'stop' });
     });
+
+    it('drops an unexecuted tool call and records tool_call_truncated on OutputTruncationError', async () => {
+      jest.clearAllMocks();
+      const truncationError = Object.assign(
+        new Error(
+          'The model response was truncated at the maximum output token limit before the tool call arguments were complete (tool call: bash_tool).',
+        ),
+        { name: 'OutputTruncationError', stopReason: 'length', toolCallNames: ['bash_tool'] },
+      );
+      const completedTool = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_done',
+          name: 'bash_tool',
+          args: '{"command":"ls"}',
+          output: 'file.txt',
+          progress: 1,
+          runStepStatus: 'completed',
+        },
+      };
+      const truncatedTool = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_trunc',
+          name: 'bash_tool',
+          args: '',
+          runStepStatus: 'failed',
+        },
+      };
+      const contentParts = [completedTool, truncatedTool];
+      mockCreateRun.mockResolvedValue({
+        Graph: null,
+        processStream: jest.fn(async () => {
+          throw truncationError;
+        }),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+      mockIsHITLEnabled.mockReturnValue(false);
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body: {},
+          config: { endpoints: { [EModelEndpoint.agents]: {} } },
+          ...asTurn({ streamId: 'conversation-tool-truncated' }),
+        },
+        res: {},
+        agent: {
+          id: 'agent-123',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          model_parameters: { model: 'gpt-4o' },
+          hide_sequential_outputs: false,
+        },
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts,
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = 'conversation-tool-truncated';
+      client.responseMessageId = 'response-tool-truncated';
+      client.parentMessageId = 'parent-tool-truncated';
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+
+      const result = await client.sendCompletion({ payload: [] });
+
+      expect(result.completion).toEqual([
+        completedTool,
+        {
+          type: ContentTypes.ERROR,
+          error: JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED }),
+        },
+      ]);
+    });
   });
 
   it('records collected usage as an abort when the run is stopped', async () => {
@@ -3738,7 +3988,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-stopped',
+        ...asTurn({ streamId: 'conversation-stopped' }),
       },
       res: {},
       agent: {
@@ -3780,7 +4030,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-completed',
+        ...asTurn({ streamId: 'conversation-completed' }),
       },
       res: {},
       agent: {
@@ -3859,7 +4109,7 @@ describe('AgentClient - startup telemetry', () => {
           endpoints: { [EModelEndpoint.agents]: {} },
           filters: { messages: { pii: {} } },
         },
-        _resumableStreamId: 'conversation-upstream-error',
+        ...asTurn({ streamId: 'conversation-upstream-error' }),
       },
       res: {},
       agent: {
@@ -3956,7 +4206,7 @@ describe('AgentClient - startup telemetry', () => {
             endpoints: { [EModelEndpoint.agents]: {} },
             filters: { messages: { pii: {} } },
           },
-          _resumableStreamId: `conversation-stream-${kind}`,
+          ...asTurn({ streamId: `conversation-stream-${kind}` }),
         },
         res: {},
         agent: {
@@ -4023,7 +4273,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: { compact: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-compaction-failure',
+        ...asTurn({ streamId: 'conversation-compaction-failure' }),
       },
       res: {},
       agent: {
@@ -4068,7 +4318,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: { compact: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-compaction-empty',
+        ...asTurn({ streamId: 'conversation-compaction-empty' }),
       },
       res: {},
       agent: {
@@ -4125,7 +4375,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-non-provider-error',
+        ...asTurn({ streamId: 'conversation-non-provider-error' }),
       },
       res: {},
       agent: {
@@ -4187,7 +4437,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: { files: [{ file_id: currentFile.file_id }] },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-attachment-limit',
+        ...asTurn({ streamId: 'conversation-attachment-limit' }),
       },
       res: {},
       agent: {
@@ -4248,7 +4498,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: { files: [{ file_id: currentFile.file_id }] },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-missing-attachment',
+        ...asTurn({ streamId: 'conversation-missing-attachment' }),
       },
       res: {},
       agent: {
@@ -4351,7 +4601,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-123',
+        ...asTurn({ streamId: 'conversation-123' }),
       },
       res: {},
       agent: {
@@ -4475,7 +4725,7 @@ describe('AgentClient - startup telemetry', () => {
         config: {
           endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
         },
-        _resumableStreamId: 'conversation-123',
+        ...asTurn({ streamId: 'conversation-123' }),
       },
       res: {},
       agent: {
@@ -4552,7 +4802,7 @@ describe('AgentClient - startup telemetry', () => {
         config: {
           endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
         },
-        _resumableStreamId: 'conversation-123',
+        ...asTurn({ streamId: 'conversation-123' }),
       },
       res: {},
       agent: {
@@ -7730,6 +7980,67 @@ describe('AgentClient - titleConvo', () => {
       },
     );
 
+    describe('file context placement across turns', () => {
+      const FILE_TEXT = 'services:\n  web: {}';
+      const makeHistory = () => [
+        {
+          messageId: 'm1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'How many services?',
+          isCreatedByUser: true,
+          files: [{ file_id: 'doc' }],
+        },
+        {
+          messageId: 'm2',
+          parentMessageId: 'm1',
+          sender: 'Assistant',
+          text: 'One.',
+          isCreatedByUser: false,
+        },
+        {
+          messageId: 'm3',
+          parentMessageId: 'm2',
+          sender: 'User',
+          text: 'Thanks.',
+          isCreatedByUser: true,
+        },
+      ];
+      /** `primed` is the code environment loading the earlier file again as a tool attachment;
+       *  `requested` is what this request itself submits. */
+      const buildPrompt = async ({ primed, requested = [] }) => {
+        const file = makeTextFile('doc', 'compose.yaml', FILE_TEXT);
+        require('~/models').getFiles.mockResolvedValue([file]);
+        client.options.resendFiles = true;
+        client.message_file_map = {};
+        client.options.currentRequestAttachments = requested;
+        client.options.attachments = primed ? [file] : [];
+        const messages = await client.addPreviousAttachments(makeHistory());
+        const { prompt } = await client.buildMessages(messages, 'm3', {});
+        return prompt.map((message) => message.content);
+      };
+      const carriers = (prompt) =>
+        prompt.flatMap((content, index) => (content.includes('web: {}') ? [index] : []));
+
+      it('keeps an earlier file in its message when the code environment loads it again', async () => {
+        /** Counting the file in the history and again as a tool attachment would exceed this. */
+        mockReq.config.fileConfig = { fileContextCharLimit: FILE_TEXT.length + 1 };
+        const unprimed = await buildPrompt({ primed: false });
+        const primed = await buildPrompt({ primed: true });
+
+        expect(carriers(primed)).toEqual([0]);
+        expect(primed).toEqual(unprimed);
+        expect(client.options.attachments.map(({ file_id }) => file_id)).toEqual(['doc']);
+      });
+
+      it('puts a file submitted again with the request on the newest message once', async () => {
+        const prompt = await buildPrompt({ primed: true, requested: [{ file_id: 'doc' }] });
+
+        expect(carriers(prompt)).toEqual([2]);
+        expect(prompt[2].split('web: {}')).toHaveLength(2);
+      });
+    });
+
     it('counts resubmitted historical files during steering without mutating rejected state', () => {
       const historical = Array.from({ length: 11 }, (_, index) =>
         makeTextFile(`history-${index}`, `history-${index}.txt`, 'context'),
@@ -7994,8 +8305,8 @@ describe('AgentClient - titleConvo', () => {
         expect(client.turnHistoricalAttachmentIds).toEqual(
           new Set(earlier.map(({ file_id }) => file_id)),
         );
-        /** Handed over with the request's files, they are sent with it and not replayed twice. */
-        expect(client.processAttachments).not.toHaveBeenCalled();
+        /** The request did not submit them, so each is replayed with the message that carries it. */
+        expect(client.processAttachments).toHaveBeenCalledTimes(earlier.length);
       });
 
       /** The earlier-files set is worked out again once the prompt is built, from the same
@@ -9090,6 +9401,8 @@ describe('AgentClient - titleConvo', () => {
       it('builds the prompt exactly as upstream without the settings', async () => {
         mockReq.config.endpoints = {};
         client.options.agent.additional_instructions = 'Agent context';
+        client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+        client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
 
         const result = await client.buildMessages(history(), 'msg-3', {});
 
@@ -9100,9 +9413,20 @@ describe('AgentClient - titleConvo', () => {
           memoryPayload: client.memoryPayload,
           instructions: client.options.agent.instructions,
           additional_instructions: client.options.agent.additional_instructions,
+          dynamicToolContextMap: client.options.agent.dynamicToolContextMap,
         }).toMatchInlineSnapshot(`
           {
-            "additional_instructions": "Agent context",
+            "additional_instructions": "Agent context
+
+          Passage 7919
+
+          Persistent memory is available across conversations within the current memory scope. Saved memories, if any, are shown below. No entries shown here does not mean memory is unavailable. Use memory tools only if provided; claim a memory was saved or deleted only after the action is confirmed.
+
+          # Existing memory about the user:
+          tea: no",
+            "dynamicToolContextMap": {
+              "web_search": "Conversation Date & Time: ...",
+            },
             "indexTokenCountMap": {
               "0": 5,
               "1": 5,
@@ -9134,6 +9458,297 @@ describe('AgentClient - titleConvo', () => {
             },
           }
         `);
+      });
+
+      describe('turn context', () => {
+        const models = () => require('~/models');
+        const api = () => jest.requireActual('@librechat/api');
+        const WEB_SEARCH = '# `web_search` Runtime Context\nConversation started: 2026-03-09';
+        const PROJECT = 'Project guidance: quote prices in EUR.';
+        const ANCHOR = [{ key: 'runtime:web_search', value: WEB_SEARCH }];
+        const conversationHistory = ({ firstUpdates, currentUpdates, summary } = {}) => {
+          const messages = history();
+          if (firstUpdates) {
+            messages[0].contextUpdates = firstUpdates;
+          }
+          if (summary) {
+            messages[1].content = [
+              {
+                type: ContentTypes.SUMMARY,
+                content: [{ type: ContentTypes.TEXT, text: 'Summary of the first turn.' }],
+                boundary: { messageId: 'msg-2', contentIndex: 0 },
+                tokenCount: 5,
+              },
+              { type: ContentTypes.TEXT, text: 'First answer' },
+            ];
+          }
+          if (currentUpdates) {
+            messages[2].contextUpdates = currentUpdates;
+          }
+          return messages;
+        };
+        const promptText = (message) =>
+          Array.isArray(message.content)
+            ? message.content.map((part) => part.text ?? '').join('')
+            : message.content;
+        const toggleArtifacts = () => {
+          const prompt = api().generateArtifactsPrompt({
+            endpoint: mockAgent.provider,
+            artifacts: 'default',
+          });
+          mockAgent.artifacts = 'default';
+          api().contributeContext(mockAgent, 'artifacts', prompt);
+          return prompt;
+        };
+        const handoff = () => ({
+          id: 'handoff-agent',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          instructions: 'Handoff instructions',
+          model_parameters: { model: 'gpt-4' },
+          tools: [],
+        });
+
+        beforeEach(() => {
+          mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
+          mockAgent.dynamicToolContextMap = { web_search: WEB_SEARCH };
+          models().getConvoContextAnchor.mockReset().mockResolvedValue(ANCHOR);
+          require('@librechat/api').countFormattedMessageTokens.mockImplementation(({ content }) =>
+            promptText({ content }).includes('<context_update>') ? 90 : 10,
+          );
+        });
+
+        afterEach(() => {
+          models().getConvoContextAnchor.mockReset();
+        });
+
+        it('anchors a conversation without an anchor to this turn and keeps it for the next save', async () => {
+          models().getConvoContextAnchor.mockResolvedValue(null);
+          api().contributeContext(mockAgent, 'project', PROJECT);
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          expect(client.pendingContextAnchor).toEqual({
+            messageId: null,
+            conversationId: 'convo-123',
+            anchor: [
+              { key: 'project', value: PROJECT },
+              { key: 'runtime:web_search', value: WEB_SEARCH },
+              { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
+              { key: 'segment:agent', value: expect.any(String) },
+              { key: 'segment:provider_tools', value: '[]' },
+            ],
+          });
+          expect(client.turnContextPin).toEqual({
+            messageId: null,
+            withheld: ['memory'],
+            anchor: client.pendingContextAnchor.anchor,
+          });
+          expect(result.prompt[2].content).toBe('Next question');
+          expect(mockAgent.additional_instructions).toBe(`${PROJECT}\n\n${WEB_SEARCH}`);
+        });
+
+        it('keeps the anchored system prompt and announces toggles in the sent message', async () => {
+          models().getConvoContextAnchor.mockResolvedValue([
+            { key: 'project', value: PROJECT },
+            ...ANCHOR,
+          ]);
+          const artifactsPrompt = toggleArtifacts();
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          expect(mockAgent.additional_instructions).toContain(PROJECT);
+          expect(mockAgent.additional_instructions).not.toContain(artifactsPrompt);
+          expect(promptText(result.prompt[2])).toBe(
+            `<context_update>\nArtifacts instructions:\n${artifactsPrompt}\nProject guidance no longer applies.\n</context_update>\n\nNext question`,
+          );
+          expect(mockReq.turnContextUpdates.entries).toEqual([
+            { key: 'artifacts', value: 'default' },
+            { key: 'project', value: null },
+          ]);
+          expect(client.indexTokenCountMap[2]).toBe(90);
+          expect(result.tokenCountMap['msg-3']).toBe(10);
+          expect(client.memoryPayload[2].content).toBe('Next question');
+        });
+
+        it('renders the same bytes when a later turn is regenerated and stores nothing', async () => {
+          const artifactsPrompt = toggleArtifacts();
+          const sent = await client.buildMessages(history(), 'msg-3', {});
+          const { entries } = mockReq.turnContextUpdates;
+          const sentText = promptText(sent.prompt[2]);
+          const sentInstructions = mockAgent.additional_instructions;
+          delete mockReq.turnContextUpdates;
+          client.reusedUserMessage = { id: 'msg-3', contextUpdates: entries };
+
+          const regenerated = await client.buildMessages(
+            history(),
+            'msg-3',
+            {},
+            { isRegenerate: true },
+          );
+
+          expect(sentText).toContain(artifactsPrompt);
+          expect(promptText(regenerated.prompt[2])).toBe(sentText);
+          expect(mockAgent.additional_instructions).toBe(sentInstructions);
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+          expect(client.pendingContextAnchor).toBeUndefined();
+        });
+
+        it('keeps the anchor of the first turn when the first message is regenerated', async () => {
+          models().getConvoContextAnchor.mockResolvedValue(null);
+          api().contributeContext(mockAgent, 'project', PROJECT);
+          const first = history().slice(0, 1);
+          await client.buildMessages(first, 'msg-1', {});
+          const { anchor } = client.pendingContextAnchor;
+          const sentInstructions = mockAgent.additional_instructions;
+          expect(mockReq.turnContextUpdates).toEqual({ messageId: 'msg-1', entries: [] });
+          delete mockReq.turnContextUpdates;
+          models().getConvoContextAnchor.mockResolvedValue(anchor);
+          api().contributeContext(mockAgent, 'project', 'Edited project.');
+          client.reusedUserMessage = { id: 'msg-1', contextUpdates: [] };
+
+          const regenerated = await client.buildMessages(
+            first,
+            'msg-1',
+            {},
+            { isRegenerate: true },
+          );
+
+          expect(mockAgent.additional_instructions).toBe(sentInstructions);
+          expect(promptText(regenerated.prompt[0])).toBe('First question');
+          expect(client.pendingContextAnchor).toBeUndefined();
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+        });
+
+        it('keeps the retrieved context of a regenerated message stored without updates, and stores nothing', async () => {
+          client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+          client.reusedUserMessage = { id: 'msg-3' };
+
+          const regenerated = await client.buildMessages(
+            history(),
+            'msg-3',
+            {},
+            { isRegenerate: true },
+          );
+
+          expect(promptText(regenerated.prompt[2])).toBe(
+            '<context_update>\nPassage 7919\n</context_update>\n\nNext question',
+          );
+          expect(mockAgent.additional_instructions ?? '').not.toContain('Passage');
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+        });
+
+        it('re-anchors the first turn after a compaction on the message carrying the summary', async () => {
+          const artifactsPrompt = toggleArtifacts();
+
+          const result = await client.buildMessages(
+            conversationHistory({
+              firstUpdates: [{ key: 'artifacts', value: 'default' }],
+              summary: true,
+            }),
+            'msg-3',
+            {},
+          );
+
+          expect(client.pendingContextAnchor).toEqual({
+            messageId: 'msg-2',
+            conversationId: 'convo-123',
+            anchor: [
+              ...ANCHOR,
+              { key: 'artifacts', value: 'default' },
+              { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
+              { key: 'segment:agent', value: expect.any(String) },
+              { key: 'segment:provider_tools', value: '[]' },
+            ],
+          });
+          expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
+          expect(JSON.stringify(result.prompt)).not.toContain('<context_update>');
+          expect(mockReq.turnContextUpdates).toEqual({ messageId: 'msg-3', entries: [] });
+        });
+
+        it('announces changed memory as a snapshot, keeping it out of the system prompt and the memory copy', async () => {
+          const anchoredMemory = api().formatMemoryContext('tea: yes');
+          models().getConvoContextAnchor.mockResolvedValue([
+            ...ANCHOR,
+            { key: 'memory', value: anchoredMemory },
+          ]);
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          expect(mockAgent.additional_instructions).toContain('tea: yes');
+          expect(mockAgent.additional_instructions).not.toContain('tea: no');
+          expect(promptText(result.prompt[2])).toContain('Memory about the user changed:');
+          expect(promptText(result.prompt[2])).toContain('Added:\ntea: no');
+          expect(promptText(result.prompt[2])).toContain('Removed:\ntea: yes');
+          expect(client.memoryPayload[2].content).toBe('Next question');
+          expect(client.modelBoundMemoryContexts).toEqual(
+            expect.arrayContaining([anchoredMemory, expect.stringContaining('tea: no')]),
+          );
+        });
+
+        it('binds the retrieved context to the sent message, counted once, for every agent reading the conversation', async () => {
+          client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+          const handoffAgent = handoff();
+          client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
+
+          const result = await client.buildMessages(
+            conversationHistory({ firstUpdates: [{ key: 'rag', value: 'Passage 1' }] }),
+            'msg-3',
+            {},
+          );
+
+          expect(promptText(result.prompt[0])).toBe(
+            '<context_update>\nPassage 1\n</context_update>\n\nFirst question',
+          );
+          expect(promptText(result.prompt[2])).toBe(
+            '<context_update>\nPassage 7919\n</context_update>\n\nNext question',
+          );
+          expect(client.indexTokenCountMap[2]).toBe(90);
+          expect(mockReq.turnContextUpdates.entries).toEqual([
+            { key: 'rag', value: 'Passage 7919' },
+          ]);
+          for (const agent of [mockAgent, handoffAgent]) {
+            expect(agent.additional_instructions ?? '').not.toContain('Passage');
+          }
+          expect(client.modelBoundFileContexts).toEqual(
+            expect.arrayContaining(['Passage 1', 'Passage 7919']),
+          );
+          expect(client.memoryPayload[2].content).toBe('Next question');
+        });
+
+        it('gives a handoff target on the primary memory partition the anchored memory, not a live per-turn copy', async () => {
+          mockReq.config.memory = {
+            agent: { enabled: true, provider: EModelEndpoint.openAI, model: 'gpt-4' },
+          };
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: yes\n' });
+          models().getConvoContextAnchor.mockResolvedValue([
+            ...ANCHOR,
+            { key: 'memory', value: 'Anchored memory.' },
+          ]);
+          const handoffAgent = handoff();
+          client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
+
+          await client.buildMessages(history(), 'msg-3', {});
+
+          expect(handoffAgent.additional_instructions).toBe('Anchored memory.');
+        });
+
+        it('keeps the prompt live and reads no anchor without stableContext', async () => {
+          mockReq.config.endpoints = { [EModelEndpoint.agents]: {} };
+          const artifactsPrompt = toggleArtifacts();
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          expect(models().getConvoContextAnchor).not.toHaveBeenCalled();
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+          expect(client.pendingContextAnchor).toBeUndefined();
+          expect(client.turnContextPin).toBeUndefined();
+          expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
+          expect(mockAgent.additional_instructions).toContain('tea: no');
+          expect(result.prompt[2].content).toBe('Next question');
+        });
       });
 
       it('compares the first message after a summary with the conversation start date', async () => {
@@ -9413,6 +10028,58 @@ describe('AgentClient - titleConvo', () => {
         code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
         limitType: 'bytes',
       });
+    });
+
+    it('reattaches stored providerItems and hash-matching think replay without mutating history', async () => {
+      const { thinkReplayHash } = require('@librechat/data-schemas');
+      const toolItems = { origin: 'digest', items: [{ id: 'rs_1', type: 'reasoning' }] };
+      const replay = {
+        anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+      };
+      const history = [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'Look it up',
+          isCreatedByUser: true,
+        },
+        {
+          messageId: 'msg-2',
+          parentMessageId: 'msg-1',
+          sender: 'Assistant',
+          text: '',
+          isCreatedByUser: false,
+          content: [
+            { type: ContentTypes.THINK, think: 'plan' },
+            { type: ContentTypes.THINK, think: 'edited since' },
+            {
+              type: ContentTypes.TOOL_CALL,
+              tool_call: { id: 'call_1', name: 'lookup', args: '{}', output: 'ok', progress: 1 },
+            },
+          ],
+          providerItems: {
+            'think:0': { hash: thinkReplayHash('plan'), replay },
+            'think:1': { hash: thinkReplayHash('original'), replay },
+            call_1: toolItems,
+          },
+        },
+        {
+          messageId: 'msg-3',
+          parentMessageId: 'msg-2',
+          sender: 'User',
+          text: 'Thanks',
+          isCreatedByUser: true,
+        },
+      ];
+
+      const result = await client.buildMessages(history, 'msg-3', {});
+      const [firstThink, editedThink, toolPart] = result.prompt[1].content;
+      expect(firstThink.provider_replay).toEqual(replay);
+      expect(editedThink).not.toHaveProperty('provider_replay');
+      expect(toolPart.tool_call.providerItems).toEqual(toolItems);
+      expect(history[1].content[0]).not.toHaveProperty('provider_replay');
+      expect(history[1].content[2].tool_call).not.toHaveProperty('providerItems');
     });
   });
 
@@ -10979,7 +11646,7 @@ describe('AgentClient - titleConvo', () => {
     });
 
     it('should bind memory processing to the current generation epoch', async () => {
-      mockReq._resumableStreamId = 'convo-123';
+      setTurn(mockReq, { streamId: 'convo-123' });
       mockCheckAccess.mockResolvedValue(true);
       mockInitializeAgent.mockResolvedValue({
         ...mockAgent,
@@ -11251,6 +11918,102 @@ describe('AgentClient - titleConvo', () => {
         expect.any(Object),
       );
     });
+
+    it.each([
+      ['stableContext off', false, '2026-12-22 (Tuesday)', false],
+      ['stableContext on', true, '2026-12-20 (Sunday)', false],
+      ['stableContext on reusing primary agent', true, '2026-12-20 (Sunday)', true],
+    ])(
+      'passes resolved custom temporal memory instructions to the memory processor (%s)',
+      async (_label, stableContext, expectedDate, reusePrimary) => {
+        const { Run } = require('@librechat/agents');
+        const { HumanMessage } = require('@librechat/agents/langchain/messages');
+        const actualApi = jest.requireActual('@librechat/api');
+        const prevOpenAIKey = process.env.OPENAI_API_KEY;
+        process.env.OPENAI_API_KEY = 'sk-test-memory';
+        const create = jest.spyOn(Run, 'create').mockResolvedValue({
+          processStream: jest.fn().mockResolvedValue('done'),
+        });
+        try {
+          mockReq.body = { timezone: 'UTC' };
+          mockReq.turnStartedAt = Date.parse('2026-12-22T08:00:00.000Z');
+          mockReq.conversationCreatedAt = '2026-12-20T10:00:00.000Z';
+          const customInstructions =
+            'REPRO-MARKER-ONE. Today is {{current_date}}. Save facts about the user.';
+          mockReq.config = {
+            memory: {
+              agent: reusePrimary
+                ? { enabled: true, id: mockAgent.id }
+                : {
+                    enabled: true,
+                    provider: EModelEndpoint.openAI,
+                    model: 'gpt-4.1-mini',
+                    instructions: customInstructions,
+                    additional_instructions: 'UNRELATED-TAIL-CONTEXT',
+                  },
+            },
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                allowedProviders: [EModelEndpoint.openAI],
+                promptCache: { stableContext },
+              },
+            },
+          };
+          mockCheckAccess.mockResolvedValue(true);
+          mockInitializeAgent.mockImplementation(actualApi.initializeAgent);
+          mockCreateMemoryProcessor.mockImplementation(actualApi.createMemoryProcessor);
+
+          let primaryAgent = mockAgent;
+          if (reusePrimary) {
+            primaryAgent = await actualApi.initializeAgent(
+              {
+                req: mockReq,
+                res: mockRes,
+                agent: {
+                  ...mockAgent,
+                  instructions: customInstructions,
+                  additional_instructions: 'UNRELATED-TAIL-CONTEXT',
+                },
+                allowedProviders: new Set([EModelEndpoint.openAI]),
+                endpointOption: { endpoint: EModelEndpoint.agents },
+              },
+              {
+                getUserKey: jest.fn(),
+                getUserKeyValues: jest.fn(),
+                getFiles: jest.fn(),
+                getConvoFiles: jest.fn(),
+              },
+            );
+          }
+
+          client = new AgentClient({
+            ...mockOptions,
+            agent: primaryAgent,
+            endpoint: EModelEndpoint.agents,
+          });
+          client.conversationId = 'convo-123';
+          client.responseMessageId = 'response-123';
+
+          await client.useMemory();
+          await client.processMemory([new HumanMessage('Remember I like oolong tea.')]);
+
+          const graphInstructions = create.mock.calls[0]?.[0]?.graphConfig?.instructions;
+          expect(graphInstructions).toBe(
+            `REPRO-MARKER-ONE. Today is ${expectedDate}. Save facts about the user.`,
+          );
+          expect(graphInstructions).not.toContain('UNRELATED-TAIL-CONTEXT');
+        } finally {
+          if (prevOpenAIKey === undefined) {
+            delete process.env.OPENAI_API_KEY;
+          } else {
+            process.env.OPENAI_API_KEY = prevOpenAIKey;
+          }
+          create.mockRestore();
+          mockInitializeAgent.mockReset();
+          mockCreateMemoryProcessor.mockReset();
+        }
+      },
+    );
   });
 });
 
@@ -11934,6 +12697,66 @@ describe('AgentClient - resumeCompletion content protection', () => {
       body: { source: 'message', field: 'content_part' },
     });
     expect(mockCreateRun).not.toHaveBeenCalled();
+  });
+
+  describe('turn context', () => {
+    const api = () => jest.requireActual('@librechat/api');
+    const models = () => require('~/models');
+    const resumeWith = async (turnContextPin) => {
+      mockGetAgentCheckpointer.mockResolvedValue({
+        getTuple: jest.fn().mockResolvedValue({ checkpoint: { channel_values: { messages: [] } } }),
+      });
+      mockCreateRun.mockResolvedValue({
+        resume: jest.fn().mockResolvedValue(undefined),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+      const context = makeContext();
+      context.options.req.config.endpoints[EModelEndpoint.agents].promptCache = {
+        stableContext: true,
+      };
+      context.useMemory = jest.fn().mockResolvedValue(undefined);
+      api().contributeContext(context.options.agent, 'project', 'Live project.');
+      api().contributeContext(context.options.agent, 'artifacts', 'Live artifacts.');
+      await AgentClient.prototype.resumeCompletion.call(context, {
+        resumeValue: {},
+        turnContextPin,
+      });
+      expect(mockCreateRun).toHaveBeenCalledTimes(1);
+      return { context, primary: mockCreateRun.mock.calls[0][0].agents[0] };
+    };
+
+    beforeEach(() => {
+      models().getConvoContextAnchor.mockReset();
+      models().getMessages.mockReset().mockResolvedValue([]);
+    });
+
+    it('renders the resumed system prompt from the anchor pinned at the pause, with no read', async () => {
+      const anchor = [{ key: 'project', value: 'Anchored project.' }];
+      const { context, primary } = await resumeWith({ messageId: null, withheld: [], anchor });
+
+      expect(primary.additional_instructions).toBe('Anchored project.');
+      expect(models().getConvoContextAnchor).not.toHaveBeenCalled();
+      expect(models().getMessages).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.stringContaining('contextAnchor'),
+      );
+      /** The paused turn opened the segment; its save stores the anchor. */
+      expect(context.pendingContextAnchor).toEqual({
+        messageId: null,
+        conversationId: 'conversation-123',
+        anchor,
+      });
+    });
+
+    it('reads the stored anchor of the pinned segment once', async () => {
+      models().getConvoContextAnchor.mockResolvedValue([
+        { key: 'project', value: 'Stored project.' },
+      ]);
+      const { primary } = await resumeWith({ messageId: null, withheld: [] });
+
+      expect(primary.additional_instructions).toBe('Stored project.');
+      expect(models().getConvoContextAnchor).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('allows unmarked model prose and ignores a marked sibling branch on resume', async () => {

@@ -1,3 +1,4 @@
+import { SystemRoles } from 'librechat-data-provider';
 import type { AppConfig, BalanceConfig, NewUserData, UserRecord } from '@librechat/data-schemas';
 import type { ZodIssue } from 'zod';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -7,7 +8,7 @@ type UserId = UserRecord['_id'];
 type Input = { email: string; password: string; name?: string; username?: string };
 type Result = { status: number; message: string; userCreated?: true };
 type Admission =
-  | { ok: true; user: Pick<UserRecord, '_id' | 'emailVerified'> }
+  | { ok: true; user: Pick<UserRecord, '_id' | 'emailVerified'>; initialAdmin: boolean }
   | { ok: false; result: Result };
 
 type Dependencies = {
@@ -100,7 +101,11 @@ export function createLocalRegistration(
           };
           const disableTTL = deps.disableTTL();
           await fence?.();
-          return { ok: true, user: await deps.create(user, config.balance, disableTTL) };
+          return {
+            ok: true,
+            user: await deps.create(user, config.balance, disableTTL),
+            initialAdmin: fence != null && role === SystemRoles.ADMIN,
+          };
         },
       );
       if (!admission.ok) {
@@ -109,7 +114,19 @@ export function createLocalRegistration(
       const { user } = admission;
       id = user._id;
       if (deps.emailEnabled() && !user.emailVerified) {
-        await deps.verifyEmail({ _id: id, email, name });
+        try {
+          await deps.verifyEmail({ _id: id, email, name });
+        } catch (error) {
+          if (!admission.initialAdmin) {
+            throw error;
+          }
+          /** Others may have joined as regular users since this account was created, and only an
+           * empty deployment gets an administrator. Signing in offers to send the mail again. */
+          deps.logger.error(
+            `[registerUser] [User ID: ${id}] Kept the first administrator unverified: the verification email failed`,
+            getSafeErrorMetadata(error),
+          );
+        }
       } else {
         await deps.markVerified(id);
       }

@@ -1050,6 +1050,7 @@ describe('Error: output budget exhausted', () => {
 describe('Error: model stopped without an answer', () => {
   it.each([
     [ErrorTypes.MODEL_TOOL_CALL_FAILED, catalog.com_error_model_tool_call_failed],
+    [ErrorTypes.TOOL_CALL_TRUNCATED, catalog.com_error_tool_call_truncated],
     [ErrorTypes.MODEL_NO_ANSWER, catalog.com_error_model_no_answer],
   ])('renders the localized notice for %s', (type, copy) => {
     renderError(JSON.stringify({ type }), {

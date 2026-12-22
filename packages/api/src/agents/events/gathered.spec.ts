@@ -55,6 +55,7 @@ import { createDeadLetters } from '~/agents/triggers/dead';
 import { createWatchContinueResolver } from './watch';
 import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { describeEvent, toDetail } from './turn';
 import { createRoute } from './route';
 import { normalize } from './catalog';
@@ -146,7 +147,7 @@ async function place(request: Sent, conversationId: string): Promise<string> {
     body: Sent['body'] & { conversationId: string };
   } = {
     user: request.user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: { ...request.body, conversationId },
   };
   try {

@@ -6,12 +6,32 @@ const {
   savePrivateTextMessage,
   resolveDeniedChatConversation,
 } = require('@librechat/api');
-const { getResponseSender } = require('librechat-data-provider');
+const { getResponseSender, ViolationTypes } = require('librechat-data-provider');
 const { sendError } = require('~/server/middleware/error');
 const { saveMessage, searchConversation } = require('~/models');
 
+const RESUME_PATH = '/api/agents/chat/resume';
+
+/**
+ * Whether this is a HITL resume request, which expects a JSON acknowledgement
+ * rather than an event stream.
+ *
+ * @param {Object} req - Express request object.
+ * @returns {boolean}
+ */
+const isResumeRequest = (req) => {
+  if (req.method !== 'POST') {
+    return false;
+  }
+  const pathname = req.originalUrl?.split('?')[0]?.replace(/\/+$/, '');
+  return pathname === RESUME_PATH;
+};
+
 /**
  * Denies a request by sending an error message and optionally saves the user's message.
+ * Resume requests are rejected with an error status (429 for `message_limit`, 403 otherwise)
+ * and nothing is saved or streamed, so the client does not mistake the denial for an accepted
+ * acknowledgement.
  *
  * @async
  * @function
@@ -28,13 +48,18 @@ const { saveMessage, searchConversation } = require('~/models');
  * @throws {Error} Throws an error if there's an issue saving the message or sending the error.
  */
 const denyRequest = async (req, res, errorMessage, persist = true) => {
-  if (rejectUnprotectedDeniedMessage(req, res)) {
-    return;
-  }
-
   let responseText = errorMessage;
   if (typeof errorMessage === 'object') {
     responseText = JSON.stringify(errorMessage);
+  }
+
+  if (isResumeRequest(req)) {
+    const status = errorMessage?.type === ViolationTypes.MESSAGE_LIMIT ? 429 : 403;
+    return res.status(status).json({ message: responseText });
+  }
+
+  if (rejectUnprotectedDeniedMessage(req, res)) {
+    return;
   }
 
   const { messageId, conversationId: _convoId, parentMessageId, text } = req.body;

@@ -33,7 +33,11 @@ function makeService(base: Cfg, merged: Cfg = base) {
     initializeNullBalance: jest.fn(async () => null),
     preflightMCP: jest.fn().mockResolvedValue([]),
     resolveAgentFireAccess: jest.fn(async () => 'ok' as const),
-    getChatProject: jest.fn(async () => ({ _id: 'proj-1' })),
+    getChatProjectGrant: jest.fn(async () => ({
+      project: { _id: 'proj-1', user: 'user-1' },
+      owner: true,
+      permissions: 15,
+    })),
     isUserDeleting: jest.fn(async () => false),
     enqueueAgentTrigger: jest.fn(async () => undefined),
     getTriggerDelivery: jest.fn(async () => null),
@@ -169,7 +173,7 @@ describe('v1 experimental gate, asserted at real entry points', () => {
         initializeNullBalance: jest.fn(),
         preflightMCP: jest.fn().mockResolvedValue([]),
         resolveAgentFireAccess: jest.fn(),
-        getChatProject: jest.fn(),
+        getChatProjectGrant: jest.fn(),
       } as unknown as SchedulesServiceDeps),
     ).toThrow(/isUserDeleting/);
   });

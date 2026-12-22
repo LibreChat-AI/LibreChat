@@ -30,9 +30,10 @@ import WakeupRow from './WakeupRow';
 /**
  * A message row whose body is its content parts: what the app's row hooks resolved for it. A
  * message with no content parts, such as a prompt, draws its text with the messages host's body
- * (the package's `MessageBody` by default), read-only: editing one needs the chat's `ask`, which
- * the thread's own row supplies. A wake-up turn a finished task posted draws its card (the
- * package's `Wakeup` by default) in the row the thread gives it.
+ * (the package's `MessageBody` by default). Its body gets no `ask`, so a row asked to edit one
+ * draws the host's `renderMessageEditor`, which sends through its own means. A wake-up turn a
+ * finished task posted draws its card (the package's `Wakeup` by default) in the row the thread
+ * gives it.
  */
 export type ContentRowProps = {
   message: TMessage;
@@ -78,7 +79,7 @@ export type ContentRowProps = {
   notice?: ReactNode;
 };
 
-/** A row drawn outside the chat's context cannot resubmit; its text body is read-only. */
+/** A row drawn outside the chat's context cannot resubmit through `ask`. */
 const noAsk: TAskFunction = () => undefined;
 const noSiblings = (): void => undefined;
 const noEndpointsConfig = () => undefined;
@@ -275,7 +276,7 @@ export default function ContentRow({
             (message.content == null
               ? renderBody({
                   ask: noAsk,
-                  edit: false,
+                  edit,
                   isLast,
                   text: message.text || '',
                   message,

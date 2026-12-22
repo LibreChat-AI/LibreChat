@@ -5,7 +5,7 @@ interface RequestStatus {
   requestId: string;
   state: 'queued' | 'admitted' | 'completed' | 'failed' | 'cancelled';
   result?: unknown;
-  error?: { code: string; message?: string };
+  error?: { code: string; message?: string; commandFailure?: unknown };
 }
 
 /** Longer worker text is never one of the reasons LibreChat recognizes, so it is not kept. */
@@ -63,8 +63,11 @@ export interface DurableWorkspaceTransport<TRequest, TResult> {
     error: Error;
     rateLimitDelayMs?: number;
   }>;
-  /** `message` is the worker's own text: recognize it, never relay it. */
-  terminalFailure: (code?: string, message?: string) => Error;
+  /**
+   * `message` is the worker's own text and `commandFailure` its unvalidated classification:
+   * recognize them, never relay them.
+   */
+  terminalFailure: (code?: string, message?: string, commandFailure?: unknown) => Error;
   invalid: () => Error;
   insufficient: () => Error;
   timeout: () => Error;
@@ -93,7 +96,10 @@ function status(value: unknown, id: string): RequestStatus | undefined {
   };
 }
 
-/** A failed request's code, and its message when it is short enough to keep; null when malformed. */
+/**
+ * A failed request's code, its message when it is short enough to keep, and its command failure
+ * as received; null when malformed.
+ */
 function failure(value: unknown): RequestStatus['error'] | null {
   if (value == null || typeof value !== 'object' || !('code' in value)) return null;
   if (typeof value.code !== 'string') return null;
@@ -103,7 +109,11 @@ function failure(value: unknown): RequestStatus['error'] | null {
     value.message.length <= MAX_FAILURE_MESSAGE_LENGTH
       ? value.message
       : undefined;
-  return message === undefined ? { code: value.code } : { code: value.code, message };
+  return {
+    code: value.code,
+    ...(message === undefined ? {} : { message }),
+    ...('commandFailure' in value ? { commandFailure: value.commandFailure } : {}),
+  };
 }
 
 function transportFailure(error: unknown): boolean {
@@ -212,7 +222,11 @@ export async function executeDurableWorkspaceRequest<TRequest, TResult>(
       }
       if (current?.state === 'failed') {
         terminal = true;
-        throw options.terminalFailure(current.error?.code, current.error?.message);
+        throw options.terminalFailure(
+          current.error?.code,
+          current.error?.message,
+          current.error?.commandFailure,
+        );
       }
       if (Date.now() >= options.deadlineAtMs) throw options.timeout();
       try {

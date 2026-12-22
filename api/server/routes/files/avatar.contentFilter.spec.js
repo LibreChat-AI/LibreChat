@@ -3,6 +3,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 jest.mock('@librechat/api', () => ({
   inspectContent: jest.fn(),
+  toClientImageURL: jest.requireActual('@librechat/api').toClientImageURL,
   extractFileContent: jest.fn((input) => [input]),
   hasActiveFileFieldPolicy: jest.fn((filters, candidates) => {
     const pii = filters?.files?.pii;

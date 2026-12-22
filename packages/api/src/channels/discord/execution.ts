@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   createDiscordConsentStorage,
+  DiscordApplicationAuthority,
   createDiscordEffectStorage,
   createDiscordWebhookPause,
 } from '@librechat/data-schemas';
@@ -58,6 +59,58 @@ export function createDiscordAgentAccess(
   };
 }
 
+export function createDiscordCommandExecutor(
+  deps: Authority &
+    ConfigReader &
+    Pick<Management, 'access' | 'findUser'> & {
+      credentialKey: () => string | undefined;
+      previousCredentialKey?: () => string | undefined;
+      consent: ReturnType<typeof createDiscordConsentStorage>;
+      keys: Pick<DiscordKeyring, 'mac' | 'macs' | 'verify'>;
+      webBase?: string;
+    },
+): (
+  ...args: [
+    ...Parameters<ReturnType<typeof createDiscordCommandService>>,
+    verified?: DiscordApplicationAuthority,
+  ]
+) => ReturnType<ReturnType<typeof createDiscordCommandService>> {
+  const current = createDiscordCommandAuthority(deps);
+  const canUse = createDiscordAgentAccess(deps);
+  const settings = async () => {
+    const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
+    const policy = channelConfigSchema.parse(config.endpoints?.agents?.channels ?? {});
+    if (!policy.enabled || !policy.discord?.enabled) throw new Error('Discord disabled');
+    return policy;
+  };
+  return (event, fence, verified) => {
+    const key = deps.credentialKey();
+    if (!key || !/^[a-f0-9]{64}$/i.test(key)) throw new Error('Discord consent key unavailable');
+    const previous = deps.previousCredentialKey?.();
+    const execute = createDiscordCommandService({
+      consent: deps.consent,
+      current: (input) => current(input, verified),
+      canUse,
+      settings: async () => {
+        const policy = await settings();
+        const linking = policy.discord?.linking;
+        return {
+          ticketLifetimeMs: policy.ticketLifetimeMs,
+          linkLifetimeMs: policy.linkLifetimeMs,
+          mode: linking?.mode ?? 'oauth',
+          pinAttempts: linking?.pinAttempts ?? 5,
+        };
+      },
+      components: createDiscordComponents(deps.keys),
+      webBase: deps.webBase ?? '',
+      key: discordConsentKey(key),
+      ...(previous &&
+        /^[a-f0-9]{64}$/i.test(previous) && { previousKey: discordConsentKey(previous) }),
+    });
+    return execute(event, fence);
+  };
+}
+
 export function createDiscordExecutionRuntime(
   deps: Authority &
     ConfigReader &
@@ -71,6 +124,7 @@ export function createDiscordExecutionRuntime(
       serviceToken: () => string | undefined;
       slackToken: () => string | undefined;
       credentialKey: () => string | undefined;
+      previousCredentialKey?: () => string | undefined;
       keys: Pick<DiscordKeyring, 'seal' | 'open' | 'mac' | 'macs' | 'verify'>;
       generation?: Parameters<typeof createDiscordAskGeneration>[0];
       webBase?: string;
@@ -79,7 +133,7 @@ export function createDiscordExecutionRuntime(
       };
       metrics?: DiscordMetricsSink;
     },
-): RequestHandler {
+): RequestHandler & { run: () => Promise<boolean> } {
   const telemetry = createDiscordTelemetry({ logger: deps.logger, metrics: deps.metrics });
   const settings = async () => {
     const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
@@ -92,7 +146,6 @@ export function createDiscordExecutionRuntime(
       telemetry.rate(scope);
     },
   });
-  const current = createDiscordCommandAuthority(deps);
   const canUse = createDiscordAgentAccess(deps);
   const work = createDiscordCommandWorker({
     effects: deps.effects(async () => (await settings()).discord?.inbox ?? {}),
@@ -123,29 +176,7 @@ export function createDiscordExecutionRuntime(
         webBase: deps.webBase ?? '',
       },
     }),
-    execute: (event, fence) => {
-      const key = deps.credentialKey();
-      if (!key || !/^[a-f0-9]{64}$/i.test(key)) throw new Error('Discord consent key unavailable');
-      const execute = createDiscordCommandService({
-        consent: deps.consent,
-        current,
-        canUse,
-        settings: async () => {
-          const policy = await settings();
-          const linking = policy.discord?.linking;
-          return {
-            ticketLifetimeMs: policy.ticketLifetimeMs,
-            linkLifetimeMs: policy.linkLifetimeMs,
-            mode: linking?.mode ?? 'oauth',
-            pinAttempts: linking?.pinAttempts ?? 5,
-          };
-        },
-        components: createDiscordComponents(deps.keys),
-        webBase: deps.webBase ?? '',
-        key: discordConsentKey(key),
-      });
-      return execute(event, fence);
-    },
+    execute: createDiscordCommandExecutor(deps),
     keys: deps.keys,
     scoped: (tenantId, run) => tenantStorage.run({ tenantId }, run),
     timeoutMs: async () => {
@@ -153,10 +184,11 @@ export function createDiscordExecutionRuntime(
       if (!policy.enabled || !policy.discord?.enabled) throw new Error('Discord disabled');
       return policy.discord.requestTimeoutMs;
     },
+    attempts: async () => (await settings()).discord?.worker.maxAttempts ?? 5,
     dropped: () => deps.logger.warn('Discord private interaction expired or unavailable'),
     telemetry,
   });
-  return async (req, res) => {
+  const handler: RequestHandler = async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const header = req.get('authorization');
     if (
@@ -169,9 +201,11 @@ export function createDiscordExecutionRuntime(
     try {
       const config = await settings();
       if (!config.enabled || !config.discord?.enabled) res.sendStatus(404);
+      else if (config.discord.worker.placement !== 'legacy') res.json({ worked: false });
       else res.json({ worked: await work() });
     } catch {
       res.sendStatus(503);
     }
   };
+  return Object.assign(handler, { run: work });
 }

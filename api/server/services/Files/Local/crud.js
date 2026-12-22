@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const axios = require('axios');
 const {
   deleteRagFile,
   createLocalFileDeleter,
@@ -8,10 +7,6 @@ const {
   toLocalUrlPath,
   resolveLocalFile,
   writeLocalFile,
-  assertRemoteFileURL,
-  getRemoteFileFetchMaxBytes,
-  getRemoteFileFetchTimeoutMs,
-  assertRemoteFileContentLength,
   saveLocalBuffer: saveBufferToLocalPath,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
@@ -57,22 +52,12 @@ async function saveLocalBuffer({ userId, buffer, fileName, basePath = 'images' }
  * @returns {Promise<{ bytes: number, type: string, dimensions: Record<string, number>} | null>}
  *          A promise that resolves to the file metadata if the file is successfully saved, or null if there is an error.
  */
-async function saveFileFromURL({ userId, URL, fileName, basePath = 'images' }) {
+async function saveFileFromURL(
+  { userId, URL, fileName, basePath = 'images' },
+  readRemoteFileBuffer,
+) {
   try {
-    const maxBytes = getRemoteFileFetchMaxBytes();
-    const response = await axios({
-      url: assertRemoteFileURL(URL),
-      responseType: 'arraybuffer',
-      timeout: getRemoteFileFetchTimeoutMs(),
-      maxContentLength: maxBytes,
-      maxBodyLength: maxBytes,
-    });
-    assertRemoteFileContentLength(response.headers, maxBytes);
-
-    const buffer = Buffer.from(response.data, 'binary');
-    if (buffer.length > maxBytes) {
-      throw new Error(`Remote file response too large: ${buffer.length} bytes`);
-    }
+    const buffer = await readRemoteFileBuffer(URL);
 
     const { bytes, type, dimensions, extension } = await getBufferMetadata(buffer);
 

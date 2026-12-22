@@ -6,7 +6,11 @@ import type { SharePointFile } from '~/data-provider/Files';
 import useSharePointDownload from '../useSharePointDownload';
 
 const mockShowToast = jest.fn();
-jest.mock('~/hooks/useLocalize', () => () => () => 'Download failed');
+jest.mock(
+  '~/hooks/useLocalize',
+  () => () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key} ${JSON.stringify(values)}` : key,
+);
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -32,9 +36,9 @@ afterEach(() => {
   mockShowToast.mockClear();
 });
 
-function setup(onError?: (error: Error) => void) {
+function setup() {
   const client = new QueryClient();
-  return renderHook(() => useSharePointDownload({ onError }), {
+  return renderHook(() => useSharePointDownload(), {
     wrapper: ({ children }: { children: React.ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
@@ -64,6 +68,7 @@ it('downloads through LibreChat on every batch without requesting a Graph token'
     ['drive-1', 'item-1', expect.any(AbortSignal)],
   ]);
   expect(token).not.toHaveBeenCalled();
+  expect(mockShowToast).not.toHaveBeenCalled();
 });
 
 it('reports failure when the old server returns its HTML shell instead of an attachment', async () => {
@@ -75,15 +80,18 @@ it('reports failure when the old server returns its HTML shell instead of an att
   } as unknown as Response);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-  const onError = jest.fn();
-  const { result } = setup(onError);
+  const onFile = jest.fn();
+  const { result } = setup();
 
   await act(async () => {
-    await expect(result.current.downloadSharePointFiles([attachment])).resolves.toEqual([]);
+    await expect(result.current.downloadSharePointFiles([attachment], onFile)).resolves.toEqual([]);
   });
 
   expect(download).toHaveBeenCalledTimes(1);
-  expect(result.current.error).toBe('Download failed');
-  expect(mockShowToast).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }));
-  expect(onError).toHaveBeenCalledWith(new Error('Download failed'));
+  expect(onFile).toHaveBeenCalledWith(attachment, null);
+  expect(mockShowToast).toHaveBeenCalledTimes(1);
+  expect(mockShowToast).toHaveBeenCalledWith({
+    message: 'com_files_sharepoint_failed {"0":"notes.txt"}',
+    status: 'error',
+  });
 });

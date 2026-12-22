@@ -80,8 +80,10 @@ html {
 }
 .t-icon-swap .t-icon {
   grid-area: 1 / 1;
-  /* Instant by default: icons only move inside an icon-motion scope (below). */
-  transition: none;
+  transition:
+    opacity var(--icon-swap-dur) var(--icon-swap-ease),
+    filter var(--icon-swap-dur) var(--icon-swap-ease),
+    transform var(--icon-swap-dur) var(--icon-swap-ease);
 }
 .t-icon-swap[data-state='a'] .t-icon[data-icon='a'],
 .t-icon-swap[data-state='b'] .t-icon[data-icon='b'] {
@@ -96,22 +98,9 @@ html {
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
 }
-/* Icons only move inside an icon-motion scope (the sidebar and the account menu); anywhere
-   else a swap such as Copy to Check is instant, like the rest of the static icons. */
-[data-icon-motion-scope] .t-icon-swap .t-icon {
-  transition:
-    opacity var(--icon-swap-dur) var(--icon-swap-ease),
-    filter var(--icon-swap-dur) var(--icon-swap-ease),
-    transform var(--icon-swap-dur) var(--icon-swap-ease);
-}
-/* An icon's parts move past its 24-unit frame (the Chats bubble swings out of the top-left
-   corner), so inside a scope the frame stops clipping them. Nothing at rest reaches past it. */
+/* Leave room for moving parts such as the magnifier pivoting around its handle. */
 [data-icon-motion-scope] svg[class*='lucide'] {
   overflow: visible;
-}
-/* A part of a scope that opts out, such as the sidebar's panel content, stays instant too. */
-[data-icon-motion='off'] .t-icon-swap .t-icon {
-  transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .t-icon-swap .t-icon {
@@ -483,6 +472,26 @@ html.high-contrast.dark .btn-neutral:hover {
   transition-delay: 0s;
 }
 
+/* Alpha mask on scrolling sidebar and page lists so both rows and native/overlay
+   scrollbars fade smoothly at the top (1.25rem) and bottom (1.75rem) edges without
+   intercepting wheel, touch, or thumb-drag input. */
+.scroll-edge-fade {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+}
+
 body,
 html {
   height: 100%;
@@ -603,23 +612,6 @@ html {
   transition-property: grid-template-rows;
   transition-duration: var(--resize-dur);
   transition-timing-function: var(--resize-ease);
-}
-
-/* The message editor reads as the message it edits does. `.message-content` carries the same three
- * declarations in @librechat/client (theme/prose.css), after the `.prose` and `.markdown` rules
- * it has to follow. Its code block sizes ship with `@librechat/chat/style.css`. */
-.message-editor-text {
-  font-size: var(--markdown-font-size, var(--font-size-base));
-  line-height: 1.6;
-  /* `.prose` sets max-width: 65ch; fill the chat-form column instead. */
-  max-width: none;
-}
-
-/* iOS zooms into a focused field under 16px and the installed PWA never zooms back out. */
-@media (any-pointer: coarse) {
-  .message-editor-text {
-    font-size: max(16px, var(--markdown-font-size, var(--font-size-base)));
-  }
 }
 
 .tooltip {
@@ -923,10 +915,6 @@ html[data-input-modality='keyboard'] .animate-popover-top-left {
   .animate-fadeIn {
     animation: none;
   }
-}
-
-.sharepoint-picker-bg {
-  background-color: rgb(var(--surface-dialog));
 }
 
 /* ask_user_question popover <-> chat-card morph (view transition) */

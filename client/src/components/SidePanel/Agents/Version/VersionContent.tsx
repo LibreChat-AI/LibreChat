@@ -1,5 +1,5 @@
-import { Spinner } from '@librechat/client';
-import { History, AlertCircle, UserX } from 'lucide-react';
+import { History, UserX } from 'lucide-react';
+import { Alert, Spinner, EmptyState } from '@librechat/client';
 import type { VersionContext } from './types';
 import VersionItem from './VersionItem';
 import { useLocalize } from '~/hooks';
@@ -11,32 +11,6 @@ type VersionContentProps = {
   versionContext: VersionContext;
   onRestore: (index: number) => void;
 };
-
-function EmptyState({
-  icon,
-  title,
-  tone = 'default',
-}: {
-  icon: React.ReactNode;
-  title: string;
-  tone?: 'default' | 'danger';
-}) {
-  const iconWrapBase = 'mb-3 flex h-12 w-12 items-center justify-center rounded-full border';
-  const iconWrapTone =
-    tone === 'danger'
-      ? 'border-status-error-border bg-status-error-subtle text-text-destructive'
-      : 'border-border-light bg-surface-secondary text-text-secondary';
-  const textTone = tone === 'danger' ? 'text-text-destructive' : 'text-text-secondary';
-
-  return (
-    <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
-      <div className={`${iconWrapBase} ${iconWrapTone}`} aria-hidden="true">
-        {icon}
-      </div>
-      <p className={`max-w-xs text-sm ${textTone}`}>{title}</p>
-    </div>
-  );
-}
 
 function VersionListSkeleton() {
   return (
@@ -68,12 +42,7 @@ export default function VersionContent({
   const localize = useLocalize();
 
   if (!selectedAgentId) {
-    return (
-      <EmptyState
-        icon={<UserX className="h-5 w-5" />}
-        title={localize('com_ui_agent_version_no_agent')}
-      />
-    );
+    return <EmptyState icon={UserX} title={localize('com_ui_agent_version_no_agent')} />;
   }
 
   if (isLoading) {
@@ -89,13 +58,7 @@ export default function VersionContent({
   }
 
   if (error) {
-    return (
-      <EmptyState
-        icon={<AlertCircle className="h-5 w-5" />}
-        title={localize('com_ui_agent_version_error')}
-        tone="danger"
-      />
-    );
+    return <Alert variant="error">{localize('com_ui_agent_version_error')}</Alert>;
   }
 
   if (versionIds.length > 0) {
@@ -115,10 +78,5 @@ export default function VersionContent({
     );
   }
 
-  return (
-    <EmptyState
-      icon={<History className="h-5 w-5" />}
-      title={localize('com_ui_agent_version_empty')}
-    />
-  );
+  return <EmptyState icon={History} title={localize('com_ui_agent_version_empty')} />;
 }

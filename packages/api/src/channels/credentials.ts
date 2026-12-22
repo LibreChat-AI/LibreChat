@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Constants } from 'librechat-data-provider';
+import { buildChannelResponseInput, channelResponseInputsEqual } from '@librechat/data-schemas';
 import type {
   AgentApiKeyBinding,
   AgentApiKeyListItem,
@@ -33,10 +34,34 @@ export interface ChannelResponseCredentialDependencies {
   now?: () => number;
 }
 
+const inputPartSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('input_text'), text: z.string() }).strict(),
+  z
+    .object({
+      type: z.literal('input_image'),
+      file_id: z.string().min(1),
+      detail: z.enum(['auto', 'low', 'high']).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('input_file'),
+      file_id: z.string().min(1),
+      filename: z.string().optional(),
+    })
+    .strict(),
+]);
+const inputItemSchema = z
+  .object({
+    type: z.literal('message'),
+    role: z.literal('user'),
+    content: z.array(inputPartSchema).min(1),
+  })
+  .strict();
 const requestSchema = z
   .object({
     model: z.string(),
-    input: z.string(),
+    input: z.union([z.string(), z.array(inputItemSchema).min(1)]),
     background: z.literal(true),
     store: z.literal(true),
     stream: z.literal(false).optional(),
@@ -114,6 +139,11 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
   }
   return {
     isCurrent: (run: ChannelRunRecord): Promise<boolean> => isCurrent(run),
+    /** Deletes the run's key, so that no Response can be created or executed with it anymore. */
+    async retire(run: ChannelRunRecord): Promise<void> {
+      if (run.execution?.apiKeyId)
+        await deps.deleteKey(run.execution.apiKeyId, run.principal.userId);
+    },
     async provision(run: ChannelRunRecord): Promise<string> {
       if (run.execution?.apiKeyId) return reveal(run);
       if (
@@ -187,7 +217,7 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
         return (
           parsed.success &&
           parsed.data.model === run.agentId &&
-          parsed.data.input === run.admission.input &&
+          channelResponseInputsEqual(parsed.data.input, buildChannelResponseInput(run)) &&
           parsed.data.previous_response_id === previousResponse(run) &&
           input.request.headers['idempotency-key'] === `channel:${run.runId}`
         );

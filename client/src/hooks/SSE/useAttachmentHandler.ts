@@ -7,11 +7,24 @@ import type { QueryClient } from '@tanstack/react-query';
 import { invalidateRecentFiles } from '~/utils/files';
 import { handleMemoryArtifact } from '~/utils/memory';
 
-/** Keeps the app's file, memory and preview caches in step with a streamed attachment. */
-export function updateAttachmentCaches(queryClient: QueryClient, data: TAttachment): void {
+/**
+ * Keeps the app's file, memory and preview caches in step with a streamed attachment. A replayed
+ * one tells what the run did earlier, and the reader may have edited or deleted that file or
+ * memory since, so it leaves both lists as they are.
+ */
+export function updateAttachmentCaches(
+  queryClient: QueryClient,
+  data: TAttachment,
+  replayed = false,
+): void {
   const fileId = (data as Partial<TFile>).file_id;
   const fileData = data as TFile;
-  if (fileData?.file_id && fileData?.filepath && !fileData.filepath.includes('/api/files')) {
+  if (
+    !replayed &&
+    fileData?.file_id &&
+    fileData?.filepath &&
+    !fileData.filepath.includes('/api/files')
+  ) {
     queryClient.setQueryData([QueryKeys.files], (oldData: TFile[] | undefined) => {
       if (!oldData) {
         return [fileData];
@@ -27,7 +40,7 @@ export function updateAttachmentCaches(queryClient: QueryClient, data: TAttachme
     invalidateRecentFiles(queryClient);
   }
 
-  if (data.type === Tools.memory && data[Tools.memory]) {
+  if (!replayed && data.type === Tools.memory && data[Tools.memory]) {
     const memoryArtifact = data[Tools.memory];
     queryClient.setQueryData([QueryKeys.memories], (oldData: MemoriesResponse | undefined) => {
       if (!oldData) {
@@ -50,7 +63,8 @@ export function updateAttachmentCaches(queryClient: QueryClient, data: TAttachme
 /** The package's streamed attachment handler, with the app's caches kept in step. */
 export default function useAttachmentHandler(queryClient?: QueryClient): AttachmentHandler {
   const onAttachment = useCallback(
-    (data: TAttachment) => queryClient && updateAttachmentCaches(queryClient, data),
+    (data: TAttachment, replayed?: boolean) =>
+      queryClient && updateAttachmentCaches(queryClient, data, replayed),
     [queryClient],
   );
   return useStreamAttachments(onAttachment);

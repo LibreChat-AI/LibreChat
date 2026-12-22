@@ -148,4 +148,20 @@ describe('ActionsAuth', () => {
     );
     expect(screen.getByLabelText('com_ui_api_key')).toBeInTheDocument();
   });
+
+  it('renders Authentication as a semantic heading and avoids unassociated group labels', async () => {
+    const user = userEvent.setup();
+    renderActionsAuth();
+
+    expect(screen.getByRole('heading', { name: 'com_ui_authentication' })).toBeInTheDocument();
+    const trigger = screen.getByRole('button', { name: /com_ui_none/ });
+    expect(trigger).toHaveAccessibleDescription('com_ui_authentication');
+
+    await user.click(trigger);
+    await user.click(screen.getByRole('radio', { name: 'com_ui_api_key' }));
+
+    const authTypeGroup = screen.getByRole('radiogroup', { name: 'com_ui_auth_type' });
+    expect(authTypeGroup).toBeInTheDocument();
+    expect(document.querySelector('label#auth-type-label')).toBeNull();
+  });
 });

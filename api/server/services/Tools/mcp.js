@@ -4,10 +4,13 @@ const {
   getUserMCPAuthMap,
   getMissingCustomUserVars,
   loadMCPServerCatalogs: loadCatalogs,
+  getMCPConnectFailureReason,
   resolveMCPReinitializeConfig,
+  resolveMCPReinitializeResult,
   requiresEphemeralUserConnection,
   getMissingRuntimeBodyPlaceholderFields,
   isMCPInitializationError,
+  noteMCPLoadFailure,
   prepareMCPAuthorizationMutation,
   resolveMCPClientCapabilityProfile,
   recordScheduledMCPToolAuthFailure,
@@ -174,6 +177,8 @@ async function reinitMCPServer({
   /** @type {ReturnType<MCPConnection['fetchTools']> | null} */
   let tools = null;
   let oauthRequired = false;
+  let connectFailureReason = MCP_REINITIALIZE_FAILURE_REASONS.INITIALIZATION_FAILED;
+  let snapshot;
   let oauthUrl = null;
   let oauthExpiresAt;
   let ephemeralServer = false;
@@ -308,6 +313,8 @@ async function reinitMCPServer({
 
       logger.info('[MCP Reinitialize] Successfully established connection');
     } catch (err) {
+      // Noted before a credential failure ends the load, so a strict run can name the server.
+      noteMCPLoadFailure(requestScopedConnections, serverName, { error: err });
       if (isMCPInitializationError(err, signal)) {
         throw err;
       }
@@ -316,14 +323,13 @@ async function reinitMCPServer({
         `[MCP Reinitialize] OAuth state - oauthRequired: ${oauthRequired}, oauthUrl: ${oauthUrl ? 'present' : 'null'}`,
       );
 
-      const isOAuthError =
-        err.message?.includes('OAuth') ||
-        err.message?.includes('authentication') ||
-        err.message?.includes('401');
+      connectFailureReason = getMCPConnectFailureReason({
+        error: err,
+        serverConfig,
+        oauthRequired,
+      });
 
-      const isOAuthFlowInitiated = err.message === 'OAuth flow initiated - return early';
-
-      if (isOAuthError || oauthRequired || isOAuthFlowInitiated) {
+      if (connectFailureReason === MCP_REINITIALIZE_FAILURE_REASONS.OAUTH_REQUIRED) {
         logger.info('[MCP Reinitialize] OAuth required; attempting tool discovery without auth');
         oauthRequired = true;
 
@@ -369,7 +375,6 @@ async function reinitMCPServer({
     if (connection && !oauthRequired) {
       publicationGeneration =
         mcpManager.getToolPublicationGeneration(connection) ?? publicationGeneration;
-      let snapshot;
       if (typeof connection.fetchOrderedToolsSnapshot === 'function') {
         snapshot = await connection.fetchOrderedToolsSnapshot(undefined, signal);
       } else if (typeof connection.fetchToolsSnapshot === 'function') {
@@ -433,39 +438,18 @@ async function reinitMCPServer({
       hasOauthUrl: Boolean(oauthUrl),
     });
 
-    const getResponseMessage = () => {
-      if (oauthRequired && tools && tools.length > 0) {
-        return `MCP server '${serverName}' tools discovered, OAuth required for execution`;
-      }
-      if (oauthRequired) {
-        return `MCP server '${serverName}' ready for OAuth authentication`;
-      }
-      if (connection) {
-        return `MCP server '${serverName}' reinitialized successfully`;
-      }
-      return `Failed to reinitialize MCP server '${serverName}'`;
-    };
-
-    const success = Boolean(
-      (connection && !oauthRequired) || (oauthRequired && oauthUrl) || (tools && tools.length > 0),
-    );
-    let failureReason;
-    if (!success) {
-      failureReason = oauthRequired
-        ? MCP_REINITIALIZE_FAILURE_REASONS.OAUTH_REQUIRED
-        : MCP_REINITIALIZE_FAILURE_REASONS.INITIALIZATION_FAILED;
-    }
-    const result = {
-      availableTools,
-      success,
-      message: getResponseMessage(),
-      failureReason,
-      oauthRequired,
-      serverName,
-      oauthUrl,
-      oauthExpiresAt,
+    const result = resolveMCPReinitializeResult({
       tools,
-    };
+      snapshot,
+      oauthUrl,
+      serverName,
+      serverConfig,
+      oauthRequired,
+      availableTools,
+      oauthExpiresAt,
+      connectFailureReason,
+      connected: connection != null,
+    });
 
     logger.debug('[MCP Reinitialize] Response ready', {
       success: result.success,

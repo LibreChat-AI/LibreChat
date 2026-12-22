@@ -34,7 +34,7 @@ const MCPAdminSettings = ({ iconOnly = false }: { iconOnly?: boolean }) => {
       permissions={permissions}
       menuId="mcp-role-dropdown"
       mutation={mutation}
-      sharing="com_ui_mcp_servers_allow_share"
+      sharing
       iconOnly={iconOnly}
     />
   );

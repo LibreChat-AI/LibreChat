@@ -11,7 +11,7 @@ import type {
   TReasoningOverride,
   Agents,
 } from 'librechat-data-provider';
-import type { IUser, AppConfig, IConversation } from '@librechat/data-schemas';
+import type { IUser, AppConfig, UserRecord, IConversation } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { ResolvedChatProjectContext } from '../projects/context';
 import type { HistoryBranch } from '../messages/history';
@@ -42,7 +42,13 @@ export type RequestBody = {
   codeApprovalMode?: CodeApprovalMode;
   codeEnvironmentMode?: CodeEnvironmentMode;
   codeWorkspaces?: CodeWorkspaceSelection[];
+  /** On a resume: the pending action it decides, and the generation the browser saw it in. */
+  actionId?: string;
+  generationCreatedAt?: number;
 };
+
+/** The authenticated caller as plain data. A request's `user` document satisfies it. */
+export type RequestUser = UserRecord & { id: string };
 
 export type ServerRequest = Request<unknown, unknown, RequestBody> & {
   /** Untrusted browser correlation; never use this context for authorization. */

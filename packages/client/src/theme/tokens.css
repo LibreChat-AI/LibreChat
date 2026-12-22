@@ -369,6 +369,15 @@
   }
 }
 
+/* A trigger whose popup (menu, listbox, or popover dialog) is open. Scoped to
+ * elements declaring `aria-haspopup` (excluding `"false"`) so inline disclosures
+ * and sidebar collapse toggles with `aria-expanded="true"` stay unhighlighted. */
+@custom-variant popup-open {
+  &:where([aria-haspopup]:not([aria-haspopup='false'])):is([aria-expanded='true'], [data-state='open']) {
+    @slot;
+  }
+}
+
 /* A theme whose `destructiveStyle` is `soft` paints the `destructive` Button as a tint of the
  * destructive surface under the destructive ink, as Click UI's danger button does. Read, like the
  * disabled style, from the `--theme-destructive-style` property the nearest themed root carries. */

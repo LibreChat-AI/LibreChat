@@ -2,8 +2,11 @@ import { posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
+/** The index listing grows with every tracked file and is already near Node's 1 MiB default. */
+const maxBuffer = 64 * 1024 * 1024;
+
 export function unsafeSymlinks(cwd = process.cwd()) {
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+  const git = (...args) => execFileSync('git', args, { cwd, maxBuffer, encoding: 'utf8' });
   const links = new Map();
   // Read Git modes and blobs, including on checkouts with core.symlinks=false.
   for (const entry of git('ls-files', '--stage', '-z').split('\0')) {

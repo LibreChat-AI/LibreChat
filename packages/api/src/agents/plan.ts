@@ -1,7 +1,18 @@
 import type { TCheckpointerType } from 'librechat-data-provider';
 import type { AgentTriggerExpectedAction } from './triggers/types';
+import type { ChatTurnKind } from './chat/origin';
 
-export type AgentTurnOrigin = 'user' | 'subagent' | 'completion' | 'schedule' | 'event' | 'resume';
+/**
+ * What a turn is to the run's history, which decides how its state is loaded. A chat turn's is
+ * derived here from its `ChatTurnKind` (`agents/chat/origin.ts`), which says who sent the
+ * request: a queued turn is read as an `event`, and a turn that reports a subagent's result is
+ * a `completion`, named by its delivery. `resume` and `subagent` turns have no kind of their own.
+ */
+export type AgentTurnOrigin =
+  | Exclude<ChatTurnKind, 'queued'>
+  | 'subagent'
+  | 'completion'
+  | 'resume';
 
 export type AgentTurnContinuationStrategy = 'checkpoint' | 'history' | 'fresh';
 
@@ -25,9 +36,9 @@ export interface ResolveAgentTurnExecutionPlanInput {
   parentMessageId?: string;
   isNewConversation: boolean;
   isResume?: boolean;
-  isSchedule?: boolean;
   isSubagent?: boolean;
-  isEvent?: boolean;
+  /** Who sent the chat request the turn runs for. */
+  kind?: ChatTurnKind;
   event?: {
     type: string;
     binding?: AgentTurnBinding;
@@ -46,7 +57,7 @@ function resolveOrigin(input: ResolveAgentTurnExecutionPlanInput): AgentTurnOrig
   if (input.isResume === true) {
     return 'resume';
   }
-  if (input.isSchedule === true) {
+  if (input.kind === 'schedule') {
     return 'schedule';
   }
   if (input.event?.type === COMPLETION_EVENT_TYPE) {
@@ -55,10 +66,8 @@ function resolveOrigin(input: ResolveAgentTurnExecutionPlanInput): AgentTurnOrig
   if (input.isSubagent === true) {
     return 'subagent';
   }
-  if (input.isEvent === true || input.event != null) {
-    return 'event';
-  }
-  return 'user';
+  const triggered = input.kind != null && input.kind !== 'user';
+  return triggered || input.event != null ? 'event' : 'user';
 }
 
 /** Compiles already-loaded turn facts into one immutable state-loading decision. */

@@ -4,6 +4,7 @@ import {
   discordAskTurn,
   parseDiscordAskOptions,
 } from './ask';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 describe('fresh Discord agent conversations', () => {
   const key = Buffer.alloc(32, 1);
@@ -62,14 +63,25 @@ describe('Discord answer projection', () => {
     'publishes only the link for a pending %s',
     (detail) => {
       expect(discordAskAnswer(detail, continuation, 'input')).toEqual({
-        content: 'Needs your input in LibreChat: <' + continuation.href + '>',
+        content: 'Respond in LibreChat: <' + continuation.href + '>',
       });
     },
   );
-  it('escapes mentions and keeps a short answer in the original response', () => {
-    expect(discordAskAnswer('Hello @everyone', continuation, false)).toEqual({
-      content: 'Hello @\u200beveryone',
+  it('delivers a continuation when only the URL fits in the message', () => {
+    const url = new URL(continuation.href.padEnd(1966, 'a'));
+    expect(discordAskAnswer('', url, true)).toEqual({ content: '<' + url.href + '>' });
+
+    expect(discordAskAnswer('Done', url, true)).toEqual({ content: 'Done\n\n<' + url.href + '>' });
+
+    const full = new URL(continuation.href.padEnd(1998, 'a'));
+    expect(discordAskAnswer('details', full, true)).toEqual({
+      content: '<' + full.href + '>',
+      attachment: 'details',
     });
+  });
+  it('keeps code and addresses verbatim, since replies allow no mentions', () => {
+    const text = 'Write to `ops@example.com` or run `npm i @scope/pkg`';
+    expect(discordAskAnswer(text, continuation, false)).toEqual({ content: text });
   });
   it('compares the Markdown attachment size in UTF-8 bytes at the signed limit', () => {
     const text = '🌘'.repeat(1200);
@@ -77,7 +89,7 @@ describe('Discord answer projection', () => {
     expect(discordAskAnswer(text, continuation, false, bytes).attachment).toBe(text);
     const over = discordAskAnswer(text, continuation, false, bytes - 1);
     expect(over.attachment).toBeUndefined();
-    expect(over.content).toContain('Full answer in LibreChat: <' + continuation.href + '>');
+    expect(over.content).toContain('Read full answer in LibreChat: <' + continuation.href + '>');
     expect(over.content.length).toBeLessThanOrEqual(2000);
   });
   it('splits a long answer into a bounded preview and a complete attachment including at the cutoff', () => {
@@ -85,7 +97,9 @@ describe('Discord answer projection', () => {
     const result = discordAskAnswer(answer, continuation, true);
     expect(result.attachment).toBe(answer);
     expect(result.content.length).toBeLessThanOrEqual(2000);
-    expect(result.content).toContain('Continuing in LibreChat: <' + continuation.href + '>');
+    expect(result.content).toContain(
+      'Open the conversation in LibreChat: <' + continuation.href + '>',
+    );
     expect(result.content).not.toContain('�');
   });
 });
@@ -93,7 +107,7 @@ describe('Discord answer projection', () => {
 describe('Discord request-local memory policy', () => {
   it('requires a verified trigger and reapplies the opt-out on a trusted resumed job', () => {
     const req = {
-      _isAgentTrigger: false,
+      ...asTurn({ triggered: false }),
       user: { personalization: { memories: true } },
       body: { agentTrigger: { event: { type: 'discord.ask', source: { type: 'discord' } } } },
     };
@@ -109,7 +123,7 @@ describe('Discord request-local memory policy', () => {
     (visible) => {
       const user = { personalization: { memories: true } };
       const req = {
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         user,
         body: {
           public: visible,
@@ -131,7 +145,7 @@ describe('Discord request-local memory policy', () => {
         },
       };
       const untrusted = {
-        _isAgentTrigger: false,
+        ...asTurn({ triggered: false }),
         user: { personalization: { memories: true } },
         body: { [field]: { trigger: inherited } },
       };
@@ -140,7 +154,7 @@ describe('Discord request-local memory policy', () => {
 
       const user = { personalization: { memories: true } };
       const trusted = {
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         user,
         body: { [field]: { trigger: inherited } },
       };
@@ -149,7 +163,7 @@ describe('Discord request-local memory policy', () => {
       expect(user.personalization.memories).toBe(true);
 
       const unrelated = {
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         user: { personalization: { memories: true } },
         body: {
           [field]: {

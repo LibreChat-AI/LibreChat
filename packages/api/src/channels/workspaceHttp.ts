@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { configureSlackAppSchema } from 'librechat-data-provider';
-import { getTenantId, tenantStorage, TransactionUnavailableError } from '@librechat/data-schemas';
+import { getTenantId, tenantStorage } from '@librechat/data-schemas';
+import type { SlackWorkspace, SlackWorkspaceManifest } from 'librechat-data-provider';
 import type { SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
+import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
 import { setOAuthCsrfCookie, validateOAuthCsrf, validateOAuthSession } from '~/oauth/csrf';
-import { SLACK_WORKSPACE_CALLBACK_PATH, slackPublicURL } from './workspaces';
+import { buildSlackWorkspaceManifest } from './manifest';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 
@@ -25,6 +27,14 @@ const connectBody = z
   .strict();
 const pageQuery = z.object({ cursor: identifier.optional() }).strict();
 
+interface SlackWebhookSetup {
+  redirectUri: string;
+  eventsBaseUrl: string;
+  interactionsBaseUrl: string;
+  commandsBaseUrl?: string;
+  manifest?: SlackWorkspaceManifest;
+}
+
 export interface SlackWorkspaceHandlers {
   apps: RequestHandler;
   configureApp: RequestHandler;
@@ -41,17 +51,55 @@ export interface SlackWorkspaceHandlers {
   updateManagers: RequestHandler;
 }
 
+/** Names the scopes an active installation lacks, so an administrator knows to reconnect it. */
+function missing(
+  workspace: Pick<SlackWorkspace, 'status' | 'scopes'>,
+  nativeSessions: boolean,
+): Pick<SlackWorkspace, 'missingScopes'> {
+  if (workspace.status !== 'active') return {};
+  const missingScopes = missingSlackScopes(workspace.scopes, nativeSessions);
+  return missingScopes.length ? { missingScopes } : {};
+}
+
+/** The manifest for a registered app, whose Slack-assigned ID lets the webhook URLs be filled in. */
+function appManifest(
+  settings: { configured: boolean; nativeSessions: boolean; setup?: SlackWebhookSetup },
+  tenantId: string | undefined,
+  appId: string,
+): SlackWorkspaceManifest | undefined {
+  const { setup } = settings;
+  if (!settings.configured || !setup) return undefined;
+  try {
+    return buildSlackWorkspaceManifest({
+      redirectUri: setup.redirectUri,
+      nativeSessions: settings.nativeSessions,
+      tenantId: tenantId || '_',
+      appId,
+      eventsBaseUrl: setup.eventsBaseUrl,
+      interactionsBaseUrl: setup.interactionsBaseUrl,
+      commandsBaseUrl: setup.commandsBaseUrl,
+    });
+  } catch {
+    /* A deployment URL that is not public HTTPS yet leaves the app without a manifest. */
+    return undefined;
+  }
+}
+
 /** Browser routes additionally require JWT auth and same-origin protection on writes. */
 export function createSlackWorkspaceHandlers(deps: {
   service: SlackWorkspaceService;
   storage: SlackWorkspaceStorage;
   settings: () => Promise<{
     configured: boolean;
+    /** The gateway's setting, against which stored installations are checked for missing scopes. */
+    nativeSessions: boolean;
     pageSize: number;
     maxBotManagers: number;
-    setup?: { redirectUri: string; eventsBaseUrl: string; interactionsBaseUrl: string };
+    setup?: SlackWebhookSetup;
   }>;
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
+  /** Whether a channel gateway checked in recently; absent, the detail omits the check. */
+  gatewaySeen?: () => Promise<boolean>;
   clientBaseUrl: string;
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
 }): SlackWorkspaceHandlers {
@@ -75,12 +123,7 @@ export function createSlackWorkspaceHandlers(deps: {
         await action(req, res, principal);
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        res.status(503).json({
-          ok: false,
-          error: {
-            code: error instanceof TransactionUnavailableError ? error.code : 'unavailable',
-          },
-        });
+        res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
     };
 
@@ -191,10 +234,20 @@ export function createSlackWorkspaceHandlers(deps: {
         return;
       }
       const [settings, canManage] = await Promise.all([deps.settings(), deps.canManage(principal)]);
-      const apps = canManage
+      const stored = canManage
         ? await deps.storage.apps(page.data.cursor, settings.pageSize)
         : { apps: [] };
-      res.json({ configured: settings.configured, canManage, setup: settings.setup, ...apps });
+      const apps = stored.apps.map((app) => {
+        const manifest = appManifest(settings, principal.tenantId, app.appId);
+        return manifest ? { ...app, manifest } : app;
+      });
+      res.json({
+        configured: settings.configured,
+        canManage,
+        setup: settings.setup,
+        ...stored,
+        apps,
+      });
     }),
     configureApp: browser(async (req, res, principal) => {
       const input = configureBody.safeParse(req.body);
@@ -234,10 +287,11 @@ export function createSlackWorkspaceHandlers(deps: {
         res.sendStatus(400);
         return;
       }
-      const [workspace, settings, canManage] = await Promise.all([
+      const [workspace, settings, canManage, gatewaySeen] = await Promise.all([
         deps.storage.metadata(id.data, principal.id),
         deps.settings(),
         deps.canManage(principal),
+        deps.gatewaySeen?.(),
       ]);
       if (!workspace) {
         res.sendStatus(404);
@@ -246,7 +300,12 @@ export function createSlackWorkspaceHandlers(deps: {
       res.json({
         configured: settings.configured,
         canManage,
-        workspace: { ...workspace, canManageBot: canManage || workspace.canManageBot === true },
+        ...(settings.configured && gatewaySeen !== undefined ? { gatewaySeen } : {}),
+        workspace: {
+          ...workspace,
+          ...missing(workspace, settings.nativeSessions),
+          canManageBot: canManage || workspace.canManageBot === true,
+        },
       });
     }),
     list: browser(async (req, res, principal) => {
@@ -267,6 +326,7 @@ export function createSlackWorkspaceHandlers(deps: {
         ...workspaces,
         workspaces: workspaces.workspaces.map((workspace) => ({
           ...workspace,
+          ...missing(workspace, settings.nativeSessions),
           canManageBot: canManage || workspace.canManageBot === true,
         })),
       });
@@ -366,11 +426,7 @@ export function createSlackWorkspaceHandlers(deps: {
         res.redirect(landing('/oauth/success', { serverName: 'Slack', flow: flowId }));
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        fail(
-          error instanceof TransactionUnavailableError
-            ? 'slack_transactions_unavailable'
-            : undefined,
-        );
+        fail();
       }
     }) as RequestHandler,
   };
