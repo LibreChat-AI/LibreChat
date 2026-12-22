@@ -270,6 +270,34 @@ describe('mergeConfigOverrides', () => {
     }
   });
 
+  it('keeps private egress exemptions on deployment YAML across override layers', () => {
+    const allowedAddresses = ['internal.example:443'];
+    const alternate = ['other.example:443'];
+    const base = {
+      actions: { allowedAddresses },
+      endpoints: { allowedAddresses },
+      mcpSettings: { allowedAddresses },
+      ocr: { allowedAddresses },
+      speech: { tts: { allowedAddresses }, stt: { allowedAddresses } },
+      webSearch: { allowedAddresses },
+    } as AppConfig;
+    const overrides = {
+      actions: { allowedAddresses: alternate },
+      endpoints: { allowedAddresses: alternate },
+      mcpSettings: { allowedAddresses: alternate },
+      ocr: { allowedAddresses: alternate },
+      speech: { tts: { allowedAddresses: alternate }, stt: { allowedAddresses: alternate } },
+      webSearch: { allowedAddresses: alternate },
+    };
+    for (const principal of [BASE_CONFIG_PRINCIPAL_ID, 'role:ADMIN', 'user:untrusted']) {
+      const write = fakeConfig(overrides, 0, undefined, principal);
+      expect(mergeConfigOverrides(base, [write])).toMatchObject(base);
+      const deleted = fakeConfig({}, 0, Object.keys(overrides), principal);
+      expect(mergeConfigOverrides(base, [deleted])).toMatchObject(base);
+      expect(mergeConfigOverrides({} as AppConfig, [write])).not.toMatchObject(overrides);
+    }
+  });
+
   it('keeps the admin catalog model-list lifetime on librechat.yaml', () => {
     const base = { endpoints: { catalogModelsTtlMs: 600_000 } } as unknown as AppConfig;
     const read = (configs: IConfig[]) => mergeConfigOverrides(base, configs).endpoints;

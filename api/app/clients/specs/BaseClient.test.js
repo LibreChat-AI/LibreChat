@@ -5269,6 +5269,56 @@ describe('BaseClient', () => {
       expect(message.documents).toEqual([{ type: 'file' }]);
       expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [file], undefined);
     });
+
+    test('routes generated files through normal delivery-path resolution', async () => {
+      const png = {
+        user: 'user1',
+        file_id: 'gen-png',
+        filename: 'chart.png',
+        filepath: '/uploads/chart.png',
+        type: 'image/png',
+        bytes: 100,
+        source: 'local',
+        context: 'execute_code_snapshot',
+        llmDeliveryPath: 'provider',
+      };
+      const zip = {
+        user: 'user1',
+        file_id: 'gen-zip',
+        filename: 'bundle.zip',
+        filepath: '/uploads/bundle.zip',
+        type: 'application/zip',
+        bytes: 100,
+        source: 'local',
+        context: 'execute_code_snapshot',
+        llmDeliveryPath: 'none',
+      };
+      const pdf = {
+        user: 'user1',
+        file_id: 'gen-pdf',
+        filename: 'report.pdf',
+        filepath: '/uploads/report.pdf',
+        type: 'application/pdf',
+        bytes: 100,
+        source: 'local',
+        context: 'execute_code_snapshot',
+        llmDeliveryPath: 'provider',
+      };
+      const message = {};
+
+      await TestClient.processAttachments(message, [png, zip, pdf]);
+
+      expect(TestClient.addImageURLs).toHaveBeenCalledWith(message, [png], undefined);
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf], undefined);
+      expect(message.image_urls).toEqual(['encoded-image']);
+      expect(message.documents).toEqual([{ type: 'file' }]);
+
+      routeTo('none', ['application/pdf']);
+      TestClient.addDocuments.mockClear();
+      const overriddenMessage = {};
+      await TestClient.processAttachments(overriddenMessage, [pdf]);
+      expect(TestClient.addDocuments).not.toHaveBeenCalled();
+    });
   });
 });
 

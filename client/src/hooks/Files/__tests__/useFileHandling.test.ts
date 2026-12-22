@@ -24,6 +24,7 @@ type MockUploadMutationOptions = {
       llmDeliveryPath?: string;
       height?: number;
       width?: number;
+      warning?: string;
     },
     body: FormData,
   ) => void;
@@ -3197,6 +3198,73 @@ describe('useFileHandling', () => {
         await result.current.handleFiles([sheet]);
       });
       expect((mockMutate.mock.calls[0][0] as FormData).get('execute_code')).toBeNull();
+    });
+
+    it('surfaces upload extraction warnings via warning toast and stays silent when absent', async () => {
+      const useFileHandling = await loadHook();
+      const { result } = renderHook(() => useFileHandling());
+      const warningKey = 'com_ui_files_extraction_empty';
+      mockLocalize.mockImplementation((key: string, values?: Record<string, string>) =>
+        key === warningKey ? `No text in "${values?.[0]}"` : key,
+      );
+
+      try {
+        await act(async () => {
+          await result.current.handleFiles([
+            new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' }),
+            new File(['%PDF-1.4'], 'good.pdf', { type: 'application/pdf' }),
+          ]);
+        });
+
+        const scanBody = mockMutate.mock.calls[0][0] as FormData;
+        const goodBody = mockMutate.mock.calls[1][0] as FormData;
+
+        act(() => {
+          mockUploadOptions.onSuccess?.(
+            {
+              temp_file_id: goodBody.get('file_id') as string,
+              file_id: 'saved-good-id',
+              filepath: '/files/good.pdf',
+              type: 'application/pdf',
+              filename: 'good.pdf',
+              source: 'local',
+              embedded: false,
+              llmDeliveryPath: 'none',
+            },
+            goodBody,
+          );
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(mockShowToast).not.toHaveBeenCalled();
+
+        act(() => {
+          mockUploadOptions.onSuccess?.(
+            {
+              temp_file_id: scanBody.get('file_id') as string,
+              file_id: 'saved-scan-id',
+              filepath: '/files/scan.pdf',
+              type: 'application/pdf',
+              filename: 'scan.pdf',
+              source: 'local',
+              embedded: false,
+              llmDeliveryPath: 'none',
+              warning: warningKey,
+            },
+            scanBody,
+          );
+        });
+
+        await waitFor(() =>
+          expect(mockShowToast).toHaveBeenCalledWith({
+            message: 'No text in "scan.pdf"',
+            status: 'warning',
+            duration: Infinity,
+          }),
+        );
+      } finally {
+        mockLocalize.mockImplementation((key: string) => key);
+      }
     });
   });
 });

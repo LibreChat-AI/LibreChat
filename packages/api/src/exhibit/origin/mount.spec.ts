@@ -325,7 +325,7 @@ describe('createArtifactMount', () => {
       ['the artifact is deleted', () => db.tombstoneArtifact(made.artifact.artifactId)],
     ])('closes within half a minute once %s', async (_name, change) => {
       const { headers } = await get(app, made, 'files/index.html');
-      expect(headers['cache-control']).toBe('private, no-cache');
+      expect(headers['cache-control']).toBe('private, no-cache, no-transform');
       await inTenant(() => change(made.artifact.author.toString()));
       passTime();
       /** Also for a browser that has the file. */

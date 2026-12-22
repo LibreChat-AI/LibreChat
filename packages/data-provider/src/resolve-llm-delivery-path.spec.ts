@@ -189,9 +189,9 @@ describe('resolveDefaultLLMDeliveryPath', () => {
       'application/x-tar',
       'application/epub+zip',
       'application/vnd.apache.parquet',
-      /* No built-in parser handles presentations or drawings, so without OCR they would
-       * reach the same raw-bytes fallback. */
-      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      /* No built-in parser handles PowerPoint templates, OpenDocument presentations or
+       * drawings, so without OCR they would reach the same raw-bytes fallback. */
+      'application/vnd.openxmlformats-officedocument.presentationml.template',
       'application/vnd.oasis.opendocument.presentation',
       'application/vnd.oasis.opendocument.graphics',
       /* Legacy DOC is absent from documentParserMimeTypes, so it has no parser either. */
@@ -209,6 +209,7 @@ describe('resolveDefaultLLMDeliveryPath', () => {
       'application/vnd.oasis.opendocument.text',
       'application/vnd.oasis.opendocument.spreadsheet',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       'application/vnd.ms-excel',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       /* XLSB regression test: uses the shared excelMimeTypes pattern rather than
@@ -753,9 +754,9 @@ describe('canToolResourceConsume', () => {
   });
 
   it('accepts a presentation for file search, which RAG handles', () => {
-    /* The chooser offers file search for pptx from the retrieval set, so refusing it
-     * here rejects the destination the user was just given. The extraction set omits
-     * presentations because the document parser cannot read them, which is a different
+    /* The chooser offers file search for pptx and potx from the retrieval set, so refusing
+     * one here rejects the destination the user was just given. The extraction set omits
+     * templates because the document parser cannot read them, which is a different
      * question from what the vector service can index. */
     expect(
       canToolResourceConsume(
@@ -1008,6 +1009,20 @@ describe('resolveTurnLLMDeliveryPath', () => {
     expect(
       resolveTurnLLMDeliveryPath({ file: routedCsv, consumers: noReader, endpointConfig }),
     ).toBe('text');
+  });
+
+  it('does not fall back to text when stored text is an HTML preview', () => {
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file: {
+          ...routedCsv,
+          text: '<!DOCTYPE html><html><title>Preview</title></html>',
+          textFormat: 'html',
+        },
+        consumers: noReader,
+        endpointConfig,
+      }),
+    ).toBe('none');
   });
 
   it('keeps the tool route on an endpoint that has not enabled the fallback', () => {

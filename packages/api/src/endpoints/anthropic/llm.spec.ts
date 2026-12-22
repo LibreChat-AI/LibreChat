@@ -1434,6 +1434,46 @@ describe('getLLMConfig', () => {
         expect(result.llmConfig.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
       });
 
+      describe.each(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5.6'])(
+        '%s',
+        (model) => {
+          it.each([false, { type: 'between_tools' }, { type: 'disabled' }])(
+            'sends adaptive thinking when the stored setting is %j',
+            (thinking) => {
+              const { llmConfig } = getLLMConfig('test-key', {
+                modelOptions: {
+                  model,
+                  thinking: thinking as unknown as boolean,
+                  effort: AnthropicEffort.max,
+                  temperature: 0.7,
+                  topP: 0.9,
+                  topK: 40,
+                },
+              });
+              const Anthropic = getChatModelClass(Providers.ANTHROPIC);
+              const payload = new Anthropic(llmConfig).invocationParams();
+
+              expect(payload.model).toBe(model);
+              expect(payload.max_tokens).toBe(128000);
+              expect(payload.thinking).toEqual({
+                type: 'adaptive',
+                display: 'summarized',
+                block_binding: { prefix_mismatch_behavior: 'drop_block' },
+              });
+              expect(payload.output_config).toEqual({ effort: AnthropicEffort.max });
+              expect(payload.temperature).toBeUndefined();
+              expect(payload.top_p).toBeUndefined();
+              expect(payload.top_k).toBeUndefined();
+            },
+          );
+
+          it('leaves effort to the provider default when none is chosen', () => {
+            const { llmConfig } = getLLMConfig('test-key', { modelOptions: { model } });
+            expect(llmConfig.outputConfig).toBeUndefined();
+          });
+        },
+      );
+
       describe('Sonnet 5.5', () => {
         const SONNET_55_IDS = ['claude-sonnet-5-5', 'claude-sonnet-5.5'];
 
@@ -2610,7 +2650,9 @@ describe('assistant prefill', () => {
   it.each([
     'claude-haiku-5-5',
     'claude-sonnet-5-5',
+    'claude-sonnet-5-6',
     'claude-opus-5-5',
+    'claude-opus-5-6',
     'claude-fable-5-1',
     'claude-fable-5-2',
     'claude-mythos-5-2',

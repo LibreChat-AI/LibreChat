@@ -189,6 +189,49 @@ describe('createOriginHandler', () => {
     expect(deps.loadContent).toHaveBeenCalledTimes(1);
   });
 
+  describe('what a proxy may do', () => {
+    const { artifactId, version: number, tenantId } = grant;
+    const shared = { artifactId, version: number, tenantId };
+    const grants: [string, ViewGrant][] = [
+      ['a person', grant],
+      ['a public link', { ...shared, linkId: 'link_1', revision: 1, newest: true }],
+      ['a shared chat', { ...shared, shareId: 'share_1' }],
+    ];
+    const PAGE = 'private, no-cache, no-transform';
+
+    it.each(grants)('forbids changes to every page, for %s', async (_who, asked) => {
+      const { app, path } = setup();
+      const read = setup({ loadVersion: async () => ({ ...version, kind: 'document' }) });
+      const pages = [
+        await get(app, path('view', asked)),
+        await get(app, path('files/index.html', asked)),
+        await get(read.app, read.path('view', asked)),
+        await get(read.app, read.path('reader', asked)),
+      ];
+      for (const { status, headers } of pages) {
+        expect(status).toBe(200);
+        expect(headers['content-type']).toMatch(/^text\/html/);
+        expect(headers['cache-control']).toBe(PAGE);
+      }
+      const { etag } = pages[1].headers;
+      const again = await get(app, path('files/index.html', asked)).set('If-None-Match', etag);
+      expect(again.status).toBe(304);
+      expect(again.headers['cache-control']).toBe(PAGE);
+    });
+
+    it.each(grants)('leaves everything else as it was, for %s', async (_who, asked) => {
+      const { app, path } = setup();
+      for (const file of ['data/t%C3%A4ble%201.json', 'run.bin', 'parts/view']) {
+        const { status, headers } = await get(app, path(`files/${file}`, asked));
+        expect(status).toBe(200);
+        expect(headers['cache-control']).toBe('private, no-cache');
+      }
+      const missing = await get(app, path('files/nope.html', asked));
+      expect(missing.status).toBe(404);
+      expect(missing.headers['cache-control']).toBe('no-store');
+    });
+  });
+
   it('is 404 for another artifact, version or tenant, and for unknown files', async () => {
     const { app, path } = setup();
     const paths = [

@@ -934,6 +934,7 @@ actions:
     - 'google.com'
     # - 'http://10.225.26.25:7894'  # Internal IP with protocol/port (uncomment if needed)
   # `allowedAddresses` is an SSRF exemption list, NOT a strict whitelist.
+  # Set these exemptions in librechat.yaml. Tenant, role, and user overrides do not apply.
   # Hostname/IP + port pairs listed here bypass the default-deny block for that
   # one private/loopback/link-local service. Public domains continue to work
   # normally — listing private targets here does not restrict access to anything else.
@@ -1786,6 +1787,8 @@ endpoints:
   #     #   - "claude-fable-5-2"
   #     #   - "claude-fable-5-1"
   #     #   - "claude-fable-5"
+  #     #   - "claude-opus-5-6"
+  #     #   - "claude-sonnet-5-6"
   #     #   - "claude-opus-5-5"
   #     #   - "claude-opus-5"
   #     #   - "claude-opus-4-8"
@@ -1805,6 +1808,10 @@ endpoints:
   #         deploymentName: claude-fable-5-1
   #       claude-fable-5:
   #         deploymentName: claude-fable-5
+  #       claude-opus-5.6:
+  #         deploymentName: claude-opus-5-6
+  #       claude-sonnet-5.6:
+  #         deploymentName: claude-sonnet-5-6
   #       claude-opus-5.5:
   #         deploymentName: claude-opus-5-5
   #       claude-opus-5:

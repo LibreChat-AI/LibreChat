@@ -93,6 +93,23 @@ export class FileProvisionOutcomeUnknownError extends FileProvisionPersistenceEr
   }
 }
 
+/** HTTP answers that mean the service turned the request down before storing anything. */
+export function isStorageRefusalStatus(status: unknown): boolean {
+  switch (status) {
+    case 400:
+    case 401:
+    case 403:
+    case 404:
+    case 413:
+    case 415:
+    case 422:
+    case 429:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Only explicit denials establish that storage did not accept the operation. */
 export function isDefinitiveFileStorageFailure(error: unknown): boolean {
   let current = error;
@@ -125,21 +142,7 @@ export function isDefinitiveFileStorageFailure(error: unknown): boolean {
     } else {
       hasStatus = false;
     }
-    if (hasStatus) {
-      switch (status) {
-        case 400:
-        case 401:
-        case 403:
-        case 404:
-        case 413:
-        case 415:
-        case 422:
-        case 429:
-          return true;
-        default:
-          return false;
-      }
-    }
+    if (hasStatus) return isStorageRefusalStatus(status);
     if ('code' in current) {
       switch (current.code) {
         case 'EACCES':

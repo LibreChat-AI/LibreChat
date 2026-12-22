@@ -372,6 +372,37 @@ export class ApprovalLifecycle {
   }
 
   /**
+   * True once the owner that paused this run has let go of it. A review can be answered as soon
+   * as its pause is saved, which is before the owner closes its last writes and records its
+   * drain, so an answer given in between waits for that record. The wait covers one lease: by
+   * then an owner that died has lost the pause, and one that is still running keeps it.
+   */
+  private async waitForDrain(job: SerializableJobData, provider: string): Promise<boolean> {
+    const { streamId, createdAt, pendingActionId, providerLeasePolicy: lease } = job;
+    const revoke = async () =>
+      (await this.store.revokeExpiredPausedLease?.(streamId, createdAt, provider)) === true;
+    if (await revoke()) return true;
+    const wait = Math.min(
+      (lease?.ttlMs ?? 0) + (lease?.graceMs ?? 0),
+      PAUSE_PERSISTENCE_TIMEOUT_MS,
+    );
+    const deadline = performance.now() + wait;
+    for (let left = wait; left > 0; left = deadline - performance.now()) {
+      await delay(Math.min(25, left));
+      const current = await this.store.getJob(streamId);
+      if (
+        current?.status !== 'requires_action' ||
+        current.createdAt !== createdAt ||
+        current.pendingActionId !== pendingActionId ||
+        current.providerExecutionId !== provider
+      )
+        return false;
+      if (current.providerDrained === true) return true;
+    }
+    return revoke();
+  }
+
+  /**
    * The pending review record, or `null` when the job isn't awaiting review.
    * A past-`expiresAt` record reads as `null` (lazy expiry) so a stale prompt
    * is never surfaced to a UI or fed to a resume.
@@ -471,14 +502,7 @@ export class ApprovalLifecycle {
       epoch = (job.providerWriteEpoch ?? generationWriteEpoch(job.createdAt)) + 1;
       if (!Number.isSafeInteger(epoch) || epoch >= generationWriteEpoch(job.createdAt + 1))
         return false;
-      if (
-        job.providerDrained !== true &&
-        !(await this.store.revokeExpiredPausedLease?.(
-          streamId,
-          job.createdAt,
-          job.providerExecutionId,
-        ))
-      )
+      if (job.providerDrained !== true && !(await this.waitForDrain(job, job.providerExecutionId)))
         return false;
       if (!(await this.callbacks.revokePausedWrites?.(job, epoch))) return false;
     }

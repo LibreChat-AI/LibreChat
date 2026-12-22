@@ -172,6 +172,7 @@ export interface ChatRunDeps
         | 'signal'
         | 'payload'
         | 'skillNames'
+        | 'resolvedSkills'
         | 'accessibleSkillIds'
         | 'skillAuthoringAvailable'
         | 'executionProfiles'
@@ -648,11 +649,20 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     userId: user.id,
     conversationId,
   });
+  /** Skills this turn loads itself leave no `skill` call in the history, so they are named here.
+   *  A compaction submits no user turn and loads none. */
+  const freshSkills = [
+    ...(primaryConfig.manualSkillPrimes ?? []),
+    ...(primaryConfig.alwaysApplySkillPrimes ?? []),
+  ].map(({ _id, ...skill }) => ({ ...skill, id: _id.toString() }));
+  const freshSkillNames =
+    scope.body?.compact === true ? undefined : freshSkills.map((skill) => skill.name);
   const primeInvokedSkills: PreparedChatRun['primeInvokedSkills'] = skillsCapabilityEnabled
-    ? (payload, skillNames) =>
+    ? (payload, skillNames = freshSkillNames) =>
         skills.prime({
           payload,
           skillNames,
+          resolvedSkills: freshSkills,
           signal,
           accessibleSkillIds,
           skillAuthoringAvailable: primaryConfig.skillAuthoringAvailable,

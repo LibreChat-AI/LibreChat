@@ -47,6 +47,7 @@ jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({}),
 }));
 jest.mock('@librechat/api', () => ({
+  isEnabled: jest.requireActual('@librechat/api').isEnabled,
   createSamlRelayBinding: jest.requireActual('@librechat/api').createSamlRelayBinding,
   withSamlRequestCorrelation: jest.requireActual('@librechat/api').withSamlRequestCorrelation,
   createSamlRequestStore: () => ({ cacheProvider: {}, accept: mockAccept }),
@@ -92,6 +93,7 @@ jest.mock('~/config/paths', () => ({
 
 const fs = require('fs');
 const path = require('path');
+const { inflateRawSync } = require('zlib');
 const fetch = require('node-fetch');
 const { Strategy: SamlStrategy } = require('@node-saml/passport-saml');
 const { FileSources } = require('librechat-data-provider');
@@ -330,6 +332,7 @@ u7wlOSk+oFzDIO/UILIA
     delete process.env.SAML_NAME_CLAIM;
     delete process.env.SAML_NAME_ID_FORMAT;
     delete process.env.SAML_IDP_ISSUER;
+    delete process.env.SAML_DISABLE_REQUESTED_AUTHN_CONTEXT;
 
     resizeAvatar.mockResolvedValue(Buffer.from('safe avatar'));
 
@@ -800,6 +803,33 @@ u7wlOSk+oFzDIO/UILIA
       );
     }
   });
+
+  it.each([
+    [undefined, true],
+    ['false', true],
+    ['true', false],
+  ])(
+    'with SAML_DISABLE_REQUESTED_AUTHN_CONTEXT=%s, sign-in requests carry an authn context: %s',
+    async (value, requested) => {
+      if (value !== undefined) {
+        process.env.SAML_DISABLE_REQUESTED_AUTHN_CONTEXT = value;
+      }
+      await setupSaml();
+
+      const { SAML } = jest.requireActual('@node-saml/passport-saml');
+      const strategies = SamlStrategy.mock.calls.slice(-2);
+      expect(strategies).toHaveLength(2);
+      for (const [options] of strategies) {
+        const saml = new SAML({ ...options, cacheProvider: { saveAsync: async () => null } });
+        const url = new URL(await saml.getAuthorizeUrlAsync('', undefined, {}));
+        const request = inflateRawSync(
+          Buffer.from(url.searchParams.get('SAMLRequest'), 'base64'),
+        ).toString();
+        expect(request).toContain('AuthnRequest');
+        expect(request.includes('RequestedAuthnContext')).toBe(requested);
+      }
+    },
+  );
 
   it('should refuse to configure a transient NameID format', async () => {
     const { logger } = require('@librechat/data-schemas');

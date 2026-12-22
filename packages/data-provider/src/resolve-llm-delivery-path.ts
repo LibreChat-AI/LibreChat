@@ -108,10 +108,12 @@ const TEXT_RECOVERABLE_MIME_TYPES: RegExp[] = [
   /^audio\//,
   /^application\/(json|javascript|xml|sql|yaml|x-yaml|csv|typescript|x-sh|vnd\.coffeescript)$/,
   /^application\/pdf$/,
-  /* Only the formats the built-in document parser handles. Presentations and graphics
-   * are absent from documentParserMimeTypes, so on a deployment without OCR they would
-   * fall through to the permissive text matcher and be decoded as ZIP bytes. */
+  /* Only the formats the built-in document parser handles. PowerPoint templates and
+   * OpenDocument presentations and graphics are absent from documentParserMimeTypes, so on
+   * a deployment without OCR they would fall through to the permissive text matcher and be
+   * decoded as ZIP bytes. */
   /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document$/,
+  /^application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation$/,
   /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet)$/,
   /* All Excel-like MIME types, including XLSM and XLSB, kept in sync with file-config.ts by
    * importing the shared pattern instead of hand-duplicating the alternation (the
@@ -558,6 +560,8 @@ export interface TurnDeliveryFile {
   type?: string;
   source?: string | null;
   text?: string | null;
+  /** Preview markup stored for generated office/CSV files uses `'html'`, not model context. */
+  textFormat?: 'html' | 'text' | null;
   /** Stored as an upload-time inference, so any string may be read back. */
   llmDeliveryPath?: string | null;
   /** Whether a vector store holds this file, which is what lets file search serve it.
@@ -579,6 +583,13 @@ export interface TurnDeliveryFile {
 
 const isLLMDeliveryPath = (value: unknown): value is TDefaultLLMDeliveryPath =>
   value === 'provider' || value === 'text' || value === 'none';
+
+/** Whether a record holds extracted plain text safe for model context (excluding HTML previews). */
+export function hasModelReadableText(
+  file: Pick<TurnDeliveryFile, 'text' | 'textFormat'> | null | undefined,
+): boolean {
+  return typeof file?.text === 'string' && file.text.length > 0 && file.textFormat !== 'html';
+}
 
 /** Whether a record's stored route was inferred at upload, so each turn resolves it again. */
 export function hasInferredLLMDeliveryPath(file: TurnDeliveryFile): boolean {
@@ -617,7 +628,7 @@ export function resolveTurnLLMDeliveryPath(
   const codeInterpreterEnabled =
     consumers?.executeCode === true && file.source !== FileSources.text;
   const path = resolveUploadLLMDeliveryPath({ mimeType, ...routing, codeInterpreterEnabled });
-  const hasFallbackText = typeof file.text === 'string' && file.text.length > 0;
+  const hasFallbackText = hasModelReadableText(file);
   if (
     path === 'none' &&
     endpointConfig?.textFallbackWithoutTools === true &&

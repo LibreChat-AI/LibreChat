@@ -15,8 +15,9 @@ type SpanAttributes = Parameters<
 >[0];
 
 const AUTH_ROUTE = /\/(?:login|register|forgot-password|reset-password|verify|oauth)(?:\/|$)/i;
+/** rrweb records the address of a frame it cannot read as `rr_src`, exactly as the page wrote it. */
 const URL_ATTRIBUTE =
-  /^(?:data-)?(?:href|src|url|uri|action|formaction|poster|cite|background|data|xlink:href)$/i;
+  /^(?:data-|rr_)?(?:href|src|url|uri|action|formaction|poster|cite|background|data|xlink:href)$/i;
 /** An artifact's address holds a signed token in its path, and whoever has it can read the artifact. */
 const ARTIFACT_TOKEN = /\/exhibit\/[\w-]+\.[\w-]{43}(?=\/|$)/;
 /** The id in the address of an artifact's public link is the link's secret. */
@@ -210,10 +211,15 @@ function sanitizeNodes(root: SnapshotNode): void {
     if (!node) continue;
     if ('attributes' in node) sanitizeAttributes(node.attributes);
     if ('childNodes' in node) pending.push(...node.childNodes);
-    if (node.type === 3 && node.isStyle) {
+    // The recorder does not mark which text is CSS. Page text is masked before it gets here.
+    if (node.type === 3) {
       node.textContent = sanitizeUrlReferences(node.textContent);
     }
   }
+}
+
+function sanitizeRules(rules: { rule: string }[] = []): void {
+  for (const entry of rules) entry.rule = sanitizeUrlReferences(entry.rule);
 }
 
 /** Runs inside rrweb before its event is serialized, chunked or queued by the recorder. */
@@ -243,10 +249,14 @@ export function sanitizeReplayEvent(event: ReplayEvent, pathname: string): Repla
       if (text.value != null) text.value = sanitizeUrlReferences(text.value);
     }
   } else if (event.type === 3 && event.data.source === 8) {
-    for (const addition of event.data.adds ?? [])
-      addition.rule = sanitizeUrlReferences(addition.rule);
+    const { adds, replace, replaceSync } = event.data;
+    sanitizeRules(adds);
+    if (replace != null) event.data.replace = sanitizeUrlReferences(replace);
+    if (replaceSync != null) event.data.replaceSync = sanitizeUrlReferences(replaceSync);
   } else if (event.type === 3 && event.data.source === 13 && event.data.set?.value != null) {
     event.data.set.value = sanitizeUrlReferences(event.data.set.value);
+  } else if (event.type === 3 && event.data.source === 15) {
+    for (const style of event.data.styles ?? []) sanitizeRules(style.rules);
   }
   return event;
 }

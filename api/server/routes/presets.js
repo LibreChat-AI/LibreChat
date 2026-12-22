@@ -5,6 +5,7 @@ const {
   reportLocatorTraversalFailure,
   createContentFilter,
   extractPresetContent,
+  getSafeErrorMetadata,
   projectStoredPresets,
 } = require('@librechat/api');
 const { getPresets, savePreset, deletePresets } = require('~/models');
@@ -33,7 +34,7 @@ router.post('/', configMiddleware, filterPresetContent, async (req, res) => {
     const preset = await savePreset(req.user.id, update);
     res.status(201).json(preset);
   } catch (error) {
-    logger.error('[/presets] error saving preset', error);
+    logger.error('[/presets] error saving preset', getSafeErrorMetadata(error));
     res.status(500).send('There was an error when saving the preset');
   }
 });

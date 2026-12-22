@@ -19,3 +19,11 @@ export {
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './agentFavorites';
 export type { AgentFavoriteBackfillResult } from './agentFavorites';
+export { CodeUploadRecoveryError, recoverStuckCodeUploads } from './codeUploads';
+export type {
+  CodeUploadClassification,
+  CodeUploadRecoveryOptions,
+  CodeUploadRecoveryResult,
+  CodeUploadRecoveryTenantSummary,
+  StuckCodeUploadRecord,
+} from './codeUploads';
