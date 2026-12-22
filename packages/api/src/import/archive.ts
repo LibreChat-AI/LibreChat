@@ -18,7 +18,7 @@ function checkSize(bytes: number, limit: number) {
 }
 
 /** Limit JSON structure before allocating the object graph or traversing message trees. */
-function parse(bytes: Buffer, limits: ConversationImportLimits): unknown {
+export function parse(bytes: Buffer, limits: ConversationImportLimits): unknown {
   let quoted = false;
   let depth = 0;
   let nodes = 0;
@@ -49,11 +49,11 @@ function parse(bytes: Buffer, limits: ConversationImportLimits): unknown {
   }
 }
 
-async function read(stream: Readable, limit: number, signal: AbortSignal) {
+export async function read(stream: Readable, limit: number, signal?: AbortSignal): Promise<Buffer> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     size += chunk.length;
     checkSize(size, limit);
     chunks.push(chunk);
