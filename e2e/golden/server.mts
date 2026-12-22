@@ -51,6 +51,8 @@ export interface Setup {
   replicated?: boolean;
   /** Run events and state in Redis, as behind more than one server, and not in memory. */
   redis?: boolean;
+  /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
+  stable?: boolean;
   /** How long a run waits for an approval. */
   approvalSeconds?: number;
   /**
