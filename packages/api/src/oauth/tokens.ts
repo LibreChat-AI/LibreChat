@@ -10,26 +10,7 @@ import {
 import { getSafeErrorMetadata, outboundRequestBudget, DEFAULT_OUTBOUND_TIMEOUTS_MS } from '~/utils';
 import { validateActionOAuthEndpoint } from './validation';
 import { decryptSensitiveValue } from '~/actions/crypto';
-import { createSSRFSafeAgents } from '~/auth';
-
-const actionOAuthAgents = createSSRFSafeAgents(null, null, { blockLiteralHosts: true });
-const actionOAuthAgentsByAddress = new Map<string, ReturnType<typeof createSSRFSafeAgents>>();
-
-function getActionOAuthAgents(allowedAddresses?: string[] | null) {
-  if (!Array.isArray(allowedAddresses) || allowedAddresses.length === 0) {
-    return actionOAuthAgents;
-  }
-
-  const cacheKey = allowedAddresses.join('\n');
-  const cachedAgents = actionOAuthAgentsByAddress.get(cacheKey);
-  if (cachedAgents) {
-    return cachedAgents;
-  }
-
-  const agents = createSSRFSafeAgents(allowedAddresses, null, { blockLiteralHosts: true });
-  actionOAuthAgentsByAddress.set(cacheKey, agents);
-  return agents;
-}
+import { getActionTransport } from '~/actions/transport';
 
 export function createHandleOAuthToken({
   findToken,
@@ -228,7 +209,7 @@ export async function refreshAccessToken(
       url: client_url,
       headers,
       maxRedirects: 0,
-      httpsAgent: getActionOAuthAgents(allowedAddresses).httpsAgent,
+      ...getActionTransport(client_url, allowedAddresses),
       data: params.toString(),
       ...outboundRequestBudget(timeout, 'actionsMs'),
     });
@@ -339,7 +320,7 @@ export async function getAccessToken(
       url: client_url,
       headers,
       maxRedirects: 0,
-      httpsAgent: getActionOAuthAgents(allowedAddresses).httpsAgent,
+      ...getActionTransport(client_url, allowedAddresses),
       data: params.toString(),
       ...outboundRequestBudget(timeout, 'actionsMs'),
     });

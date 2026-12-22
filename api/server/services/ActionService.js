@@ -13,7 +13,7 @@ const {
   getOAuthCallbackUrl,
   refreshAccessToken,
   GenerationJobManager,
-  createSSRFSafeAgents,
+  getActionTransport,
   encryptSensitiveValue,
   decryptSensitiveValue,
   validateActionOAuthMetadata,
@@ -157,8 +157,8 @@ async function createActionTool({
   maxResponseBytes,
   timeoutMs,
 }) {
-  const ssrfAgents = useSSRFProtection
-    ? createSSRFSafeAgents(allowedAddresses, null, { blockLiteralHosts: true })
+  const transport = useSSRFProtection
+    ? getActionTransport(requestBuilder.domain, allowedAddresses)
     : undefined;
   /** @type {(toolInput: Object | string, config: GraphRunnableConfig) => Promise<unknown>} */
   const _call = async (toolInput, config) => {
@@ -384,7 +384,7 @@ async function createActionTool({
 
       const response = await preparedExecutor.execute({
         maxResponseBytes,
-        ...ssrfAgents,
+        ...transport,
         timeout: timeoutMs,
         signal: config?.signal,
       });
