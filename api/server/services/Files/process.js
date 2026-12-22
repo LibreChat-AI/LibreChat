@@ -64,6 +64,7 @@ const {
   failUnresolvedFile,
   isLeader,
   isShutdownInProgress,
+  prepareGeneratedImage,
 } = require('@librechat/api');
 const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
@@ -1294,15 +1295,19 @@ async function saveBase64Image(
 ) {
   const retentionExpiryPromise = getRetentionExpiry(req);
   const appConfig = req.config;
-  const effectiveResolution = resolution ?? appConfig.fileConfig?.imageGeneration ?? 'high';
   const file_id = _file_id ?? v4();
   const { buffer: inputBuffer, type: declaredType } = base64ToBuffer(url);
 
-  const image = await resizeImageBuffer(inputBuffer, effectiveResolution, endpoint);
+  const image = await prepareGeneratedImage(inputBuffer, {
+    setting: resolution ?? appConfig?.fileConfig?.imageGeneration,
+    endpoint,
+    resize: resizeImageBuffer,
+  });
   /** Sharp re-encodes what it resizes, so the bytes being saved are not necessarily in the
-   * format the data URL declared — an SVG arrives here and is rasterized to PNG. The record has
-   * to describe the bytes, because `file.type` is handed to providers verbatim as `media_type`
-   * (Anthropic), `inlineData.mimeType` (Google), and the `data:` prefix (OpenAI). */
+   * format the data URL declared: an SVG arrives here and is rasterized to PNG. Kept bytes may
+   * be mislabeled by their producer too. The record has to describe the bytes, because
+   * `file.type` is handed to providers verbatim as `media_type` (Anthropic), `inlineData.mimeType`
+   * (Google), and the `data:` prefix (OpenAI). */
   const type = image.type ?? declaredType;
   const { filename, key } = generatedImageNames(file_id, _filename, mime.getExtension(type));
   const source = getFileStrategy(appConfig, { isImage: true });
