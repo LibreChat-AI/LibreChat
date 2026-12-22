@@ -134,6 +134,8 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/mistral/auth'),
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/code'),
+    prepareGeneratedImage: jest.fn(),
+    prepareUploadedImageBuffer: jest.fn(async (image) => image),
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),

@@ -284,6 +284,7 @@ const loadTools = async ({
     processFileURL: options.processFileURL,
     returnMetadata: options.returnMetadata,
     uploadImageBuffer: options.uploadImageBuffer,
+    readRemoteFileBuffer: options.readRemoteFileBuffer,
   };
 
   const timeoutOptions = { timeouts: options.req?.config?.timeouts };

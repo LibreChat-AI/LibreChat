@@ -1052,6 +1052,7 @@ function createToolEndCallback({
               filename,
               endpoint: metadata.provider,
               context: FileContext.image_generation,
+              toolName: output.name,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;
@@ -1447,6 +1448,7 @@ function createResponsesToolEndCallback({
               filename,
               endpoint: metadata.provider,
               context: FileContext.image_generation,
+              toolName: output.name,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;
