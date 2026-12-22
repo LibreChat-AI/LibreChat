@@ -269,19 +269,25 @@ describe('error text', () => {
       'persisted with only its code',
       text({ code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE }),
     ],
-  ])('localizes an unextracted spreadsheet refusal %s without an upstream headline', (_case, failure) => {
-    draw(
-      <ErrorText text={failure} message={{ endpoint: EModelEndpoint.agents, model: 'agent_1' }} />,
-    );
+  ])(
+    'localizes an unextracted spreadsheet refusal %s without an upstream headline',
+    (_case, failure) => {
+      draw(
+        <ErrorText
+          text={failure}
+          message={{ endpoint: EModelEndpoint.agents, model: 'agent_1' }}
+        />,
+      );
 
-    expect(
-      screen.getByText(
-        'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/did not report a reason/)).not.toBeInTheDocument();
-  });
+      expect(
+        screen.getByText(
+          'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/did not report a reason/)).not.toBeInTheDocument();
+    },
+  );
 
   it('treats a payload typed with an inherited name as unexplained, not as a card', () => {
     draw(<ErrorText text={text({ type: 'constructor' })} />);
