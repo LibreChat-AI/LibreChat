@@ -9,11 +9,13 @@ import '~/Providers/MessagePartsHostContext';
 const mockBindMCPOAuth = jest.fn();
 let mockServerNames: string[] = [];
 let mockIconMap = new Map<string, string>();
+let mockTitleMap = new Map<string, string>();
 
 jest.mock('~/hooks/MCP', () => ({
   ...jest.requireActual('~/hooks/MCP'),
   useMCPServerNames: () => mockServerNames,
   useMCPIconMap: () => mockIconMap,
+  useMCPTitleMap: () => mockTitleMap,
 }));
 
 jest.mock('librechat-data-provider', () => {
@@ -44,6 +46,7 @@ describe('app tool call host', () => {
     mockBindMCPOAuth.mockReset();
     mockServerNames = [];
     mockIconMap = new Map();
+    mockTitleMap = new Map();
     mockBindMCPOAuth.mockResolvedValue({ success: true });
   });
 
@@ -102,10 +105,11 @@ describe('app tool call host', () => {
 
     mockServerNames = ['clickhouse'];
     mockIconMap = new Map([['clickhouse', '/icon.svg']]);
+    mockTitleMap = new Map([['clickhouse', 'ClickHouse Cloud']]);
     rerender(card());
 
     await waitFor(() => expect(document.querySelector('img[src="/icon.svg"]')).not.toBeNull());
-    const after = screen.getByRole('button', { name: /sign-in to/i });
+    const after = screen.getByRole('button', { name: 'Sign-in to ClickHouse Cloud' });
     expect(after).not.toBeDisabled();
     expect(after).not.toHaveAttribute('aria-busy', 'true');
     expect(mockBindMCPOAuth).toHaveBeenCalledTimes(1);

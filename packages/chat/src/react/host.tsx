@@ -140,6 +140,8 @@ export type ToolCallChrome = {
   mcpServerNames: readonly string[];
   /** Icon URL for an MCP server, when the catalog has one. */
   mcpIconUrl: (serverName: string) => string | undefined;
+  /** Display name (title) for an MCP server, when the catalog has one. */
+  mcpServerTitle?: (serverName: string) => string | undefined;
   bindMCPOAuth: (serverName: string) => Promise<unknown>;
   bindActionOAuth: (actionId: string) => Promise<unknown>;
   /** Opens a URL in a new tab. Called synchronously inside the sign-in click. */

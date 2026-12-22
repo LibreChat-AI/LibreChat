@@ -17,6 +17,8 @@ interface McpOAuthDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   serverName: string;
+  /** Human-readable server title, falling back to `serverName` when unset or blank. */
+  displayName?: string;
   oauthUrl: string;
   /** The MCP server's icon, shown beside the title when the server provides one. */
   iconUrl?: string;
@@ -33,6 +35,7 @@ export default function McpOAuthDialog({
   open,
   onOpenChange,
   serverName,
+  displayName,
   oauthUrl,
   iconUrl,
 }: McpOAuthDialogProps) {
@@ -41,6 +44,7 @@ export default function McpOAuthDialog({
   const [showQR, setShowQR] = useState(false);
   const [iconError, setIconError] = useState(false);
   const copyUrl = useCopyToClipboard({ text: oauthUrl });
+  const serverLabel = displayName?.trim() || serverName;
 
   if (!oauthUrl) {
     return null;
@@ -65,7 +69,7 @@ export default function McpOAuthDialog({
             </span>
           )}
           <OGDialogTitle className="text-base leading-6 font-semibold">
-            {localize('com_nav_mcp_connect_server', { 0: serverName })}
+            {localize('com_nav_mcp_connect_server', { 0: serverLabel })}
           </OGDialogTitle>
         </div>
         <OGDialogDescription className="text-sm">
@@ -153,7 +157,7 @@ export default function McpOAuthDialog({
                  click() carries no user activation in WebKit and reaches Electron shells as a
                  window-open request nothing may handle. See #18252. */}
               <a href={oauthUrl} target="_blank" rel="noopener noreferrer">
-                {localize('com_ui_continue_oauth')}
+                {localize('com_ui_sign_in_to_domain', { 0: serverLabel })}
                 <ExternalLink className="size-theme-icon shrink-0" aria-hidden="true" />
               </a>
             </Button>
