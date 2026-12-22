@@ -51,7 +51,6 @@ import { setups } from './setups';
 import Webhooks from './Webhooks';
 import Detail from './Detail';
 import { cn } from '~/utils';
-import './langfuse.css';
 
 type Key =
   | IntegrationDialog

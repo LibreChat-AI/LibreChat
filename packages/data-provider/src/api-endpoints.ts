@@ -27,6 +27,101 @@ if (BASE_URL && BASE_URL.endsWith('/')) {
 }
 
 export const apiBaseUrl = () => BASE_URL;
+
+/** Page paths owned by the router. Only the connections page lives under `/settings`. */
+const APP_PAGE_PATHS = [
+  'a',
+  'agents',
+  'automations',
+  'background-sign-in',
+  'c',
+  'channels',
+  'code',
+  'd',
+  'events',
+  'forgot-password',
+  'insights',
+  'login',
+  'oauth',
+  'projects',
+  'prompts',
+  'register',
+  'reset-password',
+  'responses',
+  'search',
+  'settings/connections',
+  'share',
+  'skills',
+  'verify',
+  'workspace',
+];
+
+const APP_PAGE_PATH_PATTERN = new RegExp(`^/(?:${APP_PAGE_PATHS.join('|')})(?:[/?#]|$)`, 'i');
+
+/** Whether a root-relative path is one of the client router's pages (`/c/new`, `/login`, ...). */
+export function isAppPagePath(path: string): boolean {
+  return APP_PAGE_PATH_PATTERN.test(path);
+}
+
+const APP_SERVED_ROOT_PATTERN =
+  /^\/(?:api|images|assets|fonts|oauth|health|livez|metrics)(?:[/?#]|$)/i;
+
+const isAppOwnedPath = (path: string): boolean =>
+  APP_SERVED_ROOT_PATTERN.test(path) || APP_PAGE_PATH_PATTERN.test(path);
+
+/**
+ * Makes a URL the app serves itself loadable under a subdirectory deployment.
+ *
+ * `<base href>` only applies to relative URLs; a root-relative one such as a stored
+ * `/images/<user>/<file>` path, `/api/...` or `/c/<id>` is requested against the origin
+ * root and 404s when the app lives at `/<base>`. Those get the base prefix. Absolute,
+ * protocol-relative, `data:`/`blob:`, relative and already-prefixed URLs are returned
+ * unchanged. Callers must know that any root-relative path belongs to LibreChat.
+ */
+export function resolveAppUrl<T extends string | null | undefined>(
+  url: T,
+  baseUrl?: string,
+): T extends string ? string : T;
+export function resolveAppUrl(
+  url: string | null | undefined,
+  baseUrl = BASE_URL,
+): string | null | undefined {
+  if (!baseUrl || !url || url[0] !== '/' || url[1] === '/' || url[1] === '\\') {
+    return url;
+  }
+  let origin = '';
+  let prefix = baseUrl.replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(baseUrl)) {
+    try {
+      const parsed = new URL(baseUrl);
+      origin = parsed.origin;
+      prefix = parsed.pathname.replace(/\/+$/, '');
+    } catch {
+      return url;
+    }
+  }
+  if (!prefix) {
+    return origin ? `${origin}${url}` : url;
+  }
+  const rest = url.slice(prefix.length);
+  if (url.startsWith(prefix) && (rest === '' || '/?#'.includes(rest[0]))) {
+    const servedCollision = APP_SERVED_ROOT_PATTERN.test(prefix);
+    const pageCollision = !servedCollision && APP_PAGE_PATH_PATTERN.test(prefix);
+    const alreadyPrefixed =
+      (!servedCollision && !pageCollision) ||
+      (servedCollision
+        ? rest === '' ||
+          rest === '/' ||
+          rest[0] === '?' ||
+          rest[0] === '#' ||
+          APP_SERVED_ROOT_PATTERN.test(rest)
+        : isAppOwnedPath(rest));
+    if (alreadyPrefixed) {
+      return origin ? `${origin}${url}` : url;
+    }
+  }
+  return `${origin}${prefix}${url}`;
+}
 const handoff = () => `${BASE_URL}/api/agents/session-handoff`;
 export const handoffProposals = () => `${handoff()}/proposals`;
 export const handoffConfirmations = () => `${handoff()}/confirmations`;
@@ -592,10 +687,14 @@ export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
 /** Resolve only server-authored, backend-relative code output download routes. */
+const CODE_OUTPUT_DOWNLOAD_RE =
+  /^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/;
+
 export function codeOutputDownload(target: string, base: string): string | undefined {
   const prefix = new URL(base || '/', 'https://relative.invalid').pathname.replace(/\/+$/, '');
-  const path = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : target;
-  if (!/^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/.test(path)) {
+  const stripped = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : '';
+  const path = CODE_OUTPUT_DOWNLOAD_RE.test(stripped) ? stripped : target;
+  if (!CODE_OUTPUT_DOWNLOAD_RE.test(path)) {
     return undefined;
   }
   return `${base}${path}`;

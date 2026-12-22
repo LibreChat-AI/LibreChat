@@ -96,6 +96,8 @@ export {
   loginPage,
   registerPage,
   apiBaseUrl,
+  resolveAppUrl,
+  isAppPagePath,
   chatResume,
   fixedScheduleStream,
   fixedScheduleRunStream,

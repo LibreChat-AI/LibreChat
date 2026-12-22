@@ -41,6 +41,7 @@ export {
   resolveSandboxLink,
   stripSandboxScheme,
   toAbsoluteFilePath,
+  toAbsoluteLinkPath,
   attachmentRenderKey,
   findAttachmentByPath,
   buildAttachmentsByName,

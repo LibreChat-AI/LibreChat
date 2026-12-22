@@ -11,6 +11,7 @@ jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
     ...actual,
+    apiBaseUrl: () => '/prefix',
     dataService: {
       ...actual.dataService,
       getFileDownload: jest.fn(),
@@ -329,6 +330,17 @@ describe('File library DataTable', () => {
 
     expect(screen.getByRole('textbox', { name: 'com_files_filter' })).toHaveValue('doc');
     expect(screen.queryAllByRole('menu', { hidden: true })).toHaveLength(0);
+  });
+
+  it.each(['', '/prefix'])('offers downloads for code outputs stored under "%s"', async (base) => {
+    const user = userEvent.setup();
+    const [file] = makeFiles(1);
+    file.source = FileSources.execute_code;
+    file.filepath = `${base}/api/files/code/download/session-2/file-2?execution_profile=stateful`;
+    renderTable({ data: [file], total: 1 });
+
+    await user.click(screen.getByRole('button', { name: /com_files_action_for.*Document 000/ }));
+    expect(await screen.findByRole('menuitem', { name: 'com_ui_download' })).toBeVisible();
   });
 
   it('defers download queries until a row menu opens and runs download when clicked', async () => {
