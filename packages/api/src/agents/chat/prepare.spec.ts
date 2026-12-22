@@ -10,6 +10,7 @@ import type { RequestBody } from '~/types/http';
 import type { TurnScope } from '~/agents/scope';
 import { endMCPLoad, PreflightError, noteMCPLoadFailure } from '~/agents/authority/readiness';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
+import { resolveAlwaysApplySkills, resolveManualSkills } from '~/agents/skills';
 import { primeInvokedSkillsForProfiles } from '~/agents/skillFiles';
 import { makeRunFiles, makeStore } from './__tests__/helpers/host';
 import { createCodeApiUploadRegistry } from '~/utils/code';
@@ -403,17 +404,26 @@ describe('skills a chat turn loads itself', () => {
       bytes: 5,
       author,
     });
-    return { _id: skill._id as Types.ObjectId, name, body: skill.body as string };
+    return skill._id as Types.ObjectId;
   }
 
-  type Skill = Awaited<ReturnType<typeof makeSkill>>;
-
-  /** Prepares a turn whose agent resolved these skills. Storage and the code service are fakes. */
-  async function prepare(primes: { manual?: Skill[]; always?: Skill[] }, body: RequestBody = {}) {
+  /** Prepares a turn that picks `names` with `$`. Storage and the code service are fakes. */
+  async function prepare(names: string[], body: RequestBody = {}) {
     const { run, deps, scope } = setup();
     Object.assign(scope.body as RequestBody, body);
     const ids = (await mongoose.models.Skill.find().lean()).map((skill) => skill._id);
     const db = createMethods(mongoose);
+    const access = { accessibleSkillIds: ids, userId: user.id, defaultActiveOnShare: true };
+    const manual = await resolveManualSkills({
+      ...access,
+      names,
+      getSkillByName: db.getSkillByName,
+    });
+    const always = await resolveAlwaysApplySkills({
+      ...access,
+      listAlwaysApplySkills: db.listAlwaysApplySkills,
+    });
+    const lookup = jest.fn(db.getSkillByName);
     const upload = jest.fn(
       async ({ id, files }: { id: string; files: { filename: string }[] }) => ({
         storage_session_id: `session-${id}`,
@@ -428,7 +438,7 @@ describe('skills a chat turn loads itself', () => {
           typeof primeInvokedSkillsForProfiles
         >[0]['req'],
         uploadRegistry: createCodeApiUploadRegistry(),
-        getSkillByName: db.getSkillByName,
+        getSkillByName: lookup,
         listSkillFiles: db.listSkillFiles,
         getStrategyFunctions: () => ({
           getDownloadStream: async () => Readable.from(Buffer.from('print')),
@@ -438,23 +448,24 @@ describe('skills a chat turn loads itself', () => {
     deps.initializeAgent = jest.fn(async ({ agent }) => ({
       ...makeConfig(agent),
       codeEnvAvailable: true,
-      manualSkillPrimes: primes.manual,
-      alwaysApplySkillPrimes: primes.always,
+      manualSkillPrimes: manual,
+      alwaysApplySkillPrimes: always,
     }));
     const prepared = await prepareChatRun(run, deps);
-    return { upload, prime: prepared.primeInvokedSkills };
+    return { upload, lookup, prime: prepared.primeInvokedSkills };
   }
 
   const uploadedIds = (upload: jest.Mock) => upload.mock.calls.map(([{ id }]) => id).sort();
 
   it('uploads the bundled files of manual and always-apply skills without a skill call', async () => {
     const manual = await makeSkill('manual-skill');
-    const always = await makeSkill('always-skill');
-    const { upload, prime } = await prepare({ manual: [manual], always: [always] });
+    const always = await makeSkill('always-skill', { alwaysApply: true });
+    const { upload, lookup, prime } = await prepare(['manual-skill']);
 
     const primed = await prime?.([{ role: 'user', content: 'Run it' }]);
 
-    expect(uploadedIds(upload)).toEqual([String(manual._id), String(always._id)].sort());
+    expect(uploadedIds(upload)).toEqual([String(manual), String(always)].sort());
+    expect(lookup).not.toHaveBeenCalled();
     const files = primed?.initialSessions?.get('execute_code')?.files ?? [];
     expect(files.map((file) => file.name).sort()).toEqual([
       'skills/always-skill/scripts/run.py',
@@ -465,16 +476,16 @@ describe('skills a chat turn loads itself', () => {
   it('uploads the files of the skill it resolved when a newer one has the same name', async () => {
     const chosen = await makeSkill('shared-name');
     await makeSkill('shared-name', { author: new Types.ObjectId(), userInvocable: false });
-    const { upload, prime } = await prepare({ manual: [chosen] });
+    const { upload, prime } = await prepare(['shared-name']);
 
     await prime?.([{ role: 'user', content: 'Run it' }]);
 
-    expect(uploadedIds(upload)).toEqual([String(chosen._id)]);
+    expect(uploadedIds(upload)).toEqual([String(chosen)]);
   });
 
   it('uploads nothing when a compaction summarizes the branch', async () => {
-    const always = await makeSkill('always-skill');
-    const { upload, prime } = await prepare({ always: [always] }, { compact: true });
+    await makeSkill('always-skill', { alwaysApply: true });
+    const { upload, prime } = await prepare([], { compact: true });
 
     await prime?.([{ role: 'user', content: 'Run it' }]);
 

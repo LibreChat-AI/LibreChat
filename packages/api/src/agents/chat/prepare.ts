@@ -654,7 +654,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   const freshSkills = [
     ...(primaryConfig.manualSkillPrimes ?? []),
     ...(primaryConfig.alwaysApplySkillPrimes ?? []),
-  ];
+  ].map(({ _id, ...skill }) => ({ ...skill, id: _id.toString() }));
   const freshSkillNames =
     scope.body?.compact === true ? undefined : freshSkills.map((skill) => skill.name);
   const primeInvokedSkills: PreparedChatRun['primeInvokedSkills'] = skillsCapabilityEnabled

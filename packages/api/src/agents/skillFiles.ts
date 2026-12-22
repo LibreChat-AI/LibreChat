@@ -10,7 +10,7 @@ import {
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
 import type { SkillLearningMode } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
-import type { ResolvedManualSkill, SkillInstructionLocation } from './skills';
+import type { SkillInstructionLocation } from './skills';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import {
@@ -708,6 +708,20 @@ async function executePrimeSkillFiles(
   }
 }
 
+/** A skill the current turn already loaded, as plain data. */
+export interface TurnSkill {
+  id: string;
+  name: string;
+  body: string;
+  /** Absent, like `fileCount`, when the listing the skill came from does not say. */
+  version?: number;
+  fileCount?: number;
+  frontmatter?: Record<string, unknown>;
+  source?: string;
+  author?: string;
+  learning?: SkillLearningMode;
+}
+
 export interface PrimeInvokedSkillsDeps {
   req: ServerRequest;
   uploadRegistry: PrimeSkillFilesParams['uploadRegistry'];
@@ -717,9 +731,9 @@ export interface PrimeInvokedSkillsDeps {
   payload?: Array<Partial<{ role: string; content: unknown }>>;
   /** Explicit durable names used by a validated event-actor preflight. */
   skillNames?: readonly string[];
-  /** Skills this turn already resolved. A name among them loads that record, so its files match
-   *  the instructions even when a newer skill has the same name. */
-  resolvedSkills?: readonly Pick<ResolvedManualSkill, '_id' | 'name'>[];
+  /** Skills this turn already loaded. A name among them uses that record without a second read,
+   *  so its files match the instructions even when a newer skill has the same name. */
+  resolvedSkills?: readonly TurnSkill[];
   accessibleSkillIds: Types.ObjectId[];
   /** `execute_code` capability flag for the run. When false, the batch-upload
    *  path is skipped entirely — skill bodies still reconstruct for history
@@ -798,18 +812,22 @@ export async function primeInvokedSkills(
   }
 
   const skills = new Map<string, string>();
-  const accessible = new Set(deps.accessibleSkillIds.map(String));
-  const resolvedIds = new Map<string, Types.ObjectId>();
-  for (const { _id, name } of deps.resolvedSkills ?? []) {
-    if (!resolvedIds.has(name) && accessible.has(_id.toString())) {
-      resolvedIds.set(name, _id);
+  const accessible = new Map(deps.accessibleSkillIds.map((id) => [id.toString(), id]));
+  const loaded = new Map<string, TurnSkill>();
+  for (const skill of deps.resolvedSkills ?? []) {
+    if (!loaded.has(skill.name) && accessible.has(skill.id)) {
+      loaded.set(skill.name, skill);
     }
   }
 
-  // Phase 1: Resolve all skills in parallel (DB lookups)
+  // Phase 1: Resolve all skills in parallel (DB lookups, except for those already loaded)
   const resolveResults = await Promise.allSettled(
     Array.from(invokedSkills).map(async (skillName) => {
-      const id = resolvedIds.get(skillName);
+      const known = loaded.get(skillName);
+      if (known?.version != null && known.fileCount != null) {
+        return { ...known, _id: known.id, version: known.version, fileCount: known.fileCount };
+      }
+      const id = known && accessible.get(known.id);
       const skill = await deps.getSkillByName(skillName, id ? [id] : deps.accessibleSkillIds);
       return skill ?? undefined;
     }),
@@ -819,7 +837,7 @@ export async function primeInvokedSkills(
     body: string;
     name: string;
     frontmatter?: Record<string, unknown>;
-    _id: Types.ObjectId;
+    _id: Types.ObjectId | string;
     version: number;
     fileCount: number;
   }> = [];

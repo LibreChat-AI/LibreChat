@@ -1226,6 +1226,7 @@ export interface ResolveManualSkillsParams {
     version?: number;
     author: Types.ObjectId | string;
     deployment?: boolean;
+    fileCount?: number;
     /** Structured SKILL.md metadata retained for model-bound policy checks. */
     frontmatter?: Record<string, unknown>;
     /**
@@ -1277,6 +1278,8 @@ export interface ResolvedSkillPrime {
   body: string;
   /** Monotonic Skill revision used by checkpoint compatibility. */
   version?: number;
+  /** Bundled files the skill has. Absent when the listing it came from does not say. */
+  fileCount?: number;
   /** Structured SKILL.md metadata retained for model-bound policy checks. */
   frontmatter?: Record<string, unknown>;
   /**
@@ -1422,6 +1425,7 @@ export async function resolveManualSkills(
           name: skill.name,
           body: skill.body,
           version: skill.version,
+          fileCount: skill.fileCount,
           frontmatter: skill.frontmatter,
           source: skill.source,
           author: skill.author.toString(),
@@ -1464,6 +1468,7 @@ export interface ResolveAlwaysApplySkillsParams {
       frontmatter?: Record<string, unknown>;
       allowedTools?: string[];
       version?: number;
+      fileCount?: number;
       deployment?: boolean;
       source?: SkillSource;
       /** The author's learning mode; absent means the admin default. */
@@ -1592,6 +1597,7 @@ export async function resolveAlwaysApplySkills(
         name: skill.name,
         body: skill.body,
         version: skill.version,
+        fileCount: skill.fileCount,
         frontmatter: skill.frontmatter,
         source: skill.source,
         author: skill.author.toString(),
