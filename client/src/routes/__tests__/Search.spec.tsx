@@ -1,6 +1,6 @@
 import React from 'react';
 import { useRecoilValue } from 'recoil';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { useMessagesInfiniteQuery } from '~/data-provider';
 import Search from '../Search';
 
@@ -62,20 +62,8 @@ jest.mock('@librechat/client', () => ({
       {description != null && <p>{description}</p>}
     </div>
   ),
-  RetryableError: ({
-    title,
-    labels,
-    onRetry,
-  }: {
-    title: string;
-    labels: { retry: string };
-    onRetry: () => void;
-  }) => (
-    <div role="alert">
-      <p>{title}</p>
-      <button onClick={onRetry}>{labels.retry}</button>
-    </div>
-  ),
+  RetryableError:
+    jest.requireActual<typeof import('@librechat/client')>('@librechat/client').RetryableError,
   useToastContext: () => ({ showToast: jest.fn() }),
   useRemScale: () => 1,
 }));
@@ -126,17 +114,34 @@ const queryResult = (over: Record<string, unknown> = {}) => ({
 describe('Search route', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it('says a failed search failed and runs it again on Retry', () => {
-    const refetch = jest.fn().mockResolvedValue(undefined);
+  it('says a failed search failed and holds Retry while it runs again', async () => {
+    let settle = () => {};
+    const refetch = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        }),
+    );
     mockUseRecoilValue.mockReturnValue(searchState());
-    mockUseQuery.mockReturnValue(queryResult({ data: undefined, isError: true, refetch }));
+    /** An empty page loaded earlier keeps the query in error while it refetches. */
+    mockUseQuery.mockReturnValue(
+      queryResult({ data: { pages: [{ messages: [] }] }, isError: true, refetch }),
+    );
     render(<Search />);
 
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_search_error');
     expect(screen.queryByText('com_ui_nothing_found')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    const busy = screen.getByRole('button', { name: /com_agents_error_retrying/ });
+    expect(busy).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(busy);
     expect(refetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => settle());
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).not.toHaveAttribute(
+      'aria-disabled',
+    );
   });
 
   it('keeps the earlier results when the next search fails', () => {

@@ -352,7 +352,7 @@ export default function Search() {
           icon={TriangleAlert}
           title={localize('com_ui_search_error')}
           onRetry={retry}
-          isRetrying={!isError}
+          isRetrying={retrying}
           /** The request has already been repeated by the time this shows. */
           autoRetry={false}
           labels={{
