@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { EImageOutputType, FileSources, MemoryScope } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { TurnContextHolder } from '../turnContext/prepare';
@@ -24,8 +25,9 @@ const remembering: AppConfig = { ...base, memory: { personalize: true } };
 function setup({
   config = remembering,
   use = true,
+  search,
   ...rest
-}: Partial<Input['req']> & { use?: boolean } = {}) {
+}: Partial<Input['req']> & { use?: boolean; search?: Input['search'] } = {}) {
   const getRoleByName = jest.fn().mockResolvedValue({ permissions: { MEMORIES: { USE: use } } });
   const getFormattedMemories = jest.fn(async () => ({
     withKeys: 'note: green',
@@ -35,12 +37,45 @@ function setup({
   const apply = createResumeContext({
     req: { user, config, ...rest },
     primary: agent,
+    conversationId: 'conversation-1',
     mcpManager: {} as MCPManager,
     getRoleByName,
     getFormattedMemories,
     getUserMemories: jest.fn(async () => []),
+    search,
   });
   return { agent, apply, getRoleByName, getFormattedMemories };
+}
+
+type Search = NonNullable<Input['search']>;
+type SearchFile = Search['files'][number];
+
+const paint: SearchFile = { file_id: 'paint', filename: 'paint.txt', embedded: true };
+const earlier: SearchFile = { file_id: 'earlier', filename: 'earlier.txt', embedded: true };
+
+/** The files of a chat without a saved agent, and what was searched for in which of them. */
+function searching(input: Partial<Search> = {}) {
+  const asked: { query: string; files: string[] }[] = [];
+  const search: Search = {
+    turn: { endpoint: 'openAI', resendFiles: true },
+    files: [paint],
+    earlier: [],
+    messages: [
+      { messageId: 'question', text: 'Which colour?' },
+      { messageId: 'reply', text: 'Paused' },
+    ],
+    messageId: 'question',
+    createHandlers: (_req, query) => {
+      const files: string[] = [];
+      asked.push({ query, files });
+      return {
+        processFile: async (file) => void files.push(file.file_id),
+        createContext: async () => `Found in ${files.join(' and ')}`,
+      };
+    },
+    ...input,
+  };
+  return { asked, search };
 }
 
 describe('createResumeContext', () => {
@@ -76,6 +111,106 @@ describe('createResumeContext', () => {
     };
     const { agent, apply } = setup({ config: { ...remembering, filters: { memories: { pii } } } });
     await expect(apply(agent)).rejects.toMatchObject({ name: 'ContentFilterError' });
+  });
+
+  it('gives each agent the text found in the files again, searched for once', async () => {
+    const { asked, search } = searching({ earlier: [earlier] });
+    const { agent, apply } = setup({ config: base, search });
+    const second = { id: 'second', instructions: 'Helper.', additional_instructions: '' };
+    await Promise.all([apply(agent, 'File text'), apply(second)]);
+    expect(agent.additional_instructions).toContain('Found in earlier and paint');
+    expect(agent.additional_instructions).toContain('File text');
+    expect(second.additional_instructions).toBe('Found in earlier and paint');
+    expect(asked).toEqual([{ query: 'Which colour?', files: ['earlier', 'paint'] }]);
+  });
+
+  it.each<[string, Partial<Search>, string[]]>([
+    [
+      'earlier files that are not sent again',
+      { earlier: [earlier], turn: { endpoint: 'openAI', resendFiles: false } },
+      ['paint'],
+    ],
+    [
+      'earlier files the conversation leaves out',
+      { earlier: [earlier], turn: { endpoint: 'openAI', excludedFiles: ['earlier'] } },
+      ['paint'],
+    ],
+    ['files that were not indexed', { files: [paint, { ...earlier, embedded: false }] }, ['paint']],
+  ])('does not search %s', async (_label, input, files) => {
+    const { asked, search } = searching(input);
+    const { agent, apply } = setup({ config: base, search });
+    await apply(agent);
+    expect(asked).toEqual([{ query: 'Which colour?', files }]);
+  });
+
+  it.each<[string, Partial<Search>]>([
+    ['for a saved agent, which has its own file search', { turn: { endpoint: 'agents' } }],
+    ['when no file is left to read', { files: [] }],
+  ])('searches nothing %s', async (_label, input) => {
+    const { asked, search } = searching(input);
+    const { agent, apply } = setup({ config: base, search });
+    await apply(agent);
+    expect(agent.additional_instructions).toBeUndefined();
+    expect(asked).toEqual([]);
+  });
+
+  it('goes on without the text when the search fails', async () => {
+    const { search } = searching({
+      earlier: [paint],
+      createHandlers: () => ({
+        processFile: async () => undefined,
+        createContext: () => Promise.reject(new Error('search is down')),
+      }),
+    });
+    const log = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    const { agent, apply } = setup({ config: base, search });
+    await apply(agent, 'File text');
+    expect(agent.additional_instructions).toBe('File text');
+    expect(log).toHaveBeenCalledTimes(1);
+    const [, fields] = log.mock.calls[0] as unknown[];
+    expect(fields).toMatchObject({ conversationId: 'conversation-1', files: 1 });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/Which colour|paint/);
+    log.mockRestore();
+  });
+
+  it('refuses the run when the content filter does not allow the text found', async () => {
+    const pii = {
+      starterPatterns: [],
+      customPatterns: [{ id: 'paint', label: 'paint', regex: 'Found in paint' }],
+    };
+    const { search } = searching();
+    const { agent, apply } = setup({
+      config: { ...base, filters: { files: { pii: { ...pii, fields: ['content'] } } } },
+      search,
+    });
+    await expect(apply(agent)).rejects.toMatchObject({ name: 'ContentFilterError' });
+  });
+
+  it('leaves the text to the sent message with a pinned turn context, except for other agents', async () => {
+    const { asked, search } = searching();
+    const primary = { id: 'first', instructions: 'Be brief.', additional_instructions: '' };
+    const helper = { id: 'helper', instructions: 'Help.', additional_instructions: '' };
+    const apply = createResumeContext({
+      req: { user, config: base },
+      primary,
+      conversationAgents: new Set([primary]),
+      resumedTurnContext: Promise.resolve({
+        agent: primary,
+        block: 'Anchored.',
+        memoryBlock: '',
+        memoryTexts: [],
+      }),
+      mcpManager: {} as MCPManager,
+      getRoleByName: jest.fn(),
+      getFormattedMemories: jest.fn(),
+      getUserMemories: jest.fn(async () => []),
+      search,
+    });
+    await apply(primary);
+    expect(asked).toEqual([]);
+    expect(JSON.stringify(primary)).not.toContain('Found in');
+    await apply(helper);
+    expect(helper.additional_instructions).toContain('Found in paint');
   });
 
   it('uses the pinned turn context for primary and memory-sharing handoff targets without loading live memories', async () => {

@@ -5059,11 +5059,15 @@ class AgentClient extends BaseClient {
         ...resumeContentProjection.resolvedFiles,
       ];
       const checkpointFileIds = collectFileIds(resumeContentProjection.checkpointFiles);
+      const modelBoundRequestFiles = AgentClient.prototype.getModelBoundAttachmentsForEndpoint.call(
+        this,
+        requestFiles,
+      );
       const resumeSharedFiles = [
         ...resumeContentProjection.checkpointFiles.filter(isModelBoundAttachmentFile),
-        ...AgentClient.prototype.getModelBoundAttachmentsForEndpoint
-          .call(this, requestFiles)
-          .filter((file) => !file?.file_id || !checkpointFileIds.has(file.file_id)),
+        ...modelBoundRequestFiles.filter(
+          (file) => !file?.file_id || !checkpointFileIds.has(file.file_id),
+        ),
       ];
       this.turnSteerAttachmentHistory = undefined;
       this.turnHistoricalAttachmentIds = collectTurnHistoricalIds({
@@ -5101,6 +5105,18 @@ class AgentClient extends BaseClient {
         getFormattedMemories: db.getFormattedMemories,
         getConvoContextAnchor: db.getConvoContextAnchor,
         getMessages: db.getMessages,
+        search: {
+          turn: this.options,
+          files: AgentClient.prototype.getProcessableAttachmentsForEndpoint.call(
+            this,
+            requestFiles,
+            modelBoundRequestFiles,
+          ),
+          earlier: resumeSharedFiles,
+          messages: storedMessages,
+          messageId: this.parentMessageId,
+          createHandlers: createContextHandlers,
+        },
         target: this,
       });
       const [resumeScopedContext] = await Promise.all([
