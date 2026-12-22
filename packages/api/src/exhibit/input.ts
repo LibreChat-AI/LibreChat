@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isUtf8 } from 'node:buffer';
-import { isArtifactCursor } from '@librechat/data-schemas';
+import { ARTIFACT_TITLE_MAX_LENGTH, isArtifactCursor } from '@librechat/data-schemas';
 import type { ArtifactFileInput, ArtifactKind } from '@librechat/data-schemas';
 import type { TArtifactErrorCode } from 'librechat-data-provider';
 
@@ -34,6 +34,12 @@ const publishSchema = z.object({
   title: z.string().optional(),
 });
 
+const copySchema = z.object({
+  version: number,
+  title: z.string().optional(),
+  key: z.string().min(1).max(100).optional(),
+});
+
 const updateSchema = z
   .object({
     expectedRevision: number,
@@ -45,11 +51,12 @@ const updateSchema = z
 const labelSchema = z.object({ label: z.string().nullable() });
 
 const listSchema = z.object({
-  scope: z.enum(['mine', 'shared']).default('mine'),
+  scope: z.enum(['mine', 'shared', 'all']).default('mine'),
   archived: z
     .enum(['true', 'false'])
     .default('false')
     .transform((value) => value === 'true'),
+  query: z.string().max(ARTIFACT_TITLE_MAX_LENGTH).optional(),
   limit: queryNumber.optional(),
   cursor: z.string().refine(isArtifactCursor).optional(),
 });
@@ -79,6 +86,13 @@ export interface PublishInput {
   title?: string;
 }
 
+export interface CopyInput {
+  version: number;
+  title?: string;
+  /** Names this one copy, for a request that may be repeated. */
+  key?: string;
+}
+
 export interface UpdateInput {
   expectedRevision: number;
   title?: string;
@@ -94,6 +108,8 @@ export interface ListInput {
   conversationId?: string;
   limit?: number;
   cursor?: string;
+  /** Adds who made each artifact of others, and whether it is shared with everyone. */
+  withOwners?: boolean;
 }
 
 export interface VersionListInput {
@@ -145,6 +161,8 @@ export function parsePublish(body: unknown): Parsed<PublishInput> {
   const files = decode(input.value.files ?? []);
   return files.ok ? { ok: true, value: { ...input.value, files: files.value } } : files;
 }
+
+export const parseCopy = (body: unknown): Parsed<CopyInput> => parse(copySchema, body);
 
 export const parseUpdate = (body: unknown): Parsed<UpdateInput> => parse(updateSchema, body);
 

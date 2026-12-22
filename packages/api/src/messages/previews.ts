@@ -18,6 +18,7 @@ import type {
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AppConfigUserLike, GetAppConfigOptions } from '~/app/service';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { ARTIFACT_TOOL_NAMES } from '~/exhibit/tools/names';
 
 export type ToolCallPreviewLimits = Pick<TToolCallPreviewsConfig, 'outputChars' | 'argsChars'> &
   Partial<Pick<TToolCallPreviewsConfig, 'attachmentWorkLimit'>>;
@@ -67,6 +68,12 @@ const FULL_CONTENT_TOOLS: ReadonlySet<string> = new Set([
 const PARSED_OUTPUT_TOOLS: ReadonlySet<string> = new Set<string>([
   Constants.CHECK_BACKGROUND_TASK as string,
 ]);
+
+/**
+ * Tools whose card finds what it opens at the start of the output. Shortening every string of the
+ * JSON would cut the id in it, so these keep the start as it is.
+ */
+const HEADED_OUTPUT_TOOLS: ReadonlySet<string> = new Set(ARTIFACT_TOOL_NAMES);
 
 /**
  * Older web-search failures carry only this phrase, anywhere in the output, and the collapsed
@@ -690,6 +697,9 @@ export function previewToolCallOutput(
   if (output.length <= maxChars) {
     return output;
   }
+  if (typeof toolCall.name === 'string' && HEADED_OUTPUT_TOOLS.has(toolCall.name)) {
+    return previewOutputText(output, maxChars);
+  }
   const parsed = parseJsonContainer(output);
   const shrunk = parsed === undefined ? undefined : shrinkJsonText(output, parsed, maxChars);
   if (shrunk != null) {
@@ -900,7 +910,7 @@ export interface ToolCallPreviewDeps {
 type MessagesPreviewer = <T extends PreviewableMessage>(messages: T[]) => Promise<T[]>;
 
 /** A response carrying the messages a fork-style route returns. */
-type MessagesResult = { messages?: PreviewableMessage[] | null };
+export type MessagesResult = { messages?: PreviewableMessage[] | null };
 
 export type ResultPreviewer = <T extends MessagesResult>(result: T) => Promise<T>;
 

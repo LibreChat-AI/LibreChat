@@ -1,6 +1,8 @@
 import http from 'node:http';
 import express from 'express';
-import { build, createServer } from 'vite';
+import { createServer } from 'vite';
+import { promisify } from 'node:util';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -18,10 +20,24 @@ export interface ExhibitServer {
   url: string;
   /** The same gallery on a host that shares a site, and so a browser cache, with the artifacts. */
   siblingUrl: string;
+  /** Takes away or gives back the access to an artifact, for everyone. */
+  setAccess: (id: string, isOpen: boolean) => void;
   close: () => Promise<void>;
 }
 
 const root = (path: string): string => fileURLToPath(new URL(`../../${path}`, import.meta.url));
+/** In a process of its own: the memory of a build, some gigabytes, would stay with the server. */
+const build = (config: string, ...options: string[]) =>
+  promisify(execFile)(process.execPath, [
+    root('node_modules/vite/bin/vite.js'),
+    'build',
+    '--config',
+    root(config),
+    '--logLevel',
+    'error',
+    ...options,
+  ]);
+
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 /**
@@ -60,13 +76,9 @@ export async function startExhibitServer({
     throw new Error('The artifact origin could not be set up');
   }
   const readerDir = root('e2e/exhibit/.reader');
-  await build({
-    configFile: root('client/vite.exhibit.config.ts'),
-    logLevel: 'error',
-    build: { outDir: readerDir },
-  });
+  await build('client/vite.exhibit.config.ts', '--outDir', readerDir);
   if (panel) {
-    await build({ configFile: root('e2e/exhibit/panel/vite.config.mts'), logLevel: 'error' });
+    await build('e2e/exhibit/panel/vite.config.mts');
   }
   const [reader, view, shim, gallery] = await Promise.all([
     module.loadReaderBundle(readerDir),
@@ -76,14 +88,18 @@ export async function startExhibitServer({
   ]);
 
   const sign = (artifactId: string, version: number, at = Date.now()) => {
-    const { token, expiresAt } = tokens.sign({ artifactId, version }, at);
+    const { token, expiresAt } = tokens.sign(
+      { userId: 'ana', credentials: 0, artifactId, version },
+      at,
+    );
     const url = `${origin.value.of(artifactId)}/exhibit/${token}/view`;
     return { url, expiresAt: expiresAt.getTime() };
   };
-  const library = createLibrary(sign);
+  const library = createLibrary(sign, versions);
   const find = (id: string, number: number): Fixture | undefined =>
     library.find(id, number) ?? versions[id];
 
+  const closed = new Set<string>();
   const app = express();
   app.use(
     module.createOriginHandler({
@@ -92,7 +108,7 @@ export async function startExhibitServer({
       reader,
       scripts: { view, shim },
       loadVersion: async ({ artifactId, version: number }) => {
-        const version = find(artifactId, number);
+        const version = closed.has(artifactId) ? undefined : find(artifactId, number);
         return version
           ? {
               kind: version.kind,
@@ -137,6 +153,7 @@ export async function startExhibitServer({
   return {
     url,
     siblingUrl,
+    setAccess: (id, isOpen) => void (isOpen ? closed.delete(id) : closed.add(id)),
     close: async () => {
       server.closeAllConnections();
       await Promise.all([new Promise((resolve) => server.close(resolve)), vite.close()]);

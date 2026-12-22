@@ -42,6 +42,7 @@ declare global {
 }
 
 interface SplitTextProps {
+  as?: 'p' | 'h2';
   text?: string;
   className?: string;
   delay?: number;
@@ -78,6 +79,7 @@ const splitGraphemes = (text: string): string[] => {
 };
 
 const SplitText: React.FC<SplitTextProps> = ({
+  as = 'p',
   text = '',
   className = '',
   delay = 100,
@@ -101,7 +103,8 @@ const SplitText: React.FC<SplitTextProps> = ({
     return { words: split, letterCount: total, offsets: starts };
   }, [text]);
   const [inView, setInView] = useState(false);
-  const ref = useRef<HTMLParagraphElement>(null);
+  const Tag = text.trim() ? as : 'p';
+  const ref = useRef<HTMLParagraphElement | HTMLHeadingElement>(null);
   const animatedCount = useRef(0);
   const remScale = useRemScale();
 
@@ -159,18 +162,18 @@ const SplitText: React.FC<SplitTextProps> = ({
 
   return (
     <>
-      <p
+      <Tag
         ref={ref}
         dir="auto"
         /* Balanced: the heading is sized by its length, not the width it lands in, so an
            unbalanced wrap on a narrow screen can leave its last word alone on a line. */
-        className={`split-parent inline overflow-hidden text-balance break-words whitespace-normal ${TEXT_ALIGN[textAlign]} ${className}`}
+        className={`split-parent inline-block max-w-full min-w-0 overflow-hidden text-balance break-words whitespace-normal ${TEXT_ALIGN[textAlign]} ${className}`}
       >
-        {/* The paragraph's auto direction ignores word boxes with their own dir. */}
+        {/* The container's auto direction ignores word boxes with their own dir. */}
         <span className="sr-only">{text}</span>
         {words.map((word, wordIndex) => (
           <Fragment key={wordIndex}>
-            <span dir="auto" aria-hidden="true" className="inline-block whitespace-nowrap">
+            <span dir="auto" aria-hidden="true" className="inline-block max-w-full">
               {word.map((letter, letterIndex) => {
                 const index = offsets[wordIndex] + letterIndex;
 
@@ -188,7 +191,7 @@ const SplitText: React.FC<SplitTextProps> = ({
             {wordIndex < words.length - 1 && ' '}
           </Fragment>
         ))}
-      </p>
+      </Tag>
     </>
   );
 };

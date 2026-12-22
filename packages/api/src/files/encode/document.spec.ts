@@ -1,6 +1,6 @@
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { mbToBytes } from 'librechat-data-provider';
+import { FileContext, mbToBytes } from 'librechat-data-provider';
 import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
 import type { BedrockDocumentBlock, ServerRequest } from '~/types';
 import type { PayloadContentPart } from './document';
@@ -1258,6 +1258,147 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
 
       expect(result.documents).toHaveLength(0);
       expect(result.files).toHaveLength(0);
+    });
+
+    describe('generated files on OpenAI Chat Completions vs Responses API', () => {
+      it.each([
+        ['PNG code output', 'image/png', 'chart.png', FileContext.execute_code_snapshot],
+        ['ZIP code output', 'application/zip', 'bundle.zip', FileContext.execute_code_snapshot],
+        ['ZIP legacy code output', 'application/zip', 'bundle.zip', FileContext.execute_code],
+        ['PNG tool artifact', 'image/png', 'plot.png', FileContext.run_artifact],
+        ['ZIP tool artifact', 'application/zip', 'out.zip', FileContext.run_artifact],
+        ['generated image', 'image/png', 'render.png', FileContext.image_generation],
+      ])(
+        'does not send generated %s as a file part to OpenAI Chat Completions',
+        async (_label, mimeType, filename, context) => {
+          const req = createMockRequest(30) as ServerRequest;
+          const file = { ...createMockDocFile(1, mimeType, filename), context };
+
+          const result = await encodeAndFormatDocuments(
+            req,
+            [file],
+            { provider: Providers.OPENAI, model: 'gpt-5.4' },
+            mockStrategyFunctions,
+          );
+
+          expect(result.documents).toHaveLength(0);
+          expect(result.files).toHaveLength(0);
+          expect(mockedGetFileStream).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([FileContext.execute_code_snapshot, FileContext.run_artifact])(
+        'still sends a generated PDF (%s) as a file part to OpenAI Chat Completions',
+        async (context) => {
+          const req = createMockRequest(30) as ServerRequest;
+          const file = { ...createMockFile(1), context };
+          const mockContent = Buffer.from('%PDF-1.4 generated').toString('base64');
+          mockedGetFileStream.mockResolvedValue({ file, content: mockContent, metadata: file });
+          mockedValidatePdf.mockResolvedValue({ isValid: true });
+
+          const result = await encodeAndFormatDocuments(
+            req,
+            [file],
+            { provider: Providers.OPENAI, model: 'gpt-5.4' },
+            mockStrategyFunctions,
+          );
+
+          expect(result.documents).toEqual([
+            {
+              type: 'file',
+              file: {
+                filename: file.filename,
+                file_data: `data:application/pdf;base64,${mockContent}`,
+              },
+            },
+          ]);
+          expect(result.files).toHaveLength(1);
+        },
+      );
+
+      it('sends a generated CSV as a text part rather than a file part on OpenAI Chat Completions', async () => {
+        const req = createMockRequest(30) as ServerRequest;
+        const file = {
+          ...createMockDocFile(1, 'text/csv', 'report.csv'),
+          context: FileContext.execute_code_snapshot,
+        };
+        const mockContent = Buffer.from('a,b\n1,2').toString('base64');
+        mockedGetFileStream.mockResolvedValue({ file, content: mockContent, metadata: file });
+
+        const result = await encodeAndFormatDocuments(
+          req,
+          [file],
+          { provider: Providers.OPENAI, model: 'gpt-5.4' },
+          mockStrategyFunctions,
+        );
+
+        expect(result.documents).toEqual([
+          { type: 'text', text: 'File: "report.csv"\n\na,b\n1,2' },
+        ]);
+        expect(result.files).toHaveLength(1);
+      });
+
+      it.each([
+        ['PNG', 'image/png', 'chart.png'],
+        ['ZIP', 'application/zip', 'bundle.zip'],
+        ['PDF', 'application/pdf', 'report.pdf'],
+      ])(
+        'leaves OpenAI Responses API behavior unchanged for generated %s',
+        async (_label, mimeType, filename) => {
+          const req = createMockRequest(30) as ServerRequest;
+          const file = {
+            ...createMockDocFile(1, mimeType, filename),
+            context: FileContext.execute_code_snapshot,
+          };
+          const mockContent = Buffer.from('generated-bytes').toString('base64');
+          mockedGetFileStream.mockResolvedValue({ file, content: mockContent, metadata: file });
+          mockedValidatePdf.mockResolvedValue({ isValid: true });
+
+          const result = await encodeAndFormatDocuments(
+            req,
+            [file],
+            { provider: Providers.OPENAI, model: 'gpt-5.4', useResponsesApi: true },
+            mockStrategyFunctions,
+          );
+
+          expect(result.documents).toEqual([
+            {
+              type: 'input_file',
+              filename,
+              file_data: `data:${mimeType};base64,${mockContent}`,
+            },
+          ]);
+          expect(result.files).toHaveLength(1);
+        },
+      );
+
+      it('skips generated non-PDF binaries in shared history when a recipient uses OpenAI Chat Completions', async () => {
+        const req = createMockRequest(30) as ServerRequest;
+        const zip = {
+          ...createMockDocFile(1, 'application/zip', 'bundle.zip'),
+          context: FileContext.run_artifact,
+        };
+        const pdf = { ...createMockFile(1), context: FileContext.run_artifact };
+        const pdfContent = Buffer.from('%PDF-1.4 shared').toString('base64');
+        mockedGetFileStream.mockResolvedValue({ file: pdf, content: pdfContent, metadata: pdf });
+        mockedValidatePdf.mockResolvedValue({ isValid: true });
+
+        const result = await encodeAndFormatDocuments(
+          req,
+          [zip, pdf],
+          {
+            provider: Providers.OPENAI,
+            useResponsesApi: true,
+            recipients: [{ provider: Providers.OPENAI, model_parameters: { model: 'gpt-5.4' } }],
+          },
+          mockStrategyFunctions,
+        );
+
+        expect(result.documents).toHaveLength(1);
+        expect(result.files).toHaveLength(1);
+        expect(result.files[0].file_id).toBe(pdf.file_id);
+        expect(mockedGetFileStream).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('should throw when generic file exceeds configured size limit', async () => {

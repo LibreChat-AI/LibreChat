@@ -9,13 +9,12 @@ import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createChannelIdentityStorage } from './channelIdentity';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
-import { withRequiredTransaction } from '~/utils/transactions';
 import { createSlackDispatchStorage } from './slackDispatch';
 import { createSlackRouteStorage } from './slackRoute';
-import { touchChannelAuthority } from './channelScope';
 import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { closeResponseScopes } from './responseScope';
+import { hasChannelAuthority } from './channelScope';
 import { waitForPause } from './test-helpers';
 import { createModels } from '~/models';
 
@@ -400,6 +399,20 @@ describe('workspace routing and live channel authority', () => {
       expect((await channels.getAgentChannelMetadata('binding-a'))?.status).toBe('active');
     }));
 
+  it('lists the workspace default first even when it was set after a page of channel routes', async () =>
+    scoped(async () => {
+      const workspaceId = await install();
+      await binding(workspaceId);
+      expect((await assign(workspaceId, 'binding-a', 'C1')).ok).toBe(true);
+      expect((await assign(workspaceId, 'binding-a', 'C2')).ok).toBe(true);
+      expect((await assign(workspaceId, 'binding-a')).ok).toBe(true);
+      const first = await routes.listForWorkspace(workspaceId, undefined, 1);
+      expect(first.routes.map((route) => route.externalChannelId)).toEqual([undefined, 'C1']);
+      const second = await routes.listForWorkspace(workspaceId, first.next, 1);
+      expect(second.routes.map((route) => route.externalChannelId)).toEqual(['C2']);
+      expect(second.next).toBeUndefined();
+    }));
+
   const adminId = '000000000000000000000001';
   const managerId = '000000000000000000000002';
   const otherId = '000000000000000000000003';
@@ -507,11 +520,12 @@ describe('workspace routing and live channel authority', () => {
       const reached = new Promise<void>((resolve) => {
         paused = resolve;
       });
-      const model = db.models.SlackWorkspace;
-      const update = model.updateOne.bind(model);
-      const spy = jest.spyOn(model, 'updateOne').mockImplementationOnce((...args) => {
+      const collection = db.models.SlackRoute.collection;
+      const insert = collection.insertOne.bind(collection);
+      const spy = jest.spyOn(collection, 'insertOne').mockImplementationOnce(async (...args) => {
         paused();
-        return resumed.then(() => update(...args)) as ReturnType<typeof model.updateOne>;
+        await resumed;
+        return insert(...args);
       });
       const assignment = routes.assign({
         workspaceId,
@@ -799,7 +813,7 @@ describe('workspace routing and live channel authority', () => {
       expect(await channels.getActiveAgentChannel('binding-a')).toBeNull();
     }));
 
-  it('joins identity and run admission to the same workspace disconnect fence', async () =>
+  it('ends the authority of a channel with the connection of its workspace', async () =>
     scoped(async () => {
       const workspaceId = await install();
       await binding(workspaceId);
@@ -811,10 +825,7 @@ describe('workspace routing and live channel authority', () => {
         teamId: 'T123',
         appId: 'A123',
       };
-      const admit = (teamId = 'T123') =>
-        withRequiredTransaction(db, (session) =>
-          touchChannelAuthority(db, { ...authority, teamId }, session),
-        );
+      const admit = (teamId = 'T123') => hasChannelAuthority(db, { ...authority, teamId });
       expect(await admit('TOTHER')).toBe(false);
       expect(await admit()).toBe(true);
       await installations.disconnect(workspaceId);

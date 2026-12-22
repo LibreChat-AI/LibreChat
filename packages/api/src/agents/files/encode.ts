@@ -3,6 +3,7 @@ import { HumanMessage } from '@librechat/agents/langchain';
 import {
   FileSources,
   EModelEndpoint,
+  hasModelReadableText,
   isBedrockDocumentType,
   resolveTurnLLMDeliveryPath,
 } from 'librechat-data-provider';
@@ -13,7 +14,9 @@ import type {
   TurnFileConsumers,
 } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain';
-import type { ServerRequest, StrategyFunctions } from '~/types';
+import type { ImageCaller } from '~/files/encode/image';
+import type { TextCaller } from '~/files/context';
+import type { StrategyFunctions } from '~/types';
 import type { TokenCountFn } from '~/utils/text';
 import {
   isToolOwnedAttachment,
@@ -23,6 +26,7 @@ import {
 } from '../attachments';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
+import { isGeneratedFileContext } from '~/files/upload/routing';
 import { countTokens } from '~/utils/tokenizer';
 
 type ContentBlock = Exclude<BaseMessage['content'], string>[number];
@@ -47,8 +51,11 @@ export interface RunFileEncodingParams {
   imageDetail?: ImageDetail;
 }
 
+/** The body fields that the encoders behind these dependencies read. */
+type EncodeCaller = ImageCaller & TextCaller;
+
 type MediaEncoder<T> = (
-  req: ServerRequest,
+  req: EncodeCaller,
   files: TFile[],
   params: RunFileEncodingParams,
   getStrategyFunctions: (source: string) => StrategyFunctions,
@@ -56,7 +63,7 @@ type MediaEncoder<T> = (
 
 /** Adapters bind the existing attachment encoders to the host's storage strategies. */
 export interface RunFileMessageEncoderDeps {
-  req: ServerRequest;
+  req: EncodeCaller;
   getAgent: (agentId: string) => RunFileEncodingAgent | undefined;
   encodeImages: MediaEncoder<{ image_urls: ContentBlock[] }>;
   encodeDocuments: MediaEncoder<{ documents: ContentBlock[] }>;
@@ -65,7 +72,7 @@ export interface RunFileMessageEncoderDeps {
   getStrategyFunctions: (source: string) => StrategyFunctions;
   extractText: (params: {
     attachments: TFile[];
-    req: ServerRequest;
+    req: EncodeCaller;
     tokenCountFn: TokenCountFn;
   }) => Promise<string | undefined>;
 }
@@ -148,7 +155,10 @@ export function createRunFileMessageEncoder(
       if (deliveryPath === 'none') {
         continue;
       }
-      if (deliveryPath === 'text' && !file.text) {
+      if (deliveryPath === 'text' && !hasModelReadableText(file)) {
+        if (file.textFormat === 'html' || isGeneratedFileContext(file.context)) {
+          continue;
+        }
         throw new Error(
           `Shared file "${file.filename}" requires extracted text for this agent. Attach a text version or use an agent that supports the original file.`,
         );

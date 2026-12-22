@@ -67,7 +67,12 @@ beforeEach(() => {
             {
               name: 'general',
               label: 'General help',
-              preset: { endpoint: 'Team models', model: 'small', maxOutputTokens: 900 },
+              preset: {
+                endpoint: 'Team models',
+                model: 'small',
+                maxOutputTokens: 900,
+                codeApprovalMode: 'fullAccess',
+              },
             },
           ],
         },
@@ -154,14 +159,19 @@ const kinds = () =>
 describe('a new chat', () => {
   it('sends to the default target without a pick, on its own endpoint', async () => {
     const chat = createChatController({ defaultTarget: spec });
-    render(panel({ chat }));
+    render(panel({ chat, extendPayload: () => ({ codeApprovalMode: 'ask' }) }));
     expect(await screen.findByRole('button', { name: /com_ui_select_agent, General help/ })).toBe(
       picker(),
     );
     const { route, body } = await send('Hello');
     expect(route).toBe('POST /api/agents/chat/Team%20models');
     /* The spec's own settings go along; the target's fields win over them. */
-    expect(body).toMatchObject({ ...spec, maxOutputTokens: 900, text: 'Hello' });
+    expect(body).toMatchObject({
+      ...spec,
+      maxOutputTokens: 900,
+      text: 'Hello',
+      codeApprovalMode: 'ask',
+    });
     expect(body).not.toHaveProperty('agent_id');
   });
 
@@ -250,6 +260,88 @@ describe('a new chat', () => {
     await waitFor(() => expect(chat.getSnapshot().title).toBe('Greetings'), { timeout: 8000 });
     await waitFor(() => expect(lists()).toBeGreaterThan(before));
     expect(chat.getSnapshot().target).toEqual(spec);
+  }, 20_000);
+});
+
+describe('a new chat left before it has a title', () => {
+  const titled = (title: string) => ({
+    body: { conversationId: 'new-chat', title, endpoint: 'Team models' },
+  });
+  const listed = (title: string) => ({
+    body: {
+      conversations: [
+        { conversationId: 'new-chat', title },
+        { conversationId: id, title: 'Regions' },
+      ],
+      nextCursor: null,
+    },
+  });
+  const reads = () => calls.filter(({ route }) => route === 'GET /api/convos/new-chat').length;
+  const leave = async () => {
+    const chat = createChatController({ defaultTarget: spec });
+    render(panel({ chat }));
+    await send('Hello');
+    await frames(created);
+    routes['GET /api/convos'] = listed('New Chat');
+    act(() => void chat.open(id));
+    await screen.findByText('North led.');
+    return chat;
+  };
+
+  it('gets its name in the history once the server has one, and is then left alone', async () => {
+    routes['GET /api/convos/new-chat'] = titled('New Chat');
+    const chat = await leave();
+    await screen.findByRole('button', { name: 'New Chat' });
+    expect(reads()).toBe(1);
+    routes['GET /api/convos/new-chat'] = titled('Greetings');
+    routes['GET /api/convos'] = listed('Greetings');
+    await screen.findByRole('button', { name: 'Greetings' }, { timeout: 5000 });
+    expect(reads()).toBe(2);
+    expect(chat.getSnapshot()).toMatchObject({ conversationId: id, title: 'Regions' });
+    jest.useFakeTimers();
+    await act(async () => void (await jest.advanceTimersByTimeAsync(3_600_000)));
+    jest.useRealTimers();
+    expect(reads()).toBe(2);
+  }, 20_000);
+
+  it('is asked about for a while only, also when the server does not have it yet', async () => {
+    jest.useFakeTimers({ advanceTimers: true });
+    await leave();
+    await act(async () => void (await jest.advanceTimersByTimeAsync(3_600_000)));
+    const asked = reads();
+    expect(asked).toBeGreaterThan(5);
+    expect(asked).toBeLessThan(60);
+    await act(async () => void (await jest.advanceTimersByTimeAsync(3_600_000)));
+    expect(reads()).toBe(asked);
+    jest.useRealTimers();
+  }, 30_000);
+
+  it('is read anew when it is opened again, also after the panel stopped asking', async () => {
+    jest.useFakeTimers({ advanceTimers: true });
+    routes['GET /api/convos/new-chat'] = titled('New Chat');
+    const chat = await leave();
+    await act(async () => void (await jest.advanceTimersByTimeAsync(3_600_000)));
+    jest.useRealTimers();
+    routes['GET /api/convos/new-chat'] = titled('Greetings');
+    routes['GET /api/messages/new-chat'] = { body: [first, final.responseMessage] };
+    routes['GET /api/agents/chat/status/new-chat'] = { body: { active: false } };
+    act(() => void chat.open('new-chat'));
+    await waitFor(() => expect(chat.getSnapshot().title).toBe('Greetings'));
+  }, 30_000);
+
+  it('is not read again when it was named before the reader left', async () => {
+    routes['GET /api/convos/new-chat'] = titled('Greetings');
+    routes['GET /api/messages/new-chat'] = { body: [first, final.responseMessage] };
+    const chat = createChatController({ defaultTarget: spec });
+    render(panel({ chat }));
+    await send('Hello');
+    await frames(created, final);
+    await waitFor(() => expect(chat.getSnapshot().title).toBe('Greetings'), { timeout: 8000 });
+    const before = reads();
+    act(() => void chat.open(id));
+    await screen.findByText('North led.');
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 100))));
+    expect(reads()).toBe(before);
   }, 20_000);
 });
 

@@ -14,17 +14,40 @@ import type {
   ToolFilter,
   ToolFilterPattern,
 } from 'librechat-data-provider';
+import type { TokenPreference } from '~/auth/openid/types';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestBody } from '~/types';
 import {
   filterUserApiKeyHeaders,
+  getAdminApiKeyHeader,
   isApiKeyHeaderOverridden,
   isGeneratedUserApiKeyVariable,
 } from './headers';
+import {
+  isDirectOpenIDBearerRecoveryEnabled,
+  removeShadowedOpenIDAuthorization,
+} from '~/mcp/openid';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
-import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
+import { hasUserCredentialPlaceholder } from '~/utils/oidc';
 import { isEnabled } from '~/utils/common';
+
+/** The system prompt section of MCP server instructions, in the given server order. */
+export function formatMCPServerInstructions(instructions: Record<string, string>): string {
+  const sections = Object.entries(instructions).map(
+    ([serverName, text]) => `## ${serverName} MCP Server Instructions\n\n${text}`,
+  );
+  if (sections.length === 0) {
+    return '';
+  }
+  return `# MCP Server Instructions
+
+The following MCP servers are available with their specific instructions:
+
+${sections.join('\n\n')}
+
+Please follow these instructions when using tools from the respective MCP servers.`;
+}
 
 export const mcpToolPattern: RegExp = new RegExp(`^.+${Constants.mcp_delimiter}.+$`);
 
@@ -198,6 +221,7 @@ export function normalizeAgentToolKeys(params: {
 }
 
 const RUNTIME_CONTEXT_PLACEHOLDER_PATTERN = /\{\{LIBRECHAT_(?:USER|OPENID|GRAPH)_[^}]+\}\}/;
+const SESSION_TOKEN_PLACEHOLDER_PATTERN = /\{\{LIBRECHAT_(?:OPENID|GRAPH)_[^}]+\}\}/;
 const BODY_PLACEHOLDER_FIELDS = Object.fromEntries(
   ALLOWED_BODY_FIELDS.map((field) => [field.toUpperCase(), field]),
 ) as Record<string, keyof RequestBody>;
@@ -335,7 +359,7 @@ function hasRuntimeContextPlaceholder(value: PlaceholderValue): boolean {
   );
 }
 
-function hasPlaceholder(value: PlaceholderValue, pattern: RegExp): boolean {
+function hasPlaceholder(value: PlaceholderValue, pattern: Pick<RegExp, 'test'>): boolean {
   if (typeof value === 'string') {
     return pattern.test(value) || pattern.test(extractEnvVariable(value));
   }
@@ -391,6 +415,24 @@ function canResolveRuntimePlaceholders(config: UserScopedConnectionConfig): bool
   return !isUserSourced(config) && !isPluginSourced(config);
 }
 
+/** Match the fields and trust boundary used by processMCPEnv, including request headers. */
+export function getOpenIDCredential(config: ParsedServerConfig): TokenPreference | undefined {
+  if (!canResolveRuntimePlaceholders(config)) return;
+  const effective = removeShadowedOpenIDAuthorization(applyRequestHeaders(config));
+  const admin = getAdminApiKeyHeader(effective.apiKey);
+  const fields = placeholderBearingFields(
+    admin && 'headers' in effective
+      ? { ...effective, headers: { ...effective.headers, [admin.name]: admin.value } }
+      : effective,
+  );
+  if (fields.some((value) => hasPlaceholder(value, /\{\{LIBRECHAT_OPENID_ID_TOKEN\}\}/))) {
+    return 'id_token';
+  }
+  if (fields.some((value) => hasPlaceholder(value, { test: hasUserCredentialPlaceholder }))) {
+    return 'access_token';
+  }
+}
+
 /**
  * Trusted YAML/config servers may use per-user/request placeholders that can
  * only be resolved once a real request context exists. User-sourced DB servers
@@ -403,6 +445,23 @@ export function hasRuntimeContextPlaceholders(config: UserScopedConnectionConfig
   }
 
   return placeholderBearingFields(config).some(hasRuntimeContextPlaceholder);
+}
+
+/**
+ * Whether the values a user saved are the only credentials LibreChat knows a connection to carry.
+ * A server that may sign the user in, or that also takes the operator's key or a token of the
+ * user's own session, can refuse for that instead.
+ */
+export function connectsWithSavedValues(config: ParsedServerConfig): boolean {
+  if (config.requiresOAuth !== false || config.obo != null || config.apiKey?.source === 'admin') {
+    return false;
+  }
+  const carriesSession =
+    canResolveRuntimePlaceholders(config) &&
+    placeholderBearingFields(config).some((value) =>
+      hasPlaceholder(value, SESSION_TOKEN_PLACEHOLDER_PATTERN),
+    );
+  return !carriesSession && hasCustomUserVars(config);
 }
 
 export function hasRuntimeUrlPlaceholders(config: UserScopedConnectionConfig): boolean {
@@ -794,6 +853,7 @@ export function redactServerSecrets(
     url: config.url,
     title: config.title,
     description: config.description,
+    support_contact: config.support_contact,
     iconPath: config.iconPath,
     chatMenu: config.chatMenu,
     requiresOAuth: config.requiresOAuth,

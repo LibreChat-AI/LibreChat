@@ -2,6 +2,7 @@ import { HumanMessage } from '@langchain/core/messages';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { AgentInputs } from '@librechat/agents';
 import type { IUser } from '@librechat/data-schemas';
+import { ContextPartKeys, contributeContext } from '~/agents/systemParts';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createRun } from '~/agents/run';
 
@@ -131,12 +132,16 @@ async function captureRun(options: {
   user: string;
   /** A caller whose user came from a lean query carries only the document id. */
   leanUser?: boolean;
+  stableContext?: boolean;
   conversationId?: string;
   messages?: HumanMessage[];
 }): Promise<CapturedAgent[]> {
   const createMock = Run.create as jest.Mock;
   createMock.mockClear();
   await createRun({
+    appConfig: {
+      endpoints: { agents: { promptCache: { stableContext: options.stableContext } } },
+    } as never,
     agents: [options.agent] as never,
     signal: new AbortController().signal,
     conversationId: options.conversationId,
@@ -243,4 +248,97 @@ describe('run-level prompt cache identity', () => {
     expect(cacheKey(selfEntry!.agentInputs!)).not.toBe(cacheKey(rootInput));
     expect(cacheKey(selfEntry!.agentInputs!)).toBe(cacheKey(plainInput));
   });
+});
+
+describe('GPT-5.6 Responses prefix without a turn ledger', () => {
+  it.each([
+    { stableContext: false, promptCacheKeyEnabled: true, model: 'gpt-5.6' },
+    { stableContext: true, promptCacheKeyEnabled: false, model: 'gpt-5.6' },
+    { stableContext: true, promptCacheKeyEnabled: true, model: 'gpt-5.5' },
+  ])(
+    'preserves the original order outside the opt-in path ($model, $stableContext, $promptCacheKeyEnabled)',
+    async ({ stableContext, promptCacheKeyEnabled, model }) => {
+      const agent = makeAgent({
+        model_parameters: { ...realOpenAIModelParameters(), model, promptCacheKeyEnabled },
+        dynamicToolContextMap: { web_search: 'Date' },
+      });
+      contributeContext(agent, ContextPartKeys.skills, 'Skills');
+      const [input] = await captureRun({ agent, user: 'user-a', stableContext });
+      expect(
+        [input.conversation_instructions, input.additional_instructions].filter(Boolean).join('\n'),
+      ).toBe('Date\nSkills');
+    },
+  );
+
+  it.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
+    'keeps the same keyed instructions through the skill catalog on %s',
+    async (endpoint) => {
+      const azure = endpoint === EModelEndpoint.azureOpenAI;
+      const catalog = 'Use the support skill for account questions. '.repeat(160);
+      const { Run: SDKRun } =
+        jest.requireActual<typeof import('@librechat/agents')>('@librechat/agents');
+      jest.spyOn(global, 'fetch').mockRejectedValue(new Error('Unexpected network request'));
+
+      async function capture(turn: string) {
+        const { llmConfig, configOptions } = getOpenAIConfig(
+          'offline',
+          {
+            promptCacheKeyEnabled: true,
+            modelOptions: { model: 'gpt-5.6', useResponsesApi: true },
+            azure: azure && {
+              azureOpenAIApiInstanceName: 'offline',
+              azureOpenAIApiDeploymentName: 'production',
+              azureOpenAIApiVersion: '2025-04-01-preview',
+              azureOpenAIApiKey: 'offline',
+            },
+          },
+          endpoint,
+        );
+        let body: { prompt_cache_key: string; input: { content: string }[] } | undefined;
+        const agent = makeAgent({
+          endpoint,
+          instructions: 'Support agent',
+          dynamicToolContextMap: { web_search: `Date ${turn}` },
+          model_parameters: {
+            ...llmConfig,
+            maxRetries: 0,
+            configuration: {
+              ...configOptions,
+              fetch: async (_url: string, init: RequestInit) => {
+                body = JSON.parse(String(init.body));
+                throw new Error('Captured offline request');
+              },
+            },
+          },
+        });
+        contributeContext(agent, ContextPartKeys.skills, catalog);
+        contributeContext(agent, ContextPartKeys.rag, `Retrieved ${turn}`);
+        const messages = [new HumanMessage(`Question ${turn}`)];
+        jest.mocked(Run.create).mockImplementationOnce(SDKRun.create.bind(SDKRun));
+        const run = await createRun({
+          appConfig: { endpoints: { agents: { promptCache: { stableContext: true } } } } as never,
+          agents: [agent] as never,
+          user: { id: 'user-a' } as IUser,
+          conversationId: turn,
+          signal: new AbortController().signal,
+          streaming: false,
+          streamUsage: false,
+          messages,
+        });
+        await expect(
+          run.processStream({ messages }, { configurable: { thread_id: turn }, version: 'v2' }),
+        ).rejects.toThrow();
+        if (!body) throw new Error('Missing Responses request');
+        expect(body.input[0].content).toContain(
+          `Support agent\n\n${catalog.trim()}\n\nDate ${turn}\n\nRetrieved ${turn}`,
+        );
+        expect(JSON.stringify(body.input[body.input.length - 1])).toContain(`Question ${turn}`);
+        return body.prompt_cache_key;
+      }
+
+      const key = await capture('one');
+      expect(key).toMatch(/^librechat:/);
+      expect(await capture('two')).toBe(key);
+    },
+  );
 });

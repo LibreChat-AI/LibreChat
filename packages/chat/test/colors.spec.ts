@@ -9,8 +9,17 @@ import { readFileSync, readdirSync } from 'node:fs';
  */
 const SRC = resolve(__dirname, '../src');
 
-/** The rule `packages/client/src/theme/allowlist.md` records: Azure's own blue mark. */
-const ALLOWED = new Set(['style.css:.azure-bg-color']);
+/**
+ * What `packages/client/src/theme/allowlist.md` records: Azure's own blue mark (entry 2), and of the
+ * ClickHouse card the tokens of Click UI's code block and the series colors a host's chart is given
+ * (entry 7).
+ */
+const ALLOWED = new Set([
+  'style.css:.azure-bg-color',
+  "clickhouse.css:[data-cui-theme='light'] .ch-code",
+  "clickhouse.css:[data-cui-theme='dark'] .ch-code",
+  'components/clickhouse/detect.ts',
+]);
 
 const PALETTE =
   /\b(?:bg|text|border|ring|fill|stroke|from|via|to|outline|divide|placeholder|caret|accent|decoration|shadow)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|black|white)\b/g;

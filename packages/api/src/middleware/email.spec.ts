@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { EMAIL_LOGIN_DISABLED_CODE } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import { validateEmailLogin } from './email';
 
@@ -68,7 +69,10 @@ describe('validateEmailLogin', () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.json).toHaveBeenCalledWith({ message: 'Email login is not allowed.' });
+    expect(res.json).toHaveBeenCalledWith({
+      code: EMAIL_LOGIN_DISABLED_CODE,
+      message: 'Email login is not allowed.',
+    });
   });
 
   it('should log blocked login attempts with the request IP', () => {
@@ -87,6 +91,10 @@ describe('validateEmailLogin', () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({
+      code: EMAIL_LOGIN_DISABLED_CODE,
+      message: 'Email login is not allowed.',
+    });
   });
 
   it('should allow login when disabled but ALLOW_EMAIL_LOGIN_OVERRIDE is true', () => {

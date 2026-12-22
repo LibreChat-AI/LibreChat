@@ -4,8 +4,9 @@ import { Constants, EModelEndpoint, inputTokensIncludesCache } from 'librechat-d
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { TEndpoint } from 'librechat-data-provider';
 import type { ClientOptions } from '@librechat/agents';
-import type { EndpointDbMethods, OpenAIConfiguration, ServerRequest } from '~/types';
+import type { EndpointDbMethods, OpenAIConfiguration } from '~/types';
 import type { ActivityLabelLLM } from './runtime';
+import type { TurnSource } from '~/agents/scope';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { resolveRequestTenantId } from '~/middleware/tenant';
@@ -135,7 +136,7 @@ export interface ActivityLabelAgent {
 }
 
 export interface ResolveActivityLabelModelParams {
-  req: ServerRequest;
+  req: TurnSource;
   agent: ActivityLabelAgent;
   /** The PUBLIC endpoint the request came in on (e.g. `agents`) when it
    *  differs from the agent's rewritten provider endpoint — its config block

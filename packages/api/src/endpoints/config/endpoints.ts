@@ -6,16 +6,19 @@ import {
   isAgentsEndpoint,
   orderEndpointsConfig,
   defaultAgentCapabilities,
+  resolveSkillLearningConfig,
 } from 'librechat-data-provider';
 import type {
   TConfig,
+  TAzureConfig,
   TAzureGroupMap,
   TEndpointsConfig,
   AgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { ServerRequest, TCustomEndpointsConfig } from '~/types';
+import type { RequestBody, TCustomEndpointsConfig } from '~/types';
 import type { GetAppConfigOptions } from '~/app/service';
+import type { TurnCaller } from '~/agents/scope';
 import { loadCustomEndpointsConfig as defaultLoadCustomEndpoints } from '~/endpoints/custom';
 import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
@@ -52,10 +55,49 @@ function getAzureModelReasoningEfforts(
   return declared.length > 0 ? { modelReasoningEfforts: Object.fromEntries(declared) } : {};
 }
 
+/** Only the model names and booleans reach the client; raw `addParams` stay server-side. */
+function getAzureNativeWebSearch(
+  azure?: Partial<Pick<TAzureConfig, 'groupMap' | 'modelGroupMap'>>,
+): Pick<TConfig, 'nativeWebSearch'> {
+  const groupMap = azure?.groupMap ?? {};
+  const resolveGroup = (group?: TAzureGroupMap[string]): boolean | undefined => {
+    if (group?.dropParams?.includes('web_search')) {
+      return false;
+    }
+    return typeof group?.addParams?.web_search === 'boolean'
+      ? group.addParams.web_search
+      : undefined;
+  };
+  const entries: Array<[string, boolean]> = [];
+  const modelGroupMap = azure?.modelGroupMap;
+  if (modelGroupMap && Object.keys(modelGroupMap).length > 0) {
+    for (const [model, mapping] of Object.entries(modelGroupMap)) {
+      const resolved = resolveGroup(mapping?.group ? groupMap[mapping.group] : undefined);
+      if (resolved !== undefined) {
+        entries.push([model, resolved]);
+      }
+    }
+  } else {
+    for (const group of Object.values(groupMap)) {
+      const resolved = resolveGroup(group);
+      if (resolved === undefined) {
+        continue;
+      }
+      for (const model of Object.keys(group?.models ?? {})) {
+        entries.push([model, resolved]);
+      }
+    }
+  }
+  return entries.length > 0 ? { nativeWebSearch: Object.fromEntries(entries) } : {};
+}
+
+/** A capability check also reads which endpoint the body names. */
+type CapabilityCaller = TurnCaller & { body?: Pick<RequestBody, 'endpoint' | 'endpointType'> };
+
 export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
   /** Return the catalog, or just the entry for an exact catalog key when supplied. */
-  getEndpointsConfig: (req: ServerRequest, endpoint?: string) => Promise<TEndpointsConfig>;
-  checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
+  getEndpointsConfig: (req: TurnCaller, endpoint?: string) => Promise<TEndpointsConfig>;
+  checkCapability: (req: CapabilityCaller, capability: AgentCapabilities) => Promise<boolean>;
 } {
   const {
     getAppConfig,
@@ -63,10 +105,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
     loadCustomEndpointsConfig = defaultLoadCustomEndpoints,
   } = deps;
 
-  async function getEndpointsConfig(
-    req: ServerRequest,
-    selected?: string,
-  ): Promise<TEndpointsConfig> {
+  async function getEndpointsConfig(req: TurnCaller, selected?: string): Promise<TEndpointsConfig> {
     const appConfig = req.config ?? (await getAppConfig(getAppConfigOptionsFromUser(req.user)));
     const defaultEndpointsConfig = await loadDefaultEndpointsConfig(appConfig, selected);
     const customEndpointsConfig = loadCustomEndpointsConfig(appConfig?.endpoints?.custom, selected);
@@ -83,6 +122,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
       mergedConfig[EModelEndpoint.azureOpenAI] = {
         userProvide: false,
         ...getAzureModelReasoningEfforts(appConfig.endpoints[EModelEndpoint.azureOpenAI].groupMap),
+        ...getAzureNativeWebSearch(appConfig.endpoints[EModelEndpoint.azureOpenAI]),
       };
     }
 
@@ -113,7 +153,9 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         fileSharing,
         linkedInstructions,
         promptCache,
+        skills,
       } = appConfig.endpoints[EModelEndpoint.agents];
+      const learning = resolveSkillLearningConfig(skills?.learning);
       const toolApproval = appConfig.endpoints[EModelEndpoint.agents].toolApproval;
       /** Only advertise Accept edits when the endpoint fallback cannot force every
        * unmatched tool back to Ask/Deny. Explicit rules and hooks remain free to
@@ -176,6 +218,8 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         linkedInstructions: {
           langfuse: { enabled: linkedInstructions?.langfuse?.enabled === true },
         },
+        /** Only the switch and ceiling reach the client; the limits stay server-side. */
+        skills: { learning: { enabled: learning.enabled, maxMode: learning.maxMode } },
         ...(promptCache?.stableContext === true && { stableContext: true }),
         toolApproval: {
           enabled: toolApproval?.enabled === true,
@@ -213,7 +257,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
   }
 
   async function checkCapability(
-    req: ServerRequest,
+    req: CapabilityCaller,
     capability: AgentCapabilities,
   ): Promise<boolean> {
     const isAgents = isAgentsEndpoint(req.body?.endpointType || req.body?.endpoint);

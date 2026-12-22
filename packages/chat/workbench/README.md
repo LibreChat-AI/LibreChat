@@ -47,6 +47,12 @@ The address names the view, so a link reproduces it.
 - `resources` draws a chart, a table and a button where a saved reply names them, then sends a turn
   that places two in a carousel and one from the saved reply.
 - `cards` is not a chat: it draws tool, reasoning and error cards in each state they can end in.
+- `artifacts` draws the rows of the artifact tools in each state, and the row that opens an artifact.
+- `clickhouse` draws the optional card for a ClickHouse server's tools in each state, with a stand-in
+  chart and action of the host's, and once without either.
+
+Type `@` in any of them for the host's tables, which it has at hand, and its reports, which take as
+long as a request would.
 
 The panel runs its real backend. Its requests are answered in the page, so nothing reaches a
 network. To draw a running LibreChat instead:

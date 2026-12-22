@@ -72,6 +72,7 @@ export interface IRole extends Document {
     };
     [PermissionTypes.MARKETPLACE]?: {
       [Permissions.USE]?: boolean;
+      [Permissions.PUBLISH]?: boolean;
     };
     [PermissionTypes.FILE_SEARCH]?: {
       [Permissions.USE]?: boolean;
@@ -119,6 +120,10 @@ export interface IRole extends Document {
     [PermissionTypes.PROJECTS]?: {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
+      [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
+      [Permissions.SHARE_PUBLIC]?: boolean;
+      [Permissions.SHARE_CHATS]?: boolean;
     };
     [PermissionTypes.AGENT_EVENTS]?: {
       [Permissions.USE]?: boolean;

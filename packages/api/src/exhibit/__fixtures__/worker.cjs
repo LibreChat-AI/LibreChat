@@ -1,4 +1,12 @@
-process.on('message', ({ files: [{ path }] }) => {
+const { existsSync, writeFileSync } = require('node:fs');
+
+process.on('message', ({ files: [{ path: name, content: marker }] }) => {
+  let path = name;
+  /** `loop-once` goes wrong the first time. The marker file tells a later process. */
+  if (path.endsWith('-once')) {
+    path = existsSync(marker) ? 'go' : path.slice(0, -'-once'.length);
+    writeFileSync(marker, '');
+  }
   if (path === 'wait') return;
   if (path === 'loop') for (;;);
   if (path === 'crash') throw new Error('PRIVATE-WORKER-DIAGNOSTIC');
@@ -10,3 +18,4 @@ process.on('message', ({ files: [{ path }] }) => {
   const unchecked = path === 'env' ? Object.keys(process.env) : [];
   process.send({ ok: true, files: [], unchecked });
 });
+process.send('ready');

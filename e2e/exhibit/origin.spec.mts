@@ -59,6 +59,8 @@ document.getElementById('out').textContent = JSON.stringify({
 });</script>`;
 
 test.beforeAll(async () => {
+  /** Builds what it serves, which takes longer than a test. */
+  test.setTimeout(120_000);
   listener = await listen();
   const aimed = (text: string): string => text.replaceAll('LISTENER', listener.url);
   hostile['bad.md'] = aimed(hostileDocument);
@@ -73,6 +75,9 @@ test.beforeAll(async () => {
       plain: page('<h1>No colors of its own</h1>'),
       links: page(
         '<a id="out" href="https://example.com/a?b=c">out</a> <a id="script" href="javascript:document.title=1">script</a> <a id="in" href="next.html" target="_blank">in</a>',
+      ),
+      reload: page(
+        `<button onclick="fetch('next.html').then(({ status }) => { document.querySelector('output').value += status + ' '; })">Load</button><output></output>`,
       ),
       drawing: {
         ...page(''),
@@ -135,6 +140,10 @@ test('shows a page that sets no background on white, as a browser does', async (
 test('shows a document with table, code, diagram, math and its own image', async ({
   page: tab,
 }) => {
+  const blocked: string[] = [];
+  tab.on('console', (message) => {
+    if (/content security policy/i.test(message.text())) blocked.push(message.text());
+  });
   const reader = await open(tab, 'document');
   await expect(state(tab)).toHaveText('shown');
   await expect(reader.locator('h1')).toHaveText('Moving the seed catalogue');
@@ -143,6 +152,8 @@ test('shows a document with table, code, diagram, math and its own image', async
   await expect(reader.locator('[data-part=diagram] svg')).toBeVisible();
   await expect(reader.locator('.katex-display')).toBeVisible();
   await expect(reader.locator('pre .katex')).toHaveCount(0);
+  /** The page blocks nothing that its own reader asks for, the fonts of a formula included. */
+  expect(blocked).toEqual([]);
   const image = reader.locator('img');
   await expect(image).toHaveCount(1);
   expect(await image.evaluate((img: HTMLImageElement) => img.decode().then(() => 1))).toBe(1);
@@ -208,7 +219,9 @@ test('has no origin, storage, cookies or access to the pages around it', async (
 test.describe('another server', () => {
   for (const route of ROUTES) {
     test(`is not reached by ${route}`, async ({ page: tab, context }) => {
-      await tab.goto(`${listener.url}/control/${route}`);
+      /** In a tab of its own, which may still be on its way to the other server when we go on. */
+      const control = await context.newPage();
+      await control.goto(`${listener.url}/control/${route}`);
       await expect.poll(() => listener.take(), { message: 'without our policy' }).toContain(route);
       for (const other of context.pages().filter((candidate) => candidate !== tab)) {
         await other.close();
@@ -272,6 +285,49 @@ test('does not open in a tab from the cache of a frame', async ({ page: tab }) =
       await expect(tab.locator('body')).toHaveText('Not found');
     }
   }
+});
+
+test('stops loading files into an open page when the access is taken away', async ({
+  page: tab,
+}) => {
+  const artifact = await open(tab, 'reload');
+  const statuses = artifact.locator('output');
+  const load = artifact.getByRole('button');
+  try {
+    await load.click();
+    await expect(statuses).toHaveText('200');
+    /** The browser has the file by now, and still has to ask. */
+    server.setAccess('reload', false);
+    await load.click();
+    await expect(statuses).toHaveText('200 404');
+    server.setAccess('reload', true);
+    await load.click();
+    await expect(statuses).toHaveText('200 404 200');
+  } finally {
+    server.setAccess('reload', true);
+  }
+});
+
+test('gives another site nothing that has the address', async ({ page: tab }) => {
+  await open(tab, 'dashboard');
+  await expect(state(tab)).toHaveText('shown');
+  const address = tab.frames().find((frame) => frame.url().endsWith('/files/index.html'));
+  const url = address?.url() ?? '';
+  expect(url).not.toBe('');
+  /** The gallery on an address that is neither LibreChat's nor the artifacts'. */
+  await tab.goto(server.url.replace('localhost', '127.0.0.1'));
+  await expect(tab.locator('section').first()).toBeVisible();
+  const read = (target: string) =>
+    tab.evaluate(
+      (href) =>
+        fetch(href).then(
+          ({ status }) => status,
+          () => 'refused',
+        ),
+      target,
+    );
+  expect([404, 'refused']).toContain(await read(url));
+  expect([404, 'refused']).toContain(await read(url.replace('files/index.html', 'view')));
 });
 
 test('shows nothing for an expired address', async ({ page: tab }) => {

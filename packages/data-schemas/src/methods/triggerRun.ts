@@ -4,7 +4,7 @@ import {
   mergeScheduleMCPReceipts,
 } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduleRunStatus } from 'librechat-data-provider';
-import type { Model, QueryFilter } from 'mongoose';
+import type { Model, QueryFilter, QueryOptions } from 'mongoose';
 import type {
   TriggerRun,
   TriggerRunRef,
@@ -1028,7 +1028,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
             ...(fixed && { fixedResumeAttempt: fixed.attempt }),
           },
         },
-        { new: true, ...(fixed ? resumeWrite : { timestamps: false }) },
+        { returnDocument: 'after', ...(fixed ? resumeWrite : { timestamps: false }) },
       );
       return claimed == null ? { conflict: 'not-paused' } : { capacitySlot };
     } catch (error) {
@@ -1209,7 +1209,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         },
         $unset: { capacitySlot: 1, resumeClaimedAt: 1, ...(fixed && { fixedResumeAttempt: 1 }) },
       },
-      { new: false, ...(fixed && { writeConcern: { w: 'majority', j: true } }) },
+      { returnDocument: 'before', ...(fixed && { writeConcern: { w: 'majority', j: true } }) },
     );
     if (paused == null) return null;
     // The row's own fire time: a pause is repeated every sweep for as long as it waits.
@@ -1373,9 +1373,11 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
             }
           : patch;
       };
-      const options = provider
-        ? { new: true, writeConcern: { w: 'majority' as const, j: true } }
-        : { new: true };
+      const options = (
+        provider
+          ? { returnDocument: 'after', writeConcern: { w: 'majority', j: true } }
+          : { returnDocument: 'after' }
+      ) satisfies QueryOptions;
       let row = await Run()
         .findOneAndUpdate(
           { ...match, ...(overridable ? { $nor: refusals() } : {}) },
@@ -1596,7 +1598,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         },
         { $set: { 'reply.state': 'sending', 'reply.at': new Date() } },
         {
-          new: true,
+          returnDocument: 'after',
           timestamps: false,
           projection: {
             reply: 1,

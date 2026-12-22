@@ -33,11 +33,13 @@ type ErasureMethods = Pick<
   | 'deleteToolCalls'
   | 'deleteUserAgents'
   | 'deleteLegacyAssistants'
+  | 'deleteHandoffs'
   | 'deleteAllAgentApiKeys'
   | 'deleteConversationTags'
   | 'deleteAllUserMemories'
   | 'deleteUserPrompts'
   | 'deleteUserSkills'
+  | 'scrubSkillRevisionUser'
   | 'deleteUserArtifacts'
   | 'findUserErasableMCPServers'
   | 'deleteMCPServersWithAcl'
@@ -46,6 +48,7 @@ type ErasureMethods = Pick<
   | 'findMCPServerViewerUserIds'
   | 'deleteActions'
   | 'deleteTokens'
+  | 'deleteUserIntegrationAccounts'
   | 'removeUserFromAllGroups'
   | 'deleteAclEntries'
   | 'deleteSchedulesByUser'
@@ -86,6 +89,9 @@ export interface UserErasureDeps extends ErasureMethods {
   mcpOAuth?: MCPOAuthErasureHooks;
   /** Runs once the user's sessions are revoked, before the rest of the cascade can fail. */
   onSessionsDeleted?: () => void;
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: (userId: string) => Promise<unknown>;
 }
 
 /** The stored-file fields deletion reads, without the document members of the persisted model. */
@@ -155,11 +161,19 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteSharedLinks: DeleteUserRecords;
   deleteUserAgents: DeleteUserRecords;
   deleteLegacyAssistants: DeleteUserRecords;
+  deleteHandoffs: DeleteUserRecords;
+  /** Marketplace listings the user owns are removed and their reports deleted; installs keep working. */
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
+  /** Unsets the user on skill revisions of skills that outlive them; the rest go with their skill. */
+  scrubSkillRevisionUser: DeleteUserRecords;
   deleteUserArtifacts: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
   deleteTokens(filter: { userId: string }): Promise<unknown>;
+  deleteUserIntegrationAccounts?(userId: string, tenantId?: string): Promise<unknown>;
   /** `tenantId` evicts the member's tenant-scoped group cache key outside its tenant context. */
   removeUserFromAllGroups(userId: string, tenantId?: string): Promise<unknown>;
   deleteSchedulesByUser: DeleteUserRecords;
@@ -207,6 +221,7 @@ export interface UserErasureParams {
   userId: string;
   tenantId?: string;
   checkpointer?: TCheckpointerConfig;
+  reportRecountAttempts?: number;
   /** Whether the caller’s stored-file adapter has vector cleanup configured. */
   ragEnabled?: boolean;
   fileConfig?: Pick<TFileConfig, 'retainedFileCleanup' | 'vectorOwnershipTrackingStart'>;
@@ -572,15 +587,20 @@ async function runErasure<File extends ErasureSnapshot>(
       : deps.deleteUserToolFavorites(userId, params.deletionAttemptId),
     deps.deleteAllUserMemories(userId),
     deps.deleteLegacyAssistants(userId),
+    deps.deleteHandoffs(userId),
   ]);
   await deps.deleteSharedLinks(userId);
+  await deps.eraseOwnerListings?.(userId, params.reportRecountAttempts);
+  await deps.deleteUserInstalls?.(userId);
   await deps.deleteUserAgents(userId);
   await ownership.deleteAllAgentApiKeys(userId);
   await deps.deleteUserPrompts(userId);
   await deps.deleteUserSkills(userId);
+  await deps.scrubSkillRevisionUser(userId);
   await deps.deleteUserArtifacts(userId);
   await deleteUserMCPServers(userId, deps, tenantId);
   await deps.deleteActions({ user: userId });
+  await deps.deleteUserIntegrationAccounts?.(userId, tenantId);
   await deps.deleteTokens({ userId });
   await deps.removeUserFromAllGroups(userId, tenantId);
   /** Before the access entries, so a failure in between leaves no usable connection unowned. */

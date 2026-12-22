@@ -12,16 +12,22 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { z } from 'zod';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { ArtifactChannel } from './display';
 import type { ServerRequest } from '~/types';
 import {
   createArtifactSchema,
   updateArtifactSchema,
   artifactGuideSchema,
+  builtArtifactGuideSchema,
+  createBuiltArtifactSchema,
   listArtifactsSchema,
+  inspectArtifactSchema,
   readArtifactSchema,
   CREATE_ARTIFACT_DESCRIPTION,
+  CREATE_BUILT_ARTIFACT_DESCRIPTION,
   UPDATE_ARTIFACT_DESCRIPTION,
   ARTIFACT_GUIDE_DESCRIPTION,
+  INSPECT_ARTIFACT_DESCRIPTION,
   LIST_ARTIFACTS_DESCRIPTION,
   READ_ARTIFACT_DESCRIPTION,
 } from './schema';
@@ -31,12 +37,15 @@ import {
   ARTIFACT_GUIDE,
   LIST_ARTIFACTS,
   READ_ARTIFACT,
+  INSPECT_ARTIFACT,
 } from './names';
 import { checkAccessWithRequestCache } from '~/middleware/access';
 import { createArtifact, updateArtifact } from './write';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { listArtifacts, readArtifact } from './read';
 import { toToolParameters } from '~/tools/schema';
+import { buildSettingsOf } from '../builder';
+import { inspectArtifact } from './inspect';
 import { artifactGuide } from './guide';
 
 /** Stands for all artifact tools in an agent's `tools`. */
@@ -82,41 +91,84 @@ function define<S extends z.ZodObject>(spec: {
   };
 }
 
-const SPECS: ReadonlyMap<string, ArtifactToolSpec> = new Map(
-  [
-    define({
-      name: CREATE_ARTIFACT,
-      description: CREATE_ARTIFACT_DESCRIPTION,
-      schema: createArtifactSchema,
-      permissions: [Permissions.CREATE],
-      run: createArtifact,
-    }),
-    define({
-      name: UPDATE_ARTIFACT,
-      description: UPDATE_ARTIFACT_DESCRIPTION,
-      schema: updateArtifactSchema,
-      run: updateArtifact,
-    }),
-    define({
-      name: READ_ARTIFACT,
-      description: READ_ARTIFACT_DESCRIPTION,
-      schema: readArtifactSchema,
-      run: readArtifact,
-    }),
-    define({
-      name: LIST_ARTIFACTS,
-      description: LIST_ARTIFACTS_DESCRIPTION,
-      schema: listArtifactsSchema,
-      run: listArtifacts,
-    }),
-    define({
-      name: ARTIFACT_GUIDE,
-      description: ARTIFACT_GUIDE_DESCRIPTION,
-      schema: artifactGuideSchema,
-      run: (_deps, _run, args) => artifactGuide(args),
-    }),
-  ].map((spec) => [spec.definition.name, spec]),
+/** The tools that are the same whether or not artifacts can be built. */
+const OTHERS = [
+  define({
+    name: UPDATE_ARTIFACT,
+    description: UPDATE_ARTIFACT_DESCRIPTION,
+    schema: updateArtifactSchema,
+    run: updateArtifact,
+  }),
+  define({
+    name: READ_ARTIFACT,
+    description: READ_ARTIFACT_DESCRIPTION,
+    schema: readArtifactSchema,
+    run: readArtifact,
+  }),
+  define({
+    name: LIST_ARTIFACTS,
+    description: LIST_ARTIFACTS_DESCRIPTION,
+    schema: listArtifactsSchema,
+    run: listArtifacts,
+  }),
+  define({
+    name: INSPECT_ARTIFACT,
+    description: INSPECT_ARTIFACT_DESCRIPTION,
+    schema: inspectArtifactSchema,
+    run: inspectArtifact,
+  }),
+];
+
+type ArtifactToolSpecs = ReadonlyMap<string, ArtifactToolSpec>;
+
+const setOf = (create: ArtifactToolSpec, guide: ArtifactToolSpec): ArtifactToolSpecs =>
+  new Map([create, ...OTHERS, guide].map((spec) => [spec.definition.name, spec]));
+
+const PLAIN_SPECS = setOf(
+  define({
+    name: CREATE_ARTIFACT,
+    description: CREATE_ARTIFACT_DESCRIPTION,
+    schema: createArtifactSchema,
+    permissions: [Permissions.CREATE],
+    run: createArtifact,
+  }),
+  define({
+    name: ARTIFACT_GUIDE,
+    description: ARTIFACT_GUIDE_DESCRIPTION,
+    schema: artifactGuideSchema,
+    run: (_deps, _run, args) => artifactGuide(args),
+  }),
 );
+
+/** Where React artifacts can be built, a model is told of them. */
+const BUILT_SPECS = setOf(
+  define({
+    name: CREATE_ARTIFACT,
+    description: CREATE_BUILT_ARTIFACT_DESCRIPTION,
+    schema: createBuiltArtifactSchema,
+    permissions: [Permissions.CREATE],
+    run: createArtifact,
+  }),
+  define({
+    name: ARTIFACT_GUIDE,
+    description: ARTIFACT_GUIDE_DESCRIPTION,
+    schema: builtArtifactGuideSchema,
+    run: (_deps, _run, args) => artifactGuide(args),
+  }),
+);
+
+const specsFor = (config: AppConfig | undefined): ArtifactToolSpecs =>
+  buildSettingsOf(config).enabled ? BUILT_SPECS : PLAIN_SPECS;
+
+/** The tool that the model was offered, also if the setting has changed since. */
+const findOffered = (
+  name: string,
+  offered: LCTool | undefined,
+  config: AppConfig | undefined,
+): ArtifactToolSpec | undefined =>
+  [specsFor(config), BUILT_SPECS, PLAIN_SPECS]
+    .map((specs) => specs.get(name))
+    .find((spec) => spec !== undefined && spec.definition.description === offered?.description);
 
 /** Without an origin an artifact could be stored and never shown, so there are no tools. */
 export function isArtifactToolsConfigured(
@@ -126,7 +178,8 @@ export function isArtifactToolsConfigured(
   return exhibits?.enabled === true && Boolean(exhibits.origin?.url?.trim());
 }
 
-type RoleAccess = Pick<CheckAccessParams, 'req' | 'getRoleByName'> & {
+type RoleAccess = Pick<CheckAccessParams, 'getRoleByName'> & {
+  req?: object;
   user?: CheckAccessParams['user'] | null;
 };
 
@@ -162,9 +215,12 @@ async function isAllowed(
 export async function registerArtifactTools({
   toolRegistry,
   toolDefinitions = [],
+  config,
   logger,
   ...access
 }: RoleAccess & {
+  /** Decides about the kinds of artifact that are offered. */
+  config?: AppConfig;
   toolRegistry?: LCToolRegistry;
   toolDefinitions?: LCTool[];
   logger: ArtifactToolDeps['logger'];
@@ -177,7 +233,7 @@ export async function registerArtifactTools({
     getRoleByName: (...args) => (role ??= access.getRoleByName(...args)),
   };
   const offered = await Promise.all(
-    Array.from(SPECS.values(), async ({ definition, permissions }) => {
+    Array.from(specsFor(config).values(), async ({ definition, permissions }) => {
       const isTaken = taken.has(definition.name) || toolRegistry?.has(definition.name) === true;
       return !isTaken && (await isAllowed(shared, permissions, logger)) ? [definition] : [];
     }),
@@ -200,15 +256,28 @@ const textOf = (source: unknown, key: string): string | undefined => {
   return typeof value === 'string' && value !== '' ? value : undefined;
 };
 
+/** The run of the subagent a call is in. It keeps its id when it goes on after an approval. */
+function childRunOf(configurable: unknown): string | undefined {
+  const context = isRecord(configurable) ? configurable.executionContext : undefined;
+  const ancestry = isRecord(context) ? context.ancestry : undefined;
+  return Array.isArray(ancestry)
+    ? textOf(ancestry[ancestry.length - 1], 'subagentRunId')
+    : undefined;
+}
+
 /**
  * What the executor passes next to the arguments. A subagent has a run and a thread of its own,
  * so the ids of the person's chat come from the request body it inherits.
  *
  * The key recognises a call that a resumed run executes again. Some providers number their calls
  * from zero in every turn, so the id of the call is not enough: the key also holds the person,
- * the response message, the tool and its arguments. Without an id there is no key.
+ * the response message, the agent and its run as a subagent, since several can answer in one
+ * message, the tool and its arguments. Without an id there is no key.
  */
-function readRuntime(runtime: unknown, call: { userId: string; name: string; input: unknown }) {
+function readRuntime(
+  runtime: unknown,
+  call: { userId: string; agentId?: string; name: string; input: unknown },
+) {
   const toolCall = isRecord(runtime) ? runtime.toolCall : undefined;
   const metadata = isRecord(runtime) ? runtime.metadata : undefined;
   const configurable = isRecord(runtime) ? runtime.configurable : undefined;
@@ -218,7 +287,15 @@ function readRuntime(runtime: unknown, call: { userId: string; name: string; inp
 
   const messageId = idOf('messageId', 'run_id');
   const toolCallId = textOf(runtime, 'toolCallId') ?? textOf(toolCall, 'id');
-  const identity = JSON.stringify([call.userId, messageId, toolCallId, call.name, call.input]);
+  const identity = JSON.stringify([
+    call.userId,
+    messageId,
+    call.agentId,
+    childRunOf(configurable),
+    toolCallId,
+    call.name,
+    call.input,
+  ]);
   return {
     key: messageId && toolCallId ? createHash('sha256').update(identity).digest('hex') : undefined,
     origin: { messageId, toolCallId, conversationId: idOf('conversationId', 'thread_id') },
@@ -249,10 +326,11 @@ export function createArtifactToolResolver({
   /** The executing agent. */
   agent?: { id?: string; model?: string | null } | null;
   toolRegistry?: LCToolRegistry;
+  channel?: ArtifactChannel;
 }) => ArtifactToolFactory | null {
-  return ({ tool: name, req, agent, toolRegistry }) => {
-    const spec = SPECS.get(name);
-    if (!spec || toolRegistry?.get(name)?.description !== spec.definition.description) {
+  return ({ tool: name, req, agent, toolRegistry, channel }) => {
+    const spec = findOffered(name, toolRegistry?.get(name), req?.config);
+    if (!spec) {
       return null;
     }
     return async () => {
@@ -271,10 +349,15 @@ export function createArtifactToolResolver({
       const { id, role = '', tenantId, idOnTheSource = null } = user;
       const caller = { config, user: { id, role, tenantId, idOnTheSource } };
       return spec.create(deps, (runtime, input) => {
-        const { key, origin, signal } = readRuntime(runtime, { userId: id, name, input });
+        const { key, origin, signal } = readRuntime(runtime, {
+          userId: id,
+          agentId: agent?.id,
+          name,
+          input,
+        });
         const model = agent?.model ?? undefined;
         const made = { by: 'model' as const, model, agentId: agent?.id, ...origin };
-        return { caller, signal, call: { key, origin: made } };
+        return { caller, signal, channel, call: { key, origin: made } };
       });
     };
   };

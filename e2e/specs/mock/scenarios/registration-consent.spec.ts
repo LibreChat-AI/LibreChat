@@ -84,7 +84,7 @@ test.describe('registration consent', () => {
       /** The links are read by name, so they carry their own text rather than
        *  leaving a screen reader with the sentence around them. */
       await expect(privacy).toHaveText('Privacy Policy');
-      await expect(terms).toHaveText('Terms of Service');
+      await expect(terms).toHaveText('Terms');
 
       /** Reachable by keyboard, not only by pointer. */
       await terms.focus();
@@ -148,7 +148,7 @@ test.describe('registration consent', () => {
     try {
       await expect(page.getByText(/By continuing, you acknowledge the/i)).toBeVisible();
       await expect(page.locator(`a[href="${PRIVACY_URL}"]`)).toHaveCount(1);
-      await expect(page.getByText(/agree to the Terms of Service/i)).toHaveCount(0);
+      await expect(page.getByText(/agree to the Terms/i)).toHaveCount(0);
     } finally {
       await closeContext(context);
     }

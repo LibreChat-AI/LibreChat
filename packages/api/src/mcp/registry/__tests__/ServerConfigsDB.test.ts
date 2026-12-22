@@ -276,6 +276,25 @@ describe('ServerConfigsDB', () => {
       expect(result.config.updatedAt).toBeDefined();
       expect(typeof result.config.updatedAt).toBe('number');
     });
+
+    it('stores a listing server with its listing and no owner ACL row', async () => {
+      const listingId = new mongoose.Types.ObjectId().toString();
+      const result = await serverConfigsDB.addForListing(
+        createSSEConfig('Listing Server'),
+        userId,
+        listingId,
+      );
+
+      const stored = await mongoose.models.MCPServer.findById(result.config.dbId).lean<{
+        listingId?: mongoose.Types.ObjectId;
+      }>();
+      expect(stored?.listingId?.toString()).toBe(listingId);
+      const entries = await mongoose.models.AclEntry.countDocuments({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: new mongoose.Types.ObjectId(result.config.dbId),
+      });
+      expect(entries).toBe(0);
+    });
   });
 
   describe('update()', () => {
@@ -294,6 +313,25 @@ describe('ServerConfigsDB', () => {
 
       const retrieved = await serverConfigsDB.get(created.serverName, userId);
       expect(retrieved?.description).toBe('Updated description');
+    });
+
+    it('should persist support contact through create, update, and retrieval', async () => {
+      const config: ParsedServerConfig = {
+        ...createSSEConfig('Support Contact Server'),
+        support_contact: { name: 'Original Support', email: 'original@example.com' },
+      };
+      const created = await serverConfigsDB.add('temp-name', config, userId);
+
+      expect(created.config.support_contact).toEqual(config.support_contact);
+
+      const updatedConfig: ParsedServerConfig = {
+        ...config,
+        support_contact: { name: 'Updated Support', email: 'updated@example.com' },
+      };
+      await serverConfigsDB.update(created.serverName, updatedConfig, userId);
+
+      const retrieved = await serverConfigsDB.get(created.serverName, userId);
+      expect(retrieved?.support_contact).toEqual(updatedConfig.support_contact);
     });
 
     it('returns the config as persisted, so an overlapping update is not mistaken for this one', async () => {
@@ -2593,6 +2631,8 @@ describe('ServerConfigsDB', () => {
           $set: {
             'config.oauth.audience': 'https://api.example.com',
             'config.oauth.forward_audience_on_refresh': false,
+            'config.oauth.send_resource_parameter': false,
+            'config.oauth.skip_offline_access_consent_prompt': true,
             'config.oauth.authorization_url':
               'https://auth.example.com/authorize?audience=https%3A%2F%2Fapi.example.com&client=ok',
             'config.oauth.token_url':
@@ -2607,6 +2647,8 @@ describe('ServerConfigsDB', () => {
       expect(result?.oauth?.token_url).toBe('https://auth.example.com/token?foo=bar');
       expect(result?.oauth?.audience).toBeUndefined();
       expect(result?.oauth?.forward_audience_on_refresh).toBeUndefined();
+      expect(result?.oauth?.send_resource_parameter).toBeUndefined();
+      expect(result?.oauth?.skip_offline_access_consent_prompt).toBeUndefined();
     });
   });
 

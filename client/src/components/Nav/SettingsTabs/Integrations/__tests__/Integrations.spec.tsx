@@ -22,6 +22,7 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'u1' } }) }));
 
 const mockHttp = {
+  updateLangfuseConnection: jest.fn(),
   getStartupConfig: jest.fn(),
   getPullRequestConnection: jest.fn(),
   getAgentEventSetupAccess: jest.fn(),
@@ -36,6 +37,13 @@ jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
+    getIntegrations: async () => ({ providers: [], accounts: [] }),
+    getLangfuseConnection: async () => ({
+      configured: false,
+      destinations: [{ key: 'eu', baseUrl: 'https://cloud.langfuse.com' }],
+    }),
+    updateLangfuseConnection: (data: object) => mockHttp.updateLangfuseConnection(data),
+    getChannelLinksSummary: async () => ({ providers: [] }),
     getStartupConfig: (...args: unknown[]) => mockHttp.getStartupConfig(...args),
     getPullRequestConnection: () => mockHttp.getPullRequestConnection(),
     getAgentEventSetupAccess: () => mockHttp.getAgentEventSetupAccess(),
@@ -97,7 +105,7 @@ function renderList(store = createStore()) {
   return render(
     <RecoilRoot>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })}
       >
         <Provider store={store}>
           <Integrations />
@@ -112,6 +120,7 @@ const manager = { read: true, manage: true, use: true };
 describe('Integrations', () => {
   afterEach(() => {
     Object.assign(mockState, initial);
+    mockAgents.agentsConfig = discordConfig;
     jest.clearAllMocks();
   });
 
@@ -149,6 +158,13 @@ describe('Integrations', () => {
     Object.assign(mockState, { slack: new Error('down') });
     renderList();
     expect(await screen.findByText('com_ui_slack_workspaces_error')).toBeInTheDocument();
+  });
+
+  it('keeps a disabled Discord listed when its stored apps fail to load', async () => {
+    mockAgents.agentsConfig = {};
+    mockHttp.getDiscordApplications.mockRejectedValue(new Error('down'));
+    renderList();
+    expect(await screen.findByText('com_ui_discord_inventory_error')).toBeInTheDocument();
   });
 
   it.each([
@@ -190,6 +206,38 @@ describe('Integrations', () => {
       expect(before(text(key), available)).toBe(true);
     }
     expect(before(available, await screen.findByText('com_ui_discord_name'))).toBe(true);
+  });
+
+  it('saves a connection from the Langfuse dialog', async () => {
+    Object.assign(mockState, { startup: { langfuseConnectionAccess: true } });
+    mockHttp.updateLangfuseConnection.mockResolvedValue({
+      configured: true,
+      enabled: true,
+      destination: 'eu',
+      publicKey: 'example',
+    });
+    renderList();
+    fireEvent.click(await screen.findByTestId('integration-langfuse'));
+    expect(
+      await screen.findByRole('dialog', { name: 'com_ui_settings_section_langfuse' }),
+    ).toBeVisible();
+    fireEvent.click(await screen.findByTestId('langfuse-destination'));
+    fireEvent.click(await screen.findByRole('option', { name: /eu - https/ }));
+    fireEvent.change(screen.getByLabelText('com_ui_langfuse_public_key'), {
+      target: { value: 'example' },
+    });
+    fireEvent.change(screen.getByLabelText(/com_ui_langfuse_secret_key/), {
+      target: { value: 'test-secret' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(mockHttp.updateLangfuseConnection).toHaveBeenCalledWith({
+        enabled: true,
+        destination: 'eu',
+        publicKey: 'example',
+        secretKey: 'test-secret',
+      }),
+    );
   });
 
   it('keeps webhook sources manageable from the list', async () => {

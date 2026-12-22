@@ -1,105 +1,55 @@
-import React, { useRef, useState } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { TChatProjectFile } from 'librechat-data-provider';
+import { useRef, useState } from 'react';
+import { Button } from '@librechat/client';
+import userEvent from '@testing-library/user-event';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import ProjectFileDialog from '../ProjectFileDialog';
 
-const sampleFile: TChatProjectFile = {
-  file_id: 'file-1',
-  filename: 'Launch brief.pdf',
-  type: 'application/pdf',
-  bytes: 2_516_582,
-  createdAt: '2026-12-02T10:00:00.000Z',
-  availability: 'ready',
-};
-
-describe('ProjectFileDialog', () => {
-  it('renders file metadata and confirms removal through a nested alert dialog', async () => {
-    const onOpenChange = jest.fn();
-    const onRemove = jest.fn().mockResolvedValue(true);
-
-    render(
-      <ProjectFileDialog
-        open={true}
-        onOpenChange={onOpenChange}
-        file={sampleFile}
-        onRemove={onRemove}
-        isRemoving={false}
-      />,
-    );
-
-    const dialog = screen.getByRole('dialog', { name: 'Launch brief.pdf' });
-    expect(dialog).toHaveTextContent('PDF');
-    expect(dialog).toHaveTextContent('2.4 MB');
-    expect(dialog).toHaveTextContent('Dec 2');
-    expect(dialog).toHaveTextContent('Ready');
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-
-    const confirmDialog = await screen.findByRole('alertdialog');
-    expect(confirmDialog).toHaveTextContent('Remove "Launch brief.pdf"?');
-    expect(confirmDialog).toHaveTextContent("New messages in this project won't use it.");
-
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Remove' }));
-
-    await waitFor(() => expect(onRemove).toHaveBeenCalledWith('file-1'));
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-  });
-
-  it('omits absent size and added date and stays open when removal fails', async () => {
-    const onOpenChange = jest.fn();
-    const onRemove = jest.fn().mockResolvedValue(false);
-
-    render(
-      <ProjectFileDialog
-        open={true}
-        onOpenChange={onOpenChange}
-        file={{ file_id: 'file-2', availability: 'unavailable' }}
-        onRemove={onRemove}
-        isRemoving={false}
-      />,
-    );
-
-    const dialog = screen.getByRole('dialog', { name: 'file-2' });
-    expect(dialog).toHaveTextContent('Unavailable');
-    expect(dialog).not.toHaveTextContent('Size');
-    expect(dialog).not.toHaveTextContent('Added');
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-    const confirmDialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Remove' }));
-
-    await waitFor(() => expect(onRemove).toHaveBeenCalledWith('file-2'));
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
-  });
-
-  it('moves focus to the fallback instead of the removed file row after removal', async () => {
-    const Harness = () => {
-      const [open, setOpen] = useState(true);
-      const rowRef = useRef<HTMLButtonElement>(null);
-      const addRef = useRef<HTMLButtonElement>(null);
-      return (
-        <>
-          <button ref={rowRef} data-testid="row" />
-          <button ref={addRef} data-testid="add" />
+it('keeps a failed removal open for retry and returns focus to Add after confirmation', async () => {
+  const user = userEvent.setup();
+  const addLabel = 'Add';
+  const deleteLabel = 'Delete brief.pdf';
+  let failed = true;
+  function Files() {
+    const [attached, setAttached] = useState(true);
+    const [open, setOpen] = useState(false);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const add = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <Button type="button" ref={add}>
+          {addLabel}
+        </Button>
+        {attached && (
+          <Button type="button" ref={trigger} onClick={() => setOpen(true)}>
+            {deleteLabel}
+          </Button>
+        )}
+        {open && (
           <ProjectFileDialog
-            open={open}
-            onOpenChange={setOpen}
-            file={sampleFile}
-            onRemove={jest.fn().mockResolvedValue(true)}
+            file={{ file_id: 'brief', filename: 'brief.pdf', availability: 'ready' }}
+            onClose={() => setOpen(false)}
+            onRemove={async (id) => {
+              if (failed || id !== 'brief') return false;
+              setAttached(false);
+              return true;
+            }}
             isRemoving={false}
-            triggerRef={rowRef}
-            fallbackTriggerRef={addRef}
+            triggerRef={trigger}
+            fallbackTriggerRef={add}
           />
-        </>
-      );
-    };
-    render(<Harness />);
-
-    const dialog = screen.getByRole('dialog', { name: 'Launch brief.pdf' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-    const confirmDialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Remove' }));
-
-    await waitFor(() => expect(screen.getByTestId('add')).toHaveFocus());
-  });
+        )}
+      </>
+    );
+  }
+  render(<Files />);
+  await user.click(screen.getByRole('button', { name: deleteLabel }));
+  const dialog = await screen.findByRole('alertdialog', { name: 'Remove "brief.pdf"?' });
+  const confirm = within(dialog).getByRole('button', { name: 'Remove' });
+  await user.click(confirm);
+  expect(dialog).toBeVisible();
+  failed = false;
+  await user.click(confirm);
+  await waitFor(() => expect(screen.getByRole('button', { name: addLabel })).toHaveFocus());
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: deleteLabel })).toBeNull();
 });

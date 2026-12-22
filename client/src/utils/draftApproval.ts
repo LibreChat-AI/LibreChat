@@ -8,6 +8,7 @@ type Approval = {
   mode?: CodeApprovalMode;
   id?: string;
   savedSelection?: boolean;
+  selectionGenerationCreatedAt?: number;
   baseline?: { mode?: CodeApprovalMode; response?: string | null };
 };
 
@@ -93,15 +94,33 @@ export function settleDraftApproval(
 }
 
 /** Keep a saved chat's explicit choice until the server returns that choice. */
-export function recordSavedApproval(client: QueryClient, id: string, mode: CodeApprovalMode): void {
+export function recordSavedApproval(
+  client: QueryClient,
+  id: string,
+  mode: CodeApprovalMode,
+  generationCreatedAt?: number,
+): void {
   const pick = assigned.get(client)?.get(id) ?? { id };
   pick.mode = mode;
   pick.savedSelection = true;
+  pick.selectionGenerationCreatedAt = generationCreatedAt;
   publish(client, pick);
 }
 
-export function readPendingApproval(client: QueryClient, id: string): CodeApprovalMode | undefined {
-  return assigned.get(client)?.get(id)?.mode;
+export function readPendingApproval(
+  client: QueryClient,
+  id: string,
+  generationCreatedAt?: number | null,
+): CodeApprovalMode | undefined {
+  const pick = assigned.get(client)?.get(id);
+  if (
+    pick?.selectionGenerationCreatedAt != null &&
+    generationCreatedAt != null &&
+    generationCreatedAt > pick.selectionGenerationCreatedAt
+  ) {
+    return undefined;
+  }
+  return pick?.mode;
 }
 
 export function refreshDraftApproval(client: QueryClient, id: string): void {

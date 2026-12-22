@@ -1,6 +1,6 @@
 import { memo, useRef, useMemo, useEffect, useCallback, useContext, Fragment } from 'react';
 import { useStore } from 'jotai';
-import { ContentTypes, imageGenTools } from 'librechat-data-provider';
+import { ContentTypes, imageGenTools, resolveDisplayToolCall } from 'librechat-data-provider';
 import type { StoredContentPart, TAttachment, UIResource } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode, ReactElement } from 'react';
 import type { ReasoningDisclosures, ToolDisclosures } from '../react/parts/disclosure';
@@ -63,11 +63,13 @@ import { hasPendingApprovalInPart } from '../core/pending';
 import { ResourceContext } from '../react/parts/resources';
 import { AGENT_STYLE_TOOLS } from '../core/parts/routing';
 import { HiddenAttachmentsContext } from './parts/media';
+import { withoutQuietGuide } from '../core/parts/guide';
 import { blocksLiveFold } from './parts/phase/activity';
 import PendingSkillCall from './parts/PendingSkillCall';
 import { SearchContext } from '../react/parts/search';
 import { ParallelContentRenderer } from './Parallel';
 import { AttachmentGroup } from './parts/Attachment';
+import { ArtifactLinks } from './parts/ArtifactLink';
 import { MediaContext } from '../react/parts/media';
 import { MessageContext } from '../react/message';
 import ToolCallGroup from './parts/ToolCallGroup';
@@ -509,7 +511,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
     for (const [index, part] of (content ?? []).entries()) {
       if (part?.type !== ContentTypes.TOOL_CALL) continue;
       const call = part[ContentTypes.TOOL_CALL];
-      const name = call != null && 'name' in call ? call.name : '';
+      const name = call != null && 'name' in call ? (resolveDisplayToolCall(call).name ?? '') : '';
       // Image-generation tools own a specialized preview with generation details.
       if (imageGenTools.has(name) || AGENT_STYLE_TOOLS.has(name)) {
         continue;
@@ -950,10 +952,12 @@ const ContentPartsBody = memo(function ContentPartsBody({
    *  placeholder) is the same waiting state as no content at all — route it
    *  through EmptyText instead of Markdown's flush initializing dot so both
    *  flows share the gated header-axis nudge. Never solitary mid-stream, so
-   *  empty TEXT after real parts keeps its flush in-flow cursor. */
-  const solitaryEmptyText = safeContent.length === 1 && isEmptyTextPart(safeContent[0]);
+   *  empty TEXT after real parts keeps its flush in-flow cursor. Counts the parts that are
+   *  there: a part the chat leaves out, such as a guide call, is a gap and shows nothing. */
+  const solitaryEmptyText =
+    sequentialParts.length === 1 && isEmptyTextPart(sequentialParts[0].part);
   const showEmptyCursor =
-    (safeContent.length === 0 || solitaryEmptyText) &&
+    (sequentialParts.length === 0 || solitaryEmptyText) &&
     effectiveIsSubmitting &&
     !cursorOwnedElsewhere;
   /** Skips trailing blank label reservations and empty provider placeholders,
@@ -1015,7 +1019,17 @@ const ContentPartsBody = memo(function ContentPartsBody({
           renderAppViews={slots.renderAppViews}
         />,
       );
-      nodes.push(...renderFiles(group.parts.map(({ part }) => part)));
+      const calls = group.parts.map(({ part }) => part);
+      nodes.push(...renderFiles(calls));
+      if (!hideAttachments) {
+        nodes.push(
+          <ArtifactLinks
+            key={`artifacts-${groupId}`}
+            parts={calls}
+            isSubmitting={effectiveIsSubmitting}
+          />,
+        );
+      }
       return nodes;
     });
   };
@@ -1228,6 +1242,11 @@ const ContentPartsBody = memo(function ContentPartsBody({
                 absoluteIndexAt(segment.labelIndex) === lastContentIdx
           }
         />,
+        <ArtifactLinks
+          key={`artifacts-${cardKey}`}
+          parts={segment.content}
+          isSubmitting={effectiveIsSubmitting}
+        />,
         ...renderFiles(segment.content),
       ];
     });
@@ -1299,8 +1318,13 @@ const ContentPartsBody = memo(function ContentPartsBody({
  * into groups and activity phases, in columns where agents ran side by side.
  */
 export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(function ContentParts(
-  props: ContentPartsProps,
+  given: ContentPartsProps,
 ) {
+  /** What the person sees. Editing works on the message as it is stored. */
+  const props = useMemo(() => {
+    const shown = given.edit ? given.content : withoutQuietGuide(given.content);
+    return shown === given.content ? given : { ...given, content: shown };
+  }, [given]);
   const slots = props.slots ?? NO_SLOTS;
   /** What a part drawing parts of its own uses when the host names no renderer: this one, with
    *  the same slots, so a subagent's row draws the way the message around it does. */

@@ -1,13 +1,14 @@
-import { Button, NewChatIcon, TooltipAnchor, useLocalize } from '@librechat/client';
+import { Button, SectionIcons, TooltipAnchor, useLocalize } from '@librechat/client';
 import type { ReactElement, ReactNode } from 'react';
 import { usePanel } from './context';
 
-/** The box the chat fills: the page's `main`, below whatever the host puts above it. */
+/** The box the chat fills: the page's `main`, below whatever the host puts above it. It asks for the
+ *  whole width, because a size container in a column that does not stretch it has none. */
 export function ChatPanelMain({ children }: { children: ReactNode }): ReactElement {
   return (
     <main
       data-chat-panel=""
-      className="@container relative flex min-h-0 flex-1 flex-col overflow-hidden"
+      className="@container relative flex min-h-0 w-full flex-1 flex-col overflow-hidden"
     >
       {children}
     </main>
@@ -43,7 +44,7 @@ export function ChatPanelNew(): ReactElement {
           aria-label={localize('com_ui_new_chat')}
           onClick={() => link.open(null)}
         >
-          <NewChatIcon className="icon-md" aria-hidden="true" />
+          <SectionIcons.newChat className="icon-md" aria-hidden="true" />
         </Button>
       }
     />

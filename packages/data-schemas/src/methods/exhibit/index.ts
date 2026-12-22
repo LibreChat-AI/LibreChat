@@ -13,20 +13,26 @@ import type {
 } from '~/types/exhibit';
 import type { ExhibitCollectMethods, ExhibitDeps } from './collect';
 import type { ExhibitPublishMethods } from './publish';
+import type { ExhibitReportMethods } from './report';
 import type { ExhibitServeMethods } from './serve';
+import type { ExhibitLinkMethods } from './link';
 import type { ExhibitReadMethods } from './read';
 import { countLabelled, createExhibitReadMethods, visibleArtifact } from './read';
 import { parseDescription, parseLabel, parseTitle } from './manifest';
 import { createExhibitPublishMethods } from './publish';
 import { createExhibitCollectMethods } from './collect';
+import { createExhibitReportMethods } from './report';
 import { createExhibitServeMethods } from './serve';
+import { createExhibitLinkMethods } from './link';
 import { audienceOf } from './audience';
 
 export interface ExhibitMethods
   extends ExhibitReadMethods,
     ExhibitPublishMethods,
     ExhibitCollectMethods,
-    ExhibitServeMethods {
+    ExhibitServeMethods,
+    ExhibitReportMethods,
+    ExhibitLinkMethods {
   /** How widely an artifact is shared. Takes the database id, which its grants are stored under. */
   getArtifactAudience: (id: string) => Promise<ArtifactAudience>;
   updateArtifact: (input: UpdateArtifactInput) => Promise<ArtifactResult<LeanArtifact>>;
@@ -129,6 +135,8 @@ export function createExhibitMethods(
     ...createExhibitPublishMethods(mongoose, reads),
     ...createExhibitCollectMethods(mongoose, deps),
     ...createExhibitServeMethods(reads),
+    ...createExhibitReportMethods(mongoose),
+    ...createExhibitLinkMethods(mongoose, reads),
     updateArtifact,
     getArtifactAudience,
     setArtifactArchived,

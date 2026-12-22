@@ -7,6 +7,7 @@ import {
   Spinner,
   OGDialogClose,
   OGDialogContent,
+  DIALOG_FRAME_CLASSES,
   OGDialogDescription,
   OGDialogHeader,
   OGDialogTitle,
@@ -182,9 +183,12 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
             '--agent-morph-y': `${originOffset.y}px`,
           } as React.CSSProperties
         }
-        className="rounded-theme-surface bg-surface-dialog high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none relative flex max-h-[88dvh] w-full flex-col overflow-hidden shadow-lg"
+        className={cn(
+          DIALOG_FRAME_CLASSES,
+          'relative flex max-h-[88dvh] w-full flex-col overflow-hidden',
+        )}
       >
-        <div className="relative z-10 flex shrink-0 items-start justify-between gap-4 px-5 pt-5 sm:px-6 sm:pt-6">
+        <div className="relative z-10 flex shrink-0 items-start justify-between gap-4">
           {agent.category != null && agent.category !== '' && (
             <div className="min-w-0">
               <AgentCategoryBadge category={agent.category} />
@@ -204,7 +208,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
           </div>
         </div>
 
-        <div className="relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-5 sm:px-6 sm:pb-6">
+        <div className="relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-contain pt-4">
           <OGDialogHeader className="space-y-0 text-start">
             <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start sm:gap-5">
               <div className="shrink-0">
@@ -286,7 +290,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
         </div>
 
         <div className="relative z-10 shrink-0">
-          <div className="grid gap-3 p-5 sm:flex sm:items-center sm:justify-between sm:gap-4 sm:p-6">
+          <div className="grid gap-3 pt-6 sm:flex sm:items-center sm:justify-between sm:gap-4">
             {contact != null && (
               <div className="min-w-0">
                 <AgentContact agent={agent} compact className="text-sm" />

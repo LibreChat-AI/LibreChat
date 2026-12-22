@@ -1,5 +1,7 @@
 import { useId, useState } from 'react';
+import { ScrollText } from 'lucide-react';
 import {
+  EmptyState,
   Button,
   Input,
   Label,
@@ -282,9 +284,10 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
               <p className="text-text-destructive text-sm">{listErrorMessage}</p>
             )}
             {listErrorMessage == null && listQuery.isFetched && listItems.length === 0 && (
-              <p className="text-text-secondary text-sm">
-                {localize('com_ui_langfuse_prompts_list_empty')}
-              </p>
+              <EmptyState
+                icon={ScrollText}
+                title={localize('com_ui_langfuse_prompts_list_empty')}
+              />
             )}
             {listErrorMessage == null && listItems.length > 0 && (
               <>

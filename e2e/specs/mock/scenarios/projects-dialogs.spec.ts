@@ -228,16 +228,65 @@ test.describe('project dialogs', () => {
 
     const picker = await openPicker(page);
     await expect(picker.getByText('only-document.txt')).toBeVisible();
+    await expect(picker.getByRole('radio', { name: 'Images', exact: true })).toHaveCount(0);
     /* The result count is announced politely while cards are listed. */
     await expect(picker.getByRole('status').filter({ hasText: 'results found' })).toHaveText(
       '1 results found',
     );
-    await picker.getByRole('radio', { name: 'Images', exact: true }).click();
+    await picker.getByRole('searchbox', { name: 'Search files' }).fill('no-such-file');
     await expect(picker.getByText('No results match your search')).toBeVisible();
     await expect(picker.getByText('only-document.txt')).toHaveCount(0);
     await expect(picker.getByText('No searchable files available', { exact: false })).toHaveCount(
       0,
     );
+  });
+
+  test('project file upload restricts accepted types and refuses images client-side @scenario:project-upload-refuses-unsupported-image', async ({
+    page,
+  }) => {
+    const project = await createProject(page, 'E2E Project Image Refusal');
+    await enableRag(page);
+    let uploadRequests = 0;
+    await page.route(
+      (url) => url.pathname === '/api/files',
+      async (route) => {
+        if (route.request().method() === 'POST') {
+          uploadRequests += 1;
+        }
+        await route.continue();
+      },
+    );
+
+    await page.goto(`/projects/${project.id}`, { timeout: 10000 });
+    await expect(
+      page.getByRole('heading', { name: new RegExp(escapeRegExp(project.name)) }),
+    ).toBeVisible();
+
+    const filesSection = page.locator('section[aria-labelledby="project-resources-heading"]');
+    const input = filesSection.locator('input[type="file"]');
+    const accept = (await input.getAttribute('accept')) ?? '';
+    const tokens = accept.split(',');
+    expect(tokens).toContain('.pdf');
+    expect(tokens).toContain('text/*');
+    expect(tokens).not.toContain('image/*');
+    expect(tokens).not.toContain('image/png');
+
+    await input.setInputFiles({
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    });
+
+    await expect(
+      filesSection.getByText(
+        'Project files use File Search, which only supports text and document files.',
+      ),
+    ).toBeVisible();
+    await expect(filesSection.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+    expect(uploadRequests).toBe(0);
+
+    await filesSection.getByRole('button', { name: 'Dismiss diagram.png upload' }).click();
+    await expect(filesSection.getByText('diagram.png')).toHaveCount(0);
   });
 
   test('a failed later page keeps loaded files and retries @scenario:project-picker-page-failure-keeps-files', async ({

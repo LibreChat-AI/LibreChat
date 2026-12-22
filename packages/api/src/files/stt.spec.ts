@@ -221,5 +221,27 @@ describe('STT OpenAI request preparation', () => {
       expect(data.language).toBeUndefined();
       expect(data.vad_filter).toBe(true);
     });
+
+    it('merges configured headers with user placeholders beneath provider headers', () => {
+      const [, , headers] = prepareOpenAISTTRequest(
+        {
+          ...baseSchema,
+          headers: {
+            'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+            authorization: 'Bearer spoofed',
+            'content-type': 'text/plain',
+          },
+        },
+        Buffer.from('audio'),
+        '',
+        { id: 'u1', email: 'user@example.com' },
+      );
+
+      expect(headers).toEqual({
+        'Content-Type': 'multipart/form-data',
+        Authorization: 'Bearer test-key',
+        'x-end-user': 'user@example.com',
+      });
+    });
   });
 });

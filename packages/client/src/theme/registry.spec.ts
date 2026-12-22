@@ -1519,9 +1519,9 @@ describe('theme registry', () => {
       buttonHeightLg: '2.75rem',
       iconButtonSizeSm: '2rem',
       fieldHeightLg: '3rem',
-      authFieldHeight: '2.75rem',
+      authFieldHeight: '3.25rem',
       authButtonHeight: '3rem',
-      authControlRadius: '1rem',
+      authControlRadius: '0.75rem',
       authActionHeight: '2.5rem',
       authActionRadius: '0.5rem',
       checkboxSize: '1rem',
@@ -1548,7 +1548,7 @@ describe('theme registry', () => {
         authControlRadius: '0',
       }),
     ).toMatchObject({ authActionHeight: '2rem', authActionRadius: '0' });
-    expect(resolve({ radius2xl: '2px', radiusLg: '5px' })).toMatchObject({
+    expect(resolve({ radiusXl: '2px', radiusLg: '5px' })).toMatchObject({
       authControlRadius: '2px',
       authActionRadius: '5px',
     });

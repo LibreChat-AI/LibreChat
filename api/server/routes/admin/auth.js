@@ -25,6 +25,7 @@ const {
   preAuthTenantMiddleware,
   applyAdminRefresh,
   applyGoogleAdminRefresh,
+  applyGoogleOfflineAuth,
   AdminRefreshError,
   buildOpenIDRefreshParams,
   isEmailDomainAllowed,
@@ -360,13 +361,14 @@ router.get(
       );
     }
 
-    return passport.authenticate('googleAdmin', {
-      scope: ['openid', 'profile', 'email'],
-      session: false,
-      state,
-      accessType: 'offline',
-      prompt: 'consent',
-    })(req, res, next);
+    return passport.authenticate(
+      'googleAdmin',
+      applyGoogleOfflineAuth({
+        scope: ['openid', 'profile', 'email'],
+        session: false,
+        state,
+      }),
+    )(req, res, next);
   },
 );
 

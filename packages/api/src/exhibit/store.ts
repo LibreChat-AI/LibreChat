@@ -1,3 +1,4 @@
+import { addAbortSignal } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { FileSources } from 'librechat-data-provider';
 import type { ReserveArtifactObject, ArtifactStorage, AppConfig } from '@librechat/data-schemas';
@@ -48,7 +49,7 @@ export interface ArtifactStore {
     userId: string;
     tenantId?: string;
   }) => ReserveArtifactObject;
-  read: (object: ObjectOwner, config?: AppConfig) => Promise<Buffer>;
+  read: (object: ObjectOwner, config?: AppConfig, signal?: AbortSignal) => Promise<Buffer>;
   /** Succeeds when the object is already gone. */
   remove: (object: ObjectOwner, config?: AppConfig) => Promise<void>;
 }
@@ -113,14 +114,21 @@ export function createArtifactStore(deps: ArtifactStoreDeps): ArtifactStore {
     return url;
   }
 
-  async function read(object: ObjectOwner, config?: AppConfig): Promise<Buffer> {
+  async function read(
+    object: ObjectOwner,
+    config?: AppConfig,
+    signal?: AbortSignal,
+  ): Promise<Buffer> {
+    signal?.throwIfAborted();
     const { source } = object.storage;
     const { getDownloadStream } = deps.getStrategyFunctions(source);
     if (!getDownloadStream) {
       throw new Error(`[exhibit] Storage "${source}" cannot be read`);
     }
     const filepath = await readablePath(object.storage);
-    return buffer(await getDownloadStream(requestOf(object, config), filepath));
+    signal?.throwIfAborted();
+    const stream = await getDownloadStream(requestOf(object, config), filepath);
+    return buffer(signal ? addAbortSignal(signal, stream) : stream);
   }
 
   async function remove(object: ObjectOwner, config?: AppConfig): Promise<void> {

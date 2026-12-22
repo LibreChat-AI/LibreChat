@@ -1,4 +1,4 @@
-import type { Model, QueryFilter, Types } from 'mongoose';
+import type { Model, QueryFilter, Types, UpdateQuery } from 'mongoose';
 import type {
   ListArtifactVersionsResult,
   ArtifactVersionSummary,
@@ -24,6 +24,12 @@ export const visibleArtifact: QueryFilter<IArtifact> = {
   currentVersion: { $gt: 0 },
   deletingAt: { $exists: false },
 };
+
+/** Starts a deletion. What the row says about its content goes at once, the content later. */
+export const asTombstone = (): UpdateQuery<IArtifact> => ({
+  $set: { deletingAt: new Date(), title: '' },
+  $unset: { description: 1, checkAt: 1 },
+});
 
 /**
  * A version counts as published when it is live or has been live before. The flag
@@ -73,6 +79,8 @@ export function isArtifactCursor(cursor: string): boolean {
 
 export interface ExhibitReadMethods {
   getArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
+  /** Several artifacts in one query, in any order. One that cannot be seen is left out. */
+  getArtifacts: (artifactIds: string[]) => Promise<LeanArtifact[]>;
   /** Finds an artifact by the id its grants are stored under. */
   getArtifactByObjectId: (id: string) => Promise<LeanArtifact | null>;
   /** One published version of an artifact that is already loaded. */
@@ -99,6 +107,13 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
   async function getArtifact(artifactId: string): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     return Artifact.findOne({ ...visibleArtifact, artifactId }).lean<LeanArtifact>();
+  }
+
+  async function getArtifacts(artifactIds: string[]): Promise<LeanArtifact[]> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.find({ ...visibleArtifact, artifactId: { $in: artifactIds } }).lean<
+      LeanArtifact[]
+    >();
   }
 
   async function getArtifactByObjectId(id: string): Promise<LeanArtifact | null> {
@@ -282,6 +297,7 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
 
   return {
     getArtifact,
+    getArtifacts,
     getArtifactByObjectId,
     listArtifacts,
     countArtifacts,

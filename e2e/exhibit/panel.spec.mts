@@ -3,9 +3,21 @@ import type { FrameLocator, Locator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import type { Fixture } from './versions.mts';
 import { startExhibitServer } from './server.mts';
+import { traceDisplay } from './trace.mts';
 import { fixtures } from './versions.mts';
 
 const LINK = 'https://example.com/a?secret=1';
+
+/** Sends what it likes over the channel that the first script of a page was given. */
+const forge = (reports: string) => `<script>
+addEventListener('message', ({ ports }) => {
+  for (const params of ${reports}) ports[0].postMessage({ method: 'exhibit/report', params });
+});
+</script><p>text</p>`;
+const FORGED = `[
+  { status: 'ok', errors: [{ message: '<img src=x onerror=alert(1)> **b** ' + 'a'.repeat(9000), html: '<b>' }], failedRequests: Array(90).fill({ url: 'x', reason: 'y' }), violations: 'none', signals: { textLength: 1, elements: 1, emptyCanvases: 0, overflows: false }, user: 'ben' },
+  { status: 'great' }, { status: 'ok' }, null,
+]`;
 
 const page = (body: string): Fixture => ({
   title: 'Test page',
@@ -17,6 +29,8 @@ const page = (body: string): Fixture => ({
 let server: ExhibitServer;
 
 test.beforeAll(async () => {
+  /** Builds what it serves, which takes longer than a test. */
+  test.setTimeout(120_000);
   server = await startExhibitServer({
     port: 4284,
     panel: true,
@@ -31,6 +45,47 @@ test.beforeAll(async () => {
         },
       },
       picture: page('<p>text</p><img src="late.png">'),
+      forged: page(forge(FORGED)),
+      loop: page(
+        `<p>text</p><script>const draw = () => { requestAnimationFrame(draw); missing(); }; draw();</script>
+        <script>console.error('Failed', { code: 5 }, new TypeError('bad')); Promise.reject(new Error('late'));
+        new XMLHttpRequest().open('GET', 'never.json');</script>`,
+      ),
+      boxes: page('<div style="width:90px;height:90px;background:rgb(200, 10, 0)"></div>'),
+      backdrop: page('<div style="height:100vh;background:#eee"><canvas></canvas></div>'),
+      drawn: page(
+        `<canvas></canvas><canvas></canvas><canvas style="display:none"></canvas><script>const [first, second] = document.querySelectorAll('canvas'); first.getContext('2d').fillRect(5, 5, 1, 1); second.getContext('2d');</script>`,
+      ),
+      patient: page(
+        `<div id="app"></div><script>setTimeout(() => { document.getElementById('app').textContent = 'data'; }, 1100)</script>`,
+      ),
+      garbled: page(
+        forge(`[{ status: 'ok', errors: [{ message: 7 }] }, { status: 'great' }, null]`),
+      ),
+      later: page(`<p>text</p><script>setTimeout(() => missing(), 4000)</script>`),
+      handled: page(
+        `<p>text</p><script>const end = new AbortController(); fetch('index.html', { signal: end.signal }).catch(() => {}); end.abort();
+        </script>`,
+      ),
+      resizing: page(
+        `<p>text</p><script>new ResizeObserver(([{ target }]) => { target.style.width = target.offsetWidth + 1 + 'px'; }).observe(document.querySelector('p'));</script>`,
+      ),
+      leaving: {
+        ...page('<a href="other.html">other</a><script>setTimeout(() => missing(), 4000)</script>'),
+        files: {
+          'index.html':
+            '<!doctype html><a href="other.html">other</a><script>setTimeout(() => missing(), 9000)</script>',
+          'other.html': '<!doctype html><p>other page</p><script>elsewhere()</script>',
+        },
+      },
+      redirect: {
+        ...page(''),
+        files: {
+          'index.html': `<!doctype html><script>location.replace('other.html')</script>`,
+          'other.html': '<!doctype html><p>other page</p><script src="other.js"></script>',
+          'other.js': 'elsewhere()',
+        },
+      },
       links: page(`<a href="${LINK}">out</a>`),
       eager: page(
         `<a href="${LINK}">out</a><p>idle</p><script>setInterval(() => document.querySelector('a').click(), 100)</script>`,
@@ -66,6 +121,7 @@ test('covers the artifact until there is something to see', async ({ page: tab }
     await held;
     await route.continue();
   });
+  const { steps, note } = await traceDisplay(tab, /report\.md$/);
   await tab.goto(`${server.url}/panel/?state=document`, { waitUntil: 'domcontentloaded' });
   await expect(tab.locator('section iframe')).toHaveAttribute('inert', '');
   await tab.waitForTimeout(1_500);
@@ -79,8 +135,18 @@ test('covers the artifact until there is something to see', async ({ page: tab }
   await expect(artifact(other).locator('p')).toHaveText('text');
   await other.close();
 
+  note('the test lets the file through');
   release();
-  await expect(tab.getByText('Loading artifact')).toHaveCount(0);
+  try {
+    await expect(tab.getByText('Loading artifact')).toHaveCount(0);
+  } catch (error) {
+    note('the test fails');
+    /** Tells a display that is late from one that never comes. */
+    await tab.waitForTimeout(10_000);
+    note('the test ends');
+    console.log(steps.join('\n'));
+    throw error;
+  }
   await expect(artifact(tab).locator('h1')).toBeVisible();
 });
 
@@ -133,6 +199,18 @@ test('works with the keyboard and gives focus back', async ({ page: tab }) => {
   await tab.keyboard.press('Escape');
   await expect(tab.locator('section')).toHaveCount(0);
   await expect(opener).toBeFocused();
+});
+
+test('keeps the way to close it in view beside a narrow chat', async ({ page: tab }) => {
+  await open(tab, 'older');
+  const close = tab.getByRole('button', { name: 'Close artifact' });
+  const title = tab.locator('section h2');
+  const menu = (await tab.locator('nav').boundingBox())?.width ?? 0;
+  for (const width of [640, 270, 150]) {
+    await tab.setViewportSize({ width: menu + width, height: 800 });
+    await expect(close).toBeInViewport({ ratio: 1 });
+    await expect(title).not.toHaveCSS('width', '0px');
+  }
 });
 
 test('follows a change of theme', async ({ page: tab }) => {
@@ -208,6 +286,30 @@ test('opens, compares and restores versions', async ({ page: tab }) => {
   await expect(restore).toHaveCount(0);
 });
 
+test('shows the files as text and keeps the artifact as it was', async ({ page: tab }) => {
+  await open(tab, 'files');
+  const heading = artifact(tab).getByRole('heading');
+  await heading.evaluate((element) => (element.textContent = 'Changed by hand'));
+  await tab.getByRole('button', { name: 'Show Code' }).click();
+  await expect(tab.getByLabel('Content of index.html')).toContainText('<!doctype html>');
+  await expect(tab.locator('pre .hljs-tag').first()).toBeVisible();
+  await expect(tab.locator('section iframe')).toBeHidden();
+
+  const choose = async (path: string) => {
+    await tab.getByRole('button', { name: 'choose another' }).click();
+    await tab.getByRole('menuitemradio', { name: path }).click();
+  };
+  await choose('lib/numbers.js');
+  await expect(tab.getByLabel('Content of lib/numbers.js')).toContainText('export');
+  await choose('photo.png');
+  await expect(tab.getByText('This file is not text')).toBeVisible();
+  await choose('visits.csv');
+  await expect(tab.getByText('This file is too large')).toBeVisible();
+
+  await tab.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(heading).toHaveText('Changed by hand');
+});
+
 test('keeps a version that someone else has overtaken, and says so', async ({ page: tab }) => {
   await open(tab, 'contested');
   await expect(artifact(tab).locator('h1')).toBeVisible();
@@ -222,4 +324,227 @@ test('keeps a version that someone else has overtaken, and says so', async ({ pa
   await open(tab, 'pruned');
   await tab.getByRole('button', { name: 'Show the newest version' }).click();
   await expect(artifact(tab).locator('h1')).toBeVisible();
+});
+
+test('draws a page while it is written, without its scripts', async ({ page: tab }) => {
+  await open(tab, 'writing-page');
+  await expect(tab.getByText('Waiting for something to show')).toBeVisible();
+  /** The state on display, which the next one covers once it is loaded. */
+  const shown = tab.frameLocator('section iframe.z-10');
+  const heading = shown.getByRole('heading', { name: 'Garden shop', includeHidden: true });
+  await expect(heading).toHaveCount(1);
+  expect(await heading.evaluate((element) => getComputedStyle(element).opacity)).toBe('1');
+  await expect(shown.locator('tr')).toHaveCount(8, { timeout: 15_000 });
+  await expect(shown.locator('body')).not.toContainText('a script ran');
+  await expect(tab.locator('section iframe')).toHaveCount(2);
+});
+
+test('lets nothing out of a page that is being written', async ({ page: tab }) => {
+  /** Not the `request` event: that one also tells of requests that the page's policy has stopped. */
+  const asked: string[] = [];
+  await tab.route('https://example.com/**', (route) => {
+    asked.push(route.request().url());
+    return route.abort();
+  });
+  await open(tab, 'writing-eager');
+  const shown = tab.frameLocator('section iframe.z-10');
+  await expect(shown.getByText('Only this text may be seen.')).toHaveCount(1, { timeout: 10_000 });
+  await expect(shown.locator('button')).toHaveCount(1, { timeout: 10_000 });
+  await tab.waitForTimeout(1_000);
+  await expect(shown.locator('body')).not.toContainText('ran');
+  expect(asked).toEqual([]);
+  await tab.keyboard.press('Tab');
+  await expect(tab.locator('iframe:focus')).toHaveCount(0);
+});
+
+test('keeps a page that is written and sets no colors readable in the dark', async ({
+  page: tab,
+}) => {
+  await tab.goto(`${server.url}/panel/?state=writing-eager&theme=dark`);
+  const shown = tab.frameLocator('section iframe.z-10');
+  await expect(shown.locator('button')).toHaveCount(1, { timeout: 10_000 });
+  const box = await tab.locator('section iframe.z-10').boundingBox();
+  const { x = 0, y = 0, width = 0, height = 0 } = box ?? {};
+  const corner = { x: x + width - 20, y: y + height - 20, width: 4, height: 4 };
+  const picture = (await tab.screenshot({ clip: corner })).toString('base64');
+  const color = await tab.evaluate(async (source) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${source}`;
+    await image.decode();
+    const context = document.createElement('canvas').getContext('2d');
+    context?.drawImage(image, 0, 0);
+    return Array.from(context?.getImageData(1, 1, 1, 1).data ?? []);
+  }, picture);
+  expect(color).toEqual([255, 255, 255, 255]);
+});
+
+test('draws documents and diagrams while they are written', async ({ page: tab }) => {
+  await open(tab, 'writing-document');
+  await expect(tab.getByRole('heading', { name: 'What we do not know' })).toBeInViewport({
+    timeout: 15_000,
+  });
+  await open(tab, 'writing-diagram');
+  await expect(tab.getByRole('img', { name: 'From order to door' })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(tab.locator('section iframe')).toHaveCount(0);
+});
+
+test('keeps showing an artifact while a call changes it', async ({ page: tab }) => {
+  await open(tab, 'changing');
+  await expect(tab.getByRole('status').getByText('Updating...')).toBeVisible();
+  await expect(artifact(tab).locator('.tile')).toHaveCount(3);
+});
+
+interface Kept {
+  status: string;
+  errors: { message: string; path?: string; line?: number }[];
+  failedRequests: { url: string; reason: string }[];
+  violations: { directive: string; url: string }[];
+  signals: { emptyCanvases: number; textLength: number };
+}
+
+/** What LibreChat was told last about an artifact since this was asked for. */
+function follow(tab: Page): Kept[] {
+  const kept: Kept[] = [];
+  tab.on('request', (request) => {
+    if (request.url().endsWith('/report')) {
+      kept.push(request.postDataJSON());
+    }
+  });
+  return kept;
+}
+const told = async (tab: Page, name: string): Promise<Kept> => {
+  const kept = follow(tab);
+  await open(tab, `shelved-${name}`);
+  await expect.poll(() => kept.length).toBeGreaterThan(0);
+  return kept[0];
+};
+const problems = (tab: Page): Locator => tab.getByRole('region').getByRole('status');
+
+test('says what is wrong with a page, and tells LibreChat', async ({ page: tab }) => {
+  const kept = follow(tab);
+  await open(tab, 'faulty');
+  await expect(problems(tab)).toHaveText('1 error, 2 missing files, 1 blocked request');
+  const list = tab.getByRole('region').getByRole('listitem');
+  await expect(list).toHaveCount(0);
+  await tab.getByRole('button', { name: 'Details' }).click();
+  await expect(list).toHaveCount(4);
+  await expect(list.nth(0)).toContainText('rows.map is not a function');
+  await expect(list.nth(0)).toContainText('stock.js:3');
+  await expect(list.filter({ hasText: 'photo.png' })).toContainText('not part of the artifact');
+  expect(kept).toHaveLength(1);
+  expect(kept[0]).toMatchObject({
+    status: 'errors',
+    errors: [{ path: 'stock.js', line: 3 }],
+    violations: [{ directive: 'connect-src', url: 'https://api.example.com/stock' }],
+  });
+  /** In the order in which the answers came. */
+  expect(new Set(kept[0].failedRequests)).toEqual(
+    new Set([
+      { url: 'photo.png', reason: 'not_in_artifact' },
+      { url: 'stock.json', reason: 'not_in_artifact' },
+    ]),
+  );
+  expect(JSON.stringify(kept[0])).not.toContain('/exhibit/');
+});
+
+/**
+ * WebKit tells a page without an origin only that a script written into it has failed. It says
+ * more about scripts in files of their own, which 'says what is wrong with a page' covers.
+ */
+const isMute = (name: string): boolean => name === 'webkit';
+
+test('finds nothing wrong where nothing is', async ({ page: tab, browserName }) => {
+  const names = ['dashboard', 'document', 'diagram', 'boxes', 'patient', 'handled'];
+  for (const name of isMute(browserName) ? names : [...names, 'resizing']) {
+    expect(await told(tab, name), name).toMatchObject({
+      status: 'ok',
+      errors: [],
+      failedRequests: [],
+      violations: [],
+    });
+    await expect(problems(tab)).toHaveCount(0);
+  }
+});
+
+test('knows an empty page from a drawn one', async ({ page: tab }) => {
+  expect(await told(tab, 'blank')).toMatchObject({ status: 'blank' });
+  await expect(problems(tab)).toHaveText('This artifact shows nothing');
+  const empty = { status: 'blank', signals: { emptyCanvases: 1 } };
+  expect(await told(tab, 'backdrop')).toMatchObject(empty);
+  expect(await told(tab, 'drawn')).toMatchObject({ status: 'ok', signals: { emptyCanvases: 1 } });
+});
+
+test('names the line of a diagram that cannot be drawn', async ({ page: tab }) => {
+  const { errors } = await told(tab, 'broken');
+  expect(errors).toEqual([
+    { message: expect.stringContaining('Parse error'), path: 'flow.mmd', line: expect.any(Number) },
+  ]);
+});
+
+test('tells each thing once, from every place a script can fail', async ({
+  page: tab,
+  browserName,
+}) => {
+  const uncaught = isMute(browserName) ? 'Script error.' : 'missing';
+  const { errors } = await told(tab, 'loop');
+  const messages = errors.map(({ message }) => message);
+  expect(messages.filter((message) => message.includes(uncaught))).toHaveLength(1);
+  expect(messages).toContain('Failed {"code":5} TypeError: bad');
+  expect(messages).toContain('Error: late');
+  expect(messages).toHaveLength(3);
+});
+
+test('tells again what goes wrong later, but only then', async ({ page: tab }) => {
+  test.setTimeout(45_000);
+  const kept = follow(tab);
+  await open(tab, 'shelved-later');
+  await expect(problems(tab)).toHaveText('1 error', { timeout: 15_000 });
+  expect(kept.map(({ status }) => status)).toEqual(['ok', 'errors']);
+  kept.length = 0;
+  await open(tab, 'versions');
+  await tab.waitForTimeout(12_000);
+  expect(kept).toHaveLength(1);
+});
+
+test('cuts what a page makes up and shows it as text', async ({ page: tab }) => {
+  const kept = follow(tab);
+  await open(tab, 'shelved-forged');
+  await expect(problems(tab)).toHaveText('1 error, 20 missing files');
+  await tab.getByRole('button', { name: 'Details' }).click();
+  const first = tab.getByRole('region').getByRole('listitem').first();
+  await expect(first).toContainText('<img src=x onerror=alert(1)> **b** aaa');
+  await expect(first.locator('img, b, strong')).toHaveCount(0);
+  expect(kept[0].status).toBe('errors');
+  expect(kept[0].errors[0].message).toHaveLength(500);
+  expect(Object.keys(kept[0].errors[0])).toEqual(['message']);
+  expect(kept[0]).not.toHaveProperty('user');
+  await open(tab, 'shelved-garbled');
+  await expect(artifact(tab).getByText('text')).toBeVisible();
+  await tab.waitForTimeout(3_000);
+  expect(kept).toHaveLength(1);
+});
+
+test('tells about the page it opened, not one that a link leads to', async ({ page: tab }) => {
+  const kept = follow(tab);
+  await open(tab, 'shelved-leaving');
+  await expect.poll(() => kept.length).toBe(1);
+  await artifact(tab).getByRole('link').click();
+  await expect(artifact(tab).getByText('other page')).toBeVisible();
+  await tab.waitForTimeout(3_000);
+  expect(kept.map(({ status }) => status)).toEqual(['ok']);
+  const { errors } = await told(tab, 'redirect');
+  expect(errors[0]).toMatchObject({ path: 'other.js' });
+});
+
+test('says so when a page does not answer in time, and again once it has', async ({
+  page: tab,
+}) => {
+  test.setTimeout(45_000);
+  const kept = follow(tab);
+  await open(tab, 'shelved-slow');
+  await expect.poll(() => kept.length, { timeout: 30_000 }).toBe(2);
+  expect(kept.map(({ status }) => status)).toEqual(['timeout', 'ok']);
+  await expect(problems(tab)).toHaveCount(0);
 });

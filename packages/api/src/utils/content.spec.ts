@@ -366,4 +366,80 @@ describe('filterMalformedContentParts', () => {
       expect(result[1]).toBe(parts[2]);
     });
   });
+
+  describe('truncated tool calls', () => {
+    it('drops unexecuted tool calls and cleans sibling tool_call_ids on a tool_call_truncated turn', () => {
+      const completed: TMessageContentParts = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_done',
+          name: 'bash_tool',
+          type: ToolCallTypes.TOOL_CALL,
+          args: '{"command":"ls"}',
+          output: '',
+          progress: 1,
+          runStepStatus: 'completed',
+        },
+      };
+      const preamble: TMessageContentParts = {
+        type: ContentTypes.TEXT,
+        text: 'Writing the file.',
+        tool_call_ids: ['call_done', 'call_trunc'],
+      };
+      const truncated: TMessageContentParts = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_trunc',
+          name: 'bash_tool',
+          type: ToolCallTypes.TOOL_CALL,
+          args: '',
+          runStepStatus: 'failed',
+        },
+      };
+      const errorPart: TMessageContentParts = {
+        type: ContentTypes.ERROR,
+        error: JSON.stringify({ type: 'tool_call_truncated' }),
+      };
+
+      const result = filterMalformedContentParts([completed, preamble, truncated, errorPart]);
+      expect(result).toEqual([
+        completed,
+        { type: ContentTypes.TEXT, text: 'Writing the file.', tool_call_ids: ['call_done'] },
+        errorPart,
+      ]);
+      expect(preamble.tool_call_ids).toEqual(['call_done', 'call_trunc']);
+    });
+
+    it('drops failed empty-arg unexecuted tool calls under assistant output protection while keeping cancelled calls', () => {
+      const cancelled: TMessageContentParts = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_cancel',
+          name: 'search',
+          type: ToolCallTypes.TOOL_CALL,
+          args: '{"q":"cats"}',
+          runStepStatus: 'cancelled',
+        },
+      };
+      const failedEmpty: TMessageContentParts = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_trunc',
+          name: 'bash_tool',
+          type: ToolCallTypes.TOOL_CALL,
+          args: '',
+          runStepStatus: 'failed',
+        },
+      };
+      const withheld: TMessageContentParts = {
+        type: ContentTypes.ERROR,
+        error: JSON.stringify({ type: 'assistant_output_withheld' }),
+      };
+
+      expect(filterMalformedContentParts([cancelled, failedEmpty, withheld])).toEqual([
+        cancelled,
+        withheld,
+      ]);
+    });
+  });
 });

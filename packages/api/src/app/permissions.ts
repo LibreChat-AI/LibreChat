@@ -35,6 +35,7 @@ const shareSections = {
   [PermissionTypes.REMOTE_AGENTS]: 'remoteAgents',
   [PermissionTypes.SKILLS]: 'skills',
   [PermissionTypes.ARTIFACTS]: 'artifacts',
+  [PermissionTypes.PROJECTS]: 'projects',
 } as const satisfies Record<ShareScopeType, string>;
 
 /** The preset fields that select a spec's endpoint and its `web_search` request. */
@@ -426,7 +427,13 @@ export async function updateInterfacePermissions(
     // Helper to extract value from boolean or object config
     type PermissionConfig =
       | boolean
-      | { use?: boolean; create?: boolean; share?: boolean; public?: boolean }
+      | {
+          use?: boolean;
+          create?: boolean;
+          share?: boolean;
+          public?: boolean;
+          shareChats?: boolean;
+        }
       | undefined;
     const getConfigUse = (config: PermissionConfig) =>
       typeof config === 'boolean' ? config : config?.use;
@@ -436,6 +443,8 @@ export async function updateInterfacePermissions(
       typeof config === 'boolean' ? undefined : config?.share;
     const getConfigPublic = (config: PermissionConfig) =>
       typeof config === 'boolean' ? undefined : config?.public;
+    const getConfigShareChats = (config: PermissionConfig) =>
+      typeof config === 'boolean' ? undefined : config?.shareChats;
 
     // Get default values (for backward compat when config is boolean)
     const promptsDefaultUse =
@@ -535,6 +544,33 @@ export async function updateInterfacePermissions(
                 getConfigCreate(loadedInterface.projects),
                 defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.CREATE],
                 projectsDefaultCreate ?? true,
+              ),
+            }
+          : {}),
+        ...((typeof interfaceConfig?.projects === 'object' &&
+          ('share' in interfaceConfig.projects || 'public' in interfaceConfig.projects)) ||
+        !existingPermissions?.[PermissionTypes.PROJECTS]
+          ? {
+              [Permissions.SHARE]: getPermissionValue(
+                getConfigShare(loadedInterface.projects),
+                defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE],
+                getConfigShare(defaults.projects),
+              ),
+              [Permissions.SHARE_PUBLIC]: getPermissionValue(
+                getConfigPublic(loadedInterface.projects),
+                defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_PUBLIC],
+                getConfigPublic(defaults.projects),
+              ),
+            }
+          : {}),
+        ...((typeof interfaceConfig?.projects === 'object' &&
+          interfaceConfig.projects.shareChats !== undefined) ||
+        !existingPermissions?.[PermissionTypes.PROJECTS]
+          ? {
+              [Permissions.SHARE_CHATS]: getPermissionValue(
+                getConfigShareChats(loadedInterface.projects),
+                defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_CHATS],
+                getConfigShareChats(defaults.projects),
               ),
             }
           : {}),
@@ -659,6 +695,17 @@ export async function updateInterfacePermissions(
           defaultPerms[PermissionTypes.MARKETPLACE]?.[Permissions.USE],
           defaults.marketplace?.use,
         ),
+        ...((typeof interfaceConfig?.marketplace === 'object' &&
+          'publish' in interfaceConfig.marketplace) ||
+        !existingPermissions?.[PermissionTypes.MARKETPLACE]
+          ? {
+              [Permissions.PUBLISH]: getPermissionValue(
+                loadedInterface.marketplace?.publish,
+                defaultPerms[PermissionTypes.MARKETPLACE]?.[Permissions.PUBLISH],
+                defaults.marketplace?.publish,
+              ),
+            }
+          : {}),
       },
       [PermissionTypes.FILE_SEARCH]: {
         [Permissions.USE]: getPermissionValue(
@@ -1008,6 +1055,31 @@ export async function updateInterfacePermissions(
             getConfigPublic(loadedInterface.artifacts),
             defaultPerms[PermissionTypes.ARTIFACTS]?.[Permissions.SHARE_PUBLIC],
             artifactsDefaultPublic,
+          ),
+        },
+      ],
+      [
+        PermissionTypes.PROJECTS,
+        {
+          [Permissions.SHARE]: getPermissionValue(
+            getConfigShare(loadedInterface.projects),
+            defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE],
+            getConfigShare(defaults.projects),
+          ),
+          [Permissions.SHARE_PUBLIC]: getPermissionValue(
+            getConfigPublic(loadedInterface.projects),
+            defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_PUBLIC],
+            getConfigPublic(defaults.projects),
+          ),
+        },
+      ],
+      [
+        PermissionTypes.MARKETPLACE,
+        {
+          [Permissions.PUBLISH]: getPermissionValue(
+            loadedInterface.marketplace?.publish,
+            defaultPerms[PermissionTypes.MARKETPLACE]?.[Permissions.PUBLISH],
+            defaults.marketplace?.publish,
           ),
         },
       ],

@@ -105,6 +105,7 @@ export class MCPConnectionFactory {
   protected readonly directBearerRecoveryEnabled: boolean;
   private readonly resolveRequestHeaders?: t.MCPRequestHeaderResolver;
   protected readonly capabilityProfile: t.BasicConnectionOptions['capabilityProfile'];
+  protected readonly cycles: t.BasicConnectionOptions['cycles'];
   protected readonly operationLimits: t.BasicConnectionOptions['operationLimits'];
 
   // OAuth-related properties (only set when useOAuth is true)
@@ -458,6 +459,7 @@ export class MCPConnectionFactory {
         allowedAddresses: this.allowedAddresses,
         ephemeralConnection: this.ephemeralConnection,
         resolveRequestHeaders: this.resolveRequestHeaders,
+        ...(this.cycles && { cycles: this.cycles }),
         ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
         ...(this.operationLimits && { operationLimits: this.operationLimits }),
         ...(this.directBearerRecoveryEnabled && { directBearerRecoveryEnabled: true }),
@@ -507,7 +509,7 @@ export class MCPConnectionFactory {
           await this.disposeQuietly(connection);
           throw error;
         }
-        MCPConnection.decrementCycleCount(this.serverName);
+        this.releaseCycle();
         logger.debug(
           `${this.logPrefix} [Discovery] Connection failed, attempting unauthenticated tool listing`,
         );
@@ -538,14 +540,23 @@ export class MCPConnectionFactory {
         );
         return { tools, connection: null, oauthRequired, oauthUrl };
       }
-      MCPConnection.decrementCycleCount(this.serverName);
+      this.releaseCycle();
     } catch (error) {
       if (isMCPInitializationError(error)) throw error;
-      MCPConnection.decrementCycleCount(this.serverName);
+      this.releaseCycle();
       logger.debug(`${this.logPrefix} [Discovery] Unauthenticated tool listing failed`);
     }
 
     return { tools: null, connection: null, oauthRequired, oauthUrl };
+  }
+
+  /** Gives back the cycle of a failed discovery attempt, which says nothing about a loop. */
+  private releaseCycle(): void {
+    if (this.cycles) {
+      this.cycles.release();
+      return;
+    }
+    MCPConnection.decrementCycleCount(this.serverName);
   }
 
   /** Clamps a single `connect()` to whatever remains of the caller's overall discovery budget. */
@@ -637,6 +648,7 @@ export class MCPConnectionFactory {
       allowedAddresses: this.allowedAddresses,
       ephemeralConnection: this.ephemeralConnection,
       resolveRequestHeaders: this.resolveRequestHeaders,
+      ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
     });
@@ -696,6 +708,7 @@ export class MCPConnectionFactory {
       basic.directBearerSourceConfig ?? basic.serverConfig,
     );
     this.capabilityProfile = basic.capabilityProfile;
+    this.cycles = basic.cycles;
     this.operationLimits = basic.operationLimits;
     this.connectionTimeout = options?.connectionTimeout;
     this.deadlineMs = options?.deadlineMs;
@@ -840,6 +853,7 @@ export class MCPConnectionFactory {
       allowedAddresses: this.allowedAddresses,
       ephemeralConnection: this.ephemeralConnection,
       resolveRequestHeaders: this.resolveRequestHeaders,
+      ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
       ...(this.directBearerRecoveryEnabled && {
@@ -1594,6 +1608,12 @@ export class MCPConnectionFactory {
     if (!MCPOAuthHandler.matchesResourceParameterDecision(meta, this.serverConfig.oauth)) {
       logger.info(
         `${this.logPrefix} Pending OAuth flow predates a send_resource_parameter change; starting a new flow`,
+      );
+      return false;
+    }
+    if (!MCPOAuthHandler.matchesPromptParameterDecision(meta, this.serverConfig.oauth)) {
+      logger.info(
+        `${this.logPrefix} Pending OAuth flow predates an OAuth prompt configuration change; starting a new flow`,
       );
       return false;
     }

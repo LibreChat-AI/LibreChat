@@ -59,9 +59,12 @@ describe('withoutUnfinishedMarker', () => {
     expect(withoutUnfinishedMarker(`See ${tail}`)).toBe('See ');
   });
 
-  it.each(['See \\ui{a}', 'See \\ui{a} and', 'A path C:\\users', 'Plain'])('keeps %j', (value) => {
-    expect(withoutUnfinishedMarker(value)).toBe(value);
-  });
+  it.each(['See \\ui{a}', 'See \\ui{a} and', 'A path C:\\users', 'Plain', '```\n\\ui{a'])(
+    'keeps %j',
+    (value) => {
+      expect(withoutUnfinishedMarker(value)).toBe(value);
+    },
+  );
 });
 
 describe('withoutResourceMarkers', () => {
@@ -148,8 +151,26 @@ describe('copying a reply that names resources', () => {
     expect(buildClipboardText({ content })).toBe('Sales rose.\n\n\\ui{a}\n\\ui{b}\nAsk for more.');
   });
 
-  it('keeps a marker its author typed into a prompt', () => {
-    expect(buildClipboardText({ text: 'What is \\ui{a}?', resources: true })).toBe(
+  it('leaves them out of a reply saved as bare text, and keeps the ones in code', () => {
+    const reply = { isCreatedByUser: false, resources: true };
+    expect(buildClipboardText({ ...reply, text: 'Sales rose.\n\n\\ui{a}' })).toBe('Sales rose.');
+    expect(buildClipboardText({ ...reply, text: 'Write `\\ui{a}`. \\ui{b}' })).toBe(
+      'Write `\\ui{a}`.',
+    );
+    expect(hasCopyableText({ ...reply, text: '\\ui{a}' })).toBe(false);
+  });
+
+  it.each([true, undefined])(
+    'keeps a marker in a prompt (isCreatedByUser: %s)',
+    (isCreatedByUser) => {
+      const text = 'What is \\ui{a}?';
+      expect(buildClipboardText({ text, isCreatedByUser, resources: true })).toBe(text);
+    },
+  );
+
+  it('keeps a marker in a prompt that has content parts', () => {
+    const typed = [part('What is \\ui{a}?')];
+    expect(buildClipboardText({ content: typed, isCreatedByUser: true, resources: true })).toBe(
       'What is \\ui{a}?',
     );
   });

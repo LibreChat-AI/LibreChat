@@ -2,6 +2,7 @@ import {
   StepTypes,
   ContentTypes,
   getRunStepDurationMs,
+  resolveDisplayToolCall,
   getRunStepCloseMetadata,
 } from 'librechat-data-provider';
 import type { Agents, TMessage, PartMetadata } from 'librechat-data-provider';
@@ -25,11 +26,15 @@ const FILE_AUTHORING_TOOLS = new Set(['create_file', 'edit_file']);
  * file `path`; `file_path` is read too, as `FileAuthoringCall` does.
  */
 export function isSkillAuthoringToolCall(toolCall?: Agents.ToolCall): boolean {
-  if (!toolCall?.name || !FILE_AUTHORING_TOOLS.has(toolCall.name)) {
+  if (!toolCall) {
+    return false;
+  }
+  const resolved = resolveDisplayToolCall(toolCall);
+  if (!resolved.name || !FILE_AUTHORING_TOOLS.has(resolved.name)) {
     return false;
   }
   const filePath =
-    parseJsonField(toolCall.args, 'path') || parseJsonField(toolCall.args, 'file_path');
+    parseJsonField(resolved.args, 'path') || parseJsonField(resolved.args, 'file_path');
   return filePath.startsWith(SKILL_FILE_PREFIX);
 }
 

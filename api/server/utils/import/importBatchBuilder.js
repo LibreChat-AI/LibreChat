@@ -22,6 +22,7 @@ const {
   bulkIncrementTagCounts,
   bulkSaveConvos,
   bulkSaveMessages,
+  completeConversationImport,
   deleteImportedConversations,
   deleteImportedMessages,
   getFiles,
@@ -149,9 +150,10 @@ class ImportBatchBuilder {
    * @param {string} [defaultModel] - Resolved default model for this endpoint
    *   (typically derived from the runtime models config). Used only when
    *   originalConvo.model is unset.
+   * @param {Date} [updatedAt] - Last activity from the source export.
    * @returns {{ conversation: TConversation, messages: TMessage[] }} The resulting conversation and messages.
    */
-  finishConversation(title, createdAt, originalConvo = {}, defaultModel) {
+  finishConversation(title, createdAt, originalConvo = {}, defaultModel, updatedAt = createdAt) {
     const fallbackModel =
       defaultModel ?? FALLBACK_MODEL_BY_ENDPOINT[this.endpoint] ?? openAISettings.model.default;
     const convo = stripCopiedConversationFields({
@@ -159,8 +161,8 @@ class ImportBatchBuilder {
       user: this.requestUserId,
       conversationId: this.conversationId,
       title: title || 'Imported Chat',
-      createdAt: createdAt,
-      updatedAt: createdAt,
+      createdAt,
+      updatedAt,
       overrideTimestamp: true,
       endpoint: this.endpoint,
       model: originalConvo.model ?? fallbackModel,
@@ -215,7 +217,10 @@ class ImportBatchBuilder {
 
     try {
       await executeConversationImportWrites({
-        saveConversations: () => bulkSaveConvos(this.conversations),
+        importDigest: this.importDigest,
+        importFence: this.importFence,
+        completeImport: (digest) => completeConversationImport(cleanupScope, digest),
+        saveConversations: bulkSaveConvos.bind(null, this.conversations),
         saveMessages: () => saveNativeCopyMessages(bulkSaveMessages, this.messages),
         updateTagCounts: () => bulkIncrementTagCounts(this.requestUserId, tags),
         deleteMessages: () => deleteImportedMessages(cleanupScope),

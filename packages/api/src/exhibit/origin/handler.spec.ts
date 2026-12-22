@@ -11,11 +11,18 @@ import { createViewTokens } from './token';
 
 const APP_HOST = 'chat.example.com';
 const HOST = 'artifacts.example.com';
-const grant: ViewGrant = { artifactId: 'artifact_1', version: 2, tenantId: 'acme' };
+const grant: ViewGrant = {
+  userId: 'viewer_1',
+  credentials: 0,
+  artifactId: 'artifact_1',
+  version: 2,
+  tenantId: 'acme',
+};
 const files: Record<string, string> = {
   'index.html': '<!doctype html><h1>Hi</h1>',
   'data/täble 1.json': '{"a":1}',
   'run.bin': 'x',
+  'parts/view': 'a file that is only called so',
 };
 const version: ServedVersion = {
   kind: 'html',
@@ -76,8 +83,9 @@ function setup(
   };
 }
 
+/** As a browser asks for something inside a frame. */
 const get = (app: Express, path: string, host = HOST): request.Test =>
-  request(app).get(path).set('Host', host);
+  request(app).get(path).set('Host', host).set('Sec-Fetch-Dest', 'iframe');
 
 describe('createOriginHandler', () => {
   it('keeps the two hosts apart', async () => {
@@ -103,8 +111,8 @@ describe('createOriginHandler', () => {
       'referrer-policy': 'no-referrer',
       'access-control-allow-origin': '*',
       'cross-origin-resource-policy': 'cross-origin',
-      'cache-control': 'private, max-age=3600, immutable',
-      vary: 'Sec-Fetch-Dest',
+      'cache-control': 'private, no-cache',
+      vary: 'Sec-Fetch-Dest, Origin',
     });
     expect(response.headers).not.toHaveProperty('x-frame-options');
     expect(response.headers).not.toHaveProperty('set-cookie');
@@ -187,7 +195,7 @@ describe('createOriginHandler', () => {
       path('files/index.html', { ...grant, artifactId: 'artifact_2' }),
       path('files/index.html', { ...grant, version: 1 }),
       path('files/index.html', { ...grant, tenantId: 'other' }),
-      path('files/index.html', { artifactId: grant.artifactId, version: grant.version }),
+      path('files/index.html', { ...grant, tenantId: undefined }),
       path('files/nope.js'),
       path('files/'),
       path('files/%E0%A4%A'),
@@ -208,15 +216,49 @@ describe('createOriginHandler', () => {
     expect((await get(app, path('files/index.html'), foreign)).status).toBe(404);
   });
 
-  it('refuses to open in a tab, and other methods', async () => {
-    const { app, path } = setup();
-    for (const file of ['view', 'files/index.html']) {
-      const tab = await get(app, path(file)).set('Sec-Fetch-Dest', 'document');
-      expect(tab.status).toBe(404);
-      expect((await get(app, path(file)).set('Sec-Fetch-Dest', 'iframe')).status).toBe(200);
-    }
-    const post = await request(app).post(path('files/index.html')).set('Host', HOST);
-    expect(post.status).toBe(404);
+  describe('outside of the frame', () => {
+    const pages = ['view', 'files/index.html'];
+    const ask = async (header: string, value: string, file: string): Promise<number> => {
+      const { app, path } = setup();
+      return (await get(app, path(file)).set(header, value)).status;
+    };
+
+    it.each(['document', 'object', 'embed'])('is not there as a %s', async (dest) => {
+      for (const file of pages) {
+        expect(await ask('Sec-Fetch-Dest', dest, file)).toBe(404);
+      }
+    });
+
+    it('shows the page around an artifact to a frame only, and files to what asks for them', async () => {
+      expect(await ask('Sec-Fetch-Dest', 'empty', 'view')).toBe(404);
+      expect(await ask('Sec-Fetch-Dest', 'empty', 'files/index.html')).toBe(200);
+      expect(await ask('Sec-Fetch-Dest', 'empty', 'files/parts/view')).toBe(200);
+    });
+
+    it('is not read by a script of another site', async () => {
+      for (const file of pages) {
+        expect(await ask('Origin', 'https://evil.example.com', file)).toBe(404);
+        expect(await ask('Origin', 'null', file)).toBe(200);
+      }
+    });
+
+    it('needs the header on https, where every browser sends it, and not on http', async () => {
+      for (const [scheme, status] of [
+        ['https', 404],
+        ['http', 200],
+      ] as const) {
+        const { app, path } = setup({}, `${scheme}://${HOST}`);
+        for (const file of pages) {
+          expect((await request(app).get(path(file)).set('Host', HOST)).status).toBe(status);
+        }
+      }
+    });
+
+    it('answers no other method', async () => {
+      const { app, path } = setup();
+      const post = request(app).post(path('files/index.html')).set('Host', HOST);
+      expect((await post.set('Sec-Fetch-Dest', 'empty')).status).toBe(404);
+    });
   });
 
   it('reports a failed read without details', async () => {
@@ -280,7 +322,7 @@ describe('createOriginHandler', () => {
       expect(plain.text).toBe('plain');
       expect(plain.headers).not.toHaveProperty('content-encoding');
       expect(plain.headers).toMatchObject({
-        vary: 'Sec-Fetch-Dest, Accept-Encoding',
+        vary: 'Sec-Fetch-Dest, Origin, Accept-Encoding',
         'content-type': 'text/javascript; charset=utf-8',
         'cache-control': 'public, max-age=31536000, immutable',
       });

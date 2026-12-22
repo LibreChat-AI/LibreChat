@@ -50,6 +50,7 @@ export default function OpenSidebar({
           size="icon"
           variant="header-action"
           data-testid={testId}
+          data-icon-motion-scope="sidebar"
           aria-label={localize('com_nav_open_sidebar')}
           aria-expanded={false}
           aria-controls="chat-history-nav"

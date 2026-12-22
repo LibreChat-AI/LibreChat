@@ -27,6 +27,7 @@ const accessRoleSchema: Schema<IAccessRole> = new Schema<IAccessRole>(
         'artifact',
         'sharedLink',
         'eventConnection',
+        'listing',
       ],
       required: true,
       default: 'agent',

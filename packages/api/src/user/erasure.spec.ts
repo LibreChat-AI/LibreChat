@@ -13,6 +13,7 @@ import {
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
   createConnections,
+  createIntegrationAccounts,
   createSubscriptions,
   logger,
 } from '@librechat/data-schemas';
@@ -84,6 +85,14 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
       enabled: true,
     }),
   );
+  await tenantStorage.run({ tenantId: 'tenant-1' }, () =>
+    createIntegrationAccounts(mongoose).upsert({
+      user,
+      provider: 'github',
+      account: { id: `gh-${user}`, login: `user-${user}` },
+      client: 'oauth_app',
+    }),
+  );
   const skillId = new mongoose.Types.ObjectId();
   const mcpServerId = new mongoose.Types.ObjectId();
   const legacyServerId = new mongoose.Types.ObjectId();
@@ -148,6 +157,15 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
   );
   if (!created.ok) throw new Error(created.error.code);
   const { _id: artifactId, artifactId: artifact } = created.value.artifact;
+  await methods.saveArtifactReport({
+    user,
+    number: 1,
+    source: 'viewer',
+    renderId: 'one',
+    artifactId: artifact,
+    expiresAt: new Date(Date.now() + 86_400_000),
+    report: { status: 'ok', errors: [], violations: [], failedRequests: [] },
+  });
   await methods.grantPermission(
     PrincipalType.USER,
     userId,
@@ -222,6 +240,24 @@ describe('eraseUserData', () => {
     const user = userId.toString();
     const { skillId, artifact } = await seedUser(userId);
     const other = await seedUser(otherId);
+    const revision = (
+      skill: mongoose.Types.ObjectId,
+      toVersion: number,
+      by: mongoose.Types.ObjectId,
+    ) => ({
+      skillId: skill,
+      attemptId: randomUUID(),
+      author: skill.equals(skillId) ? userId : otherId,
+      userId: by,
+      status: 'committed',
+      fromVersion: toVersion - 1,
+      toVersion,
+    });
+    await model('SkillRevision').insertMany([
+      revision(skillId, 2, userId),
+      revision(other.skillId, 2, userId),
+      revision(other.skillId, 3, otherId),
+    ]);
     for (const owner of [userId, otherId]) {
       await model('Balance').insertOne({ user: owner, tokenCredits: 1 });
       await model('AgentApiKey').insertOne({ userId: owner, keyHash: owner.toString() });
@@ -229,6 +265,12 @@ describe('eraseUserData', () => {
     const legacy = mongoose.connection.db!.collection('assistants');
     const owned = await legacy.insertOne({ user: userId, tenantId: 'tenant-1' });
     const unrelated = await legacy.insertOne({ user: otherId, tenantId: 'tenant-1' });
+    const handoffs = mongoose.connection.db!.collection('session_handoffs');
+    await handoffs.insertMany([
+      { userId: user, tenantId: 'tenant-1' },
+      { userId: user, tenantId: null },
+      { userId: otherId.toString(), tenantId: 'tenant-1' },
+    ]);
     const { deps, plain, checkpointDeletion, order } = createDeps();
 
     const params = { userId: user, tenantId: 'tenant-1', checkpointer: { ttl: 60 } };
@@ -243,6 +285,8 @@ describe('eraseUserData', () => {
     expect(await count('Conversation', { user })).toBe(0);
     expect(await legacy.findOne({ _id: owned.insertedId })).toBeNull();
     expect(await legacy.findOne({ _id: unrelated.insertedId })).not.toBeNull();
+    expect(await handoffs.countDocuments({ userId: user })).toBe(0);
+    expect(await handoffs.countDocuments({ userId: otherId.toString() })).toBe(1);
     expect(await count('Balance', { user: userId })).toBe(0);
     expect(await count('Balance', { user: otherId })).toBe(1);
     expect(await count('AgentApiKey', { userId })).toBe(0);
@@ -261,6 +305,7 @@ describe('eraseUserData', () => {
     expect(await count('SkillFile', { skillId })).toBe(1);
     expect(await methods.getArtifact(artifact)).toBeNull();
     expect(await count('ArtifactVersion', { artifactId: artifact })).toBe(0);
+    expect(await count('ArtifactReport', { user: userId })).toBe(0);
     expect(await count('MCPServer', { author: userId })).toBe(0);
     expect(deps.invalidateMCPServerTools).toHaveBeenCalledWith(`acl-${user}`);
     expect(deps.invalidateMCPServerTools).toHaveBeenCalledWith(`legacy-${user}`);
@@ -269,6 +314,10 @@ describe('eraseUserData', () => {
     expect(await count('SharedLink', { user })).toBe(0);
     expect(await count('AclEntry', { principalId: userId })).toBe(0);
     await finishSkillCleanup(skillId);
+    expect(await count('SkillRevision', { skillId })).toBe(0);
+    expect(await count('SkillRevision', { skillId: other.skillId, userId })).toBe(0);
+    expect(await count('SkillRevision', { skillId: other.skillId })).toBe(2);
+    expect(await count('SkillRevision', { userId: otherId })).toBe(1);
     expect(await count('Transaction', { user: userId })).toBe(0);
     expect(await count('ToolFavorite', { user: userId })).toBe(0);
     expect(await count('ChatProject', { user })).toBe(0);
@@ -276,9 +325,11 @@ describe('eraseUserData', () => {
     expect(await count('AgentQueuedTurnSequence', { user: userId })).toBe(0);
     expect(await count('RefreshTokenBridge', { userId: user })).toBe(0);
     expect(await count('AgentEventSubscription', { user: userId })).toBe(0);
+    expect(await count('IntegrationAccount', { user })).toBe(0);
 
     expect(await count('Skill', { _id: other.skillId })).toBe(1);
     expect(await methods.getArtifactSnapshot(other.artifact)).not.toBeNull();
+    expect(await count('ArtifactReport', { user: otherId })).toBe(1);
     expect(await count('MCPServer', { author: otherId })).toBe(2);
     expect(await count('SharedLink', { user: otherId.toString() })).toBe(1);
     expect(await count('File', { user: otherId })).toBe(2);
@@ -289,6 +340,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentQueuedTurnSequence', { user: otherId })).toBe(1);
     expect(await count('RefreshTokenBridge', { userId: otherId.toString() })).toBe(1);
     expect(await count('AgentEventSubscription', { user: otherId })).toBe(1);
+    expect(await count('IntegrationAccount', { user: otherId.toString() })).toBe(1);
   });
 
   it('keeps new file retry anchors and provider credentials after concurrent provisioning', async () => {

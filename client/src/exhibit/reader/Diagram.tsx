@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import type { MermaidConfig } from 'mermaid';
-import { reportFailure, reportReady } from './report';
+import { reportFailure, reportProblem, reportReady } from './report';
 import { useDarkTheme } from './theme';
 
 const MAX_TEXT = 50_000;
@@ -57,9 +57,13 @@ export default function Diagram({ source }: { source: string }) {
   }, [id, source, dark]);
 
   useEffect(() => {
-    if (drawing) {
-      reportReady();
+    if (!drawing) {
+      return;
     }
+    if ('message' in drawing) {
+      reportProblem(drawing.message);
+    }
+    reportReady();
   }, [drawing]);
 
   if (!drawing) {

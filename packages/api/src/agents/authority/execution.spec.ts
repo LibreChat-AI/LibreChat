@@ -11,6 +11,7 @@ import {
   narrowGrantedTools,
   collectApprovedToolCalls,
   withoutServers,
+  omittedSignInServers,
   bindRunGrantInvocation,
 } from './execution';
 import { SCHEDULE_TOOL_NOT_ALLOWED } from '~/schedules/authorization/subject';
@@ -488,7 +489,7 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
     tools: ['artifact_tools', 'web_search'],
     allowTools: ['artifact_tools'],
   });
-  for (const name of ['read_artifact', 'list_artifacts', 'artifact_guide']) {
+  for (const name of ['read_artifact', 'list_artifacts', 'inspect_artifact', 'artifact_guide']) {
     expect(await decide(reads.execution, name)).toEqual({});
     expect(await decide(f.execution, name)).toEqual(refused);
   }
@@ -1129,6 +1130,32 @@ describe('the tools a run loads under a grant', () => {
     expect(narrowGrantedTools(other, 'root', ['query_mcp_warehouse'])).toEqual([
       'query_mcp_warehouse',
     ]);
+  });
+
+  it('names the skipped servers an agent would need its owner to sign in for', async () => {
+    const without = {
+      skip: ['warehouse', 'notes'],
+      servers: ['warehouse', 'notes'],
+      signIn: ['warehouse'],
+    };
+    const bare = {};
+    const none = await executionFixture();
+    (none.storage.readRunGrant as jest.Mock).mockResolvedValueOnce(null);
+    await none.factory.attach(getMCPRequestContext(bare)!, none.identity, 'invoke', false, {
+      without,
+    });
+    const on = (req: object, ...keys: string[]) => omittedSignInServers(req, 'root', keys);
+    expect(on(bare, 'query_mcp_warehouse', 'search_mcp_notes')).toEqual(['warehouse']);
+    expect(on(bare, 'search_mcp_notes', 'web_search')).toEqual([]);
+    expect(on({}, 'query_mcp_warehouse')).toEqual([]);
+    // A server whose tools the owner left out of the grant is not mentioned.
+    const fixture = await executionFixture('invoke', readTool, undefined, { offered: ['export'] });
+    const req = {};
+    await fixture.factory.attach(getMCPRequestContext(req)!, fixture.identity, 'invoke', false, {
+      without,
+    });
+    expect(on(req, 'query_mcp_warehouse')).toEqual(['warehouse']);
+    expect(on(req, 'export_mcp_warehouse')).toEqual([]);
   });
 
   it('drops every key on a skipped server, by its name and by its normalized name', () => {

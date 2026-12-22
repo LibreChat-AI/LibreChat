@@ -144,7 +144,7 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     const claimed = await Model.findOneAndUpdate(
       { ...mine, origin: { $type: 'string' as const }, subscription: draft.subscription },
       { $set: { expiresAt } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<WatchRecord>();
     if (claimed != null) return claimed;
     return Model.findOneAndUpdate(
@@ -160,7 +160,7 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
         },
         $unset: { origin: 1, pending: 1 },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<WatchRecord>();
   }
 

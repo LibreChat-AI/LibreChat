@@ -1,6 +1,7 @@
 import { useSetRecoilState } from 'recoil';
-import { Switch, InfoHoverCard, ESide } from '@librechat/client';
+import { Switch } from '@librechat/client';
 import { useLocalize, useClientResize } from '~/hooks';
+import Row from '~/components/Nav/Settings/Row';
 import store from '~/store';
 
 const getInfoKey = (isSupported: boolean, isEnforced: boolean, isConfigUnavailable: boolean) => {
@@ -26,21 +27,21 @@ export default function ImageResize() {
   const infoKey = getInfoKey(isSupported, isEnforced, isConfigUnavailable);
 
   return (
-    <div className="flex items-center justify-between">
-      <div className="flex items-center space-x-2">
-        <div id={labelId}>{localize('com_nav_client_image_resize')}</div>
-        <InfoHoverCard side={ESide.Bottom} text={localize(infoKey)} />
-      </div>
+    <Row
+      id={labelId}
+      htmlFor="clientImageResize"
+      label={localize('com_nav_client_image_resize')}
+      info={localize(infoKey)}
+    >
       <Switch
         id="clientImageResize"
         checked={isEnabled}
         onCheckedChange={setUserPreference}
         disabled={isEnforced || !isSupported || isConfigUnavailable || isConfigPending}
         aria-busy={isConfigPending}
-        className="ms-4"
         data-testid="clientImageResize"
         aria-labelledby={labelId}
       />
-    </div>
+    </Row>
   );
 }

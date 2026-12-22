@@ -629,7 +629,6 @@ async function clickForkVisibleMessages(
   await render.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('menuitem', { name: 'Fork', exact: true }).click();
   const popover = page.getByRole('menu', { name: 'Fork', exact: true });
-  await popover.getByRole('button', { name: 'More options' }).click();
   await popover.getByRole('radio', { name: 'Visible', exact: true }).click();
 
   const [response] = await Promise.all([

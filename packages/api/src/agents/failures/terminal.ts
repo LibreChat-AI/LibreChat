@@ -27,6 +27,7 @@ import { getSafeErrorText, getSafeErrorMetadata, isOwnedAbortError } from '../..
 import { hasModelBoundContentProtection } from '../../middleware/modelBoundContent';
 import { getContentFilterError } from '../../middleware/contentFilter';
 import { traceIdForMessage } from '../../langfuse/trace';
+import { isOutputTruncationError } from '../truncation';
 import { createModelErrorTracker } from './tracker';
 
 const UPSTREAM_MODEL_ERROR_CODE = 'UPSTREAM_MODEL_ERROR';
@@ -77,13 +78,22 @@ export interface InternalModelFaultMetadata extends SafeErrorMetadata {
 export interface TerminalRunErrorLogger {
   error(
     message: string,
-    metadata: SafeErrorMetadata | UpstreamModelErrorMetadata | InternalModelFaultMetadata,
+    metadata?: SafeErrorMetadata | UpstreamModelErrorMetadata | InternalModelFaultMetadata,
   ): void;
+}
+
+/** What an ingress adds to its failure's log line; never text of the error itself. */
+export interface TerminalRunErrorDetails {
+  readonly responseId?: string;
+  readonly status?: number;
+  readonly providerCode?: string;
 }
 
 export interface TerminalRunErrorObserver {
   readonly modelCallback: ModelErrorTrackerCallback;
-  readonly log: (error: unknown, signal?: AbortSignal) => void;
+  /** The error a model call of this run failed with, if it is what `error` comes from. */
+  readonly getUpstreamModelError: (error: unknown) => object | null;
+  readonly log: (error: unknown, signal?: AbortSignal, details?: TerminalRunErrorDetails) => void;
   readonly getUserFacingError: (error: unknown, fallback: () => string) => string;
 }
 
@@ -174,11 +184,15 @@ export function createTerminalRunErrorObserver({
   const modelErrorTracker = createModelErrorTracker();
   return Object.freeze({
     modelCallback: modelErrorTracker.callback,
+    getUpstreamModelError: modelErrorTracker.getUpstreamModelError,
     getUserFacingError(error: unknown, fallback: () => string) {
       const upstreamModelError = modelErrorTracker.getUpstreamModelError(error);
       const withheld =
         getOutputProtectionFailure(error) ?? getOutputProtectionFailure(upstreamModelError);
       if (withheld != null) return withheld;
+      if (isOutputTruncationError(error) || isOutputTruncationError(upstreamModelError)) {
+        return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
+      }
       if (upstreamModelError == null) {
         return fallback();
       }
@@ -215,7 +229,7 @@ export function createTerminalRunErrorObserver({
         ...(providerMessage != null ? { message: providerMessage } : {}),
       })}`;
     },
-    log(error: unknown, signal?: AbortSignal) {
+    log(error: unknown, signal?: AbortSignal, details?: TerminalRunErrorDetails) {
       if (isAgentRunCancellation(error, signal)) {
         return;
       }
@@ -226,20 +240,20 @@ export function createTerminalRunErrorObserver({
         getOutputProtectionFailure(error) != null ||
         getOutputProtectionFailure(upstreamModelError) != null
       ) {
-        logger.error(genericMessage, getSafeErrorMetadata(error));
+        logger.error(genericMessage, { ...getSafeErrorMetadata(error), ...details });
         return;
       }
 
       const fault = getInternalModelFaultMetadata(upstreamModelError, responseMessageId);
       if (fault != null) {
-        logger.error(`${source} Model call failed in host code`, fault);
+        logger.error(`${source} Model call failed in host code`, { ...fault, ...details });
         return;
       }
 
-      logger.error(
-        `${source} Upstream model error`,
-        getUpstreamModelErrorMetadata(upstreamModelError, responseMessageId),
-      );
+      logger.error(`${source} Upstream model error`, {
+        ...getUpstreamModelErrorMetadata(upstreamModelError, responseMessageId),
+        ...details,
+      });
     },
   });
 }
@@ -320,6 +334,9 @@ export function getUserFacingRequestError(
   }
   const withheld = getOutputProtectionFailure(error);
   if (withheld != null) return withheld;
+  if (isOutputTruncationError(error)) {
+    return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
+  }
   if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
   const classified = resolveClassifiedProviderError(error, appConfig);
   if (classified != null) return classified;
@@ -361,6 +378,9 @@ export function getUserFacingGenerationError(
 ): string {
   const withheld = getOutputProtectionFailure(error);
   if (withheld != null) return withheld;
+  if (isOutputTruncationError(error)) {
+    return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
+  }
   const policyError = getContentFilterError(error);
   if (policyError != null) {
     return policyError.message;

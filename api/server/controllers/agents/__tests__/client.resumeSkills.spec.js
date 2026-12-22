@@ -6,6 +6,8 @@ const mockCreateRun = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   createRun: (...args) => mockCreateRun(...args),
+  createRunLoop: (graph) =>
+    jest.requireActual('@librechat/api').createRunLoop(graph, { createRun: mockCreateRun }),
 }));
 jest.mock('~/config', () => ({
   ...jest.requireActual('~/config'),
@@ -16,6 +18,7 @@ const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { EModelEndpoint } = require('librechat-data-provider');
 const { GenerationJobManager } = require('@librechat/api');
+const { asTurn } = require('../../../../test/helpers/turn');
 require('~/db/models');
 const db = require('~/models');
 const AgentClient = require('../client');
@@ -69,7 +72,7 @@ function makeClient(primeInvokedSkills) {
   const client = new AgentClient({
     req: {
       /** The resumable stream is keyed by the conversation, as in `request.js`. */
-      _resumableStreamId: conversationId,
+      ...asTurn({ streamId: conversationId }),
       user: { id: userId },
       body: { endpoint: EModelEndpoint.agents },
       config: { endpoints: { [EModelEndpoint.agents]: {} } },

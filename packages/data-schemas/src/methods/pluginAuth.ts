@@ -93,7 +93,7 @@ export function createPluginAuthMethods(mongoose: typeof import('mongoose')): {
       return await PluginAuth.findOneAndUpdate(
         { userId, pluginKey, authField },
         { $set: { value } },
-        { new: true, upsert: true, setDefaultsOnInsert: true },
+        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true },
       ).lean<IPluginAuth>();
     } catch (error) {
       throw new Error(

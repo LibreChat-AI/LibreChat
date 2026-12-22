@@ -4,6 +4,7 @@ import type {
   TConversation,
   EventSubmission,
   CodeApprovalMode,
+  ArtifactVersionEvent,
 } from 'librechat-data-provider';
 import type { AnnounceOptions, ConvoTitleState } from '../../core';
 import type { ChatContract } from '../chat/contract';
@@ -139,6 +140,15 @@ export type FileServices = {
   onAttachment: (attachment: TAttachment, replayed?: boolean) => void;
 };
 
+/** The host's place to show artifacts of the library, if it has one. */
+export type ArtifactServices = {
+  /**
+   * A run has saved a version and waits to learn how it displays. A host that does not display it
+   * answers so at once with `reportArtifact`, or the run waits in vain until its time is over.
+   */
+  onVersion: (event: ArtifactVersionEvent) => void;
+};
+
 /** The pane a set of event services writes for. */
 export type EventServicesParams = {
   runIndex: number;
@@ -157,5 +167,6 @@ export type EventServices = {
   focus: FocusServices;
   templates: TemplateServices;
   files: FileServices;
+  artifacts?: ArtifactServices;
   logger: TurnLogger;
 };

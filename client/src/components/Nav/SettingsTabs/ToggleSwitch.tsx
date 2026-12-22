@@ -1,6 +1,7 @@
+import { Switch } from '@librechat/client';
 import { WritableAtom, useAtom } from 'jotai';
 import { RecoilState, useRecoilState } from 'recoil';
-import { Switch, InfoHoverCard, ESide } from '@librechat/client';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 type LocalizeFn = ReturnType<typeof useLocalize>;
@@ -18,90 +19,65 @@ interface ToggleSwitchProps {
   disabled?: boolean;
 }
 
+type ViewProps = Omit<ToggleSwitchProps, 'stateAtom' | 'showSwitch'> & {
+  checked: boolean;
+  setChecked: (value: boolean) => void;
+};
+
 function isRecoilState<T>(atom: unknown): atom is RecoilState<T> {
   return atom != null && typeof atom === 'object' && 'key' in atom;
 }
 
-const RecoilToggle: React.FC<
-  Omit<ToggleSwitchProps, 'stateAtom'> & { stateAtom: RecoilState<boolean> }
-> = ({
-  stateAtom,
+function ToggleRow({
+  checked,
+  setChecked,
   localizationKey,
   hoverCardText,
   badge,
   switchId,
   onCheckedChange,
   disabled = false,
-}) => {
-  const [switchState, setSwitchState] = useRecoilState(stateAtom);
+}: ViewProps) {
   const localize = useLocalize();
+  const labelId = `${switchId}-label`;
 
   const handleCheckedChange = (value: boolean) => {
-    setSwitchState(value);
+    setChecked(value);
     onCheckedChange?.(value);
   };
 
-  const labelId = `${switchId}-label`;
-
   return (
-    <div className="flex items-center justify-between">
-      <div className="flex items-center space-x-2">
-        <div id={labelId}>{localize(localizationKey)}</div>
-        {badge}
-        {hoverCardText && <InfoHoverCard side={ESide.Bottom} text={localize(hoverCardText)} />}
-      </div>
+    <Row
+      id={labelId}
+      htmlFor={switchId}
+      label={localize(localizationKey)}
+      badge={badge}
+      info={hoverCardText ? localize(hoverCardText) : undefined}
+    >
       <Switch
         id={switchId}
-        checked={switchState}
+        checked={checked}
         onCheckedChange={handleCheckedChange}
         disabled={disabled}
-        className="ms-4"
         data-testid={switchId}
         aria-labelledby={labelId}
       />
-    </div>
+    </Row>
   );
+}
+
+const RecoilToggle: React.FC<
+  Omit<ToggleSwitchProps, 'stateAtom'> & { stateAtom: RecoilState<boolean> }
+> = ({ stateAtom, ...props }) => {
+  const [checked, setChecked] = useRecoilState(stateAtom);
+  return <ToggleRow {...props} checked={checked} setChecked={setChecked} />;
 };
 
 const JotaiToggle: React.FC<
   Omit<ToggleSwitchProps, 'stateAtom'> & { stateAtom: WritableAtom<boolean, [boolean], void> }
-> = ({
-  stateAtom,
-  localizationKey,
-  hoverCardText,
-  badge,
-  switchId,
-  onCheckedChange,
-  disabled = false,
-}) => {
-  const [switchState, setSwitchState] = useAtom(stateAtom);
-  const localize = useLocalize();
-
-  const handleCheckedChange = (value: boolean) => {
-    setSwitchState(value);
-    onCheckedChange?.(value);
-  };
-
-  const labelId = `${switchId}-label`;
-
-  return (
-    <div className="flex items-center justify-between">
-      <div className="flex items-center space-x-2">
-        <div id={labelId}>{localize(localizationKey)}</div>
-        {badge}
-        {hoverCardText && <InfoHoverCard side={ESide.Bottom} text={localize(hoverCardText)} />}
-      </div>
-      <Switch
-        id={switchId}
-        checked={switchState}
-        onCheckedChange={handleCheckedChange}
-        disabled={disabled}
-        className="ms-4"
-        data-testid={switchId}
-        aria-labelledby={labelId}
-      />
-    </div>
-  );
+> = ({ stateAtom, ...props }) => {
+  const [checked, setChecked] = useAtom(stateAtom);
+  return <ToggleRow {...props} checked={checked} setChecked={setChecked} />;
 };
 
 const ToggleSwitch: React.FC<ToggleSwitchProps> = (props) => {
@@ -111,9 +87,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = (props) => {
     return null;
   }
 
-  const isRecoil = isRecoilState(stateAtom);
-
-  if (isRecoil) {
+  if (isRecoilState(stateAtom)) {
     return <RecoilToggle {...props} stateAtom={stateAtom as RecoilState<boolean>} />;
   }
 

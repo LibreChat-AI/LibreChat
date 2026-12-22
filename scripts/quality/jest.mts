@@ -103,7 +103,11 @@ export function runCoverage(options: {
       {
         cwd,
         stdio: 'inherit',
-        env: { ...env, ...(group.redis ? { USE_REDIS: 'true', USE_REDIS_CLUSTER: 'false' } : {}) },
+        env: {
+          ...env,
+          LIBRECHAT_JEST_PRECISE_COVERAGE: '1',
+          ...(group.redis ? { USE_REDIS: 'true', USE_REDIS_CLUSTER: 'false' } : {}),
+        },
       },
     );
     if (directory !== output) {

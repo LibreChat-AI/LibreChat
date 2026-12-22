@@ -9,10 +9,10 @@ describe('providerIcons', () => {
     }
   });
 
-  it('draws every provider as a mark that follows the theme', () => {
-    for (const def of Object.values(providerIcons)) {
+  it('draws every provider as a mark that follows the theme, except Scaleway', () => {
+    for (const [id, def] of Object.entries(providerIcons)) {
       expect(def.art.kind).toBe('component');
-      expect(def.mono).toBe(true);
+      expect(def.mono).toBe(id !== ProviderId.scaleway);
     }
   });
 

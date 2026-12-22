@@ -79,11 +79,12 @@ const refTypeMap: Record<string, string> = {
 export type ClipboardSource = Partial<Pick<TMessage, 'text' | 'content'>> & {
   searchResults?: { [key: string]: SearchResultData };
   /**
-   * The surface draws UI resources at their markers, so the copy leaves those markers out of the
-   * content parts. A message's bare `text` keeps them: that is how a prompt is stored, and a
-   * marker its author typed is shown as typed.
+   * The surface draws UI resources at their markers, so the copy of a reply leaves those markers
+   * out. A prompt keeps them, as a marker its author typed is shown as typed.
    */
   resources?: boolean;
+  /** Who wrote it. Unsaid, content parts are read as a reply's and bare `text` as a prompt's. */
+  isCreatedByUser?: boolean;
 };
 
 function getPartText(part: StoredContentPart): string {
@@ -94,16 +95,18 @@ function getPartText(part: StoredContentPart): string {
   return typeof part.text === 'string' ? part.text : (part.text?.value ?? '');
 }
 
-function getMessageParts({ text, content, resources }: ClipboardSource): string[] {
-  if (!Array.isArray(content) || content.length === 0) {
-    const messageText = text ?? '';
+function getMessageParts({ text, content, resources, isCreatedByUser }: ClipboardSource): string[] {
+  const bare = !Array.isArray(content) || content.length === 0;
+  const drawn = resources === true && !(isCreatedByUser ?? bare);
+  const read = (written: string) => (drawn ? withoutResourceMarkers(written) : written);
+  if (bare) {
+    const messageText = read(text ?? '');
     return messageText.length > 0 ? [messageText] : [];
   }
 
   const parts: string[] = [];
   for (const part of content) {
-    const written = getPartText(part);
-    const partText = resources === true ? withoutResourceMarkers(written) : written;
+    const partText = read(getPartText(part));
     if (partText.length > 0) {
       parts.push(partText);
     }
@@ -131,8 +134,9 @@ export function buildClipboardContent({
   content,
   searchResults,
   resources,
+  isCreatedByUser,
 }: ClipboardSource): ClipboardContent {
-  const parts = getMessageParts({ text, content, resources });
+  const parts = getMessageParts({ text, content, resources, isCreatedByUser });
 
   if (!searchResults || Object.keys(searchResults).length === 0) {
     return parts.map((part) => ({
@@ -179,7 +183,7 @@ export function hasCopyableText(source: ClipboardSource): boolean {
 }
 
 export type MessageClipboardSource = ClipboardSource &
-  Partial<Pick<TMessage, 'isCreatedByUser' | 'error'>> & {
+  Partial<Pick<TMessage, 'error'>> & {
     /** Set by callers that render through a fixed renderer rather than the authorship default. */
     variant?: 'full' | 'lite';
   };

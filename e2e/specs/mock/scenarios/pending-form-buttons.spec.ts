@@ -25,8 +25,8 @@ async function openSettingsDataTab(page: Page): Promise<Locator> {
     timeout: 15_000,
   });
   const dataNav = settings
-    .getByRole('tab', { name: 'Data & Privacy' })
-    .or(settings.getByRole('button', { name: 'Data & Privacy' }))
+    .getByRole('tab', { name: 'Data controls' })
+    .or(settings.getByRole('button', { name: 'Data controls' }))
     .first();
   await dataNav.click();
   return settings;
@@ -311,9 +311,15 @@ test.describe('pending form and confirmation button geometry', () => {
       await route.continue();
     });
 
-    const settings = await openSettingsDataTab(page);
+    const dataTab = await openSettingsDataTab(page);
+    await dataTab.getByRole('button', { name: 'Code environments', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Code environments' });
     const pairForm = settings.locator('form').first();
     await expect(pairForm).toBeVisible({ timeout: 15_000 });
+    /** The dialog opens with a scale animation; measure the settled geometry, not a frame of it. */
+    await settings.evaluate((node) =>
+      Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)),
+    );
 
     const nameInput = pairForm.getByLabel('Name');
     await nameInput.fill('My Test VM');
@@ -350,7 +356,8 @@ test.describe('pending form and confirmation button geometry', () => {
     expect(pairAttempt).toBe(2);
 
     // Remove confirmation dialog stays open while pending, recovers on error, and closes on retry.
-    const deleteTrigger = settings.getByRole('button', { name: 'Delete Dev Sandbox VM' });
+    await settings.getByRole('button', { name: 'Manage Dev Sandbox VM' }).click();
+    const deleteTrigger = page.getByRole('button', { name: 'Delete Dev Sandbox VM' });
     await deleteTrigger.scrollIntoViewIfNeeded();
     await deleteTrigger.click();
 

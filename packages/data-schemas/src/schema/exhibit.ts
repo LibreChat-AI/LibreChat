@@ -1,7 +1,11 @@
 import { Schema } from 'mongoose';
 import type {
+  IArtifactLink,
+  ArtifactSource,
   ArtifactOrigin,
   IArtifactVersion,
+  IArtifactReport,
+  ArtifactReport,
   ArtifactStorage,
   IArtifactBlob,
   IArtifactFile,
@@ -12,6 +16,16 @@ export const ARTIFACT_TITLE_MAX_LENGTH = 200;
 export const ARTIFACT_DESCRIPTION_MAX_LENGTH = 2000;
 export const ARTIFACT_LABEL_MAX_LENGTH = 100;
 export const ARTIFACT_REASON_MAX_LENGTH = 200;
+/** The built file that a browser opens first. */
+export const ARTIFACT_BUNDLE_ENTRY = 'index.html';
+
+const artifactSourceSchema: Schema<ArtifactSource> = new Schema<ArtifactSource>(
+  {
+    artifactId: { type: String, required: true },
+    number: { type: Number, required: true },
+  },
+  { _id: false },
+);
 
 export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
   {
@@ -24,6 +38,8 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
     lastNumber: { type: Number, required: true, default: 0 },
     revision: { type: Number, required: true, default: 1 },
     archivedAt: { type: Date },
+    copiedFrom: { type: artifactSourceSchema },
+    checkAt: { type: Date },
     deletingAt: { type: Date },
     tenantId: { type: String },
   },
@@ -34,6 +50,7 @@ artifactSchema.index({ artifactId: 1, tenantId: 1 }, { unique: true });
 artifactSchema.index({ tenantId: 1, updatedAt: -1, _id: -1 });
 artifactSchema.index({ author: 1, updatedAt: -1, _id: -1 });
 artifactSchema.index({ deletingAt: 1 }, { sparse: true });
+artifactSchema.index({ checkAt: 1 }, { sparse: true });
 
 const artifactFileSchema: Schema<IArtifactFile> = new Schema<IArtifactFile>(
   {
@@ -41,6 +58,7 @@ const artifactFileSchema: Schema<IArtifactFile> = new Schema<IArtifactFile>(
     size: { type: Number, required: true },
     sha256: { type: String, required: true },
     blobId: { type: Schema.Types.ObjectId, ref: 'ArtifactBlob', required: true },
+    built: { type: Boolean },
   },
   { _id: false },
 );
@@ -66,7 +84,9 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
     entry: { type: String, required: true },
     fileCount: { type: Number, required: true },
     totalSize: { type: Number, required: true },
+    toolchain: { type: String },
     label: { type: String, maxlength: ARTIFACT_LABEL_MAX_LENGTH },
+    linkedAt: { type: Date },
     published: { type: Boolean, required: true, default: false },
     createdBy: {
       user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
@@ -133,3 +153,91 @@ export const artifactBlobSchema: Schema<IArtifactBlob> = new Schema<IArtifactBlo
 /** Not unique: two writers storing the same content at once keep a copy each, which is harmless. */
 artifactBlobSchema.index({ artifactId: 1, sha256: 1 });
 artifactBlobSchema.index({ checkAt: 1 }, { sparse: true });
+
+export const artifactReportSchema: Schema<IArtifactReport> = new Schema<IArtifactReport>(
+  {
+    artifactId: { type: String, required: true },
+    number: { type: Number, required: true },
+    user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    source: { type: String, enum: ['viewer', 'declined'], required: true },
+    renderId: { type: String, required: true },
+    status: {
+      type: String,
+      enum: ['ok', 'blank', 'errors', 'timeout', 'declined'],
+      required: true,
+    },
+    errors: {
+      type: [
+        new Schema<ArtifactReport['errors'][number]>(
+          { message: { type: String, required: true }, path: String, line: Number },
+          { _id: false },
+        ),
+      ],
+      required: true,
+    },
+    failedRequests: {
+      type: [
+        new Schema<ArtifactReport['failedRequests'][number]>(
+          { url: { type: String, required: true }, reason: { type: String, required: true } },
+          { _id: false },
+        ),
+      ],
+      required: true,
+    },
+    violations: {
+      type: [
+        new Schema<ArtifactReport['violations'][number]>(
+          { directive: { type: String, required: true }, url: String },
+          { _id: false },
+        ),
+      ],
+      required: true,
+    },
+    signals: {
+      type: new Schema<NonNullable<ArtifactReport['signals']>>(
+        {
+          textLength: { type: Number, required: true },
+          elements: { type: Number, required: true },
+          emptyCanvases: { type: Number, required: true },
+          overflows: { type: Boolean, required: true },
+          firstContent: { type: Number },
+        },
+        { _id: false },
+      ),
+    },
+    expiresAt: { type: Date, required: true },
+    tenantId: { type: String },
+  },
+  /** `errors` is also a name that Mongoose uses on its documents. Rows are only read lean. */
+  { timestamps: true, suppressReservedKeysWarning: true },
+);
+
+/** Starts with the artifact, so it also finds the reports that go with a deleted one. */
+artifactReportSchema.index(
+  { artifactId: 1, number: 1, user: 1, source: 1, tenantId: 1 },
+  { unique: true },
+);
+/** Deleting an account. */
+artifactReportSchema.index({ user: 1 });
+artifactReportSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+export const artifactLinkSchema: Schema<IArtifactLink> = new Schema<IArtifactLink>(
+  {
+    linkId: { type: String, required: true },
+    artifactId: { type: String, required: true },
+    version: { type: Number },
+    publishedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    revision: { type: Number, required: true, default: 1 },
+    expiresAt: { type: Date },
+    endChosenAt: { type: Date, required: true },
+    tenantId: { type: String },
+  },
+  { timestamps: true },
+);
+
+/** Across all tenants: whoever opens a link has nothing but this id. */
+artifactLinkSchema.index({ linkId: 1 }, { unique: true });
+artifactLinkSchema.index({ artifactId: 1, tenantId: 1 }, { unique: true });
+/** Deleting an account. */
+artifactLinkSchema.index({ publishedBy: 1 });
+artifactLinkSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

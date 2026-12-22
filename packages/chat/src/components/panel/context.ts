@@ -30,6 +30,8 @@ export type ThreadValue = Pick<
   owner: string;
   /** The message the visible branch ends at. */
   tail?: string;
+  /** Hands the focus to the composer. */
+  focus: () => void;
 };
 
 /** The messages on screen, which change with every token. */

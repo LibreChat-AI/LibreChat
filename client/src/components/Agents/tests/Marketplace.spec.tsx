@@ -298,12 +298,6 @@ describe('Marketplace controls and agent results', () => {
     expect(screen.queryByText("You haven't created any Agents yet")).not.toBeInTheDocument();
   });
 
-  it('clears an empty search from the no-results state', async () => {
-    renderMarketplace('/workspace/marketplace/all?q=invoice', []);
-    fireEvent.click(await screen.findByRole('button', { name: 'Clear search' }));
-    expect(currentUrl()).toBe('/workspace/marketplace/all');
-  });
-
   it('restores sort and mine state through browser history without dropping search', async () => {
     renderMarketplace('/workspace/marketplace/all?q=invoice');
     fireEvent.click(screen.getByRole('combobox'));

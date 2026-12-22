@@ -4,7 +4,12 @@ import mongoose from 'mongoose';
 import { Readable } from 'node:stream';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { promises as fs, createReadStream } from 'node:fs';
-import { FileSources, exhibitsConfigSchema } from 'librechat-data-provider';
+import {
+  FileSources,
+  ResourceType,
+  PrincipalType,
+  exhibitsConfigSchema,
+} from 'librechat-data-provider';
 import {
   logger,
   AppService,
@@ -221,6 +226,32 @@ describe('artifact sweep', () => {
     expect(storage && (await store.read({ storage })).toString()).toBe(LARGE);
     expect(await Artifact.find().distinct('artifactId')).toEqual([kept.artifact.artifactId]);
     expect(await ArtifactBlob.countDocuments()).toBe(1);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('removes what a creation left without an owner, in every tenant, and nothing else', async () => {
+    const inTenant = (tenantId: string, hasOwner: boolean) =>
+      tenantStorage.run({ tenantId }, async () => {
+        const { artifact } = await create(LARGE, tenantId);
+        if (hasOwner) {
+          const { USER } = PrincipalType;
+          await db.grantPermission(USER, author, ResourceType.ARTIFACT, artifact._id, 15, author);
+        }
+        return artifact.artifactId;
+      });
+    const kept = await inTenant('acme', true);
+    await inTenant('acme', false);
+    await inTenant('other', false);
+    await runAsSystem(async () => {
+      await Artifact.updateMany({}, { $set: { checkAt: new Date(0) } });
+    });
+    for (let pass = 0; pass < 3; pass++) {
+      await sweep();
+      await runAsSystem(ripen);
+    }
+    const left = await runAsSystem(() => Artifact.find().lean<IArtifact[]>());
+    expect(left).toEqual([expect.objectContaining({ artifactId: kept, currentVersion: 1 })]);
+    expect(await stored()).toHaveLength(1);
     expect(errors).not.toHaveBeenCalled();
   });
 

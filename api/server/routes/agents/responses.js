@@ -23,10 +23,13 @@ const express = require('express');
 const { logger } = require('@librechat/data-schemas');
 const {
   keyRunContext,
+  createRemoteModeration,
   createStoredToolContinuation,
   admitResponsesOutputProtection,
+  restoreResponseToolSchemas,
 } = require('@librechat/api');
 const agentRunBalance = require('~/server/services/Agents/balance');
+const backgroundSignIn = require('~/server/services/BackgroundSignIn');
 const db = require('~/models');
 const {
   createResponse,
@@ -115,6 +118,9 @@ router.post(
   ...agentRunLimiters,
   admitResponsesOutputProtection,
   checkAgentPermission,
+  backgroundSignIn.attach,
+  createRemoteModeration('responses', process.env),
+  restoreResponseToolSchemas,
   agentRunConcurrency.admit,
   agentRunBalance.admitBackground,
   continueTools,

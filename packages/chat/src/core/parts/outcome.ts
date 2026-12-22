@@ -1,4 +1,10 @@
-import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
+import {
+  Tools,
+  Constants,
+  ContentTypes,
+  ToolCallTypes,
+  resolveDisplayToolCall,
+} from 'librechat-data-provider';
 import type {
   Agents,
   TAttachment,
@@ -9,6 +15,7 @@ import type {
 import type { ToolPreparationInput } from './preparation';
 import { backgroundTaskOutcome, parseBackgroundTaskOutput } from './background';
 import { parseBackgroundHandle, splitBackgroundAttachments } from './handle';
+import { isArtifactWriter, parseRefusal } from './exhibit';
 import { resolveToolCallPhase } from './toolCallPhase';
 import { isBashProgrammaticToolCall } from './routing';
 import { filterAttachmentsForPart } from '../files';
@@ -129,7 +136,10 @@ export function getToolMeta(
     /** `agentId` disambiguates attachments when a handoff response repeats a
      *  provider tool-call id across agents; `filterAttachmentsForPart` reads it
      *  the same way. */
-    const tc = toolCall as Agents.ToolCall & { progress?: number; agentId?: string };
+    /** A dispatcher call is named, iconed and judged as the tool it ran. */
+    const tc = resolveDisplayToolCall(
+      toolCall as Agents.ToolCall & { progress?: number; agentId?: string },
+    );
     /** Subagents can finish with `progress === 1` and no final output
      *  text (the parent saw "" / undefined back). Fall back to progress
      *  so the group header flips from "Running N agents" to "Ran N
@@ -154,6 +164,7 @@ export function getToolMeta(
         ? isMemoryFailureOutput(name, tc.output ?? '') ||
           (ownAttachments ?? []).some((attachment) => attachment[Tools.memory]?.type === 'error')
         : hasFailedOutput(tc.output) ||
+          (isArtifactWriter(name) && parseRefusal(tc.output) !== undefined) ||
           /** `BashCall` fails an attached-workspace command that reports a
            *  non-zero exit; only the server marker says the trailer is real. */
           (name === Tools.bash_tool &&

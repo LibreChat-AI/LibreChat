@@ -388,8 +388,8 @@ One admission owner is created at server startup and shared across chat, resume,
 OpenAI-compatible routes. Cancellation does not free capacity until retained provider work settles.
 These budgets are per server process, not a cluster quota or per-tenant fairness mechanism. Restart
 is required to change the process-wide budgets. Existing transport frame and buffer limits also
-apply; the model byte budgets do not enlarge them. Embedders using `createRun` or
-`createAgentChatCompletion` inject the same long-lived `sdkModelHost` dependency into every caller.
+apply; the model byte budgets do not enlarge them. Embedders using `createRun` inject
+the same long-lived `sdkModelHost` dependency into every caller.
 
 ### Initial model admission and protected chat
 

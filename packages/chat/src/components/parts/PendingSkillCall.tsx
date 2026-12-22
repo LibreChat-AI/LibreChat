@@ -1,5 +1,4 @@
-import { ScrollText } from 'lucide-react';
-import { cn, Shimmer, useLocalize } from '@librechat/client';
+import { cn, Shimmer, useLocalize, SectionIcons } from '@librechat/client';
 import {
   PROGRESS_TEXT_CONTENT,
   PROGRESS_TEXT_WRAPPER,
@@ -15,7 +14,7 @@ import {
  * Strips the expand/collapse affordance that `SkillCall` inherits from
  * `ProgressText` — there's nothing to expand during priming (empty
  * output), and leaving the chevron + cursor-pointer on a non-functional
- * button is misleading. Same ScrollText icon, same shimmer, same
+ * button is misleading. Same skills icon, same shimmer, same
  * localized label strings (`com_ui_skill_running` / `com_ui_skill_finished`)
  * so the visual language matches the real card it'll be replaced by.
  *
@@ -45,7 +44,7 @@ export default function PendingSkillCall({
             {/** The real `SkillCall` replaces this row in place once the skill
              *   finalizes; sharing its glyph slot keeps that swap still. */}
             <span className={ROW_GLYPH_SLOT} aria-hidden="true">
-              <ScrollText
+              <SectionIcons.skills
                 className={cn('text-text-secondary size-4 shrink-0', !loaded && 'animate-pulse')}
               />
             </span>

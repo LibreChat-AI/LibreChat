@@ -3,10 +3,11 @@ import {
   useMemo,
   useState,
   useEffect,
-  useReducer,
   useContext,
+  useCallback,
   createContext,
   useLayoutEffect,
+  useSyncExternalStore,
 } from 'react';
 import { useRecoilValue } from 'recoil';
 import { QueryKeys, MutationKeys } from 'librechat-data-provider';
@@ -89,21 +90,36 @@ export function readStoredTheme(): StoredTheme | undefined {
  * observer from the query it was reading; only a re-render rebinds it to the
  * rebuilt one. The cache event is checked by key alone, since it fires for every
  * query in the app, and the re-render is deferred past the render that built it.
+ * It is a store update because those commit synchronously, as the query's own answers
+ * do: with a plain state update, the login page could paint its answer before this
+ * observer was back on the query, for a frame without the deployment theme.
+ *
+ * An answer re-renders at once instead. Observers hear of it from a timer, while a page
+ * that renders in the meantime already reads it, and would paint it without the theme.
  */
-function useRebindOnStartupConfigRebuild() {
+function useStartupConfigUpdates() {
   const queryClient = useQueryClient();
-  const [, rebind] = useReducer((count: number) => count + 1, 0);
-  useEffect(
-    () =>
-      queryClient.getQueryCache().subscribe(
-        notifyManager.batchCalls((event) => {
-          if (event.type === 'added' && event.query.queryKey[0] === QueryKeys.startupConfig) {
-            rebind();
-          }
-        }),
-      ),
+  const updates = useRef(0);
+  const subscribe = useCallback(
+    (rerender: () => void) => {
+      const update = () => {
+        updates.current += 1;
+        rerender();
+      };
+      return queryClient.getQueryCache().subscribe((event) => {
+        if (event.query.queryKey[0] !== QueryKeys.startupConfig) {
+          return;
+        }
+        if (event.type === 'added') {
+          notifyManager.schedule(update);
+        } else if (event.type === 'updated' && event.action.type === 'success') {
+          update();
+        }
+      });
+    },
     [queryClient],
   );
+  useSyncExternalStore(subscribe, () => updates.current);
 }
 
 /**
@@ -210,7 +226,7 @@ export function useDeploymentThemeOverride(ready: boolean, theme: DeploymentThem
  */
 export default function DeploymentTheme({ children }: { children: React.ReactNode }) {
   const envTheme = useMemo(() => getThemeFromEnv(), []);
-  useRebindOnStartupConfigRebuild();
+  useStartupConfigUpdates();
   const { data: startupConfig, isPreviousData } = useGetStartupConfig({ keepPreviousData: true });
   const owner = themeOwner(useRecoilValue(store.user));
   /**

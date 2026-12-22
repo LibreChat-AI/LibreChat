@@ -34,8 +34,9 @@ export interface SyntaxFault extends Position {
 /**
  * `too_large`: more script than is checked. `too_deep`: nested beyond what the parser can
  * follow. `doctype`: an SVG that declares its own entities, which the parser does not read.
+ * `no_verdict`: the check itself did not finish.
  */
-export type UncheckedReason = 'too_large' | 'too_deep' | 'doctype';
+export type UncheckedReason = 'too_large' | 'too_deep' | 'doctype' | 'no_verdict';
 
 export interface UncheckedFile {
   path: string;

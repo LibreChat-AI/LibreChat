@@ -17,7 +17,7 @@ export interface ViewLink {
   expiresAt: Date;
 }
 
-/** The address of one version for someone who may read it, or nothing when none is served. */
+/** The address of one version, for a person, a public link or a shared chat, or nothing when none is served. */
 export type ViewLinks = (grant: ViewGrant, config?: AppConfig) => ViewLink | null;
 
 const isUrl = (value?: string): value is string => value !== undefined && URL.canParse(value);
@@ -34,7 +34,7 @@ export const configuredOrigin = (
 export const configuredTokens = (env: OriginEnv): ReturnType<typeof createViewTokens> =>
   createViewTokens({ current: env.CREDS_KEY, previous: env.CREDS_KEY_PREVIOUS });
 
-/** The caller checks access first: whoever holds the address can read that version. */
+/** The caller checks access first. It is checked again each time the address is used. */
 export function createViewLinks(env: OriginEnv): ViewLinks {
   const tokens = configuredTokens(env);
   return (grant, config) => {

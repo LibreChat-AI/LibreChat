@@ -26,7 +26,6 @@ interface EventBindingUser {
 interface EventBindingRequest extends Request {
   apiKeyId?: { toString(): string } | string;
   user?: EventBindingUser;
-  _agentEventBindingResolved?: boolean;
 }
 
 interface RegisterBindingBody {
@@ -34,6 +33,19 @@ interface RegisterBindingBody {
   parentConversationId?: unknown;
   parentMessageId?: unknown;
   target?: { agentId?: unknown };
+}
+
+/** The requests whose target was read from the caller's own binding. */
+const resolved = new WeakSet<object>();
+
+/** Records that a request's target was read from the caller's own binding. */
+export function markResolvedEventBinding(req: object): void {
+  resolved.add(req);
+}
+
+/** Whether the request continues a binding its API key registered. A body cannot claim it. */
+export function hasResolvedEventBinding(req: object): boolean {
+  return resolved.has(req);
 }
 
 export interface AgentEventBindingDependencies {
@@ -434,7 +446,7 @@ export function createAgentEventBindingHandlers(deps: AgentEventBindingDependenc
           sourceKeyId: principal.sourceKeyId,
         },
       };
-      req._agentEventBindingResolved = true;
+      markResolvedEventBinding(req);
       next();
     } catch (error) {
       try {

@@ -27,6 +27,7 @@ export const SHARE_SCOPE_TYPES = [
   PermissionTypes.REMOTE_AGENTS,
   PermissionTypes.SKILLS,
   PermissionTypes.ARTIFACTS,
+  PermissionTypes.PROJECTS,
 ] as const;
 
 export type ShareScopeType = (typeof SHARE_SCOPE_TYPES)[number];

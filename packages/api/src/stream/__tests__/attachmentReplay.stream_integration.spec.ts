@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
-import type { ServerSentEvent } from '~/types';
+import type { ServerSentEvent, StreamEvent } from '~/types';
 import {
   ioredisClient as staticRedisClient,
   keyvRedisClient as staticKeyvClient,
@@ -10,6 +10,7 @@ import {
 import { ATTACHMENTS, KINDS, attachmentData, searchSnapshot, text } from './helpers/attachments';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createStreamServices } from '~/stream/createStreamServices';
+import { isAttachmentEvent } from '~/stream/internal/attachments';
 
 logger.silent = true;
 
@@ -241,6 +242,54 @@ describe('attachments for a reader who joins a running reply late (real Redis)',
     expect(attachmentData(late.replayed)).toEqual([ATTACHMENTS.file.data]);
     expect(commands).not.toHaveBeenCalled();
     expect(reads.mock.calls.some(([, , options]) => options?.durableOnly)).toBe(false);
+  });
+
+  describe('when an older build, which logs attachments without stamps, hosts the run', () => {
+    async function olderHost() {
+      const owner = await host();
+      const { jobStore } = owner.services;
+      const append = jobStore.appendChunk.bind(jobStore);
+      jest.spyOn(jobStore, 'appendChunk').mockImplementation((id, chunk, ...rest) => {
+        const attachment = typeof chunk === 'object' && chunk != null && isAttachmentEvent(chunk);
+        return append(id, attachment ? { ...chunk } : chunk, ...rest);
+      });
+      return owner;
+    }
+
+    /** Joins on a newer replica while `events` go out between its subscription and its log read. */
+    async function joinDuring(owner: GenerationJobManagerClass, events: StreamEvent[]) {
+      const { manager, services } = replica();
+      const peek = services.jobStore.peekSteers.bind(services.jobStore);
+      let peeks = 0;
+      jest.spyOn(services.jobStore, 'peekSteers').mockImplementation(async (...args) => {
+        if (++peeks === 2) {
+          for (const event of events) {
+            await owner.emitChunk(stream, event);
+          }
+        }
+        return peek(...args);
+      });
+      const late = await join(manager);
+      expect(peeks).toBeGreaterThanOrEqual(2);
+      return late;
+    }
+
+    test.each(KINDS)('delivers a %s sent while a reader joins once', async (kind) => {
+      const owner = await olderHost();
+      const late = await joinDuring(owner.manager, [ATTACHMENTS[kind]]);
+      await settle(owner.manager, late.live);
+      expect(attachmentData([...late.replayed, ...late.live])).toEqual([ATTACHMENTS[kind].data]);
+    });
+
+    test('sends no older snapshot of a search after the latest, and goes on with new ones', async () => {
+      const owner = await olderHost();
+      const late = await joinDuring(owner.manager, [0, 1, 2].map(searchSnapshot));
+      await owner.manager.emitChunk(stream, searchSnapshot(3));
+      await owner.manager.emitChunk(stream, ATTACHMENTS.file);
+      await settle(owner.manager, late.live);
+      expect(attachmentData(late.replayed)).toEqual([searchSnapshot(2).data]);
+      expect(attachmentData(late.live)).toEqual([searchSnapshot(3).data, ATTACHMENTS.file.data]);
+    });
   });
 
   test('reads attachments from a log an older build wrote without stamps', async () => {

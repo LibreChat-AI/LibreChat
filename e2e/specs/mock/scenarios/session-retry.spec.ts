@@ -29,7 +29,7 @@ async function routeRefresh(page: Page, getMode: () => RefreshMode) {
 }
 
 const retryHeading = (page: Page) =>
-  page.getByRole('heading', { level: 1, name: "We couldn't verify your session" });
+  page.getByRole('heading', { level: 1, name: 'Couldn’t check your session' });
 
 test.describe('session-check Retry screen @scenario:session-retry', () => {
   test('Retry restores the session once the session check recovers', async ({ page }) => {
@@ -41,7 +41,7 @@ test.describe('session-check Retry screen @scenario:session-retry', () => {
     await expect(page).toHaveURL(new RegExp(`${NEW_CHAT_PATH}$`));
 
     mode = 'server';
-    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.getByRole('button', { name: 'Try again' }).click();
 
     await expect(retryHeading(page)).toBeHidden({ timeout: 15000 });
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();

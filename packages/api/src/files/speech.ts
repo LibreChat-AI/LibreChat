@@ -11,7 +11,88 @@ import {
 import type { TMessage, TCustomConfig } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
 import type { Response } from 'express';
-import { isClientDisconnect, logAxiosError, pipeSegment, PrefetchCanceledError } from '~/utils';
+import type { RequestUser } from '~/types';
+import {
+  isClientDisconnect,
+  logAxiosError,
+  pipeSegment,
+  PrefetchCanceledError,
+  addConfiguredHeaders,
+} from '~/utils';
+import { sendOpenIDReauthResponse } from '~/utils/oidc';
+import { resolveConfigSecret } from '~/admin/secrets';
+
+const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
+
+export interface OpenAITTSSchema {
+  url?: string;
+  headers?: Record<string, string>;
+  apiKey?: string;
+  model?: string;
+  voices?: string[];
+  backend?: string;
+}
+
+export interface OpenAITTSRequestData {
+  input: string;
+  model?: string;
+  voice?: string;
+  backend?: string;
+}
+
+export interface OpenAITTSHeaders {
+  'Content-Type': 'application/json';
+  Authorization?: string;
+  [key: string]: string | undefined;
+}
+
+/**
+ * Prepares the URL, JSON payload, and headers for an OpenAI-compatible TTS request.
+ */
+export function prepareOpenAITTSRequest(
+  schema: OpenAITTSSchema | undefined,
+  input: string,
+  voice?: string,
+  user?: Partial<RequestUser>,
+): [string, OpenAITTSRequestData, OpenAITTSHeaders] {
+  const url = extractEnvVariable(schema?.url || '') || DEFAULT_OPENAI_TTS_URL;
+
+  if (
+    schema?.voices &&
+    schema.voices.length > 0 &&
+    (!voice || !schema.voices.includes(voice)) &&
+    !schema.voices.includes('ALL')
+  ) {
+    throw new Error(`Voice ${voice} is not available.`);
+  }
+
+  const data: OpenAITTSRequestData = {
+    input,
+    model: schema?.model,
+    voice: schema?.voices && schema.voices.length > 0 ? voice : undefined,
+    backend: schema?.backend,
+  };
+
+  const apiKey = resolveConfigSecret(schema?.apiKey) || '';
+  const baseHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+  };
+  const headers = addConfiguredHeaders(baseHeaders, schema?.headers, user) as OpenAITTSHeaders;
+
+  return [url, data, headers];
+}
+
+/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for TTS failures. */
+export function handleTTSServiceError(error: unknown, res: Response, message: string): void {
+  if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  logAxiosError({ message, error });
+  if (!res.headersSent) {
+    res.status(500).send('An error occurred');
+  }
+}
 
 const MAX_NOT_FOUND_COUNT = 6;
 const MAX_NO_CHANGE_COUNT = 10;
@@ -54,6 +135,11 @@ function warnSpeechCapped(length: number, maxInputChars: number): void {
   );
 }
 
+/** Isolates cached message text by tenant and caller, including across rolling upgrades. */
+export function getSpeechMessageCacheKey(user: string, messageId: string): string {
+  return scopedCacheKey(`tts:${JSON.stringify([user, messageId])}`);
+}
+
 /**
  * Polls a message for the next text to stream as speech. Each call returns the chunks
  * finalized since the previous one, or an error string once the message stays missing or
@@ -82,7 +168,7 @@ export function createSpeechChunkProcessor({
   let noChangeCount = 0;
   let processedText = '';
   let warnedCap = false;
-  const cacheKey = scopedCacheKey(messageId);
+  const cacheKey = getSpeechMessageCacheKey(user, messageId);
 
   return async function processChunks() {
     if (notFoundCount >= MAX_NOT_FOUND_COUNT) {
@@ -189,6 +275,13 @@ export async function streamSpeech({
           const audio = await synthesize(chunk.text);
           await pipeSegment(audio, res, { end: chunk.isFinished });
         } catch (error) {
+          const headersAlreadySent = res.headersSent;
+          if (sendOpenIDReauthResponse(error, res)) {
+            if (headersAlreadySent && !res.destroyed) {
+              res.destroy();
+            }
+            return;
+          }
           logAxiosError({
             message: `[TTS] Error processing an audio stream update of ${chunk.text.length} characters:`,
             error,
@@ -404,6 +497,13 @@ export async function streamSpeechChunks({
 
         startChunk(index + concurrency);
       } catch (innerError) {
+        const headersAlreadySent = res.headersSent;
+        if (sendOpenIDReauthResponse(innerError, res)) {
+          if (headersAlreadySent && !res.destroyed) {
+            res.destroy();
+          }
+          return;
+        }
         logAxiosError({
           message: `[TTS] Error processing manual update of ${chunk.text.length} characters:`,
           error: innerError,

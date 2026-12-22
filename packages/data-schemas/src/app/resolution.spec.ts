@@ -4578,6 +4578,7 @@ describe('artifact library overrides', () => {
             uploadConcurrency: 50,
             sweep: { batchSize: 1 },
             origin: { url: 'https://other.example.com' },
+            tools: { checkStartMs: 300_000 },
           },
         },
         10,

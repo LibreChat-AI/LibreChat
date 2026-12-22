@@ -24,7 +24,6 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),
@@ -39,7 +38,6 @@ jest.mock('@librechat/client', () => ({
   TooltipAnchor: ({ render: anchor }: { render: React.ReactNode }) => <>{anchor}</>,
 }));
 
-jest.mock('~/components/Projects/ProjectCreateDialog', () => () => null);
 jest.mock('~/components/Projects/ProjectDeleteDialog', () => () => null);
 
 jest.mock('../Convo', () => ({
@@ -172,7 +170,7 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     const alert = await screen.findByTestId('projects-section-error');
     expect(alert).toHaveAttribute('role', 'alert');
     expect(alert).toHaveTextContent('com_ui_projects_load_error');
-    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_no_projects')).not.toBeInTheDocument();
 
     const retryButton = within(alert).getByRole('button', { name: 'com_ui_retry' });
     fireEvent.click(retryButton);

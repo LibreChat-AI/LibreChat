@@ -3,7 +3,16 @@ import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 
-export type ArtifactOperation = 'metadata' | 'content' | 'edit' | 'archive' | 'delete';
+export type ArtifactOperation =
+  | 'metadata'
+  | 'content'
+  | 'edit'
+  | 'archive'
+  | 'delete'
+  /** Making the artifact public by a link, changing that link and seeing its address. */
+  | 'share'
+  /** Ending the public link, whoever made it. */
+  | 'withdraw';
 
 interface Rule {
   bit: PermissionBits;
@@ -21,12 +30,49 @@ const rules: Record<ArtifactOperation, Rule> = {
   edit: { bit: PermissionBits.EDIT, managed: false },
   archive: { bit: PermissionBits.DELETE, managed: true },
   delete: { bit: PermissionBits.DELETE, managed: true },
+  share: { bit: PermissionBits.SHARE, managed: false },
+  withdraw: { bit: PermissionBits.SHARE, managed: true },
 };
 
 export type ArtifactAccess =
   | { ok: true; permissions: number }
   /** `not_found` keeps the artifact's existence from a caller who may not see it. */
   | { ok: false; error: { code: 'not_found' | 'forbidden' } };
+
+/** What only a grant allows, so that no capability has to be asked for. */
+type GrantedOperation = 'content' | 'edit' | 'share';
+
+/** The ones of these artifacts, by database id, on which this user may do something. */
+export type FilterArtifactAccess = (
+  user: CapabilityUser,
+  ids: string[],
+  operation: GrantedOperation,
+) => Promise<Set<string>>;
+
+/** The same rule as `createArtifactAccess` for many artifacts, in as many reads as for one. */
+export function createArtifactFilter({
+  db,
+}: {
+  db: Pick<AllMethods, 'getUserPrincipals' | 'getEffectivePermissionsForResources'>;
+}): FilterArtifactAccess {
+  return async (user, ids, operation) => {
+    if (ids.length === 0) {
+      return new Set();
+    }
+    const { bit } = rules[operation];
+    const principals = await db.getUserPrincipals({
+      userId: user.id,
+      role: user.role,
+      idOnTheSource: user.idOnTheSource,
+    });
+    const permissions = await db.getEffectivePermissionsForResources(
+      principals,
+      ResourceType.ARTIFACT,
+      ids,
+    );
+    return new Set(ids.filter((id) => ((permissions.get(id) ?? 0) & bit) === bit));
+  };
+}
 
 export interface ArtifactAccessDeps {
   db: Pick<AllMethods, 'getUserPrincipals' | 'getEffectivePermissions'>;

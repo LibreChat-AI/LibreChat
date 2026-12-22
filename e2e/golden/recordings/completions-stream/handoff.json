@@ -1,0 +1,194 @@
+{
+  "caller": {
+    "answer": {
+      "events": [
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "role": "assistant"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<time>",
+            "id": "<completion:1>",
+            "model": "<agent main>",
+            "object": "chat.completion.chunk"
+          }
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "I have it now"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<time>",
+            "id": "<completion:1>",
+            "model": "<agent main>",
+            "object": "chat.completion.chunk"
+          }
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "stop",
+                "index": 0
+              }
+            ],
+            "created": "<time>",
+            "id": "<completion:1>",
+            "model": "<agent main>",
+            "object": "chat.completion.chunk",
+            "usage": {
+              "completion_tokens": 302,
+              "primary": {
+                "completion_tokens": 302,
+                "prompt_tokens": 2302,
+                "total_tokens": 2604
+              },
+              "prompt_tokens": 2302,
+              "subagent": {
+                "completion_tokens": 0,
+                "prompt_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 2604
+            }
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "status": 200,
+      "type": "text/event-stream"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hand it over",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["lc_transfer_to_<agent child>"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Multi-Agent Workflow\nYou are \"Golden child\", transferred from \"Golden main\".\nExecute only tasks relevant to your role. Routing is already handled if requested, unless you can route further.",
+          "role": "system"
+        },
+        {
+          "content": "Hand it over",
+          "role": "user"
+        }
+      ],
+      "model": "golden-child",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1201,
+        "output": 201
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 2302,
+        "keyId": "<object:1>",
+        "outputTokens": 302,
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -1201,
+        "tokenType": "prompt",
+        "tokenValue": -7206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -201,
+        "tokenType": "completion",
+        "tokenValue": -1206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

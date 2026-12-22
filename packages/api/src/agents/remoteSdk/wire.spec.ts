@@ -1,4 +1,4 @@
-import { Send } from '@langchain/langgraph';
+import { Overwrite, Send } from '@langchain/langgraph';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import { encodeSdkValue, decodeSdkValue } from './wire';
 
@@ -38,6 +38,27 @@ describe('SDK wire data', () => {
     expect(result.messages[0]).toBeInstanceOf(HumanMessage);
     expect(result.messages[1]).toBeInstanceOf(AIMessage);
     expect(result).toEqual(source);
+  });
+  it('keeps provider message fields with copied branding as data', () => {
+    const message = new AIMessage('provider result');
+    const fields = { ...message, content: 'provider result' };
+    const stored = decodeSdkValue(
+      JSON.parse(JSON.stringify(encodeSdkValue(fields))),
+    ) as typeof fields;
+    expect(stored.content).toBe('provider result');
+    expect(stored).not.toBeInstanceOf(AIMessage);
+  });
+  it('preserves native reducer replacement in checkpoints, including empty channel writes', () => {
+    const state = {
+      messages: new Overwrite([new HumanMessage('replacement')]),
+      pending: new Overwrite([]),
+    };
+    const result = decodeSdkValue(
+      JSON.parse(JSON.stringify(encodeSdkValue(state))),
+    ) as typeof state;
+    expect(Overwrite.isInstance(result.messages)).toBe(true);
+    expect(result.messages).toEqual(state.messages.toJSON());
+    expect(result.pending).toEqual(state.pending.toJSON());
   });
   it('refuses closures instead of serializing host behavior', () => {
     expect(() => encodeSdkValue({ secretProvider: () => 'secret' })).toThrow('not serializable');

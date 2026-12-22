@@ -51,6 +51,7 @@ export function getResponsesApiRouting(
           'route-policy',
           {
             streaming: true,
+            silent: true,
             reverseProxyUrl: baseURL,
             azure,
             addParams,

@@ -5,6 +5,7 @@ import { toCanonicalProjectResource } from './resources';
 
 const project = {
   _id: 'project-a',
+  user: 'user-a',
   instructions: 'Use the project policy.',
   contextRevision: 3,
   file_ids: ['file-a'],
@@ -18,6 +19,8 @@ const missingResources = (fileIds: string[]): CanonicalProjectResource[] =>
     availability: 'unavailable',
     version: 'missing',
   }));
+
+const refs = (...ids: string[]) => ids.map((file_id) => ({ file_id, user: 'user-a' }));
 
 describe('resolveChatProjectContext', () => {
   it('keeps stored instructions out of the turn when projects.maxInstructionsLength is 0', async () => {
@@ -33,7 +36,7 @@ describe('resolveChatProjectContext', () => {
     );
 
     expect(context).toEqual(expect.objectContaining({ projectId: 'project-a', instructions: '' }));
-    expect(context?.file_ids).toEqual(['file-a']);
+    expect(context?.files).toEqual([{ file_id: 'file-a', user: 'user-a' }]);
   });
 
   it.each([
@@ -50,7 +53,7 @@ describe('resolveChatProjectContext', () => {
       },
     );
 
-    expect(context?.file_ids).toEqual([]);
+    expect(context?.files).toEqual([]);
     expect(context?.resources).toEqual([]);
     expect(context?.instructions).toBe('Use the project policy.');
   });
@@ -140,7 +143,7 @@ describe('resolveChatProjectContext', () => {
       expect.objectContaining({
         projectId: 'project-a',
         instructions: 'Use the project policy.',
-        file_ids: ['file-a'],
+        files: refs('file-a'),
         resources: [],
       }),
     );
@@ -295,7 +298,7 @@ describe('resolveChatProjectContext', () => {
       projectId: 'project-a',
       contextRevision: 1,
       instructions: '',
-      file_ids: ['file-a'],
+      files: refs('file-a'),
       resources: [toCanonicalProjectResource({ ...file })],
     });
 
@@ -310,14 +313,14 @@ describe('resolveChatProjectContext', () => {
       projectId: 'project-a',
       contextRevision: 1,
       instructions: 'secret one',
-      file_ids: ['file-a'],
+      files: refs('file-a'),
       resources: missingResources(['file-a']),
     });
     const second = getChatProjectContextKey({
       projectId: 'project-a',
       contextRevision: 2,
       instructions: 'secret two',
-      file_ids: ['file-b'],
+      files: refs('file-b'),
       resources: missingResources(['file-b']),
     });
 
@@ -330,14 +333,14 @@ describe('resolveChatProjectContext', () => {
       projectId: 'project-a',
       contextRevision: 1,
       instructions: '',
-      file_ids: ['a', 'b,c'],
+      files: refs('a', 'b,c'),
       resources: missingResources(['a', 'b,c']),
     });
     const second = getChatProjectContextKey({
       projectId: 'project-a',
       contextRevision: 1,
       instructions: '',
-      file_ids: ['a,b', 'c'],
+      files: refs('a,b', 'c'),
       resources: missingResources(['a,b', 'c']),
     });
 

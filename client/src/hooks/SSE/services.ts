@@ -14,6 +14,7 @@ import type {
   EventServicesParams,
   ConversationCacheServices,
   FileServices,
+  ArtifactServices,
 } from '@librechat/chat/react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
@@ -43,6 +44,7 @@ import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedRespons
 import { recoverDraftApproval, settleDraftApproval } from '~/utils/draftApproval';
 import { getFailedCodeDecisionRequest } from '~/hooks/Agents/codeDecision';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
+import useDisplayAnswer from '~/components/Exhibit/useDisplayAnswer';
 import { updateAttachmentCaches } from './useAttachmentHandler';
 import { useApplyAgentTemplate } from '~/hooks/Agents';
 import { useLiveAnnouncer } from '~/Providers';
@@ -158,6 +160,8 @@ export default function useEventServices({
     }),
     [applyAgentTemplate, getConversation, reconcileCodeDecision, queryClient],
   );
+  const onVersion = useDisplayAnswer();
+  const artifacts = useMemo<ArtifactServices>(() => ({ onVersion }), [onVersion]);
   const files = useMemo<FileServices>(
     () => ({
       onAttachment: (attachment, replayed) =>
@@ -174,8 +178,9 @@ export default function useEventServices({
       focus,
       templates,
       files,
+      artifacts,
       logger,
     }),
-    [conversations, drafts, navigation, focus, templates, files],
+    [conversations, drafts, navigation, focus, templates, files, artifacts],
   );
 }

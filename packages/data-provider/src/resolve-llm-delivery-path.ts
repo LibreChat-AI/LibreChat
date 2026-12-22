@@ -4,9 +4,13 @@ import type { CodeEnvReferenceSet } from './codeEnvRef';
 import type { TEndpoint } from './config';
 import {
   excelMimeTypes,
+  codeTypeMapping,
+  knownMimeUniverse,
   retrievalMimeTypes,
   isExplicitMimeConfig,
   isBedrockDocumentType,
+  documentMimeExtensions,
+  extensionlessCodeNames,
   codeInterpreterMimeTypes,
   fileConfig as baseFileConfig,
 } from './file-config';
@@ -20,6 +24,7 @@ import {
 import { normalizeEndpointName } from './utils';
 import { EToolResources } from './types/tools';
 import { getCodeEnvRefs } from './codeEnvRef';
+import { FileSources } from './types/files';
 
 /**
  * The native provider a custom endpoint declares, when it declares one. A custom endpoint
@@ -134,8 +139,29 @@ const TEXTUAL_APPLICATION_MIME_TYPES = new Set([
   'application/vnd.coffeescript',
 ]);
 
+function normalizeMimeType(mimeType: string): string {
+  return mimeType.split(';', 1)[0].trim().toLowerCase();
+}
+
+/**
+ * Spreadsheet and tabular MIME types routed to Code Interpreter when it is enabled,
+ * instead of being extracted into the prompt as text.
+ */
+const SPREADSHEET_MIME_TYPES: readonly RegExp[] = [
+  excelMimeTypes,
+  /^application\/vnd\.oasis\.opendocument\.spreadsheet$/,
+  /^(text|application)\/csv$/,
+  /^text\/tab-separated-values$/,
+  /^application\/(x-parquet|vnd\.apache\.parquet)$/,
+];
+
+export function isSpreadsheetMimeType(mimeType: string): boolean {
+  const normalized = normalizeMimeType(mimeType);
+  return SPREADSHEET_MIME_TYPES.some((pattern) => pattern.test(normalized));
+}
+
 export function isNativelyReadableText(mimeType: string): boolean {
-  const normalized = mimeType.split(';', 1)[0].trim().toLowerCase();
+  const normalized = normalizeMimeType(mimeType);
   return (
     normalized.startsWith('text/') ||
     TEXTUAL_APPLICATION_MIME_TYPES.has(normalized) ||
@@ -159,6 +185,7 @@ export function resolveDefaultLLMDeliveryPath(
   useResponsesApi?: boolean,
   sttConfigured?: boolean,
   supportedMimeTypes?: RegexLike[],
+  codeInterpreterEnabled?: boolean,
 ): TDefaultLLMDeliveryPath {
   const wildcard = mimeType.split('/')[0] + '/*';
 
@@ -230,6 +257,17 @@ export function resolveDefaultLLMDeliveryPath(
     return canRecoverText(mimeType) ? 'text' : 'none';
   }
 
+  /* When Code Interpreter is enabled for the request, spreadsheets stay off the prompt
+   * so they go to the code environment instead of being pasted as extracted text. Explicit
+   * admin delivery config above still wins. */
+  if (
+    codeInterpreterEnabled === true &&
+    isSpreadsheetMimeType(mimeType) &&
+    canToolResourceConsume(EToolResources.execute_code, normalizeMimeType(mimeType))
+  ) {
+    return 'none';
+  }
+
   /** Bedrock's Converse document path natively accepts more than PDF, so on that
    *  endpoint its document types belong on the provider path rather than being
    *  extracted, which would drop non-text content and layout. */
@@ -265,6 +303,7 @@ export function resolveDefaultUploadLLMDeliveryPath({
   endpointProvider,
   useResponsesApi,
   sttConfigured,
+  codeInterpreterEnabled,
 }: {
   mimeType: string;
   endpointConfig?: EndpointFileConfig;
@@ -275,12 +314,13 @@ export function resolveDefaultUploadLLMDeliveryPath({
   endpointProvider?: string | null;
   useResponsesApi?: boolean;
   sttConfigured?: boolean;
+  codeInterpreterEnabled?: boolean;
 }): TDefaultLLMDeliveryPath {
   if (endpointConfig?.legacyFileUploadUX === true) {
     return 'provider';
   }
   /* The media opt-in exists for OpenAI-format parts, so an endpoint known to run as
-   * something else — a custom endpoint declaring `provider: anthropic` — keeps the
+   * something else (a custom endpoint declaring `provider: anthropic`) keeps the
    * capability gate it had, where audio still reaches transcription. */
   const runsAsOpenAI = endpointProvider == null || isOpenAILikeProvider(endpointProvider);
   return resolveDefaultLLMDeliveryPath(
@@ -291,6 +331,7 @@ export function resolveDefaultUploadLLMDeliveryPath({
     useResponsesApi,
     sttConfigured,
     runsAsOpenAI ? endpointConfig?.supportedMimeTypes : undefined,
+    codeInterpreterEnabled,
   );
 }
 
@@ -304,6 +345,7 @@ export function resolveUploadLLMDeliveryPath({
   useResponsesApi,
   endpointProvider,
   sttConfigured,
+  codeInterpreterEnabled,
 }: {
   toolResource?: string | null;
   mimeType: string;
@@ -313,6 +355,7 @@ export function resolveUploadLLMDeliveryPath({
   endpointProvider?: string | null;
   useResponsesApi?: boolean;
   sttConfigured?: boolean;
+  codeInterpreterEnabled?: boolean;
 }): TDefaultLLMDeliveryPath {
   if (toolResource === EToolResources.context || toolResource === EToolResources.ocr) {
     return 'text';
@@ -328,6 +371,7 @@ export function resolveUploadLLMDeliveryPath({
     endpointProvider,
     useResponsesApi,
     sttConfigured,
+    codeInterpreterEnabled,
   });
 }
 
@@ -354,6 +398,93 @@ export function canToolResourceConsume(toolResource: string, mimeType: string): 
     return matchesMimeList(mimeType, codeInterpreterMimeTypes);
   }
   return true;
+}
+
+const FILE_SEARCH_ACCEPT_ALIASES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['application/javascript', ['.js']],
+  ['application/x-yaml', ['.yaml', '.yml']],
+  ['text/xml', ['.xml']],
+  ['text/x-script.python', ['.py']],
+];
+
+const FILE_SEARCH_KNOWN_MIME_TYPES: readonly string[] = Array.from(
+  new Set<string>([
+    ...knownMimeUniverse,
+    ...Object.values(codeTypeMapping),
+    ...FILE_SEARCH_ACCEPT_ALIASES.map(([mimeType]) => mimeType),
+  ]),
+);
+
+/**
+ * Builds the HTML `<input type="file" accept="...">` value for `file_search`-consumable types,
+ * optionally intersected with configured `supportedMimeTypes` patterns.
+ *
+ * Derived from {@link canToolResourceConsume} and the shared MIME/extension maps so the file
+ * picker stays aligned with upload-time enforcement and excludes unsupported media/archives.
+ * Returns `undefined` when a configured pattern matches no known MIME type so custom `text/*`
+ * types are never hidden by the OS picker.
+ */
+export function getFileSearchAccept(supportedMimeTypes?: RegexLike[]): string | undefined {
+  if (
+    supportedMimeTypes != null &&
+    supportedMimeTypes.length > 0 &&
+    !supportedMimeTypes.every((pattern) =>
+      FILE_SEARCH_KNOWN_MIME_TYPES.some((mimeType) => pattern.test(mimeType)),
+    )
+  ) {
+    return undefined;
+  }
+
+  const allowed = (mimeType: string): boolean =>
+    canToolResourceConsume(EToolResources.file_search, mimeType) &&
+    (supportedMimeTypes == null || supportedMimeTypes.some((pattern) => pattern.test(mimeType)));
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const push = (token: string): void => {
+    if (!seen.has(token)) {
+      seen.add(token);
+      tokens.push(token);
+    }
+  };
+
+  /* Any allowed text/* type emits the text/* wildcard so combined patterns like
+   * ^text/(plain|x-custom)$ still let browsers pick custom text/* subtypes, matching
+   * how buildMimeAccept collapses media categories to their wildcard token. */
+  const hasAllowedText =
+    allowed('text/x-librechat-probe') ||
+    FILE_SEARCH_KNOWN_MIME_TYPES.some(
+      (mimeType) => mimeType.startsWith('text/') && allowed(mimeType),
+    );
+  if (hasAllowedText) {
+    push('text/*');
+  }
+
+  for (const [mimeType, extensions] of documentMimeExtensions) {
+    if (!allowed(mimeType)) {
+      continue;
+    }
+    extensions.forEach(push);
+    push(mimeType);
+  }
+
+  for (const [extension, mimeType] of Object.entries(codeTypeMapping)) {
+    if (extensionlessCodeNames.has(extension) || !allowed(mimeType)) {
+      continue;
+    }
+    push(`.${extension}`);
+    push(mimeType);
+  }
+
+  for (const [mimeType, extensions] of FILE_SEARCH_ACCEPT_ALIASES) {
+    if (!allowed(mimeType)) {
+      continue;
+    }
+    extensions.forEach(push);
+    push(mimeType);
+  }
+
+  return tokens.length > 0 ? tokens.join(',') : undefined;
 }
 
 const matchesMimeList = (mimeType: string, patterns: RegExp[]): boolean =>
@@ -425,7 +556,10 @@ export interface TurnDeliveryRouting {
 /** The fields of an attachment record that decide its delivery on a turn. */
 export interface TurnDeliveryFile {
   type?: string;
+  source?: string | null;
   text?: string | null;
+  /** Preview markup stored for generated office/CSV files uses `'html'`, not model context. */
+  textFormat?: 'html' | 'text' | null;
   /** Stored as an upload-time inference, so any string may be read back. */
   llmDeliveryPath?: string | null;
   /** Whether a vector store holds this file, which is what lets file search serve it.
@@ -447,6 +581,13 @@ export interface TurnDeliveryFile {
 
 const isLLMDeliveryPath = (value: unknown): value is TDefaultLLMDeliveryPath =>
   value === 'provider' || value === 'text' || value === 'none';
+
+/** Whether a record holds extracted plain text safe for model context (excluding HTML previews). */
+export function hasModelReadableText(
+  file: Pick<TurnDeliveryFile, 'text' | 'textFormat'> | null | undefined,
+): boolean {
+  return typeof file?.text === 'string' && file.text.length > 0 && file.textFormat !== 'html';
+}
 
 /** Whether a record's stored route was inferred at upload, so each turn resolves it again. */
 export function hasInferredLLMDeliveryPath(file: TurnDeliveryFile): boolean {
@@ -480,8 +621,12 @@ export function resolveTurnLLMDeliveryPath(
   const { endpointConfig } = routing;
   /* Conversion changes the stored type, so use the type routing originally saw. */
   const mimeType = file.metadata?.routingMimeType ?? file.type ?? '';
-  const path = resolveUploadLLMDeliveryPath({ mimeType, ...routing });
-  const hasFallbackText = typeof file.text === 'string' && file.text.length > 0;
+  /* Text-only records have no backing object for the code sandbox to mount, so keep their
+   * stored text instead of routing them to Code Interpreter. */
+  const codeInterpreterEnabled =
+    consumers?.executeCode === true && file.source !== FileSources.text;
+  const path = resolveUploadLLMDeliveryPath({ mimeType, ...routing, codeInterpreterEnabled });
+  const hasFallbackText = hasModelReadableText(file);
   if (
     path === 'none' &&
     endpointConfig?.textFallbackWithoutTools === true &&
@@ -557,12 +702,19 @@ export function resolveUploadDestination(params: {
   /* Skills contribute file tools per turn without being stored on the agent, so this list
    * can name a consumer but its silence proves nothing. Used to file an upload, never to
    * refuse one, and matched on what each tool can actually read so the choice does not
-   * depend on the order the agent happens to list its tools in. */
-  const consumingTool = agentTools?.find(
-    (tool) =>
-      (tool === EToolResources.execute_code || tool === EToolResources.file_search) &&
-      canToolResourceConsume(tool, mimeType),
-  );
+   * depend on the order the agent happens to list its tools in. Spreadsheets prefer
+   * `execute_code` over `file_search` when both are enabled. */
+  const preferCode =
+    isSpreadsheetMimeType(mimeType) &&
+    agentTools?.includes(EToolResources.execute_code) === true &&
+    canToolResourceConsume(EToolResources.execute_code, normalizeMimeType(mimeType));
+  const consumingTool = preferCode
+    ? EToolResources.execute_code
+    : agentTools?.find(
+        (tool) =>
+          (tool === EToolResources.execute_code || tool === EToolResources.file_search) &&
+          canToolResourceConsume(tool, mimeType),
+      );
 
   if (deliveryPath === 'none' && consumingTool) {
     return { toolResource: consumingTool };

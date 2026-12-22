@@ -1,28 +1,32 @@
 import type {
+  Agents,
+  TFile,
+  TPendingSteer,
+  ChatCreatedTurn,
+  TMessageTrigger,
+  ChannelRunActivity,
+  ChannelRunLiveTask,
+  UserSubmittedMessageFieldPath,
+} from 'librechat-data-provider';
+import type {
   IAgentEventActorContextMeta,
   AgentQueuedTurnEphemeralRun,
   ICompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
-import type {
-  Agents,
-  TFile,
-  TPendingSteer,
-  TMessageTrigger,
-  UserSubmittedMessageFieldPath,
-} from 'librechat-data-provider';
 import type {
   CodeApprovalMode,
   ScheduleMCPOutcome,
   ScheduledMCPIdentity,
 } from 'librechat-data-provider';
 import type { RunStep, StandardGraph } from '@librechat/agents';
+import type { ResolvedAskUserQuestion, ResolvedToolApproval } from '~/agents/hitl/resume';
 import type { AgentEventDetachedTerminalEvidence } from '~/agents/triggers/types';
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
-import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { RedisFinalizationRecovery } from '../redisOutage';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { ProviderLease } from '../internal/providerLease';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
@@ -154,6 +158,11 @@ export interface SerializableJobData {
    * Legacy paused jobs omit it and use the historical unscoped storage. */
   checkpointNamespace?: string;
   responseCheckpointConfigJSON?: string;
+  /** See `GenerationJobMetadata.preview`. */
+  preview?: string;
+  previewLength?: number;
+  previewActivity?: ChannelRunActivity;
+  previewTasks?: ChannelRunLiveTask[];
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -255,6 +264,8 @@ export interface SerializableJobData {
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
+  /** The paused turn's context anchor, captured atomically with a HITL pause. */
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
   /** This generation requires an assistant output policy even after reattachment. */
@@ -315,6 +326,8 @@ export interface SerializableJobData {
 
   /** Whether the user-message created event has been emitted */
   createdEventEmitted?: boolean;
+  /** The turn's shape as that event stated it, for a reader the event is rebuilt for. */
+  createdTurn?: ChatCreatedTurn;
 
   /** Sender name for UI display */
   sender?: string;
@@ -446,6 +459,10 @@ export interface SerializableJobData {
    * retaining the accepted answer here lets that terminal owner stamp it onto
    * the persisted partial response instead of losing it with the request. */
   resolvedAskUserQuestions?: ResolvedAskUserQuestion[];
+
+  /** Accepted tool approvals. The shared log has no event for a decision, so a server that
+   * rebuilds the content from it takes the `approval` records from here. */
+  resolvedToolApprovals?: ResolvedToolApproval[];
 
   /**
    * Flat mirror of `pendingAction.actionId`, kept as a top-level field so an
@@ -593,6 +610,10 @@ export type JobMetadataPatch = Partial<
     | 'messageHistoryRevision'
     | 'conversationCreatedAt'
     | 'responseCheckpointConfigJSON'
+    | 'preview'
+    | 'previewLength'
+    | 'previewActivity'
+    | 'previewTasks'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'
@@ -621,6 +642,7 @@ export type JobMetadataPatch = Partial<
     | 'invokedSkills'
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
+    | 'turnContextPin'
     | 'contextMeta'
     | 'assistantProtected'
     | 'assistantBatch'
@@ -635,6 +657,7 @@ export type JobMetadataPatch = Partial<
     | 'sessionMessageCapable'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
+    | 'resolvedToolApprovals'
   >
 >;
 
@@ -1272,7 +1295,11 @@ export interface IJobStore {
     attachments?: StreamEvent[];
   } | null>;
 
-  getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]>;
+  getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]>;
 
   /** Legacy stores returned `void`; v2 stores return whether the epoch-fenced
    * append committed. Accept both here so existing implementations remain
@@ -1671,7 +1698,11 @@ export interface IJobStoreV2 extends IJobStore {
    * @param streamId - The stream identifier
    * @returns Run steps or empty array
    */
-  getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]>;
+  getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]>;
 
   /**
    * Append a streaming chunk for later reconstruction.

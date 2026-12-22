@@ -9,7 +9,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 const USER = 'user-1';
 const CONVERSATION = 'convo-1';
-const SELECT = '+privateTextTokens +trigger';
+const SELECT = '+privateTextTokens +trigger +providerItems';
 const NO_PARENT: string = Constants.NO_PARENT;
 
 type Stored = {
@@ -402,6 +402,56 @@ describe('loadHistoryRows', () => {
     expect(store.getMessages).toHaveBeenCalledTimes(1);
     expect(issuedFilter(store).messageId).toEqual({ $in: ['a1', 'u1', 'reused'] });
     expect(reused.createdAt).toBe(createdAt);
+  });
+
+  it('restores the turn context of the regenerated user message, read only when asked', async () => {
+    const contextUpdates = [{ key: 'artifacts', value: 'default' }];
+    const contextAnchor = [{ key: 'project', value: 'Anchored' }];
+    const row = { ...stored('u1', NO_PARENT, true), contextUpdates, contextAnchor };
+    /** `contextUpdates` and `contextAnchor` are not selected by default. */
+    const read = (_filter: unknown, select: string) =>
+      Promise.resolve([select.includes('contextUpdates') ? row : stored('u1', NO_PARENT, true)]);
+    for (const [turnContext, select, restoredUpdates, restoredAnchor] of [
+      [
+        true,
+        'messageId isCreatedByUser createdAt contextUpdates contextAnchor',
+        contextUpdates,
+        contextAnchor,
+      ],
+      [false, 'messageId isCreatedByUser createdAt', undefined, undefined],
+    ] as const) {
+      const getMessages = jest.fn(read);
+      const reused: ReusedUserMessage = { id: 'u1' };
+      await loadHistoryRows({
+        getMessages,
+        user: USER,
+        conversationId: CONVERSATION,
+        parentMessageId: NO_PARENT,
+        reusedUserMessage: reused,
+        turnContext,
+      });
+      expect(getMessages).toHaveBeenCalledWith(expect.anything(), select);
+      expect(reused.contextUpdates).toEqual(restoredUpdates);
+      expect(reused.contextAnchor).toEqual(restoredAnchor);
+    }
+
+    const reused: ReusedUserMessage = { id: 'u1' };
+    const getMessages = jest.fn(read);
+    const rows = await loadHistoryRows({
+      getMessages,
+      user: USER,
+      conversationId: CONVERSATION,
+      parentMessageId: 'u1',
+      reusedUserMessage: reused,
+      turnContext: true,
+    });
+    indexHistoryRows(rows, reused);
+    expect(getMessages).toHaveBeenCalledWith(
+      expect.anything(),
+      `${SELECT} +contextUpdates +contextAnchor`,
+    );
+    expect(reused.contextUpdates).toBe(contextUpdates);
+    expect(reused.contextAnchor).toBe(contextAnchor);
   });
 
   it('returns the rows the reader returned, and an empty list for none', async () => {

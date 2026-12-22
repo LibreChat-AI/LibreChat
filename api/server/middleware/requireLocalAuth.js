@@ -1,4 +1,5 @@
 const passport = require('passport');
+const { accountLoginFailureStatus } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 
 const requireLocalAuth = (req, res, next) => {
@@ -9,7 +10,7 @@ const requireLocalAuth = (req, res, next) => {
     }
     if (!user) {
       logger.debug('[requireLocalAuth] Error: No user');
-      return res.status(404).send(info);
+      return res.status(accountLoginFailureStatus(info)).send(info);
     }
     if (info && info.message) {
       logger.debug('[requireLocalAuth] Error: ' + info.message);

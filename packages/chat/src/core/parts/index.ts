@@ -25,3 +25,5 @@ export * from './place';
 export * from './owners';
 export * from './groups';
 export * from './identity';
+export * from './exhibit';
+export * from './guide';

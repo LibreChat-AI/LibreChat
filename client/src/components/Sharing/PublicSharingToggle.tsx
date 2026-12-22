@@ -11,8 +11,6 @@ interface PublicSharingToggleProps {
   onPublicToggle: (isPublic: boolean) => void;
   onPublicRoleChange: (role: AccessRoleIds) => void;
   resourceType?: ResourceType;
-  /** Names the audience as the org. */
-  orgScope?: boolean;
   className?: string;
 }
 
@@ -23,11 +21,10 @@ export default function PublicSharingToggle({
   onPublicToggle,
   onPublicRoleChange,
   resourceType = ResourceType.AGENT,
-  orgScope = false,
   className,
 }: PublicSharingToggleProps) {
   const localize = useLocalize();
-  const label = localize(orgScope ? 'com_ui_share_everyone_in_org' : 'com_ui_share_everyone');
+  const label = localize('com_ui_share_all_users');
 
   return (
     <div className={className}>
@@ -36,7 +33,8 @@ export default function PublicSharingToggle({
           {label}
         </Label>
         <div className="flex shrink-0 items-center gap-3">
-          {isPublic && (
+          {/* Everyone can only view a project: editors write instructions for all its chats. */}
+          {isPublic && resourceType !== ResourceType.PROJECT && (
             <AccessRolesPicker
               id="permission-level"
               ariaLabel={localize('com_ui_everyone_permission_level')}

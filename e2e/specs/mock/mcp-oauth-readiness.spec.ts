@@ -15,9 +15,10 @@ async function openMcpPanel(page: Page) {
 const serverCard = (page: Page) => page.getByLabel(new RegExp(`^${SERVER_TITLE} - `));
 /** Row actions reveal on hover on pointer devices, so reach Connect the way a
  *  pointer does: over the row first. */
-async function connectButton(card: Locator) {
+async function connectItem(card: Locator) {
   await card.hover();
-  return card.getByRole('button', { name: 'Connect', exact: true });
+  await card.getByRole('button', { name: 'More options' }).click();
+  return card.page().getByRole('menuitem', { name: 'Connect', exact: true });
 }
 
 /** Selection state lives in the composer palette; open it fresh per check and
@@ -31,8 +32,7 @@ const paletteOption = (page: Page) =>
  *  own Cancel button is not in the accessibility tree at all. Dismiss it before
  *  asserting on anything underneath. */
 async function dismissOAuthDialog(page: Page) {
-  /* Titled with the server's name, not its display title. */
-  const dialog = page.getByRole('dialog', { name: `Connect ${SERVER_NAME}`, exact: true });
+  const dialog = page.getByRole('dialog', { name: `Connect ${SERVER_TITLE}`, exact: true });
   await expect(dialog).toBeVisible({ timeout: 10000 });
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -149,7 +149,7 @@ test.describe('MCP OAuth readiness', () => {
 
     await openMcpPanel(page);
     const card = serverCard(page);
-    await (await connectButton(card)).click();
+    await (await connectItem(card)).click();
     await pendingPolled;
     await dismissOAuthDialog(page);
 
@@ -221,14 +221,14 @@ test.describe('MCP OAuth readiness', () => {
     await page.goto('/c/new', { timeout: 10000 });
     await openMcpPanel(page);
     const card = serverCard(page);
-    await (await connectButton(card)).click();
+    await (await connectItem(card)).click();
 
     await expect(page.getByText(`OAuth login timed out for ${SERVER_NAME}`).first()).toBeVisible({
       timeout: 15000,
     });
     expect(flowStatusCalls).toBe(2);
 
-    await expect(await connectButton(card)).toBeVisible();
+    await expect(await connectItem(card)).toBeVisible();
   });
 
   test('accepts completion found by the final poll after the attempt deadline', async ({
@@ -293,7 +293,7 @@ test.describe('MCP OAuth readiness', () => {
     await page.goto('/c/new', { timeout: 10000 });
     await openMcpPanel(page);
     const card = serverCard(page);
-    await (await connectButton(card)).click();
+    await (await connectItem(card)).click();
 
     await expect(
       page.getByText(`MCP server '${SERVER_NAME}' authenticated successfully`).first(),
@@ -354,7 +354,7 @@ test.describe('MCP OAuth readiness', () => {
     await page.goto('/c/new', { timeout: 10000 });
     await openMcpPanel(page);
     const card = serverCard(page);
-    await (await connectButton(card)).click();
+    await (await connectItem(card)).click();
 
     await expect(page.getByText(`OAuth login timed out for ${SERVER_NAME}`).first()).toBeVisible({
       timeout: 15000,
@@ -424,7 +424,7 @@ test.describe('MCP OAuth readiness', () => {
     await page.goto('/c/new', { timeout: 10000 });
     await openMcpPanel(page);
     const card = serverCard(page);
-    await (await connectButton(card)).click();
+    await (await connectItem(card)).click();
     await dismissOAuthDialog(page);
 
     await expect(card.getByRole('button', { name: 'Cancel' })).toBeVisible({

@@ -1,5 +1,6 @@
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { batchUploadCodeEnvFiles } = require('~/server/services/Files/Code/crud');
+const { uploadRegistry } = require('~/server/services/Files/Code/uploads');
 const {
   getSessionInfo,
   checkIfActive,
@@ -16,15 +17,18 @@ const {
 const {
   checkAccess,
   isMemoryEnabled,
+  canAuthorSkillFiles,
   resolveRequestTenantId,
   enrichWithSkillConfigurable,
   mergeDeploymentSkillIds,
   createDeploymentSkillMethods,
   createSkillFileSaver,
+  createSkillLearningDeps,
   createSkillManagementFileSaver,
   createSkillStorageResolver,
   isDeploymentSkillFileSource,
   getDeploymentSkillDownloadStream,
+  bindToolPlan,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -34,7 +38,6 @@ const {
   PrincipalType,
   PermissionTypes,
   AgentCapabilities,
-  isEphemeralAgentId,
 } = require('librechat-data-provider');
 const { checkPermission, grantPermission } = require('~/server/services/PermissionService');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
@@ -108,43 +111,6 @@ function canEditSkill({ req, skillId }) {
     resourceId: skillId,
     requiredPermission: PermissionBits.EDIT,
   });
-}
-
-function isAgentSkillAuthoringEnabledForRun({
-  agent,
-  skillsCapabilityEnabled,
-  ephemeralSkillsToggle,
-}) {
-  if (!skillsCapabilityEnabled) {
-    return false;
-  }
-  if (isEphemeralAgentId(agent.id)) {
-    if (agent.skills_enabled === false) {
-      return false;
-    }
-    if (agent.skills_enabled === true) {
-      return true;
-    }
-    return ephemeralSkillsToggle === true;
-  }
-  return agent.skills_enabled === true || agent.skill_authoring_enabled === true;
-}
-
-function canAuthorSkillFiles({
-  agent,
-  scopedEditableSkillIds = [],
-  skillCreateAllowed,
-  skillsCapabilityEnabled,
-  ephemeralSkillsToggle,
-}) {
-  return (
-    isAgentSkillAuthoringEnabledForRun({
-      agent,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-    }) &&
-    (scopedEditableSkillIds.length > 0 || skillCreateAllowed === true)
-  );
 }
 
 function grantSkillOwner({ req, skillId }) {
@@ -233,7 +199,7 @@ function buildSkillPrimedIdsByName(manualSkillPrimes, alwaysApplySkillPrimes) {
  * @returns {object}
  */
 function buildAgentToolContext({ agent, config }) {
-  return {
+  const context = {
     agent,
     fileEncodingAgent: {
       provider: config.provider,
@@ -249,7 +215,7 @@ function buildAgentToolContext({ agent, config }) {
      *  the producing agent's config in multi-endpoint graphs. */
     endpoint: config.endpoint,
     endpointTokenConfig: config.endpointTokenConfig,
-    toolRegistry: config.toolRegistry,
+    toolDefinitions: config.toolDefinitions,
     backgroundToolNames: config.backgroundToolNames,
     intentToolNames: config.intentToolNames,
     mcpAvailableTools: config.mcpAvailableTools,
@@ -268,6 +234,7 @@ function buildAgentToolContext({ agent, config }) {
       buildSkillPrimedIdsByName(config.manualSkillPrimes, config.alwaysApplySkillPrimes) ?? {},
     provisionState: config.provisionState,
   };
+  return bindToolPlan(context, config);
 }
 
 /** Resolves the full run-level gate used to expose inline memory tools. */
@@ -333,9 +300,19 @@ const skillToolDeps = {
   canCreateSkill,
   canEditSkill,
   grantSkillOwner,
+  skillRevisions: {
+    createPendingSkillRevision: db.createPendingSkillRevision,
+    commitSkillRevision: db.commitSkillRevision,
+    recoverSkillRevision: db.recoverSkillRevision,
+    discardSkillRevision: db.discardSkillRevision,
+    trimSkillRevisions: db.trimSkillRevisions,
+    countAutomaticSkillRevisions: db.countAutomaticSkillRevisions,
+    createSkillSuggestion: db.createSkillSuggestion,
+  },
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,
   getStrategyFunctions: getSkillStrategyFunctions,
+  uploadRegistry,
   batchUploadCodeEnvFiles,
   getSessionInfo,
   checkIfActive,
@@ -370,8 +347,13 @@ function getSkillToolDeps() {
   return skillToolDeps;
 }
 
+function getSkillLearningDeps() {
+  return createSkillLearningDeps(db, canEditSkill);
+}
+
 module.exports = {
   getSkillToolDeps,
+  getSkillLearningDeps,
   getSkillManagementFileSaver,
   canAuthorSkillFiles,
   getSkillDbMethods,

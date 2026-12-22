@@ -838,7 +838,7 @@ describe('PermissionService', () => {
           resourceType: 'non_existent_type',
         }),
       ).rejects.toThrow(
-        'Invalid resourceType: non_existent_type. Valid types: agent, codeEnvironment, promptGroup, mcpServer, remoteAgent, skill, artifact, sharedLink',
+        'Invalid resourceType: non_existent_type. Valid types: agent, codeEnvironment, promptGroup, mcpServer, remoteAgent, skill, artifact, project, sharedLink',
       );
     });
   });
@@ -2446,6 +2446,45 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     expect(groups[2].memberIds).toContain(userEntraId);
   });
 
+  it('syncs only listed groups and preserves earlier memberships outside the list', async () => {
+    const { configSchema } = require('librechat-data-provider');
+    const { createEntraGroupFilter } = require('@librechat/api');
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const managed = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const previous = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    const excluded = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const sync = (entraGroupIds) => {
+      const { registration } = configSchema.parse({
+        version: '1.3.18',
+        registration: { entraGroupIds },
+      });
+      return syncUserEntraGroupMemberships(
+        user,
+        'token',
+        null,
+        createEntraGroupFilter(registration.entraGroupIds),
+      );
+    };
+    getEntraGroupDetailsBatch.mockImplementation(async (_token, _sub, ids) =>
+      ids.map((id) => ({ id, name: id })),
+    );
+    getUserEntraGroups.mockResolvedValue([previous]);
+    await sync(undefined);
+
+    getUserEntraGroups.mockResolvedValue([managed, excluded]);
+    await sync([managed.toUpperCase()]);
+    const memberships = () => Group.distinct('idOnTheSource', { memberIds: userEntraId });
+    expect((await memberships()).sort()).toEqual([managed, previous]);
+    expect(await Group.exists({ idOnTheSource: excluded })).toBeNull();
+
+    getUserEntraGroups.mockResolvedValue([excluded]);
+    await sync([]);
+    expect((await memberships()).sort()).toEqual([managed, previous]);
+    await sync([managed]);
+    expect(await memberships()).toEqual([previous]);
+    getEntraGroupDetailsBatch.mockResolvedValue([]);
+  });
+
   it('establishes the user tenant context for the sync when tenantId is present', async () => {
     const { getTenantId } = require('@librechat/data-schemas');
     const observed = [];
@@ -2539,6 +2578,38 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     expect(group.memberIds).toContain(userEntraId);
   });
 
+  it('bounds concurrent group upserts and still adds the user to every new group', async () => {
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const db = require('~/models');
+    const ids = Array.from({ length: 23 }, (_, i) => `entra-bulk-${i}`);
+    getUserEntraGroups.mockResolvedValue(ids);
+    getEntraGroupDetailsBatch.mockResolvedValue(ids.map((id) => ({ id, name: id })));
+
+    const original = db.upsertGroupByExternalId;
+    let active = 0;
+    let peak = 0;
+    const spy = jest.spyOn(db, 'upsertGroupByExternalId').mockImplementation(async (...args) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setImmediate(resolve));
+      try {
+        return await original(...args);
+      } finally {
+        active -= 1;
+      }
+    });
+
+    try {
+      await syncUserEntraGroupMemberships(user, 'fake-token');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(peak).toBeLessThanOrEqual(5);
+    const members = await Group.countDocuments({ source: 'entra', memberIds: userEntraId });
+    expect(members).toBe(ids.length);
+  });
+
   it('should handle mix of existing and missing groups correctly (regression test)', async () => {
     // This is the critical bug fix: previously syncUserEntraGroups would remove user from existing groups
     // when called with only missing groups. Now using upserts + bulkUpdate to avoid this issue.
@@ -2579,5 +2650,136 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
 
     // Reset mock
     getEntraGroupDetailsBatch.mockResolvedValue([]);
+  });
+
+  it('performs zero group writes when login memberships are unchanged', async () => {
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const db = require('~/models');
+
+    const [groupA, groupB] = await Group.create([
+      {
+        name: 'Group A',
+        source: 'entra',
+        idOnTheSource: 'entra-stable-a',
+        memberIds: [userEntraId, 'other-user'],
+      },
+      {
+        name: 'Group B',
+        source: 'entra',
+        idOnTheSource: 'entra-stable-b',
+        memberIds: [userEntraId],
+      },
+    ]);
+
+    getUserEntraGroups.mockResolvedValue(['entra-stable-a', 'entra-stable-b']);
+
+    const bulkSpy = jest.spyOn(db, 'bulkUpdateGroups');
+    const upsertSpy = jest.spyOn(db, 'upsertGroupByExternalId');
+    const externalLookupSpy = jest.spyOn(db, 'findGroupsByExternalIds');
+
+    try {
+      await syncUserEntraGroupMemberships(user, 'fake-token');
+
+      expect(bulkSpy).not.toHaveBeenCalled();
+      expect(upsertSpy).not.toHaveBeenCalled();
+      expect(externalLookupSpy).not.toHaveBeenCalled();
+      expect(getEntraGroupDetailsBatch).not.toHaveBeenCalled();
+    } finally {
+      bulkSpy.mockRestore();
+      upsertSpy.mockRestore();
+      externalLookupSpy.mockRestore();
+    }
+
+    const reloadedA = await Group.findById(groupA._id).lean();
+    const reloadedB = await Group.findById(groupB._id).lean();
+    expect(reloadedA.memberIds).toEqual([userEntraId, 'other-user']);
+    expect(reloadedB.memberIds).toEqual([userEntraId]);
+    expect(reloadedA.updatedAt.getTime()).toBe(groupA.updatedAt.getTime());
+    expect(reloadedB.updatedAt.getTime()).toBe(groupB.updatedAt.getTime());
+  });
+
+  it('writes only add and remove deltas without modifying unchanged groups', async () => {
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const db = require('~/models');
+
+    const [keepGroup, addExistingGroup, removeGroup, localGroup] = await Group.create([
+      {
+        name: 'Keep',
+        source: 'entra',
+        idOnTheSource: 'entra-delta-keep',
+        memberIds: [userEntraId],
+      },
+      {
+        name: 'Add Existing',
+        source: 'entra',
+        idOnTheSource: 'entra-delta-add-existing',
+        memberIds: ['other-user'],
+      },
+      {
+        name: 'Remove',
+        source: 'entra',
+        idOnTheSource: 'entra-delta-remove',
+        memberIds: [userEntraId, 'other-user'],
+      },
+      {
+        name: 'Local Untouched',
+        source: 'local',
+        memberIds: [userEntraId],
+      },
+    ]);
+
+    getUserEntraGroups.mockResolvedValue([
+      'entra-delta-keep',
+      'entra-delta-add-existing',
+      'entra-delta-add-new',
+    ]);
+    getEntraGroupDetailsBatch.mockResolvedValue([
+      { id: 'entra-delta-add-new', name: 'Add New', email: 'new@example.com' },
+    ]);
+
+    const bulkSpy = jest.spyOn(db, 'bulkUpdateGroups');
+    try {
+      await syncUserEntraGroupMemberships(user, 'fake-token');
+
+      const filters = bulkSpy.mock.calls.map(([filter]) => filter);
+      expect(filters).toEqual([
+        {
+          idOnTheSource: { $in: ['entra-delta-add-existing'] },
+          source: 'entra',
+          memberIds: { $ne: userEntraId },
+        },
+        {
+          idOnTheSource: { $in: ['entra-delta-add-new'] },
+          source: 'entra',
+          memberIds: { $ne: userEntraId },
+        },
+        {
+          _id: { $in: [removeGroup._id] },
+          source: 'entra',
+          memberIds: userEntraId,
+        },
+      ]);
+
+      // Subsequent login with identical groups produces zero writes
+      bulkSpy.mockClear();
+      await syncUserEntraGroupMemberships(user, 'fake-token');
+      expect(bulkSpy).not.toHaveBeenCalled();
+    } finally {
+      bulkSpy.mockRestore();
+      getEntraGroupDetailsBatch.mockResolvedValue([]);
+    }
+
+    const reloadedKeep = await Group.findById(keepGroup._id).lean();
+    const reloadedAddExisting = await Group.findById(addExistingGroup._id).lean();
+    const reloadedRemove = await Group.findById(removeGroup._id).lean();
+    const reloadedLocal = await Group.findById(localGroup._id).lean();
+    const createdNew = await Group.findOne({ idOnTheSource: 'entra-delta-add-new' }).lean();
+
+    expect(reloadedKeep.memberIds).toEqual([userEntraId]);
+    expect(reloadedKeep.updatedAt.getTime()).toBe(keepGroup.updatedAt.getTime());
+    expect(reloadedAddExisting.memberIds).toEqual(['other-user', userEntraId]);
+    expect(reloadedRemove.memberIds).toEqual(['other-user']);
+    expect(reloadedLocal.memberIds).toEqual([userEntraId]);
+    expect(createdNew?.memberIds).toEqual([userEntraId]);
   });
 });

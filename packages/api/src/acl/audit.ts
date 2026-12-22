@@ -204,6 +204,7 @@ export function planResourceAudit({
 }
 
 export type PermissionPlan = {
+  lease?: { ownerId: string; ttlMs: number };
   aclChanges: PermissionChange[];
   insightsChanges: PermissionChange[];
 };

@@ -3,6 +3,9 @@ import { v4 } from 'uuid';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import {
+  Eye,
+  Trash,
+  Folder,
   File as FileGlyph,
   FileImage,
   FilePlus2,
@@ -14,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  EmptyState,
   Alert,
   cn,
   Button,
@@ -23,6 +27,7 @@ import {
   InfoHoverCard,
   OGDialog,
   Skeleton,
+  TooltipAnchor,
   labelVariants,
   useToastContext,
 } from '@librechat/client';
@@ -37,16 +42,18 @@ import {
   mbToBytes,
   inferMimeType,
   convertStringsToRegex,
+  canToolResourceConsume,
+  getFileSearchAccept,
 } from 'librechat-data-provider';
 import type {
   TFile,
   TError,
+  RegexLike,
   TFileUpload,
   TChatProjectFile,
   TChatProjectsConfig,
 } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import type { FileView } from '~/components/Chat/Input/Composer/Files';
 import {
   useAddProjectFileMutation,
   useGetStartupConfig,
@@ -55,19 +62,24 @@ import {
   useRemoveProjectFileMutation,
   useUploadFileMutation,
 } from '~/data-provider';
+import FilePreviewDialog, {
+  getDisplayType,
+} from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { useAgentCapabilities, useGetAgentsConfig, useHasAccess, useLocalize } from '~/hooks';
 import { OverflowTooltip, Refresh, ScrollSentinel, useRefresh } from '~/components/ui';
-import { getDisplayType } from '~/components/Chat/Messages/Content/FilePreviewDialog';
-import FileGrid, { FILE_VIEWS } from '~/components/Chat/Input/Composer/Files';
 import { CatalogContent } from '~/components/Chat/Input/Composer/Catalog';
 import { NotificationSeverity, type LocalizeFunction } from '~/common';
+import FileGrid from '~/components/Chat/Input/Composer/Files';
 import { getResponseErrorCode } from '~/utils/errors';
 import ProjectFileDialog from './ProjectFileDialog';
 import { formatProjectCount } from './format';
 import { formatFileSize } from '~/utils';
 
 type ProjectResourcesProps = {
-  project: { _id: string; fileCount?: number };
+  headingId?: string;
+  project: { _id: string; fileCount?: number; owner?: string };
+  /** Whether the person may add and remove files; everybody here may open them. */
+  canEdit?: boolean;
 };
 
 type UploadState = {
@@ -95,21 +107,22 @@ const getUploadErrorMessage = (error: unknown, localize: LocalizeFunction): stri
 
 type ProjectFileLimits = NonNullable<TChatProjectsConfig['files']>;
 
-/** Names the `projects.files` limit a file breaks, so it is refused before it is uploaded. */
+/** Names the file-search or `projects.files` limit a file breaks, so it is refused before upload. */
 const getFileLimitMessage = (
   file: File,
   limits: ProjectFileLimits | undefined,
+  supportedMimeTypes: RegexLike[] | undefined,
   localize: LocalizeFunction,
 ): string | undefined => {
   if (limits?.fileSizeLimit != null && file.size > mbToBytes(limits.fileSizeLimit)) {
     return localize('com_ui_project_file_too_large', { size: limits.fileSizeLimit });
   }
-  if (
-    limits?.supportedMimeTypes != null &&
-    !convertStringsToRegex(limits.supportedMimeTypes).some((pattern) =>
-      pattern.test(inferMimeType(file.name, file.type)),
-    )
-  ) {
+  const mimeType = inferMimeType(file.name, file.type);
+  const baseMimeType = mimeType.split(';', 1)[0].trim().toLowerCase();
+  if (!canToolResourceConsume(EToolResources.file_search, baseMimeType)) {
+    return localize('com_ui_project_file_type_unsupported');
+  }
+  if (supportedMimeTypes != null && !supportedMimeTypes.some((pattern) => pattern.test(mimeType))) {
     return localize('com_ui_project_file_type');
   }
   return undefined;
@@ -185,7 +198,11 @@ const FilesSkeleton = () => (
   </div>
 );
 
-export default function ProjectResources({ project }: ProjectResourcesProps) {
+export default function ProjectResources({
+  project,
+  canEdit = true,
+  headingId = 'project-resources-heading',
+}: ProjectResourcesProps) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const locale = i18n?.language || undefined;
@@ -196,6 +213,14 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   const { data: startupConfig } = useGetStartupConfig();
   const projectFileLimit = startupConfig?.projects?.maxFiles ?? MAX_CHAT_PROJECT_FILES;
   const fileLimits = startupConfig?.projects?.files;
+  const supportedMimeTypes = useMemo(
+    () =>
+      fileLimits?.supportedMimeTypes != null
+        ? convertStringsToRegex(fileLimits.supportedMimeTypes)
+        : undefined,
+    [fileLimits?.supportedMimeTypes],
+  );
+  const fileAccept = useMemo(() => getFileSearchAccept(supportedMimeTypes), [supportedMimeTypes]);
   const canUseFileSearch = useHasAccess({
     permissionType: PermissionTypes.FILE_SEARCH,
     permission: Permissions.USE,
@@ -220,14 +245,12 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   const fileMenuId = useId();
   const [isFileMenuOpen, setIsFileMenuOpen] = useState(false);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<TChatProjectFile | null>(null);
+  const [selection, setSelection] = useState<{
+    file: TChatProjectFile;
+    action: 'preview' | 'remove';
+  } | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const deferredPickerSearch = useDeferredValue(pickerSearch);
-  const [pickerView, setPickerView] = useState<FileView>('all');
-  const fileViewOptions = useMemo(
-    () => FILE_VIEWS.map((option) => ({ value: option.value, label: localize(option.labelKey) })),
-    [localize],
-  );
   const [uploading, setUploading] = useState<UploadState[]>([]);
   const pendingUploadIdsRef = useRef(new Set<string>());
   const optimisticAttachedIdsRef = useRef(new Set<string>());
@@ -360,7 +383,6 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   ]);
   useEffect(() => {
     setPickerSearch('');
-    setPickerView('all');
   }, [project._id]);
 
   const addExistingFile = async (fileId: string) => {
@@ -445,7 +467,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
     const refused: UploadState[] = [];
     const valid: File[] = [];
     for (const file of selected) {
-      const errorMessage = getFileLimitMessage(file, fileLimits, localize);
+      const errorMessage = getFileLimitMessage(file, fileLimits, supportedMimeTypes, localize);
       if (errorMessage) {
         refused.push({
           id: v4(),
@@ -497,6 +519,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
     }
   };
 
+  const selectedFile = selection?.file;
   const activeFile = selectedFile
     ? (projectFiles?.find((candidate) => candidate.file_id === selectedFile.file_id) ??
       selectedFile)
@@ -506,7 +529,10 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
     if (pendingUploadIdsRef.current.has(item.id) || (!item.fileId && !canUploadFromDevice)) {
       return;
     }
-    if (!item.fileId && getFileLimitMessage(item.file, fileLimits, localize) != null) {
+    if (
+      !item.fileId &&
+      getFileLimitMessage(item.file, fileLimits, supportedMimeTypes, localize) != null
+    ) {
       return;
     }
     if (getEffectiveFileCount() >= projectFileLimit) {
@@ -536,13 +562,13 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   const totalShownCount = fileCount + uploading.filter((u) => u.status === 'processing').length;
 
   return (
-    <section className="flex min-w-0 flex-col gap-3" aria-labelledby="project-resources-heading">
+    <section className="flex min-w-0 flex-col gap-3" aria-labelledby={headingId}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <h2
             ref={headingRef}
             tabIndex={-1}
-            id="project-resources-heading"
+            id={headingId}
             className={cn(labelVariants({ variant: 'section' }), 'outline-hidden')}
           >
             {localize('com_ui_project_files')}
@@ -560,50 +586,56 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
             </span>
           )}
         </div>
-        <FileUpload ref={inputRef} handleFileChange={handleUploadChange}>
-          <DropdownPopup
-            portal={true}
-            focusLoop={true}
-            unmountOnHide={true}
-            menuId={fileMenuId}
-            isOpen={isFileMenuOpen}
-            setIsOpen={setIsFileMenuOpen}
-            trigger={
-              <Ariakit.MenuButton
-                ref={addButtonRef}
-                aria-label={localize('com_ui_project_add_files')}
-                disabled={!hasFileCapacity || uploadFile.isLoading || addFile.isLoading}
-                className="aria-expanded:bg-surface-hover"
-                render={<Button type="button" variant="ghost" size="sm" />}
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-                {localize('com_ui_add')}
-              </Ariakit.MenuButton>
-            }
-            items={[
-              ...(canUploadFromDevice
-                ? [
-                    {
-                      label: localize('com_ui_project_upload_file'),
-                      icon: <Upload className="text-text-secondary size-4" aria-hidden="true" />,
-                      onClick: () => inputRef.current?.click(),
-                    },
-                  ]
-                : []),
-              {
-                label: localize('com_ui_project_choose_file'),
-                icon: <Link2 className="text-text-secondary size-4" aria-hidden="true" />,
-                onClick: () => setIsPickerOpen(true),
-                hideOnClick: false,
-                ref: pickerMenuRef,
-                render: (props) => <button {...props} />,
-              },
-            ]}
-          />
-        </FileUpload>
+        {canEdit && (
+          <FileUpload ref={inputRef} accept={fileAccept} handleFileChange={handleUploadChange}>
+            <DropdownPopup
+              portal={true}
+              focusLoop={true}
+              unmountOnHide={true}
+              menuId={fileMenuId}
+              isOpen={isFileMenuOpen}
+              setIsOpen={setIsFileMenuOpen}
+              trigger={
+                <Ariakit.MenuButton
+                  ref={addButtonRef}
+                  aria-label={localize('com_ui_project_add_files')}
+                  disabled={!hasFileCapacity || uploadFile.isLoading || addFile.isLoading}
+                  render={<Button type="button" variant="ghost" size="sm" />}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  {localize('com_ui_add')}
+                </Ariakit.MenuButton>
+              }
+              items={[
+                ...(canUploadFromDevice
+                  ? [
+                      {
+                        label: localize('com_ui_project_upload_file'),
+                        icon: <Upload className="text-text-secondary size-4" aria-hidden="true" />,
+                        onClick: () => inputRef.current?.click(),
+                      },
+                    ]
+                  : []),
+                {
+                  label: localize('com_ui_project_choose_file'),
+                  icon: <Link2 className="text-text-secondary size-4" aria-hidden="true" />,
+                  onClick: () => setIsPickerOpen(true),
+                  hideOnClick: false,
+                  ref: pickerMenuRef,
+                  render: (props) => <button {...props} />,
+                },
+              ]}
+            />
+          </FileUpload>
+        )}
       </div>
 
-      {!hasFileCapacity && (
+      {canEdit && project.owner != null && (
+        <p className="text-text-secondary text-xs" role="note">
+          {localize('com_ui_project_file_stays')}
+        </p>
+      )}
+      {canEdit && !hasFileCapacity && (
         <p className="text-text-secondary text-xs" role="note">
           {localize('com_ui_project_file_limit', { count: projectFileLimit })}
         </p>
@@ -636,7 +668,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
             {announcement}
           </div>
           {!uploading.length && !projectFiles?.length ? (
-            <p className="text-text-secondary text-sm">{localize('com_ui_none_yet')}</p>
+            <EmptyState icon={Folder} title={localize('com_ui_none_yet')} />
           ) : (
             <div
               className="flex min-w-0 flex-col gap-1"
@@ -726,60 +758,92 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
                 );
               })}
               {projectFiles?.map((file) => {
-                const displayName = file.filename ?? file.file_id;
+                const displayName = file.filename || localize('com_files_unnamed');
                 const typeLabel = getDisplayType(localize, file.type, file.filename);
                 const sizeLabel =
                   typeof file.bytes === 'number' ? formatFileSize(file.bytes) : null;
-                const meta = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
+                const adder = file.addedBy
+                  ? localize('com_ui_project_file_added_by', { name: file.addedBy })
+                  : null;
+                const meta = [typeLabel, sizeLabel, adder].filter(Boolean).join(' · ');
                 return (
                   <div
                     key={file.file_id}
                     role="listitem"
-                    className="hover:bg-surface-hover rounded-lg transition-colors"
+                    className="flex min-w-0 items-center gap-3 rounded-lg px-2 py-1.5"
                   >
-                    <Button
-                      type="button"
-                      variant="row-content"
-                      className="h-auto w-full min-w-0"
-                      aria-label={localize('com_ui_project_file_details', { name: displayName })}
-                      onClick={(event) => {
-                        fileTriggerRef.current = event.currentTarget;
-                        setSelectedFile(file);
-                      }}
-                    >
-                      <span className="flex w-full min-w-0 items-center gap-3 py-1.5">
-                        <FileKindIcon
-                          mimeType={file.type}
-                          filename={file.filename}
-                          className="text-text-secondary size-4 shrink-0"
-                        />
-                        <span className="min-w-0 flex-1">
-                          <OverflowTooltip
-                            description={displayName}
-                            side="top"
-                            render={
-                              <span
-                                data-overflow-target=""
-                                dir="auto"
-                                className="text-text-primary block truncate text-start text-sm font-normal"
-                              >
-                                {displayName}
-                              </span>
-                            }
-                          />
-                          {meta ? (
-                            <span className="text-text-secondary block truncate text-start text-xs tabular-nums">
-                              {meta}
-                            </span>
-                          ) : null}
+                    <FileKindIcon
+                      mimeType={file.type}
+                      filename={file.filename}
+                      className="text-text-secondary size-4 shrink-0"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <OverflowTooltip
+                        description={displayName}
+                        side="top"
+                        render={
+                          <span
+                            data-overflow-target=""
+                            dir="auto"
+                            className="text-text-primary block truncate text-start text-sm font-normal"
+                          >
+                            {displayName}
+                          </span>
+                        }
+                      />
+                      {meta ? (
+                        <span className="text-text-secondary block truncate text-start text-xs tabular-nums">
+                          {meta}
                         </span>
-                        {file.availability !== 'ready' && (
-                          <Chip tone="error" size="sm" shape="round">
-                            {localize('com_ui_project_file_unavailable')}
-                          </Chip>
-                        )}
-                      </span>
-                    </Button>
+                      ) : null}
+                    </span>
+                    {file.availability !== 'ready' && (
+                      <Chip tone="error" size="sm" shape="round">
+                        {localize('com_ui_project_file_unavailable')}
+                      </Chip>
+                    )}
+                    <div className="flex shrink-0 items-center">
+                      {file.availability === 'ready' && (
+                        <TooltipAnchor
+                          description={localize('com_ui_preview')}
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={localize('com_ui_composer_preview_file', {
+                                0: displayName,
+                              })}
+                              onClick={(event) => {
+                                fileTriggerRef.current = event.currentTarget;
+                                setSelection({ file, action: 'preview' });
+                              }}
+                            >
+                              <Eye className="size-4" aria-hidden="true" />
+                            </Button>
+                          }
+                        />
+                      )}
+                      {canEdit && (
+                        <TooltipAnchor
+                          description={localize('com_ui_delete')}
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={localize('com_ui_delete_var', { 0: displayName })}
+                              onClick={(event) => {
+                                fileTriggerRef.current = event.currentTarget;
+                                setSelection({ file, action: 'remove' });
+                              }}
+                            >
+                              <Trash className="size-4" aria-hidden="true" />
+                            </Button>
+                          }
+                        />
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -788,19 +852,30 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
         </>
       )}
 
-      <ProjectFileDialog
-        open={selectedFile != null}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
-            setSelectedFile(null);
-          }
-        }}
-        file={activeFile}
-        onRemove={remove}
-        isRemoving={removeFile.isLoading}
-        triggerRef={fileTriggerRef}
-        fallbackTriggerRef={focusFallback}
-      />
+      {selection?.action === 'preview' && activeFile?.availability === 'ready' && (
+        <FilePreviewDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setSelection(null);
+          }}
+          fileName={activeFile.filename || localize('com_files_unnamed')}
+          fileId={activeFile.file_id}
+          fileType={activeFile.type}
+          fileSize={activeFile.bytes}
+          projectId={project._id}
+          triggerRef={fileTriggerRef}
+        />
+      )}
+      {canEdit && selection?.action === 'remove' && activeFile && (
+        <ProjectFileDialog
+          onClose={() => setSelection(null)}
+          file={activeFile}
+          onRemove={remove}
+          isRemoving={removeFile.isLoading}
+          triggerRef={fileTriggerRef}
+          fallbackTriggerRef={focusFallback}
+        />
+      )}
 
       <OGDialog
         open={isPickerOpen}
@@ -818,25 +893,21 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
             searchLabel={localize('com_ui_search_files')}
             search={pickerSearch}
             onSearchChange={setPickerSearch}
-            filterLabel={localize('com_ui_composer_files_filter')}
-            viewOptions={fileViewOptions}
-            view={pickerView}
-            onViewChange={(value) => setPickerView(value as FileView)}
           >
             <FileGrid
               query={deferredPickerSearch.trim().toLowerCase()}
-              view={pickerView}
+              view="all"
               onAttach={(file) => void addExistingFile(file.file_id)}
               source={{
                 files: availableFiles,
-                /* A further page can still hold a match for the current search or view. */
+                /* A further page can still hold a match for the current search. */
                 isLoading: isFilesLoading || isFetchingNextPage,
                 isError: isFilesError,
                 refetch: () => void refetchFiles(),
               }}
               disabled={addFile.isLoading || !hasFileCapacity}
               emptyText={
-                deferredPickerSearch || pickerView !== 'all'
+                deferredPickerSearch
                   ? localize('com_ui_no_search_results')
                   : localize('com_ui_project_no_eligible_files')
               }

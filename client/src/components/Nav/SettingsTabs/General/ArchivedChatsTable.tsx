@@ -12,6 +12,7 @@ import {
   useMediaQuery,
   OGDialogTitle,
   OGDialogHeader,
+  OGDialogFooter,
   useToastContext,
   OGDialogContent,
   VirtualizedDataTable,
@@ -315,7 +316,7 @@ export default function ArchivedChatsTable() {
               />
             </OGDialogTitle>
           </OGDialogHeader>
-          <div className="flex justify-end gap-4 pt-4">
+          <OGDialogFooter>
             <Button
               aria-label={localize('com_ui_cancel')}
               variant="outline"
@@ -350,7 +351,7 @@ export default function ArchivedChatsTable() {
                 )}
               </span>
             </Button>
-          </div>
+          </OGDialogFooter>
         </OGDialogContent>
       </OGDialog>
     </>

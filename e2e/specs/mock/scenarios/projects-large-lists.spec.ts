@@ -281,7 +281,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     }
   });
 
-  test('formats localized chat counts and suppresses epoch and invalid timestamps @scenario:projects-formatting-and-sentinel-dates', async ({
+  test('formats dates and localized chat counts and suppresses epoch and invalid timestamps @scenario:projects-formatting-and-sentinel-dates', async ({
     page,
   }) => {
     const projects = makeSyntheticProjects(4);
@@ -312,11 +312,9 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     );
 
     await page.goto('/projects', { timeout: 15000 });
+    /* A page row is its name and date; the project's own page carries its chat count. */
     const firstRow = page.locator('main [role="listitem"][aria-posinset] > a').first();
-    await expect(firstRow).toContainText('1,284 chats');
     await expect(firstRow).toContainText(/Nov 28/);
-    const secondRow = page.locator('main [role="listitem"][aria-posinset] > a').nth(1);
-    await expect(secondRow).toContainText('1 chat');
     await expect(page.getByRole('main')).not.toContainText('1970');
     await expect(page.getByRole('main')).not.toContainText('Invalid Date');
 
@@ -327,7 +325,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     await expect(page.getByRole('main')).not.toContainText('Invalid Date');
   });
 
-  test('renders date-grouped flat rows with no per-row menus and opens the selected project @scenario:projects-flat-rows-open-project', async ({
+  test('renders one-line flat rows with no date headings or per-row menus and opens the selected project @scenario:projects-flat-rows-open-project', async ({
     page,
   }) => {
     await page.goto('/c/new', { timeout: 15000 });
@@ -362,9 +360,10 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     await page.goto('/projects', { timeout: 15000 });
     const main = page.getByRole('main');
-    await expect(main.getByRole('heading', { name: 'Today' })).toBeVisible();
-    await expect(main.getByRole('heading', { name: 'Previous 7 days' })).toBeVisible();
-    await expect(main.getByRole('heading', { name: 'Older' })).toBeVisible();
+    await expect(main.getByRole('heading', { level: 1, name: 'Projects' })).toBeVisible();
+    await expect(main.getByText(projects[2].name)).toBeVisible();
+    await expect(main.getByRole('heading', { name: 'Today' })).toHaveCount(0);
+    await expect(main.getByRole('heading', { name: 'Older' })).toHaveCount(0);
     await expect(main.getByRole('button', { name: 'More options' })).toHaveCount(0);
 
     await main
@@ -377,7 +376,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
   test('keeps sidebar loading height stable, preserves active project past cap, and avoids empty inline snap @scenario:projects-sidebar-large-list-stability', async ({
     page,
   }) => {
-    // 1. Cold empty load: h-9 spinner swaps to h-9 "New project" without shifting height.
+    // 1. Cold empty load: the section keeps its height when the empty message appears.
     let releaseEmpty: (() => void) | null = null;
     const emptyGate = new Promise<void>((resolve) => {
       releaseEmpty = resolve;
@@ -397,19 +396,17 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     const sidebarSection = projectsToggle.locator(
       'xpath=ancestor::div[contains(@class,"group/section")]',
     );
-    const loadingBox = await sidebarSection
-      .getByRole('status', { name: 'Loading...' })
-      .boundingBox();
+    const loading = sidebarSection.getByRole('status', { name: 'Loading...' });
+    const empty = sidebarSection.getByText('No projects yet', { exact: true });
+    const sectionHeight = () =>
+      sidebarSection.evaluate((section) => section.getBoundingClientRect().height);
+    await expect(loading).toBeVisible();
+    const loadingHeight = await sectionHeight();
     releaseEmpty?.();
-    const newProjectBtn = sidebarSection.getByRole('button', { name: 'New project', exact: true });
-    await expect(newProjectBtn).toBeVisible();
-    const emptyBtnBox = await newProjectBtn.boundingBox();
-    expect(loadingBox).not.toBeNull();
-    expect(emptyBtnBox).not.toBeNull();
-    expect(Math.abs((loadingBox?.height ?? 0) - (emptyBtnBox?.height ?? 0))).toBeLessThanOrEqual(1);
+    await expect(empty).toBeVisible();
+    expect(Math.abs(loadingHeight - (await sectionHeight()))).toBeLessThanOrEqual(1);
 
-    // 1b. ClickHouse compact theme at 125% zoom in RTL: h-theme-button-sm spinner still matches
-    // the themed "New project" button height with <=1px delta (no 4px/5px compact-theme shift).
+    // Check the same transition in the compact theme at 125% zoom in RTL.
     await page.unroute((url) => url.pathname === '/api/projects');
     let releaseThemedEmpty: (() => void) | null = null;
     const themedEmptyGate = new Promise<void>((resolve) => {
@@ -456,17 +453,11 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
       document.documentElement.dir = 'rtl';
     });
     await openChatHistory(page);
-    const themedLoadingBox = await sidebarSection
-      .getByRole('status', { name: 'Loading...' })
-      .boundingBox();
+    await expect(loading).toBeVisible();
+    const themedHeight = await sectionHeight();
     releaseThemedEmpty?.();
-    await expect(newProjectBtn).toBeVisible();
-    const themedEmptyBtnBox = await newProjectBtn.boundingBox();
-    expect(themedLoadingBox).not.toBeNull();
-    expect(themedEmptyBtnBox).not.toBeNull();
-    expect(
-      Math.abs((themedLoadingBox?.height ?? 0) - (themedEmptyBtnBox?.height ?? 0)),
-    ).toBeLessThanOrEqual(1);
+    await expect(empty).toBeVisible();
+    expect(Math.abs(themedHeight - (await sectionHeight()))).toBeLessThanOrEqual(1);
     await page.unroute((url) => url.pathname === '/api/config');
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '';
@@ -516,15 +507,9 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     const inlineLoading = page.getByTestId('project-chats-loading-syn-proj-9');
     await expect(inlineLoading).toBeVisible();
-    const inlineLoadingBox = await inlineLoading.boundingBox();
+    const inlineHeight = await sectionHeight();
     releaseChats?.();
-    const emptyChatsMsg = sidebarSection.getByText('No chats yet');
-    await expect(emptyChatsMsg).toBeVisible();
-    const emptyChatsBox = await emptyChatsMsg.boundingBox();
-    expect(inlineLoadingBox).not.toBeNull();
-    expect(emptyChatsBox).not.toBeNull();
-    expect(
-      Math.abs((inlineLoadingBox?.height ?? 0) - (emptyChatsBox?.height ?? 0)),
-    ).toBeLessThanOrEqual(4);
+    await expect(sidebarSection.getByText('No chats yet')).toBeVisible();
+    expect(Math.abs(inlineHeight - (await sectionHeight()))).toBeLessThanOrEqual(1);
   });
 });

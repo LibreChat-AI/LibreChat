@@ -39,17 +39,24 @@ import type { Agent, TAttachment, FiltersConfig, MemoryArtifact } from 'librecha
 import type { BaseMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { Response as ServerResponse } from 'express';
+import type { TurnConversationRequest } from '~/conversations/save';
+import type { TurnToolApproval } from '~/agents/hitl/unattended';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
-import type { ServerRequest, RunLLMConfig } from '~/types';
+import type { ContextAgent } from './systemParts';
+import type { TurnCaller } from '~/agents/scope';
+import type { RunLLMConfig } from '~/types';
 import { resolveConfigHeaders, createSafeUser, getSafeErrorMetadata, writeGuarded } from '~/utils';
+import { buildUnattendedApprovalHooks, canRunUnattended } from '~/agents/hitl/unattended';
 import { contentFilterModelBoundBlockResponse } from '~/middleware/contentFilter';
 import { extractMemoryContent } from '~/protection/adapters/submissions';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { getTemporalAgentInstructions } from './contextUpdates';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { inspectContent } from '~/protection/runtime';
 import { checkAccess } from '~/middleware/access';
+import { ContextPartKeys } from './systemParts';
 import { countTokens } from '~/utils/tokenizer';
 import { isMemoryEnabled } from '~/memory';
 
@@ -70,6 +77,37 @@ export interface MemoryConfig {
   instructions?: string;
   llmConfig?: Partial<LLMConfig>;
   tokenLimit?: number;
+}
+
+/**
+ * Extracts the resolved custom instructions for a memory agent after `initializeAgent`.
+ * Instructions with temporal special variables are moved out of `agent.instructions` into
+ * `dynamicToolContextMap` (with `stableContext`) or `contextParts.temporal` (without it),
+ * so reading only those sources recovers the custom prompt without pulling unrelated
+ * `additional_instructions` parts into memory runs.
+ */
+export function getMemoryAgentInstructions(
+  agent:
+    | Pick<ContextAgent, 'instructions' | 'contextParts' | 'dynamicToolContextMap'>
+    | null
+    | undefined,
+): string | undefined {
+  if (!agent) {
+    return undefined;
+  }
+  const instructions =
+    typeof agent.instructions === 'string' && agent.instructions !== ''
+      ? agent.instructions
+      : undefined;
+  const temporalPart = agent.contextParts?.[ContextPartKeys.temporal];
+  const temporal =
+    getTemporalAgentInstructions(agent.dynamicToolContextMap) ??
+    (typeof temporalPart === 'string' && temporalPart !== '' ? temporalPart : undefined);
+
+  if (temporal && instructions) {
+    return `${temporal}\n\n${instructions}`;
+  }
+  return instructions ?? temporal;
 }
 
 const SAMPLING_PARAM_KEYS = ['temperature', 'topP', 'topK', 'top_p', 'top_k'] as const;
@@ -650,35 +688,48 @@ export function agentHasInlineMemoryTools(agent: InlineMemoryAgent): boolean {
   );
 }
 
-/** Builds the memory system context for an inline-memory agent. */
+/**
+ * Builds the memory system context for an inline-memory agent. Refuses the run with a
+ * `ContentFilterError` when a stored memory fails the current `filters.memories` policy, which may
+ * be newer than the memory.
+ */
 export async function buildInlineMemoryContext({
   agent,
   req,
   userId,
   memoryAvailable,
+  getUserMemories,
   getFormattedMemories,
 }: {
   agent: InlineMemoryAgent;
-  req: ServerRequest;
+  req: TurnCaller;
   userId: string | ObjectId;
   memoryAvailable: boolean;
+  /** Read only when a memory filter is set, which may apply to keys and values apart. */
+  getUserMemories: MemoryMethods['getUserMemories'];
   getFormattedMemories: MemoryMethods['getFormattedMemories'];
 }): Promise<string> {
   if (!memoryAvailable || !agentHasInlineMemoryTools(agent)) {
     return '';
   }
+  const agentId = getMemoryAgentId(agent);
+  const filters = req.config?.filters;
+  const filtered = hasActivePiiPatterns(filters?.memories?.pii);
+  let formatted: FormattedMemoriesResult;
+  let entries: Awaited<ReturnType<MemoryMethods['getUserMemories']>>;
   try {
-    const memories = await getRequestMemories({
-      req,
-      userId,
-      agentId: getMemoryAgentId(agent),
-      getFormattedMemories,
-    });
-    return formatMemoryContext(memories.withKeys) ?? '';
+    [formatted, entries] = await Promise.all([
+      getRequestMemories({ req, userId, agentId, getFormattedMemories }),
+      filtered ? getUserMemories({ userId, agentId }) : [],
+    ]);
   } catch (error) {
     logger.error('[memory] Error loading inline agent memory context', error);
     return '';
   }
+  if (filtered) {
+    assertModelBoundContent({ filters, memories: [...entries, formatted.withoutKeys] });
+  }
+  return formatMemoryContext(formatted.withKeys) ?? '';
 }
 
 /**
@@ -724,6 +775,9 @@ export function invalidateRequestMemories(req: object, agentId?: string): void {
   requestMemoriesCache.get(req)?.delete(agentId ?? '');
 }
 
+/** Memory tools check whether the turn is temporary, which reads the conversation and the body. */
+type MemoryCaller = TurnCaller & TurnConversationRequest;
+
 /**
  * Re-checks the run-level memory gate at tool-execution time: the agents
  * `memory` capability is enabled, memory is configured, the user hasn't opted
@@ -736,7 +790,7 @@ export async function isMemoryToolAllowed({
   writePermissions = [],
   getRoleByName,
 }: {
-  req: ServerRequest;
+  req: MemoryCaller;
   writePermissions?: Permissions[];
   getRoleByName: GetRoleByName;
 }): Promise<boolean> {
@@ -785,7 +839,7 @@ export async function buildInlineMemoryTool({
   getRoleByName,
 }: {
   toolName: string;
-  req: ServerRequest;
+  req: MemoryCaller;
   agent: InlineMemoryAgent;
   userId: string | ObjectId;
   memoryMethods: Pick<MemoryMethods, 'setMemory' | 'deleteMemory' | 'getFormattedMemories'>;
@@ -932,6 +986,7 @@ export async function processMemory({
   appConfig,
   isTemporary,
   traceContext,
+  approval = { policy: appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval },
 }: {
   res: ServerResponse;
   setMemory: MemoryMethods['setMemory'];
@@ -967,6 +1022,8 @@ export async function processMemory({
   appConfig?: AppConfig;
   isTemporary?: boolean;
   traceContext?: LangfuseTraceContext;
+  /** The chat turn's tool-approval rules; defaults to the endpoint policy. */
+  approval?: TurnToolApproval;
 }): Promise<(TAttachment | null)[] | undefined> {
   try {
     signal?.throwIfAborted();
@@ -990,21 +1047,39 @@ export async function processMemory({
       memories,
     });
 
-    const memoryTool = createMemoryTool({
-      userId,
-      agentId,
-      tokenLimit,
-      setMemory,
-      validKeys,
-      totalTokens,
-      tokenCountsByKey,
-      filters,
-    });
-    const deleteMemoryTool = createDeleteMemoryTool({
-      userId,
-      agentId,
-      validKeys,
-      deleteMemory,
+    /** Nobody can be asked here, so a change that needs approval is left to the chat agent. */
+    const tools = [
+      createMemoryTool({
+        userId,
+        agentId,
+        tokenLimit,
+        setMemory,
+        validKeys,
+        totalTokens,
+        tokenCountsByKey,
+        filters,
+      }),
+      createDeleteMemoryTool({
+        userId,
+        agentId,
+        validKeys,
+        deleteMemory,
+      }),
+    ].filter(({ name }) => canRunUnattended(approval.policy, name));
+    if (tools.length === 0) {
+      logger.debug('[MemoryAgent] Skipped: tool approval covers every memory tool');
+      return [];
+    }
+    const hooks = buildUnattendedApprovalHooks({
+      approval,
+      context: {
+        userId: user?.id ?? String(userId),
+        conversationId,
+        tenantId: tenantId ?? user?.tenantId,
+        appConfig,
+      },
+      agentId: primaryAgent?.id,
+      toolNames: tools.map(({ name }) => name),
     });
 
     const currentMemoryTokens = totalTokens;
@@ -1165,17 +1240,19 @@ ${memory ?? 'No existing memories'}`;
       graphConfig: {
         type: 'standard',
         llmConfig: finalLLMConfig,
-        tools: [memoryTool, deleteMemoryTool],
+        tools,
         instructions: graphInstructions,
         additional_instructions: graphAdditionalInstructions,
         toolEnd: true,
       },
       customHandlers,
+      hooks,
       returnContent: true,
       langfuse: {
         ...buildLangfuseConfig({
           appConfig,
           runId: messageId,
+          agentId: primaryAgent?.id,
           tenantId: tenantId ?? user?.tenantId,
           isTemporary,
           user,
@@ -1278,6 +1355,7 @@ export async function createMemoryProcessor({
         inspectionMessages?: BaseMessage[],
         privateTextTokens?: ReadonlySet<string>,
         signal?: AbortSignal,
+        approval?: TurnToolApproval,
       ) => Promise<(TAttachment | null)[] | undefined>,
     ]
 > {
@@ -1318,6 +1396,7 @@ export async function createMemoryProcessor({
       inspectionMessages?: BaseMessage[],
       privateTextTokens?: ReadonlySet<string>,
       signal?: AbortSignal,
+      approval?: TurnToolApproval,
     ): Promise<(TAttachment | null)[] | undefined> {
       try {
         return await processMemory({
@@ -1349,6 +1428,7 @@ export async function createMemoryProcessor({
           appConfig,
           isTemporary,
           traceContext,
+          approval,
         });
       } catch (error) {
         logger.error('Memory Agent failed to process memory', getSafeErrorMetadata(error));

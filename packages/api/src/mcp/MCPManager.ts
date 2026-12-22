@@ -1,17 +1,31 @@
 import pick from 'lodash/pick';
 import { logger } from '@librechat/data-schemas';
 import { CallToolResultSchema, ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { Permissions, PermissionTypes, DEFAULT_MCP_APPS_POLICY } from 'librechat-data-provider';
+import {
+  Constants,
+  Permissions,
+  PermissionTypes,
+  DEFAULT_MCP_APPS_POLICY,
+  resolveMCPFileTransferPolicy,
+} from 'librechat-data-provider';
+import type {
+  RunGrantIdentity,
+  TMCPAppsPolicy,
+  TMCPFileTransferConfig,
+} from 'librechat-data-provider';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { TokenMethods, IUser } from '@librechat/data-schemas';
-import type { RunGrantIdentity } from 'librechat-data-provider';
-import type { TMCPAppsPolicy } from 'librechat-data-provider';
 import type {
   OboTokenResolver,
   OboTrustChecker,
   UpstreamTokenProvider,
   UpstreamTokenProviderResolver,
 } from '~/mcp/oauth/obo';
+import type {
+  MCPFileDestinationResolver,
+  MCPFileTransferMimeDetector,
+  MCPFileTransferSaver,
+} from './fileTransfer';
 import type { MCPAppOperationContext, MCPAppValidationContext } from './apps';
 import type { RunGrantInvocation } from '~/agents/authority/execution';
 import type { ScheduledMCPBearerInvocation } from '~/schedules/bearer';
@@ -20,6 +34,7 @@ import type { MCPClientCapabilityProfile } from './capabilities';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
+import type { TurnUsage } from '~/insights/record';
 import type { MCPOAuthTokens } from './oauth';
 import type { RequestBody } from '~/types';
 import type * as t from './types';
@@ -29,6 +44,7 @@ import {
   applyRequestHeaders,
   createDeadlineAbortSignal,
   canUseAppConnection,
+  formatMCPServerInstructions,
   isOAuthServer,
   isToolAllowed,
   isUserSourced,
@@ -84,6 +100,7 @@ import { UserConnectionManager } from './UserConnectionManager';
 import { ConnectionsRepository } from './ConnectionsRepository';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
+import { transferMCPToolResources } from './fileTransfer';
 import { guardUnattendedOAuth } from './oauth/unattended';
 import { OAuthLifecycleRelay } from './oauth/pending';
 import { getMCPAgentConnectionKey } from './utils';
@@ -93,6 +110,7 @@ import { withMCPAgentContext } from './request';
 import { withMCPRequestSignal } from './signal';
 import { MCPConnection } from './connection';
 import { isEnabled } from '~/utils/common';
+import { observeToolCall } from './usage';
 import { mcpConfig } from './mcpConfig';
 
 function createOboToolCallErrorMessage(
@@ -754,6 +772,7 @@ export class MCPManager extends UserConnectionManager {
       useSSRFProtection,
       allowedDomains,
       allowedAddresses,
+      ...(user && { cycles: this.cycles.for(user.id, serverName) }),
       capabilityProfile,
       ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
         operationLimits: mcpApps.operationLimits,
@@ -1121,7 +1140,7 @@ export class MCPManager extends UserConnectionManager {
    *   whichever caller named it (a model spec can pin one).
    * @returns Object mapping server names to their instructions
    */
-  private async getInstructions(
+  public async getInstructions(
     serverNames?: string[],
     configServers?: Record<string, t.ParsedServerConfig>,
     user?: t.MCPLookupUser,
@@ -1175,33 +1194,9 @@ export class MCPManager extends UserConnectionManager {
     user?: t.MCPLookupUser,
     options?: t.MCPInstructionsOptions,
   ): Promise<string> {
-    const instructionsToInclude = await this.getInstructions(
-      serverNames,
-      configServers,
-      user,
-      options,
+    return formatMCPServerInstructions(
+      await this.getInstructions(serverNames, configServers, user, options),
     );
-
-    if (Object.keys(instructionsToInclude).length === 0) {
-      return '';
-    }
-
-    // Format instructions for context injection
-    const formattedInstructions = Object.entries(instructionsToInclude)
-      .map(([serverName, instructions]) => {
-        return `## ${serverName} MCP Server Instructions
-
-${instructions}`;
-      })
-      .join('\n\n');
-
-    return `# MCP Server Instructions
-
-The following MCP servers are available with their specific instructions:
-
-${formattedInstructions}
-
-Please follow these instructions when using tools from the respective MCP servers.`;
   }
 
   private async recoverOAuthConnection(
@@ -1741,6 +1736,7 @@ Please follow these instructions when using tools from the respective MCP server
    *   they will be resolved to actual Graph API tokens before the tool call.
    */
   async callTool({
+    turnUsage,
     user,
     scheduledBearerInvocation,
     serverName,
@@ -1766,10 +1762,16 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanging,
     mcpApps,
     imageInputMimeTypes,
+    fileTransferPolicy,
+    saveMCPFile,
+    detectMCPFileType,
+    reserveMCPFileDestination,
+    sandboxDirectory,
     scheduledMCPInvocation,
     unattended,
     agent,
   }: {
+    turnUsage?: TurnUsage;
     /** The agent running the tool; it limits an App opened by someone who only has the agent. */
     agent?: MCPAppAgent;
     /** See {@link t.UserConnectionContext.unattended}. */
@@ -1803,6 +1805,16 @@ Please follow these instructions when using tools from the respective MCP server
     mcpApps?: TMCPAppsPolicy;
     /** Image MIME types the request's endpoint accepts as input; see `resolveMCPImageInputMimeTypes`. */
     imageInputMimeTypes?: readonly string[];
+    /** Deployment-level MCP file transfer config (`mcpSettings.fileTransfer`). */
+    fileTransferPolicy?: TMCPFileTransferConfig;
+    /** Host persistence adapter for transferring qualifying embedded binary resources. */
+    saveMCPFile?: MCPFileTransferSaver;
+    /** Optional magic-byte MIME detector for verifying transferred binary payloads. */
+    detectMCPFileType?: MCPFileTransferMimeDetector;
+    /** Optional destination planner reserving collision-free code-sandbox paths before advertisement. */
+    reserveMCPFileDestination?: MCPFileDestinationResolver;
+    /** Sandbox directory advertised to the model for transferred files (defaults to `/mnt/data`). */
+    sandboxDirectory?: string;
   }): Promise<t.FormattedToolResponse> {
     if (scheduledBearerInvocation) requestScopedConnections = scheduledBearerInvocation.context;
     const userId = user?.id;
@@ -2278,27 +2290,29 @@ Please follow these instructions when using tools from the respective MCP server
           options?.signal?.throwIfAborted();
           await assertToolApprovalTransportEpoch(
             serverName,
-            connection!.getOAuthCredentialSetId?.() ?? null,
+            connection!.getOAuthApprovalEpoch?.() ?? null,
             true,
           );
           return withMCPRequestSignal(
             options?.signal,
             (signal) =>
-              connection!.client.request(
-                {
-                  method: 'tools/call',
-                  params: {
-                    name: toolName,
-                    arguments: effectiveArguments,
+              observeToolCall(turnUsage, serverName, declaredConfig, options?.signal, () =>
+                connection!.client.request(
+                  {
+                    method: 'tools/call',
+                    params: {
+                      name: toolName,
+                      arguments: effectiveArguments,
+                    },
                   },
-                },
-                CallToolResultSchema,
-                {
-                  timeout: connection!.timeout,
-                  resetTimeoutOnProgress: true,
-                  ...options,
-                  signal,
-                },
+                  CallToolResultSchema,
+                  {
+                    timeout: connection!.timeout,
+                    resetTimeoutOnProgress: true,
+                    ...options,
+                    signal,
+                  },
+                ),
               ),
             isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery,
           );
@@ -2545,6 +2559,28 @@ Please follow these instructions when using tools from the respective MCP server
           resolvedAppResource = undefined;
         }
 
+        const effectiveFileTransfer = resolveMCPFileTransferPolicy(
+          fileTransferPolicy,
+          checkedOutTarget?.serverConfig?.fileTransfer ?? providedConfig?.fileTransfer,
+        );
+        const fileTransfers =
+          toolResult?.isError !== true && effectiveFileTransfer.enabled && saveMCPFile != null
+            ? await transferMCPToolResources({
+                result: toolResult,
+                policy: effectiveFileTransfer,
+                serverName,
+                toolName,
+                saveFile: saveMCPFile,
+                detectFileType: detectMCPFileType,
+                reserveDestination: reserveMCPFileDestination,
+                signal: options?.signal,
+                conversationId:
+                  requestBody?.conversationId && requestBody.conversationId !== Constants.NEW_CONVO
+                    ? requestBody.conversationId
+                    : undefined,
+              })
+            : undefined;
+
         return markMCPToolResultError(
           formatToolContent(
             toolResult,
@@ -2559,8 +2595,15 @@ Please follow these instructions when using tools from the respective MCP server
                   toolArgs: effectiveArguments,
                   mcpApps: admittedMCPApps,
                   imageInputMimeTypes,
+                  fileTransfers,
+                  sandboxDirectory,
                 }
-              : { mcpApps: admittedMCPApps, imageInputMimeTypes },
+              : {
+                  mcpApps: admittedMCPApps,
+                  imageInputMimeTypes,
+                  fileTransfers,
+                  sandboxDirectory,
+                },
           ),
           toolResult?.isError === true,
         );
@@ -3086,13 +3129,20 @@ Please follow these instructions when using tools from the respective MCP server
           `${logPrefix} Tool "${toolName}" is not one of this agent's tools on server "${serverName}".`,
         );
       }
-      return connection.client.request(
-        {
-          method: 'tools/call',
-          params: { name: toolName, arguments: toolArguments },
-        },
-        CallToolResultSchema,
-        { ...options, resetTimeoutOnProgress: true },
+      return observeToolCall(
+        context.turnUsage,
+        serverName,
+        context.connectionTarget.serverConfig,
+        context.signal,
+        () =>
+          connection.client.request(
+            {
+              method: 'tools/call',
+              params: { name: toolName, arguments: toolArguments },
+            },
+            CallToolResultSchema,
+            { ...options, resetTimeoutOnProgress: true },
+          ),
       );
     });
   }

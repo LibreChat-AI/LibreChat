@@ -93,7 +93,8 @@ export interface IUser extends Document {
   createdAt?: Date;
   updatedAt?: Date;
   /** Field for external source identification (for consistency with TPrincipal schema) */
-  idOnTheSource?: string;
+  /** `null` on a fully loaded user that has none, so that nothing looks it up again. */
+  idOnTheSource?: string | null;
   tenantId?: string;
   /** Derived search tokens (see `~/utils/search`); `select: false`. */
   nameTokens?: string[];

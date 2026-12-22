@@ -10,7 +10,7 @@ import {
   useLayoutEffect,
 } from 'react';
 import { useSetAtom } from 'jotai';
-import { useLocalize } from '@librechat/client';
+import { hasCoarsePointer, useLocalize } from '@librechat/client';
 import {
   Constants,
   ContentTypes,
@@ -27,6 +27,8 @@ import type {
 import type { Context, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
 import type { Disclosure } from '../../react/parts/disclosure';
+import type { FeedbackHandler } from '../messages/Feedback';
+import type { ClipboardSource } from '../../core/clipboard';
 import type { ThreadRow } from '../../core/thread';
 import type { TurnResult } from '../pane/send';
 import {
@@ -36,6 +38,7 @@ import {
   RowActionsProvider,
   resolveMessageActions,
 } from '../pane/actions';
+import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentFilterNotice';
 import { RowsContext, SpotContext, usePanel, useThread, useWithin } from './context';
 import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
@@ -48,6 +51,7 @@ import { MessageToolbar } from '../messages/HoverButtons';
 import useAttachments from '../messages/useAttachments';
 import { useMessagePartsHost } from '../../react/host';
 import { siblingIdxFamily } from '../../react/thread';
+import { causeIn, erred, landed } from '../pane/send';
 import { getPartKeyIndex } from '../../core/content';
 import ScrollButton from '../messages/ScrollButton';
 import { hasParallelLanes } from '../../core/lanes';
@@ -55,7 +59,7 @@ import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
-import { erred, landed } from '../pane/send';
+import { scroller } from '../messages/scroller';
 import { toolNames } from '../pane/turns';
 import { ForkProvider } from './Fork';
 import { StoredFiles } from './Files';
@@ -74,6 +78,9 @@ export type ChatPanelMessagesProps = {
    *  `ChatPanelFork`. Drawn once for each message. */
   children?: ReactNode;
 };
+
+/** A scroll position among the messages that end with `tail`. */
+type Place = { tail: string; top: number };
 
 /** The host's own part of every toolbar. Read by it alone, so a host that renders again renders
  *  its buttons again and not the toolbars around them. */
@@ -159,6 +166,7 @@ function Actions({
   const ui = useChatInterface(backend, ratable);
   const rates = ratable && ui !== undefined && ui?.feedback !== false;
   const [ratings, setRatings] = useState(noRatings);
+  const writes = useRef(new Map<string, Promise<void>>());
   const [unsent] = useState(createUnsent);
   const latest = useRef(messages);
   latest.current = messages;
@@ -178,8 +186,8 @@ function Actions({
     [chatId, agentId],
   );
   const note = useCallback<RowActions['note']>(
-    ({ messageId }, action, rating) =>
-      link.note({ type: 'action', action, messageId, conversationId: chatId, rating }),
+    ({ messageId }, action, feedback) =>
+      link.note({ type: 'action', action, messageId, conversationId: chatId, ...feedback }),
     [link, chatId],
   );
   const disclose = useCallback<RowActions['disclose']>(
@@ -227,7 +235,7 @@ function Actions({
                 /* The same answer comes as soon as it is known, and again when the turn is over. */
                 if (result === last) return;
                 last = result;
-                if (!landed(result)) back(!erred(result));
+                if (!landed(result)) back(!erred(result), causeIn(result));
               };
               void submit(text, parentMessageId, source, told).then(
                 (result) => landed(result) && refresh(),
@@ -252,21 +260,39 @@ function Actions({
          menu reopens on it; a failed write leaves the row on what it had. */
       rate:
         updateFeedback && rates
-          ? (message, value) =>
-              void updateFeedback(
-                { conversationId: message.conversationId ?? owner, messageId: message.messageId },
-                { feedback: value ? toMinimalFeedback(value) : undefined },
-              )
-                .then(({ feedback }) => {
-                  const stored = feedback && {
-                    rating: feedback.rating,
-                    tag: getTagByKey(feedback.tag ?? undefined),
-                    text: feedback.text,
-                  };
-                  setRatings((held) => new Map(held).set(message.messageId, { feedback: stored }));
-                  note(message, 'feedback', feedback?.rating ?? null);
-                })
-                .catch(() => undefined)
+          ? async (message, value) => {
+              const { messageId } = message;
+              const save = async () => {
+                const { feedback } = await updateFeedback(
+                  { conversationId: message.conversationId ?? owner, messageId },
+                  { feedback: value ? toMinimalFeedback(value) : undefined },
+                );
+                const stored = feedback && {
+                  rating: feedback.rating,
+                  tag: getTagByKey(feedback.tag ?? undefined),
+                  text: feedback.text,
+                };
+                setRatings((held) => new Map(held).set(messageId, { feedback: stored }));
+                note(message, 'feedback', {
+                  rating: feedback?.rating ?? null,
+                  hasText: Boolean(feedback?.text?.trim()),
+                });
+              };
+              /** Switching branches can unmount a row before its rating has settled. */
+              const previous = writes.current.get(messageId);
+              const pending = previous ? previous.then(save, save) : save();
+              writes.current.set(messageId, pending);
+              try {
+                await pending;
+                return true;
+              } catch {
+                return false;
+              } finally {
+                if (writes.current.get(messageId) === pending) {
+                  writes.current.delete(messageId);
+                }
+              }
+            }
           : undefined,
       ratings,
       note,
@@ -311,7 +337,7 @@ function Column({
   extended: boolean;
 }): ReactElement {
   const localize = useLocalize();
-  const { owner, running } = useThread('ChatPanelMessages');
+  const { owner, running, focus } = useThread('ChatPanelMessages');
   const { messages, rows } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
   /* The column mounts once per conversation and opens on its end below, so the list's own landing
      is off: it moves every container around the marker, and the host page is one of them. */
@@ -322,6 +348,7 @@ function Column({
     followBottom,
     cancelGlide,
     isGliding,
+    returnTo,
     debouncedHandleScroll,
     handleNearBottomChange,
   } = useMessageScrolling({
@@ -334,6 +361,34 @@ function Column({
     holdEnd: true,
   });
   const scrollToEnd = useCallback(() => followBottom('smooth'), [followBottom]);
+  const tail = rows[rows.length - 1]?.message.messageId;
+  /** Where the reader last was while nothing ran, and where a turn that branched off took them from:
+   *  each a place among the messages that end with `tail`. */
+  const place = useRef<Place>();
+  const left = useRef<Place>();
+  const remember = () => {
+    const node = scrollableRef.current;
+    if (!running && node && tail !== undefined) place.current = { tail, top: node.scrollTop };
+  };
+  const act = () => {
+    if (!running) left.current = undefined;
+    remember();
+  };
+  useLayoutEffect(() => {
+    const { current: from } = left;
+    const { current: last } = place;
+    if (from?.tail === tail) {
+      /* Nothing came of the turn, and its messages are back. */
+      left.current = undefined;
+      if (from) returnTo(from.top);
+    } else if (running && last && !rows.some(({ message }) => message.messageId === last.tail)) {
+      left.current = last;
+    }
+  }, [tail, rows, running, returnTo]);
+  /** On a touch screen the composer would bring up the keyboard, over what the reader came to see. */
+  const passFocus = useCallback(() => {
+    if (!hasCoarsePointer()) focus();
+  }, [focus]);
   /** The one prompt open in the editor, as LibreChat's view keeps one at a time. */
   const [editing, setEditing] = useState<string | null>(null);
   /* Sending takes the reader to the end. An edit sent again and refused opens its editor while that
@@ -363,11 +418,17 @@ function Column({
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
       <div
+        {...scroller}
         ref={scrollableRef}
-        className="h-full w-full scrollbar-gutter-stable overflow-y-auto"
-        onScroll={debouncedHandleScroll}
+        onScroll={() => {
+          debouncedHandleScroll();
+          remember();
+        }}
+        onPointerDownCapture={act}
+        onKeyDownCapture={act}
       >
-        <div ref={contentRef} className="flex flex-col pt-4 pb-9">
+        {/* Below `sm` the rows have no side padding of their own: this gives them the composer's. */}
+        <div ref={contentRef} className="flex flex-col px-3 pt-4 pb-9 sm:px-0">
           {rows.length === 0 ? (
             <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">
               {localize('com_ui_nothing_found')}
@@ -399,6 +460,7 @@ function Column({
         scrollHandler={scrollToEnd}
         onNearBottomChange={handleNearBottomChange}
         isGliding={isGliding}
+        onFocusLost={passFocus}
       />
     </div>
   );
@@ -507,8 +569,13 @@ const Row = memo(function Row({
       }),
     [messageId, setEditing],
   );
-  const source = useMemo(() => getMessageClipboardSource(message), [message]);
-  const write = useClipboardCopy({ text: source.text, content: source.content, searchResults });
+  const source = useMemo((): ClipboardSource => {
+    const { text, content, variant, isCreatedByUser } = getMessageClipboardSource(message);
+    /* A task's results are drawn without resources, so their markers are copied as shown. */
+    const typed = variant === 'lite' || isCreatedByUser === true;
+    return { text, content, searchResults, isCreatedByUser: typed };
+  }, [message, searchResults]);
+  const write = useClipboardCopy(source);
   const copy = useCallback(
     (setIsCopied: Dispatch<SetStateAction<boolean>>) => {
       if (write(setIsCopied)) note?.(latest.current, 'copy');
@@ -518,18 +585,17 @@ const Row = memo(function Row({
   /* What the host draws in place of a reply's markers is not text, so a reply of markers alone
      has nothing to copy. */
   const resources = useMessagePartsHost().renderContentParts?.drawsResources === true;
-  const copyable = useMemo(
-    () => hasCopyableText({ text: source.text, content: source.content, searchResults, resources }),
-    [source, searchResults, resources],
-  );
+  const copyable = useMemo(() => hasCopyableText({ ...source, resources }), [source, resources]);
   const getCanCopy = useCallback(() => copyable, [copyable]);
   const regenerate = actions?.regenerate;
   const onRegenerate = useCallback(() => regenerate?.(messageId), [regenerate, messageId]);
   const proceed = actions?.continue;
   const onContinue = useCallback(() => proceed?.(messageId), [proceed, messageId]);
   const rate = actions?.rate;
-  const onFeedback = useCallback(
-    ({ feedback }: { feedback: TFeedback | undefined }) => rate?.(message, feedback),
+  const onFeedback = useCallback<FeedbackHandler>(
+    ({ feedback, onSettled }) => {
+      void rate?.(message, feedback).then(onSettled);
+    },
     [rate, message],
   );
 
@@ -598,13 +664,22 @@ const Row = memo(function Row({
         hasParallelContent={hasParallelLanes(shown.content)}
         fullWidth={false}
         toolbar={toolbar}
-        notice={
+        notice={(() => {
           /* The row draws a user's files above the prompt; a reply's stored files follow its body,
              whether that is text or content parts. */
-          !message.isCreatedByUser && message.files?.length ? (
-            <StoredFiles files={message.files} />
-          ) : undefined
-        }
+          const showFiles = !message.isCreatedByUser && Boolean(message.files?.length);
+          const showFiltered =
+            shown.content != null && !isSubmitting && isContentFilteredMessage(shown);
+          if (!showFiles && !showFiltered) {
+            return undefined;
+          }
+          return (
+            <>
+              {showFiles && message.files && <StoredFiles files={message.files} />}
+              {showFiltered && <ContentFilterNotice message={shown} />}
+            </>
+          );
+        })()}
       />
     </DisclosureReportContext.Provider>
   );

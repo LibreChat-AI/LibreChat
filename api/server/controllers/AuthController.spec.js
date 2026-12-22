@@ -34,6 +34,7 @@ jest.mock('@librechat/data-schemas', () => {
     DEFAULT_SESSION_EXPIRY: actual.DEFAULT_SESSION_EXPIRY,
   };
 });
+jest.mock('~/cache/accountBan', () => jest.fn());
 jest.mock('~/server/services/OboTokenService', () => ({
   exchangeOboToken: jest.fn(),
 }));
@@ -160,6 +161,7 @@ const {
   resetPasswordController,
   resetPasswordRequestController,
 } = require('./AuthController');
+const accountIsBanned = require('~/cache/accountBan');
 const { exchangeOboToken } = require('~/server/services/OboTokenService');
 const {
   clearOpenIDAuthTokens,
@@ -599,6 +601,27 @@ describe('graphTokenController', () => {
     expect(exchangeOboToken).not.toHaveBeenCalled();
   });
 
+  it('returns the picker token when Entra includes extra read-only delegated scopes', async () => {
+    const token = jwt.sign(
+      {
+        aud: '00000003-0000-0ff1-ce00-000000000000',
+        scp: 'AllSites.Read Files.Read.All Group.Read.All GroupMember.Read.All People.Read User.Read User.ReadBasic.All',
+      },
+      'test-key',
+    );
+    exchangeOboToken.mockResolvedValue({ access_token: token, expires_in: 3600, scope: policy });
+
+    await graphTokenController(req, res);
+
+    expect(res.json).toHaveBeenCalledWith({
+      access_token: token,
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: policy,
+    });
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
   it.each([
     { aud: '00000003-0000-0ff1-ce00-000000000000', scp: 'AllSites.Read AllSites.Write' },
     {
@@ -617,6 +640,11 @@ describe('graphTokenController', () => {
 
     expect(res.status).toHaveBeenCalledWith(403);
     expect(res.json).not.toHaveBeenCalledWith(expect.objectContaining({ access_token: returned }));
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[sharePoint] Rejected picker token',
+      expect.objectContaining({ reason: expect.any(String) }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(returned);
   });
 
   it('should return 400 when scopes query param is missing', async () => {
@@ -819,6 +847,7 @@ describe('refreshController – OpenID path', () => {
       openidIssuer: baseClaims.iss,
     });
     updateUser.mockResolvedValue({});
+    accountIsBanned.mockResolvedValue(false);
 
     req = {
       headers: {
@@ -1868,6 +1897,67 @@ describe('refreshController – OpenID path', () => {
     );
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.redirect).toHaveBeenCalledWith('/login');
+  });
+
+  describe('banned account', () => {
+    const expectRefused = () => {
+      expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
+      expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.send).toHaveBeenCalledWith('Invalid OpenID refresh token');
+    };
+
+    it('cannot reuse a session token', async () => {
+      accountIsBanned.mockResolvedValue(true);
+      setOpenIDReuseCookies();
+      req.session = {
+        openidTokens: {
+          accessToken: 'session-access-token',
+          idToken: makeSessionToken(),
+          refreshToken: 'stored-refresh',
+          lastRefreshedAt: Date.now(),
+          appUserId: 'user-db-id',
+          openidSubject: baseClaims.sub,
+          tenantId: 'tenant-1',
+          openidIssuer: baseClaims.iss,
+        },
+      };
+
+      await refreshController(req, res);
+
+      expect(accountIsBanned).toHaveBeenCalledWith('user-db-id');
+      expectRefused();
+    });
+
+    it('cannot refresh with the identity provider', async () => {
+      accountIsBanned.mockResolvedValue(true);
+
+      await refreshController(req, res);
+
+      expect(accountIsBanned).toHaveBeenCalledWith('user-db-id');
+      expectRefused();
+    });
+
+    it('cannot recover through the refresh-token bridge', async () => {
+      accountIsBanned.mockResolvedValueOnce(false).mockResolvedValue(true);
+      openIdClient.refreshTokenGrant.mockRejectedValue(new Error('invalid_grant'));
+      getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+
+      await refreshController(req, res);
+
+      expect(accountIsBanned).toHaveBeenCalledTimes(2);
+      expect(getRefreshTokenBridge).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.send).toHaveBeenCalledWith('Invalid OpenID refresh token');
+    });
+
+    it('refreshes again once the account is not banned', async () => {
+      await refreshController(req, res);
+
+      expect(accountIsBanned).toHaveBeenCalledWith('user-db-id');
+      expectOpenIDRefreshGrant();
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
   });
 
   it('should preserve invalid OpenID refresh token behavior', async () => {
@@ -3276,6 +3366,26 @@ describe('registrationController - invite consumption', () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('leak@example.com');
   });
 
+  it('preserves the generic reset response when the ban store is unavailable', async () => {
+    const {
+      PasswordResetBanLookupError,
+      PASSWORD_RESET_REQUEST_MESSAGE,
+    } = require('@librechat/api');
+    requestPasswordReset.mockRejectedValue(
+      new PasswordResetBanLookupError(new Error('database unavailable')),
+    );
+    const res = buildRes();
+
+    await resetPasswordRequestController({ body: { email: 'known@example.com' } }, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+    expect(logger.error).toHaveBeenCalledWith(
+      '[resetPasswordRequestController] Failed to check account ban',
+      { type: 'Error' },
+    );
+  });
+
   it('never forwards the creation signal to the client', async () => {
     registerUser.mockResolvedValue({ status: 200, message: 'ok', userCreated: true });
     const res = buildRes();
@@ -3368,7 +3478,10 @@ describe('resetPasswordController', () => {
     expect(awaitAuthUserDocEviction).not.toHaveBeenCalled();
     expect(updateUser).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith({ message: 'Invalid or expired password reset token' });
+    expect(res.json).toHaveBeenCalledWith({
+      code: 'INVALID_RESET_TOKEN',
+      message: 'Invalid or expired password reset token',
+    });
   });
 
   it.each([
