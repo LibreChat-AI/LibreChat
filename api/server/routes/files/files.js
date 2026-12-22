@@ -13,6 +13,7 @@ const {
   checkTrashedCodeOutput,
   sendFileList,
   sendFileCatalog,
+  getDownloadFileMetadata,
   sanitizeAzureFiles,
   refreshS3FileUrls,
   handleFilesUsageRequest,
@@ -530,47 +531,6 @@ const getDirectDownloadURL = async ({
     customFilename,
     contentType: file.type || 'application/octet-stream',
   });
-};
-
-// Security allowlist: excludes internal ids, owner/tenant identifiers, and extracted text.
-// `filepath` stays included because cached TFile records need it for previews/deletes.
-const DOWNLOAD_METADATA_FIELDS = [
-  'conversationId',
-  'message',
-  'file_id',
-  'temp_file_id',
-  'bytes',
-  'model',
-  'embedded',
-  'filename',
-  'filepath',
-  'storageKey',
-  'storageRegion',
-  'object',
-  'type',
-  'usage',
-  'context',
-  'source',
-  'filterSource',
-  'width',
-  'height',
-  'expiresAt',
-  'preview',
-  'textFormat',
-  'status',
-  'previewError',
-  'createdAt',
-  'updatedAt',
-];
-
-const getDownloadFileMetadata = (file) => {
-  const rawFile = typeof file.toObject === 'function' ? file.toObject() : file;
-  return DOWNLOAD_METADATA_FIELDS.reduce((metadata, field) => {
-    if (rawFile[field] !== undefined) {
-      metadata[field] = rawFile[field];
-    }
-    return metadata;
-  }, {});
 };
 
 const downloadArchive = createArchiveDownloadHandler({

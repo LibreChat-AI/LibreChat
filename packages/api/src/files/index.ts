@@ -6,6 +6,7 @@ export * from './code';
 export * from './citations';
 export * from './context';
 export * from './deletion';
+export * from './download';
 export * from './finalize';
 export * from './storage';
 export * from './operations';
