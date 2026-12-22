@@ -1485,6 +1485,43 @@ describe('isOAuthUrlAllowed', () => {
   });
 });
 
+describe('wildcard entries that carry a scheme', () => {
+  beforeEach(() => {
+    mockedLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never);
+  });
+
+  const allowed = ['wss://*.example.com:8443'];
+
+  it('covers the bare domain and any subdomain on that scheme and port', async () => {
+    for (const host of ['example.com', 'api.example.com', 'deep.api.example.com']) {
+      expect(await isMCPDomainAllowed({ url: `wss://${host}:8443/mcp` }, allowed)).toBe(true);
+    }
+  });
+
+  it.each([
+    'ws://api.example.com:8443',
+    'https://api.example.com:8443',
+    'wss://api.example.com:9443',
+    'wss://api.example.com',
+    'wss://evilexample.com:8443',
+    'wss://example.com.evil.com:8443',
+    'wss://api.example.com@evil.com:8443',
+  ])('refuses %s', async (url) => {
+    expect(await isMCPDomainAllowed({ url }, allowed)).toBe(false);
+  });
+
+  it.each([
+    ['https://*.', 'https://evil.com.'],
+    ['*.', 'https://evil.com.'],
+    ['https://www.*.example.com', 'https://api.example.com'],
+    ['https://*.example.com@evil.com', 'https://api.evil.com'],
+    ['*.example.com@evil.com', 'https://api.evil.com'],
+  ])('does not read %s as covering %s', async (entry, url) => {
+    expect(await isActionDomainAllowed(url, [entry])).toBe(false);
+    expect(isOAuthUrlAllowed(url, [entry])).toBe(false);
+  });
+});
+
 describe('validateEndpointURL', () => {
   afterEach(() => {
     jest.clearAllMocks();

@@ -261,8 +261,8 @@ function parseDomainSpec(domain: string): ParsedDomainSpec | null {
       protocol: hasProtocol ? (url.protocol as SupportedProtocol) : null,
       port: port ? normalizePort(port) : null,
       explicitPort: port != null,
-      // From the parsed hostname, so `https://*.example.com` keeps its wildcard
-      isWildcard: url.hostname.startsWith('*.'),
+      /** From the parsed hostname, past any scheme. A bare `*.` names no domain to sit under. */
+      isWildcard: /^\*\.[^.]/.test(url.hostname),
     };
   } catch {
     return null;
