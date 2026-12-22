@@ -66,9 +66,11 @@ function unavailable() {
  * refresh can save rotations without touching the worker's request or response. */
 async function load(store: Request['sessionStore'], sessionID: string, user: OpenIDUser) {
   const data = await new Promise<SessionData>((resolve, reject) =>
-    store.get(sessionID, (error, value) =>
-      error || !value ? reject(unavailable()) : resolve(value),
-    ),
+    store.get(sessionID, (error, value) => {
+      if (error) return reject(error);
+      if (!value) return reject(unavailable());
+      resolve(value);
+    }),
   );
   const owner = { sessionID, sessionStore: store } as Request & OpenIDRequest;
   store.createSession(owner, data);

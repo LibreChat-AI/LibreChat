@@ -32,6 +32,8 @@ import {
 import { getUploadExtractedTextPlan, UPLOAD_EXTRACTED_TEXT_PLANS } from '~/protection/files';
 import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
 import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
+import { isRetryableOboExchangeError } from '~/mcp/oauth/obo';
+import { MCPAuthenticationRefreshError } from '~/mcp/errors';
 import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -153,8 +155,21 @@ function getTargetHeaders(
   }
 }
 
-/** Whether any model endpoint forwards the user's OpenID access token, before the turn is read. */
-function anyForwardsOpenIDAccessToken(endpoints: Endpoints): boolean {
+/** Browser requests already carry the ID token. A queued request must load it even
+ * when the model forwards only the ID token. The header resolver checks its expiry. */
+function needsSession(headers: Record<string, string> | undefined, queued: boolean): boolean {
+  return (
+    needsOpenIDAccessToken(headers) ||
+    (queued &&
+      Object.values(headers ?? {}).some(
+        (value) =>
+          typeof value === 'string' &&
+          extractEnvVariable(value)?.includes('{{LIBRECHAT_OPENID_ID_TOKEN}}'),
+      ))
+  );
+}
+
+function anyForwardsOpenIDToken(endpoints: Endpoints, queued: boolean): boolean {
   return [
     endpoints.all?.headers,
     endpoints.openAI?.headers,
@@ -164,7 +179,7 @@ function anyForwardsOpenIDAccessToken(endpoints: Endpoints): boolean {
       (group) => group?.additionalHeaders,
     ),
     ...(endpoints.custom ?? []).map((config) => config.headers),
-  ].some((headers) => needsOpenIDAccessToken(headers));
+  ].some((headers) => needsSession(headers, queued));
 }
 
 /**
@@ -263,7 +278,7 @@ async function getTurnTargets(
  * access token only once the turn is running. The session reuses its live token or refreshes it
  * through the IdP, as for MCP bearer headers; when it cannot, the request ends with a 401 before
  * the turn starts, so the client refreshes its session and retries. A queued turn has a separate source
- * bound at admission. Consult it only for models that forward the access token. MCP looks up
+ * bound at admission. Consult it only for models that forward OpenID tokens. MCP looks up
  * the live session again when each tool runs.
  */
 export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
@@ -281,7 +296,7 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
     /** A still-valid ID bearer can outlive the session that supplies OBO's access token.
      * Live sessions already refresh at tool invocation, so skip the catalog in that case. */
     const lapsed = !queued && req.session != null && !req.session.openidTokens;
-    const forwards = endpoints != null && anyForwardsOpenIDAccessToken(endpoints);
+    const forwards = endpoints != null && anyForwardsOpenIDToken(endpoints, !!queued);
     if (!lapsed && !forwards) {
       return next();
     }
@@ -299,7 +314,7 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
     if (
       !turn.obo &&
       (!needsHeader ||
-        !turn.targets.some((target) => needsOpenIDAccessToken(getTargetHeaders(endpoints, target))))
+        !turn.targets.some((target) => needsSession(getTargetHeaders(endpoints, target), !!queued)))
     ) {
       return next();
     }
@@ -320,13 +335,20 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
         '[refreshOpenIDToken] OpenID session refresh failed before the model request',
         getSafeErrorMetadata(error),
       );
+      if (queued && isRetryableOboExchangeError(error)) {
+        return next(new MCPAuthenticationRefreshError(error));
+      }
       const reauthError = new OpenIDReauthRequiredError(REAUTH_MESSAGE);
       reauthError.cause = error;
       return next(reauthError);
     }
 
     if (queued && tokens?.access_token) {
-      user.federatedTokens = { access_token: tokens.access_token, expires_at: tokens.expires_at };
+      user.federatedTokens = {
+        access_token: tokens.access_token,
+        id_token: tokens.id_token,
+        expires_at: tokens.expires_at,
+      };
     } else if (tokens?.access_token) {
       user.federatedTokens = {
         access_token: tokens.access_token,

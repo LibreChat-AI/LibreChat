@@ -189,3 +189,16 @@ it('rejects a browser session revoked by a credential change before dispatch', a
   const provide = await dispatch(store, account);
   await expect(provide()).rejects.toThrow('Queued OpenID session is no longer available');
 });
+
+it('keeps a session store timeout retryable and reads the session on the next attempt', async () => {
+  const store = new session.MemoryStore();
+  save(store, tokens);
+  const provide = await dispatch(store);
+  jest.spyOn(store, 'get').mockImplementationOnce((_id, callback) => {
+    callback(Object.assign(new Error('Store read failed'), { code: 'ETIMEDOUT' }));
+  });
+  await expect(
+    resolveOboToken(user as IUser, { scopes: 'read' }, jest.fn(), provide),
+  ).rejects.toMatchObject({ reason: 'session_refresh_failed', retryable: true });
+  await expect(provide()).resolves.toMatchObject({ access_token: tokens.accessToken });
+});

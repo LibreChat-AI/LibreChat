@@ -130,24 +130,34 @@ describe('createOpenIDTokenRefresh', () => {
     delete process.env.GATEWAY_AUTHORIZATION;
   });
 
-  it('supplies a queued model header while MCP keeps its live session provider', async () => {
-    const { run } = setup(async () => null);
-    const user = makeUser({});
-    const req = makeReq({ user, authStrategy: 'jwt' });
-    captureChatTurnOrigin(req, {
-      triggered: true,
-      body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
-    });
-    let current = FRESH;
-    bindUpstreamTokens(req, user.id, async () => current);
-    await expect(run(req)).resolves.toBeUndefined();
-    expect(resolveHeaders({ headers: BEARER, user })).toEqual({
-      Authorization: 'Bearer fresh-access-token',
-    });
-    expect(user.federatedTokens?.refresh_token).toBeUndefined();
-    current = { access_token: 'rotated', expires_at: now() + 600 };
-    await expect(readUpstreamTokens(req, user)?.()).resolves.toEqual(current);
-  });
+  it.each([true, false])(
+    'supplies queued ID headers with an access header set to %s',
+    async (access) => {
+      const { run } = setup(async () => null);
+      const user = makeUser({});
+      const headers = { ...(access && BEARER), 'X-ID': '{{LIBRECHAT_OPENID_ID_TOKEN}}' };
+      const endpoints = { custom: [custom('gateway', headers)] } as Endpoints;
+      const req = makeReq({ user, endpoints, authStrategy: 'jwt' });
+      captureChatTurnOrigin(req, {
+        triggered: true,
+        body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
+      });
+      const id =
+        'header.' +
+        Buffer.from(JSON.stringify({ exp: now() + 600 })).toString('base64url') +
+        '.signature';
+      let current: OIDCTokens = { ...FRESH, id_token: id };
+      bindUpstreamTokens(req, user.id, async () => current);
+      await expect(run(req)).resolves.toBeUndefined();
+      expect(resolveHeaders({ headers, user })).toEqual({
+        ...(access && { Authorization: 'Bearer fresh-access-token' }),
+        'X-ID': id,
+      });
+      expect(user.federatedTokens?.refresh_token).toBeUndefined();
+      current = { access_token: 'rotated', expires_at: now() + 600 };
+      await expect(readUpstreamTokens(req, user)?.()).resolves.toEqual(current);
+    },
+  );
 
   it('asks the browser to refresh before accepting an OBO turn after the session lapses', async () => {
     const { run } = setup(async () => null);
