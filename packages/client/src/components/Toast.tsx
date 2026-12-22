@@ -258,7 +258,7 @@ function ToastCard({
       data-hidden={hidden}
       style={style}
     >
-      <div className="alert-root border-border-light bg-surface-popover text-text-primary rounded-theme-popover overflow-hidden border">
+      <div className="alert-root border-border-medium bg-surface-popover text-text-primary rounded-theme-popover overflow-hidden border">
         <ToastBody toast={toast} onMeasure={onMeasure} />
       </div>
     </RadixToast.Root>
