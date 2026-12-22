@@ -1,6 +1,6 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { RetentionMode } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TConversation } from 'librechat-data-provider';
@@ -8,9 +8,12 @@ import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettin
 import BookmarkMenu from '../BookmarkMenu';
 import store from '~/store';
 
+const mockMutate = jest.fn();
+let mockBookmarks: { tag: string }[] = [];
+
 jest.mock('~/data-provider', () => ({
-  useConversationTagsQuery: () => ({ data: [] }),
-  useTagConversationMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useConversationTagsQuery: () => ({ data: mockBookmarks }),
+  useTagConversationMutation: () => ({ mutate: mockMutate, isLoading: false }),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -21,8 +24,21 @@ jest.mock('~/hooks', () => ({
 jest.mock('@librechat/client', () => {
   const ReactActual = jest.requireActual<typeof import('react')>('react');
   return {
-    DropdownPopup: ({ trigger }: { trigger: React.ReactNode }) =>
-      ReactActual.createElement('div', null, trigger),
+    DropdownPopup: ({
+      trigger,
+      items,
+    }: {
+      trigger: React.ReactNode;
+      items: { id: string; label: string; onClick: () => void }[];
+    }) =>
+      ReactActual.createElement(
+        'div',
+        null,
+        trigger,
+        items.map(({ id, label, onClick }) =>
+          ReactActual.createElement('button', { key: id, onClick }, label),
+        ),
+      ),
     TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
     Spinner: () => null,
     useToastContext: () => ({ showToast: jest.fn() }),
@@ -73,6 +89,16 @@ function renderMenu({
 describe('BookmarkMenu', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockBookmarks = [];
+  });
+
+  it("keeps the chat's bookmarks when the bookmark list has not loaded", () => {
+    mockBookmarks = [{ tag: 'travel' }];
+    renderMenu({ conversation: { conversationId: 'convo-1', tags: ['work'] } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'travel' }));
+
+    expect(mockMutate).toHaveBeenCalledWith({ tags: ['work', 'travel'], tag: 'travel' });
   });
 
   it('shows bookmark controls for a permanent conversation', () => {
