@@ -96,9 +96,7 @@ it('sanitizes URL attributes and CSS in the complete DOM snapshot', () => {
                 style: `background:url('/image.png?token=${secret}')`,
                 srcdoc: secret,
               },
-              childNodes: [
-                { type: 3, id: 3, isStyle: true, textContent: `a { background: url('${url}') }` },
-              ],
+              childNodes: [{ type: 3, id: 3, textContent: `a { background: url('${url}') }` }],
             },
           ],
         },
@@ -126,12 +124,33 @@ it('sanitizes newly inserted nodes and attribute mutations', () => {
         ],
         removes: [],
         texts: [],
-        attributes: [{ id: 3, attributes: { href: url, src: null } }],
+        attributes: [
+          { id: 3, attributes: { href: url, src: null } },
+          { id: 4, attributes: { rr_src: `/frame?token=${secret}` } },
+        ],
       },
     },
     '/c/new',
   );
   expect(JSON.stringify(event)).not.toContain(secret);
+  expect(event).toMatchObject({
+    data: { attributes: [{ id: 3 }, { attributes: { rr_src: '/frame' } }] },
+  });
+});
+
+it('sanitizes the CSS of constructed stylesheets', () => {
+  const rule = `a { background: url('${url}') }`;
+  const styles = [{ styleId: 1, rules: [{ rule, index: 0 }] }];
+  const changes: Extract<Parameters<typeof sanitizeReplayEvent>[0], { type: 3 }>['data'][] = [
+    { source: 8, styleId: 1, replace: rule },
+    { source: 8, styleId: 1, replaceSync: rule },
+    { source: 15, id: 1, styleIds: [1], styles },
+  ];
+  for (const data of changes) {
+    const event = JSON.stringify(sanitizeReplayEvent({ type: 3, timestamp: 1, data }, '/c/new'));
+    expect(event).not.toContain(secret);
+    expect(event).toContain('https://librechat.example/c/new');
+  }
 });
 
 it("removes the id of an artifact's public link from addresses", () => {
