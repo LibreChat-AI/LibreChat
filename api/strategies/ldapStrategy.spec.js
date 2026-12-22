@@ -13,7 +13,7 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   checkStoredAccountBan: jest.requireActual('@librechat/api').checkStoredAccountBan,
   findLdapUser: jest.requireActual('@librechat/api').findLdapUser,
-  resolveLdapId: jest.requireActual('@librechat/api').resolveLdapId,
+  createLdapVerify: jest.requireActual('@librechat/api').createLdapVerify,
   provisionLdapUser: jest.requireActual('@librechat/api').provisionLdapUser,
   isEnabled: jest.fn(() => false),
   isEmailDomainAllowed: jest.fn(() => true),

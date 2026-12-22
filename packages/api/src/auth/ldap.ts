@@ -34,6 +34,28 @@ export function resolveLdapId(entry: Record<string, unknown>, configured?: strin
   return null;
 }
 
+type LdapDone = (error: unknown, user?: unknown, info?: { message: string }) => void;
+
+/**
+ * Builds the LDAP verify callback: `login` runs only for a directory entry with a usable account
+ * id, and any other sign-in is refused before a lookup.
+ */
+export function createLdapVerify<T extends Record<string, unknown>>(
+  login: (entry: T, ldapId: string, done: LdapDone) => Promise<void>,
+  configured?: string,
+) {
+  return async (entry: T | null | undefined, done: LdapDone): Promise<void> => {
+    if (!entry) {
+      return done(null, false, { message: 'Invalid credentials' });
+    }
+    const ldapId = resolveLdapId(entry, configured);
+    if (!ldapId) {
+      return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+    }
+    return login(entry, ldapId, done);
+  };
+}
+
 /**
  * Finds the account an LDAP login continues as; one owned by another provider fails the login, and
  * so does an empty id, without a lookup.
