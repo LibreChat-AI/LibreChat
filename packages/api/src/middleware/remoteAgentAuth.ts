@@ -5,6 +5,7 @@ import type { RequestHandler, Request, Response, NextFunction } from 'express';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { JwtPayload } from 'jsonwebtoken';
 import type { GetAppConfigOptions } from '../app/service';
+import type { RemoteFileDownloader } from '~/storage/url';
 import type { RecordAuditEntry } from '~/admin/audit';
 import type { ServerRequest } from '~/types/http';
 import type { ContextRequest } from './tenant';
@@ -21,7 +22,12 @@ import {
   normalizeOpenIdIssuer,
   confirmOpenIdEmailBinding,
 } from '../auth/openid';
-import { clearOidcAccessTokenCache, extractBearerToken, verifyOidcAccessToken } from '../auth/oidc';
+import {
+  extractBearerToken,
+  createOidcDownloader,
+  verifyOidcAccessToken,
+  clearOidcAccessTokenCache,
+} from '../auth/oidc';
 import { tenantContextMiddleware } from './tenant';
 
 export interface RemoteAgentAuthDeps {
@@ -33,6 +39,8 @@ export interface RemoteAgentAuthDeps {
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   /** Records role changes made by OpenID role sync; fail-open. */
   recordAuditEntry?: RecordAuditEntry;
+  /** Fetches an issuer's documents. */
+  downloader?: RemoteFileDownloader;
 }
 
 type OidcConfig = NonNullable<
@@ -75,8 +83,10 @@ function verifyRemoteOidcAccessToken(
   token: string,
   oidcConfig: EnabledOidcConfig,
   config: AppConfig,
+  downloader: RemoteFileDownloader,
 ): Promise<JwtPayload> {
   return verifyOidcAccessToken(token, oidcConfig, {
+    downloader,
     useOpenIdJwksEnv: true,
     // `config.config` is librechat.yaml itself, without the stored overrides merged over it.
     operator: config.config?.endpoints?.agents?.remoteApi?.auth?.oidc,
@@ -211,6 +221,7 @@ async function enforceOidcTenantPolicy(
   user: IUser,
   initialOptions: GetAppConfigOptions,
   getAppConfig: RemoteAgentAuthDeps['getAppConfig'],
+  downloader: RemoteFileDownloader,
 ): Promise<boolean> {
   if (isResolvedUserConfigScope(initialOptions, user)) return true;
 
@@ -222,7 +233,7 @@ async function enforceOidcTenantPolicy(
   }
 
   try {
-    const payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config);
+    const payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config, downloader);
     if (hasRequiredScopes(oidcConfig.scope, payload)) return true;
     logger.warn(
       `[remoteAgentAuth] Token missing resolved tenant required scope: ${oidcConfig.scope}`,
@@ -402,6 +413,7 @@ export function createRemoteAgentAuth({
   isPrincipalActive,
   getAppConfig,
   recordAuditEntry,
+  downloader = createOidcDownloader(),
 }: RemoteAgentAuthDeps): RequestHandler {
   /**
    * Annotated as `express.Request` (and helpers below take the same type)
@@ -454,7 +466,7 @@ export function createRemoteAgentAuth({
       let payload: JwtPayload;
 
       try {
-        payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config);
+        payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config, downloader);
         if (!hasRequiredScopes(oidcConfig.scope, payload)) {
           logger.warn(`[remoteAgentAuth] Token missing required scope: ${oidcConfig.scope}`);
           res.status(401).json({ error: 'Unauthorized' });
@@ -499,6 +511,7 @@ export function createRemoteAgentAuth({
           userResolution.user,
           initialConfigOptions,
           getAppConfig,
+          downloader,
         ))
       ) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -525,6 +538,7 @@ export function createRemoteAgentAuth({
           userResolution.user,
           initialConfigOptions,
           getAppConfig,
+          downloader,
         ))
       ) {
         res.status(401).json({ error: 'Unauthorized' });

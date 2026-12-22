@@ -5,9 +5,10 @@ import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { JwtPayload } from 'jsonwebtoken';
 import type { GetAppConfigOptions } from '../app/service';
 import type { OidcAccessTokenConfig } from '../auth/oidc';
+import type { RemoteFileDownloader } from '~/storage/url';
 import type { ServerRequest } from '~/types/http';
 import type { ContextRequest } from './tenant';
-import { extractBearerToken, verifyOidcAccessToken } from '../auth/oidc';
+import { createOidcDownloader, extractBearerToken, verifyOidcAccessToken } from '../auth/oidc';
 import { tenantContextMiddleware } from './tenant';
 
 export interface AgentManagementAuthDeps {
@@ -15,6 +16,8 @@ export interface AgentManagementAuthDeps {
   isPrincipalActive: (userId: string) => Promise<boolean>;
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   verifyAccessToken?: (token: string, config: OidcAccessTokenConfig) => Promise<JwtPayload>;
+  /** Fetches an issuer's documents. */
+  downloader?: RemoteFileDownloader;
 }
 
 type ManagementApi = NonNullable<TAgentsEndpoint['managementApi']>;
@@ -146,6 +149,7 @@ export function createAgentManagementAuth(
   deps: AgentManagementAuthDeps,
   { requireConversationRead = false }: { requireConversationRead?: boolean } = {},
 ): RequestHandler {
+  const downloader = deps.downloader ?? createOidcDownloader();
   const handler = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const config = await deps.getAppConfig({ baseOnly: true });
@@ -166,6 +170,7 @@ export function createAgentManagementAuth(
         // Only librechat.yaml sets `managementApi`, so these are the operator's own settings.
         payload = await (deps.verifyAccessToken ?? verifyOidcAccessToken)(token, enabledAuth.oidc, {
           operator: enabledAuth.oidc,
+          downloader,
         });
       } catch {
         logger.warn('[agentManagementAuth] M2M token verification failed');

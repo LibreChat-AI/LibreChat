@@ -153,6 +153,8 @@
   "com_marketplace_version_n": "v{{0}}",
   "com_marketplace_versions": "Versions",
   "com_ui_account_usage": "Account usage",
+  "com_ui_action_address_not_allowed": "This address cannot be used. The server and its OAuth URLs must have public addresses. An administrator can allow a private host and port in actions.allowedAddresses in librechat.yaml.",
+  "com_ui_action_domain_not_allowed": "This domain cannot be used. The server and its OAuth URLs must be on the list of allowed domains. Contact your administrator.",
   "com_ui_allow_sharing": "Allow sharing",
   "com_ui_admin_sharing_lookup_required": "A sharing scope can't be on while the directory lookup it needs is off. Reload this role and try again.",
   "com_ui_agent_actions": "Agent actions",

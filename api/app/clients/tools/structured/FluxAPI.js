@@ -6,6 +6,7 @@ const {
   applyAxiosProxyConfig,
   createMinimalRetentionRequest,
   formatToolError,
+  readFluxImage,
   resolveFluxResultRequest,
   createImageToolArtifact,
   saveDirectGeneratedImage,
@@ -316,7 +317,9 @@ class FluxAPI extends Tool {
 
     if (this.isAgent) {
       try {
-        const artifact = await createImageToolArtifact(await this.readRemoteFileBuffer(imageUrl));
+        const artifact = await createImageToolArtifact(
+          await readFluxImage(this.readRemoteFileBuffer, imageUrl, this.baseUrl),
+        );
 
         const response = [
           {
@@ -517,7 +520,9 @@ class FluxAPI extends Tool {
 
     if (this.isAgent) {
       try {
-        const artifact = await createImageToolArtifact(await this.readRemoteFileBuffer(imageUrl));
+        const artifact = await createImageToolArtifact(
+          await readFluxImage(this.readRemoteFileBuffer, imageUrl, this.baseUrl),
+        );
 
         const response = [
           {

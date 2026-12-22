@@ -166,7 +166,10 @@ describe('getMachineClientId', () => {
         tokenUse: 'access',
         requiredScopes: ['agents-api/manage'],
       },
-      { operator: expect.objectContaining({ issuer: 'https://issuer.example.com' }) },
+      {
+        downloader: expect.anything(),
+        operator: expect.objectContaining({ issuer: 'https://issuer.example.com' }),
+      },
     );
     expect(next).toHaveBeenCalledTimes(1);
   });
@@ -224,7 +227,10 @@ describe('createAgentManagementAuth', () => {
         issuer: 'https://issuer.example.com',
         audience: 'https://agents.example.com',
       },
-      { operator: expect.objectContaining({ issuer: 'https://issuer.example.com' }) },
+      {
+        downloader: expect.anything(),
+        operator: expect.objectContaining({ issuer: 'https://issuer.example.com' }),
+      },
     );
     expect(deps.findUser).toHaveBeenCalledWith({ _id: USER_ID, tenantId: TENANT_ID });
     expect(lookupTenant).toBe(TENANT_ID);

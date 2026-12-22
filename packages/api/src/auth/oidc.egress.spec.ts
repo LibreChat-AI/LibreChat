@@ -6,11 +6,12 @@ import { generateKeyPairSync } from 'node:crypto';
 import type { Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { OidcAccessTokenOptions } from './oidc';
-import { clearOidcAccessTokenCache, verifyOidcAccessToken } from './oidc';
+import { clearOidcAccessTokenCache, createOidcDownloader, verifyOidcAccessToken } from './oidc';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const keys = [{ ...publicKey.export({ format: 'jwk' }), alg: 'RS256', kid: 'key', use: 'sig' }];
 const audience = 'agents';
+const downloader = createOidcDownloader();
 
 type LookupCallback = (error: Error | null, addresses: dns.LookupAddress[]) => void;
 type Host = { origin: string; paths: string[]; server: Server };
@@ -59,7 +60,7 @@ describe('OIDC destinations', () => {
     }
   });
 
-  function verify(options: OidcAccessTokenOptions = {}, jwksUri?: string) {
+  function verify(options: Partial<OidcAccessTokenOptions> = {}, jwksUri?: string) {
     const token = jwt.sign({ sub: 'client' }, privateKey, {
       audience,
       keyid: 'key',
@@ -67,7 +68,11 @@ describe('OIDC destinations', () => {
       algorithm: 'RS256',
       issuer: issuer.origin,
     });
-    return verifyOidcAccessToken(token, { issuer: issuer.origin, audience, jwksUri }, options);
+    return verifyOidcAccessToken(
+      token,
+      { issuer: issuer.origin, audience, jwksUri },
+      { downloader, ...options },
+    );
   }
 
   it('reaches a private issuer that librechat.yaml names', async () => {
@@ -132,9 +137,11 @@ describe('OIDC destinations', () => {
     issuer.server.on('connection', connected);
     const token = jwt.sign({ sub: 'client' }, privateKey, { algorithm: 'RS256', keyid: 'key' });
     const config = { issuer: `https://idp.example.com:${port}`, audience };
-    await expect(verifyOidcAccessToken(token, config)).rejects.toThrow();
+    await expect(verifyOidcAccessToken(token, config, { downloader })).rejects.toThrow();
     const jwksUri = `https://idp.example.com:${port}/jwks`;
-    await expect(verifyOidcAccessToken(token, { ...config, jwksUri })).rejects.toThrow();
+    await expect(
+      verifyOidcAccessToken(token, { ...config, jwksUri }, { downloader }),
+    ).rejects.toThrow();
     expect(lookup).toHaveBeenCalled();
     expect(connected).not.toHaveBeenCalled();
   });
@@ -148,9 +155,11 @@ describe('OIDC destinations', () => {
     process.env.PROXY = issuer.origin;
     const token = jwt.sign({ sub: 'client' }, privateKey, { algorithm: 'RS256', keyid: 'key' });
     const config = { issuer: 'https://idp.invalid', audience };
-    await expect(verifyOidcAccessToken(token, config)).rejects.toThrow();
+    await expect(verifyOidcAccessToken(token, config, { downloader })).rejects.toThrow();
     expect(targets).toEqual([]);
-    await expect(verifyOidcAccessToken(token, config, { operator: config })).rejects.toThrow();
+    await expect(
+      verifyOidcAccessToken(token, config, { downloader, operator: config }),
+    ).rejects.toThrow();
     expect(targets).toEqual(['idp.invalid:443']);
   });
 });

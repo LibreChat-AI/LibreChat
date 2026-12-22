@@ -1,3 +1,6 @@
+import type { RemoteFileDownloader } from '~/storage/url';
+import { trustOrigin } from '~/storage/url';
+
 export interface FluxResultRequest {
   url: string;
   params?: { id: string };
@@ -47,4 +50,16 @@ export function resolveFluxResultRequest(
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Downloads a generated image. `FLUX_API_BASE_URL` names the operator's own host, so an image on
+ * that origin may be on a private network; an image anywhere else must have a public address.
+ */
+export function readFluxImage(
+  read: RemoteFileDownloader['readRemoteFileBuffer'],
+  imageUrl: string,
+  baseUrl: string,
+): Promise<Buffer> {
+  return read(imageUrl, { resolveDispatcher: trustOrigin(baseUrl) });
 }

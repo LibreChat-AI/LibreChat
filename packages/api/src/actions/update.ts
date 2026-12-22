@@ -255,7 +255,7 @@ export async function planActionSaveForRequest(
 
   const refusal = await refuseSavedOrigin(target?.origin ?? domain, config);
   if (refusal) {
-    res.status(400).json({ message: refusal });
+    res.status(400).json(refusal);
     return null;
   }
 

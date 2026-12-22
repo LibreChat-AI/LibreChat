@@ -137,6 +137,7 @@ describe('POST /actions/:agent_id instructionsPrompt presentation', () => {
     expect(hidden.body.message).not.toContain('10.20.30.40');
     expect(unknown.status).toBe(400);
     expect(unknown.body).toEqual(hidden.body);
+    expect(hidden.body.code).toBe('ACTION_ADDRESS_NOT_ALLOWED');
     expect(db.updateAgent).not.toHaveBeenCalled();
   });
 

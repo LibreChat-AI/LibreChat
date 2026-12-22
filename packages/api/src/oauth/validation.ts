@@ -1,8 +1,8 @@
 import { AuthTypeEnum } from 'librechat-data-provider';
-
-import type { ActionPolicyConfig } from '~/actions/save';
-import { DOMAIN_REFUSED, refuseSavedOrigin } from '~/actions/save';
+import type { Response } from 'express';
+import type { ActionPolicyConfig, ActionRefusal } from '~/actions/save';
 import { actionOriginWithPort } from '~/actions/domains';
+import { refuseSavedOrigin } from '~/actions/save';
 import { isActionDomainAllowed } from '~/auth';
 
 type ActionOAuthEndpointField = 'authorization_url' | 'client_url';
@@ -15,8 +15,23 @@ interface ActionOAuthAuthMetadata {
 
 const NOT_ALLOWED = 'endpoint URL is not allowed.';
 
-function invalidActionOAuth(fieldName: ActionOAuthEndpointField, message: string): never {
-  throw new Error(`Invalid action OAuth ${fieldName}: ${message}`);
+class ActionOAuthError extends Error {
+  constructor(
+    fieldName: ActionOAuthEndpointField,
+    message: string,
+    readonly code?: ActionRefusal['code'],
+  ) {
+    super(`Invalid action OAuth ${fieldName}: ${message}`);
+    this.name = 'ActionOAuthError';
+  }
+}
+
+function invalidActionOAuth(
+  fieldName: ActionOAuthEndpointField,
+  message: string,
+  code?: ActionRefusal['code'],
+): never {
+  throw new ActionOAuthError(fieldName, message, code);
 }
 
 /**
@@ -67,7 +82,25 @@ export async function validateSavedActionOAuth(
   if (!auth || auth.type !== AuthTypeEnum.OAuth) return;
   for (const fieldName of ['authorization_url', 'client_url'] as const) {
     const refusal = await refuseSavedOrigin(parseOAuthOrigin(auth[fieldName], fieldName), config);
-    if (refusal) invalidActionOAuth(fieldName, refusal === DOMAIN_REFUSED ? NOT_ALLOWED : refusal);
+    if (!refusal) continue;
+    const blocked = refusal.code === 'ACTION_ADDRESS_NOT_ALLOWED';
+    invalidActionOAuth(fieldName, blocked ? refusal.message : NOT_ALLOWED, refusal.code);
+  }
+}
+
+/** Answers a save whose OAuth endpoints cannot be used; false means the response was sent. */
+export async function checkActionOAuthForRequest(
+  auth: ActionOAuthAuthMetadata | null | undefined,
+  config: ActionPolicyConfig | undefined,
+  res: Response,
+): Promise<boolean> {
+  try {
+    await validateSavedActionOAuth(auth, config);
+    return true;
+  } catch (error) {
+    if (!(error instanceof ActionOAuthError)) throw error;
+    res.status(400).json({ code: error.code, message: error.message });
+    return false;
   }
 }
 

@@ -8,7 +8,7 @@ import type { Server, ServerResponse } from 'http';
 import type { Request, Response } from 'express';
 import type { JwtPayload } from 'jsonwebtoken';
 import type { AddressInfo } from 'net';
-import { clearOidcAccessTokenCache, verifyOidcAccessToken } from './oidc';
+import { clearOidcAccessTokenCache, createOidcDownloader, verifyOidcAccessToken } from './oidc';
 import { createAgentManagementAuth } from '../middleware/management';
 
 const CLIENT_ID = 'cognito-machine-client';
@@ -129,7 +129,7 @@ it('verifies a Cognito-shaped access token through discovery and JWKS', async ()
     verifyOidcAccessToken(
       signAccessToken(),
       { issuer, tokenUse: 'access', requiredScopes: [REQUIRED_SCOPE] },
-      { operator: { issuer } },
+      { downloader: createOidcDownloader(), operator: { issuer } },
     ),
   ).resolves.toMatchObject({
     sub: CLIENT_ID,
@@ -149,7 +149,7 @@ it.each([
     verifyOidcAccessToken(
       signAccessToken(overrides),
       { issuer, tokenUse: 'access', requiredScopes: [REQUIRED_SCOPE] },
-      { operator: { issuer } },
+      { downloader: createOidcDownloader(), operator: { issuer } },
     ),
   ).rejects.toThrow();
 });

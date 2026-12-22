@@ -330,7 +330,9 @@ describe('image tools - agent mode ToolMessage format', () => {
         await jest.runAllTimersAsync();
         const result = await invokePromise;
 
-        expect(readRemoteFileBuffer).toHaveBeenCalledWith('https://example.com/image.png');
+        expect(readRemoteFileBuffer).toHaveBeenCalledWith('https://example.com/image.png', {
+          resolveDispatcher: expect.any(Function),
+        });
         expect(result.artifact?.content?.[0]?.type).toBe(ContentTypes.IMAGE_URL);
         expect(axios.get).toHaveBeenCalledWith(
           pollingUrl,

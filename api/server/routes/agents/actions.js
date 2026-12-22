@@ -7,7 +7,7 @@ const {
   planActionSaveForRequest,
   deleteActionForRequest,
   legacyActionDomainEncode,
-  validateSavedActionOAuth,
+  checkActionOAuthForRequest,
   ACTION_CREDENTIAL_REFRESH_MESSAGE,
   buildActionOAuthTokenDeleteQueries,
   blockFilteredActionProjection,
@@ -185,11 +185,7 @@ router.post(
         });
       }
 
-      try {
-        await validateSavedActionOAuth(plannedUpdate.metadata.auth, appConfig);
-      } catch (error) {
-        return res.status(400).json({ message: error.message });
-      }
+      if (!(await checkActionOAuthForRequest(plannedUpdate.metadata.auth, appConfig, res))) return;
 
       // Force version update since actions are changing
       const updatedAgent = await db.updateAgent(

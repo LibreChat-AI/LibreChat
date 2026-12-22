@@ -31,6 +31,7 @@ import type { Spec } from './ActionsTable';
 import { ActionsTable, ActionsTableSkeleton, columns } from './ActionsTable';
 import ActionCallback from '~/components/SidePanel/Agents/ActionCallback';
 import { useUpdateAgentAction } from '~/data-provider';
+import { getActionErrorMessage } from './errors';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -122,7 +123,7 @@ export default function ActionsInput({
     },
     onError(error) {
       showToast({
-        message: (error as Error).message || localize('com_ui_update_action_error'),
+        message: getActionErrorMessage(error, localize),
         status: 'error',
       });
     },

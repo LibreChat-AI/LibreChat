@@ -69,15 +69,13 @@ const finishNewSocialUser = async (newUserId, avatarUrl, appConfig) => {
   const isLocal = fileStrategy === FileSources.local;
 
   if (avatarUrl && !isLocal) {
-    const avatar = await importSocialAvatar({
+    await importSocialAvatar({
       avatarUrl,
       resizeAvatar,
       userId: newUserId,
       processAvatar: (params) => getStrategyFunctions(fileStrategy).processAvatar(params),
+      save: (avatar) => updateUser(newUserId, { avatar }),
     });
-    if (avatar) {
-      await updateUser(newUserId, { avatar });
-    }
   }
 
   return await getUserById(newUserId);

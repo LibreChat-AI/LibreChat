@@ -3,8 +3,8 @@ import jwksRsa from 'jwks-rsa';
 import { isRemoteOidcUrlAllowed } from 'librechat-data-provider';
 import type { Algorithm, JwtPayload, VerifyOptions } from 'jsonwebtoken';
 import type { RemoteFileDownloader } from '~/storage/url';
-import { getHttpsProxyAgent, getOutboundDispatcher, getProxyUrlForUrl } from '~/utils/proxy';
-import { createRemoteFileDownloader } from '~/storage/url';
+import { createRemoteFileDownloader, trustOrigin } from '~/storage/url';
+import { getHttpsProxyAgent, getProxyUrlForUrl } from '~/utils/proxy';
 import { normalizeOpenIdIssuer } from './openid';
 import { isEnabled, math } from '~/utils';
 
@@ -17,6 +17,8 @@ export interface OidcAccessTokenConfig {
 }
 
 export interface OidcAccessTokenOptions {
+  /** Fetches discovery documents and the key sets of issuers that librechat.yaml does not name. */
+  downloader: RemoteFileDownloader;
   useOpenIdJwksEnv?: boolean;
   /**
    * The same settings as librechat.yaml has them. An issuer or key set URL found here may be on a
@@ -97,12 +99,11 @@ function getJwksCacheOptions(): JwksCacheOptions {
   };
 }
 
-let downloader: RemoteFileDownloader | undefined;
-function getDownloader(): RemoteFileDownloader {
-  return (downloader ??= createRemoteFileDownloader({
+export function createOidcDownloader(): RemoteFileDownloader {
+  return createRemoteFileDownloader({
     resolveProxy: getProxyUrlForUrl,
     getTimeoutMs: () => OIDC_REQUEST_TIMEOUT_MS,
-  }));
+  });
 }
 
 function isOperatorIssuer(
@@ -120,16 +121,17 @@ function ensureRemoteOidcUrlAllowed(value: string, label: string): string {
   throw new Error(`${label} must use https:// unless targeting localhost`);
 }
 
-async function discoverJwksUri(issuer: string, trusted: boolean): Promise<JwksSource> {
+async function discoverJwksUri(
+  issuer: string,
+  trusted: boolean,
+  downloader: RemoteFileDownloader,
+): Promise<JwksSource> {
   const normalizedIssuer = normalizeOpenIdIssuer(ensureRemoteOidcUrlAllowed(issuer, 'OIDC issuer'));
   if (!normalizedIssuer) throw new Error('OIDC issuer is required');
 
   const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`;
-  const { origin } = new URL(discoveryUrl);
-  // The operator's own issuer keeps its route. Every other host, a redirect target too, is checked.
-  const res = await getDownloader().fetchRemoteFile(discoveryUrl, {
-    resolveDispatcher: (url) =>
-      trusted && new URL(url).origin === origin ? getOutboundDispatcher() : undefined,
+  const res = await downloader.fetchRemoteFile(discoveryUrl, {
+    resolveDispatcher: trusted ? trustOrigin(discoveryUrl) : undefined,
   });
   if (!res.ok) {
     await res.body?.cancel();
@@ -163,7 +165,7 @@ async function resolveJwksUri(
   if (cached != null && cached.expiresAt > Date.now()) return cached.promise;
   if (cached != null) jwksUriCache.delete(cacheKey);
 
-  const promise = discoverJwksUri(oidcConfig.issuer, trusted).catch((err) => {
+  const promise = discoverJwksUri(oidcConfig.issuer, trusted, options.downloader).catch((err) => {
     jwksUriCache.delete(cacheKey);
     throw err;
   });
@@ -175,8 +177,11 @@ async function resolveJwksUri(
   return promise;
 }
 
-async function fetchCheckedKeys(uri: string): Promise<{ keys: unknown }> {
-  const res = await getDownloader().fetchRemoteFile(uri, { maxRedirects: 0 });
+async function fetchCheckedKeys(
+  uri: string,
+  downloader: RemoteFileDownloader,
+): Promise<{ keys: unknown }> {
+  const res = await downloader.fetchRemoteFile(uri, { maxRedirects: 0 });
   if (!res.ok) {
     await res.body?.cancel();
     throw new Error(`OIDC key set request failed: ${res.status} ${res.statusText}`);
@@ -187,6 +192,7 @@ async function fetchCheckedKeys(uri: string): Promise<{ keys: unknown }> {
 function buildJwksClient(
   { uri, trusted }: JwksSource,
   cacheOptions: JwksCacheOptions,
+  downloader: RemoteFileDownloader,
 ): jwksRsa.JwksClient {
   const cacheMaxAge = cacheOptions.enabled
     ? Math.max(cacheOptions.maxAge, OIDC_THROTTLE_WINDOW_MS)
@@ -200,7 +206,7 @@ function buildJwksClient(
   };
 
   if (!trusted) {
-    options.fetcher = fetchCheckedKeys;
+    options.fetcher = (url) => fetchCheckedKeys(url, downloader);
     return jwksRsa(options);
   }
 
@@ -226,7 +232,7 @@ async function getJwksClient(
 
   let client: jwksRsa.JwksClient;
   try {
-    client = buildJwksClient(source, cacheOptions);
+    client = buildJwksClient(source, cacheOptions, options.downloader);
   } catch (err) {
     jwksClientCache.delete(cacheKey);
     throw err;
@@ -296,7 +302,7 @@ function verifyJwt(
 export async function verifyOidcAccessToken(
   token: string,
   oidcConfig: OidcAccessTokenConfig,
-  options: OidcAccessTokenOptions = {},
+  options: OidcAccessTokenOptions,
 ): Promise<JwtPayload> {
   ensureRemoteOidcUrlAllowed(oidcConfig.issuer, 'OIDC issuer');
 

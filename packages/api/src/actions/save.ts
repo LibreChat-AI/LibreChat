@@ -12,7 +12,11 @@ export interface ActionPolicyConfig {
   config?: { actions?: ActionPolicy | null } | null;
 }
 
-export const DOMAIN_REFUSED = 'Domain not allowed';
+/** The client shows its own text for the code; the message is for other API callers. */
+export interface ActionRefusal {
+  code: 'ACTION_DOMAIN_NOT_ALLOWED' | 'ACTION_ADDRESS_NOT_ALLOWED';
+  message: string;
+}
 
 const ADDRESS_RULE = getAddressRule('actions.allowedAddresses');
 
@@ -25,11 +29,13 @@ const ADDRESS_RULE = getAddressRule('actions.allowedAddresses');
 export async function refuseSavedOrigin(
   origin: string | null | undefined,
   appConfig: ActionPolicyConfig | undefined,
-): Promise<string | null> {
+): Promise<ActionRefusal | null> {
   const { allowedDomains, allowedAddresses } = appConfig?.actions ?? {};
   const refusal = await findActionRefusal(origin, allowedDomains, allowedAddresses);
   if (refusal == null) return null;
-  if (!origin || refusal === 'domain') return DOMAIN_REFUSED;
+  if (!origin || refusal === 'domain') {
+    return { code: 'ACTION_DOMAIN_NOT_ALLOWED', message: 'Domain not allowed' };
+  }
   if (
     refusal === 'unresolved' &&
     getProxyForUrl(origin) &&
@@ -40,7 +46,7 @@ export async function refuseSavedOrigin(
   const reason =
     refusal === 'unresolved' ? 'its host could not be looked up' : 'it has a private address';
   logger.warn(`[Actions] Not saved: ${origin} was refused because ${reason}`);
-  return ADDRESS_RULE;
+  return { code: 'ACTION_ADDRESS_NOT_ALLOWED', message: ADDRESS_RULE };
 }
 
 const ADDRESS_ERRORS = new Set(['ESSRF', 'ENOTFOUND', 'ENODATA', 'EAI_AGAIN', 'EAI_FAIL']);

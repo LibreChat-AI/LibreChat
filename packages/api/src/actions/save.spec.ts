@@ -47,9 +47,9 @@ describe('Action addresses', () => {
 
   it('gives a private and an unknown host the same answer, and logs which it was', async () => {
     const answer = await refuseSavedOrigin(PRIVATE, {});
-    expect(answer).toContain('actions.allowedAddresses in librechat.yaml');
+    expect(answer?.message).toContain('actions.allowedAddresses in librechat.yaml');
     expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('private address'));
-    expect(await refuseSavedOrigin(UNKNOWN, {})).toBe(answer);
+    expect(await refuseSavedOrigin(UNKNOWN, {})).toEqual(answer);
     expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('could not be looked up'));
     expect(await refuseSavedOrigin(PUBLIC, {})).toBeNull();
   });
@@ -59,7 +59,9 @@ describe('Action addresses', () => {
     expect(await refuseSavedOrigin(PRIVATE, { actions: { allowedAddresses } })).toBeNull();
     expect(await refuseSavedOrigin(UNKNOWN, { actions: { allowedAddresses } })).toBeNull();
     const actions = { allowedDomains: ['other.example.com'] };
-    expect(await refuseSavedOrigin(PUBLIC, { actions })).toBe('Domain not allowed');
+    expect(await refuseSavedOrigin(PUBLIC, { actions })).toMatchObject({
+      code: 'ACTION_DOMAIN_NOT_ALLOWED',
+    });
   });
 
   it('leaves a name to the proxy only when librechat.yaml lists it', async () => {

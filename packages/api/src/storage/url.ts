@@ -3,6 +3,7 @@ import { Agent, buildConnector, fetch } from 'undici';
 import type { Dispatcher, Response } from 'undici';
 import type { TransformCallback } from 'stream';
 import { createSSRFSafeProxyAgent, createSSRFSafeUndiciConnect } from '~/auth/agent';
+import { getOutboundDispatcher } from '~/utils/proxy';
 import { isSSRFTarget } from '~/auth/domain';
 
 export const DEFAULT_REMOTE_FILE_FETCH_TIMEOUT_MS: number = 15000;
@@ -100,9 +101,15 @@ export interface RemoteFileFetchOptions {
   maxRedirects?: number;
 }
 
+/** Lets requests to one configured origin keep their route. Any other host, a redirect target too, is checked. */
+export function trustOrigin(base: string): (url: string) => Dispatcher | undefined {
+  const { origin } = new URL(base);
+  return (url) => (new URL(url).origin === origin ? getOutboundDispatcher() : undefined);
+}
+
 export interface RemoteFileDownloader {
   fetchRemoteFile(input: string, options?: RemoteFileFetchOptions): Promise<Response>;
-  readRemoteFileBuffer(input: string): Promise<Buffer>;
+  readRemoteFileBuffer(input: string, options?: RemoteFileFetchOptions): Promise<Buffer>;
 }
 
 export function createRemoteFileDownloader({
@@ -144,9 +151,12 @@ export function createRemoteFileDownloader({
     throw new Error('Too many remote file redirects');
   }
 
-  async function readRemoteFileBuffer(input: string): Promise<Buffer> {
+  async function readRemoteFileBuffer(
+    input: string,
+    options?: RemoteFileFetchOptions,
+  ): Promise<Buffer> {
     const maxBytes = getMaxBytes();
-    const response = await fetchRemoteFile(input);
+    const response = await fetchRemoteFile(input, options);
     try {
       if (!response.ok) throw new Error(`Failed to fetch URL: ${response.status}`);
       assertRemoteFileContentLength(response.headers, maxBytes);

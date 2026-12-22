@@ -189,27 +189,33 @@ export async function authenticateSocialUser(
 }
 
 /**
- * Copies a provider's profile picture into file storage and returns its stored URL. A picture that
- * cannot be downloaded or stored is logged and skipped: the sign-in does not depend on it.
+ * Copies a provider's profile picture into file storage and returns its stored URL, after `save`
+ * wrote it to the account. A picture that cannot be downloaded or stored is logged and skipped:
+ * the sign-in does not depend on it.
  */
 export async function importSocialAvatar({
   userId,
   avatarUrl,
   resizeAvatar,
   processAvatar,
+  save,
 }: {
   userId: string;
   avatarUrl: string;
   resizeAvatar: (params: { userId: string; input: string }) => Promise<Buffer>;
   processAvatar: (params: { buffer: Buffer; userId: string; manual: string }) => Promise<string>;
+  save?: (avatar: string) => Promise<unknown>;
 }): Promise<string | undefined> {
+  let avatar: string;
   try {
     const buffer = await resizeAvatar({ userId, input: avatarUrl });
-    return await processAvatar({ buffer, userId, manual: 'false' });
+    avatar = await processAvatar({ buffer, userId, manual: 'false' });
   } catch (error) {
     logger.warn('[importSocialAvatar] Avatar was not updated', getSafeErrorMetadata(error));
     return undefined;
   }
+  if (avatar) await save?.(avatar);
+  return avatar;
 }
 
 /**
