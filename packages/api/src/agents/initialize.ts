@@ -147,6 +147,7 @@ import {
   isFatalAgentInitializationError,
 } from './errors';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, getTemporalAgentInstructions } from './contextUpdates';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
@@ -166,7 +167,6 @@ import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
 import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
 import { prepareQueuedFileSearchContext } from '~/files/rag/queued';
-import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { ContextPartKeys, contributeContext } from './systemParts';
@@ -2927,7 +2927,12 @@ export async function initializeAgent(
     }
   }
 
-  let temporalInstructions: string | undefined;
+  let temporalInstructions: string | undefined =
+    !instructionsPromptLink && isStableContextEnabled(appConfig)
+      ? getTemporalAgentInstructions(
+          (agent as { dynamicToolContextMap?: Record<string, unknown> }).dynamicToolContextMap,
+        )
+      : undefined;
   if (agent.instructions && agent.instructions !== '') {
     const resolvedInstructions = replaceSpecialVars({
       text: agent.instructions,

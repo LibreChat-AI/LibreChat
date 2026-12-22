@@ -42,6 +42,7 @@ import type { Response as ServerResponse } from 'express';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { TurnToolApproval } from '~/agents/hitl/unattended';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
+import type { ContextAgent } from './systemParts';
 import type { TurnCaller } from '~/agents/scope';
 import type { RunLLMConfig } from '~/types';
 import { resolveConfigHeaders, createSafeUser, getSafeErrorMetadata, writeGuarded } from '~/utils';
@@ -50,10 +51,12 @@ import { contentFilterModelBoundBlockResponse } from '~/middleware/contentFilter
 import { extractMemoryContent } from '~/protection/adapters/submissions';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { getTemporalAgentInstructions } from './contextUpdates';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { inspectContent } from '~/protection/runtime';
 import { checkAccess } from '~/middleware/access';
+import { ContextPartKeys } from './systemParts';
 import { countTokens } from '~/utils/tokenizer';
 import { isMemoryEnabled } from '~/memory';
 
@@ -74,6 +77,37 @@ export interface MemoryConfig {
   instructions?: string;
   llmConfig?: Partial<LLMConfig>;
   tokenLimit?: number;
+}
+
+/**
+ * Extracts the resolved custom instructions for a memory agent after `initializeAgent`.
+ * Instructions with temporal special variables are moved out of `agent.instructions` into
+ * `dynamicToolContextMap` (with `stableContext`) or `contextParts.temporal` (without it),
+ * so reading only those sources recovers the custom prompt without pulling unrelated
+ * `additional_instructions` parts into memory runs.
+ */
+export function getMemoryAgentInstructions(
+  agent:
+    | Pick<ContextAgent, 'instructions' | 'contextParts' | 'dynamicToolContextMap'>
+    | null
+    | undefined,
+): string | undefined {
+  if (!agent) {
+    return undefined;
+  }
+  const instructions =
+    typeof agent.instructions === 'string' && agent.instructions !== ''
+      ? agent.instructions
+      : undefined;
+  const temporalPart = agent.contextParts?.[ContextPartKeys.temporal];
+  const temporal =
+    getTemporalAgentInstructions(agent.dynamicToolContextMap) ??
+    (typeof temporalPart === 'string' && temporalPart !== '' ? temporalPart : undefined);
+
+  if (temporal && instructions) {
+    return `${temporal}\n\n${instructions}`;
+  }
+  return instructions ?? temporal;
 }
 
 const SAMPLING_PARAM_KEYS = ['temperature', 'topP', 'topK', 'top_p', 'top_k'] as const;

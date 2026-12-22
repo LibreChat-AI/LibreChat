@@ -164,6 +164,7 @@ const {
   createResumeContext,
   getRequestMemories,
   getMemoryAgentId,
+  getMemoryAgentInstructions,
   createMemoryProcessor,
   selectMemoryWindow,
   agentHasInlineMemoryTools,
@@ -3030,7 +3031,7 @@ class AgentClient extends BaseClient {
     /** @type {import('@librechat/api').MemoryConfig} */
     const config = {
       validKeys: memoryConfig.validKeys,
-      instructions: agent.instructions,
+      instructions: getMemoryAgentInstructions(agent),
       llmConfig,
       tokenLimit: memoryConfig.tokenLimit,
     };

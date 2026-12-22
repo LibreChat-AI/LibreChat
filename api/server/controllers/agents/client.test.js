@@ -11918,6 +11918,102 @@ describe('AgentClient - titleConvo', () => {
         expect.any(Object),
       );
     });
+
+    it.each([
+      ['stableContext off', false, '2026-12-22 (Tuesday)', false],
+      ['stableContext on', true, '2026-12-20 (Sunday)', false],
+      ['stableContext on reusing primary agent', true, '2026-12-20 (Sunday)', true],
+    ])(
+      'passes resolved custom temporal memory instructions to the memory processor (%s)',
+      async (_label, stableContext, expectedDate, reusePrimary) => {
+        const { Run } = require('@librechat/agents');
+        const { HumanMessage } = require('@librechat/agents/langchain/messages');
+        const actualApi = jest.requireActual('@librechat/api');
+        const prevOpenAIKey = process.env.OPENAI_API_KEY;
+        process.env.OPENAI_API_KEY = 'sk-test-memory';
+        const create = jest.spyOn(Run, 'create').mockResolvedValue({
+          processStream: jest.fn().mockResolvedValue('done'),
+        });
+        try {
+          mockReq.body = { timezone: 'UTC' };
+          mockReq.turnStartedAt = Date.parse('2026-12-22T08:00:00.000Z');
+          mockReq.conversationCreatedAt = '2026-12-20T10:00:00.000Z';
+          const customInstructions =
+            'REPRO-MARKER-ONE. Today is {{current_date}}. Save facts about the user.';
+          mockReq.config = {
+            memory: {
+              agent: reusePrimary
+                ? { enabled: true, id: mockAgent.id }
+                : {
+                    enabled: true,
+                    provider: EModelEndpoint.openAI,
+                    model: 'gpt-4.1-mini',
+                    instructions: customInstructions,
+                    additional_instructions: 'UNRELATED-TAIL-CONTEXT',
+                  },
+            },
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                allowedProviders: [EModelEndpoint.openAI],
+                promptCache: { stableContext },
+              },
+            },
+          };
+          mockCheckAccess.mockResolvedValue(true);
+          mockInitializeAgent.mockImplementation(actualApi.initializeAgent);
+          mockCreateMemoryProcessor.mockImplementation(actualApi.createMemoryProcessor);
+
+          let primaryAgent = mockAgent;
+          if (reusePrimary) {
+            primaryAgent = await actualApi.initializeAgent(
+              {
+                req: mockReq,
+                res: mockRes,
+                agent: {
+                  ...mockAgent,
+                  instructions: customInstructions,
+                  additional_instructions: 'UNRELATED-TAIL-CONTEXT',
+                },
+                allowedProviders: new Set([EModelEndpoint.openAI]),
+                endpointOption: { endpoint: EModelEndpoint.agents },
+              },
+              {
+                getUserKey: jest.fn(),
+                getUserKeyValues: jest.fn(),
+                getFiles: jest.fn(),
+                getConvoFiles: jest.fn(),
+              },
+            );
+          }
+
+          client = new AgentClient({
+            ...mockOptions,
+            agent: primaryAgent,
+            endpoint: EModelEndpoint.agents,
+          });
+          client.conversationId = 'convo-123';
+          client.responseMessageId = 'response-123';
+
+          await client.useMemory();
+          await client.processMemory([new HumanMessage('Remember I like oolong tea.')]);
+
+          const graphInstructions = create.mock.calls[0]?.[0]?.graphConfig?.instructions;
+          expect(graphInstructions).toBe(
+            `REPRO-MARKER-ONE. Today is ${expectedDate}. Save facts about the user.`,
+          );
+          expect(graphInstructions).not.toContain('UNRELATED-TAIL-CONTEXT');
+        } finally {
+          if (prevOpenAIKey === undefined) {
+            delete process.env.OPENAI_API_KEY;
+          } else {
+            process.env.OPENAI_API_KEY = prevOpenAIKey;
+          }
+          create.mockRestore();
+          mockInitializeAgent.mockReset();
+          mockCreateMemoryProcessor.mockReset();
+        }
+      },
+    );
   });
 });
 
