@@ -6,7 +6,8 @@ import type { Message, Part } from '@a2a-js/sdk';
  * this is the convention that is read here. Everything about it is in this file.
  */
 export interface A2AStep {
-  kind: 'call' | 'result';
+  /** A note is a step of its own, already done. */
+  kind: 'call' | 'result' | 'note';
   id: string;
   name: string;
   /** The part as the remote agent sent it: untrusted, and not limited in size. */
@@ -21,17 +22,21 @@ export interface A2AContent {
   steps: A2AStep[];
 }
 
+/** Where AgentStack puts what its agents did: on a message, and not on a part. */
+const TRAJECTORY = 'https://a2a-extensions.agentstack.beeai.dev/ui/trajectory/v1';
+
 /** ADK's own calls for a person: approve a tool, or hand over a credential. */
 export const ADK_CONFIRMATION = 'adk_request_confirmation';
 export const ADK_CREDENTIAL = 'adk_request_credential';
 
-const STEP_KINDS: ReadonlyMap<unknown, A2AStep['kind']> = new Map([
-  ['function_call', 'call'],
-  ['tool_call', 'call'],
-  ['executable_code', 'call'],
-  ['function_response', 'result'],
-  ['tool_response', 'result'],
-  ['code_execution_result', 'result'],
+/** With the name for a step that has none, which is the same for a call and its result. */
+const STEP_MARKS: ReadonlyMap<unknown, Pick<A2AStep, 'kind' | 'name'>> = new Map([
+  ['function_call', { kind: 'call', name: 'function_call' }],
+  ['function_response', { kind: 'result', name: 'function_call' }],
+  ['tool_call', { kind: 'call', name: 'tool_call' }],
+  ['tool_response', { kind: 'result', name: 'tool_call' }],
+  ['executable_code', { kind: 'call', name: 'executable_code' }],
+  ['code_execution_result', { kind: 'result', name: 'executable_code' }],
 ]);
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -41,15 +46,15 @@ const readString = (value: unknown): string => (typeof value === 'string' ? valu
 
 export function readStep({ content, metadata }: Part): A2AStep | undefined {
   if (content?.$case !== 'data') return undefined;
-  const mark: unknown = metadata?.adk_type ?? metadata?.type;
-  const kind = STEP_KINDS.get(mark);
-  if (!kind) return undefined;
+  const mark = STEP_MARKS.get(metadata?.adk_type ?? metadata?.type);
+  if (!mark) return undefined;
+  const { kind } = mark;
   const data = isRecord(content.value) ? content.value : {};
   return {
     kind,
     data,
     id: readString(data.id),
-    name: readString(data.name) || String(mark),
+    name: readString(data.name) || mark.name,
     waits: kind === 'call' && metadata?.adk_is_long_running === true,
   };
 }
@@ -80,10 +85,21 @@ export function readParts(
   return content;
 }
 
-export const readMessage = (
+function readTrajectory({ messageId, metadata }: Message): A2AStep | undefined {
+  const data: unknown = metadata?.[TRAJECTORY];
+  if (!isRecord(data) || !(readString(data.title) || readString(data.content))) return undefined;
+  return { kind: 'note', data, id: messageId, name: readString(data.title), waits: false };
+}
+
+export function readMessage(
   message: Message | undefined,
   render: (part: Part) => string,
-): A2AContent => readParts(message?.parts, render);
+): A2AContent {
+  const content = readParts(message?.parts, render);
+  const note = message && readTrajectory(message);
+  if (note) content.steps.push(note);
+  return content;
+}
 
 export function textPart(value: string): Part {
   return {

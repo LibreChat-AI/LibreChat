@@ -10,12 +10,14 @@ import type { A2AStep } from './parts';
 import { isADKEvent, readMessage, readParts } from './parts';
 import { ArtifactText, renderPart } from './artifacts';
 import { A2ARunError } from './errors';
+import { StepFilter } from './steps';
 
 export type A2AOutput =
   | { type: 'context'; contextId: string }
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'file'; file: A2AReturnedFile }
+  | { type: 'step'; step: A2AStep }
   | { type: 'question'; question: A2AQuestion }
   | { type: 'revised' };
 
@@ -31,6 +33,8 @@ export interface A2ATaskInput {
   options: A2ARuntimeOptions;
   /** Whether a question of the remote agent can reach the user. */
   canAsk: boolean;
+  /** How many steps to report. None when nobody would see them. */
+  maxSteps: number;
   signal?: AbortSignal;
 }
 
@@ -96,6 +100,7 @@ class TaskLeg {
   /** Whether the next snapshot may still show the question that this leg's message answers. */
   private stale = false;
   private readonly text: ArtifactText;
+  private readonly steps: StepFilter;
   private readonly signal: AbortSignal;
 
   constructor(private readonly input: A2ATaskInput) {
@@ -103,6 +108,7 @@ class TaskLeg {
     this.taskId = start.pause?.taskId ?? '';
     this.contextId = start.pause?.contextId ?? (start.type === 'send' ? start.contextId : '') ?? '';
     this.text = new ArtifactText(options, options.fetchArtifactUrls, start.pause?.seen);
+    this.steps = new StepFilter(input.maxSteps, start.pause?.steps);
     const deadline = AbortSignal.timeout(options.maxRunMs);
     this.signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   }
@@ -291,6 +297,7 @@ class TaskLeg {
     yield* this.think(thoughts);
     if (this.adk && !steps.some(({ kind }) => kind === 'call')) this.held = text;
     else yield* this.think(text);
+    yield* this.report(steps);
   }
 
   private *applyArtifact(
@@ -299,7 +306,7 @@ class TaskLeg {
     closed: boolean,
   ): Generator<A2AOutput, void, undefined> {
     const { artifactId: id, parts } = artifact;
-    const { text, thoughts } = readParts(parts, renderPart);
+    const { text, thoughts, steps } = readParts(parts, renderPart);
     if (text && text === this.held) this.held = '';
     yield* this.release();
     if (thoughts) {
@@ -312,6 +319,13 @@ class TaskLeg {
       }
     }
     for (const file of this.text.apply(artifact, append, closed)) yield { type: 'file', file };
+    if (steps.length === 0) return;
+    yield* this.flush();
+    yield* this.report(steps);
+  }
+
+  private *report(steps: A2AStep[]): Generator<A2AOutput, void, undefined> {
+    for (const step of this.steps.take(steps)) yield { type: 'step', step };
   }
 
   /** Shows a message that was held back, now that it was not the answer. */
@@ -352,10 +366,12 @@ class TaskLeg {
       const artifact = { artifactId: messageId, name: '', description: '', parts };
       const whole = { ...artifact, metadata: undefined, extensions: [] };
       yield* this.applyArtifact(whole, false, true);
+      yield* this.report(readMessage(this.message, renderPart).steps);
       return yield* this.flush(true);
     }
     const state = this.status?.state;
     const { text: said, steps } = readMessage(this.status?.message, renderPart);
+    if (state === TaskState.TASK_STATE_COMPLETED || this.waiting) yield* this.report(steps);
     yield* this.flush(true);
     if (this.text.revised) yield { type: 'revised' };
     if (state === TaskState.TASK_STATE_COMPLETED) {
@@ -385,6 +401,7 @@ class TaskLeg {
     const auth = this.status?.state === TaskState.TASK_STATE_AUTH_REQUIRED;
     const call = steps.find(({ waits }) => waits);
     const pause: A2APause = { runtimeId, taskId, contextId, auth, seen };
+    pause.steps = this.steps.snapshot();
     if (call) pause.call = { id: call.id, name: call.name };
     yield { type: 'question', question: { text: this.bound(text), call, pause } };
   }

@@ -2591,6 +2591,12 @@ export const a2aRuntimeSchema = z
     maxMessageBytes: z.number().int().min(1024).max(67_108_864).default(1_048_576),
     maxArtifactBytes: z.number().int().min(1024).max(67_108_864).default(4_194_304),
     maxFileBytes: z.number().int().min(1024).max(1_073_741_824).default(20_971_520),
+    /** Shows the tool calls that the remote agent reports, in the chat. */
+    showSteps: z.boolean().default(true),
+    /** Per answer. Later ones are not shown. */
+    maxSteps: z.number().int().min(1).max(10_000).default(200),
+    /** For the input and for the result of a step. The rest of a longer one is left out. */
+    maxStepBytes: z.number().int().min(256).max(1_048_576).default(16_384),
   })
   .strict()
   .refine(({ idleTimeoutMs, maxDisconnectMs }) => maxDisconnectMs < idleTimeoutMs, {

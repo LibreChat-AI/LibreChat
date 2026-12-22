@@ -54,11 +54,17 @@ export function createA2ARunOptions(
     contextMeta?: Parameters<typeof createA2AChatTurn>[0]['contextMeta'];
     onContext: NonNullable<A2ARunInput['onContext']>;
   },
-): { a2aTurn?: A2ATurn; a2aFiles?: A2AFileHost; onA2AContext?: () => void } {
+): {
+  a2aTurn?: A2ATurn;
+  a2aFiles?: A2AFileHost;
+  a2aSteps?: boolean;
+  onA2AContext?: () => void;
+} {
   const binding = getA2ABinding(options.agent, getAgentsConfig(options));
   if (!binding) return {};
   return {
     a2aFiles: options.a2aFiles,
+    a2aSteps: true,
     onA2AContext: onContext,
     ...(rows && { a2aTurn: createA2AChatTurn({ rows, binding, contextMeta }) }),
   };

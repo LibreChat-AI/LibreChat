@@ -15,6 +15,7 @@ import { readA2AContext } from './context';
 import { createA2AFetch } from './fetch';
 import { A2ARunError } from './errors';
 import { A2AChatModel } from './model';
+import { StepCards } from './steps';
 import { A2AFiles } from './files';
 
 type RunGraphConfig = Extract<RunConfig['graphConfig'], { agents: unknown }>;
@@ -30,6 +31,8 @@ export interface A2ARunInput {
   resumed: boolean;
   canAsk: boolean;
   files?: A2AFileHost;
+  /** Whether there is a chat to show the remote agent's steps in. */
+  showSteps?: boolean;
   signal?: AbortSignal;
   checkpointer?: NonNullable<CompileOptions>['checkpointer'];
   config: HostConfig;
@@ -75,6 +78,7 @@ export async function createA2ARun({
   runtimeId,
   onContext,
   onStart,
+  showSteps,
   checkpointer,
   toolInputValidationErrors,
 }: A2ARunInput): ReturnType<typeof Run.create> {
@@ -122,6 +126,7 @@ export async function createA2ARun({
     options,
     runtimeId,
     files: exchange,
+    steps: showSteps && options.showSteps ? new StepCards(run.Graph, options) : undefined,
     onContext: (contextId) => {
       learn(contextId);
       onContext?.();

@@ -4968,6 +4968,9 @@ describe('A2A runtime config', () => {
         maxMessageBytes: 1_048_576,
         maxArtifactBytes: 4_194_304,
         maxFileBytes: 20_971_520,
+        showSteps: true,
+        maxSteps: 200,
+        maxStepBytes: 16_384,
       },
     });
   });
