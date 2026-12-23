@@ -207,10 +207,10 @@ export interface ChannelRunSummary {
   session?: { url: string };
 }
 
-/** This is a safe projection, not the Agent transcript or private reasoning. */
 /** Why a completed run's answer is not whole. */
 export type ChannelRunIncomplete = 'max_output_tokens' | 'max_tool_calls' | 'content_filter';
 
+/** This is a safe projection, not the Agent transcript or private reasoning. */
 export interface ChannelRunSnapshot {
   recovery?: 'execution_state_unavailable';
   responseId?: string;
