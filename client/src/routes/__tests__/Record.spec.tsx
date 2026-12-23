@@ -169,6 +169,7 @@ it('starts rendered-but-unmounted messages before discovery without waiting for 
   expect(client.getQueryState([QueryKeys.messages, 'startup-saved'])?.fetchStatus).toBe('fetching');
   expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith('startup-saved', {
     toolPreviews: true,
+    signal: expect.any(AbortSignal),
   });
   unmount();
   client.clear();

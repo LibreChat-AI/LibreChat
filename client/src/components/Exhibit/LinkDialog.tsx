@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, OGDialog, OGDialogTemplate } from '@librechat/client';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -23,8 +23,33 @@ export default function LinkDialog({
   if (url !== null && url !== target) {
     setTarget(url);
   }
+  const isOpen = url !== null;
+  /**
+   * A click focuses the artifact, and where that runs in a process of its own the focus arrives
+   * after the dialog has taken it. `inert` on the frame does not keep it out, so it is taken back,
+   * once the browser is done: during the event the keys would stay with the artifact.
+   */
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const takeBack = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (document.activeElement instanceof HTMLIFrameElement) {
+          address.current?.focus();
+        }
+      });
+    };
+    window.addEventListener('blur', takeBack, true);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('blur', takeBack, true);
+    };
+  }, [isOpen]);
   return (
-    <OGDialog open={url !== null} onOpenChange={(open) => !open && onClose()}>
+    <OGDialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <OGDialogTemplate
         title={localize('com_ui_exhibit_link_title')}
         description={localize('com_ui_exhibit_link_info')}
