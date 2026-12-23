@@ -170,6 +170,23 @@ test('members see the workspaces without management or Add workspace', async () 
   expect(screen.queryByRole('button', { name: 'com_ui_slack_add_workspace' })).toBeNull();
 });
 
+test.each([
+  ['no workspace', [], false],
+  ['a working workspace', [workspace], true],
+  ['a disconnected workspace', [{ ...workspace, status: 'disconnected' as const }], false],
+])('with %s, explains account linking only if one works', async (_, workspaces, explained) => {
+  response = { configured: true, canManage: true, workspaces };
+  await page(false);
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_hint_slack') != null).toBe(explained);
+  expect(screen.queryByText('com_ui_slack_workspaces_list') != null).toBe(workspaces.length > 0);
+});
+
 test('disconnect swaps into the workspace view, confirms, and returns to the list', async () => {
   const user = userEvent.setup();
   await page();

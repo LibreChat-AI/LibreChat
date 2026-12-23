@@ -433,6 +433,7 @@ router.get(
           );
         }
       }
+      return target.value.config;
     },
   }),
 );

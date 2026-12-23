@@ -266,6 +266,7 @@ export {
   createMCPAuthorityCredentialRevision,
   createMCPAuthorityDatabaseSourceRevision,
   digestMCPAuthorityValue,
+  defaultAgentCategories,
 } from './methods';
 export { FAVORITE_ITEM_TYPES } from './types/favorite';
 export {

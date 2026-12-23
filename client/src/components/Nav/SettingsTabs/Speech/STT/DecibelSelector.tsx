@@ -1,5 +1,7 @@
+import { useAtom } from 'jotai';
+import { useRecoilValue } from 'recoil';
 import { Slider, InputNumber } from '@librechat/client';
-import { useRecoilState, useRecoilValue } from 'recoil';
+import { decibelValueAtom } from '~/store/speech';
 import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
@@ -7,7 +9,7 @@ import store from '~/store';
 export default function DecibelSelector() {
   const localize = useLocalize();
   const speechToText = useRecoilValue(store.speechToText);
-  const [decibelValue, setDecibelValue] = useRecoilState(store.decibelValue);
+  const [decibelValue, setDecibelValue] = useAtom(decibelValueAtom);
   const value = decibelValue ?? -45;
 
   return (
@@ -31,7 +33,12 @@ export default function DecibelSelector() {
       <InputNumber
         value={decibelValue}
         disabled={!speechToText}
-        onChange={(next) => setDecibelValue(next ? next[0] : 0)}
+        onChange={(next) => {
+          /* Empty or a lone minus sign: storing a stand-in would overwrite what is being typed. */
+          if (next !== null) {
+            setDecibelValue(Number(next));
+          }
+        }}
         min={-100}
         max={-30}
         aria-labelledby="decibel-selector-label"

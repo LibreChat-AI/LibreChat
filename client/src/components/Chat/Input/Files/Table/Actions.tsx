@@ -24,8 +24,8 @@ import { isLocallyStoredSource } from '~/components/Chat/Messages/Content/Parts/
 import FilePreviewDialog from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { formatFileSize, getDownloadFilename, triggerDownload } from '~/utils';
 import { useCodeOutputDownload, useFileDownload } from '~/data-provider';
+import { fileLabel, indexState } from './labels';
 import { useLocalize } from '~/hooks';
-import { fileLabel } from './labels';
 import Confirm from './Confirm';
 
 const EMPTY_ITEMS: MenuItemProps[] = [];
@@ -218,6 +218,7 @@ const Actions = memo(function Actions({
                 [localize('com_ui_size'), formatFileSize(file.bytes)],
                 [localize('com_ui_storage'), localize(fileLabel('source', file.source))],
                 [localize('com_ui_context'), localize(fileLabel('context', file.context))],
+                [localize('com_ui_tool_name_file_search'), localize(indexState(file).label)],
               ].map(([label, value]) => (
                 <div className="contents" key={label}>
                   <dt className="text-text-secondary">{label}</dt>

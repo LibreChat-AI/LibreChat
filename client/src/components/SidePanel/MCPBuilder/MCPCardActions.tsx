@@ -6,6 +6,7 @@ import type { MCPConnectionView } from '~/hooks/MCP/connection';
 import type { MenuItemProps } from '~/common/menus';
 import { getMCPControlState } from '~/components/MCP/mcpServerUtils';
 import { cn, rowActionClasses, rowActionSlotClasses } from '~/utils';
+import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
 import { Actions } from '~/components/Workspace/Page/More';
 import Revoke from '~/components/MCP/Revoke';
 import { useLocalize } from '~/hooks';
@@ -63,6 +64,7 @@ export default function MCPCardActions({
   pinned = false,
 }: MCPCardActionsProps) {
   const localize = useLocalize();
+  const title = useMCPTitleMap().get(serverName) ?? serverName;
   const [revoking, setRevoking] = useState(false);
   const revokeRef = useRef<HTMLButtonElement>(null);
   const configRef = useRef<HTMLButtonElement>(null);
@@ -131,7 +133,7 @@ export default function MCPCardActions({
           <div className={cn(loadingClass, 'cursor-default hover:bg-transparent')}>
             <Spinner
               className="size-4"
-              aria-label={localize('com_nav_mcp_status_connecting', { 0: serverName })}
+              aria-label={localize('com_nav_mcp_status_connecting', { 0: title })}
             />
           </div>
         )}

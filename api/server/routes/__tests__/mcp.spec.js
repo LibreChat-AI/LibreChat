@@ -1980,6 +1980,7 @@ describe('MCP Routes', () => {
       mockTokenStorageCommit();
       mockRegistryInstance.getServerConfig.mockResolvedValue({
         url: 'https://mcp.example.com/mcp',
+        title: 'Team <Calendar> & Co',
       });
       getLogStores.mockReturnValue({});
       require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
@@ -2024,7 +2025,10 @@ describe('MCP Routes', () => {
       const basePath = getBasePath();
 
       expect(response.status).toBe(302);
-      expect(response.headers.location).toBe(`${basePath}/oauth/success?serverName=test-server`);
+      /** The key stays the identifier; the title travels beside it, encoded, for the page to show. */
+      expect(response.headers.location).toBe(
+        `${basePath}/oauth/success?serverName=test-server&title=Team+%3CCalendar%3E+%26+Co`,
+      );
       expect(MCPOAuthHandler.completeOAuthFlow).toHaveBeenCalledWith(
         flowId,
         'test-auth-code',

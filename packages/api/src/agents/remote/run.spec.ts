@@ -58,6 +58,7 @@ function createStep(
         return write;
       },
     },
+    runtime: { requestBody: {}, turnStartedAt: 1000 },
     executionContext: { unattended: true } as RemoteRunStep['executionContext'],
     conversationId: 'conversation-1',
     requestBody: { messageId: 'run-1' },

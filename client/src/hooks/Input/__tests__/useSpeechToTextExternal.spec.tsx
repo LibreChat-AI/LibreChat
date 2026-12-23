@@ -112,7 +112,27 @@ class FakeAudioContext {
   }
 
   createAnalyser() {
-    return { minDecibels: 0, frequencyBinCount: 32, getByteFrequencyData: jest.fn() };
+    return new FakeAnalyser();
+  }
+}
+
+/** Refuses what the Web Audio spec has a real analyser refuse: a floor that does not sit
+ *  under its ceiling. */
+class FakeAnalyser {
+  frequencyBinCount = 32;
+  getByteFrequencyData = jest.fn();
+  maxDecibels = -30;
+  private floor = -100;
+
+  get minDecibels() {
+    return this.floor;
+  }
+
+  set minDecibels(value: number) {
+    if (value >= this.maxDecibels) {
+      throw new DOMException('minDecibels must be below maxDecibels', 'IndexSizeError');
+    }
+    this.floor = value;
   }
 }
 
@@ -131,7 +151,11 @@ let originalRequestAnimationFrame: typeof window.requestAnimationFrame;
 let originalCancelAnimationFrame: typeof window.cancelAnimationFrame;
 let frameId = 0;
 
-function setup({ autoSendText = -1 }: { autoSendText?: number } = {}) {
+function setup({
+  autoSendText = -1,
+  decibelValue = -45,
+}: { autoSendText?: number; decibelValue?: number } = {}) {
+  localStorage.setItem('decibelValue', JSON.stringify(decibelValue));
   const setText = jest.fn();
   const onTranscriptionComplete = jest.fn();
   const onTranscriptionSettled = jest.fn();
@@ -213,6 +237,18 @@ describe('useSpeechToTextExternal', () => {
 
     expect(FakeMediaRecorder.instances).toHaveLength(1);
     expect(FakeMediaRecorder.instances[0].mimeType).toBe('audio/mp4');
+  });
+
+  /* -30 dB is the top of the sensitivity slider and the analyser's default ceiling;
+     librechat.yaml accepts any number above it. */
+  it.each([-30, 0])('records with the silence threshold at %i dB', async (decibelValue) => {
+    const { result } = setup({ decibelValue });
+
+    await start(result.current.externalStartRecording);
+
+    expect(toastsShown()).toEqual([]);
+    expect(result.current.isListening).toBe(true);
+    expect(FakeMediaRecorder.instances[0].state).toBe('recording');
   });
 
   /* A webview can expose `getUserMedia` without `MediaRecorder`. Asking for the

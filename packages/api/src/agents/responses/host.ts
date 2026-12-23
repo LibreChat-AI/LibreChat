@@ -51,6 +51,7 @@ import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
 import { isTriggered } from '../chat/origin';
 import { responseTenantId } from './scope';
+import { REVIEW_EXPIRED } from './expiry';
 
 export interface BackgroundResponsesHostDependencies
   extends BackgroundResponseAuthorityDependencies {
@@ -209,6 +210,8 @@ export function createBackgroundResponsesHost(
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     retire: (record) => retire(record, record.responseId),
     finish: completion.finish,
+    expire: (record) =>
+      retire(record, record.responseId, undefined, { record, error: REVIEW_EXPIRED }),
     onError: deps.onError,
   });
 

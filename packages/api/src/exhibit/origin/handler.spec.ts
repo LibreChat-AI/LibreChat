@@ -189,14 +189,33 @@ describe('createOriginHandler', () => {
     expect(deps.loadContent).toHaveBeenCalledTimes(1);
   });
 
-  describe('what a proxy may do', () => {
-    const { artifactId, version: number, tenantId } = grant;
-    const shared = { artifactId, version: number, tenantId };
-    const grants: [string, ViewGrant][] = [
-      ['a person', grant],
-      ['a public link', { ...shared, linkId: 'link_1', revision: 1, newest: true }],
-      ['a shared chat', { ...shared, shareId: 'share_1' }],
+  const { artifactId, version: number, tenantId } = grant;
+  const shared = { artifactId, version: number, tenantId };
+  const grants: [string, ViewGrant][] = [
+    ['a person', grant],
+    ['a public link', { ...shared, linkId: 'link_1', revision: 1, newest: true }],
+    ['a shared chat', { ...shared, shareId: 'share_1' }],
+  ];
+
+  it.each(grants)('connects every page to its own origin only, for %s', async (_who, asked) => {
+    const { app, path } = setup();
+    const read = setup({ loadVersion: async () => ({ ...version, kind: 'document' }) });
+    const page = await get(app, path('files/index.html', asked));
+    const { etag } = page.headers;
+    const answers = [
+      page,
+      await get(app, path('files/index.html', asked)).set('If-None-Match', etag),
+      await get(app, path('view', asked)),
+      await get(read.app, read.path('reader', asked)),
     ];
+    expect(answers.map(({ status }) => status)).toEqual([200, 304, 200, 200]);
+    for (const { headers } of answers) {
+      expect(headers['connection-allowlist']).toBe('(response-origin)');
+    }
+    expect((await get(app, '/c/new', APP_HOST)).headers).not.toHaveProperty('connection-allowlist');
+  });
+
+  describe('what a proxy may do', () => {
     const PAGE = 'private, no-cache, no-transform';
 
     it.each(grants)('forbids changes to every page, for %s', async (_who, asked) => {

@@ -42,6 +42,7 @@ import type { ChatRunFileBindings, createChatRunFileBindings } from '../files/bi
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
+import type { ResponseTitle, ResponseTitleParams } from '../responses/title';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
@@ -266,6 +267,9 @@ export interface RemoteAgentServices
   /** What the conversation writes of this turn read: the caller, retention and project. */
   readonly turn: ResponseStageInput['request'];
   publish(facts: RemoteTurnFacts): void;
+  /** The generated title of the conversation a Responses turn starts. Nothing when titles are off
+   *  or the host generates none: the conversation is then named after its agent. */
+  prepareTitle?(params: ResponseTitleParams): ResponseTitle | undefined;
 
   openRecord(run: Parameters<KeyRunRecorder['open']>[1]): ReturnType<KeyRunRecorder['open']>;
   readonly balance: {
@@ -280,11 +284,17 @@ export interface RemoteAgentServices
   checkMCPLoad(): ReturnType<typeof checkMCPLoad>;
   resolveToolRoleGrants(): Promise<ToolRoleGrants>;
   canCreateSkill(): Promise<boolean>;
-  /** Loads the skills that earlier turns used, as far as the caller may still see them. */
+  /** Loads the skills that this turn and earlier turns use, as far as the caller may still see
+   *  them, and puts their bundled files where code runs. */
   primeSkills(
     params: Pick<
       PrimeInvokedSkillsForProfilesDeps,
-      'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
+      | 'payload'
+      | 'signal'
+      | 'skillNames'
+      | 'resolvedSkills'
+      | 'accessibleSkillIds'
+      | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
   getEndpointModels: RemoteHandoffParams['getEndpointModels'];

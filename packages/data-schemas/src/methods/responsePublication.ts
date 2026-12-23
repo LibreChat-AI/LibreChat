@@ -292,6 +292,7 @@ async function commit(
     ...(writes.createdAtOnInsert && { createdAtOnInsert: writes.createdAtOnInsert }),
     appendMessageIds: refs,
     context: 'Responses API - commit canonical turn',
+    titleSource: 'initial',
     responsePublication: parent
       ? {
           token: ticket._id,

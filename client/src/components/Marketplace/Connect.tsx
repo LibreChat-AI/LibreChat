@@ -8,6 +8,7 @@ import type { TListingInstall } from 'librechat-data-provider';
 import ServerInitializationSection from '~/components/MCP/ServerInitializationSection';
 import { getMCPControlState } from '~/components/MCP/mcpServerUtils';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
+import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
 import { useLocalize, useMCPServerManager } from '~/hooks';
 import { useMCPServersQuery } from '~/data-provider';
 import Retry from './Retry';
@@ -25,6 +26,7 @@ function Server({ serverName }: { serverName?: string }) {
   const { availableMCPServers } = manager;
   const configProps = manager.getConfigDialogProps();
   const queryClient = useQueryClient();
+  const titles = useMCPTitleMap();
   const server = availableMCPServers.find((item) => item.serverName === serverName);
   const connected =
     server != null &&
@@ -72,7 +74,9 @@ function Server({ serverName }: { serverName?: string }) {
       {controls?.hasCustomUserVars && (
         <Button variant="outline" onClick={controls.onConfigClick}>
           <KeyRound className="size-4" aria-hidden="true" />
-          {localize('com_nav_mcp_configure_server', { 0: server.serverName })}
+          {localize('com_nav_mcp_configure_server', {
+            0: titles.get(server.serverName) ?? server.serverName,
+          })}
         </Button>
       )}
       {configProps && <MCPConfigDialog {...configProps} />}

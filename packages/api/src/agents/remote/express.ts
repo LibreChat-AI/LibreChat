@@ -22,6 +22,7 @@ import type { GeneratedFileQueueDeps } from '~/files/provision/callback';
 import type { PrimeInvokedSkillsForProfilesDeps } from '../skillFiles';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
+import type { ResponseTitleHost } from '../responses/title';
 import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
@@ -29,6 +30,7 @@ import type { MCPStrictDeps } from './mcp';
 import { createResponseExecutionRuntime, retireWorkerResponse } from '../responses/runtime';
 import { toAttachmentData, writeAttachmentEvent, writeDone } from '../responses/handlers';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
+import { createSkillFilePrimer, primeInvokedSkillsForProfiles } from '../skillFiles';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
@@ -36,10 +38,10 @@ import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
-import { primeInvokedSkillsForProfiles } from '../skillFiles';
 import { resolveRequestTenantId } from '~/middleware/tenant';
 import { createMarketplaceAwareAgentLoader } from '../load';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { prepareResponseTitle } from '../responses/title';
 import { buildAgentScopedContext } from '../attachments';
 import { withRefusedMCP } from '../authority/readiness';
 import { createErrorResponse } from '../openai/service';
@@ -117,6 +119,8 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   ): ReturnType<FileAccessFilter>;
   /** The proxy that model calls go through. Its host is never told to a caller. */
   proxy?: string;
+  /** Titles the conversations that Responses runs start. */
+  titles?: ResponseTitleHost;
   keyRuns: Pick<KeyRunRecorder, 'open'>;
   balance: Pick<AgentRunBalance, 'admit' | 'takeDecision'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
@@ -186,7 +190,7 @@ function bindServices(
   wiring: RemoteAgentWiring,
   helpers: RemoteAgentHelpers,
 ): RemoteAgentServices {
-  const { db } = wiring;
+  const { db, titles } = wiring;
   return {
     get user() {
       return req.user;
@@ -241,6 +245,7 @@ function bindServices(
     publish: (facts) => {
       Object.assign(req, facts);
     },
+    prepareTitle: (params) => titles && prepareResponseTitle({ ...params, req }, { ...titles, db }),
 
     openRecord: (run) => wiring.keyRuns.open(req, run),
     balance: {
@@ -269,7 +274,13 @@ function bindServices(
     discoverConnectedAgents: (params, deps) =>
       helpers.discoverRemoteHandoffs({ ...params, req, res }, deps),
     resolveSubagents: (params, deps) =>
-      helpers.resolveRemoteSubagents({ ...params, req, res }, deps),
+      helpers.resolveRemoteSubagents(
+        { ...params, req, res },
+        {
+          ...deps,
+          primeSkillFiles: createSkillFilePrimer({ ...wiring.getSkillToolDeps(), req }),
+        },
+      ),
     buildScopedContext: (params) => helpers.buildAgentScopedContext({ ...params, req }),
     buildMemory: (params) => helpers.buildInlineMemoryContext({ ...params, req }),
     applyContext: (apply, params, deps) => apply({ ...params, req }, deps),

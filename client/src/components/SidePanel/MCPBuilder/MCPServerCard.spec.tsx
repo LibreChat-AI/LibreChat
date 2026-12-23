@@ -16,7 +16,8 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<number, string>) =>
+    [key, values?.[0]].filter(Boolean).join(' '),
   useMCPServerManager: () => ({
     initializeServer: mockInitializeServer,
     revokeOAuthForServer: jest.fn(),
@@ -92,6 +93,28 @@ const firstUrl = 'https://auth.example/authorize?flow=1';
 describe('MCPServerCard', () => {
   afterEach(() => {
     jest.clearAllMocks();
+  });
+
+  test.each([
+    ['titled', { title: 'Support Desk' }, 'Support Desk'],
+    ['untitled', {}, 'clickhouse'],
+  ])('names a %s server in the card status', (_case, config, name) => {
+    const statusProps = {
+      serverName: 'clickhouse',
+      serverStatus: { connectionState: 'connecting', requiresOAuth: false },
+      isInitializing: false,
+    } as unknown as MCPServerStatusIconProps;
+    render(
+      <MCPServerCard
+        server={{ ...server, config } as unknown as MCPServerDefinition}
+        getServerStatusIconProps={() => statusProps}
+        canCreateEditMCPs={false}
+      />,
+    );
+
+    expect(
+      screen.getByRole('group', { name: `${name} - com_nav_mcp_status_connecting ${name}` }),
+    ).toBeInTheDocument();
   });
 
   test('surfaces the authorization URL in the OAuth dialog instead of opening a tab', async () => {

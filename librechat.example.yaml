@@ -297,6 +297,15 @@ projects:
 #         # `SKILL.md`. Use 2 for repos shaped like `skills/<category>/<skill>`.
 #         skillDiscoveryDepth: 2
 #         token: '${GITHUB_SKILLS_TOKEN}'
+#         # Default: true. Set false to manage sharing through skill ACLs.
+#         # Sync then leaves existing grants untouched and creates new/recovered
+#         # mirrors with ADMIN viewer access only, so admins can find and share
+#         # them through the Skills catalogue. Later syncs preserve these ACLs.
+#         # Existing PUBLIC grants are NOT removed: revoke them separately.
+#         # Deleting/reimporting a skill loses its old ACLs; share it again.
+#         # Deploy to all sync workers before revoking PUBLIC access. Older
+#         # workers, or reverting to true, will restore public access on sync.
+#         sharePublicly: false
 #         # Optional. Owns the mirrored skills under the given tenant so they are
 #         # created and shared within that tenant. Required for visibility when
 #         # tenant isolation is enabled. Omit for single-tenant deployments.
@@ -538,6 +547,21 @@ interface:
     roles: true
   marketplace:
     use: false
+    # Agent categories for the marketplace and the Agent Builder's category picker.
+    # Read on each request and never written to the database.
+    # categories:
+    #   # false hides the built-in categories, except `general` (the fallback for new
+    #   # agents) and those still used by an agent the user can open. Default: true.
+    #   enableDefaultCategories: true
+    #   # Shown after the built-in ones, in this order. A category removed from the list
+    #   # stays visible to users who can open an agent that still uses it.
+    #   list:
+    #     # `label` defaults to `value`; a label starting with `com_` is a translation key.
+    #     - value: 'Education'
+    #       description: 'Agents for teaching and learning.'
+    #     # The value of a built-in category changes that category in place.
+    #     - value: 'aftersales'
+    #       label: 'Customer Success'
   fileCitations: true
   # Show the thumbs up/thumbs down feedback buttons on responses (default: true)
   feedback: true
@@ -1067,6 +1091,10 @@ actions:
 #     type: streamable-http
 #     url: https://mcp.example.com/mcp
 #     requiresOAuth: true
+#     # Optional. For servers whose dynamic registration only accepts public clients.
+#     # The registered client determines subsequent token authentication.
+#     # oauth:
+#     #   registration_token_endpoint_auth_method: none
 #     # Stage rollout with coordination disabled (the default). Once EVERY replica is upgraded,
 #     # pause MCP traffic and drain active refreshes/callbacks on EVERY replica before changing
 #     # this flag. Apply the same value everywhere while paused, then resume. For rollback, drain,
@@ -1333,6 +1361,8 @@ endpoints:
   #     # Per-description limit (1-1024, default 250), including any ellipsis.
   #     # The overall catalog budget can shorten or omit descriptions further.
   #     maxCatalogDescriptionChars: 250
+  #   # (optional) MCP tools added to an agent start with "Defer Loading" on; needs "deferred_tools".
+  #   defaultDeferLoading: true
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
   #   # web_search controls only LibreChat's external pipeline, not provider-native search.
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
@@ -1390,8 +1420,7 @@ endpoints:
   #       enabled: true
   #       maxPerUser: 25
   #     # An environment saved in the admin panel is used only when this list has one with the
-  #     # same baseURL (CODEAPI_JWT_ENABLED=true), or else when its address is public or listed
-  #     # in endpoints.allowedAddresses.
+  #     # same baseURL.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
   #     # `remote-bridge` backend leases work to an outbound @librechat/code worker.
   #     environments:

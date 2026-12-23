@@ -11,6 +11,7 @@ import type { ServerRequest, StrategyFunctions } from '~/types';
 import type { RunFileSnapshot } from '~/agents/files/snapshots';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { createRunFileSnapshotStore } from '~/agents/files/snapshots';
+import { disposeCodeApiUploadSource } from '~/utils/code';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { resolveDownloadPath } from '~/storage/path';
 
@@ -152,7 +153,7 @@ export function createSdkFileHost(limits: Limits | undefined): SdkFileHost | und
           openings.set(source, opening);
           const stream = await opening;
           if (signal?.aborted) {
-            stream.destroy();
+            disposeCodeApiUploadSource(stream);
             signal.throwIfAborted();
           }
           if (signal) addAbortSignal(signal, stream);

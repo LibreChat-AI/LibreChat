@@ -15,6 +15,7 @@ import {
 } from '../helpers';
 import { mark, startA2AServer, text } from '../../../../packages/api/src/agents/a2a/server.helper';
 import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import { skipUpstream, watchUpstream } from '../upstream';
 import { withMongo } from '../db';
 
 /**
@@ -114,6 +115,14 @@ const PAGES = {
   'report.html': '<!doctype html><html><body><h1>Remote report</h1></body></html>',
   'Widget.tsx': 'export default function App() { return <h1>Remote widget</h1>; }',
 };
+
+/**
+ * The hosts a preview boot waits on, none of which the run owns: Sandpack's bundlers and package
+ * CDN (`codesandbox.io`), its npm version lookup and fallback packager, and the Tailwind script
+ * both templates load.
+ */
+const PREVIEW_HOSTS =
+  /(^|\.)codesandbox\.io$|^data\.jsdelivr\.com$|\.execute-api\.[\w-]+\.amazonaws\.com$|^cdn\.tailwindcss\.com$/;
 
 /** The preview of a returned page is served by a service worker, which the mock profile blocks. */
 test.use({ serviceWorkers: 'allow' });
@@ -324,13 +333,21 @@ test('sends an attached file and shows the returned one @scenario:a2a-agent', as
     await expect(answer(page, 'ticket.csv')).toBeVisible();
     await page.reload();
     await expect(answer(page, 'ticket.csv')).toBeVisible();
+    const misses = watchUpstream(page, PREVIEW_HOSTS);
     for (const [name, heading] of [
       ['report.html', 'Remote report'],
       ['Widget.tsx', 'Remote widget'],
     ]) {
       await messagesView(page).getByRole('button', { name }).first().click();
       const preview = page.locator('#artifact-viewer iframe').contentFrame();
-      await expect(preview.locator('h1')).toHaveText(heading, { timeout: 20000 });
+      try {
+        /** The default wait, so that a hung host still leaves the test time to say so. */
+        await expect(preview.locator('h1')).toHaveText(heading);
+      } catch (error) {
+        const unanswered = misses();
+        if (unanswered.length === 0) throw error;
+        skipUpstream("Sandpack's hosted preview", unanswered);
+      }
     }
     await page.screenshot({ path: info.outputPath('a2a-files.png') });
   });

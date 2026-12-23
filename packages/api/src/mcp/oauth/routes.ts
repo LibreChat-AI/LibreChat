@@ -209,7 +209,8 @@ interface CallbackDependencies {
     'parseFlowId' | 'resolveCallbackLocator' | 'retireCallbackLocator' | 'completeOAuthFlow'
   >;
   claimCallback: typeof claimMCPOAuthCallback;
-  completeAuthorization: (context: CallbackCompletion) => Promise<void>;
+  /** Resolves to the server it completed, whose title the success page shows. */
+  completeAuthorization: (context: CallbackCompletion) => Promise<Pick<MCPOptions, 'title'> | void>;
 }
 
 export function createMCPOAuthCallbackHandler(
@@ -286,11 +287,12 @@ export function createMCPOAuthCallbackHandler(
               attempt,
             ),
         });
+      let server: Awaited<ReturnType<typeof complete>>;
       try {
         if (flowState.tenantId && !getTenantId()) {
-          await tenantStorage.run({ tenantId: flowState.tenantId }, complete);
+          server = await tenantStorage.run({ tenantId: flowState.tenantId }, complete);
         } else {
-          await complete();
+          server = await complete();
         }
       } catch (error) {
         await flowManager.failFlowIfCurrent(
@@ -303,7 +305,9 @@ export function createMCPOAuthCallbackHandler(
         throw error;
       }
 
-      res.redirect(redirectUrl);
+      const title = server?.title?.trim();
+      /** `URLSearchParams` rather than `encodeURIComponent`, which throws on a lone surrogate. */
+      res.redirect(title ? `${redirectUrl}&${new URLSearchParams({ title })}` : redirectUrl);
     } catch (error) {
       logger.error('[MCP OAuth] OAuth callback error', getSafeErrorMetadata(error));
       res.redirect(`${basePath}/oauth/error?error=callback_failed`);

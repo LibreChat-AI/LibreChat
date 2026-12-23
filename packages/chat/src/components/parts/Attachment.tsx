@@ -443,7 +443,7 @@ const TextAttachment = memo(
               ref={preRef}
               className={
                 isClamped
-                  ? 'text-text-primary overflow-hidden font-mono text-sm leading-6 break-words whitespace-pre-wrap'
+                  ? 'text-text-primary overflow-hidden font-mono text-sm leading-6 break-words whitespace-pre-wrap print:max-h-none! print:overflow-visible'
                   : 'text-text-primary overflow-auto font-mono text-sm leading-6 break-words whitespace-pre-wrap'
               }
               style={isClamped ? { maxHeight: collapsedMaxHeight } : undefined}
@@ -456,7 +456,7 @@ const TextAttachment = memo(
                 onClick={() => setExpanded((prev) => !prev)}
                 aria-expanded={expanded}
                 aria-controls={preId}
-                className="text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle mt-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+                className="text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle mt-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden print:hidden"
               >
                 {expanded ? localize('com_ui_collapse') : localize('com_ui_show_all')}
               </button>

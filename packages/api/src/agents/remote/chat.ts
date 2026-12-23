@@ -46,6 +46,7 @@ import {
   assertModelBoundContent,
   hasModelBoundContentProtection,
 } from '~/middleware/modelBoundContent';
+import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { createOwnedToolEndHandler, createToolExecuteHandler } from '../handlers';
 import { createApiModelCallbacks, getMessageFilterPii } from '../policy';
@@ -55,7 +56,6 @@ import { createRemoteExecutionContext } from '../authority/context';
 import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { extractManualSkills, injectSkillPrimes } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
-import { buildInitialToolSessions } from '../codeFilesSession';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { resolveChatConversationId } from '../openai/output';
 import { createRemoteRunFailure } from '../failures/remote';
@@ -64,6 +64,7 @@ import { waitForAgentExecutionWrites } from './lifecycle';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { convertMessages } from '../openai/service';
 import { prepareRemoteChatPrompt } from './prompt';
+import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { applyContextToAgent } from '../context';
 import { resolveA2ARequestTurn } from '../a2a';
@@ -401,6 +402,7 @@ export async function runRemoteChat(
         modelBoundAgents,
         agentToolContexts,
         handoffAgentConfigs,
+        accessibleSkillIds,
         runAgents,
         getRoutedToolContext,
       } = setup;
@@ -532,6 +534,7 @@ export async function runRemoteChat(
         runId: responseId,
         agent,
         setup,
+        runtime,
         runFiles,
         execution,
         principal,
@@ -595,7 +598,19 @@ export async function runRemoteChat(
         ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
       };
 
-      const initialSessions = helpers.buildInitialToolSessions({ agents: runAgents });
+      const turnSkills = await services.primeSkills({
+        ...collectTurnSkills(primaryConfig),
+        signal: execution.signal,
+        accessibleSkillIds,
+        executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
+          userId: principal.userId,
+          conversationId,
+        }),
+      });
+      const initialSessions = helpers.buildInitialToolSessions({
+        agents: runAgents,
+        skillSessions: turnSkills.initialSessions,
+      });
 
       const run = await helpers.createRemoteRun(
         {

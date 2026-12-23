@@ -148,6 +148,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         channels,
         disableBuilder,
         capabilities,
+        defaultDeferLoading,
         allowedProviders,
         statefulCodeSessions,
         maxSubagents,
@@ -223,6 +224,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         /** Only the switch and ceiling reach the client; the limits stay server-side. */
         skills: { learning: { enabled: learning.enabled, maxMode: learning.maxMode } },
         ...(promptCache?.stableContext === true && { stableContext: true }),
+        ...(defaultDeferLoading === true && { defaultDeferLoading: true }),
         ...(a2aAgents.length > 0 && { a2aAgents }),
         toolApproval: {
           enabled: toolApproval?.enabled === true,
