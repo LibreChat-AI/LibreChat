@@ -31,6 +31,7 @@ jest.mock('~/data-provider', () => ({
   }),
 }));
 
+jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: undefined }) }));
 jest.mock('~/hooks/Agents/specs', () => ({
   __esModule: true,
   default: () => mockLocalizedSpecs,

@@ -38,7 +38,32 @@ export type TArtifactVersionSummary = {
 
 export type TArtifactVersion = TArtifactVersionSummary & {
   files: { path: string; size: number; sha256: string }[];
+  /** Only a version with calls of its own has this. */
+  live?: TArtifactLive;
 };
+
+/** What a page may fill in when it makes a call. There is no free text on purpose. */
+export type TLiveParam =
+  | { type: 'enum'; values: (string | number)[] }
+  | { type: 'boolean' }
+  /** A day such as `2026-01-31`. Both ends count. */
+  | { type: 'date'; min: string; max: string }
+  | { type: 'integer'; min: number; max: number };
+
+/** One call of an MCP tool that a page may make. */
+export type TLiveCall = {
+  server: string;
+  tool: string;
+  /** Sent as they are. The page cannot see or change them. */
+  arguments: Record<string, unknown>;
+  /** The other arguments, by name. */
+  params: Record<string, TLiveParam>;
+  /** Seconds after which an open page makes the call again. */
+  refresh?: number;
+};
+
+/** The calls that the page of a version may make, by the name that the page uses for each. */
+export type TArtifactLive = { calls: Record<string, TLiveCall> };
 
 export type TArtifactFileInput = {
   path: string;
@@ -53,6 +78,7 @@ export type TCreateArtifact = {
   kind: TArtifactKind;
   files: TArtifactFileInput[];
   entry?: string;
+  live?: TArtifactLive;
 };
 
 export type TPublishArtifact = {
@@ -66,6 +92,8 @@ export type TPublishArtifact = {
   entry?: string;
   label?: string;
   title?: string;
+  /** Null takes the calls away. Left out, they are those of the version this one starts from. */
+  live?: TArtifactLive | null;
 };
 
 /** Makes an artifact of the person's own from one version of another. */
@@ -236,6 +264,10 @@ export type TArtifactErrorCode =
   | 'build_failed'
   /** This server cannot build now, or not at all. Says nothing about the sources. */
   | 'build_unavailable'
+  /** Live artifacts are switched off, or not for this person. */
+  | 'live_disabled'
+  /** The calls of a live artifact are not written as they should be, or its kind has none. */
+  | 'invalid_live'
   | 'server_error';
 
 /** One reason why the sources of an artifact do not build. Its texts repeat the sources. */
@@ -259,7 +291,7 @@ export type TArtifactError = {
     current?: TArtifactView;
     /** Set on `link_conflict`: the link as it is now, or null when it was withdrawn. */
     link?: TArtifactLink | null;
-    /** Set on `build_failed`. */
+    /** Set on `build_failed` and `invalid_live`. */
     errors?: TArtifactBuildError[];
     /** Set on `invalid_end`: the most days a link may last. */
     maxDays?: number;

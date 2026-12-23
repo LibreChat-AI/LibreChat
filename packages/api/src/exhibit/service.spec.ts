@@ -33,6 +33,7 @@ import type {
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactStorageStrategy } from './store';
 import type { ArtifactBuilder } from './builder';
+import type { ViewLinks } from './origin';
 import { createArtifactService, exhibitCapabilities } from './service';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createArtifactHandlers } from './handlers';
@@ -73,6 +74,10 @@ const build = jest.fn<ReturnType<ArtifactBuilder['build']>, Parameters<ArtifactB
   }),
 );
 const errors = jest.fn();
+const links = jest.fn<ReturnType<ViewLinks>, Parameters<ViewLinks>>(({ artifactId, version }) => ({
+  url: `https://view.example/${artifactId}/${version}`,
+  expiresAt: new Date('2027-01-01'),
+}));
 const onDisk = (filepath: string) => path.join(root, filepath.replace('/uploads/', ''));
 
 /** The local file strategy, reduced to what a store needs, on a real directory. */
@@ -136,10 +141,7 @@ beforeAll(async () => {
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
-    links: ({ artifactId, version }) => ({
-      url: `https://view.example/${artifactId}/${version}`,
-      expiresAt: new Date('2027-01-01'),
-    }),
+    links,
     service,
   });
 
@@ -857,12 +859,12 @@ describe('limits', () => {
   });
 });
 
-describe('content filters', () => {
-  const secret = 'zebra-4711';
-  const rule = {
-    pii: { customPatterns: [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }] },
-  };
+const secret = 'zebra-4711';
+const rule = {
+  pii: { customPatterns: [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }] },
+};
 
+describe('content filters', () => {
   it('applies the rules for files to everything a user stores', async () => {
     const user = newUser();
     const { url } = await create(user);
@@ -1496,5 +1498,156 @@ describe('artifacts that are built', () => {
     settings = { react: { enabled: true }, maxPerUser: 0 };
     expect((await call(newUser(), 'post', '', react())).status).toBe(403);
     expect(build).not.toHaveBeenCalled();
+  });
+});
+
+describe('live artifacts', () => {
+  const live = {
+    calls: {
+      sales: {
+        server: 'warehouse',
+        tool: 'run_report',
+        arguments: { 'report.name': 'sales' },
+        params: { region: { type: 'enum', values: ['EU', 'US'] } },
+      },
+    },
+  };
+  const linked = (url: string) => `<a href="${url}">Shop</a>`;
+  const shop = text('index.html', linked('https://example.com/shop'));
+  const liveUrl = (url: string) => `${url}/versions`;
+  /** What the server of the artifact pages gets. */
+  const servedLive = async (url: string, version: number) =>
+    (await db.getServedArtifact({ artifactId: url.slice(1), version }))?.live;
+
+  beforeEach(() => {
+    settings = { live: { enabled: true }, react: { enabled: true } };
+  });
+
+  it('keeps the calls with a version, and finds the links in its files', async () => {
+    const user = newUser();
+    const { version, url } = await create(user, { ...page([shop]), live });
+    expect(version.live).toEqual(live);
+    expect((await call(user, 'get', url)).body.version.live).toEqual(live);
+    expect(await servedLive(url, 1)).toEqual({ links: ['https://example.com/shop'] });
+    await call(user, 'get', `${url}/versions/1/view`);
+    expect(links.mock.lastCall?.[0]).toMatchObject({ version: 1, live: true });
+  });
+
+  it('hands them on to the next version, with the links of all its files', async () => {
+    const user = newUser();
+    const large = text('big.js', `// https://example.com/big\n${'x'.repeat(70 * KB)}`);
+    const { url } = await create(user, { ...page([shop, large]), live });
+    const second = await call(user, 'post', liveUrl(url), {
+      baseVersion: 1,
+      files: [text('index.html', linked('https://example.com/new'))],
+    });
+    expect(second.body.version.live).toEqual(live);
+    expect(await servedLive(url, 2)).toEqual({
+      links: ['https://example.com/big', 'https://example.com/new'],
+    });
+  });
+
+  it('changes or drops them only with a new version, and brings them back with an old one', async () => {
+    const user = newUser();
+    const { url } = await create(user, { ...page([shop]), live });
+    const [other] = Object.values(live.calls);
+    const changed = { calls: { other } };
+    const publish = (body: object) => call(user, 'post', liveUrl(url), body);
+    expect((await publish({ baseVersion: 1, live: changed })).body.version.live).toEqual(changed);
+    expect((await publish({ baseVersion: 2, live: null })).body.version.live).toBeUndefined();
+    expect(await servedLive(url, 3)).toBeUndefined();
+    await call(user, 'get', `${url}/versions/3/view`);
+    expect(links.mock.lastCall?.[0]).not.toHaveProperty('live');
+    expect((await publish({ baseVersion: 3, from: 1 })).body.version.live).toEqual(live);
+    expect((await call(user, 'get', `${url}/versions/1`)).body.version.live).toEqual(live);
+    const { data } = (await call(user, 'get', `${url}/versions`)).body;
+    expect(data).toHaveLength(4);
+    expect(JSON.stringify(data)).not.toContain('warehouse');
+  });
+
+  it('takes them along into a copy', async () => {
+    const user = newUser();
+    const { url } = await create(user, { ...page([shop]), live });
+    const copied = await call(user, 'post', `${url}/copy`, { version: 1 });
+    expect(copied.body.version.live).toEqual(live);
+    expect(await servedLive(`/${copied.body.artifact.artifactId}`, 1)).toEqual({
+      links: ['https://example.com/shop'],
+    });
+  });
+
+  it('looks for links in the sources of a page that is built, and builds it once', async () => {
+    const user = newUser();
+    const app = text('App.tsx', linked('https://example.com/shop'));
+    const { url } = await create(user, { title: 'Sales', kind: 'react', files: [app], live });
+    const links = ['https://example.com/shop'];
+    expect(await servedLive(url, 1)).toEqual({ links });
+    const files = [text('lib.ts', 'export {}')];
+    expect((await call(user, 'post', liveUrl(url), { baseVersion: 1, files })).status).toBe(201);
+    expect(await servedLive(url, 2)).toEqual({ links });
+    expect(build).toHaveBeenCalledTimes(2);
+  });
+
+  it('is off unless it is switched on, and stays with versions that have calls', async () => {
+    const user = newUser();
+    const { url } = await create(user, { ...page([shop]), live });
+    settings = {};
+    const refused = { error: { code: 'live_disabled' } };
+    const created = await call(user, 'post', '', { ...page(), live });
+    expect([created.status, created.body]).toEqual([403, refused]);
+    const changed = await call(user, 'post', liveUrl(url), { baseVersion: 1, live });
+    expect([changed.status, changed.body]).toEqual([403, refused]);
+    const edited = await call(user, 'post', liveUrl(url), { baseVersion: 1, files: [shop] });
+    expect(edited.body.version.live).toEqual(live);
+    expect(await servedLive(url, 2)).toBeDefined();
+  });
+
+  it('is for pages only, and says what is wrong with a call', async () => {
+    const user = newUser();
+    const document = { title: 'Text', kind: 'document', files: [text('a.md')], live };
+    const wrong = { ...page(), live: { calls: { sales: { server: 'warehouse' } } } };
+    for (const [body, message] of [
+      [document, 'html or react'],
+      [wrong, 'live.calls.sales.tool'],
+    ] as const) {
+      const refused = await call(user, 'post', '', body);
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toMatchObject({
+        code: 'invalid_live',
+        errors: [{ code: 'invalid_call', message: expect.stringContaining(message) }],
+      });
+    }
+    expect(await mongoose.models.Artifact.countDocuments()).toBe(0);
+  });
+
+  it('keeps no words of the page in a report', async () => {
+    const user = newUser();
+    const { artifact, url } = await create(user, { ...page([shop]), live });
+    const report = {
+      renderId: 'one',
+      status: 'errors',
+      errors: [{ message: 'balance-4711' }],
+      failedRequests: [],
+      violations: [],
+    };
+    expect((await call(user, 'post', `${url}/versions/1/report`, report)).status).toBe(204);
+    const key = { artifactId: artifact.artifactId, number: 1, user, ask: 'one' };
+    const { report: kept } = await db.getArtifactAnswer(key);
+    expect(kept).toMatchObject({ status: 'errors', errors: [{ message: expect.any(String) }] });
+    expect(JSON.stringify(kept)).not.toContain('4711');
+  });
+
+  it('lets the content filters read the calls', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const calls = { sales: { ...live.calls.sales, arguments: { note: secret } } };
+    filters = { files: rule };
+    for (const [target, body] of [
+      ['', page()],
+      [liveUrl(url), { baseVersion: 1 }],
+    ] as const) {
+      const refused = await call(user, 'post', target, { ...body, live: { calls } });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toBe('content_filter_block');
+    }
   });
 });

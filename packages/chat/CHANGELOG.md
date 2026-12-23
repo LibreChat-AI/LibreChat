@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The fork panel opened with the keyboard keeps its options in reach when `@ariakit/react` 0.4.45 is installed. Its info box opened by itself and covered them.
+- `@ariakit/react` is pinned to 0.4.45, the version the package is tested with.
 
 ## 0.1.0-next.23
 

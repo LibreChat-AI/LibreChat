@@ -1463,7 +1463,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     const result = await deps.fireNow(schedule, limits, { signal });
     if (signal.aborted) return;
     if (result == null) {
-      res.status(409).json({ error: 'A run for this schedule is already in progress' });
+      res.status(409).json({
+        error: 'A run for this schedule is already in progress',
+        skipped: 'overlap',
+      });
       return;
     }
     if (!result.fired) {

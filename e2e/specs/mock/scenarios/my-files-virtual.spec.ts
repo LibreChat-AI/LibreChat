@@ -647,6 +647,27 @@ test('phone file actions return to the row menu @scenario:library-mobile-details
   await expect(trigger).toBeFocused();
 });
 
+test('one arrow key opens a file row menu on its first item @scenario:library-row-menu-keyboard', async ({
+  page,
+}) => {
+  const { dialog } = await openMyFiles(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const row = dialog.getByRole('row').filter({ hasText: files[1].filename });
+  const trigger = row.getByRole('button', { name: 'Actions: ' + files[1].filename });
+  const items = page.getByRole('menuitem');
+
+  await trigger.press('ArrowDown');
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(items.nth(1)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(items).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  await trigger.press('Enter');
+  await expect(items.first()).toBeFocused();
+});
+
 test('switches Files and Trash via animated Radio and supports shift-range, keyboard nav, and paged retry @scenario:my-files-radio-and-paging', async ({
   page,
 }) => {

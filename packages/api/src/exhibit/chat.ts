@@ -34,6 +34,7 @@ export interface ChatArtifact {
   tenantId?: string;
   title: string;
   kind: TArtifactKind;
+  live?: true;
 }
 
 /** Null for every reason there is, so that a reader does not learn which one it was. */
@@ -201,7 +202,14 @@ export function createChatArtifacts({
       return null;
     }
     const exists = await db.getArtifactVersion(artifact, version);
-    return exists && { tenantId, title: artifact.title, kind: artifact.kind };
+    return (
+      exists && {
+        tenantId,
+        title: artifact.title,
+        kind: artifact.kind,
+        ...(exists.live && { live: true }),
+      }
+    );
   }
 
   return {
@@ -315,7 +323,9 @@ export function createChatArtifactHandlers({
         }),
       };
       const found = await chats.open(grant);
-      const signed = found && views({ ...grant, tenantId: found.tenantId }, config);
+      const signed =
+        found &&
+        views({ ...grant, tenantId: found.tenantId, ...(found.live && { live: true }) }, config);
       if (!found || !signed) {
         res.status(404).json(NOT_FOUND);
         return;

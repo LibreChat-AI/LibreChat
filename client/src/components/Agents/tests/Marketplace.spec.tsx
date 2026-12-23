@@ -56,6 +56,7 @@ let mockAppTitle: string | undefined;
 let mockHasAccess = true;
 
 jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: undefined }),
   useLocalize: () => mockLocalize,
   useDocumentTitle: jest.requireActual('~/hooks/useDocumentTitle').default,
   useHasAccess: jest.fn(() => mockHasAccess),

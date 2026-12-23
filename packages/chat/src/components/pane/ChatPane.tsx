@@ -60,6 +60,8 @@ type PaneFrameProps = Pick<ChatPaneProps, 'index' | 'heading' | 'header' | 'badg
   isLanding: boolean;
   /** The landing page shrinks into a short pane, so what it holds can scroll there. */
   shrinks?: boolean;
+  /** The welcome screen spaces itself from the header, and the pane matches that below. */
+  balanced?: boolean;
   children: ReactNode;
 };
 
@@ -67,7 +69,17 @@ type PaneFrameProps = Pick<ChatPaneProps, 'index' | 'heading' | 'header' | 'badg
  *  `ChatPane` renders on every frame of a reply, so it calls this and `drawBand` rather than mount
  *  a component for each. */
 function drawFrame(
-  { index = 0, isLanding, shrinks, heading, header, badge, footer, children }: PaneFrameProps,
+  {
+    index = 0,
+    isLanding,
+    shrinks,
+    balanced,
+    heading,
+    header,
+    badge,
+    footer,
+    children,
+  }: PaneFrameProps,
   composerLift: number,
 ): ReactElement {
   return (
@@ -99,6 +111,10 @@ function drawFrame(
                  and slides sideways on the way in. */
               'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
             : 'h-full overflow-y-auto',
+          /* A window too short for the welcome screen, or text enlarged past it, scrolls. It fills
+             from the top: centred, what does not fit would overflow upwards, out of reach. */
+          balanced &&
+            "justify-start overflow-y-auto sm:justify-start sm:after:flex-1 sm:after:content-['']",
           !isLanding && badge != null && 'pt-9',
         )}
       >
@@ -207,5 +223,9 @@ export default function ChatPane(props: ChatPaneProps): ReactElement {
       {renderMascot?.(bandRef)}
     </>
   );
-  return drawFrame({ index, isLanding, heading, header, badge, footer, children }, composerLift);
+  const balanced = view.column === 'landing';
+  return drawFrame(
+    { index, isLanding, balanced, heading, header, badge, footer, children },
+    composerLift,
+  );
 }

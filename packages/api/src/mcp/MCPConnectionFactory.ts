@@ -62,6 +62,7 @@ import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oau
 import { refuseUnattendedOAuth } from './oauth/unattended';
 import { invokeOAuthStart } from './oauth/publication';
 import { preProcessGraphTokens } from '~/utils/graph';
+import { assertCredentialHosts } from './hosts';
 import { isAbortError } from '~/utils/errors';
 import { MCPConnection } from './connection';
 import { processMCPEnv } from '~/utils';
@@ -700,6 +701,12 @@ export class MCPConnectionFactory {
           customUserVars: options?.customUserVars,
         });
     this.serverName = basic.serverName;
+    assertCredentialHosts({
+      serverName: this.serverName,
+      definition: this.serverDefinition,
+      destinations: this.serverConfig as { url?: string; oauth?: t.MCPOptions['oauth'] },
+      allowedDomains: basic.allowedDomains,
+    });
     this.useSSRFProtection = basic.useSSRFProtection === true;
     this.allowedDomains = basic.allowedDomains;
     this.allowedAddresses = basic.allowedAddresses;

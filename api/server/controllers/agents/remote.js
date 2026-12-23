@@ -35,7 +35,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { createRunFileBindings } = require('~/server/services/Files/runFiles');
 const balance = require('~/server/services/Agents/balance');
 const keyRuns = require('~/server/services/Agents/keyRuns');
-const { getAppConfig } = require('~/server/services/Config');
+const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
 const { getLogStores } = require('~/cache');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
@@ -50,6 +50,7 @@ module.exports = createRemoteAgentPorts({
   prepareGrant: (input) => require('~/server/services/ApiKeys/grants').prepare(input),
   canCreateSkill: (params) => getSkillToolDeps().canCreateSkill(params),
   getEndpointModels: getEndpointModelsConfig,
+  getEndpointsConfig,
   getConfigServers: resolveConfigServers,
   loadToolDefinitions: loadAgentTools,
   loadTools: loadToolsForExecution,

@@ -41,6 +41,8 @@ test.describe('bookmarks with percent signs', () => {
 
     try {
       await createTag(page, token, initialTag);
+      /** The page asks for the bookmarks once, and may have done so before this one existed. */
+      await page.goto('/c/new', { timeout: 15000 });
       await openPanel(page, 'bookmarks', 'Bookmarks');
 
       const list = page.getByRole('list', { name: 'Bookmarks', exact: true });

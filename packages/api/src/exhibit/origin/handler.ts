@@ -10,6 +10,7 @@ import {
   viewPolicy,
   FRAME_SANDBOX,
   CONNECTIONS,
+  GUARD,
 } from './policy';
 
 const PREFIX = '/exhibit/';
@@ -42,6 +43,8 @@ export interface ServedVersion<File extends ServedFile = ServedFile> {
   kind: 'html' | 'react' | 'document' | 'diagram';
   entry: string;
   files: readonly File[];
+  /** Set for a live version, with the addresses that its page may ask to open. */
+  live?: { links: readonly string[] };
 }
 
 export interface OriginHandlerDeps<File extends ServedFile = ServedFile> {
@@ -62,12 +65,17 @@ interface Script {
   body: string;
 }
 
+const digest = (body: string): string =>
+  createHash('sha256').update(body).digest('hex').slice(0, 16);
+
+const GUARD_HASH = digest(GUARD);
+
 const escapeAttribute = (value: string): string =>
   value.replace(/[&"<>]/g, (char) => `&#${char.charCodeAt(0)};`);
 
 /** The hash in the address lets browsers keep a script forever and still get the next release. */
 const addressed = (name: string, body: string): Script => ({
-  name: `${name}-${createHash('sha256').update(body).digest('hex').slice(0, 16)}.js`,
+  name: `${name}-${digest(body)}.js`,
   body,
 });
 
@@ -109,9 +117,10 @@ function skipDoctype(html: string): number {
 }
 
 /** Ours has to run first, but anything before the doctype would change how the page is laid out. */
-function injectShim(html: string, scriptUrl: string): string {
+function injectShim(html: string, scriptUrl: string, isLive: boolean): string {
   const start = skipDoctype(html);
-  return `${html.slice(0, start)}<script src="${scriptUrl}"></script>${html.slice(start)}`;
+  const tag = `<script src="${scriptUrl}"${isLive ? ' data-live' : ''}></script>`;
+  return html.slice(0, start) + tag + html.slice(start);
 }
 
 const STANDALONE = new Set(['document', 'object', 'embed']);
@@ -190,6 +199,9 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       const frameUrl = isRead ? readerUrl : contentUrl;
       /** An image or text file cannot say that it is there, so the frame's own event has to do. */
       const isPlain = !isRead && !contentTypeOf(version.entry).startsWith('text/html');
+      const links = version.live
+        ? ` data-links="${escapeAttribute(JSON.stringify(version.live.links))}"`
+        : '';
       res.setHeader('Cache-Control', CHECKED_PAGE);
       res.setHeader('Content-Security-Policy', viewPolicy({ scriptUrl, frameUrl, ancestors }));
       res
@@ -197,7 +209,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
         .send(
           `<!doctype html><html><head><meta charset="utf-8"><style>${FRAME_STYLE}</style></head>` +
             `<body><iframe sandbox="${FRAME_SANDBOX}" referrerpolicy="no-referrer"></iframe>` +
-            `<script src="${scriptUrl}" data-src="${escapeAttribute(isRead ? readerUrl : entryUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"${isPlain ? ' data-plain' : ''}></script></body></html>`,
+            `<script src="${scriptUrl}" data-src="${escapeAttribute(isRead ? readerUrl : entryUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"${isPlain ? ' data-plain' : ''}${links}></script></body></html>`,
         );
       return;
     }
@@ -237,11 +249,15 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     }
     const type = contentTypeOf(file.path);
     const isPage = type.startsWith('text/html');
+    const isLive = version.live !== undefined;
+    const isGuarded = isLive && type.startsWith('text/javascript');
+    /** What is added to a file is a part of what the browser may keep. */
+    const added = isPage ? shim.name.slice(5, 21) : isGuarded && GUARD_HASH;
     res.setHeader('Cache-Control', isPage ? CHECKED_PAGE : CHECKED);
-    res.setHeader('ETag', `"${file.sha256}${isPage ? `-${shim.name.slice(5, 21)}` : ''}"`);
+    res.setHeader('ETag', `"${file.sha256}${added ? `-${added}` : ''}"`);
     res.setHeader(
       'Content-Security-Policy',
-      filePolicy({ contentUrl, scriptUrl: shimUrl, ancestors: [...ancestors, base] }),
+      filePolicy({ contentUrl, scriptUrl: shimUrl, ancestors: [...ancestors, base], isLive }),
     );
     if (res.req.fresh) {
       res.status(304).end();
@@ -252,7 +268,11 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       return notFound(res);
     }
     res.setHeader('Content-Type', type);
-    res.send(Buffer.from(isPage ? injectShim(content.toString(), shimUrl) : content));
+    if (isGuarded) {
+      res.send(Buffer.concat([Buffer.from(GUARD), Buffer.from(content)]));
+      return;
+    }
+    res.send(Buffer.from(isPage ? injectShim(content.toString(), shimUrl, isLive) : content));
   }
 
   async function serveBundle(name: string, res: Response): Promise<void> {

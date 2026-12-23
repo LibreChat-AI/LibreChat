@@ -10,6 +10,7 @@ import type {
   TArtifactDetail,
   TArtifact,
 } from 'librechat-data-provider';
+import { readCalls } from './live/declare';
 
 export function toArtifact(artifact: LeanArtifact, permissions: number): TArtifact {
   const { artifactId, title, description, kind, currentVersion, revision, archivedAt } = artifact;
@@ -48,6 +49,7 @@ export function toVersion(version: LeanArtifactVersion): TArtifactVersion {
     files: version.files
       .filter(({ built }) => !built)
       .map(({ path, size, sha256 }) => ({ path, size, sha256 })),
+    ...(version.live && { live: readCalls(version.live.calls) }),
   };
 }
 

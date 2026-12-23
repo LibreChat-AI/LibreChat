@@ -37,10 +37,12 @@ import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
+import { getReasoningCapabilities } from '~/endpoints/reasoning';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { resolveRequestTenantId } from '~/middleware/tenant';
 import { createMarketplaceAwareAgentLoader } from '../load';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { loadChatEndpointConfig } from '~/endpoints/config';
 import { prepareResponseTitle } from '../responses/title';
 import { buildAgentScopedContext } from '../attachments';
 import { withRefusedMCP } from '../authority/readiness';
@@ -48,6 +50,7 @@ import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
 import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
+import { resolveRemoteReasoning } from './reasoning';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
@@ -131,6 +134,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
     req: ServerRequest,
     ...args: Parameters<RemoteAgentServices['getEndpointModels']>
   ): ReturnType<RemoteAgentServices['getEndpointModels']>;
+  getEndpointsConfig: Parameters<typeof loadChatEndpointConfig>[2];
   getConfigServers(req: ServerRequest): ReturnType<RemoteAgentServices['getConfigServers']>;
   loadToolDefinitions(
     params: RemoteToolDefinitionsParams & Http,
@@ -264,6 +268,11 @@ function bindServices(
     primeSkills: (params) =>
       helpers.primeInvokedSkillsForProfiles({ ...wiring.getSkillToolDeps(), ...params, req }),
     getEndpointModels: (...args) => wiring.getEndpointModels(req, ...args),
+    resolveReasoning: (params) =>
+      resolveRemoteReasoning(params, {
+        loadEndpointConfig: (name) => loadChatEndpointConfig(req, name, wiring.getEndpointsConfig),
+        loadReasoningCapabilities: (name) => getReasoningCapabilities(req.config, name),
+      }),
     getConfigServers: () => wiring.getConfigServers(req),
 
     loadToolDefinitions: (params) => wiring.loadToolDefinitions({ ...params, req, res }),

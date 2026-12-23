@@ -43,6 +43,8 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
   default: () => ({ loaded: true, canUse: true, canCreate: true }),
 }));
 
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => () => ({ visible: false, environments: [] }));
+
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({
   __esModule: true,
   default: () => ({ 'agent-1': { name: 'PR Reviewer' } }),

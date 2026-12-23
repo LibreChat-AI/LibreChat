@@ -48,6 +48,10 @@ test first opens the page without our policy and requires the request to arrive.
 same page as an artifact and requires that nothing arrives. Peer connections are refused through the `Connection-Allowlist`
 header, so that one is tested in Chrome 152 or later. Firefox and Safari ignore the header.
 
+A live page, one whose version lists calls, tries all of these too, and nothing may arrive. It also
+looks for peer connections in the ways of `RETURNS` in `leaks.mts` and may find none, and it may not
+use the window of a child frame.
+
 Documents and diagrams are shown by our own reader page (`client/src/exhibit/reader`). One test gives
 it a document and a diagram that try to run scripts and to load from another server, and requires
 that nothing runs and nothing arrives.

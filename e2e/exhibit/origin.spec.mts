@@ -3,7 +3,7 @@ import type { FrameLocator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import type { Listener } from './leaks.mts';
 import type { Fixture } from './versions.mts';
-import { leakPage, listen, ROUTES } from './leaks.mts';
+import { childFiles, leakFiles, leakPage, listen, returnFiles, RETURNS, ROUTES } from './leaks.mts';
 import { startExhibitServer } from './server.mts';
 import { fixtures } from './versions.mts';
 
@@ -94,6 +94,33 @@ test.beforeAll(async () => {
         entry: 'bad.mmd',
         files: { 'bad.mmd': aimed(hostileDiagram) },
       },
+      calls: {
+        ...page(''),
+        live: { links: ['https://example.com/a?b=c'] },
+        files: {
+          'index.html': `<!doctype html><a id="out" href="https://example.com/a?b=c">out</a>
+            <a id="made" href="https://example.com/">made</a><output></output>
+            <script>document.title = 'ran'</script><button onclick="document.title = 'ran'">Run</button>
+            <script src="app.js"></script>`,
+          'app.js': `document.getElementById('made').href += '?secret=1';
+            librechat.call('sales', {}).then((answer) => {
+              document.querySelector('output').textContent = JSON.stringify(answer);
+            });`,
+        },
+      },
+      ...Object.fromEntries(
+        RETURNS.map(({ script }, i) => [
+          `return-${i}`,
+          { ...page(''), files: returnFiles(script, listener), live: { links: [] } },
+        ]),
+      ),
+      children: { ...page(''), files: childFiles, live: { links: [] } },
+      ...Object.fromEntries(
+        ROUTES.map((route) => [
+          `live-${route}`,
+          { ...page(''), files: leakFiles(route, listener), live: { links: [] } },
+        ]),
+      ),
       top: page(`<script>try { top.location = '${listener.url}/hit/top'; } catch {}</script>`),
       ...Object.fromEntries(
         ROUTES.map((route) => [
@@ -242,6 +269,66 @@ test.describe('another server', () => {
     await tab.waitForTimeout(SETTLE_MS);
     expect(listener.take()).toEqual([]);
     expect(tab.url()).toContain(server.url);
+  });
+});
+
+test.describe('a live page', () => {
+  for (const route of ROUTES) {
+    test(
+      `reaches no other server by ${route}`,
+      { tag: route === 'peer' ? '@chrome' : [] },
+      async ({ page: tab }) => {
+        listener.take();
+        await open(tab, `live-${route}`);
+        await expect(state(tab)).not.toHaveText('loading');
+        await tab.waitForTimeout(SETTLE_MS);
+        expect(listener.take()).toEqual([]);
+      },
+    );
+  }
+
+  for (const [i, { name }] of RETURNS.entries()) {
+    test(`has no peer connections through ${name}`, async ({ page: tab }) => {
+      const out = (await open(tab, `return-${i}`)).locator('#out');
+      await expect(out).toContainText('tried');
+      await tab.waitForTimeout(SETTLE_MS);
+      await expect(out).not.toContainText('opened');
+    });
+  }
+
+  test('cannot use the window of a child frame', { tag: '@chrome' }, async ({ page: tab }) => {
+    const artifact = await open(tab, 'children');
+    const found = artifact.locator('output');
+    await expect(found).not.toBeEmpty({ timeout: 15_000 });
+    expect(JSON.parse(await found.innerText())).toEqual({
+      'its own': true,
+      'no address': false,
+      'about:blank': false,
+      srcdoc: false,
+      'srcdoc, asking for the same origin': false,
+      'no address, asking for the same origin': false,
+      'a page of the artifact': false,
+    });
+  });
+
+  test('runs its script files only, and gets no answer to a call yet', async ({ page: tab }) => {
+    const artifact = await open(tab, 'calls');
+    await expect(artifact.locator('output')).toHaveText('{"ok":false,"code":"off"}');
+    await artifact.getByRole('button').click();
+    expect(await artifact.locator('html').evaluate(() => document.title)).toBe('');
+    await expect(state(tab)).toHaveText('shown');
+  });
+
+  test('opens only the addresses that stand in its files', async ({ page: tab }) => {
+    const artifact = await open(tab, 'calls');
+    await expect(artifact.locator('output')).not.toBeEmpty();
+    /** The page says a second time that it is there, and the state would be that again. */
+    await tab.waitForTimeout(SETTLE_MS);
+    await artifact.locator('#made').click();
+    await tab.waitForTimeout(SETTLE_MS);
+    await expect(state(tab)).toHaveText('shown');
+    await artifact.locator('#out').click();
+    await expect(state(tab)).toHaveText('asks to open https://example.com/a?b=c');
   });
 });
 

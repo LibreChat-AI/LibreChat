@@ -260,6 +260,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'fileConfig.pptxMetafile': 'operator',
+  'fileConfig.imageGeneration.contentCredentials.timestampUrl': 'startup',
   'langfuse.protectedTraces': 'operator',
   'registration.openidDiscovery': 'startup',
   'registration.entraGroupIds': 'startup',
@@ -4817,7 +4818,7 @@ export const interfaceSchema = z
       })
       .optional(),
     termsOfService: termsOfServiceSchema.optional(),
-    customWelcome: z.string().optional(),
+    customWelcome: localizedStringSchema.optional(),
     /** What heads the welcome screen when an agent or branded spec is
      *  selected: its name (`entity`), or the time-of-day greeting with the user's
      *  name (`greeting`) for deployments whose header selector already names it.
@@ -5804,6 +5805,8 @@ export type TStartupConfig = {
         {
           title: string;
           description: string;
+          sensitive?: boolean;
+          optional?: boolean;
         }
       >;
       chatMenu?: boolean;
@@ -6937,6 +6940,16 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .default({ enabled: false, timeoutMs: 30_000 }),
+    /**
+     * Pages that show current data: a version lists the calls of MCP tools that its page may make.
+     * No server answers calls yet, so such a page is shown without them. Turn this on once every
+     * server runs a release that knows it. An older one cannot open these versions and drops the
+     * calls when it saves the next one.
+     */
+    live: z
+      .object({ enabled: z.boolean().default(false) })
+      .strict()
+      .default({ enabled: false }),
     /** What the panel found out when it displayed an artifact, kept for the agent of that person. */
     reports: z
       .object({

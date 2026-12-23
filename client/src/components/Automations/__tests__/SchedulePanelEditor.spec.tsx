@@ -142,6 +142,7 @@ function makeAuth(canWrite: boolean) {
       USER: {
         name: 'USER',
         permissions: {
+          [PermissionTypes.AGENTS]: { [Permissions.USE]: true },
           [PermissionTypes.SCHEDULES]: {
             [Permissions.USE]: true,
             [Permissions.CREATE]: canWrite,

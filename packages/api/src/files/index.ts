@@ -5,6 +5,8 @@ export * from './avatar';
 export * from './code';
 export * from './citations';
 export * from './context';
+export { getProviderImage, attachProviderImage, getClientFileConfig } from './credentials';
+export type { ProviderImage } from './credentials';
 export * from './deletion';
 export * from './download';
 export * from './finalize';

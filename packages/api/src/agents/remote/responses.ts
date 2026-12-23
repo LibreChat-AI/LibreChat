@@ -71,6 +71,7 @@ import {
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
+import { DEFAULT_RESPONSE_SETTINGS, readResponseSettings } from '../responses/settings';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
 import { applyRemoteAgentContext, prepareRemoteResponsePrompt } from './prompt';
@@ -96,6 +97,7 @@ import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getTransactionsConfig } from '~/app/config';
+import { answersWithConfiguredModel } from '../sdk';
 import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { applyContextToAgent } from '../context';
@@ -488,6 +490,12 @@ export async function runRemoteResponse(
         );
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
+      const isResume = turn.hooks.resume != null;
+
+      const effort = request.reasoning?.effort;
+      // An effort that the model does not take leaves the agent's own, which the answer reports.
+      const modelParameters =
+        effort == null ? undefined : await services.resolveReasoning({ agent, effort });
 
       const previousMessages = request.previous_response_id
         ? await loadForegroundResponseHistory(
@@ -526,7 +534,8 @@ export async function runRemoteResponse(
 
       const setup = await helpers.setUpRemoteAgentRun(
         {
-          isResume: turn.hooks.resume != null,
+          isResume,
+          modelParameters,
           agent,
           runtime,
           envelope,
@@ -558,6 +567,9 @@ export async function runRemoteResponse(
         resolveEndpointTokenConfig,
       } = setup;
       failureAgents = modelBoundAgents;
+      context.settings = answersWithConfiguredModel(agent, appConfig?.endpoints?.agents)
+        ? readResponseSettings(primaryConfig.model_parameters)
+        : DEFAULT_RESPONSE_SETTINGS;
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
@@ -655,6 +667,7 @@ export async function runRemoteResponse(
           submitted,
           skills: primedSkills.skills,
           input: request.input,
+          instructions: request.instructions,
           chain: inputChain.messages,
           store: request.store,
           background,

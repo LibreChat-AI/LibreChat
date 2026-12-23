@@ -215,6 +215,80 @@ describe('createOriginHandler', () => {
     expect((await get(app, '/c/new', APP_HOST)).headers).not.toHaveProperty('connection-allowlist');
   });
 
+  describe('a live version', () => {
+    const scripts = {
+      'index.html': '<!doctype html><script src="app.js"></script>',
+      'app.js': 'x()',
+    };
+    const live: ServedVersion = {
+      kind: 'html',
+      entry: 'index.html',
+      files: Object.keys(scripts).map((path) => ({ path, sha256: path })),
+      live: { links: ['https://example.com/?a="1"&b=2'] },
+    };
+    const liveGrant: ViewGrant = { ...grant, live: true };
+    const setupLive = (extra: Partial<OriginHandlerDeps> = {}) =>
+      setup({
+        loadVersion: async () => live,
+        loadContent: async (_grant, { path }) => new Map(Object.entries(scripts)).get(path) ?? null,
+        ...extra,
+      });
+    const scriptPolicy = (policy: string): string => /script-src ([^;]*)/.exec(policy)?.[1] ?? '';
+
+    it('runs its own script files and nothing else', async () => {
+      const { app, path } = setupLive();
+      const base = `https://${HOST}${path('files/', liveGrant)}`;
+      for (const file of ['index.html', 'app.js']) {
+        const { headers } = await get(app, path(`files/${file}`, liveGrant));
+        const allowed = scriptPolicy(headers['content-security-policy']).split(' ');
+        expect(allowed).toEqual([base, expect.stringMatching(/\/exhibit\/shim-\w+\.js$/)]);
+        expect(headers['connection-allowlist']).toBe('(response-origin)');
+      }
+      const { app: other, path: at } = setup();
+      const loose = await get(other, at('files/index.html'));
+      expect(scriptPolicy(loose.headers['content-security-policy'])).toContain("'unsafe-inline'");
+    });
+
+    it('puts one line without a break in front of each script file, and nowhere else', async () => {
+      const { app, path } = setupLive();
+      const script = await get(app, path('files/app.js', liveGrant));
+      expect(script.text).toMatch(/^with\(\{\}\)\{\}(delete this\.\w+;){3}x\(\)$/);
+      const { text } = await get(app, path('files/index.html', liveGrant));
+      expect(text).toMatch(/^<!doctype html><script src="[^"]+" data-live><\/script><script src/);
+      const { app: other, path: at } = setupLive({
+        loadVersion: async () => ({ ...live, live: undefined }),
+      });
+      expect((await get(other, at('files/app.js'))).text).toBe('x()');
+      expect((await get(other, at('files/index.html'))).text).not.toContain('data-live');
+    });
+
+    it('is loaded again when that line changes', async () => {
+      const { app, path } = setupLive();
+      const address = path('files/app.js', liveGrant);
+      const { etag } = (await get(app, address)).headers;
+      expect(etag).toMatch(/^"app\.js-[0-9a-f]{16}"$/);
+      expect((await get(app, address).set('If-None-Match', etag)).status).toBe(304);
+      expect((await get(app, address).set('If-None-Match', '"app.js"')).status).toBe(200);
+    });
+
+    it('is strict also under an address that an older server has made', async () => {
+      const { app, path } = setupLive();
+      const { text, headers } = await get(app, path('files/app.js'));
+      expect(text).toMatch(/^with/);
+      expect(headers['content-security-policy']).not.toContain("script-src 'unsafe-inline'");
+    });
+
+    it('tells the page around it which addresses may be opened', async () => {
+      const { app, path } = setupLive();
+      const { text } = await get(app, path('view', liveGrant));
+      expect(text).toContain(
+        ' data-links="[&#34;https://example.com/?a=\\&#34;1\\&#34;&#38;b=2&#34;]"',
+      );
+      const { app: other, path: at } = setup();
+      expect((await get(other, at('view'))).text).not.toContain('data-links');
+    });
+  });
+
   describe('what a proxy may do', () => {
     const PAGE = 'private, no-cache, no-transform';
 

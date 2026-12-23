@@ -56,7 +56,7 @@ export type TruncationValue = 'auto' | 'disabled';
 export type ServiceTier = 'auto' | 'default' | 'flex' | 'priority';
 
 /** Reasoning effort levels */
-export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Reasoning summary options */
 export type ReasoningSummary = 'concise' | 'detailed' | 'auto';
@@ -883,7 +883,21 @@ export interface ResponseContext {
   tools?: FunctionTool[];
   /** MCP servers the run went without, or was refused for, once its tools have loaded. */
   mcp?: ScheduleMCPOutcome[];
+  /** The model parameters the run uses, once its agent is set up. */
+  settings?: ResponseSettings;
 }
+
+/** The model parameters that a response reports. A caller's own values are not applied, except for
+ *  the reasoning effort, so these are the agent's. */
+export type ResponseSettings = Pick<
+  Response,
+  | 'top_p'
+  | 'reasoning'
+  | 'temperature'
+  | 'presence_penalty'
+  | 'frequency_penalty'
+  | 'max_output_tokens'
+>;
 
 /** Validation result for requests */
 export interface RequestValidationResult {

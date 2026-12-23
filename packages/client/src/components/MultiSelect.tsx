@@ -14,6 +14,7 @@ import {
 import EmptyState from './EmptyState';
 import './AnimatePopover.css';
 import { JSX } from 'react/jsx-runtime';
+import { useDialogDepth, usePopoverZIndex } from './OriginalDialog';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
 
@@ -110,6 +111,8 @@ export default function MultiSelect<T extends string>({
   onOpenChange,
 }: MultiSelectProps<T>): JSX.Element {
   const selectRef = useRef<HTMLButtonElement>(null);
+  const inDialog = useDialogDepth() > 0;
+  const popoverZIndex = usePopoverZIndex();
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
   const [search, setSearch] = useState('');
   const visibleItems = items.filter((item) =>
@@ -182,7 +185,10 @@ export default function MultiSelect<T extends string>({
           aria-label={label || placeholder}
           gutter={4}
           sameWidth
-          modal
+          /* A dialog traps focus inside its own DOM, so it takes focus back from a list portaled
+             out of it. Inside one the list renders in place, as `Dropdown` does. */
+          modal={!inDialog}
+          style={{ zIndex: inDialog ? popoverZIndex : undefined }}
           unmountOnHide
           finalFocus={selectRef}
           className={cn(

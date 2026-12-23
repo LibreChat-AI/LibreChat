@@ -22,6 +22,11 @@ concurrency:
 
 jobs:
   browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [origin, panel]
+    name: browsers (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -33,10 +38,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build:data-provider && npm run build:client-package && npm run build:chat
       - run: npx playwright install --with-deps chromium firefox webkit
-      - run: npm run e2e:exhibit
+      - run: npm run e2e:exhibit -- ${{ matrix.part }}.spec
       - run: npm run e2e:exhibit:capture
+        if: matrix.part == 'panel'
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: always() && matrix.part == 'panel'
         with:
           name: artifact-captures
           path: e2e/exhibit/.captures

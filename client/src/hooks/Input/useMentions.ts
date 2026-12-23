@@ -25,8 +25,10 @@ import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import { EndpointIcon } from '~/components/Endpoints';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { filterMentionEndpoints } from './mentions';
 import useModelSpecs from '~/hooks/Agents/specs';
+import { insertUserName } from '~/utils/name';
 
 /** An entry of the `@` list. Entries are many and few are on screen, so an entry says what its icon
  *  shows and the icon itself is built when the entry is drawn. */
@@ -40,6 +42,8 @@ const defaultInterface = getConfigDefaults().interface;
 
 export default function useMentions() {
   const { lang } = useChatSettings();
+  const { user } = useAuthContext();
+  const viewerName = user?.name;
   const agentsReady = useCatalogReady('agents');
   const hasAgentAccess = useHasAccess({
     permissionType: PermissionTypes.AGENTS,
@@ -147,7 +151,8 @@ export default function useMentions() {
         label: resolveLocalizedString(modelSpec.label, lang, modelSpec.name) || modelSpec.name,
         description:
           modelSpec.description != null
-            ? resolveLocalizedString(modelSpec.description, lang, '') || undefined
+            ? insertUserName(resolveLocalizedString(modelSpec.description, lang, ''), viewerName) ||
+              undefined
             : undefined,
         face: {
           conversation: {
@@ -199,6 +204,7 @@ export default function useMentions() {
     validEndpointSet,
     endpointsConfig,
     lang,
+    viewerName,
     interfaceConfig.presets,
     interfaceConfig.modelSelect,
   ]);

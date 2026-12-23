@@ -25,6 +25,8 @@ jest.mock('~/hooks/Roles', () => ({
   useProjectsAccess: () => ({ canUse: false, canCreate: false, loaded: true }),
 }));
 
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => () => ({ visible: false, environments: [] }));
+
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({
   __esModule: true,
   default: () => ({ 'agent-1': { name: 'Issue Triage' } }),

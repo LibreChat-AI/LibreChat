@@ -17,6 +17,8 @@ export interface CustomUserVarConfig {
   description?: string;
   /** Whether the field holds a secret and should be masked (defaults to masked when omitted). */
   sensitive?: boolean;
+  /** Whether the server also works while this is unset. */
+  optional?: boolean;
 }
 
 interface CustomUserVarsSectionProps {
@@ -74,7 +76,15 @@ function AuthField({
     <div className="space-y-2">
       <div className="flex items-center justify-between">
         <Label htmlFor={name} className="text-sm font-medium">
-          {config.title} <span className="sr-only">({statusText})</span>
+          {config.title}{' '}
+          {config.optional === true && (
+            <>
+              <span className="text-text-secondary font-normal">
+                {localize('com_ui_optional')}
+              </span>{' '}
+            </>
+          )}
+          <span className="sr-only">({statusText})</span>
         </Label>
         <div className="flex items-center gap-2">
           {hasValue && (

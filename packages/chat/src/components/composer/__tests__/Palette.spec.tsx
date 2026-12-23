@@ -167,9 +167,10 @@ describe('ComposerPalette', () => {
   });
 
   it('leaves focus on the text field a press outside moved it to', async () => {
-    const { field } = renderPalette();
+    /* On the page before the palette opens: focus on an element added later leaves it open. */
     const other = document.createElement('input');
     document.body.appendChild(other);
+    const { field } = renderPalette();
     await screen.findByTestId('composer-palette-search');
 
     /* The press as a browser orders it: the popover is dismissed on the press itself, and the

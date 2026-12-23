@@ -366,6 +366,44 @@ describe('cleanupMCPServerOAuth', () => {
       expect(deleteTokens).toHaveBeenCalled();
     });
 
+    it('sends oauth_headers to a revocation host from a user variable only when covered', async () => {
+      const revokeOAuthToken = jest.fn();
+      const { deleteTokens, dependencies } = createRevocationDependencies(revokeOAuthToken);
+      const remove = (allowedDomains: string[] | undefined, oauth = {}) =>
+        cleanupMCPServerOAuth({
+          ...params,
+          dependencies,
+          appConfig: { mcpSettings: { allowedDomains } },
+          serverConfigOverride: {
+            ...params.serverConfigOverride,
+            url: 'https://{{HOST}}/mcp',
+            oauth_headers: { 'X-Gateway': 'deployment-key' },
+            oauth,
+          },
+        });
+
+      await remove(undefined);
+      expect(revokeOAuthToken).not.toHaveBeenCalled();
+      expect(deleteTokens).toHaveBeenCalled();
+
+      await remove(['auth.example.com']);
+      expect(revokeOAuthToken).toHaveBeenCalled();
+
+      revokeOAuthToken.mockClear();
+      jest.mocked(dependencies.tokenStorage.getClientInfoAndMetadata).mockResolvedValue({
+        clientInfo: { client_id: 'client' },
+        clientMetadata: {
+          credential_set_id: 'generation-1',
+          server_url: 'https://example.com/mcp',
+          token_endpoint: 'https://auth.example.com/token',
+          revocation_endpoint: 'https://auth.example.com/revoke',
+          client_source: 'configured',
+        },
+      });
+      await remove(undefined, { revocation_endpoint: 'https://auth.example.com/revoke' });
+      expect(revokeOAuthToken).toHaveBeenCalled();
+    });
+
     it('clears local credentials and then rejects in strict mode', async () => {
       const revokeOAuthToken = jest
         .fn()
