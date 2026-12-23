@@ -127,7 +127,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await card.hover();
     await card.getByRole('button', { name: 'Reconnect', exact: true }).click();
     expect(await (await failed).json()).toMatchObject({ success: false });
-    await expect(card).toContainText(/\bError\b/);
+    await expect(card).toContainText("Couldn't connect");
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('failed-reconnect-retry.png') });
     evidence.push({ stage: 'failed-reconnect', fixture: await state() });
