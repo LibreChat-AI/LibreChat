@@ -41,6 +41,19 @@ export function getPlainDescription(description?: string | null): string {
   return sanitizeDescriptionText(description);
 }
 
+/** The description as one line of plain text for `viewer`, decided as markup on the text as written. */
+export function getViewerDescription(description?: string | null, name?: string): string {
+  if (!description) {
+    return '';
+  }
+
+  if (!isHtmlDescription(description)) {
+    return insertUserName(description, name);
+  }
+
+  return sanitizeDescriptionText(insertUserName(description, name, { html: true }));
+}
+
 interface DescriptionProps {
   as?: 'div' | 'p';
   'aria-label'?: string;

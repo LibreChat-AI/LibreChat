@@ -16,10 +16,11 @@ import type { ListingKind, ListingCapability, TPublishPreview } from 'librechat-
 import type { ReactNode } from 'react';
 import type { Visibility } from './model';
 import { Payload, FindingsList } from '../Review/Content';
+import { useAuthContext, useLocalize } from '~/hooks';
+import { insertUserName } from '~/utils/name';
 import Capabilities from '../Capabilities';
 import { Collapse } from '~/components/ui';
 import { formatFileSize } from '~/utils';
-import { useLocalize } from '~/hooks';
 
 export interface CardDraft {
   name: string;
@@ -181,6 +182,10 @@ export function ReviewStep({
   const warnings = preview?.warnings ?? [];
   /** The server's card is what gets stored, so it wins over the draft once the dry run answers. */
   const card = preview?.card ?? { ...draft, tags };
+  /** Read as browse shows it to this viewer; the field and the payload keep the placeholder. */
+  const viewerName = useAuthContext().user?.name;
+  const summary =
+    kind === 'agent' && card.summary ? insertUserName(card.summary, viewerName) : card.summary;
   return (
     <div className="flex flex-col gap-4">
       {/* The card as browse will show it, read on the dialog itself rather than in a box. */}
@@ -189,7 +194,7 @@ export function ReviewStep({
         className="flex flex-col gap-1"
       >
         <p className="text-text-primary text-sm font-semibold break-words">{card.name}</p>
-        {card.summary && <p className="text-text-secondary text-sm break-words">{card.summary}</p>}
+        {summary && <p className="text-text-secondary text-sm break-words">{summary}</p>}
         <CardMeta category={card.category} tags={card.tags} />
       </section>
       {versionMode && (
