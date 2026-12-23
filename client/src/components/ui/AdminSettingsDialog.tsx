@@ -105,7 +105,9 @@ const PermissionRow = ({
   label: string;
   children: React.ReactNode;
 }) => (
-  <div className="flex min-h-12 items-center justify-between gap-4 px-2">
+  /* `relative` keeps the switch's absolutely positioned form input in the row. Without it the
+   * input escapes the scrolling body and lets the dialog itself scroll its title away. */
+  <div className="relative flex min-h-12 items-center justify-between gap-4 px-2">
     <Label htmlFor={id} variant="row" className="cursor-pointer break-normal select-none">
       {label}
     </Label>
