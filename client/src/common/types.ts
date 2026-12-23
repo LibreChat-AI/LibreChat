@@ -278,12 +278,6 @@ export type TDisplayProps = TText &
     showCursor?: boolean;
   };
 
-export type TConfigProps = {
-  userKey: string;
-  setUserKey: React.Dispatch<React.SetStateAction<string>>;
-  endpoint: t.EModelEndpoint | string;
-};
-
 export type TDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
