@@ -1,7 +1,6 @@
 import React from 'react';
 import { getDefaultStore } from 'jotai';
 import { buildTurn } from '@librechat/chat';
-import { submissionByIndex } from '@librechat/chat/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
@@ -12,10 +11,17 @@ import {
   createPayload,
   EModelEndpoint,
 } from 'librechat-data-provider';
+import {
+  resetQueueFamilies,
+  resetSteerFamilies,
+  submissionByIndex,
+  queuedMessagesByConvoId,
+} from '@librechat/chat/react';
 import type { TConversation, TPreset, TSubmission } from 'librechat-data-provider';
 import type { TAuthContext } from '~/common';
 import { adoptDraftApproval, mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 import { useRunningConversationsQuery } from '~/data-provider/queries';
+import { SteerHostTestProvider } from 'test/steerHost';
 import { AuthContext } from '~/hooks/AuthContext';
 import { useGetRole } from '~/data-provider';
 import ChatRoute from '../ChatRoute';
@@ -147,6 +153,7 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/Providers', () => ({
   ToolCallsMapProvider: ({ children }: { children: React.ReactNode }) => children,
   useAgentsMapContext: () => mockConfig,
+  useFileMapContext: () => undefined,
 }));
 jest.mock('@librechat/client', () => ({
   Spinner: () => <span />,
@@ -202,7 +209,9 @@ function Harness() {
   } as unknown as TAuthContext;
   return (
     <AuthContext.Provider value={auth}>
-      <ChatRoute />
+      <SteerHostTestProvider>
+        <ChatRoute />
+      </SteerHostTestProvider>
     </AuthContext.Provider>
   );
 }
@@ -280,6 +289,8 @@ describe('missing history on an already selected route', () => {
     mockFetchMessages.mockRejectedValue(notFound);
     mockGetIfFound.mockResolvedValue(null);
     mockFetchStreamStatus.mockResolvedValue({ active: false });
+    resetQueueFamilies();
+    resetSteerFamilies();
   });
 
   afterEach(() => jest.useRealTimers());
@@ -362,6 +373,39 @@ describe('missing history on an already selected route', () => {
 
     expect(mockNewConversation).not.toHaveBeenCalled();
     if (status.active) expect(client.getQueryData(['streamStatus', id])).toEqual(status);
+  });
+
+  it.each([
+    ['stays', false],
+    ['leaves before the status answers', true],
+  ])('queues steers the status read claimed when the reader %s', async (_label, leaves) => {
+    const { client, router } = setup();
+    let answer!: (status: object) => void;
+    mockFetchStreamStatus.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await failHistory(client);
+    await verifyHistory();
+    if (leaves) await act(async () => router.navigate('/c/chat-b'));
+    /** An older run's steers are handed out once: every later read answers without them. */
+    await act(async () =>
+      answer({
+        active: false,
+        unrecoveredSteers: [{ steerId: 'steer-1', text: 'also add tests', createdAt: 1 }],
+      }),
+    );
+    expect(getDefaultStore().get(queuedMessagesByConvoId(id))).toEqual([
+      expect.objectContaining({ text: 'also add tests' }),
+    ]);
+    if (leaves) return;
+
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    await failHistory(client, { status: 404 });
+    await verifyHistory();
+    expect(mockFetchStreamStatus).toHaveBeenCalledTimes(2);
+    expect(mockNewConversation).not.toHaveBeenCalled();
   });
 
   it('offers manual retry on a transient error without treating the route as missing', async () => {

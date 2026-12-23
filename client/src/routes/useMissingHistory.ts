@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useAtomValue } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
+import { getGenerationProtocolVersion } from '@librechat/chat';
 import { QueryKeys, dataService } from 'librechat-data-provider';
+import { queuedMessagesByConvoId, useSteerConvert } from '@librechat/chat/react';
 import type { StreamStatusResponse } from '@librechat/chat';
 import { fetchStreamStatus, streamStatusQueryKey } from '~/data-provider/SSE/queries';
 import { fetchConversationMessages } from '~/data-provider/Messages/queries';
@@ -47,11 +50,25 @@ export default function useMissingHistory(conversationId: string, enabled: boole
   const error = useSyncExternalStore(subscribe, readError, readError);
   const [verified, setVerified] = useState<{ id: string; error: unknown }>();
   const [retryingId, setRetryingId] = useState<string>();
+  const queueSteers = useSteerConvert();
+  /** Words waiting to be sent here: the pane shows them, and must not move off without them. */
+  const holdsQueue =
+    useAtomValue(queuedMessagesByConvoId(conversationId)).length > 0 && isNotFoundError(error);
 
   useEffect(() => {
     if (!isNotFoundError(error)) return;
     const controller = new AbortController();
     const isCurrent = () => !controller.signal.aborted && readError() === error;
+
+    /** The server hands the leftover steers of an older run out once, so this read queues them
+     *  itself, even when the reader has left before it answers. */
+    async function readStatus() {
+      const status = await fetchStreamStatus(conversationId);
+      queueSteers(conversationId, status.unrecoveredSteers ?? [], {
+        generationProtocolVersion: getGenerationProtocolVersion(status),
+      });
+      return status;
+    }
 
     async function verify() {
       try {
@@ -65,7 +82,7 @@ export default function useMissingHistory(conversationId: string, enabled: boole
       try {
         const [record, status] = await Promise.all([
           dataService.getConversationIfFound(conversationId, controller.signal),
-          fetchStreamStatus(conversationId),
+          readStatus(),
         ]);
         if (!isCurrent()) return;
         const latest = client.getQueryData<StreamStatusResponse>(statusKey);
@@ -91,12 +108,13 @@ export default function useMissingHistory(conversationId: string, enabled: boole
       clearTimeout(timer);
       controller.abort();
     };
-  }, [client, conversationId, error, messagesKey, readError, statusKey]);
+  }, [client, conversationId, error, messagesKey, queueSteers, readError, statusKey]);
 
   const isConfirmedMissing = () => {
     const latest = client.getQueryData<StreamStatusResponse>(statusKey);
     return (
       error != null &&
+      !holdsQueue &&
       readError() === error &&
       verified?.id === conversationId &&
       verified.error === error &&
@@ -115,7 +133,7 @@ export default function useMissingHistory(conversationId: string, enabled: boole
   return {
     confirmedMissing: isConfirmedMissing(),
     isConfirmedMissing,
-    failed: error != null,
+    failed: error != null && !holdsQueue,
     retrying: retryingId === conversationId,
     retry,
   };
