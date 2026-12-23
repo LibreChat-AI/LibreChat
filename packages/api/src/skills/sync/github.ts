@@ -2044,6 +2044,11 @@ async function syncSource(params: {
       const upserted = await commitRemoteSkill(deps, effectivePrepared);
       const { skill } = upserted;
       try {
+        /* Before the files: a later sync leaves an existing restricted skill's sharing alone,
+           so one this import cannot finish or roll back would stay hidden from admins. */
+        if (source.sharePublicly === false) {
+          await ensureSourceSharing(deps, skill._id, source, upserted.created);
+        }
         const fileCounts = await syncSkillFiles({
           deps,
           adapter,
@@ -2053,7 +2058,9 @@ async function syncSource(params: {
           discovered,
           assertNotCancelled,
         });
-        await ensureSourceSharing(deps, skill._id, source, upserted.created);
+        if (source.sharePublicly !== false) {
+          await ensureSourceSharing(deps, skill._id, source, upserted.created);
+        }
         logSkillWarnings(skill.name, upserted.warnings);
         counts.syncedSkillCount++;
         counts.syncedFileCount += fileCounts.syncedFileCount;

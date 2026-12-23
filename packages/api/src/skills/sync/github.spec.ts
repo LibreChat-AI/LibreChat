@@ -2623,6 +2623,30 @@ describe('createGitHubSkillSyncRunner', () => {
     );
   });
 
+  it.each([
+    [false, [{ principalType: 'role', principalId: 'ADMIN' }]],
+    [true, []],
+  ])(
+    'leaves an import it can neither finish nor roll back visible to admins only (sharePublicly=%s)',
+    async (sharePublicly, grants) => {
+      const deps = createDeps(
+        {
+          saveBuffer: jest.fn(async () => {
+            throw new Error('storage unavailable');
+          }),
+          deleteSkill: jest.fn(async () => incompleteSkillDeletion(['permissions'])),
+        },
+        sharePublicly,
+      );
+      const result = await createGitHubSkillSyncRunner(deps).runOnce();
+
+      expect(result.status).toBe('failed');
+      expect(jest.mocked(deps.grantPermission).mock.calls.map(([grant]) => grant)).toEqual(
+        grants.map((grant) => expect.objectContaining(grant)),
+      );
+    },
+  );
+
   it('fails the source when durable rollback cannot finish storage cleanup', async () => {
     const storedFiles: Array<ISkillFile & { _id: Types.ObjectId }> = [];
     const deleteFile = jest.fn(async () => {
