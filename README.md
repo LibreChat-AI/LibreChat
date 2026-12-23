@@ -53,7 +53,7 @@
 
 - Unified Automations workspace, with opt-in schedules that continue an existing chat
 - Agent Channels (beta) adds live Slack replies, Slack file reading, a workspace routing table, and Discord slash commands
-- Run an agent on a remote agent that speaks the A2A protocol
+- Run an agent on a remote agent that speaks the A2A protocol, or use one as a subagent
 - Marketplace v2 for prompts, skills, MCP servers, and agents, with agent categories set in `librechat.yaml`
 - Opt-in Artifact Library with editing, saved versions, and optional public links and React artifacts
 - Install skills from public GitHub repositories, or opt in to skills that agents improve under review
