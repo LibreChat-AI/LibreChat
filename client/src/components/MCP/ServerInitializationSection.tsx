@@ -35,7 +35,7 @@ export default function ServerInitializationSection({
     availableMCPServersMap,
     connectionStatus,
     connectionViews,
-    revokeOAuthForServer,
+    disconnectServer,
   } = useMCPServerManager({
     conversationId,
     storageContextKey,
@@ -80,7 +80,7 @@ export default function ServerInitializationSection({
     (!requestScoped || canDeferRequestScopedConnection) &&
     !serverOAuthUrl &&
     !hasPendingOAuth;
-  const shouldShowRevoke = requiresOAuth && revokeOAuthForServer != null;
+  const shouldShowRevoke = requiresOAuth;
 
   if (!shouldShowReinit && !shouldShowInit && !shouldShowRevoke && !serverOAuthUrl) {
     if (!hasPendingOAuth) {
@@ -162,7 +162,7 @@ export default function ServerInitializationSection({
         <Revoke
           serverName={serverName}
           kind="oauth"
-          onConfirm={() => revokeOAuthForServer?.(serverName)}
+          onConfirm={() => void disconnectServer(serverName)}
         >
           <Button size="sm" variant="destructive-soft" aria-label={localize('com_ui_revoke')}>
             <Trash2 className="size-theme-icon" />

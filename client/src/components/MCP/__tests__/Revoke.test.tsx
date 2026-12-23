@@ -16,7 +16,7 @@ jest.mock('~/hooks', () => ({
     availableMCPServers: [],
     availableMCPServersMap: {},
     connectionStatus: {},
-    revokeOAuthForServer: mockRevoke,
+    disconnectServer: mockRevoke,
   }),
 }));
 jest.mock('~/hooks/MCP/useMCPRefresh', () => ({ useMCPRefresh: jest.fn() }));

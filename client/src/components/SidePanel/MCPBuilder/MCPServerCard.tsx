@@ -44,7 +44,7 @@ export default function MCPServerCard({
   const workspace = useWorkspace();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const descriptionRef = useRef<HTMLParagraphElement>(null);
-  const { initializeServer, revokeOAuthForServer, getOAuthUrl } = useMCPServerManager();
+  const { initializeServer, disconnectServer, getOAuthUrl } = useMCPServerManager();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [awaitingOAuth, setAwaitingOAuth] = useState(false);
   const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
@@ -131,7 +131,7 @@ export default function MCPServerCard({
   };
 
   const handleRevoke = () => {
-    revokeOAuthForServer(server.serverName);
+    void disconnectServer(server.serverName);
   };
 
   const handleEditClick = (e: React.MouseEvent) => {

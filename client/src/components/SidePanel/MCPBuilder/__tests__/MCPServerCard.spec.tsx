@@ -25,7 +25,7 @@ jest.mock('~/hooks', () => ({
   },
   useMCPServerManager: () => ({
     initializeServer: jest.fn(),
-    revokeOAuthForServer: jest.fn(),
+    disconnectServer: jest.fn(),
     getOAuthUrl: jest.fn(() => undefined),
   }),
 }));
