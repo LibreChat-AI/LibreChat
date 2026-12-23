@@ -66,6 +66,7 @@ const requestSchema = z
     store: z.literal(true),
     stream: z.literal(false).optional(),
     previous_response_id: z.string().optional(),
+    timezone: z.string().optional(),
   })
   .strict();
 const bindingFor = (run: ChannelRunRecord): AgentApiKeyBinding => ({
@@ -219,6 +220,7 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
           parsed.data.model === run.agentId &&
           channelResponseInputsEqual(parsed.data.input, buildChannelResponseInput(run)) &&
           parsed.data.previous_response_id === previousResponse(run) &&
+          parsed.data.timezone === run.execution?.timezone &&
           input.request.headers['idempotency-key'] === `channel:${run.runId}`
         );
       }

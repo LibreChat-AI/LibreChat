@@ -835,8 +835,32 @@ describe('instructions that hold the time, with a stable context', () => {
         provider: 'anthropic',
         model: 'claude-sonnet-4-5',
       });
+      await mongoose.models.Agent.create({
+        ...agent,
+        id: 'agent_local',
+        name: 'Dated for the person',
+        instructions: 'You keep a diary. Today is {{current_date}}.',
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+      });
     }),
   );
+
+  it.each([
+    ['/chat', { messages: [{ role: 'user', content: 'Which day is it?' }] }],
+    ['/responses', { input: 'Which day is it?' }],
+  ])('tells the date in the time zone of the caller (%s)', async (path, payload) => {
+    now = at(days[0], '23:30:00');
+    for (const zone of [{}, { timezone: 'Asia/Tokyo' }]) {
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_local', ...payload, ...zone })
+        .expect(200);
+    }
+    const [server, person] = asked.map(({ messages }) => JSON.stringify(messages));
+    expect(server).toContain(`Today is ${days[0]}`);
+    expect(person).toContain(`Today is ${days[1]}`);
+  });
 
   it.each([
     ['/chat', (messages: object[]) => ({ messages })],

@@ -65,6 +65,8 @@ export {
 
 export interface ChannelExecutionContext {
   threadContext?: string;
+  /** IANA time zone of the asking person. */
+  timezone?: string;
   /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
   viewedChannelId?: string | null;
 }
@@ -1022,6 +1024,7 @@ export function createChannelRunStorage(
             })),
             ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
             ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
+            ...(context?.timezone ? { timezone: context.timezone } : {}),
           },
         };
       });

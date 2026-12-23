@@ -117,6 +117,7 @@ const runs = createChannelRunHandlers({
   getLeaseMs: async () => (await getChannelConfig()).leaseMs,
   resolvePrincipal: authority.resolvePrincipal,
   requireSignIn: backgroundSignIn.requireInChannel,
+  readSlackProfile,
   advance: execution.advance,
   summarize: summary.summarize,
   retireForAuthorityLoss: execution.retireForAuthorityLoss,

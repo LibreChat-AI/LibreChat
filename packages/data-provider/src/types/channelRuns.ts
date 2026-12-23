@@ -372,6 +372,7 @@ export interface ChannelResponseGrant {
     background: true;
     store: true;
     previous_response_id?: string;
+    timezone?: string;
   };
 }
 export type ChannelResponsePreparation =

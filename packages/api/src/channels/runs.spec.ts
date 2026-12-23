@@ -9,6 +9,7 @@ import type {
   ChannelRunStorage,
 } from '@librechat/data-schemas';
 import type { ChannelThreadContext } from 'librechat-data-provider';
+import type { SlackProfileReader } from './slackProfile';
 import type { Response } from '~/agents/responses/types';
 import { createChannelResponseCredentials } from './credentials';
 import { createChannelResponseProjection } from './responses';
@@ -294,6 +295,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     hasAssistantRecord?: boolean;
     lastViewedChannelId?: string;
     threadContext?: AgentChannelRecord['threadContext'];
+    readSlackProfile?: SlackProfileReader;
   }) {
     const { threadContext } = options;
     let current = structuredClone(options.run);
@@ -318,6 +320,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             parentMessageId: '00000000-0000-0000-0000-000000000000',
             ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
             ...(pinnedViewed !== undefined ? { viewedChannelId: pinnedViewed } : {}),
+            ...(context?.timezone ? { timezone: context.timezone } : {}),
           },
         };
       }
@@ -353,6 +356,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
         reqActor.externalUserId === actor.externalUserId ? principal : null,
       responseCredential: async () => 'sk-bound-test-key',
       assistantContext: { upsert: jest.fn(), read: assistantRead },
+      readSlackProfile: options.readSlackProfile,
       advance: jest.fn(),
       retireForAuthorityLoss: jest.fn(),
       now: () => 5000,
@@ -362,6 +366,50 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     app.post('/runs/:runId/response/prepare', handlers.prepareResponse);
     return { app, prepareExecution, assistantRead };
   }
+
+  it('sends the time zone of the asking person, and the same one again on a retry', async () => {
+    const run = failedRun({
+      runId: 'run-ctx-1',
+      state: 'queued',
+      execution: undefined,
+      snapshot: undefined,
+    });
+    const readSlackProfile = jest.fn(async () => ({ timezone: 'Asia/Tokyo' }));
+    const { app } = setupPrepare({ run, readSlackProfile });
+    const prepare = async () => {
+      const { body } = await request(app)
+        .post('/runs/run-ctx-1/response/prepare')
+        .send({ fence })
+        .expect(200);
+      return body.request;
+    };
+
+    const first = await prepare();
+    expect(first.timezone).toBe('Asia/Tokyo');
+    readSlackProfile.mockResolvedValue({ timezone: 'Europe/Berlin' });
+    expect(await prepare()).toEqual(first);
+    expect(readSlackProfile.mock.calls).toEqual([
+      [expect.objectContaining({ channelId: channel.channelId }), actor.externalUserId],
+    ]);
+  });
+
+  it('starts a run without a time zone when Slack gives none', async () => {
+    const run = failedRun({
+      runId: 'run-ctx-1',
+      state: 'queued',
+      execution: undefined,
+      snapshot: undefined,
+    });
+    const { app } = setupPrepare({
+      run,
+      readSlackProfile: async () => ({ missing: 'missing_scope' }),
+    });
+    const { body } = await request(app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({ fence })
+      .expect(200);
+    expect(body.request).not.toHaveProperty('timezone');
+  });
 
   it('pins hydrated threadContext once for deterministic retries and rejects oversized context', async () => {
     const queued = failedRun({
@@ -503,6 +551,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
         encryptedApiKey: 'enc-key',
         threadContext: '<slack_thread_context>\n[Alice]: Deploy?\n</slack_thread_context>',
         viewedChannelId: 'C777',
+        timezone: 'Asia/Tokyo',
       },
       snapshot: undefined,
     });
@@ -528,7 +577,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       lifetimeMs: async () => 60_000,
       now: () => 5000,
     });
-    const check = (input: unknown) =>
+    const check = (input: unknown, timezone: string | undefined = 'Asia/Tokyo') =>
       credentials.authorizeRequest({
         keyId: 'key-1',
         binding,
@@ -543,11 +592,13 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             background: true,
             store: true,
             stream: false,
+            timezone,
           },
         } as never,
       });
 
     expect(await check(buildChannelResponseInput(pinnedRun))).toBe(true);
+    expect(await check(buildChannelResponseInput(pinnedRun), 'Europe/Berlin')).toBe(false);
     expect(await check(pinnedRun.admission.input)).toBe(false);
     expect(await check('tampered input')).toBe(false);
 
@@ -621,6 +672,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             background: true,
             store: true,
             stream: false,
+            timezone: 'Asia/Tokyo',
           },
         } as never,
       });

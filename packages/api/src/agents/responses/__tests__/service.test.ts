@@ -1526,6 +1526,7 @@ describe('nullable numeric request controls', () => {
     ['frequency_penalty', 2.1],
     ['reasoning', { effort: 'enormous' }],
     ['reasoning', { effort: 3 }],
+    ['timezone', 'Nowhere/Town'],
   ])('rejects malformed %s=%p', (field, value) => {
     expect(validateResponseRequest({ ...base, [field]: value })).toMatchObject({ valid: false });
   });
