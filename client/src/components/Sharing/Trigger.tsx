@@ -17,6 +17,7 @@ const AUDIENCES: Record<
   owner: { icon: UserRound, label: 'com_ui_share_owner', detail: 'com_ui_share_only_owner' },
   some: { icon: Users, label: 'com_ui_shared', detail: 'com_ui_share_some' },
   everyone: { icon: EarthIcon, label: 'com_ui_share_all_users', detail: 'com_ui_share_everyone' },
+  shared: { icon: Users, label: 'com_ui_shared', detail: 'com_ui_shared' },
   unsaid: { icon: Share2, label: 'com_ui_share' },
 };
 

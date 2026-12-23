@@ -344,7 +344,7 @@ export default function GenericGrantAccessDialog({
       userId: user?.id,
     });
   } else if (knownShares != null) {
-    audience = knownShares > 0 ? 'some' : 'you';
+    audience = knownShares > 0 ? 'shared' : 'you';
   }
   /** An artifact can have a public link besides these permissions, which the button does not know. */
   if (resourceType === ResourceType.ARTIFACT && (audience === 'you' || audience === 'owner')) {

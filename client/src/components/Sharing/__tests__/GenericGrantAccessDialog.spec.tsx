@@ -339,6 +339,8 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
       withCount(2);
       const trigger = screen.getByRole('button', { name: /^com_ui_share_var/ });
       expect(trigger).toHaveTextContent('com_ui_shared');
+      /** The count takes all users for one, so it cannot tell them from chosen people. */
+      expect(trigger).not.toHaveAccessibleName(/com_ui_share_some/);
       expect(loads()).toBe(false);
       fireEvent.click(trigger);
       expect(loads()).toBe(true);
