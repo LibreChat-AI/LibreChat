@@ -59,6 +59,27 @@ describe('MCPServerInspector', () => {
       }
     });
 
+    it('names an optional flag without effect, also when the address is refused', async () => {
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const field = { title: 'Value', description: '', optional: true };
+      try {
+        await MCPServerInspector.inspect(
+          'test_server',
+          {
+            type: 'streamable-http',
+            url: 'https://{{REGION}}.example.com/{{TEAM}}/mcp',
+            requiresOAuth: false,
+            customUserVars: { REGION: field, TEAM: field },
+          },
+          undefined,
+          ['other.example.org'],
+        ).catch(() => undefined);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('no effect on REGION:'));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('does not look up a host that a user variable completes', async () => {
       const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
       lookup.mockRejectedValue(new Error('getaddrinfo ENOTFOUND'));

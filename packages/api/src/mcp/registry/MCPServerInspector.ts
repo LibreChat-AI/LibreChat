@@ -63,6 +63,7 @@ export class MCPServerInspector {
     allowedDomains?: string[] | null,
     allowedAddresses?: string[] | null,
   ): Promise<t.ParsedServerConfig> {
+    warnOnIneffectiveOptional(serverName, rawConfig);
     // Validate domain against allowlist BEFORE attempting connection
     const server: t.ParsedServerConfig = rawConfig;
     const refusal = await findMCPRefusal(rawConfig, allowedDomains, allowedAddresses);
@@ -97,7 +98,6 @@ export class MCPServerInspector {
 
   private async inspectServer(): Promise<void> {
     this.warnOnUnrestrictedRuntimeUrl();
-    warnOnIneffectiveOptional(this.serverName, this.config);
     await this.detectOAuth();
 
     /** Startup inspection is catalog work with no chat request, so the chat-only
