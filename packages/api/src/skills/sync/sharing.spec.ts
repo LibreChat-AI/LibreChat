@@ -15,6 +15,7 @@ import {
 import type { AllMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { GitRepoAdapter } from './adapters/types';
+import type { GitHubSkillSyncDeps } from './github';
 import type { ServerRequest } from '~/types';
 import { AccessControlService } from '~/acl/accessControlService';
 import { createGitHubSkillSyncRunner } from './github';
@@ -39,6 +40,16 @@ afterAll(async () => {
 
 it('preserves group sharing across content updates, no-op syncs and revocation', async () => {
   const access = new AccessControlService(mongoose, db);
+  const grantPermission: GitHubSkillSyncDeps['grantPermission'] = (params) => {
+    const principalType = Object.values(PrincipalType).find(
+      (type) => type === params.principalType,
+    );
+    const accessRoleId = Object.values(AccessRoleIds).find((id) => id === params.accessRoleId);
+    if (!principalType || !accessRoleId) {
+      throw new Error('Expected a valid skill grant');
+    }
+    return access.grantPermission({ ...params, principalType, accessRoleId });
+  };
   const adminId = new Types.ObjectId().toString();
   let sharePublicly = true;
   let body = 'Initial instructions';
@@ -118,15 +129,7 @@ it('preserves group sharing across content updates, no-op syncs and revocation',
     saveBuffer: async () => {
       throw new Error('No bundled files in this fixture');
     },
-    grantPermission: ({ principalType, principalId, resourceType, resourceId, grantedBy }) =>
-      db.grantPermission(
-        principalType,
-        principalId,
-        resourceType,
-        resourceId,
-        PermissionBits.VIEW,
-        grantedBy,
-      ),
+    grantPermission,
   });
   const identity = { source: 'github' as const, upstreamId: 'sharing-test:skills/research' };
   expect((await runner.runOnce()).status).toBe('completed');
@@ -221,6 +224,7 @@ it('preserves group sharing across content updates, no-op syncs and revocation',
       throw new Error('Only catalogue reads in this fixture');
     },
     getStrategyFunctions: () => ({}),
+    getContentDisposition: (name, disposition) => `${disposition}; filename="${name}"`,
     isValidObjectIdString: (id) => typeof id === 'string' && Types.ObjectId.isValid(id),
     findAccessibleResources: (params) =>
       access.findAccessibleResources({
@@ -232,22 +236,18 @@ it('preserves group sharing across content updates, no-op syncs and revocation',
         resourceType: ResourceType.SKILL,
         requiredPermissions,
       }),
-    hasPublicPermission: ({ resourceType, resourceId, requiredPermissions }) =>
-      db.hasPermission(
+    hasPublicPermission: ({ resourceType, resourceId, requiredPermissions }) => {
+      if (resourceType !== ResourceType.SKILL) {
+        throw new Error('Expected a skill permission check');
+      }
+      return db.hasPermission(
         [{ principalType: PrincipalType.PUBLIC }],
         resourceType,
         resourceId,
         requiredPermissions,
-      ),
-    grantPermission: ({ principalType, principalId, resourceType, resourceId, grantedBy }) =>
-      db.grantPermission(
-        principalType,
-        principalId,
-        resourceType,
-        resourceId,
-        PermissionBits.VIEW,
-        grantedBy,
-      ),
+      );
+    },
+    grantPermission,
   });
   async function catalogue(userId: string, role: SystemRoles): Promise<string[]> {
     const req = { user: { id: userId, role }, query: {} } as ServerRequest;
