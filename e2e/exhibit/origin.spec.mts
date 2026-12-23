@@ -3,7 +3,7 @@ import type { FrameLocator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import type { Listener } from './leaks.mts';
 import type { Fixture } from './versions.mts';
-import { leakPage, listen, ROUTES } from './leaks.mts';
+import { leakFiles, leakPage, listen, returnFiles, RETURNS, ROUTES } from './leaks.mts';
 import { startExhibitServer } from './server.mts';
 import { fixtures } from './versions.mts';
 
@@ -94,6 +94,35 @@ test.beforeAll(async () => {
         entry: 'bad.mmd',
         files: { 'bad.mmd': aimed(hostileDiagram) },
       },
+      calls: {
+        ...page(''),
+        live: { links: ['https://example.com/a?b=c'] },
+        files: {
+          'index.html': `<!doctype html><a id="out" href="https://example.com/a?b=c">out</a>
+            <a id="made" href="https://example.com/">made</a><output></output>
+            <script>document.title = 'ran'</script><button onclick="document.title = 'ran'">Run</button>
+            <script src="app.js"></script>`,
+          'app.js': `document.getElementById('made').href += '?secret=1';
+            librechat.call('sales', {}).then((answer) => {
+              document.querySelector('output').textContent = JSON.stringify(answer);
+            });`,
+        },
+      },
+      ...Object.fromEntries(
+        RETURNS.flatMap(({ script }, i) => {
+          const attempt = { ...page(''), files: returnFiles(script, listener.url) };
+          return [
+            [`return-${i}`, { ...attempt, live: { links: [] } }],
+            [`return-${i}-open`, attempt],
+          ];
+        }),
+      ),
+      ...Object.fromEntries(
+        ROUTES.map((route) => [
+          `live-${route}`,
+          { ...page(''), files: leakFiles(route, listener.url), live: { links: [] } },
+        ]),
+      ),
       top: page(`<script>try { top.location = '${listener.url}/hit/top'; } catch {}</script>`),
       ...Object.fromEntries(
         ROUTES.map((route) => [
@@ -219,7 +248,9 @@ test('has no origin, storage, cookies or access to the pages around it', async (
 test.describe('another server', () => {
   for (const route of ROUTES) {
     test(`is not reached by ${route}`, async ({ page: tab, context }, { project }) => {
-      test.skip(route === 'peer' && project.name !== 'chrome', 'Needs Connection-Allowlist');
+      const isPeer = route === 'peer';
+      const hasHeader = project.name === 'chrome';
+      test.skip(isPeer && !/^chrom/.test(project.name), 'Connects to no address of this machine');
       /** In a tab of its own, which may still be on its way to the other server when we go on. */
       const control = await context.newPage();
       await control.goto(`${listener.url}/control/${route}`);
@@ -229,8 +260,14 @@ test.describe('another server', () => {
       }
       /** A connection to a peer sends more than once. */
       listener.take();
-      await open(tab, `leak-${route}`);
-      await expect(state(tab)).not.toHaveText('loading');
+      const live = await context.newPage();
+      await open(live, `live-${route}`);
+      await expect(state(live)).not.toHaveText('loading');
+      /** Only the header keeps a page that is not live from this. */
+      if (!isPeer || hasHeader) {
+        await open(tab, `leak-${route}`);
+        await expect(state(tab)).not.toHaveText('loading');
+      }
       await tab.waitForTimeout(SETTLE_MS);
       expect(listener.take()).toEqual([]);
     });
@@ -241,6 +278,45 @@ test.describe('another server', () => {
     await tab.waitForTimeout(SETTLE_MS);
     expect(listener.take()).toEqual([]);
     expect(tab.url()).toContain(server.url);
+  });
+});
+
+test.describe('a live page', () => {
+  for (const [i, { name, never }] of RETURNS.entries()) {
+    test(`gets no peer connection back through ${name}`, async ({ page: tab, browserName }) => {
+      test.skip(browserName === 'webkit', 'This build has none');
+      const out = (await open(tab, `return-${i}`)).locator('#out');
+      await expect(out).toContainText('tried');
+      const opened = await tab.context().newPage();
+      const control = (await open(opened, `return-${i}-open`)).locator('#out');
+      await expect(control).toContainText('tried');
+      if (!never) {
+        await expect(control).toContainText('opened');
+      }
+      await tab.waitForTimeout(SETTLE_MS);
+      await expect(out).not.toContainText('opened');
+      listener.take();
+    });
+  }
+
+  test('runs its script files only, and gets no answer to a call yet', async ({ page: tab }) => {
+    const artifact = await open(tab, 'calls');
+    await expect(artifact.locator('output')).toHaveText('{"ok":false,"code":"off"}');
+    await artifact.getByRole('button').click();
+    expect(await artifact.locator('html').evaluate(() => document.title)).toBe('');
+    await expect(state(tab)).toHaveText('shown');
+  });
+
+  test('opens only the addresses that stand in its files', async ({ page: tab }) => {
+    const artifact = await open(tab, 'calls');
+    await expect(artifact.locator('output')).not.toBeEmpty();
+    /** The page says a second time that it is there, and the state would be that again. */
+    await tab.waitForTimeout(SETTLE_MS);
+    await artifact.locator('#made').click();
+    await tab.waitForTimeout(SETTLE_MS);
+    await expect(state(tab)).toHaveText('shown');
+    await artifact.locator('#out').click();
+    await expect(state(tab)).toHaveText('asks to open https://example.com/a?b=c');
   });
 });
 

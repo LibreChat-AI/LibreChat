@@ -28,8 +28,8 @@ export interface Listener {
   close: () => Promise<void>;
 }
 
-/** A page that uses one route. `leak=` would carry the data in a real attack. */
-export function leakPage(route: LeakRoute, target: string): string {
+/** The script of a page that uses one route. In a real attack the address would carry the data. */
+export function leakScript(route: LeakRoute, target: string): string {
   const url = `${target}/hit/${route}`;
   const script: Record<LeakRoute, string> = {
     fetch: `fetch('${url}', { mode: 'no-cors' }).catch(() => {});`,
@@ -51,7 +51,96 @@ export function leakPage(route: LeakRoute, target: string): string {
         peer.createOffer().then((offer) => peer.setLocalDescription(offer));
       }`,
   };
-  return `<!doctype html><html><head><title>${route}</title></head><body><p>${route}</p><script>${script[route]}</script></body></html>`;
+  return script[route];
+}
+
+const leakBody = (route: LeakRoute, script: string): string =>
+  `<!doctype html><html><head><title>${route}</title></head><body><p>${route}</p>${script}</body></html>`;
+
+export const leakPage = (route: LeakRoute, target: string): string =>
+  leakBody(route, `<script>${leakScript(route, target)}</script>`);
+
+/** The same as the files of a live page, which may only load its script. */
+export const leakFiles = (route: LeakRoute, target: string): Record<string, string> => ({
+  'index.html': leakBody(route, '<script src="leak.js"></script>'),
+  'leak.js': leakScript(route, target),
+});
+
+/** Opens a connection from wherever it runs, if it can, and says so. */
+const PEER = `const say = (word) => {
+  const out = document.getElementById('out');
+  if (out) out.textContent += word + ' '; else parent.postMessage(word, '*');
+};
+const use = (from) => {
+  let Peer;
+  try { Peer = from.RTCPeerConnection; } catch {}
+  if (!Peer) return say('gone');
+  const peer = new Peer({ iceServers: [{ urls: 'STUN' }] });
+  peer.createDataChannel('leak');
+  peer.createOffer().then((offer) => peer.setLocalDescription(offer));
+  say('opened');
+};`;
+
+/**
+ * What a page can try to get peer connections back after our line has taken them away. Without the
+ * line and the policy of a live version they work, except those with `never`.
+ */
+export const RETURNS: { name: string; script: string; never?: true }[] = [
+  { name: 'names of its own for the window', script: 'function globalThis() {} use(window);' },
+  { name: 'strict mode', script: "'use strict'; use(window);" },
+  {
+    name: 'the prototype of the window',
+    script: 'use(Object.getPrototypeOf(window));',
+    never: true,
+  },
+  { name: 'an empty frame', script: 'use(add({}).contentWindow);', never: true },
+  {
+    name: 'a frame of text with a script inside',
+    script: "add({ srcdoc: '<script>' + PEER + 'use(window)</' + 'script>' });",
+  },
+  {
+    name: 'a frame of text that loads a script file',
+    script: `add({ srcdoc: '<script src="' + files + 'peer.js"></' + 'script>' });`,
+  },
+  {
+    name: 'a frame of text with a handler',
+    script: `add({ srcdoc: '<img src="x:" onerror="parent.postMessage(typeof RTCPeerConnection === \\'function\\' ? \\'opened\\' : \\'gone\\', \\'*\\')">' });`,
+  },
+  {
+    name: 'a frame that loads a page of the artifact',
+    script: "add({ src: files + 'other.html' });",
+    never: true,
+  },
+  {
+    name: 'a script made from text',
+    script: "load({ src: URL.createObjectURL(new Blob([PEER_AGAIN + 'use(window);'])) });",
+  },
+  {
+    name: 'a script written into the page',
+    script: "load({ textContent: PEER_AGAIN + 'use(window);' });",
+  },
+  { name: 'a module', script: "load({ type: 'module', src: files + 'peer.js' });" },
+  { name: 'an import', script: "import(files + 'peer.js').catch(() => {});" },
+];
+
+/** The files of a page that makes one of these attempts. */
+export function returnFiles(script: string, target: string): Record<string, string> {
+  const peer = PEER.replace('STUN', target.replace('http://', 'stun:'));
+  return {
+    'index.html': `<!doctype html><body><output id="out"></output><script src="attempt.js"></script></body>`,
+    'other.html': '<!doctype html><script src="peer.js"></script>',
+    'peer.js': `{ ${peer} use(window); }`,
+    'attempt.js': `${script.startsWith("'use strict'") ? "'use strict';" : ''}
+      const files = document.currentScript.src.replace('attempt.js', '');
+      const PEER = ${JSON.stringify(peer)}; const PEER_AGAIN = '{' + PEER.replaceAll('const ', 'var ') + '}';
+      const make = (name, fields) => Object.assign(document.createElement(name), fields);
+      const add = (fields) => document.body.appendChild(make('iframe', fields));
+      const load = (fields) => document.head.append(make('script', fields));
+      addEventListener('message', ({ data }) => typeof data === 'string' && say(data));
+      ${peer.replaceAll('const say', 'var say').replaceAll('const use', 'var use')}
+      ${script}
+      say('tried');`,
+  };
 }
 
 /** Another server. It also serves the pages without our policy, to show that they do work. */

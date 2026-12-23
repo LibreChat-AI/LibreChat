@@ -1,12 +1,20 @@
 import { z } from 'zod';
 import { isUtf8 } from 'node:buffer';
 import { ARTIFACT_TITLE_MAX_LENGTH, isArtifactCursor } from '@librechat/data-schemas';
+import type {
+  TArtifactBuildError,
+  TArtifactErrorCode,
+  TArtifactLive,
+} from 'librechat-data-provider';
 import type { ArtifactFileInput, ArtifactKind } from '@librechat/data-schemas';
-import type { TArtifactErrorCode } from 'librechat-data-provider';
+import { parseLive } from './live/declare';
 
 export type Parsed<T> =
   | { ok: true; value: T }
-  | { ok: false; error: { code: TArtifactErrorCode; path?: string } };
+  | {
+      ok: false;
+      error: { code: TArtifactErrorCode; path?: string; errors?: TArtifactBuildError[] };
+    };
 
 const file = z.object({
   path: z.string(),
@@ -22,6 +30,7 @@ const createSchema = z.object({
   kind: z.enum(['html', 'react', 'document', 'diagram']),
   files: z.array(file),
   entry: z.string().optional(),
+  live: z.unknown().optional(),
 });
 
 const publishSchema = z.object({
@@ -32,6 +41,7 @@ const publishSchema = z.object({
   entry: z.string().optional(),
   label: z.string().optional(),
   title: z.string().optional(),
+  live: z.unknown().optional(),
 });
 
 const copySchema = z.object({
@@ -74,6 +84,7 @@ export interface CreateInput {
   kind: ArtifactKind;
   files: ArtifactFileInput[];
   entry?: string;
+  live?: TArtifactLive;
 }
 
 export interface PublishInput {
@@ -84,6 +95,8 @@ export interface PublishInput {
   entry?: string;
   label?: string;
   title?: string;
+  /** Null takes the calls away. Left out, they are those of the version this one starts from. */
+  live?: TArtifactLive | null;
 }
 
 export interface CopyInput {
@@ -149,8 +162,15 @@ export function parseCreate(body: unknown): Parsed<CreateInput> {
   if (!input.ok) {
     return input;
   }
-  const files = decode(input.value.files);
-  return files.ok ? { ok: true, value: { ...input.value, files: files.value } } : files;
+  const { live: declared, ...rest } = input.value;
+  const live = declared === undefined ? undefined : parseLive(declared);
+  if (live && !live.ok) {
+    return live;
+  }
+  const files = decode(rest.files);
+  return files.ok
+    ? { ok: true, value: { ...rest, files: files.value, ...(live && { live: live.value }) } }
+    : files;
 }
 
 export function parsePublish(body: unknown): Parsed<PublishInput> {
@@ -158,8 +178,19 @@ export function parsePublish(body: unknown): Parsed<PublishInput> {
   if (!input.ok) {
     return input;
   }
-  const files = decode(input.value.files ?? []);
-  return files.ok ? { ok: true, value: { ...input.value, files: files.value } } : files;
+  const { live: declared, ...rest } = input.value;
+  const live = declared === undefined || declared === null ? undefined : parseLive(declared);
+  if (live && !live.ok) {
+    return live;
+  }
+  const files = decode(rest.files ?? []);
+  if (!files.ok) {
+    return files;
+  }
+  const value = { ...rest, files: files.value };
+  return declared === undefined
+    ? { ok: true, value }
+    : { ok: true, value: { ...value, live: live ? live.value : null } };
 }
 
 export const parseCopy = (body: unknown): Parsed<CopyInput> => parse(copySchema, body);

@@ -488,6 +488,36 @@ describe('update_artifact', () => {
     expect(await versions()).toBe(1);
   });
 
+  it('refuses a script in the HTML of a live artifact, with its place', async () => {
+    const { user, artifact_id } = await setup();
+    const { caller } = as(user);
+    const calls = { all: { server: 'warehouse', tool: 'run', arguments: {}, params: {} } };
+    const live = {
+      ...caller,
+      config: {
+        ...caller.config,
+        exhibits: exhibitsConfigSchema.parse({ live: { enabled: true } }),
+      },
+    };
+    const made = await service.publish(live, artifact_id, {
+      baseVersion: 1,
+      files: [],
+      live: { calls },
+    });
+    expect(made.ok).toBe(true);
+    const change = (content: string) =>
+      update(as(user), {
+        artifact_id,
+        base_version: 2,
+        files: [{ path: 'index.html', content }],
+      });
+    expect(await change('<h1>Hi</h1>\n<script>run()</script>')).toMatchObject({
+      saved: false,
+      error: { code: 'live_script', errors: [{ path: 'index.html', line: 2, column: 1 }] },
+    });
+    expect(await change('<h1>Hi</h1><script src="app.js"></script>')).toMatchObject({ version: 3 });
+  });
+
   it('names the live version when the content rules refuse a change, to those who may make it', async () => {
     const { user, artifact_id, row } = await setup();
     await update(as(user), { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] });

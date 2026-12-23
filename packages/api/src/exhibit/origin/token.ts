@@ -18,11 +18,18 @@ const KEY_LABEL = 'librechat:exhibit:view:v2';
 const LINK_MARK = 'link';
 /** And that of one for a shared chat. */
 const CHAT_MARK = 'chat';
+/** Stands before any of the forms when the version is a live one. */
+const LIVE_MARK = 'live';
 
 interface VersionGrant {
   artifactId: string;
   version: number;
   tenantId?: string;
+  /**
+   * Set for a live version. It changes nothing for a server that knows such versions. One that does
+   * not would serve the page with the looser policy, and refuses the address because of this.
+   */
+  live?: true;
 }
 
 /** What a view address allows: one person reads one version of one artifact. */
@@ -77,7 +84,10 @@ interface Opened {
   expires: number;
 }
 
-const contentOf = (grant: ViewGrant, expires: number): unknown[] => {
+const contentOf = ({ live, ...grant }: ViewGrant, expires: number): unknown[] =>
+  live ? [LIVE_MARK, formOf(grant, expires)] : formOf(grant, expires);
+
+const formOf = (grant: ViewGrant, expires: number): unknown[] => {
   const { artifactId, version, tenantId = null } = grant;
   if ('shareId' in grant) {
     const { shareId, reader } = grant;
@@ -159,6 +169,15 @@ function parseContent(payload: Buffer): Opened | undefined {
   if (!Array.isArray(value)) {
     return undefined;
   }
+  const [mark, inner]: unknown[] = value;
+  if (mark !== LIVE_MARK || !Array.isArray(inner)) {
+    return parseForm(value);
+  }
+  const opened = parseForm(inner);
+  return opened && { ...opened, grant: { ...opened.grant, live: true } };
+}
+
+function parseForm(value: unknown[]): Opened | undefined {
   /** The second place of a person's form is a number, whatever the artifact is called. */
   if (typeof value[1] !== 'string') {
     return parsePersonGrant(value);

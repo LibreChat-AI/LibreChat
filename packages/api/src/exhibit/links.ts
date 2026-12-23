@@ -180,6 +180,7 @@ export function createLinkHandlers({
             version: found.version,
             artifactId: found.artifactId,
             tenantId: found.tenantId,
+            ...(found.live && { live: true }),
           },
           req.config,
         );
