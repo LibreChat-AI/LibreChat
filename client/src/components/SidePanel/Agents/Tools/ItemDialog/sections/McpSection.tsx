@@ -524,7 +524,7 @@ export default function McpSection({ item }: Props) {
                   aria-hidden="true"
                 />
                 <span className="text-text-primary text-sm font-medium">
-                  {localize(statusDisplay.labelKey, { 0: serverName })}
+                  {localize(statusDisplay.labelKey, { 0: displayName })}
                 </span>
               </div>
             )}
