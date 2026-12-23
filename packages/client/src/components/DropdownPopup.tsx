@@ -216,6 +216,11 @@ const Menu: React.FC<MenuProps> = ({
             ⌘{item.kbd}
           </kbd>
         )}
+        {item.shortcut != null && (
+          <kbd className="text-text-secondary ms-auto hidden ps-6 font-sans text-xs [@media(hover:hover)]:inline">
+            <span dir="ltr">{item.shortcut}</span>
+          </kbd>
+        )}
       </Ariakit.MenuItem>
     );
   }
