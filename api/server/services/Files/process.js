@@ -53,7 +53,7 @@ const {
   resolveAgentUploadBasePath,
   shouldConvertAgentUploadImage,
   startFileSweeps,
-  cleanupAgentFiles: cleanupAgentFilesWithDeps,
+  deleteAgentWithFiles: deleteAgentWithFilesAndDeps,
   resolveToolRoleGrants,
   resolveAgentUploadRouting,
   createCodeApiRateLimitBudget,
@@ -250,12 +250,13 @@ const processDeleteRequest = async ({ req, files }) => {
   );
 };
 
-/** Destroys the files uploaded for a deleted agent. */
-const cleanupAgentFiles = (req, agent) =>
-  cleanupAgentFilesWithDeps(
-    { req, agent },
+/** Deletes an agent and the files uploaded for it. */
+const deleteAgentWithFiles = (search, req) =>
+  deleteAgentWithFilesAndDeps(
+    { search, req },
     {
-      getFiles: db.getFiles,
+      deleteAgent: db.deleteAgent,
+      getAgentUploads: db.getAgentUploads,
       getSharedResourceFileIds: db.getSharedResourceFileIds,
       deleteFiles: processDeleteRequest,
     },
@@ -1297,6 +1298,6 @@ module.exports = {
   sweepExpiredFiles,
   startExpiredFileSweep,
   processDeleteRequest,
-  cleanupAgentFiles,
+  deleteAgentWithFiles,
   processAgentFileUpload,
 };

@@ -761,7 +761,6 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         checkPermission: checkAgentPermission,
         hasCapability,
         deleteAgent: db.deleteAgent,
-        cleanupAgentFiles: jest.fn(),
       });
       const app = express();
       app.use(express.json());

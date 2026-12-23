@@ -1,13 +1,11 @@
 import { logger } from '@librechat/data-schemas';
 import {
-  FileContext,
   PermissionBits,
   Permissions,
   PermissionTypes,
   ResourceType,
 } from 'librechat-data-provider';
 import type { AppConfig, IAgent, IRole, IUser, SystemCapability } from '@librechat/data-schemas';
-import type { AgentToolResources } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import type { AgentManagementProjectionSource } from './management';
@@ -28,18 +26,18 @@ type AgentManagementRecord = AgentManagementProjectionSource & { _id: Types.Obje
 /** The fields cleanup reads; the whole record goes on to the delete pass. */
 type AgentFile = {
   file_id: string;
-  context?: string;
   source?: string;
   user?: { toString(): string } | string;
   tenantId?: string;
 };
 
-export type AgentFileCleanupDeps<TFile extends AgentFile> = {
-  getFiles: (
-    filter: { file_id: { $in: string[] } },
-    sort: null,
-    select: { text: 0 },
-  ) => Promise<TFile[] | null | undefined>;
+type DeletionRequest = Request & { config?: AppConfig };
+type AgentSearch = { id: string; tenantId?: string };
+
+export type AgentFileDeletionDeps<TFile extends AgentFile> = {
+  deleteAgent: (search: AgentSearch) => Promise<IAgent | null>;
+  /** The files among these ids that were uploaded for an agent. */
+  getAgentUploads: (fileIds: string[]) => Promise<TFile[]>;
   /** Which of these ids an agent still lists. */
   getSharedResourceFileIds: (params: { file_ids: string[] }) => Promise<string[]>;
   /** The full delete pass: storage, vectors and metadata. */
@@ -49,41 +47,27 @@ export type AgentFileCleanupDeps<TFile extends AgentFile> = {
   }) => Promise<FileDeletionOutcome>;
 };
 
-/**
- * Destroys the files uploaded for an agent that has just been deleted, unless another agent lists
- * them. Anything else the agent listed, such as a chat attachment, is the user's own file and stays.
- *
- * Run it after the agent is gone, so a failed agent delete costs no files and two agents sharing a
- * file cannot each keep it for the other. It never throws: what could not be deleted stays in its
- * owner's files.
- */
-export async function cleanupAgentFiles<TFile extends AgentFile>(
-  {
-    req,
-    agent,
-  }: {
-    req: Request & { config?: AppConfig };
-    /** What the delete removed; nothing when another request got there first. */
-    agent?: { tool_resources?: AgentToolResources | null } | null;
-  },
-  deps: AgentFileCleanupDeps<TFile>,
+/** Never throws: the agent is already gone, and what could not be deleted stays listed. */
+async function destroyAgentUploads<TFile extends AgentFile>(
+  req: DeletionRequest,
+  fileIds: string[],
+  deps: AgentFileDeletionDeps<TFile>,
 ): Promise<void> {
-  const fileIds = collectToolResourceFileIds(agent?.tool_resources);
   if (fileIds.length === 0) {
     return;
   }
 
   try {
     const [files, sharedIds] = await Promise.all([
-      deps.getFiles({ file_id: { $in: fileIds } }, null, { text: 0 }),
+      deps.getAgentUploads(fileIds),
       deps.getSharedResourceFileIds({ file_ids: fileIds }),
     ]);
     const shared = new Set(sharedIds);
     /** Storage is deleted within its owner's namespace, so each uploader gets a pass of their own. */
     const owners = new Map<string, TFile[]>();
-    for (const file of files ?? []) {
+    for (const file of files) {
       const owner = file.user?.toString();
-      if (!owner || file.context !== FileContext.agents || shared.has(file.file_id)) {
+      if (!owner || shared.has(file.file_id)) {
         continue;
       }
       owners.set(owner, [...(owners.get(owner) ?? []), file]);
@@ -99,21 +83,38 @@ export async function cleanupAgentFiles<TFile extends AgentFile>(
           });
           const { failedFileIds } = await deps.deleteFiles({ req: request, files: owned });
           if (failedFileIds?.length) {
-            logger.warn('[cleanupAgentFiles] Some agent files could not be deleted', {
+            logger.warn('[deleteAgentWithFiles] Some agent files could not be deleted', {
               failedFileIds,
             });
           }
         } catch (error) {
           logger.error(
-            '[cleanupAgentFiles] Error deleting agent files',
+            '[deleteAgentWithFiles] Error deleting agent files',
             getSafeErrorMetadata(error),
           );
         }
       }),
     );
   } catch (error) {
-    logger.error('[cleanupAgentFiles] Error finding agent files', getSafeErrorMetadata(error));
+    logger.error('[deleteAgentWithFiles] Error finding agent files', getSafeErrorMetadata(error));
   }
+}
+
+/**
+ * Deletes an agent, then destroys the files uploaded for it that no other agent lists. Anything
+ * else the agent listed, such as a chat attachment, is the user's own file and stays. Both the
+ * browser and the management API delete through here.
+ *
+ * The agent goes first, so a failed delete costs no files and two agents sharing a file cannot
+ * each keep it for the other.
+ */
+export async function deleteAgentWithFiles<TFile extends AgentFile>(
+  { search, req }: { search: AgentSearch; req: DeletionRequest },
+  deps: AgentFileDeletionDeps<TFile>,
+): Promise<IAgent | null> {
+  const agent = await deps.deleteAgent(search);
+  await destroyAgentUploads(req, collectToolResourceFileIds(agent?.tool_resources), deps);
+  return agent;
 }
 
 export interface AgentManagementDeleteDeps {
@@ -130,8 +131,7 @@ export interface AgentManagementDeleteDeps {
     requiredPermission: PermissionBits;
   }) => Promise<boolean>;
   hasCapability: (user: IUser, capability: SystemCapability) => Promise<boolean>;
-  deleteAgent: (search: { id: string; tenantId: string }) => Promise<IAgent | null>;
-  cleanupAgentFiles: (req: Request, agent: IAgent) => Promise<void>;
+  deleteAgent: (search: { id: string; tenantId: string }, req: Request) => Promise<IAgent | null>;
 }
 
 function sendError(res: Response, code: Parameters<typeof mapAgentManagementError>[0]) {
@@ -169,11 +169,10 @@ export function createAgentManagementDeleteHandler(
         return sendError(res, toAgentManagementAccessCode(authorization.error.code));
       }
 
-      const deleted = await deps.deleteAgent({ id: req.params.id, tenantId: user.tenantId });
+      const deleted = await deps.deleteAgent({ id: req.params.id, tenantId: user.tenantId }, req);
       if (!deleted) {
         return sendError(res, 'not_found');
       }
-      await deps.cleanupAgentFiles(req, deleted);
 
       return res.status(200).json(
         agentManagementDeleteResponseSchema.parse({

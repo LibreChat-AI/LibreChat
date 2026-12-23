@@ -582,6 +582,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     toolResourceSet?: Set<EToolResources>,
     ownerScope?: FileOwnerScope,
   ) => Promise<IMongoFile[]>;
+  getAgentUploads: (fileIds: string[]) => Promise<IMongoFile[]>;
   getCodeGeneratedFiles: (
     conversationId: string,
     threadFileIds?: string[],
@@ -1364,6 +1365,15 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   async function deferExpiredFile(file_id: string, deletionRetryAt: Date): Promise<void> {
     const File = mongoose.models.File as Model<IMongoFile>;
     await File.updateOne({ file_id }, { $max: { deletionRetryAt } }, { timestamps: false }).exec();
+  }
+
+  /** The files among these ids that were uploaded for an agent, without their extracted text. */
+  async function getAgentUploads(fileIds: string[]): Promise<IMongoFile[]> {
+    if (fileIds.length === 0) {
+      return [];
+    }
+    const filter = { file_id: { $in: fileIds }, context: FileContext.agents };
+    return (await getFiles(filter, null, { text: 0 })) ?? [];
   }
 
   /**
@@ -2651,6 +2661,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     deferExpiredFile,
     releaseHeldFiles: (limit, options) => releaseHeldFiles(mongoose, { limit, now: options?.now }),
     getToolFilesByIds,
+    getAgentUploads,
     getCodeGeneratedFiles,
     getUserCodeFiles,
     getOwnedFiles,

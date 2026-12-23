@@ -61,7 +61,6 @@ function makeDeps(overrides: Partial<AgentManagementDeleteDeps> = {}): AgentMana
     checkPermission: jest.fn().mockResolvedValue(true),
     hasCapability: jest.fn().mockResolvedValue(false),
     deleteAgent: jest.fn().mockResolvedValue(existingAgent as IAgent),
-    cleanupAgentFiles: jest.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -70,8 +69,9 @@ describe('Agent Management delete handler', () => {
   it('deletes the tenant-scoped Agent and returns a minimal tombstone', async () => {
     const deps = makeDeps();
     const response = makeResponse();
+    const request = makeRequest();
 
-    await createAgentManagementDeleteHandler(deps)(makeRequest(), response);
+    await createAgentManagementDeleteHandler(deps)(request, response);
 
     expect(deps.getAgentWithVersionCount).toHaveBeenCalledWith({
       id: existingAgent.id,
@@ -84,21 +84,12 @@ describe('Agent Management delete handler', () => {
       resourceId: objectId,
       requiredPermission: PermissionBits.DELETE,
     });
-    expect(deps.deleteAgent).toHaveBeenCalledWith({
-      id: existingAgent.id,
-      tenantId: user.tenantId,
-    });
+    expect(deps.deleteAgent).toHaveBeenCalledWith(
+      { id: existingAgent.id, tenantId: user.tenantId },
+      request,
+    );
     expect(response.status).toHaveBeenCalledWith(200);
     expect(response.json).toHaveBeenCalledWith({ id: existingAgent.id, deleted: true });
-  });
-
-  it('cleans up the files of the Agent it deleted, like browser deletion', async () => {
-    const deps = makeDeps();
-    const request = makeRequest();
-
-    await createAgentManagementDeleteHandler(deps)(request, makeResponse());
-
-    expect(deps.cleanupAgentFiles).toHaveBeenCalledWith(request, existingAgent);
   });
 
   it('requires the same AGENTS USE and CREATE permissions as browser deletion', async () => {

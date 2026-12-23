@@ -123,7 +123,7 @@ jest.mock('~/server/routes/files/multer', () => ({
   createMulterInstance: mockCreateMulterInstance,
 }));
 jest.mock('~/server/routes/files/files', () => ({ handleFileUpload: jest.fn() }));
-jest.mock('~/server/services/Files/process', () => ({ cleanupAgentFiles: jest.fn() }));
+jest.mock('~/server/services/Files/process', () => ({ deleteAgentWithFiles: jest.fn() }));
 jest.mock('~/server/services/Config', () => ({
   checkCapability: mockCheckCapability,
   getEndpointsConfig: mockGetEndpointsConfig,
@@ -248,7 +248,6 @@ describe('Agent Management route boundary', () => {
     expect(mockDeleteDeps.checkPermission).toEqual(expect.any(Function));
     expect(mockDeleteDeps.hasCapability).toEqual(expect.any(Function));
     expect(mockDeleteDeps.deleteAgent).toEqual(expect.any(Function));
-    expect(mockDeleteDeps.cleanupAgentFiles).toEqual(expect.any(Function));
   });
 
   it('dispatches authenticated Agent file list and unlink requests', async () => {
