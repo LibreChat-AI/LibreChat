@@ -90,6 +90,7 @@ import {
   injectSkillCatalog,
   resolveSkillCatalog,
   resolveManualSkills,
+  resolveAgentSkillDefault,
   resolveAlwaysApplySkills,
   selectSkillPrimesForTurn,
   unionPrimeAllowedTools,
@@ -1344,6 +1345,8 @@ export async function initializeAgent(
   const skillsGranted =
     narrowGrantedTools(params.req, inputAgent.id, [AgentCapabilities.skills]).length > 0;
   const accessibleSkillIds = skillsGranted ? params.accessibleSkillIds : [];
+  /** Decided here from the agent being set up, so one agent's picks never reach another. */
+  const defaultActiveOnShare = resolveAgentSkillDefault(agent, params.defaultActiveOnShare);
   const { user, appConfig } = runtime;
   const requestFileOwnerId = user?.id;
   const requestFileOwnerScope: FileOwnerScope | undefined = requestFileOwnerId
@@ -1574,7 +1577,7 @@ export async function initializeAgent(
             accessibleSkillIds: accessibleSkillIds!,
             userId: user?.id,
             skillStates: params.skillStates,
-            defaultActiveOnShare: params.defaultActiveOnShare,
+            defaultActiveOnShare,
           })
         : Promise.resolve<ResolvedManualSkill[] | undefined>(undefined),
       db.listAlwaysApplySkills
@@ -1583,7 +1586,7 @@ export async function initializeAgent(
             accessibleSkillIds: accessibleSkillIds!,
             userId: user?.id,
             skillStates: params.skillStates,
-            defaultActiveOnShare: params.defaultActiveOnShare,
+            defaultActiveOnShare,
           })
         : Promise.resolve<ResolvedAlwaysApplySkill[] | undefined>(undefined),
       hasActivePiiFields(appConfig?.filters?.skills?.pii, ['name', 'description'])
@@ -1592,7 +1595,7 @@ export async function initializeAgent(
             listSkillsByAccess: db.listSkillsByAccess,
             userId: user?.id,
             skillStates: params.skillStates,
-            defaultActiveOnShare: params.defaultActiveOnShare,
+            defaultActiveOnShare,
             maxCatalogSkills: skillConfig?.maxCatalogSkills,
           })
         : Promise.resolve<ResolvedSkillCatalog | undefined>(undefined),
@@ -3072,7 +3075,7 @@ export async function initializeAgent(
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
       skillStates: params.skillStates,
-      defaultActiveOnShare: params.defaultActiveOnShare,
+      defaultActiveOnShare,
       maxCatalogSkills: skillConfig?.maxCatalogSkills,
       maxCatalogDescriptionChars: skillConfig?.maxCatalogDescriptionChars,
       resolvedCatalog: resolvedSkillCatalog,

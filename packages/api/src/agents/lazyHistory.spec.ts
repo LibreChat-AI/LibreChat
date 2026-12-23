@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import { SkillsScope } from 'librechat-data-provider';
 import { createLazyAgentHistoryResolver } from './lazyHistory';
 
 const userId = new Types.ObjectId().toString();
@@ -66,6 +67,38 @@ describe('createLazyAgentHistoryResolver', () => {
     });
 
     expect(metadata.historicalToolNames).toEqual(expect.arrayContaining(['skill', 'read_file']));
+  });
+
+  it('keeps a skill one child selected out of a child that may use all of them', async () => {
+    const skillId = new Types.ObjectId();
+    const shared = { _id: skillId, name: 'analysis', author: new Types.ObjectId() };
+    const resolver = createLazyAgentHistoryResolver({
+      accessibleSkillIds: [skillId],
+      editableSkillIds: [],
+      skillsCapabilityEnabled: true,
+      ephemeralSkillsToggle: false,
+      userId,
+      listSkillsByAccess: async () => ({ skills: [{ ...shared, description: 'Analyze.' }] }),
+      listAlwaysApplySkills: async () => ({
+        skills: [{ ...shared, body: 'Analyze.', allowedTools: ['web_search'] }],
+      }),
+      deferredToolsAvailable: false,
+      programmaticToolsAvailable: false,
+      backgroundToolsAvailable: false,
+    });
+    const historyOf = async (scope: SkillsScope) => {
+      const child = { ...agent, skills: [skillId.toString()], skills_scope: scope };
+      const { historicalToolNames } = await resolver.resolve({
+        agent: child,
+        codeExecutionAvailable: false,
+        memoryAvailable: false,
+      });
+      return ['skill', 'web_search'].filter((name) => historicalToolNames.includes(name));
+    };
+
+    expect(await historyOf(SkillsScope.all)).toEqual([]);
+    expect(await historyOf(SkillsScope.selected)).toEqual(['skill', 'web_search']);
+    expect(await historyOf(SkillsScope.all)).toEqual([]);
   });
 
   it('preserves the resolved skill-authoring capability for lazy admission', async () => {

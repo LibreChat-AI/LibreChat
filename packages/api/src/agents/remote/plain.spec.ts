@@ -6,8 +6,8 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { tool } from '@langchain/core/tools';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { FileContext, FileSources, PermissionBits } from 'librechat-data-provider';
 import { createModels, createMethods, logger, runAsSystem } from '@librechat/data-schemas';
+import { Constants, FileContext, FileSources, PermissionBits } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Response } from 'express';
@@ -172,24 +172,23 @@ beforeAll(async () => {
         );
       chunk({ role: 'assistant', content: 'Hello from ' });
       if (failure === 'cut') return setTimeout(() => res.destroy(), 50);
-      const answered = messages.some(({ role }: { role: string }) => role === 'tool');
+      const transfer = tools
+        .map((entry: { function: { name: string } }) => entry.function.name)
+        .find((entry: string) => entry.startsWith(Constants.LC_TRANSFER_TO_));
+      /** Agents that can hand over to each other do so once, not until the run is out of steps. */
+      const answered =
+        messages.some(({ role }: { role: string }) => role === 'tool') ||
+        (transfer != null && asked.length > 1);
       if (command && (loops || !answered)) {
         const delegates = tools.some(
           (entry: { function: { name: string } }) => entry.function.name === 'subagent',
         );
         const task = { description: 'Run it', subagent_type: 'agent_coder' };
-        const call = delegates
-          ? { name: 'subagent', arguments: JSON.stringify(task) }
-          : { name: 'bash_tool', arguments: '{"command":"ls"}' };
+        let call = { name: 'bash_tool', arguments: '{"command":"ls"}' };
+        if (delegates) call = { name: 'subagent', arguments: JSON.stringify(task) };
+        else if (transfer) call = { name: transfer, arguments: '{}' };
         chunk({
-          tool_calls: [
-            {
-              index: 0,
-              id: `call_bash_${turn}`,
-              type: 'function',
-              function: call,
-            },
-          ],
+          tool_calls: [{ index: 0, id: `call_bash_${turn}`, type: 'function', function: call }],
         });
         chunk({}, 'tool_calls');
         return res.end('data: [DONE]\n\n');
@@ -1074,6 +1073,138 @@ describe('the skills of a run whose caller has a role with or without them', () 
       manual: sent.includes(texts.manual),
       always: sent.includes(texts.always),
     }).toEqual(expected);
+  });
+});
+
+describe('a skill of someone else that the creator of an agent picked for it', () => {
+  const agents = { capabilities: ['skills'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  const texts = {
+    catalog: 'How to close a deal',
+    manual: 'Close with a handshake.',
+    always: 'Never promise a date.',
+  };
+  const every = { catalog: true, manual: true, always: true };
+  const none = { catalog: false, manual: false, always: false };
+  let skillIds: object[] = [];
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const shared = {
+        author: new mongoose.Types.ObjectId(),
+        authorName: 'Creator',
+        tenantId: TENANT,
+      };
+      const skills = await mongoose.models.Skill.create([
+        { ...shared, name: 'closing', description: texts.catalog, body: texts.manual },
+        {
+          ...shared,
+          name: 'promises',
+          description: 'What to promise',
+          body: texts.always,
+          alwaysApply: true,
+        },
+      ]);
+      skillIds = skills.map((skill: { _id: object }) => skill._id);
+      await mongoose.models.Role.create(
+        [true, false].map((USE) => ({
+          name: USE ? 'MAY_USE' : 'MAY_NOT_USE',
+          tenantId: TENANT,
+          permissions: { SKILLS: { USE } },
+        })),
+      );
+      const agent = {
+        author: shared.author,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        skills: skillIds.map(String),
+        skills_enabled: true,
+      };
+      const handoff = (from: string, to: string) => [{ from, to, edgeType: 'handoff' }];
+      await mongoose.models.Agent.create([
+        { ...agent, id: 'agent_legacy', name: 'Legacy' },
+        { ...agent, id: 'agent_off', name: 'Off', skills_enabled: false },
+        {
+          ...agent,
+          id: 'agent_picked',
+          name: 'Picked',
+          skills_scope: 'selected',
+          edges: handoff('agent_picked', 'agent_all'),
+        },
+        {
+          ...agent,
+          id: 'agent_all',
+          name: 'All',
+          skills_scope: 'all',
+          edges: handoff('agent_all', 'agent_picked'),
+        },
+      ]);
+    }),
+  );
+
+  afterEach(() =>
+    runAsSystem(() =>
+      mongoose.models.User.updateOne({ _id: user.id }, { $unset: { skillStates: 1 } }),
+    ),
+  );
+
+  async function run(
+    agent: string,
+    { role = 'MAY_USE', state }: { role?: string; state?: boolean } = {},
+  ) {
+    if (state !== undefined) {
+      const skillStates = Object.fromEntries(skillIds.map((id) => [String(id), state]));
+      await runAsSystem(() =>
+        mongoose.models.User.updateOne({ _id: user.id }, { $set: { skillStates } }),
+      );
+    }
+    const caller = user;
+    user = { ...user, role } as RemoteRequest['user'];
+    try {
+      await request(createApp(config))
+        .post('/responses')
+        .send({ model: agent, input: 'Hi', store: false, manualSkills: ['closing'] })
+        .expect(200);
+    } finally {
+      user = caller;
+    }
+    return asked.map((turn) => {
+      const sent = JSON.stringify(turn);
+      return {
+        catalog: sent.includes(texts.catalog),
+        manual: sent.includes(texts.manual),
+        always: sent.includes(texts.always),
+      };
+    });
+  }
+
+  it.each([
+    ['runs in an agent that selected it', 'agent_picked', {}, every],
+    ['runs in an older agent that lists it', 'agent_legacy', {}, every],
+    ['stays out once the caller turned it off', 'agent_picked', { state: false }, none],
+    ['stays out for a role without skills', 'agent_picked', { role: 'MAY_NOT_USE' }, none],
+    ['stays out of an agent set to Off that kept its list', 'agent_off', {}, none],
+    ['stays out of an agent set to All that kept its list', 'agent_all', {}, none],
+    ['runs in an agent set to All once turned on', 'agent_all', { state: true }, every],
+  ])('%s', async (_name, agent, caller, expected) => {
+    visible = skillIds;
+    expect(await run(agent, caller)).toEqual([expected]);
+  });
+
+  it('stays out for a caller who has no access to it', async () => {
+    expect(await run('agent_picked')).toEqual([none]);
+  });
+
+  it.each([
+    ['agent_picked', [true, false]],
+    ['agent_all', [false, true]],
+  ])('is on only for the agent that selected it when %s hands over', async (first, expected) => {
+    visible = skillIds;
+    command = true;
+    const turns = await run(first);
+    /** A handoff passes the conversation on, so only the catalog tells what each agent may use. */
+    expect(turns.map(({ catalog }) => catalog)).toEqual(expected);
   });
 });
 

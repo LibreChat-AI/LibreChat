@@ -409,6 +409,27 @@ export function resolveAgentScopedSkillIds(
   return scopeSkillIds(accessibleSkillIds, agent.skills);
 }
 
+/**
+ * Resolves whether a shared skill the user never switched on or off is active in this agent.
+ *
+ * Picking a skill under "Selected" is the author's statement that the agent needs it, so it is
+ * on there. The answer covers only ids that `resolveAgentScopedSkillIds` returned for the same
+ * agent: pass it to that agent's resolvers and never on to another agent. Model specs and
+ * unsaved agents list their skills by config and keep the deployment's default.
+ */
+export function resolveAgentSkillDefault(
+  agent: Pick<Agent, 'id' | 'skills' | 'skills_enabled' | 'skills_scope'>,
+  defaultActiveOnShare = false,
+): boolean {
+  if (defaultActiveOnShare || isEphemeralAgentId(agent.id)) {
+    return defaultActiveOnShare;
+  }
+  return (
+    resolveAgentSkillsScope(agent.skills, agent.skills_enabled, agent.skills_scope) ===
+    SkillsScope.selected
+  );
+}
+
 export interface AgentSkillAuthoringParams {
   /** Agent being initialized. Reads its id and skill enablement flags. */
   agent: Pick<Agent, 'id' | 'skills_enabled' | 'skill_authoring_enabled'>;
@@ -486,7 +507,7 @@ export interface ResolveSkillActiveParams {
   skillStates?: Record<string, boolean>;
   /** Current user ID. When absent, the function fails closed for all non-overridden skills. */
   userId?: string;
-  /** Admin-configured default for shared skills. `true` = shared skills auto-activate. */
+  /** Default for shared skills, see `resolveAgentSkillDefault`. `true` = shared skills auto-activate. */
   defaultActiveOnShare?: boolean;
 }
 
@@ -498,7 +519,8 @@ export interface ResolveSkillActiveParams {
  * 2. Absent `userId` → fail closed. The caller lost user context, so we do
  *    not fall back to ownership-based defaults that could leak shared skills.
  * 3. Owned skills (author === userId) default to **active**.
- * 4. Shared skills default to `defaultActiveOnShare` (admin-configured, default `false`).
+ * 4. Shared skills default to `defaultActiveOnShare`: the admin's default (`false` unless set),
+ *    or `true` in an agent whose author selected the skill.
  */
 export function resolveSkillActive(params: ResolveSkillActiveParams): boolean {
   const { skill, skillStates, userId, defaultActiveOnShare = false } = params;

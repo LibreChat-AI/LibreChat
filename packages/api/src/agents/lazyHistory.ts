@@ -10,12 +10,16 @@ import type {
 } from './skills';
 import {
   resolveAgentScopedSkillIds,
+  resolveAgentSkillDefault,
   resolveAlwaysApplySkills,
   resolveSkillCatalog,
 } from './skills';
 import { buildHistoricalToolNames } from './tools';
 
-type LazyHistoryAgent = Pick<Agent, 'id' | 'skills' | 'skills_enabled' | 'tools' | 'tool_options'>;
+type LazyHistoryAgent = Pick<
+  Agent,
+  'id' | 'skills' | 'skills_enabled' | 'skills_scope' | 'tools' | 'tool_options'
+>;
 
 export interface LazyAgentHistoryCapabilities {
   deferredToolsAvailable: boolean;
@@ -58,11 +62,13 @@ export interface LazyAgentHistoryResolver {
   }): Promise<LazyAgentHistoryMetadata>;
 }
 
-function skillScopeKey(ids: readonly Types.ObjectId[]): string {
-  return ids
+/** Two agents share a result only when the same skills are on by the same default in both. */
+function skillScopeKey(ids: readonly Types.ObjectId[], defaultActiveOnShare: boolean): string {
+  const scope = ids
     .map((skillId) => skillId.toString())
     .sort()
     .join(':');
+  return `${defaultActiveOnShare}:${scope}`;
 }
 
 /**
@@ -79,11 +85,11 @@ export function createLazyAgentHistoryResolver(
   const catalogByScope = new Map<string, Promise<ResolvedSkillCatalog>>();
   let mcpServerNames: Promise<string[]> | undefined;
 
-  const resolveAlwaysApply = (scopedSkillIds: Types.ObjectId[]) => {
+  const resolveAlwaysApply = (scopedSkillIds: Types.ObjectId[], defaultActiveOnShare: boolean) => {
     if (scopedSkillIds.length === 0 || !params.listAlwaysApplySkills) {
       return Promise.resolve([]);
     }
-    const key = skillScopeKey(scopedSkillIds);
+    const key = skillScopeKey(scopedSkillIds, defaultActiveOnShare);
     let resolution = alwaysApplyByScope.get(key);
     if (!resolution) {
       resolution = resolveAlwaysApplySkills({
@@ -91,15 +97,15 @@ export function createLazyAgentHistoryResolver(
         accessibleSkillIds: scopedSkillIds,
         userId: params.userId,
         skillStates: params.skillStates,
-        defaultActiveOnShare: params.defaultActiveOnShare,
+        defaultActiveOnShare,
       });
       alwaysApplyByScope.set(key, resolution);
     }
     return resolution;
   };
 
-  const resolveCatalog = (scopedSkillIds: Types.ObjectId[]) => {
-    const key = skillScopeKey(scopedSkillIds);
+  const resolveCatalog = (scopedSkillIds: Types.ObjectId[], defaultActiveOnShare: boolean) => {
+    const key = skillScopeKey(scopedSkillIds, defaultActiveOnShare);
     let resolution = catalogByScope.get(key);
     if (!resolution) {
       resolution = resolveSkillCatalog({
@@ -107,7 +113,7 @@ export function createLazyAgentHistoryResolver(
         listSkillsByAccess: params.listSkillsByAccess,
         userId: params.userId,
         skillStates: params.skillStates,
-        defaultActiveOnShare: params.defaultActiveOnShare,
+        defaultActiveOnShare,
         maxCatalogSkills: params.maxCatalogSkills,
       });
       catalogByScope.set(key, resolution);
@@ -144,9 +150,10 @@ export function createLazyAgentHistoryResolver(
         skillsCapabilityEnabled: params.skillsCapabilityEnabled,
         ephemeralSkillsToggle: params.ephemeralSkillsToggle,
       });
+      const defaultActiveOnShare = resolveAgentSkillDefault(agent, params.defaultActiveOnShare);
       const [alwaysApplySkillPrimes, catalog] = await Promise.all([
-        resolveAlwaysApply(scopedSkillIds),
-        resolveCatalog(scopedSkillIds),
+        resolveAlwaysApply(scopedSkillIds, defaultActiveOnShare),
+        resolveCatalog(scopedSkillIds, defaultActiveOnShare),
       ]);
       const configuredAndSkillToolNames = [
         ...(agent.tools ?? []),
