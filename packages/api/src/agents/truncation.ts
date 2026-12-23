@@ -102,7 +102,7 @@ export interface ModelCallMetadata {
 }
 
 /** Summarization calls, and non-final sequential agents whose output the user never sees. */
-function isUnseenCall(metadata?: ModelCallMetadata | null): boolean {
+export function isUnseenCall(metadata?: ModelCallMetadata | null): boolean {
   const node = metadata?.langgraph_node;
   if (typeof node === 'string' && node.startsWith(GraphNodeKeys.SUMMARIZE)) {
     return true;
@@ -129,7 +129,7 @@ export function isModelTruncated(output?: ModelOutputWithFinishReason | null): b
   return !hasToolCalls(output);
 }
 
-function hasToolCalls(output?: ModelOutputWithFinishReason | null): boolean {
+export function hasToolCalls(output?: ModelOutputWithFinishReason | null): boolean {
   return (
     (output?.tool_calls?.length ?? 0) > 0 ||
     (output?.tool_call_chunks?.length ?? 0) > 0 ||

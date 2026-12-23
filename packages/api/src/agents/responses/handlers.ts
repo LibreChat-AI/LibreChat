@@ -327,7 +327,7 @@ export function emitResponseInProgress(config: StreamHandlerConfig): void {
 }
 
 /**
- * Emit response.completed event
+ * Emit the event that ends a stream whose run did not fail
  */
 export function emitResponseCompleted(
   config: StreamHandlerConfig,
@@ -336,11 +336,11 @@ export function emitResponseCompleted(
   preparedResponse?: Response,
 ): void {
   const { res, context, tracker } = config;
-  tracker.status = 'completed';
   const response =
     preparedResponse ?? buildResponse(context, tracker, 'completed', usage, accounting);
+  tracker.status = response.status;
   writeEvent(res, {
-    type: 'response.completed',
+    type: response.status === 'incomplete' ? 'response.incomplete' : 'response.completed',
     sequence_number: tracker.nextSequence(),
     response,
   });
@@ -370,13 +370,16 @@ export function emitMessageItemAdded(config: StreamHandlerConfig): MessageItem {
 /**
  * Emit response.output_item.done event for a message
  */
-export function emitMessageItemDone(config: StreamHandlerConfig): void {
+export function emitMessageItemDone(
+  config: StreamHandlerConfig,
+  status: ItemStatus = 'completed',
+): void {
   const { res, tracker } = config;
   if (!tracker.currentMessage) {
     return;
   }
 
-  tracker.currentMessage.status = 'completed';
+  tracker.currentMessage.status = status;
   const outputIndex = tracker.items.indexOf(tracker.currentMessage);
 
   writeEvent(res, {
@@ -575,14 +578,18 @@ export function emitFunctionCallArgumentsDone(config: StreamHandlerConfig, callI
 /**
  * Emit response.output_item.done for a function call
  */
-export function emitFunctionCallItemDone(config: StreamHandlerConfig, callId: string): void {
+export function emitFunctionCallItemDone(
+  config: StreamHandlerConfig,
+  callId: string,
+  status: ItemStatus = 'completed',
+): void {
   const { res, tracker } = config;
   const item = tracker.functionCalls.get(callId);
   if (!item) {
     return;
   }
 
-  item.status = 'completed';
+  item.status = status;
   const outputIndex = tracker.items.indexOf(item);
 
   writeEvent(res, {
@@ -754,13 +761,16 @@ export function emitReasoningContentPartDone(config: StreamHandlerConfig): void 
 /**
  * Emit response.output_item.done for reasoning
  */
-export function emitReasoningItemDone(config: StreamHandlerConfig): void {
+export function emitReasoningItemDone(
+  config: StreamHandlerConfig,
+  status: ItemStatus = 'completed',
+): void {
   const { res, tracker } = config;
   if (!tracker.currentReasoning) {
     return;
   }
 
-  tracker.currentReasoning.status = 'completed';
+  tracker.currentReasoning.status = status;
   const outputIndex = tracker.items.indexOf(tracker.currentReasoning);
 
   writeEvent(res, {

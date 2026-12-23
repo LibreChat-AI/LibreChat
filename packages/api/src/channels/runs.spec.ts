@@ -267,15 +267,19 @@ describe('response projection transient failure classification', () => {
       { status: 'failed' as const, error: { type: 'invalid_request' as const, message: 'err' } },
       undefined,
     ],
-    [
-      'incomplete/content_filter',
-      { status: 'incomplete' as const, incomplete_details: { reason: 'content_filter' as const } },
-      undefined,
-    ],
   ])('classifies %s failure retryability', async (_label, response, expected) => {
     const result = await projectWith(response);
     expect(result.snapshot.status).toBe('failed');
     expect(result.snapshot.retryable).toBe(expected);
+  });
+
+  it('delivers an answer that a limit ended, and offers no retry', async () => {
+    const { snapshot } = await projectWith({
+      status: 'incomplete',
+      incomplete_details: { reason: 'content_filter' },
+    });
+    expect(snapshot).toMatchObject({ status: 'completed', incomplete: 'content_filter' });
+    expect(snapshot.retryable).toBeUndefined();
   });
 });
 
