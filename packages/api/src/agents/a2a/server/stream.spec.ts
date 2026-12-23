@@ -1,6 +1,8 @@
 import { TaskState } from '@a2a-js/sdk';
+import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { Task } from '@a2a-js/sdk';
-import { diffTask, StreamSlots } from './stream';
+import type { TaskJob } from './stream';
+import { diffTask, followTask, StreamSlots } from './stream';
 import { answerArtifact } from './task';
 
 const task = (state: TaskState, text?: string): Task => ({
@@ -11,7 +13,16 @@ const task = (state: TaskState, text?: string): Task => ({
   status: { state, message: undefined, timestamp: undefined },
   artifacts: text ? [answerArtifact(text)] : [],
 });
-const { TASK_STATE_WORKING: WORKING, TASK_STATE_COMPLETED: COMPLETED } = TaskState;
+const {
+  TASK_STATE_WORKING: WORKING,
+  TASK_STATE_COMPLETED: COMPLETED,
+  TASK_STATE_INPUT_REQUIRED: INPUT_REQUIRED,
+} = TaskState;
+const REVIEW = {
+  providerExecutionId: 'run',
+  expiresAt: Date.now() + 60_000,
+  partialResponseJSON: '{}',
+};
 
 const read = (before: Task | undefined, after: Task) =>
   diffTask(before, after).map(({ payload }) => {
@@ -49,4 +60,44 @@ it('counts the open calls of a process and of each key, and gives a place back o
   expect(slots.size).toBe(2);
   expect(slots.take('a', limits)).toBeDefined();
   expect(slots.take('a', limits)).toBeUndefined();
+});
+
+it('shows the next question at once, although the run waits as it did before', async () => {
+  const paused = (actionId: string): StoredResponseRecord => ({
+    userId: 'owner',
+    agentId: 'agent',
+    fingerprint: 'f',
+    responseId: 'resp',
+    requestJSON: '{}',
+    revision: 1,
+    requestKey: 'a2a:1',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    status: 'requires_action',
+    conversationId: 'context',
+    parentMessageId: 'parent',
+    review: { ...REVIEW, actionId },
+  });
+  let record = paused('first');
+  const job: TaskJob = { status: 'requires_action', createdAt: 1, pendingActionId: 'first' };
+  const shown: string[] = [];
+  const updates = followTask(
+    {
+      readJob: async () => job,
+      readRecord: async () => record,
+      refresh: async () => record,
+      toTask: async ({ review }) => {
+        shown.push(review!.actionId);
+        return task(review!.actionId === 'first' ? WORKING : INPUT_REQUIRED);
+      },
+    },
+    record,
+    { intervalMs: 5, recheckMs: 60_000, durationMs: 5_000, signal: new AbortController().signal },
+  );
+  await updates.next();
+  job.pendingActionId = 'second';
+  record = paused('second');
+  const next = await updates.next();
+  expect(next.value?.status?.state).toBe(INPUT_REQUIRED);
+  expect(shown).toEqual(['first', 'second']);
 });

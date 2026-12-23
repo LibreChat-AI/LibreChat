@@ -38,6 +38,8 @@ export interface TaskJob {
   status: string;
   createdAt: number;
   preview?: string;
+  /** The question or approval it waits for. */
+  pendingActionId?: string;
 }
 
 export interface TaskReader {
@@ -99,7 +101,10 @@ export async function* followTask(
     }
     const due = Date.now() - checkedAt >= Math.min(recheckMs, MAX_RECHECK_MS);
     // A run says that it pauses before its record holds the question.
-    const early = state === 'requires_action' && record.status !== state;
+    const early =
+      state === 'requires_action' &&
+      (record.status !== state ||
+        (job?.pendingActionId != null && job.pendingActionId !== record.review?.actionId));
     const refresh = due || early || state !== seen || !STEADY.has(state);
     const preview = job?.preview ?? text;
     if (refresh) {
