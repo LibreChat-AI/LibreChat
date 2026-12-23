@@ -4,6 +4,7 @@ import type {
   IArtifactBlob,
   IArtifactLink,
   IArtifactReport,
+  IArtifactConsent,
   IArtifactVersion,
 } from '~/types/exhibit';
 import {
@@ -11,6 +12,7 @@ import {
   artifactBlobSchema,
   artifactLinkSchema,
   artifactReportSchema,
+  artifactConsentSchema,
   artifactVersionSchema,
 } from '~/schema/exhibit';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
@@ -37,6 +39,16 @@ export function createArtifactReportModel(
   return (
     mongoose.models.ArtifactReport ||
     mongoose.model<IArtifactReport>('ArtifactReport', artifactReportSchema)
+  );
+}
+
+export function createArtifactConsentModel(
+  mongoose: typeof import('mongoose'),
+): Model<IArtifactConsent> {
+  applyTenantIsolation(artifactConsentSchema);
+  return (
+    mongoose.models.ArtifactConsent ||
+    mongoose.model<IArtifactConsent>('ArtifactConsent', artifactConsentSchema)
   );
 }
 

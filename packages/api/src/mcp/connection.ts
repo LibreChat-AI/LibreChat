@@ -1165,6 +1165,9 @@ type MCPListToolsResult = Awaited<ReturnType<Client['listTools']>>;
 export interface MCPToolsSnapshot {
   tools: MCPListToolsResult['tools'];
   complete: boolean;
+  /** Set when no tool of the server says whether it reads or changes something. Counts the ones
+   * that the filter leaves out, and is unset for a list that a budget has cut. */
+  silent?: true;
   /** Authentication rejection observed by this exact catalog read. */
   authenticationError?: unknown;
   /** What ended this read on a connection that never gave a full list. Unset when the caller
@@ -1238,6 +1241,7 @@ export class MCPConnection extends EventEmitter {
     epoch: number;
     generation: number;
     tools: MCPListToolsResult['tools'];
+    silent?: true;
     publicationRevision?: string;
   } | null = null;
 
@@ -2375,6 +2379,7 @@ export class MCPConnection extends EventEmitter {
         epoch: refreshEpoch,
         generation: targetGeneration,
         tools: snapshot.tools,
+        ...(snapshot.silent && { silent: snapshot.silent }),
         publicationRevision: snapshot.publicationRevision,
       };
       this.dispatchToolsChanged(snapshot.tools, snapshot.publicationRevision);
@@ -3022,6 +3027,7 @@ export class MCPConnection extends EventEmitter {
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     let totalBytes = 0;
+    let hinted = false;
     const snapshot = (complete: boolean, authenticationError?: unknown): MCPToolsSnapshot => {
       this.hasListedTools ||= complete;
       return {
@@ -3079,6 +3085,8 @@ export class MCPConnection extends EventEmitter {
       }
 
       for (const tool of result.tools) {
+        const { readOnlyHint, destructiveHint } = tool.annotations ?? {};
+        hinted ||= readOnlyHint != null || destructiveHint != null;
         if (!isToolAllowed(tool.name, this.options.toolFilter)) {
           continue;
         }
@@ -3099,7 +3107,7 @@ export class MCPConnection extends EventEmitter {
 
       const { nextCursor } = result;
       if (nextCursor == null) {
-        return snapshot(true);
+        return { ...snapshot(true), ...(!hinted && { silent: true }) };
       }
 
       const nextPageBudget = getToolsListBudgetExceededReason(
@@ -3223,6 +3231,7 @@ export class MCPConnection extends EventEmitter {
       return {
         tools: published.tools,
         complete: true,
+        ...(published.silent && { silent: published.silent }),
         publicationRevision: published.publicationRevision,
       };
     }

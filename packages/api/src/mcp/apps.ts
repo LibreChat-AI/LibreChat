@@ -7,6 +7,7 @@ import { logger } from '@librechat/data-schemas';
 import { MCP_APP_MIME_TYPE } from 'librechat-data-provider';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type { PluginAuthMethods, TokenMethods, IUser } from '@librechat/data-schemas';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { UpstreamTokenProvider } from './oauth/obo';
 import type { FlowStateManager } from '~/flow/manager';
@@ -62,6 +63,35 @@ export interface MCPAppOperationContext extends MCPAppValidationContext {
   tokenMethods?: TokenMethods;
   upstreamTokenProvider?: UpstreamTokenProvider;
   onOAuthCredentialsChanging: NonNullable<t.UserConnectionContext['onOAuthCredentialsChanging']>;
+}
+
+/** What an operation takes whose server LibreChat has resolved itself, with no binding from outside. */
+export type MCPDirectContext = Omit<MCPAppOperationContext, 'serverBinding'>;
+
+/** Whose server it is and which one, without what a connection takes. */
+export type MCPDirectTarget = Pick<
+  MCPDirectContext,
+  'serverName' | 'user' | 'connectionTarget' | 'customUserVars'
+>;
+
+/** What the server says about one of its tools, in its own words and unproven. */
+export interface MCPToolHints {
+  readOnly?: boolean;
+  destructive?: boolean;
+}
+
+/** A tool that a page may be offered. */
+export interface MCPDirectTool {
+  hints: MCPToolHints;
+  /** Whether the server says nothing about any of its tools. */
+  isServerSilent: boolean;
+}
+
+/** A server while an operation holds a connection to it. */
+export interface MCPDirectServer {
+  /** Null for a tool that is missing, filtered out or hidden from apps. */
+  findTool: (name: string) => MCPDirectTool | null;
+  callTool: (name: string, args: Record<string, unknown>) => Promise<CallToolResult>;
 }
 
 export function getToolUiResourceUri(tool: ToolWithMeta): string | undefined {
@@ -162,7 +192,7 @@ export async function resolveAppValidationContext({
   };
 }
 
-export async function resolveEffectiveAppServerConfig({
+export async function resolveEffectiveAppServerConfig<Config = t.MCPOptions>({
   serverName,
   user,
   mcpConfig,
@@ -173,9 +203,9 @@ export async function resolveEffectiveAppServerConfig({
 }: {
   serverName: string;
   user: AuthenticatedMCPAppUser;
-  mcpConfig: Record<string, t.MCPOptions>;
+  mcpConfig: Record<string, Config | undefined>;
   ensureConfigServers: (
-    config: Record<string, t.MCPOptions>,
+    config: Record<string, Config>,
   ) => Promise<Record<string, t.ParsedServerConfig>>;
   getServerConfig: (
     serverName: string,

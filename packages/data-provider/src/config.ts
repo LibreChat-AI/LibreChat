@@ -6876,6 +6876,55 @@ export const protectedSearchPoolSchema = z
  */
 export const EXHIBITS_CONFIG_KEY = 'exhibits';
 
+const liveToolsSchema = z.object({ tools: z.array(z.string().min(1)) }).strict();
+
+const exhibitsLiveSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    /**
+     * Which tools pages may call, by server. Each person is asked before a page uses any of them.
+     */
+    mcp: z
+      .object({
+        /**
+         * Only these, and only of servers in the configuration. Without it, a page may use the
+         * servers of the person who looks at it. `{}` allows none.
+         */
+        allow: z.record(z.string(), liveToolsSchema).optional(),
+        /** Never these: `true` for all tools of a server. Wins over `allow`. */
+        exclude: z
+          .record(z.string(), z.union([z.literal(true), liveToolsSchema]))
+          .default(() => ({})),
+        /** Calls that one person's view of one artifact may make in a minute. */
+        callsPerMinute: z.number().int().min(1).max(1_000).default(30),
+        /** The same for all artifacts that a person has open. */
+        callsPerMinuteTotal: z.number().int().min(1).max(10_000).default(60),
+        /** Calls of all people together to one server in a minute. Without it there is no limit. */
+        callsPerMinutePerServer: z.number().int().min(1).max(100_000).optional(),
+        /** Calls of one page to one server at the same time. */
+        parallelPerServer: z.number().int().min(1).max(10).default(4),
+        /**
+         * Milliseconds for one call on the server, with waiting for a place and connecting. The time
+         * in which a person decides whether to allow it comes before and does not count.
+         */
+        callTimeoutMs: z.number().int().min(1_000).max(120_000).default(30_000),
+        /** Largest result of a call in KB. A larger one is refused, not cut. */
+        maxResultKB: z.number().int().min(1).max(4_096).default(256),
+      })
+      .strict()
+      .default(() => ({
+        exclude: {},
+        callsPerMinute: 30,
+        callsPerMinuteTotal: 60,
+        parallelPerServer: 4,
+        callTimeoutMs: 30_000,
+        maxResultKB: 256,
+      })),
+    /** Days after which a person is asked again. */
+    consentDays: z.number().int().min(1).max(3_650).default(90),
+  })
+  .strict();
+
 export const exhibitsConfigSchema = z
   .object({
     /** While this is false, every artifact route answers 404. Can be set for a role or tenant. */
@@ -6946,10 +6995,7 @@ export const exhibitsConfigSchema = z
      * server runs a release that knows it. An older one cannot open these versions and drops the
      * calls when it saves the next one.
      */
-    live: z
-      .object({ enabled: z.boolean().default(false) })
-      .strict()
-      .default({ enabled: false }),
+    live: exhibitsLiveSchema.default(() => exhibitsLiveSchema.parse({})),
     /** What the panel found out when it displayed an artifact, kept for the agent of that person. */
     reports: z
       .object({

@@ -210,6 +210,34 @@ export interface IArtifactReport extends ArtifactReport {
   updatedAt: Date;
 }
 
+/** What one person allows the pages of an artifact to do for them. */
+export interface ArtifactConsent {
+  /** Whose versions they have been told of. Whoever publishes a page decides what it sends. */
+  publishers: string[];
+  /**
+   * The calls they allow, each as a digest of everything they were shown about it. A call of which
+   * anything has changed since is not among these any more.
+   */
+  calls: string[];
+  /** The calls they were asked about and left out, so that nobody asks each time. */
+  declined: string[];
+  /** When they are asked again. */
+  expiresAt: Date;
+}
+
+export interface IArtifactConsent extends ArtifactConsent {
+  artifactId: string;
+  user: Types.ObjectId;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ArtifactConsentKey {
+  artifactId: string;
+  user: string;
+}
+
 /**
  * The public address of an artifact. Whoever has it may look, without an account. There is one for
  * each artifact at most, so that its owner sees at a glance whether the artifact is public.

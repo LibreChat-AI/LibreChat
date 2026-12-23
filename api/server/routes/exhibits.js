@@ -5,10 +5,15 @@ const {
   generateCheckAccess,
   createArtifactReportLimiter,
   createLinkLimiters,
+  createLiveLimiter,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
-const { artifactHandlers: handlers, linkHandlers } = require('~/server/services/Exhibits');
+const {
+  artifactHandlers: handlers,
+  linkHandlers,
+  liveHandlers,
+} = require('~/server/services/Exhibits');
 const { requireJwtAuth, checkBan, strictConfigMiddleware } = require('~/server/middleware');
 const { getRoleByName } = require('~/models');
 
@@ -18,6 +23,7 @@ const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
 const limitWrites = [fileUploadIpLimiter, fileUploadUserLimiter];
 const limitReports = createArtifactReportLimiter({ limiterCache, removePorts });
 const { changes: limitLinks } = createLinkLimiters({ limiterCache, removePorts });
+const limitLive = createLiveLimiter({ limiterCache, removePorts });
 const checkUse = generateCheckAccess({
   permissionType: PermissionTypes.ARTIFACTS,
   permissions: [Permissions.USE],
@@ -45,6 +51,7 @@ router.post('/:id/copy', checkCreate, limitWrites, handlers.copy);
 router.get('/:id/link', linkHandlers.get);
 router.put('/:id/link', limitLinks, linkHandlers.save);
 router.delete('/:id/link', linkHandlers.withdraw);
+router.delete('/:id/consent', liveHandlers.withdraw);
 router.post('/:id/archive', handlers.archive);
 router.delete('/:id/archive', handlers.unarchive);
 router.get('/:id/versions', handlers.listVersions);
@@ -52,6 +59,9 @@ router.post('/:id/versions', limitWrites, handlers.publish);
 router.get('/:id/versions/:number', handlers.getVersion);
 router.get('/:id/versions/:number/view', handlers.view);
 router.post('/:id/versions/:number/report', limitReports, handlers.report);
+router.post('/:id/versions/:number/calls', limitLive, liveHandlers.run);
+router.get('/:id/versions/:number/consent', limitLive, liveHandlers.ask);
+router.post('/:id/versions/:number/consent', limitLive, liveHandlers.answer);
 router.patch('/:id/versions/:number', limitWrites, handlers.label);
 router.get('/:id/versions/:number/files/*path', handlers.getFile);
 

@@ -7,6 +7,12 @@ const {
   createArtifactBuilder,
   createArtifactSweeper,
   createArtifactHandlers,
+  createLiveHandlers,
+  createLiveServers,
+  createLiveService,
+  createCallCounter,
+  approveTool,
+  limiterCache,
   createPublicAccess,
   createPublicLinks,
   createLinkHandlers,
@@ -26,6 +32,7 @@ const {
 const { getCodeBaseURL } = require('@librechat/agents');
 const mongoose = require('mongoose');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
+const { createMCPSessionDependencies } = require('~/server/services/MCPSession');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { grantPermission } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -100,6 +107,24 @@ const linkHandlers = createLinkHandlers({
   links: createPublicLinks({ db, check, logger, env: process.env }),
 });
 
+const mcpSession = createMCPSessionDependencies();
+
+const liveHandlers = createLiveHandlers({
+  ...mcpSession,
+  logger,
+  service: createLiveService({
+    db,
+    check,
+    logger,
+    approveTool,
+    openServers: createLiveServers({ ...mcpSession, db }),
+    countCall: createCallCounter({ limiterCache }),
+  }),
+  usageKey: process.env.CREDS_KEY,
+  recordItemUsage: db.recordItemUsage,
+  recordAuditEntry: db.recordAuditEntry,
+});
+
 const chatArtifacts = createChatArtifacts({
   db,
   check,
@@ -130,6 +155,7 @@ module.exports = {
   closeArtifactChecker,
   artifactHandlers,
   linkHandlers,
+  liveHandlers,
   chatArtifacts,
   chatArtifactHandlers,
   artifactTools,

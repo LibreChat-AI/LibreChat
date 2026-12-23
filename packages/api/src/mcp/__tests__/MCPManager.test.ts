@@ -1842,6 +1842,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        identify: jest.fn(() => 'identity'),
         readScope: jest.fn(),
       });
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
@@ -1925,6 +1926,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        identify: jest.fn(() => 'identity'),
         readScope: jest.fn(),
       });
       const request = jest.fn(async ({ method }: { method: string }) => {
@@ -2080,6 +2082,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        identify: jest.fn(() => 'identity'),
         readScope: jest.fn(),
       });
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
@@ -5717,6 +5720,7 @@ describe('MCPManager', () => {
     const appBindingCodec = {
       create: jest.fn(() => 'binding'),
       verify: jest.fn(() => true),
+      identify: jest.fn(() => 'identity'),
       readScope: jest.fn(),
     };
     const createAppManager = (configs: t.MCPServers) =>

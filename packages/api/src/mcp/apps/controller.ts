@@ -3,6 +3,7 @@ import { resolveMCPAppsPolicy, resolveMCPAppOperationLimits } from 'librechat-da
 import type { MCPAppCspLimits, TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { PluginAuthMethods, TokenMethods } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
+import type { IncomingMessage, ServerResponse } from 'http';
 import type { MCPAppAllowlists, MCPAppsProxyManager, AuthenticatedMCPAppUser } from '../apps';
 import type { UpstreamTokenProvider } from '../oauth/obo';
 import type { SafeErrorMetadata } from '~/utils/errors';
@@ -124,9 +125,9 @@ function getServerName(body: MCPAppsBody): string {
   return body.serverName;
 }
 
-function attachCancellation(
-  request: MCPAppsRequest,
-  response: Response,
+export function attachCancellation(
+  request: IncomingMessage,
+  response: ServerResponse,
 ): {
   signal: AbortSignal;
   dispose: () => void;

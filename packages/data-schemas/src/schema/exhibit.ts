@@ -5,6 +5,7 @@ import type {
   ArtifactOrigin,
   IArtifactVersion,
   IArtifactReport,
+  IArtifactConsent,
   ArtifactReport,
   ArtifactStorage,
   IArtifactBlob,
@@ -227,6 +228,25 @@ artifactReportSchema.index(
 /** Deleting an account. */
 artifactReportSchema.index({ user: 1 });
 artifactReportSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+export const artifactConsentSchema: Schema<IArtifactConsent> = new Schema<IArtifactConsent>(
+  {
+    artifactId: { type: String, required: true },
+    user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    publishers: { type: [String], required: true },
+    calls: { type: [String], required: true },
+    declined: { type: [String], required: true },
+    expiresAt: { type: Date, required: true },
+    tenantId: { type: String },
+  },
+  { timestamps: true },
+);
+
+/** Starts with the artifact, so it also finds the rows that go with a deleted one. */
+artifactConsentSchema.index({ artifactId: 1, user: 1, tenantId: 1 }, { unique: true });
+/** Deleting an account. */
+artifactConsentSchema.index({ user: 1 });
+artifactConsentSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 export const artifactLinkSchema: Schema<IArtifactLink> = new Schema<IArtifactLink>(
   {
