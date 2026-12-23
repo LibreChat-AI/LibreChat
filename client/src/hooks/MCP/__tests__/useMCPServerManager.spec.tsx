@@ -975,4 +975,27 @@ describe('useMCPServerManager saved values', () => {
 
     expect(mockReinitialize).not.toHaveBeenCalled();
   });
+
+  it.each(['stored', 'failed'])(
+    'leaves the next session alone when a removal of the last one has %s',
+    async (outcome) => {
+      const { client, result, store } = setup();
+      const removal = deferred<unknown>();
+      mockSave.mockReturnValueOnce(removal.promise);
+
+      act(() => void result.current.disconnectServer('test-server'));
+      act(() => store.set(resetMCPStateAtom));
+      mockSetMCPValues.mockClear();
+      const saved = { authValueFlags: { KEY: true }, authValues: {}, signedIn: true };
+      client.setQueryData(key, saved);
+      await act(async () =>
+        outcome === 'stored' ? removal.resolve({}) : removal.reject(new Error('offline')),
+      );
+
+      expect(client.getQueryData(key)).toEqual(saved);
+      expect(mockSetMCPValues).not.toHaveBeenCalled();
+      expect(mockShowToast).not.toHaveBeenCalled();
+      expect(result.current.getFailure('test-server')).toBeNull();
+    },
+  );
 });

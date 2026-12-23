@@ -648,7 +648,7 @@ export function useMCPServerManager({
     async (serverName: string, autoOpenOAuth: boolean = true) => {
       /** A save connects on its own once the values are stored, and a removal has to finish. */
       const { attempt, removing } = readServer(serverName);
-      if (attempt != null || removing) return;
+      if (attempt != null || removing != null) return;
       const id = uuidv4();
       const initialServer = contextRef.current.servers?.[serverName];
       const configKey = getMCPConnectKey(initialServer, contextRef.current.owner);
@@ -927,7 +927,7 @@ export function useMCPServerManager({
   const connectServer = useCallback(
     async (serverName: string, auth: Record<string, string | null> = {}, onSaved?: () => void) => {
       const current = readServer(serverName);
-      if (current.isInitializing || current.removing || current.attempt != null) return;
+      if (current.isInitializing || current.removing != null || current.attempt != null) return;
       if (Object.keys(auth).length > 0) {
         const attempt = uuidv4();
         const isCurrent = () => readServer(serverName).attempt === attempt;
@@ -987,9 +987,11 @@ export function useMCPServerManager({
     async (serverName: string, failure: 'disconnect' | 'remove' = 'disconnect') => {
       const { attempt, removing } = readServer(serverName);
       /** A save still on its way could be stored after the removal and bring the values back. */
-      if (removing || attempt != null) return;
+      if (removing != null || attempt != null) return;
+      const removal = uuidv4();
+      const isCurrent = () => readServer(serverName).removing === removal;
       forgetConnectResult(serverName);
-      updateServerInitState(serverName, { removing: true });
+      updateServerInitState(serverName, { removing: removal });
       try {
         await updateUserPlugins({
           pluginKey: `${Constants.mcp_prefix}${serverName}`,
@@ -999,7 +1001,8 @@ export function useMCPServerManager({
       } catch (error) {
         console.error(`[MCP Manager] Failed to remove access to ${serverName}:`, error);
         void refreshServers();
-        updateServerInitState(serverName, { removing: false });
+        if (!isCurrent()) return;
+        updateServerInitState(serverName, { removing: null });
         fail(
           serverName,
           failure,
@@ -1009,13 +1012,16 @@ export function useMCPServerManager({
         );
         return;
       }
+      if (!isCurrent()) return;
       setMCPValues((mcpValuesRef.current ?? []).filter((name) => name !== serverName));
-      await writeSaved(
-        serverName,
-        () => true,
-        (saved) => ({ ...saved, authValueFlags: {}, authValues: {}, signedIn: false }),
-      );
-      updateServerInitState(serverName, { removing: false });
+      await writeSaved(serverName, isCurrent, (saved) => ({
+        ...saved,
+        authValueFlags: {},
+        authValues: {},
+        signedIn: false,
+      }));
+      if (!isCurrent()) return;
+      updateServerInitState(serverName, { removing: null });
       notify(
         serverName,
         localize('com_ui_mcp_disconnected_success', { 0: titleOf(serverName) }),
@@ -1038,7 +1044,7 @@ export function useMCPServerManager({
   );
 
   const isRemoving = useCallback(
-    (serverName: string) => getServerInitState(serverInitStates, serverName).removing,
+    (serverName: string) => getServerInitState(serverInitStates, serverName).removing != null,
     [serverInitStates],
   );
 

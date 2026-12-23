@@ -60,8 +60,8 @@ export interface MCPServerInitState {
   failure: MCPFailure | null;
   /** The save in progress. Whoever clears or replaces it ends that save's claim on this entry. */
   attempt: string | null;
-  /** The user's access to this server is being removed. */
-  removing: boolean;
+  /** The removal in progress, with the same claim on this entry as a save. */
+  removing: string | null;
 }
 
 const defaultServerInitState: MCPServerInitState = {
@@ -72,7 +72,7 @@ const defaultServerInitState: MCPServerInitState = {
   connectionDeferred: false,
   failure: null,
   attempt: null,
-  removing: false,
+  removing: null,
 };
 
 /**
