@@ -235,6 +235,20 @@ describe('reconcileGenerationLifecycle', () => {
     }
   });
 
+  it.each([401, 403, 404])('settles at once when the history read answers %s', async (status) => {
+    const { ctx, clock, fetchStatus, host } = setup();
+    const fetchMessages = jest.mocked(host.cache.fetchMessages);
+    fetchMessages.mockRejectedValue(Object.assign(new Error('refused'), { response: { status } }));
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+    expect(fetchMessages).toHaveBeenCalledTimes(1);
+    expect(clock.pending()).toBe(0);
+    expect(host.steers.convertLocalToQueued).not.toHaveBeenCalled();
+    expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'error' }),
+    );
+  });
+
   it('ignores a frame for a different epoch', async () => {
     const { ctx, host } = setup();
     await reconcileGenerationLifecycle(ctx, { generationCreatedAt: 1, terminalStatus: 'error' });

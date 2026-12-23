@@ -6,6 +6,12 @@ import { handoffToReplacement } from './terminal';
 const HISTORY_RETRY_MS = 30_000;
 const HISTORY_RETRIES = 2;
 
+/** The server refused the read, and answers the same way again: only an outage is waited out. */
+function isRefused(error: unknown): boolean {
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
 /** Closing the transport leaves reconciliation alive. Leaving the pane cancels its wait. */
 function waitForHistoryRetry({ sub }: TerminalContext): Promise<void> {
   const {
@@ -76,6 +82,7 @@ export async function readTerminalHistory(
         conversationId,
         error,
       });
+      if (isRefused(error)) break;
     }
     if (!retry || attempt === HISTORY_RETRIES) break;
     // Ignore foreground reconnects while this attachment owns the bounded retry.
