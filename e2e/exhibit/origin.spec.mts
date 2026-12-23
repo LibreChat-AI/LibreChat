@@ -98,7 +98,7 @@ test.beforeAll(async () => {
       ...Object.fromEntries(
         ROUTES.map((route) => [
           `leak-${route}`,
-          { ...page(''), files: { 'index.html': leakPage(route, listener.url) } },
+          { ...page(''), files: { 'index.html': leakPage(route, listener) } },
         ]),
       ),
     },
@@ -218,7 +218,8 @@ test('has no origin, storage, cookies or access to the pages around it', async (
 
 test.describe('another server', () => {
   for (const route of ROUTES) {
-    test(`is not reached by ${route}`, async ({ page: tab, context }, { project }) => {
+    const tag = route === 'peer' ? '@chrome' : [];
+    test(`is not reached by ${route}`, { tag }, async ({ page: tab, context }, { project }) => {
       test.skip(route === 'peer' && project.name !== 'chrome', 'Needs Connection-Allowlist');
       /** In a tab of its own, which may still be on its way to the other server when we go on. */
       const control = await context.newPage();
