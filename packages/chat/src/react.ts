@@ -4,6 +4,7 @@ export * from './react/stream';
 export * from './react/subagents';
 export * from './react/usage';
 export * from './react/thread';
+export * from './react/recall';
 export * from './react/latest';
 export { useShared } from './react/shared';
 export * from './react/approval';

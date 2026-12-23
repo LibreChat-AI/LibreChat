@@ -16,6 +16,9 @@ import { SharePointPickerDialog } from '~/components/SharePoint';
 import SectionHeader from './SectionHeader';
 import { isEphemeralAgent } from '~/common';
 
+/** Four stacked cards are as many as leave the upload area in view on a phone. */
+const SHOWN_FILES = 4;
+
 function FileSearch({
   agent_id,
   files: _files,
@@ -141,6 +144,7 @@ function FileSearch({
           agent_id={agent_id}
           tool_resource={EToolResources.file_search}
           Wrapper={FileRowWrapper}
+          limit={SHOWN_FILES}
         />
         <div>
           {sharePointEnabled ? (

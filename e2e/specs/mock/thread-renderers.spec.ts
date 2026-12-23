@@ -199,6 +199,9 @@ test.describe('thread renderers', () => {
     const tree = await captureTranscript(page, fileReply);
     await clickSibling(page, regeneratedReply, 'Previous');
     const treeOlderBranch = await captureTranscript(page, firstReply);
+    /* A reload keeps the viewed branch, so the next renderer has to start from the newest again. */
+    await clickSibling(page, firstReply, 'Next');
+    await expect(messagesView(page).getByText(regeneratedReply)).toBeVisible();
 
     await setRenderer(page, true);
     const flat = await captureTranscript(page, fileReply);

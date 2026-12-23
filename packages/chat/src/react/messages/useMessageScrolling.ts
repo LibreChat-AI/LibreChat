@@ -22,6 +22,13 @@ export type MessageScrollingInput = {
    * or a pane whose height changes around them. Off by default, which follows a running reply only.
    */
   holdEnd?: boolean;
+  /**
+   * Whether the thread scrolls to new text while a response is written. Turned off, only the
+   * reader moves it, apart from the one trip that brings a message they sent into view.
+   */
+  followResponse?: boolean;
+  /** The message the reader last sent from this pane. */
+  sentMessageId?: string | null;
 };
 
 /** The scroll machinery of the message list. */
@@ -82,6 +89,8 @@ export default function useMessageScrolling({
   setAbortScroll,
   autoScroll,
   holdEnd = false,
+  followResponse = true,
+  sentMessageId = null,
 }: MessageScrollingInput): MessageScrolling {
   const scrollableRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -103,6 +112,11 @@ export default function useMessageScrolling({
    *  only until something has actually placed the thread. */
   const lastScrollTopRef = useRef(-1);
   const wasSubmittingRef = useRef(false);
+  const followResponseRef = useRef(followResponse);
+  followResponseRef.current = followResponse;
+  /** Seeded with the send that was already there, which a list mounting late must not replay. */
+  const sentMessageRef = useRef(sentMessageId);
+  const shownConversationRef = useRef(conversationId);
   const suppressNextResizeFollowRef = useRef(false);
   /** The width the thread was last laid out at; it outlives the observer, which is rebuilt
    *  whenever a run starts or ends. */
@@ -322,7 +336,7 @@ export default function useMessageScrolling({
        *  meanwhile moved the bottom past the target this glide aimed at. Close that
        *  gap on arrival, or a short answer settles a few lines short of its end. */
       const settled = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-      if (Math.abs(scrollEl.scrollTop - settled) >= 1) {
+      if (followResponseRef.current && Math.abs(scrollEl.scrollTop - settled) >= 1) {
         scrollEl.scrollTop = settled;
       }
       lastScrollTopRef.current = scrollEl.scrollTop;
@@ -432,11 +446,13 @@ export default function useMessageScrolling({
        *  could never resume the ride while the button, which touches no wheel,
        *  always could. Whether the reader is riding the stream is answered here by
        *  where they actually are and which way they were going. */
-      if (shouldFollowResize && isStuckRef.current && (isSubmitting || (holdEnd && wasOnEnd))) {
+      /** With following off, `holdEnd` still covers late rows, though never a running reply. */
+      const following = isSubmitting ? followResponse : holdEnd && wasOnEnd;
+      if (shouldFollowResize && isStuckRef.current && following) {
         followBottom();
       }
     },
-    [clampScrollToContent, followBottom, getIsNearBottom, holdEnd, isSubmitting],
+    [clampScrollToContent, followBottom, followResponse, getIsNearBottom, holdEnd, isSubmitting],
   );
 
   useEffect(() => {
@@ -552,6 +568,18 @@ export default function useMessageScrolling({
       return;
     }
 
+    const unseen = sentMessageId !== sentMessageRef.current;
+    if (!followResponse) {
+      /** The send comes before its rows do, so the trip waits for the message to be drawn. */
+      const row = unseen && sentMessageId ? document.getElementById(sentMessageId) : null;
+      if (row != null && contentRef.current?.contains(row)) {
+        sentMessageRef.current = sentMessageId;
+        followBottom('smooth');
+      }
+      return;
+    }
+    sentMessageRef.current = sentMessageId;
+
     const startedSubmitting = isSubmitting && !wasSubmittingRef.current;
 
     if (!isSubmitting) {
@@ -586,7 +614,15 @@ export default function useMessageScrolling({
         scrollToBottom?.cancel();
       }
     };
-  }, [isSubmitting, messagesTree, scrollToBottom, abortScroll, followBottom]);
+  }, [
+    isSubmitting,
+    messagesTree,
+    scrollToBottom,
+    abortScroll,
+    followBottom,
+    followResponse,
+    sentMessageId,
+  ]);
 
   /**
    * Land on the newest message when a conversation is opened.
@@ -604,6 +640,9 @@ export default function useMessageScrolling({
    * has scrolled away back to the bottom.
    */
   useEffect(() => {
+    const previousConversationId = shownConversationRef.current;
+    shownConversationRef.current = conversationId;
+
     if (!autoScroll) {
       /** Switching the setting off releases the landing, so switching it back
        *  on while the same conversation is open honours it again. */
@@ -639,8 +678,12 @@ export default function useMessageScrolling({
     }
 
     landedConversationRef.current = conversationId;
+    /** A new chat is given its id while its first response is written: nothing was opened. */
+    if (!followResponse && isSubmitting && previousConversationId === Constants.NEW_CONVO) {
+      return;
+    }
     scrollToBottom();
-  }, [autoScroll, conversationId, messagesTree, scrollToBottom]);
+  }, [autoScroll, conversationId, followResponse, isSubmitting, messagesTree, scrollToBottom]);
 
   return {
     contentRef,

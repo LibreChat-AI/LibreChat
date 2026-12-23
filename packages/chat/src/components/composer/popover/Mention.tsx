@@ -16,6 +16,10 @@ export interface MentionPopoverProps {
   /** What the popover searches, in one list without headings. Keep the array itself from render to
    *  render: a new one is searched again. */
   sources: readonly ChatMentionSource[];
+  /** The source of this id as it is now, for a list that a pick opened. It is asked again when the
+   *  function changes, so keep it until what it reads does. Returning nothing means the source is
+   *  gone, and `sources` are listed again. Without it an opened source stays as the pick made it. */
+  resolve?: (id: string) => ChatMentionSource | undefined;
   /** More options are on their way, though the sources have answered. */
   isLoading?: boolean;
   /** Hides the popover. */
@@ -31,13 +35,14 @@ export default function MentionPopover({
   commandChar = '@',
   placeholder,
   sources,
+  resolve,
   isLoading = false,
   onClose,
 }: MentionPopoverProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [searchValue, setSearchValue] = useState('');
-  const [opened, setOpened] = useState<readonly ChatMentionSource[]>();
+  const [opened, setOpened] = useState<ChatMentionSource>();
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const [search] = useState(createMentionSearch);
@@ -46,7 +51,16 @@ export default function MentionPopover({
     search.getResults,
     search.getResults,
   );
-  const listed = opened ?? sources;
+  /* A pick builds its source from the data of that moment, and more may have arrived since. */
+  const current = useMemo(
+    () => opened && (resolve ? resolve(opened.id) : opened),
+    [opened, resolve],
+  );
+  if (opened && !current) {
+    setOpened(undefined);
+    setActiveIndex(0);
+  }
+  const listed = useMemo(() => (current ? [current] : sources), [current, sources]);
   /* A change the reader makes is asked for with it, so it is drawn once. */
   const lookFor = (query: string) => {
     setSearchValue(query);
@@ -79,7 +93,7 @@ export default function MentionPopover({
     }
     setSearchValue('');
     if (next) {
-      setOpened([next]);
+      setOpened(next);
       setActiveIndex(0);
       inputRef.current?.focus();
       return;

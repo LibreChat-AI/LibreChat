@@ -1462,15 +1462,7 @@ function createResponsesToolEndCallback({
 
             // For Responses API, emit attachment during streaming
             if (res.headersSent && !res.writableEnded) {
-              const attachment = {
-                file_id: fileMetadata.file_id,
-                filename: fileMetadata.filename,
-                type: fileMetadata.type,
-                url: fileMetadata.filepath,
-                width: fileMetadata.width,
-                height: fileMetadata.height,
-                tool_call_id: output.tool_call_id,
-              };
+              const attachment = toAttachmentData(fileMetadata, output.tool_call_id);
               writeResponsesAttachment(res, tracker, attachment, metadata);
             }
 

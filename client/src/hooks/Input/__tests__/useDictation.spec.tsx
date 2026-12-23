@@ -9,7 +9,6 @@ import useDictation from '../useDictation';
  * request, sent by the setting, or thrown away, against both engines.
  */
 
-let mockSpeechEndpoint: 'browser' | 'external';
 let mockSetTextCallback: (text: string) => void;
 let mockOnTranscriptionComplete: (text: string) => void;
 let mockOnTranscriptionSettled: () => void;
@@ -37,11 +36,6 @@ jest.mock('../useSpeechToText', () => ({
       abortRecording: mockAbort,
     };
   },
-}));
-
-jest.mock('../useGetAudioSettings', () => ({
-  __esModule: true,
-  default: () => ({ speechToTextEndpoint: mockSpeechEndpoint }),
 }));
 
 const mockShowToast = jest.fn();
@@ -132,7 +126,6 @@ describe('useDictation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.useFakeTimers();
-    mockSpeechEndpoint = 'browser';
     mockIsListening = false;
     mockIsLoading = false;
   });
@@ -242,7 +235,6 @@ describe('useDictation', () => {
   });
 
   it('blocks a captured external auto-send callback when the host becomes disabled', async () => {
-    mockSpeechEndpoint = 'external';
     const { result, rerender, currentText, methods, setDisabled } = setup({
       autoSendText: 0,
       draft: 'hi',
@@ -348,6 +340,17 @@ describe('useDictation', () => {
     expect(ask).toHaveBeenCalledWith({ text: 'send this for me' });
   });
 
+  it('sends the typed draft along with the transcript under Auto Send Text', () => {
+    const { result, currentText } = setup({ autoSendText: 0, draft: 'Summarize this:' });
+    act(() => result.current.start());
+
+    act(() => mockSetTextCallback('the quarterly report'));
+    act(() => mockOnTranscriptionComplete('the quarterly report'));
+
+    expect(ask).toHaveBeenCalledWith({ text: 'Summarize this: the quarterly report' });
+    expect(currentText()).toBe('');
+  });
+
   it('spends a take once when the setting and the send button both reach it', async () => {
     const { result, rerender } = setup({ autoSendText: 0 });
     act(() => result.current.start());
@@ -404,7 +407,6 @@ describe('useDictation', () => {
   });
 
   it('keeps the draft when a cancelled external transcription lands anyway', async () => {
-    mockSpeechEndpoint = 'external';
     const { result, rerender, currentText } = setup({ draft: 'my unsent draft' });
     act(() => result.current.start());
     mockIsListening = true;
@@ -422,7 +424,6 @@ describe('useDictation', () => {
   });
 
   it('exits a cancelled external transcription while its request is still loading', () => {
-    mockSpeechEndpoint = 'external';
     const { result, rerender, currentText } = setup({ draft: 'my unsent draft' });
     act(() => result.current.start());
     mockIsListening = false;
@@ -537,7 +538,6 @@ describe('useDictation', () => {
      sending that is the user's own unfinished words going out as if dictated. */
   describe('a take that produced nothing', () => {
     it('stands the armed send down when the transcription fails', async () => {
-      mockSpeechEndpoint = 'external';
       const { result, rerender, currentText } = setup({ draft: 'half a thought' });
       act(() => result.current.start());
       mockIsListening = true;

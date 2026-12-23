@@ -5,7 +5,12 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import Leaving from '../Leaving';
+
+jest.mock('~/Providers/AgentPanelContext', () => ({
+  useAgentPanelContext: () => ({ activePanel: 'builder', setActivePanel: () => undefined }),
+}));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -37,15 +42,16 @@ function Harness({
 function mount(unsaved: boolean) {
   const go = jest.fn();
   const onSaveAndLeave = jest.fn();
+  const panels = createStore();
   render(
-    <JotaiProvider store={createStore()}>
+    <JotaiProvider store={panels}>
       <Harness go={go} onSaveAndLeave={onSaveAndLeave} />
     </JotaiProvider>,
   );
   if (unsaved) {
     act(() => form.setValue('name', 'Renamed', { shouldDirty: true }));
   }
-  return { go, onSaveAndLeave };
+  return { go, onSaveAndLeave, panels };
 }
 
 describe('Leaving', () => {
@@ -56,20 +62,22 @@ describe('Leaving', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('asks before unsaved agent edits are dropped, and stays when told to', () => {
-    const { go } = mount(true);
+  it('asks before unsaved agent edits are dropped, and returns to them when told to stay', () => {
+    const { go, panels } = mount(true);
     fireEvent.click(screen.getByRole('button', { name: 'Add event' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('com_agents_editor_leave_title');
     expect(go).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_keep' }));
     expect(go).not.toHaveBeenCalled();
+    expect(panels.get(activePanelAtom)).toBe('agents');
   });
 
-  it('moves on after the edits are discarded', () => {
+  it('drops the edits and moves on when told to discard them', () => {
     const { go } = mount(true);
     fireEvent.click(screen.getByRole('button', { name: 'Add event' }));
     fireEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_discard' }));
     expect(go).toHaveBeenCalledTimes(1);
+    expect(form.getValues('name')).toBe('Research');
   });
 
   it('saves first and moves on only once the save has landed', () => {

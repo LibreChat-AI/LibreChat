@@ -56,6 +56,7 @@ let mockFavoriteKeys = new Set<string>();
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useAgentCapabilities: () => ({ defaultDeferLoadingEnabled: false }),
   useHasAccess: () => true,
   useCategories: () => ({ categories: [] }),
   useAuthContext: () => ({ user: { id: 'u1' } }),

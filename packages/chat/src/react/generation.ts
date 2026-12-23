@@ -31,6 +31,14 @@ export const submissionStartFamily: (index: string | number) => PrimitiveAtom<nu
 export const launchedConversationFamily: (index: string | number) => PrimitiveAtom<object | null> =
   atomFamily((_index: string | number) => atom<object | null>(null));
 
+/**
+ * The id of the message the reader last sent from this pane, written by `useTurns`. A regenerate,
+ * a continue and a reattached run leave it alone. A thread that does not follow responses moves
+ * once for it, so the message comes into view.
+ */
+export const sentMessageFamily: (index: string | number) => PrimitiveAtom<string | null> =
+  atomFamily((_index: string | number) => atom<string | null>(null));
+
 /** Whether the pane at this index shows its Stop control. */
 export const showStopButtonByIndex: (index: string | number) => PrimitiveAtom<boolean> = atomFamily(
   (_index: string | number) => atom<boolean>(false),

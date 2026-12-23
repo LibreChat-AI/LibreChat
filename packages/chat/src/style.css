@@ -472,3 +472,19 @@
     animation-name: none;
   }
 }
+
+/* Printing. `data-print-thread` marks the thread; laying out the page around it is the host's job.
+   These reach what would otherwise stay cut off inside it. */
+@media print {
+  /* Rows the browser was skipping as too far from the screen. */
+  [data-print-thread] .message-render {
+    content-visibility: visible !important;
+  }
+
+  /* Paper cannot be scrolled. */
+  [data-print-thread]
+    :is(.overflow-auto, .overflow-x-auto, .overflow-y-auto, .markdown-table-wrapper) {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+}

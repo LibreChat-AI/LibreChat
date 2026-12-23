@@ -3,7 +3,8 @@ import https from 'https';
 import { isAxiosError } from 'axios';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TurnCaller } from '~/agents/scope';
-import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from '~/code/limits';
+/* Relative: legacy `api` specs load this file from source, where `~` is `api/`. */
+import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from '../code/limits';
 
 /**
  * Dedicated agents for code-server requests, preventing socket pool contamination.

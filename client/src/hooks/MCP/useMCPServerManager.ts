@@ -136,6 +136,11 @@ export function useMCPServerManager({
 
   const contextRef = useRef({ servers: loadedServers, owner: ownerKey });
   contextRef.current = { servers: loadedServers, owner: ownerKey };
+  /** For copy only: the key stays the identifier in requests, storage and logs. */
+  const titleOf = useCallback(
+    (serverName: string) => contextRef.current.servers?.[serverName]?.title?.trim() || serverName,
+    [],
+  );
 
   // Fetch effective permissions for all MCP servers
   const { data: permissionsMap } = useGetAllEffectivePermissionsQuery(ResourceType.MCPSERVER, {
@@ -447,7 +452,7 @@ export function useMCPServerManager({
           `[MCP Manager] OAuth timeout for ${serverName} after ${(elapsedTime / 1000).toFixed(0)}s (attempt ${pollAttempts})`,
         );
         showToast({
-          message: localize('com_ui_mcp_oauth_timeout', { 0: serverName }),
+          message: localize('com_ui_mcp_oauth_timeout', { 0: titleOf(serverName) }),
           status: 'error',
         });
         if (timeoutId) {
@@ -486,7 +491,7 @@ export function useMCPServerManager({
             if (!isCurrent()) return;
             if (!isMCPReadyAfterOAuth(readiness)) {
               showToast({
-                message: getMCPReinitializeErrorMessage(readiness, localize),
+                message: getMCPReinitializeErrorMessage(readiness, localize, titleOf(serverName)),
                 status: 'error',
               });
               if (timeoutId) {
@@ -532,7 +537,7 @@ export function useMCPServerManager({
             }
 
             showToast({
-              message: localize('com_ui_mcp_authenticated_success', { 0: serverName }),
+              message: localize('com_ui_mcp_authenticated_success', { 0: titleOf(serverName) }),
               status: 'success',
             });
 
@@ -638,6 +643,7 @@ export function useMCPServerManager({
       cleanupServerState,
       reinitializeServer,
       sessionStore,
+      titleOf,
     ],
   );
 
@@ -705,7 +711,7 @@ export function useMCPServerManager({
           await settle('error', response.authorizationGeneration, response.configurationUpdatedAt);
           if (!isCurrent()) return response;
           showToast({
-            message: getMCPReinitializeErrorMessage(response, localize),
+            message: getMCPReinitializeErrorMessage(response, localize, titleOf(serverName)),
             status: 'error',
           });
           cleanupServerState(serverName);
@@ -751,7 +757,7 @@ export function useMCPServerManager({
           });
 
           showToast({
-            message: localize('com_ui_mcp_initialized_success', { 0: serverName }),
+            message: localize('com_ui_mcp_initialized_success', { 0: titleOf(serverName) }),
             status: 'success',
           });
 
@@ -764,7 +770,7 @@ export function useMCPServerManager({
         if (!isCurrent()) return;
         console.error(`[MCP Manager] Failed to initialize ${serverName}:`, error);
         showToast({
-          message: localize('com_ui_mcp_init_failed', { 0: serverName }),
+          message: localize('com_ui_mcp_init_failed', { 0: titleOf(serverName) }),
           status: 'error',
         });
         cleanupServerState(serverName);
@@ -781,6 +787,7 @@ export function useMCPServerManager({
       localize,
       cleanupServerState,
       setMCPValues,
+      titleOf,
     ],
   );
 
@@ -801,7 +808,7 @@ export function useMCPServerManager({
           ]);
 
           showToast({
-            message: localize('com_ui_mcp_oauth_cancelled', { 0: serverName }),
+            message: localize('com_ui_mcp_oauth_cancelled', { 0: titleOf(serverName) }),
             status: 'warning',
           });
         },
@@ -809,13 +816,13 @@ export function useMCPServerManager({
           if (!isCurrent()) return;
           console.error(`[MCP Manager] Failed to cancel OAuth for ${serverName}:`, error);
           showToast({
-            message: localize('com_ui_mcp_init_failed', { 0: serverName }),
+            message: localize('com_ui_mcp_init_failed', { 0: titleOf(serverName) }),
             status: 'error',
           });
         },
       });
     },
-    [queryClient, cleanupServerState, showToast, localize, cancelMCPOAuth, sessionStore],
+    [queryClient, cleanupServerState, showToast, localize, cancelMCPOAuth, sessionStore, titleOf],
   );
 
   const isInitializing = useCallback(

@@ -24,6 +24,7 @@ import type {
   Usage,
 } from './types';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
+import { getRemoteAgentFileUrl } from '~/files/remote';
 import { writeGuarded } from '~/utils/events';
 
 /* =============================================================================
@@ -846,7 +847,11 @@ export interface AttachmentData {
   [key: string]: unknown;
 }
 
-/** A stored file as a `librechat:attachment` event carries it. */
+/**
+ * A stored file as a `librechat:attachment` event carries it. Its `url` accepts the credential the
+ * run was made with; `filepath` is a browser route or a storage address. A code output that could
+ * not be stored has no record, only the browser's download route.
+ */
 export function toAttachmentData(
   file: Pick<
     TFile,
@@ -867,7 +872,7 @@ export function toAttachmentData(
     file_id: file.file_id,
     filename: file.filename,
     type: file.type,
-    url: file.filepath,
+    url: file.file_id ? getRemoteAgentFileUrl(file.file_id) : file.filepath,
     width: file.width,
     height: file.height,
     tool_call_id: toolCallId,

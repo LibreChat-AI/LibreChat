@@ -1,6 +1,9 @@
 import { runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
 import type { BackgroundResponseQueue } from './queue';
+import { isReviewExpired } from './expiry';
+
+type Page = ResponseStorage['listExpiredReviews'];
 
 const terminal = (record: StoredResponseRecord) =>
   ['completed', 'failed', 'incomplete', 'cancelled'].includes(record.status);
@@ -60,46 +63,62 @@ export function createResponseDispatchOutbox(deps: {
   retire: (record: StoredResponseRecord) => Promise<'stopped' | 'pending'>;
   /** Publishes a staged result. Every step is repeatable, so a second finisher is harmless. */
   finish: (record: StoredResponseRecord) => Promise<unknown>;
+  /** Ends a response that waited past its deadline. Repeatable, as `finish` is. */
+  expire: (record: StoredResponseRecord) => Promise<'stopped' | 'pending'>;
   onError: (error: unknown) => void;
   isReady: () => boolean;
 }) {
   let cursor: string | undefined;
-  let terminalCursor: string | undefined;
-  /** A server that stopped after staging a result leaves a response that no delivery returns to. */
-  async function finishAbandoned(limit: number, activity: { found: boolean }): Promise<number> {
-    let progress = 0;
-    try {
-      const page = await runAsSystem(() =>
-        deps.storage.listPendingTerminals(
-          terminalCursor,
-          limit,
-          new Date(Date.now() - ABANDONED_AFTER_MS),
-        ),
-      );
-      terminalCursor = page.next;
-      for (const owner of page.responses) {
+  /** Ends responses that no delivery returns to, one page at each pass. */
+  function sweep(
+    list: (cursor: string | undefined, limit: number) => ReturnType<Page>,
+    end: (record: StoredResponseRecord) => Promise<boolean>,
+  ) {
+    let next: string | undefined;
+    return async (limit: number, activity: { found: boolean }): Promise<number> => {
+      let progress = 0;
+      try {
+        const page = await runAsSystem(() => list(next, limit));
+        next = page.next;
+        for (const owner of page.responses) {
+          activity.found = true;
+          await tenantStorage.run({ tenantId: owner.tenantId || undefined }, async () => {
+            try {
+              const record = await deps.storage.read(owner, owner.responseId);
+              if (record && (await end(record))) progress++;
+            } catch (error) {
+              report(deps.onError, error);
+            }
+          });
+        }
+      } catch (error) {
         activity.found = true;
-        await tenantStorage.run({ tenantId: owner.tenantId || undefined }, async () => {
-          try {
-            const record = await deps.storage.read(owner, owner.responseId);
-            if (!record?.pendingTerminal) return;
-            await deps.finish(record);
-            progress++;
-          } catch (error) {
-            report(deps.onError, error);
-          }
-        });
+        report(deps.onError, error);
       }
-    } catch (error) {
-      activity.found = true;
-      report(deps.onError, error);
-    }
-    return progress;
+      return progress;
+    };
   }
+  /** A server that stopped after staging a result leaves it unpublished. */
+  const finishAbandoned = sweep(
+    (from, limit) =>
+      deps.storage.listPendingTerminals(from, limit, new Date(Date.now() - ABANDONED_AFTER_MS)),
+    async (record) => {
+      if (!record.pendingTerminal) return false;
+      await deps.finish(record);
+      return true;
+    },
+  );
+  /** The job of a pause ends at its deadline without telling the response. */
+  const endExpired = sweep(
+    (from, limit) => deps.storage.listExpiredReviews(from, limit, Date.now()),
+    async (record) =>
+      isReviewExpired(record, Date.now()) && (await deps.expire(record)) === 'stopped',
+  );
   return {
     async recoverPending(limit: number, activity: { found: boolean }): Promise<number> {
       if (!deps.isReady()) return 0;
       let progress = await finishAbandoned(limit, activity);
+      progress += await endExpired(limit, activity);
       let page: Awaited<ReturnType<ResponseStorage['listPendingDispatches']>>;
       try {
         page = await runAsSystem(() =>

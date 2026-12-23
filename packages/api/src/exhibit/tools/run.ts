@@ -9,6 +9,8 @@ export interface ArtifactToolDeps {
   service: Pick<ArtifactService, 'create' | 'copy' | 'publish' | 'open' | 'list' | 'findReport'>;
   checker: Pick<DraftChecker, 'run'>;
   logger: { error: (...args: unknown[]) => void };
+  /** Where people open LibreChat, with its path. Without it results name no address. */
+  appUrl?: string;
 }
 
 /** One tool call: always on behalf of the person in the chat, never of an agent's author. */

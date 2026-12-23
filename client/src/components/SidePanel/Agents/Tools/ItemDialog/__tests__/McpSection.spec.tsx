@@ -20,6 +20,7 @@ const mockAreAllToolsBackground = jest.fn((): boolean => false);
 const mockCapabilities = {
   codeEnabled: false,
   deferredToolsEnabled: false,
+  defaultDeferLoadingEnabled: false,
   programmaticToolsEnabled: false,
   backgroundToolsEnabled: false,
   toolIntentsEnabled: false,
@@ -230,6 +231,7 @@ describe('McpSection', () => {
     mockCodeInterpreterSelected.mockReturnValue(false);
     mockCapabilities.codeEnabled = false;
     mockCapabilities.deferredToolsEnabled = false;
+    mockCapabilities.defaultDeferLoadingEnabled = false;
     mockCapabilities.programmaticToolsEnabled = false;
     mockCapabilities.backgroundToolsEnabled = false;
     mockCapabilities.toolIntentsEnabled = false;
@@ -343,7 +345,13 @@ describe('McpSection', () => {
     expect(screen.getAllByText('com_ui_mcp_contact:')).toHaveLength(1);
   });
 
-  test('interpolates the server name when another manager reports a connecting state', () => {
+  test.each([
+    ['titled', 'Support Desk'],
+    ['untitled', 'srv'],
+  ])('names a %s server in the connecting status', (_case, name) => {
+    mockMcpServersMap.mockReturnValueOnce(
+      new Map([['srv', { ...item.server, metadata: { name, pluginKey: 'srv' } }]]),
+    );
     mockGetServerStatusIconProps.mockReturnValue({
       serverStatus: {
         connectionState: 'connecting',
@@ -354,8 +362,7 @@ describe('McpSection', () => {
 
     render(<McpSection item={item} />);
 
-    expect(screen.getByText('srv - Connecting')).toBeInTheDocument();
-    expect(mockLocalize).toHaveBeenCalledWith('com_nav_mcp_status_connecting', { 0: 'srv' });
+    expect(screen.getByText(`${name} - Connecting`)).toBeInTheDocument();
   });
 
   test('toggling a tool writes its id plus the server token into agent.tools', () => {
@@ -398,6 +405,19 @@ describe('McpSection', () => {
     expect(mockSetValue).toHaveBeenCalledWith(
       'tools',
       ['sys__server__sys_mcp_srv'],
+      expect.objectContaining({ shouldDirty: true }),
+    );
+  });
+
+  test('starts only newly added tools deferred when the admin default is on', () => {
+    mockCapabilities.defaultDeferLoadingEnabled = true;
+    mockGetValues.mockImplementation(((name: string) =>
+      name === 'tools' ? ['mcp:srv:a'] : undefined) as never);
+    render(<McpSection item={item} />);
+    fireEvent.click(screen.getByTestId('tool-mcp:srv:b'));
+    expect(mockSetValue).toHaveBeenCalledWith(
+      'tool_options',
+      { 'mcp:srv:b': { defer_loading: true } },
       expect.objectContaining({ shouldDirty: true }),
     );
   });
