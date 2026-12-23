@@ -108,6 +108,8 @@ export {
   fileDownload,
   codeOutputDownload,
   buildLoginRedirectUrl,
+  a2aAgent,
+  a2aAgentCard,
 } from './api-endpoints';
 export { default as request } from './request';
 export { dataService };

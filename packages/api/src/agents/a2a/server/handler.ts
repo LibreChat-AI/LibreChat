@@ -53,6 +53,7 @@ import { responseTenantId } from '~/agents/responses/scope';
 import { createAgentRunEnvelope } from '~/agents/envelope';
 import { startSseKeepalive } from '~/stream/keepalive';
 import { setupStreamingResponse } from '~/agents/sse';
+import { getServingConfig } from './config';
 import { buildServedCard } from './card';
 
 type AgentRecord = ServedAgent & Pick<Agent, 'sdk_runtime'> & { _id: { toString: () => string } };
@@ -152,13 +153,6 @@ function refuseAnswer({ status }: { status: number }): Error {
 
 function sendMissing(res: Response): void {
   res.status(404).json({ error: { message: 'Not found.', code: 'not_found' } });
-}
-
-/** The settings while A2A is on. A task is a background response, so it needs both switches. */
-export function getServingConfig(config: AppConfig): A2AServingConfig | undefined {
-  const remote = config.endpoints?.agents?.remoteApi;
-  if (!remote?.a2a?.enabled || !remote.background?.enabled) return undefined;
-  return remote.a2a;
 }
 
 /**

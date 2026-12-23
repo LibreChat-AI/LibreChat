@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ResourceType } from 'librechat-data-provider';
 import { CopyPlus, KeyRound, MessageCircle, Trash2 } from 'lucide-react';
+import type { Agent } from 'librechat-data-provider';
 import type { ComponentProps } from 'react';
 import type { MenuItemProps } from '~/common/menus';
 import { useDuplicateAgent } from '~/components/SidePanel/Agents/DuplicateAgent';
@@ -9,6 +10,7 @@ import { DeleteAgentDialog } from '~/components/SidePanel/Agents/DeleteButton';
 import { usePublishEntry } from '~/components/Marketplace/Publish';
 import More, { hasItems } from '~/components/Workspace/Page/More';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import Served from '~/components/SidePanel/Agents/Served';
 import { isEphemeralAgent } from '~/common';
 import { useLocalize } from '~/hooks';
 
@@ -28,7 +30,7 @@ export default function Menu({
 }: {
   agentId: string;
   /** The stored agent, which a marketplace listing is published from. */
-  agent?: { _id?: string; name?: string | null; description?: string | null };
+  agent?: Partial<Pick<Agent, '_id' | 'id' | 'name' | 'description' | 'sdk_runtime'>>;
   canDuplicate: boolean;
   canDelete: boolean;
   /** Who may call this agent through the API. Absent when the user cannot manage that. */
@@ -113,6 +115,7 @@ export default function Menu({
           resourceId={agentId}
           resourceName={apiAccess.resourceName}
           resourceType={ResourceType.REMOTE_AGENT}
+          extra={<Served agent={agent} />}
         />
       )}
       <DeleteAgentDialog

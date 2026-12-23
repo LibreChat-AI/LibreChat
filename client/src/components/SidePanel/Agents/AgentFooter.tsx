@@ -18,6 +18,7 @@ import DuplicateAgent from './DuplicateAgent';
 import AdminSettings from './AdminSettings';
 import DeleteButton from './DeleteButton';
 import Menu from './Page/Menu';
+import Served from './Served';
 
 export default function AgentFooter({
   activePanel,
@@ -158,6 +159,7 @@ export default function AgentFooter({
             resourceId={agent_id}
             resourceName={agent?.name ?? ''}
             resourceType={ResourceType.REMOTE_AGENT}
+            extra={<Served agent={agent} />}
           >
             <TooltipAnchor
               description={localize('com_ui_remote_access')}

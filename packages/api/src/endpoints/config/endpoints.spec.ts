@@ -319,6 +319,32 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.agents]).not.toHaveProperty('sdkRuntimes');
     });
 
+    it('tells the client that agents are served over A2A only with both switches on', async () => {
+      const read = async (a2a: boolean, background: boolean) => {
+        const remoteApi = {
+          background: { enabled: background },
+          a2a: { enabled: a2a, provider: { organization: 'Acme', url: 'https://acme.example' } },
+        };
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest.fn().mockResolvedValue(
+            appConfig({
+              endpoints: { [EModelEndpoint.agents]: agentsEndpointSchema.parse({ remoteApi }) },
+            }),
+          ),
+        });
+        const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+        expect(JSON.stringify(result)).not.toMatch(/remoteApi|acme/i);
+        return result?.[EModelEndpoint.agents];
+      };
+
+      expect((await read(true, true))?.a2aServing).toBe(true);
+      expect(await read(true, false)).not.toHaveProperty('a2aServing');
+      expect(await read(false, true)).not.toHaveProperty('a2aServing');
+    });
+
     it('lists the remote agents that the role may pick, by name only', async () => {
       const a2a = {
         card: 'https://travel.example/card.json',

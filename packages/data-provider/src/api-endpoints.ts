@@ -627,6 +627,17 @@ export const prompts = () => `${BASE_URL}/api/prompts`;
 export const addPromptToGroup = (groupId: string) =>
   `${BASE_URL}/api/prompts/groups/${groupId}/prompts`;
 
+/** Where agents are served to A2A clients, on any origin that serves this app's API. */
+const A2A_PATH = '/api/agents/a2a/v1';
+
+/** The address an A2A client calls an agent at, below the public address of the server. */
+export const a2aAgent = (origin: string, agentId: string): string =>
+  `${origin.replace(/\/+$/, '')}${A2A_PATH}/${encodeURIComponent(agentId)}`;
+
+/** The address an A2A client is set up with: that of the agent's card. */
+export const a2aAgentCard = (origin: string, agentId: string): string =>
+  `${a2aAgent(origin, agentId)}/agent-card.json`;
+
 export const agents = ({ path = '', options }: { path?: string; options?: object }) => {
   let url = `${BASE_URL}/api/agents`;
 

@@ -11,7 +11,7 @@ import {
   getAccessToken,
   MOCK_ENDPOINTS,
 } from '../helpers';
-import { cleanupAgent, uniqueAgentName } from '../agents.helpers';
+import { cleanupAgent, uniqueAgentName, openAgentBuilder } from '../agents.helpers';
 import { getE2EBaseURL } from '../../../setup/env';
 
 /** The port is the one of the `a2a-self` runtime in e2e/config/librechat.e2e.yaml. */
@@ -72,11 +72,19 @@ test.beforeEach(() => {
 });
 
 /** An agent of ours, offered over A2A, and a second one that runs on it. */
-async function withServedAgent(page: Page, run: (caller: { id: string }) => Promise<void>) {
+async function withServedAgent(
+  page: Page,
+  run: (caller: { id: string }, served: { name: string }) => Promise<void>,
+) {
   await page.goto(NEW_CHAT_PATH);
   const token = await getAccessToken(page);
   const create = (body: object) =>
-    requestJson<{ id: string }>(page, { token, method: 'POST', path: '/api/agents', body });
+    requestJson<{ id: string; name: string }>(page, {
+      token,
+      method: 'POST',
+      path: '/api/agents',
+      body,
+    });
   const key = await requestJson<{ id: string; key: string }>(page, {
     token,
     method: 'POST',
@@ -102,7 +110,7 @@ async function withServedAgent(page: Page, run: (caller: { id: string }) => Prom
   await page.waitForTimeout(1100);
   try {
     await page.goto(`${NEW_CHAT_PATH}?agent_id=${caller.id}`);
-    await run(caller);
+    await run(caller, served);
   } finally {
     await cleanupAgent(page, caller.id);
     await cleanupAgent(page, served.id);
@@ -165,5 +173,45 @@ test('a key reads the card of an agent and nothing of how it is made @scenario:a
     expect((await read(offered.agent)).status()).toBe(401);
     expect((await read(caller.id, offered.key)).status()).toBe(404);
     expect((await read('agent_missing', offered.key)).status()).toBe(404);
+  });
+});
+
+test('the builder shows the address of an agent where its API access is managed @scenario:a2a-serving', async ({
+  page,
+}, info) => {
+  await withServedAgent(page, async (_caller, served) => {
+    const address = new RegExp(`${A2A}/${offered.agent}/agent-card\\.json$`);
+    const form = await openAgentBuilder(page);
+    await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
+    await page.getByRole('option', { name: served.name }).click();
+    await expect(form.getByLabel('Agent name')).toHaveValue(served.name);
+
+    await form.getByRole('button', { name: 'API Access' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('button', { name: 'Copy A2A address' })).toBeVisible();
+    const url = (await dialog.getByText(address).textContent()) ?? '';
+    await page.screenshot({ path: info.outputPath('access.png') });
+    const card = await page.request.get(url, {
+      headers: { authorization: `Bearer ${offered.key}` },
+    });
+    expect(card.status()).toBe(200);
+    expect(await card.json()).toMatchObject({ name: served.name });
+    await page.keyboard.press('Escape');
+
+    await form.getByRole('button', { name: 'Advanced' }).click();
+    await expect(page.getByText(address)).toBeVisible();
+    await page.screenshot({ path: info.outputPath('advanced.png') });
+    await page.getByRole('button', { name: 'Back' }).first().click();
+
+    /** The agent that runs elsewhere has no address of its own. */
+    await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
+    await page
+      .getByRole('option', { name: /Calling agent/ })
+      .first()
+      .click();
+    await expect(form.getByLabel('Agent name')).toHaveValue(/Calling agent/);
+    await form.getByRole('button', { name: 'API Access' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy A2A address' })).toHaveCount(0);
   });
 });
