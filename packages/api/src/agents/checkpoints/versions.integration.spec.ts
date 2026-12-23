@@ -7,8 +7,8 @@ import { tool } from '@langchain/core/tools';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ChatGenerationChunk } from '@langchain/core/outputs';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
-import { askUserQuestion, FakeChatModel, Providers, Run } from '@librechat/agents';
 import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
+import { askUserQuestion, FakeChatModel, HookRegistry, Providers, Run } from '@librechat/agents';
 import type { CallbackManagerForLLMRun } from '@langchain/core/callbacks/manager';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AgentInputs, IState } from '@librechat/agents';
@@ -82,6 +82,17 @@ class ScriptedModel extends FakeChatModel {
   }
 }
 
+const createSaver = () =>
+  new LazyMongoSaver({
+    client: mongoose.connection.getClient() as unknown as ConstructorParameters<
+      typeof LazyMongoSaver
+    >[0]['client'],
+    dbName: mongoose.connection.db!.databaseName,
+    checkpointCollectionName: CHECKPOINTS,
+    checkpointWritesCollectionName: WRITES,
+    ttl: TTL_SECONDS,
+  });
+
 /** Three parallel agents, two of which wait for an answer. Every run gets its own saver. */
 function harness() {
   const calls: string[] = [];
@@ -113,17 +124,7 @@ function harness() {
       graphConfig: {
         type: 'multi-agent',
         entryAgentId: 'entry',
-        compileOptions: {
-          checkpointer: new LazyMongoSaver({
-            client: mongoose.connection.getClient() as unknown as ConstructorParameters<
-              typeof LazyMongoSaver
-            >[0]['client'],
-            dbName: mongoose.connection.db!.databaseName,
-            checkpointCollectionName: CHECKPOINTS,
-            checkpointWritesCollectionName: WRITES,
-            ttl: TTL_SECONDS,
-          }),
-        },
+        compileOptions: { checkpointer: createSaver() },
         agents: ['entry', 'quick', 'left', 'right', 'result'].map(agent),
         edges: [
           { from: 'entry', to: ['quick', 'left', 'right'], edgeType: 'direct' },
@@ -232,4 +233,49 @@ test.each([
   expect(h.answers).toEqual([{ answer: 'first' }, { answer: 'second' }]);
   const once = ['entry', 'quick', 'result'];
   expect([...h.calls].sort()).toEqual([...once, 'left', 'left', 'right', 'right'].sort());
+});
+
+/** The SDK watches the saver of a run through a proxy, and a stop ends the event loop early. */
+test('a run that a hook stops ends normally and keeps the saver intact', async () => {
+  const calls: string[] = [];
+  const work = jest.fn(async () => 'done');
+  const hooks = new HookRegistry();
+  hooks.register('PostToolUse', {
+    hooks: [async () => ({ preventContinuation: true, stopReason: 'enough' })],
+  });
+  const saver = createSaver();
+  const put = jest.spyOn(saver, 'put');
+  const run = await Run.create<IState>({
+    runId: 'stopped',
+    hooks,
+    humanInTheLoop: { enabled: true },
+    skipCleanup: true,
+    returnContent: true,
+    graphConfig: {
+      type: 'standard',
+      compileOptions: { checkpointer: saver },
+      agents: [
+        {
+          agentId: 'left',
+          provider: Providers.OPENAI,
+          clientOptions: { modelName: 'left', apiKey: 'unused' },
+          instructions: 'left',
+          graphTools: [tool(work, { name: 'ask_left', description: 'Work', schema: z.object({}) })],
+        },
+      ],
+    },
+  });
+  run.Graph!.overrideModel = new ScriptedModel(calls) as never;
+  await run.processStream({ messages: [new HumanMessage('Hi')] }, config());
+  expect(run.getHaltReason()).toBe('enough');
+  expect(work).toHaveBeenCalledTimes(1);
+  expect(calls).toEqual(['left']);
+  expect(put).toHaveBeenCalled();
+  await Promise.all(put.mock.results.map(({ value }) => value));
+
+  const compiled = (run as unknown as { graphRunnable: { checkpointer: unknown } }).graphRunnable;
+  expect(compiled.checkpointer).toBeInstanceOf(LazyMongoSaver);
+
+  /** The same thread takes the next turn. */
+  expect(await harness().pause()).toHaveLength(2);
 });
