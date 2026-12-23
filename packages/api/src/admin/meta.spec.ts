@@ -17,6 +17,7 @@ import {
   ConfigRevisionConflictError,
   MAX_CONFIG_ENTRY_KEY_LENGTH,
   formatKeyedPath,
+  defaultAgentCategories,
 } from '@librechat/data-schemas';
 import {
   Constants,
@@ -55,7 +56,7 @@ import type {
   AppConfig,
   IRole,
 } from '@librechat/data-schemas';
-import type { MCPOptions } from 'librechat-data-provider';
+import type { MCPOptions, TAgentCategoriesConfig } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { AdminConfigDeps } from './config';
@@ -74,6 +75,7 @@ import { createMCPPolicyResolver } from '~/mcp/registry/policy';
 import { createAdminConfigCatalogHandlers } from './catalog';
 import { createEnvReferencePolicy } from '~/app/allowlist';
 import { createAdminConfigReadHandlers } from './resolved';
+import { listAgentCategories } from '~/agents/categories';
 import { resolveTitleConfig } from '~/endpoints/config';
 import { createAppConfigService } from '~/app/service';
 import { mergeOverrideLayers } from '~/app/overrides';
@@ -341,6 +343,7 @@ describe('GET /api/admin/config/meta', () => {
     expect(Object.keys(meta.versions)).toEqual(['librechat', 'dataProvider', 'configSchema']);
     expect(Object.keys(meta.features).sort()).toEqual([
       'adminTermsExempt',
+      'agentCategories',
       'awaitedInvalidation',
       'azureGroupMergeKey',
       'azureGroupSecrets',
@@ -439,6 +442,7 @@ describe('GET /api/admin/config/meta', () => {
       customParamsExpansion: true,
       specInterfaceRederive: true,
       endpointRederive: true,
+      agentCategories: true,
     });
   });
 
@@ -1870,6 +1874,34 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
             code: 'unknown_spec_endpoint',
           },
         ])
+    );
+  },
+  /** A profile's `interface.marketplace.categories` is checked on write and decides what is listed. */
+  async agentCategories() {
+    const path = 'interface.marketplace.categories';
+    const reserved = await patch([{ fieldPath: `${path}.list`, value: [{ value: 'all' }] }]);
+    const layer = storedConfig(
+      setIn({}, path.split('.'), {
+        enableDefaultCategories: false,
+        list: [{ value: 'Education' }],
+      }),
+    );
+    const { interfaceConfig } = await serviceOver({}, [layer]).getAppConfig({ role: 'r1' });
+    const listed = await listAgentCategories(
+      { id: 'u1' },
+      interfaceConfig?.marketplace?.categories as TAgentCategoriesConfig | undefined,
+      {
+        hasCapability: async () => false,
+        findAccessibleResources: async () => [],
+        getCategoriesWithCounts: async () =>
+          defaultAgentCategories.map((category) => ({ ...category, agentCount: 0 })),
+        countAgentCategories: async () => [],
+        countPromotedAgents: async () => 0,
+      },
+    );
+    return (
+      reserved.statusCode === 400 &&
+      listed.map(({ value }) => value).join() === 'general,Education,all'
     );
   },
   async endpointRederive() {

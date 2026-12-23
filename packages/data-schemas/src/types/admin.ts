@@ -1132,7 +1132,8 @@ export type AdminConfigFeatureFlag =
   | 'azureGroupMergeKey'
   | 'customParamsExpansion'
   | 'specInterfaceRederive'
-  | 'endpointRederive';
+  | 'endpointRederive'
+  | 'agentCategories';
 
 export type AdminConfigFeatures = Record<AdminConfigFeatureFlag, boolean>;
 

@@ -116,6 +116,11 @@ test('a delayed upload notice does not replace an open upload error toast @scena
   try {
     await openComposer(page);
     const toast = page.locator('.toast-root[data-state="open"]');
+    const error = toast.filter({ hasText: EMPTY_FILE_REASON });
+    const notice = toast.filter({ hasText: UPLOAD_DELAY_NOTICE });
+
+    await attachFile(page, emptyFile);
+    await expect(error).toBeVisible();
 
     /** A file that is still uploading arms the "taking more time than anticipated" notice. */
     const uploadStarted = page.waitForRequest(
@@ -128,17 +133,14 @@ test('a delayed upload notice does not replace an open upload error toast @scena
     });
     await uploadStarted;
 
-    await attachFile(page, emptyFile);
-    await expect(toast).toContainText(EMPTY_FILE_REASON);
-
     /** The notice joins the open error, then runs out and leaves it in place. */
-    const notice = toast.filter({ hasText: UPLOAD_DELAY_NOTICE });
     await page.clock.runFor(6_000);
-    await expect(notice).toHaveCount(1);
-    await expect(toast.filter({ hasText: EMPTY_FILE_REASON })).toHaveCount(1);
+    await expect(notice).toBeVisible();
+    await expect(error).toBeVisible();
     await page.clock.runFor(11_000);
     await expect(notice).toHaveCount(0);
-    await expect(toast).toContainText(EMPTY_FILE_REASON);
+    await expect(error).toBeVisible();
+    await expect(error).toHaveAttribute('data-front', 'true');
   } finally {
     releaseUpload();
   }
