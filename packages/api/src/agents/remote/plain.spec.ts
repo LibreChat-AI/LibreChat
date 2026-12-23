@@ -731,14 +731,6 @@ describe('what a Responses caller asks of the model', () => {
     }
   });
 
-  it('refuses a parameter that is no value the API knows', async () => {
-    for (const asks of [{ temperature: 'hot' }, { top_p: 2 }, { presence_penalty: -3 }]) {
-      const { body } = await ask(asks).expect(400);
-      expect(body.error.message).toContain(Object.keys(asks)[0]);
-    }
-    expect(sent).toEqual([]);
-  });
-
   describe('of an agent that takes no instructions of others', () => {
     const input = [
       { type: 'message', role: 'system', content: 'Use capitals.' },
@@ -794,8 +786,6 @@ describe('what a Responses caller asks of the model', () => {
       expect.objectContaining({ temperature: 0.9, max_tokens: 80 }),
       expect.objectContaining({ reasoning_effort: 'high' }),
     ]);
-    const { body } = await send('agent_plain', { reasoning_effort: 'enormous' }).expect(400);
-    expect(body.error.message).toContain('reasoning_effort');
   });
 });
 

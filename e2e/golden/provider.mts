@@ -53,6 +53,8 @@ export interface Attempt {
  */
 export class Provider {
   attempts: Attempt[] = [];
+  /** The temperature of each attempt. It is no part of a recording. */
+  temperatures: unknown[] = [];
   /** Requests for which the case wrote no turn. */
   unscripted: string[] = [];
   /**
@@ -99,6 +101,7 @@ export class Provider {
 
   clear(): void {
     this.attempts = [];
+    this.temperatures = [];
     this.unscripted = [];
     this.followed = undefined;
     this.served.clear();
@@ -128,6 +131,7 @@ export class Provider {
       outcome: 'answered',
     };
     this.attempts.push(attempt);
+    this.temperatures.push(body.temperature);
     this.timeline.add('provider', model);
 
     const turn = this.turns.get(model)?.shift();

@@ -861,6 +861,38 @@ describe('initializeAgent: ChatProject context', () => {
     expect(result.additional_instructions).toBe(`Agent dynamic guidance.\n\n${projectText}`);
   });
 
+  it.each([
+    ['its own setting', { allow_caller_instructions: false }, undefined, false],
+    ['the first agent of the run', {}, false, false],
+    ['nobody', { allow_caller_instructions: null }, true, true],
+  ])(
+    'leaves out the Project text but not its files when %s forbids it',
+    async (_who, setting, useProjectInstructions, told) => {
+      const { agent, loadTools, db } = createMocks();
+      Object.assign(agent, setting, { id: 'agent_project', tools: [Tools.file_search] });
+
+      const result = await initializeAgent(
+        {
+          runtime: projectRuntime(),
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          useChatProjectContext: true,
+          useProjectInstructions,
+        },
+        { ...db, getProjectFiles: jest.fn().mockResolvedValue([canonicalFile]) },
+      );
+
+      expect((result.additional_instructions ?? '').includes(projectContext.instructions)).toBe(
+        told,
+      );
+      expect(result.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+        markProjectFile(projectFile),
+      ]);
+    },
+  );
+
   it('propagates Project guidance and files to a discovered child through real initialization', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.id = 'child-agent';

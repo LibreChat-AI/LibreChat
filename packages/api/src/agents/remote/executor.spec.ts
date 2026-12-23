@@ -464,6 +464,7 @@ describe('createRemoteAgentExecutor', () => {
     Object.assign(host.services, {
       buildScopedContext: async () => new Map(),
       primeSkills,
+      resolveParameters: async () => undefined,
       getConfigServers: async () => undefined,
       applyContext: async () => undefined,
       buildMemory: async () => '',

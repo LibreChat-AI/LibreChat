@@ -366,6 +366,52 @@ describe('prepareResponseRunPrompt', () => {
     expect(handoffAgent.instructions).toBe('Handoff specialist.\n\nAnswer in German.');
   });
 
+  it.each([
+    [undefined, undefined, true, true],
+    [undefined, false, true, false],
+    [false, undefined, false, false],
+  ])(
+    'tells a handoff agent what a caller adds only if both allow it (%s, %s)',
+    (first, second, firstTold, secondTold) => {
+      const primaryConfig: RemotePromptAgent = {
+        id: 'agent_1',
+        instructions: 'Primary.',
+        allow_caller_instructions: first,
+      };
+      const handoffAgent: RemotePromptAgent = {
+        id: 'agent_2',
+        instructions: 'Specialist.',
+        allow_caller_instructions: second,
+      };
+      const submitted = [
+        { role: 'system', content: 'Answer in German.' },
+        { role: 'user', content: 'Hello' },
+      ];
+      const assertModelBoundContent = jest.fn();
+
+      prepareResponseRunPrompt(
+        {
+          primaryConfig,
+          handoffAgents: [handoffAgent],
+          modelBoundAgents: [primaryConfig, handoffAgent],
+          previousMessages: [],
+          submitted,
+          inputMessages: submitted,
+        },
+        {
+          buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+          formatResponseMessages: jest.fn().mockReturnValue({ messages: [] }) as never,
+          collectModelBoundAgentFiles: jest.fn().mockReturnValue([]),
+          assertModelBoundContent: assertModelBoundContent as never,
+        },
+      );
+
+      const added = '\n\nAnswer in German.';
+      expect(primaryConfig.instructions).toBe(`Primary.${firstTold ? added : ''}`);
+      expect(handoffAgent.instructions).toBe(`Specialist.${secondTold ? added : ''}`);
+    },
+  );
+
   it('uses the mixed skill base directory when Responses handoff agents span attached and sandbox routes', () => {
     const primaryConfig: RemotePromptAgent = {
       id: 'agent-1',
