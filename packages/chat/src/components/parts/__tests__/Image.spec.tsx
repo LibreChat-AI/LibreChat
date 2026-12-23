@@ -99,6 +99,18 @@ describe('Image', () => {
       expect(button.style.getPropertyValue('--chat-image-ratio')).toBe('1.75');
     });
 
+    it('sizes a right-aligned frame itself, since its column is only as wide as its content', () => {
+      const { rerender } = render(<Image {...defaultProps} width={768} height={1024} alignRight />);
+      const button = screen.getByRole('button');
+      expect(button).toHaveClass('chat-image-sized', 'chat-image-fit', 'max-w-full');
+      expect(button).not.toHaveClass('w-full');
+      expect(button.parentElement).toHaveClass('max-w-full');
+
+      rerender(<Image {...defaultProps} width={768} height={1024} />);
+      expect(button).toHaveClass('chat-image-sized', 'w-full');
+      expect(button).not.toHaveClass('chat-image-fit');
+    });
+
     it('uses size-full object-contain on image when dimensions provided', () => {
       render(<Image {...defaultProps} width={768} height={916} />);
       const img = screen.getByRole('img');
@@ -189,6 +201,30 @@ describe('Image', () => {
         'src',
         '/images/recovered.png',
       );
+    });
+
+    it('draws the fallback path in the same box, and gives up only once that fails too', () => {
+      render(
+        <Image
+          imagePath="blob:dropped"
+          fallbackPath="/images/stored.png"
+          altText="Photo"
+          alignRight
+          width={600}
+          height={800}
+        />,
+      );
+      const box = screen.getByRole('button');
+      fireEvent.error(screen.getByRole('img', { name: 'Photo' }));
+      expect(screen.getByRole('img', { name: 'Photo' })).toHaveAttribute(
+        'src',
+        '/images/stored.png',
+      );
+      expect(screen.getByRole('button')).toBe(box);
+      expect(screen.queryByTestId('image-error-fallback')).not.toBeInTheDocument();
+
+      fireEvent.error(screen.getByRole('img', { name: 'Photo' }));
+      expect(screen.getByTestId('image-error-fallback')).toBeInTheDocument();
     });
   });
 
