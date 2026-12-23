@@ -2,7 +2,6 @@ const { Router } = require('express');
 const { logger, getTenantId } = require('@librechat/data-schemas');
 const {
   CacheKeys,
-  Constants,
   Permissions,
   PermissionBits,
   PermissionTypes,
@@ -17,6 +16,7 @@ const {
   MCPOAuthHandler,
   MCPTokenStorage,
   setOAuthSession,
+  getSavedUserVars,
   getUserMCPAuthMap,
   claimMCPOAuthCallback,
   generateCheckAccess,
@@ -68,7 +68,6 @@ const {
   canAccessMCPServerResource,
   requireTermsAcceptanceOnRead,
 } = require('~/server/middleware');
-const { getUserPluginAuthValue } = require('~/server/services/PluginService');
 const { maybeUninstallOAuthMCP } = require('~/server/services/MCP/oauthCleanup');
 const {
   invalidateCachedTools,
@@ -758,8 +757,8 @@ router.get('/connection/status/:serverName', requireJwtAuth, configMiddleware, a
 });
 
 /**
- * Check which authentication values exist for a specific MCP server
- * This endpoint returns only boolean flags indicating if values are set, not the actual values
+ * What the requesting user has saved for a specific MCP server: a flag per variable, the values
+ * of the variables marked `sensitive: false`, and whether a sign-in is stored. Never a secret.
  */
 router.get('/:serverName/auth-values', requireJwtAuth, checkMCPUsePermissions, async (req, res) => {
   try {
@@ -784,29 +783,16 @@ router.get('/:serverName/auth-values', requireJwtAuth, checkMCPUsePermissions, a
       });
     }
 
-    const pluginKey = `${Constants.mcp_prefix}${serverName}`;
-    const authValueFlags = {};
-
-    if (serverConfig.customUserVars && typeof serverConfig.customUserVars === 'object') {
-      for (const varName of Object.keys(serverConfig.customUserVars)) {
-        try {
-          const value = await getUserPluginAuthValue(user.id, varName, false, pluginKey);
-          authValueFlags[varName] = !!(value && value.length > 0);
-        } catch (err) {
-          logger.error(
-            `[MCP Auth Value Flags] Error checking ${varName} for user ${user.id}:`,
-            err,
-          );
-          authValueFlags[varName] = false;
-        }
-      }
-    }
-
-    res.json({
-      success: true,
+    const saved = await getSavedUserVars({
+      userId: user.id,
       serverName,
-      authValueFlags,
+      config: serverConfig,
+      findToken: db.findToken,
+      findPluginAuthsByKeys: db.findPluginAuthsByKeys,
     });
+
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ success: true, serverName, ...saved });
   } catch (error) {
     logger.error(
       `[MCP Auth Value Flags] Failed to check auth value flags for ${req.params.serverName}`,

@@ -164,6 +164,8 @@ jest.mock('@librechat/api', () => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  encryptV3: jest.requireActual('@librechat/data-schemas').encryptV3,
+  decryptV3: jest.requireActual('@librechat/data-schemas').decryptV3,
   getTenantId: jest.fn(),
   tenantStorage: {
     run: jest.fn((store, fn) => fn()),
@@ -4023,34 +4025,49 @@ describe('MCP Routes', () => {
   });
 
   describe('GET /:serverName/auth-values', () => {
-    const { getUserPluginAuthValue } = require('~/server/services/PluginService');
-    // mockRegistryInstance is defined at the top of the file
+    const { encryptCredential } = require('@librechat/api');
+    const { findToken, findPluginAuthsByKeys } = require('~/models');
 
-    it('should return auth value flags for server', async () => {
-      const mockMcpManager = {};
+    beforeEach(() => {
+      findToken.mockResolvedValue(null);
+      findPluginAuthsByKeys.mockResolvedValue([]);
+    });
 
+    it("returns the requesting user's flags and plain values, and never a secret", async () => {
       mockRegistryInstance.getServerConfig.mockResolvedValue({
+        requiresOAuth: false,
         customUserVars: {
-          API_KEY: 'some-env-var',
-          SECRET_TOKEN: 'another-env-var',
+          WORKSPACE: { title: 'Workspace', sensitive: false },
+          API_KEY: { title: 'Key' },
+          TOKEN: { title: 'Token', sensitive: true },
         },
       });
-      require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      getUserPluginAuthValue.mockResolvedValueOnce('some-api-key-value').mockResolvedValueOnce('');
+      const stored = {
+        'test-user-id': { WORKSPACE: 'acme-docs', API_KEY: 'secret-key' },
+        'other-user-id': { WORKSPACE: 'other-docs', TOKEN: 'other-secret' },
+      };
+      findPluginAuthsByKeys.mockImplementation(async ({ userId, pluginKeys }) =>
+        Promise.all(
+          Object.entries(stored[userId]).map(async ([authField, value]) => ({
+            authField,
+            pluginKey: pluginKeys[0],
+            value: await encryptCredential(value),
+          })),
+        ),
+      );
 
       const response = await request(app).get('/api/mcp/test-server/auth-values');
 
       expect(response.status).toBe(200);
+      expect(response.headers['cache-control']).toBe('private, no-store');
       expect(response.body).toEqual({
         success: true,
         serverName: 'test-server',
-        authValueFlags: {
-          API_KEY: true,
-          SECRET_TOKEN: false,
-        },
+        signedIn: false,
+        authValueFlags: { WORKSPACE: true, API_KEY: true, TOKEN: false },
+        authValues: { WORKSPACE: 'acme-docs' },
       });
-
-      expect(getUserPluginAuthValue).toHaveBeenCalledTimes(2);
+      expect(response.text).not.toMatch(/secret/);
     });
 
     it("looks the server up with the requesting user's role and source identity", async () => {
@@ -4083,27 +4100,16 @@ describe('MCP Routes', () => {
       });
     });
 
-    it('should handle errors when checking auth values', async () => {
-      const mockMcpManager = {};
-
+    it('reports a failed read instead of calling the values unset', async () => {
       mockRegistryInstance.getServerConfig.mockResolvedValue({
-        customUserVars: {
-          API_KEY: 'some-env-var',
-        },
+        customUserVars: { API_KEY: { title: 'Key' } },
       });
-      require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      getUserPluginAuthValue.mockRejectedValue(new Error('Database error'));
+      findPluginAuthsByKeys.mockRejectedValue(new Error('Database error'));
 
       const response = await request(app).get('/api/mcp/test-server/auth-values');
 
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        success: true,
-        serverName: 'test-server',
-        authValueFlags: {
-          API_KEY: false,
-        },
-      });
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({ error: 'Failed to check auth value flags' });
     });
 
     it('should return 500 when auth values check throws unexpected error', async () => {
@@ -4135,6 +4141,8 @@ describe('MCP Routes', () => {
         success: true,
         serverName: 'test-server',
         authValueFlags: {},
+        authValues: {},
+        signedIn: false,
       });
     });
 
