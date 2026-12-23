@@ -459,7 +459,8 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
       noUpsert?: boolean;
       createdAtOnInsert?: Date;
       preserveUpdatedAt?: boolean;
-      titleSource?: 'manual' | 'generated';
+      /** `initial` names only the conversation this save creates; a stored one keeps its title. */
+      titleSource?: 'manual' | 'generated' | 'initial';
       /** Same-tenant persisted agent already resolved by the request layer. */
       initialAgentId?: string | null;
       /** `_id`s of messages this save just wrote. When present, they are appended with
@@ -3021,7 +3022,11 @@ export function createConversationMethods(
         canUpsert && initialSession?.conversationId === (newConversationId ?? conversationId)
           ? initialSession.title
           : undefined;
-      if (titleOnInsert) {
+      const initialTitle =
+        canUpsert && metadata?.titleSource === 'initial' && typeof update.title === 'string'
+          ? update.title
+          : undefined;
+      if (titleOnInsert || metadata?.titleSource === 'initial') {
         delete update.title;
         delete unsetFields.title;
       }
@@ -3061,6 +3066,7 @@ export function createConversationMethods(
           : createdAtOnInsert;
         operation.$setOnInsert = {
           initial_agent_id: initialAgentId,
+          ...(initialTitle && { title: initialTitle }),
           ...(titleOnInsert && {
             title: titleOnInsert,
             titleSetByUser: true,

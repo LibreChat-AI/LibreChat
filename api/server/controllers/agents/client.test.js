@@ -5498,7 +5498,6 @@ describe('AgentClient - titleConvo', () => {
         transactions: {
           enabled: true,
         },
-        messageId: 'response-123',
         endpointTokenConfig: undefined,
         crossEndpoint: true,
       });
@@ -5603,7 +5602,7 @@ describe('AgentClient - titleConvo', () => {
       expect(result).toBeUndefined();
       expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(privateValue);
       expect(errorSpy).toHaveBeenCalledWith(
-        '[api/server/controllers/agents/client.js #titleConvo] Error',
+        '[generateRunTitle] Error',
         expect.objectContaining({ type: 'Error' }),
       );
       errorSpy.mockRestore();

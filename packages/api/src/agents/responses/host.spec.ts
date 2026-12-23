@@ -193,6 +193,7 @@ async function fixture(
     aggregator: ResponseAggregator,
   ) => Promise<string | { paused: true }> = async () => '# Real Responses lifecycle';
   let fileWrites: ResponseFileWrites = [];
+  let naming: { title: string; onStored: () => void } | undefined;
   let beforeReservation: (() => Promise<void>) | undefined;
   let onExecution: ((execution: Promise<void>) => void) | undefined;
   /** Holds a worker between its drain and its own end of the response. */
@@ -309,7 +310,7 @@ async function fixture(
                 : null;
             },
             announceReply,
-            resolveTitle: () => null,
+            resolveTitle: () => naming?.title ?? null,
             traceFields: async () => ({ langfuseSampled: false }),
           };
           turn.open(input, deps);
@@ -332,6 +333,7 @@ async function fixture(
                 aggregator,
               ),
               transport: { type: 'json', response: res },
+              onStored: () => naming?.onStored(),
             },
             deps,
           );
@@ -469,6 +471,9 @@ async function fixture(
     },
     setFileWrites: (value: typeof fileWrites) => {
       fileWrites = value;
+    },
+    setNaming: (value: NonNullable<typeof naming>) => {
+      naming = value;
     },
     setWorkerGate: (value: RequestHandler) => {
       workerGate = value;
@@ -1402,6 +1407,36 @@ it('creates, executes and retrieves a background response through HTTP, real aut
     ]),
   );
   expect(f.errors).toEqual([]);
+});
+
+it('names only a new conversation, which is stored when its title can start', async () => {
+  const f = await fixture();
+  const userId = String(user._id);
+  const chats = () =>
+    mongoose.models.Conversation.find({ user: userId }).lean<{ title: string }[]>();
+  const turn = async (title: string, previous?: string) => {
+    let stored: Awaited<ReturnType<typeof chats>> | undefined;
+    const ready = new Promise<void>((resolve, reject) => {
+      const onStored = () =>
+        void scoped(chats).then((rows) => {
+          stored = rows;
+          resolve();
+        }, reject);
+      f.setNaming({ title, onStored });
+    });
+    const { body } = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({ model: 'agent', input: 'Hi', background: true, previous_response_id: previous });
+    await f.readUntil(body.id, 'completed');
+    await ready;
+    return { id: body.id as string, titles: stored?.map((row) => row.title) };
+  };
+
+  const first = await turn('New Chat');
+  expect(first.titles).toEqual(['New Chat']);
+  await scoped(() => mongoose.models.Conversation.updateOne({ user: userId }, { title: 'Named' }));
+  expect((await turn('HTTP Test Agent', first.id)).titles).toEqual(['Named']);
 });
 
 it('lists the files that a background response made in its own catalog only', async () => {

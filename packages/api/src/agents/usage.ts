@@ -257,7 +257,7 @@ interface CollectorMessage extends ModelEndOutput {
 
 interface CollectorOutput {
   generations?: ReadonlyArray<
-    ReadonlyArray<{ message?: CollectorMessage } | undefined> | undefined
+    ReadonlyArray<{ text?: string; message?: CollectorMessage } | undefined> | undefined
   >;
 }
 
