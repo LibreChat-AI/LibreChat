@@ -681,7 +681,7 @@ html {
 }
 
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
- * `Collapse`, `McpOAuthDialog`, `MCPToolItem` and `McpSection`; pair with
+ * `Collapse`, `SignIn`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */
 @utility resize-rows {
   transition-property: grid-template-rows;

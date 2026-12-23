@@ -25,14 +25,9 @@ jest.mock('~/hooks', () => ({
   useMCPServerManager: () => ({
     availableMCPServers: [{ serverName: 'support', config: mockConfig }],
     connectionStatus: mockState && { support: { connectionState: mockState } },
-    getConfigDialogProps: () => null,
-    getServerStatusIconProps: () => ({ hasCustomUserVars: true, onConfigClick: jest.fn() }),
+    isInitializing: () => false,
+    getOAuthUrl: () => null,
   }),
-}));
-
-jest.mock('~/components/MCP/ServerInitializationSection', () => ({
-  __esModule: true,
-  default: () => null,
 }));
 
 jest.mock('~/components/MCP/MCPConfigDialog', () => ({ __esModule: true, default: () => null }));
@@ -41,7 +36,7 @@ describe('Connect', () => {
   it.each([
     ['titled', { title: 'Support Desk' }, 'Support Desk'],
     ['untitled', {}, 'support'],
-  ])('names a %s server on its Configure button', (_case, config, name) => {
+  ])('names a %s server on its Connect button', (_case, config, name) => {
     mockConfig = config;
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -52,7 +47,7 @@ describe('Connect', () => {
     );
 
     expect(
-      screen.getByRole('button', { name: `com_nav_mcp_configure_server ${name}` }),
+      screen.getByRole('button', { name: `com_nav_mcp_connect_server ${name}` }),
     ).toBeInTheDocument();
   });
 

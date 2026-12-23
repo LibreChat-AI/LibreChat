@@ -12,7 +12,7 @@ import {
 } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import MCPServerContact from '~/components/MCP/MCPServerContact';
-import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
+import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import { useMCPServerManager, useLocalize } from '~/hooks';
 import MCPServerDialog from './MCPServerDialog';
 import MCPCardActions from './MCPCardActions';
@@ -44,7 +44,7 @@ export default function MCPServerCard({
   const workspace = useWorkspace();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const descriptionRef = useRef<HTMLParagraphElement>(null);
-  const { initializeServer, disconnectServer, getOAuthUrl } = useMCPServerManager();
+  const { initializeServer, disconnectServer } = useMCPServerManager();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [awaitingOAuth, setAwaitingOAuth] = useState(false);
   const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
@@ -64,16 +64,16 @@ export default function MCPServerCard({
   const displayName = server.config?.title?.trim() || server.serverName;
   const description = server.config?.description?.trim() || undefined;
   const displayStatus = getMCPDisplayStatus(serverStatus, view);
-  const statusDotColor = getMCPStatusColor(displayStatus, isInitializing);
+  const statusDotColor = getMCPStatusColor(displayStatus, isInitializing, canCancel);
+  const connected = getMCPControlState(serverStatus, view) === 'connected';
   const canEdit = canCreateEditMCPs && canEditThisServer;
-  /** The shared flow URL is cleared when its initialization ends, so it can never be stale. */
-  const sharedOAuthUrl = getOAuthUrl(server.serverName);
 
+  /** The dialog was opened to sign in, so it closes with that. A failed one stays and says why. */
   useEffect(() => {
-    if (!isInitializing) {
+    if (!isInitializing && connected) {
       setAwaitingOAuth(false);
     }
-  }, [isInitializing]);
+  }, [isInitializing, connected]);
 
   useLayoutEffect(() => {
     const element = descriptionRef.current;
@@ -108,18 +108,14 @@ export default function MCPServerCard({
   }, [description]);
 
   /**
-   * `autoOpenOAuth=false` surfaces the authorization URL in the OAuth dialog, whose Continue opens
+   * `autoOpenOAuth=false` shows the authorization URL in the server's dialog, whose link opens
    * it inside the tap. A tab opened after the initialize request is blocked on iOS home-screen apps.
    */
   const handleInitialize = async () => {
     /** If server has custom user vars and is not already connected, show config dialog first
      *  This ensures users can enter credentials before initialization attempts
      */
-    if (
-      hasCustomUserVars &&
-      serverStatus?.configurationState !== 'configured' &&
-      getMCPControlState(serverStatus, view) !== 'connected'
-    ) {
+    if (hasCustomUserVars && serverStatus?.configurationState !== 'configured' && !connected) {
       onConfigClick({ stopPropagation: () => {}, preventDefault: () => {} } as React.MouseEvent);
       return;
     }
@@ -131,7 +127,7 @@ export default function MCPServerCard({
   };
 
   const handleRevoke = () => {
-    void disconnectServer(server.serverName);
+    void disconnectServer(server.serverName, connected ? 'disconnect' : 'remove');
   };
 
   const handleEditClick = (e: React.MouseEvent) => {
@@ -145,9 +141,9 @@ export default function MCPServerCard({
   };
   const tile = workspace && onOpen != null;
 
-  const statusLabelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view);
+  const statusLabelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view, canCancel);
   /** An unobserved server has no state to name, so its dot and its card stay unlabeled. */
-  const statusText = statusLabelKey ? localize(statusLabelKey, { 0: displayName }) : undefined;
+  const statusText = statusLabelKey ? localize(statusLabelKey) : undefined;
 
   const dotClassName = cn(
     'pointer-events-auto absolute -inset-e-0.5 -bottom-0.5 size-3 rounded-full',
@@ -294,17 +290,11 @@ export default function MCPServerCard({
           server={server}
         />
       )}
-      <McpOAuthDialog
-        open={awaitingOAuth && isInitializing && sharedOAuthUrl != null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setAwaitingOAuth(false);
-          }
-        }}
+      <MCPConfigDialog
         serverName={server.serverName}
-        displayName={displayName}
-        oauthUrl={sharedOAuthUrl ?? ''}
-        iconUrl={server.config?.iconPath}
+        isOpen={awaitingOAuth}
+        onOpenChange={setAwaitingOAuth}
+        onCancel={() => setAwaitingOAuth(false)}
       />
     </>
   );

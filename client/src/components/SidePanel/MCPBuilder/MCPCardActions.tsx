@@ -39,10 +39,10 @@ interface MCPCardActionsProps {
  * - KeyRound: the credentials this server asks each user for, which is also what
  *   marks a server as needing authentication
  * - PlugZap: the connection, made
- * - Unlink: the account grant, given up. Revoking is dropping the link between
- *   this user and the provider, NOT deleting the server, which is what a trash can
+ * - Unlink: the account grant, given up. Disconnecting drops the link between
+ *   this user and the provider, NOT the server, which is what a trash can
  *   said here before and what it stays reserved for. A broken link rather than a
- *   pulled plug, because the grant and the transport are different things: revoking
+ *   pulled plug, because the grant and the transport are different things: dropping
  *   one does not close the other
  * - RefreshCw: reconnecting a server that is already connected
  * - Spinner, with X on hover: a connection in flight, and cancelling it
@@ -180,7 +180,7 @@ export default function MCPCardActions({
   const revoke = serverStatus?.requiresOAuth ? onRevoke : undefined;
   if (revoke) {
     items.push({
-      label: localize('com_ui_revoke'),
+      label: localize(isConnected ? 'com_ui_disconnect' : 'com_ui_mcp_remove_sign_in'),
       icon: <Unlink className="text-text-destructive size-4" aria-hidden="true" />,
       onClick: () => setRevoking(true),
       hideOnClick: false,
@@ -219,7 +219,7 @@ export default function MCPCardActions({
       {revoke && (
         <Revoke
           serverName={serverName}
-          kind="oauth"
+          connected={isConnected}
           onConfirm={revoke}
           open={revoking}
           onOpenChange={setRevoking}

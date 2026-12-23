@@ -49,11 +49,6 @@
       "count": 1
     }
   },
-  "client/src/components/Chat/Input/MCPConfigDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 15
-    }
-  },
   "client/src/components/Chat/Input/PopoverButtons.tsx": {
     "shadcn/no-restyle": {
       "count": 11
@@ -199,19 +194,9 @@
       "count": 1
     }
   },
-  "client/src/components/MCP/CustomUserVarsSection.tsx": {
-    "shadcn/no-restyle": {
-      "count": 8
-    }
-  },
   "client/src/components/MCP/MCPServerStatusIcon.tsx": {
     "shadcn/no-restyle": {
       "count": 10
-    }
-  },
-  "client/src/components/MCP/McpOAuthDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
     }
   },
   "client/src/components/MCP/StackedMCPIcons.tsx": {
