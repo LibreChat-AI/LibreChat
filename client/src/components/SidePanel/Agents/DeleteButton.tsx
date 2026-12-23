@@ -115,7 +115,7 @@ function DeleteTemplate({ onConfirm }: { onConfirm: () => void }) {
           <div className="flex w-full flex-col items-center gap-2">
             <div className="grid w-full items-center gap-2">
               <Label htmlFor="delete-agent" className="text-start text-sm font-medium">
-                {localize('com_ui_delete_agent_confirm')}
+                {localize('com_ui_delete_agent_confirm')} {localize('com_ui_delete_agent_files')}
               </Label>
             </div>
           </div>

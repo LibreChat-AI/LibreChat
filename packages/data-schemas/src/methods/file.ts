@@ -41,6 +41,7 @@ import { readResponseArtifactCatalog } from './artifacts';
 import { detachPurgedMessageFile } from './messageFiles';
 import { createFileTrashMethods } from './fileTrash';
 import { releaseHeldFiles } from './retentionFiles';
+import { findUsedFileIds } from './usedFiles';
 import logger from '../config/winston';
 
 /** A loaded file record, named by the fields that identify it: `file_id` is not unique alone. */
@@ -582,6 +583,8 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     toolResourceSet?: Set<EToolResources>,
     ownerScope?: FileOwnerScope,
   ) => Promise<IMongoFile[]>;
+  getAgentUploadIds: (fileIds: string[], userId: string) => Promise<string[]>;
+  getUsedFileIds: (fileIds: string[], tenantId?: string | null) => Promise<string[]>;
   getCodeGeneratedFiles: (
     conversationId: string,
     threadFileIds?: string[],
@@ -1364,6 +1367,16 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   async function deferExpiredFile(file_id: string, deletionRetryAt: Date): Promise<void> {
     const File = mongoose.models.File as Model<IMongoFile>;
     await File.updateOne({ file_id }, { $max: { deletionRetryAt } }, { timestamps: false }).exec();
+  }
+
+  /** The ids among these that this user uploaded for an agent. */
+  async function getAgentUploadIds(fileIds: string[], userId: string): Promise<string[]> {
+    if (fileIds.length === 0) {
+      return [];
+    }
+    const filter = { file_id: { $in: fileIds }, user: userId, context: FileContext.agents };
+    const files = await getFiles(filter, null, { file_id: 1 });
+    return (files ?? []).map((file) => file.file_id);
   }
 
   /**
@@ -2651,6 +2664,8 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     deferExpiredFile,
     releaseHeldFiles: (limit, options) => releaseHeldFiles(mongoose, { limit, now: options?.now }),
     getToolFilesByIds,
+    getAgentUploadIds,
+    getUsedFileIds: (fileIds, tenantId) => findUsedFileIds(mongoose, fileIds, tenantId ?? null),
     getCodeGeneratedFiles,
     getUserCodeFiles,
     getOwnedFiles,
