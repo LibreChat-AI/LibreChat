@@ -88,6 +88,14 @@ const allowing = (names: string[]): TLiveQuestion => {
   });
 };
 
+/** The server's answer to a choice that was made for another question. */
+function changedTo(next: TLiveQuestion): AxiosError {
+  const config = { headers: new AxiosHeaders() };
+  const data: TArtifactError = { error: { code: 'live_changed', question: next } };
+  const response = { data, config, status: 409, headers: {}, statusText: '' };
+  return new AxiosError('changed', undefined, config, undefined, response);
+}
+
 const open = new AbortController().signal;
 const ask = async (session: LiveSession, name: string, params = {}, signal = open) =>
   (await session.answer({ name, params, isFresh: false }, signal)).answer;
@@ -375,18 +383,8 @@ describe('consent', () => {
     const session = start();
     void ask(session, 'sales');
     await until(() => session.read().dialog === 'page');
-    const config = { headers: new AxiosHeaders() };
     const next = question({ stamp: 'later' });
-    const data: TArtifactError = { error: { code: 'live_changed', question: next } };
-    answerQuestion.mockRejectedValueOnce(
-      new AxiosError('changed', undefined, config, undefined, {
-        data,
-        config,
-        status: 409,
-        headers: {},
-        statusText: '',
-      }),
-    );
+    answerQuestion.mockRejectedValueOnce(changedTo(next));
     expect(await session.allow(['sales'])).toBe('changed');
     expect(session.read()).toMatchObject({ dialog: 'page', question: { stamp: 'later' } });
     session.dismiss();
@@ -428,12 +426,24 @@ describe('consent', () => {
     expect(await session.ask()).toBe('asked');
     answerQuestion.mockRejectedValue(new Error('offline'));
     const [sales] = allowing(['sales']).offers;
-    getQuestion.mockResolvedValue({
+    const asked = session.read().question;
+    const silent = {
       ...allowing(['sales']),
       offers: [sales],
-      missing: [{ name: 'crm', server: 'crm', code: 'timeout' }],
-    });
-    /** On the server the call that was left out is still allowed. */
+      missing: [{ name: 'crm', server: 'crm', code: 'timeout' as const }],
+    };
+    getQuestion.mockResolvedValue(silent);
+    /** On the server the call that was left out is still allowed, however often it is tried. */
+    expect(await session.allow(['sales'])).toBe('failed');
+    expect(session.read()).toMatchObject({ dialog: 'person' });
+    expect(session.read().question).toBe(asked);
+    expect(await session.allow(['sales'])).toBe('failed');
+    expect(session.read().question).toBe(asked);
+
+    /** Also after the server has asked again, without the call that it cannot look at. */
+    answerQuestion.mockRejectedValueOnce(changedTo(silent));
+    expect(await session.allow(['sales'])).toBe('changed');
+    expect(session.read().question).toEqual(silent);
     expect(await session.allow(['sales'])).toBe('failed');
     expect(session.read().dialog).toBe('person');
   });

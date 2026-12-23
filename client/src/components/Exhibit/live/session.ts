@@ -79,13 +79,13 @@ function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /**
- * Whether the answer to `asked` is kept, with exactly these calls allowed. A call whose server could
- * not be looked at now is missing in `now`, and nothing is known about it.
+ * Whether exactly these calls are allowed, as far as the page's calls go. Nothing is known about a
+ * missing one: what the person allowed for it earlier may still hold.
  */
-const isKept = (now: TLiveQuestion, asked: TLiveQuestion, names: string[]): boolean =>
-  now.isAnswered &&
-  now.offers.every(({ name, isAllowed }) => isAllowed === names.includes(name)) &&
-  asked.offers.every(({ name }) => now.offers.some((offer) => offer.name === name));
+const isKept = ({ isAnswered, offers, missing }: TLiveQuestion, names: string[]): boolean =>
+  isAnswered &&
+  missing.length === 0 &&
+  offers.every(({ name, isAllowed }) => isAllowed === names.includes(name));
 
 const refuse = (code: TLiveCode): PageReply => ({ answer: { ok: false, code } });
 
@@ -173,12 +173,16 @@ export function createSession({
     set({ problems, readAt: Math.max(readAt, state.readAt ?? 0) || undefined });
   };
 
-  const load = async (): Promise<TLiveQuestion> => {
+  const inquire = async (): Promise<TLiveQuestion> => {
     const question = await dataService.getArtifactQuestion(artifactId, version);
     if (question.user !== page.userId) {
       leaveToOther();
       throw new Error('Another person is signed in');
     }
+    return question;
+  };
+  const load = async (): Promise<TLiveQuestion> => {
+    const question = await inquire();
     set({ question });
     return question;
   };
@@ -352,8 +356,9 @@ export function createSession({
           return 'changed';
         }
         /** It may have been saved all the same, and the person must not be told otherwise. */
-        const now = await load().catch(() => undefined);
-        if (!now || !isKept(now, question, names)) {
+        const now = await inquire().catch(() => undefined);
+        /** The question stays as they see it, with what they have chosen. */
+        if (!now || !isKept(now, names)) {
           return 'failed';
         }
         saved = now;
