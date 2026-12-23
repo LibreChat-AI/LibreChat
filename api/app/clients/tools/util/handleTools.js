@@ -378,6 +378,10 @@ const loadTools = async ({
         agent,
         toolRegistry,
         channel: options.artifactChannel,
+        res: options.res,
+        serverNames: options.accessibleMcpServerNames,
+        upstreamTokenProvider: options.upstreamTokenProvider,
+        isUnattended: options.upstreamTokenProviderResolver != null,
       });
     if (markerTool) {
       requestedTools[tool] = markerTool;

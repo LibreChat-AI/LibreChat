@@ -63,4 +63,26 @@ const TOPICS: Readonly<Record<ArtifactGuideArgs['topic'], string>> = {
   diagram: DIAGRAM,
 };
 
-export const artifactGuide = ({ topic }: ArtifactGuideArgs): string => TOPICS[topic];
+/** The functions are those of `shim.js`, and the codes those of `TLiveCode`. */
+const LIVE = `Live data: with live, a page reads current data through MCP tools, with the access of whoever looks at it. Nothing is stored in the artifact, so two people can see different data.
+
+Declare each call in live and use its name in the page:
+const answer = await librechat.call('sales', { region: 'EU' });
+if (answer.ok) draw(answer.data); else explain(answer.code);
+answer.data is the structured result of the tool if it gives one, otherwise its text, parsed when that is JSON.
+librechat.watch('sales', { region: 'EU' }, (answer) => draw(answer)) calls listener now and again after each refresh, and returns a function that ends it. A third argument { fresh: true } of call skips results from a moment ago; use it only for a button. In React call it in useEffect and end it in the cleanup, and write window.librechat.
+
+Look at a real result of the tool before you write the page: call it yourself with the same arguments, and read its fields from what it returns.
+
+The page can send only what params allows, and nothing else of the call can change. Prefer enum with few values. Ask the tool for a summary, not for thousands of rows: a result over 256 KB is refused with too_large.
+
+The page must work without data. Before the person has agreed every call waits, so draw the layout first and show that data is loading. Handle every code: declined (the person did not agree), needs_connection (they have to sign in to the server; LibreChat offers it below the page), not_allowed, off (live data does not work here, for example in Firefox, Safari or on a public link), busy, timeout and failed (offer a button to try again), too_large, invalid_params. Say in words what is missing, and never show made-up numbers in place of it. Say when the data was read.
+
+Rules for the scripts of such a page of kind html: only classic script files, loaded with <script src="app.js"></script>. No script text in the HTML, no onclick or other code in attributes, no type="module". Links work only if their address is written out in the files.
+
+LibreChat asks each viewer before the first call and shows them every call with its arguments. Tell the person what you declared. You do not see the data that the page shows, so do not claim that it is right.`;
+
+export const artifactGuide = ({ topic }: ArtifactGuideArgs, hasLive = false): string =>
+  hasLive && (topic === 'html' || topic === 'react')
+    ? `${TOPICS[topic]}\n\n${LIVE}`
+    : TOPICS[topic];

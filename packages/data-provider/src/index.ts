@@ -27,6 +27,7 @@ export * from './tracking';
 /* artifacts  */
 export * from './artifacts';
 export * from './exhibits';
+export * from './hidden';
 /* schema helpers  */
 export * from './parsers';
 /* custom/dynamic configurations  */

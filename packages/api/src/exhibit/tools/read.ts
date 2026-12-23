@@ -11,6 +11,7 @@ import {
   listFiles,
 } from './format';
 import { contentTypeOf } from '../origin/policy';
+import { describeCalls, isLiveOn } from './live';
 import { settingsOf } from '../service';
 import { artifactUrl } from './link';
 import { answer } from './run';
@@ -57,6 +58,7 @@ export const readArtifact = (
       ...(artifact.description && { description: artifact.description }),
       shared_with: audience,
       entry: version.entry,
+      ...(version.live && isLiveOn(caller.config) && { live: describeCalls(version.live) }),
       ...listFiles(describeFiles(version)),
     };
     const path = requested ?? version.entry;

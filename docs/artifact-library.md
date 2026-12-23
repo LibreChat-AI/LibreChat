@@ -102,6 +102,45 @@ network. The result is kept with the version, so opening an artifact never build
   yours.
 - Turned off, artifacts that were built before still open, and can be renamed, restored and copied.
 
+## Live artifacts
+
+With `exhibits.live.enabled`, a page can read current data: it calls tools of MCP servers when it is
+opened, with the access of the person who looks at it. The data goes to that person's browser and is
+not saved in the artifact. Update every server before turning it on.
+
+- An agent declares the calls of a page when it saves it: the tool, the fixed arguments, and the few
+  values that the page may choose. The page can make no other call. An agent can only declare tools
+  that it has itself. The chat, the share dialog and the page's **Access** button show what was
+  declared.
+- Before a page makes its first call, the person sees every call with its arguments and chooses
+  what to allow. They are asked again when a call changes, when somebody else changes the artifact,
+  and after `consentDays` (90). **Access** takes it back.
+- Only tools that say they only read can be used (`readOnlyHint`), and only if no approval rule of
+  the deployment asks about them or denies them. When a server says nothing about any of its tools,
+  LibreChat cannot tell. Then a page can declare them all the same, but the person is told so and
+  has to tick each one. To rule that out, name the allowed tools in `live.mcp.allow`.
+- A copy keeps the calls of the page it was made from. An agent can only copy such a page if it has
+  the tools itself.
+- A page can use the servers of the person who looks at it, also their own. `live.mcp.allow` limits
+  it to the servers and tools you name there, and `live.mcp.exclude` leaves some out.
+- Servers that need the company sign-in of a person, or values of a chat, do not work yet.
+- Live data is shown in Chrome from version 152 and in current Edge. Other browsers show the page
+  without data and say why, because they cannot keep a page from passing on what it reads. Public
+  links and shared chats never show live data.
+- Every call counts against `callsPerMinute` for one artifact and `callsPerMinuteTotal` for one
+  person. A page that is opened again within `cacheSeconds` uses the results that the browser has.
+
+```yaml
+exhibits:
+  live:
+    enabled: true
+    mcp:
+      allow: # (optional) only these
+        warehouse:
+          tools: [run_report]
+      callsPerMinutePerServer: 600 # (optional) all people together
+```
+
 ## Limits
 
 | Setting                 | Default |                                                                   |
@@ -177,4 +216,5 @@ Update every server before turning it on.
 | The panel stays empty, and the browser console names `frame-src`       | `CSP_FRAME_SRC_EXTRA` lacks the address of the artifacts                                                          |
 | `The artifact pages are missing` in the log                            | The client was not built: `npm run frontend`                                                                      |
 | `build_unavailable`, or "cannot be built at the moment"                | The log has lines that start with `[exhibit]`. `LIBRECHAT_CODE_BASEURL`, the release of the Code API's sandbox    |
+| A page says that live data is off, or shows no data                     | `live.enabled`, the browser, and what the line below the page says. **Access** lists what cannot be used          |
 | Agents always hear "pending"                                           | With several servers, chat streams have to be shared through Redis                                                |

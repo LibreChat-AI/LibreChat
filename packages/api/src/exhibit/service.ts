@@ -37,6 +37,7 @@ import type {
   TArtifactEntry,
   TArtifactList,
   TArtifactView,
+  TArtifactLive,
   TArtifact,
 } from 'librechat-data-provider';
 import type {
@@ -57,8 +58,8 @@ import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { reportSettingsOf, withoutWords } from './report';
+import { readCalls, writeCalls } from './live/declare';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { writeCalls } from './live/declare';
 import { buildSettingsOf } from './builder';
 import { findLinks } from './live/links';
 
@@ -173,6 +174,8 @@ export interface ArtifactService {
     id: string,
     input: CopyInput,
     call?: ArtifactCall,
+    /** Has the last word on calls that would come along. */
+    admit?: (live: TArtifactLive) => Promise<ArtifactOutcome<unknown>>,
   ) => Outcome<ArtifactChange>;
   get: (caller: ArtifactCaller, id: string) => Outcome<TArtifactView>;
   update: (caller: ArtifactCaller, id: string, input: UpdateInput) => Outcome<TArtifact>;
@@ -646,6 +649,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     id: string,
     { version: number, title, key }: CopyInput,
     made?: ArtifactCall,
+    admit?: (live: TArtifactLive) => Promise<ArtifactOutcome<unknown>>,
   ): Outcome<ArtifactChange> {
     const opened = await authorize(caller, id, 'content');
     if (!opened.ok) {
@@ -665,6 +669,10 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const version = await db.getArtifactVersion(artifact, number);
     if (!version) {
       return fail('version_not_found');
+    }
+    const admitted = version.live && (await admit?.(readCalls(version.live.calls)));
+    if (admitted && !admitted.ok) {
+      return admitted;
     }
     if (!(await hasRoom(caller, call?.key))) {
       return fail('artifact_limit');

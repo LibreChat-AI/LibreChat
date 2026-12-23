@@ -30,6 +30,8 @@ export interface IArtifact {
   kind: ArtifactKind;
   /** Number of the live version. `0` only until the first version is published. */
   currentVersion: number;
+  /** Whether the page of the live version may make calls. */
+  isLive?: boolean;
   /** Highest version number handed to a writer, published or not. */
   lastNumber: number;
   /** Guards title and description edits; publishing is guarded by `currentVersion`. */

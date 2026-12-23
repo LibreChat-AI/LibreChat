@@ -89,6 +89,8 @@ export interface MCPDirectTool {
 
 /** A server while an operation holds a connection to it. */
 export interface MCPDirectServer {
+  /** Every name in the catalog, also those for which `findTool` finds nothing. */
+  listTools: () => string[];
   /** Null for a tool that is missing, filtered out or hidden from apps. */
   findTool: (name: string) => MCPDirectTool | null;
   callTool: (name: string, args: Record<string, unknown>) => Promise<CallToolResult>;

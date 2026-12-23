@@ -3235,6 +3235,7 @@ export class MCPManager extends UserConnectionManager {
             !this.appHiddenToolCache.get(cacheKey)?.has(name);
           return hints && isOffered ? { hints, isServerSilent: entry.isServerSilent } : null;
         };
+        const listTools = () => [...entry.hints.keys()];
         const callTool: MCPDirectServer['callTool'] = async (name, args) => {
           if (!findTool(name)) {
             throw new McpError(
@@ -3250,7 +3251,7 @@ export class MCPManager extends UserConnectionManager {
             ),
           );
         };
-        return operation({ findTool, callTool });
+        return operation({ listTools, findTool, callTool });
       },
       {
         config: applyRequestHeaders(serverConfig),

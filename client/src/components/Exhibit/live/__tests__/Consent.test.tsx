@@ -76,6 +76,18 @@ const button = (name: string) => screen.getByRole('button', { name });
 const tick = (name: RegExp) => screen.getByRole('checkbox', { name });
 const armed = () => waitFor(() => expect(button('Allow')).toBeEnabled(), { timeout: 2_000 });
 
+it.each([
+  ['an own page', {}, 'You made this page with an agent.'],
+  ['a copy', { isCopy: true as const }, 'This is your copy of another page.'],
+])('says of %s where it comes from', (_name, change, text) => {
+  const me = { id: 'ana', name: 'Ana' };
+  setup({
+    dialog: 'page',
+    question: question([offer('report')], { maker: me, publisher: me, ...change }),
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent(text);
+});
+
 it('says whose page it is and shows everything a call will send', () => {
   const params: TLiveOffer['params'] = {
     region: { type: 'enum', values: ['EU', 'US\u200B', 7] },

@@ -403,7 +403,7 @@ export function createExhibitPublishMethods(
   /** Makes `number` the live version if the writer's base is still live; `null` if it is not. */
   async function movePointer(
     draft: Pick<Draft, 'artifact' | 'title'>,
-    number: number,
+    { number, live }: Pick<IArtifactVersion, 'number' | 'live'>,
   ): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const { artifact, title } = draft;
@@ -411,7 +411,11 @@ export function createExhibitPublishMethods(
       return await Artifact.findOneAndUpdate(
         unmoved(artifact),
         {
-          $set: { currentVersion: number, ...(title !== undefined && { title }) },
+          $set: {
+            currentVersion: number,
+            isLive: live != null,
+            ...(title !== undefined && { title }),
+          },
           ...(title !== undefined && { $inc: { revision: 1 } }),
         },
         { returnDocument: 'after' },
@@ -456,7 +460,7 @@ export function createExhibitPublishMethods(
   ): Promise<ArtifactResult<ArtifactPublication>> {
     const { artifactId } = draft.artifact;
     const { number } = version;
-    const moved = await movePointer(draft, number);
+    const moved = await movePointer(draft, version);
     if (!moved) {
       const twin = version.call && (await resolveMove(draft.artifact, number));
       if (twin) {

@@ -250,6 +250,22 @@ it('can still be opened when the reply was stopped after it was saved', () => {
   expect(screen.queryByText('Checking the result')).not.toBeInTheDocument();
 });
 
+it('says what its page may read, also when it cannot be opened here', () => {
+  const live = [
+    ['warehouse', 'run_report'],
+    ['crm', 'find'],
+  ];
+  const output = JSON.stringify({ ...JSON.parse(saved()), live, entry: 'index.html' });
+  const text = 'Gets live data with: run_report (warehouse), find (crm)';
+  const isText = (_content: string, element: Element | null) =>
+    element?.tagName === 'P' && element.textContent === text;
+  const { unmount } = draw([call({ output })]);
+  expect(screen.getByText(isText)).toBeInTheDocument();
+  unmount();
+  draw([call({ output })], createMessagePartsHost());
+  expect(screen.getByText(isText)).toBeInTheDocument();
+});
+
 it('says how many problems were found when it was displayed', () => {
   const output = JSON.stringify({ ...JSON.parse(saved()), problems: 2, entry: 'index.html' });
   draw([call({ output })]);

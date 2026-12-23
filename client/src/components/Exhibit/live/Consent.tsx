@@ -39,9 +39,11 @@ const TROUBLES = {
 function Makers({ question, title }: { question: TLiveQuestion; title: string }) {
   const localize = useLocalize();
   const { data: user } = useGetUserQuery();
-  const { maker, publisher, publishedAt } = question;
+  const { maker, publisher, publishedAt, isCopy } = question;
   const day = new Date(publishedAt).toLocaleDateString(undefined, { dateStyle: 'long' });
   const isOwn = (person: TLiveQuestion['maker']) => person.id === user?.id;
+  const madeOwn = isCopy ? 'com_ui_exhibit_live_made_copy' : 'com_ui_exhibit_live_made_own';
+  const madeBy = isOwn(maker) ? madeOwn : 'com_ui_exhibit_live_made_someone';
   const nameOf = (person: TLiveQuestion['maker']) => {
     if (isOwn(person)) {
       return localize('com_user_message');
@@ -58,11 +60,7 @@ function Makers({ question, title }: { question: TLiveQuestion; title: string })
   }
   return (
     <>
-      <p>
-        {localize(
-          isOwn(maker) ? 'com_ui_exhibit_live_made_own' : 'com_ui_exhibit_live_made_someone',
-        )}
-      </p>
+      <p>{localize(madeBy)}</p>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5">
         {rows.map(([label, value]) => (
           <Fragment key={label}>

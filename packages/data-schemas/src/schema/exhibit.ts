@@ -37,6 +37,7 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
     description: { type: String, maxlength: ARTIFACT_DESCRIPTION_MAX_LENGTH },
     kind: { type: String, enum: ['html', 'react', 'document', 'diagram'], required: true },
     currentVersion: { type: Number, required: true, default: 0 },
+    isLive: { type: Boolean },
     lastNumber: { type: Number, required: true, default: 0 },
     revision: { type: Number, required: true, default: 1 },
     archivedAt: { type: Date },

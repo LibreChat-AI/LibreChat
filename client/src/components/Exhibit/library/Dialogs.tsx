@@ -47,6 +47,7 @@ export default function Dialogs({
         <Sharing
           artifactId={artifact.artifactId}
           kind={artifact.kind}
+          isLive={artifact.isLive}
           shown={shown ?? artifact.currentVersion}
         />
       }

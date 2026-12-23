@@ -7,6 +7,7 @@ import type {
   TArtifactAddress,
   TArtifactLinkState,
   TArtifactList,
+  TArtifactLive,
   TArtifactView,
   TArtifactListParams,
   TArtifactVersionRef,
@@ -183,6 +184,14 @@ export const useArtifactSourceQuery = (id: string) =>
   useQuery<TArtifactView['source'] | null>(
     [QueryKeys.artifact, id, 'source'],
     async () => (await dataService.getArtifact(id)).source ?? null,
+    { retry: false, cacheTime: 0, refetchOnWindowFocus: false },
+  );
+
+/** The calls that the page of the newest version may make. */
+export const useArtifactLiveQuery = (id: string) =>
+  useQuery<TArtifactLive | null>(
+    [QueryKeys.artifact, id, 'live'],
+    async () => (await dataService.getArtifact(id)).version?.live ?? null,
     { retry: false, cacheTime: 0, refetchOnWindowFocus: false },
   );
 
