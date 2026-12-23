@@ -1,4 +1,5 @@
 import { A2A_PROTOCOL_VERSION } from '@a2a-js/sdk';
+import { a2aAgent } from 'librechat-data-provider';
 import type { A2AServingConfig, Agent } from 'librechat-data-provider';
 import type { AgentCard } from '@a2a-js/sdk';
 
@@ -6,8 +7,6 @@ export type ServedAgent = Pick<Agent, 'id' | 'name' | 'description' | 'conversat
   /** Only counted: the version number is all that a caller learns of them. */
   versions?: readonly unknown[];
 };
-
-export const A2A_PATH = '/api/agents/a2a/v1';
 
 /**
  * The card of an agent, for a caller that may use it. It is written field by field: instructions,
@@ -25,7 +24,7 @@ export function buildServedCard(
     version: String(agent.versions?.length || 1),
     supportedInterfaces: [
       {
-        url: `${origin}${A2A_PATH}/${encodeURIComponent(agent.id)}`,
+        url: a2aAgent(origin, agent.id),
         protocolBinding: 'JSONRPC',
         protocolVersion: A2A_PROTOCOL_VERSION,
         tenant: '',
