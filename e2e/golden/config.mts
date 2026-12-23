@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { Setup } from './server.mts';
 
 /** The model endpoint; its provider is scripted (`provider.mts`). */
@@ -49,6 +50,7 @@ export function createConfig(
     shown,
     counted,
     code,
+    hook,
     stable,
   }: Setup,
 ): Record<string, unknown> {
@@ -149,7 +151,20 @@ export function createConfig(
           ...(delegated && { integrations: { mode: 'delegated' } }),
         },
         /* With approvals on, the results of a batch are passed on together. */
-        toolApproval: { enabled: !exhibits, mode: 'bypass', ask: ['mcp:plain:guarded'] },
+        toolApproval: {
+          enabled: !exhibits,
+          mode: 'bypass',
+          ask: ['mcp:plain:guarded'],
+          ...(hook && {
+            hooks: [
+              {
+                module: path.join(import.meta.dirname, 'hook.cjs'),
+                matcher: '^echo_mcp_plain$',
+                options: { file: hook },
+              },
+            ],
+          }),
+        },
       },
       custom: [
         {
