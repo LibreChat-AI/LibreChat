@@ -6040,7 +6040,7 @@
   "com_marketplace_review_item": "Review {{0}}",
   "com_marketplace_review_open": "Review",
   "com_marketplace_review_reload": "Reload queue",
-  "com_marketplace_search_instructions": "Type to search listings by name or summary. Results update as you type.",
+  "com_marketplace_search_instructions": "Type to search listings by name or tag. Results update as you type.",
   "com_marketplace_skill_installed": "Skill installed",
   "com_marketplace_state_published": "Published",
   "com_marketplace_status": "Status",
