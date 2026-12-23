@@ -101,7 +101,7 @@ test.describe('Agent Builder search input accessible labels', () => {
     if (await modelPanelHeading.isVisible()) {
       await form.locator('#provider').click();
     }
-    const modelSearch = page.getByLabel('Search models...', { exact: true });
+    const modelSearch = page.getByRole('combobox', { name: 'Search models...', exact: true });
     await expect(modelSearch).toBeVisible();
     const modelDialog = modelSearch.locator('xpath=ancestor::*[@role="dialog"][1]');
     const modelDialogId = await modelDialog.getAttribute('id');

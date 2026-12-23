@@ -84,7 +84,7 @@ it.each([
 
     await userEvent.click(screen.getByRole('button', { name: 'Choices' }));
 
-    const search = await screen.findByLabelText('Search models...');
+    const search = await screen.findByLabelText('Search models...', { selector: 'input' });
     expect(search).toBe(screen.getByRole('combobox', { name: 'Search models...' }));
 
     await userEvent.type(search, 'gpt');
