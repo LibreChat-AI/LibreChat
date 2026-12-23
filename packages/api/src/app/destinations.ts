@@ -130,7 +130,9 @@ export function getProviderAddress(config: AppConfig, provider: string): string 
 
 function getProviderAddresses(config: AppConfig, provider: string): string[] {
   if (provider === EModelEndpoint.azureOpenAI) {
-    return getAzureGroupAddresses({ instanceName: process.env.AZURE_OPENAI_API_INSTANCE_NAME });
+    const { AZURE_OPENAI_API_INSTANCE_NAME: instanceName, AZURE_OPENAI_BASEURL } = process.env;
+    /** Without groups the key goes where the setting says, or nowhere if each user enters it. */
+    return getAzureGroupAddresses({ instanceName }, AZURE_OPENAI_BASEURL);
   }
   const address = getProviderAddress(config, provider);
   return address ? [address] : [];

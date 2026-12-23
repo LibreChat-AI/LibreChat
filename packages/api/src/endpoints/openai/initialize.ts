@@ -12,6 +12,7 @@ import {
   getAzureGroupLabel,
   assertStoredAddress,
   AZURE_INSTANCE_NAME,
+  getSharedAzureBaseURL,
   createBlockedAddressError,
   withoutConfiguredHeaders,
 } from '~/endpoints/address';
@@ -132,26 +133,39 @@ export async function initializeOpenAI(
         groupMap: azureConfig.groupMap,
       })
     : null;
-  const needsUserKey = userProvidesKey && !mappedAzureConfig;
-  const needsUserURL = userProvidesURL && !mappedAzureConfig?.baseURL;
+  /** The key and the address are a pair: when either is the user's, both come from their record.
+   *  A mapped Azure group has its own key and address, so it never reads one. */
+  const usesUserRecord = (userProvidesKey || userProvidesURL) && !mappedAzureConfig;
 
   let userValues: UserKeyValues | null = null;
-  if (expiresAt && (needsUserKey || needsUserURL)) {
-    checkUserKeyExpiry(expiresAt, endpoint);
-  }
-  if (needsUserKey || needsUserURL) {
+  if (usesUserRecord) {
+    if (expiresAt) {
+      checkUserKeyExpiry(expiresAt, endpoint);
+    }
     userValues = await db.getUserKeyValues({ userId: user?.id ?? '', name: endpoint });
+    if (!userValues?.apiKey) {
+      throw new Error(
+        JSON.stringify({
+          type: ErrorTypes.NO_USER_KEY,
+        }),
+      );
+    }
   }
 
-  let apiKey = userProvidesKey
+  let apiKey = usesUserRecord
     ? userValues?.apiKey
     : credentials[endpoint as keyof typeof credentials];
-  const baseURL = userProvidesURL ? userValues?.baseURL : configuredBaseURL;
+  let baseURL = configuredBaseURL;
+  if (mappedAzureConfig) {
+    baseURL = mappedAzureConfig.baseURL ?? getSharedAzureBaseURL();
+  } else if (userProvidesURL) {
+    baseURL = userValues?.baseURL;
+  }
 
   const clientOptions: OpenAIConfigOptions = {
     proxy: PROXY ?? undefined,
     reverseProxyUrl: baseURL || undefined,
-    baseURLIsUserProvided: userProvidesURL,
+    baseURLIsUserProvided: userProvidesURL && usesUserRecord,
     allowedAddresses: appConfig?.endpoints?.allowedAddresses,
     transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),
     streaming: true,
@@ -176,10 +190,6 @@ export async function initializeOpenAI(
     const { azureOptions, baseURL: configBaseURL, headers = {}, serverless } = mappedAzureConfig;
     isServerless = serverless === true;
 
-    clientOptions.reverseProxyUrl = configBaseURL ?? clientOptions.reverseProxyUrl;
-    if (configBaseURL) {
-      clientOptions.baseURLIsUserProvided = false;
-    }
     /** Keep group and global templates unresolved until the request-time pass,
      *  before user fields are substituted. Azure-managed headers win. */
     clientOptions.headers = { ...headers, ...(clientOptions.headers ?? {}) };
@@ -189,7 +199,7 @@ export async function initializeOpenAI(
       group != null &&
       (configBaseURL || !hasFixedAzureOrigin(clientOptions.reverseProxyUrl ?? undefined)) &&
       isStoredAzureGroup(appConfig, name ?? '', group);
-    if (isStored && !clientOptions.baseURLIsUserProvided) {
+    if (isStored) {
       const urls = getAzureGroupURLs(clientOptions.reverseProxyUrl, azureOptions);
       if (urls == null) {
         throw createBlockedAddressError();
@@ -220,12 +230,12 @@ export async function initializeOpenAI(
     }
   } else if (isAzureOpenAI) {
     clientOptions.azure =
-      userProvidesKey && userValues?.apiKey
+      usesUserRecord && userValues?.apiKey
         ? parseUserAzureCredentials(userValues.apiKey)
         : getAzureCredentials();
     apiKey = clientOptions.azure ? clientOptions.azure.azureOpenAIApiKey : undefined;
     const trustedAzureURL = isTrustedAzureEnvURL(configuredBaseURL);
-    if (userProvidesKey && clientOptions.azure && !trustedAzureURL) {
+    if (usesUserRecord && clientOptions.azure && !trustedAzureURL) {
       const options = clientOptions.azure;
       const reverseProxyUrl = clientOptions.reverseProxyUrl;
       if (reverseProxyUrl) {
@@ -261,14 +271,6 @@ export async function initializeOpenAI(
       clientOptions.reverseProxyUrl,
       endpoint,
       appConfig?.endpoints?.allowedAddresses,
-    );
-  }
-
-  if (userProvidesKey && !apiKey) {
-    throw new Error(
-      JSON.stringify({
-        type: ErrorTypes.NO_USER_KEY,
-      }),
     );
   }
 
