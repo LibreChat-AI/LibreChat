@@ -422,6 +422,8 @@
   "com_ui_channel_link_open_slack": "Open Slack",
   "com_ui_channel_link_details": "Connection details",
   "com_ui_channel_link_boundary": "Your existing permissions and tool approvals still apply. Linking does not grant offline access to connected services. You can unlink your account in Settings > Integrations.",
+  "com_ui_channel_link_hint_discord": "To link your account, run /link in the Discord channel and open the link in the reply.",
+  "com_ui_channel_link_hint_slack": "To link your account, mention the agent in Slack and open the link it sends.",
   "com_ui_channel_link_invalid": "This link is no longer available. Request a new link in the app where you started.",
   "com_ui_channel_link_expired": "This link has expired. Request a new link from the Slack agent.",
   "com_ui_channel_link_changed": "The link or channel changed. Reload before continuing.",
