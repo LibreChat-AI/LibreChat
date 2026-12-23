@@ -291,6 +291,19 @@ describe('Landing heading', () => {
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['es-AR', { en: 'Hello', es: 'Hola' }, 'Hola'],
+    ['en-US', { en: 'Hello', es: 'Hola' }, 'Hello'],
+    ['fr', { en: 'Hello', es: 'Hola' }, 'Hello'],
+    ['fr', {}, 'Welcome'],
+  ])('greets a %s interface from the welcome map %j', (lang, customWelcome, expected) => {
+    mockInterfaceConfig = { landingHeading: 'greeting', customWelcome };
+
+    renderLanding({ lang });
+
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
+
   it('reserves full width on the outer landing container while keeping the content box shrink-to-fit', () => {
     const { container } = renderLanding();
     const outer = container.firstElementChild as HTMLElement;

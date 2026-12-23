@@ -4817,7 +4817,7 @@ export const interfaceSchema = z
       })
       .optional(),
     termsOfService: termsOfServiceSchema.optional(),
-    customWelcome: z.string().optional(),
+    customWelcome: localizedStringSchema.optional(),
     /** What heads the welcome screen when an agent or branded spec is
      *  selected: its name (`entity`), or the time-of-day greeting with the user's
      *  name (`greeting`) for deployments whose header selector already names it.
