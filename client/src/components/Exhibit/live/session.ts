@@ -117,6 +117,8 @@ export function createSession({
 
   /** Names that are refused without asking the server again. */
   const refused = new Set<string>();
+  /** Those among them whose server could not be looked at just now. Trying again can help. */
+  const unknown = new Map<string, TLiveCode>();
   /** One dialog for each display: a page cannot open it again and again. */
   let hasAsked = false;
   /** Counts what the person has allowed. A call from before that was decided by the old consent. */
@@ -126,6 +128,7 @@ export function createSession({
 
   /** Nothing of this person is shown to the one who has signed in since, nor decided by them. */
   const leaveToOther = () => {
+    beginEra();
     memory.forget();
     set({ end: 'foreign' });
     close();
@@ -149,6 +152,7 @@ export function createSession({
         leaveToOther();
         return;
       }
+      beginEra();
       memory.forget(artifactId);
       set({ end: 'off' });
     },
@@ -174,13 +178,22 @@ export function createSession({
     return question;
   };
 
-  const refuseAll = () => Object.keys(calls).forEach((name) => refused.add(name));
+  const refuseAll = () => {
+    unknown.clear();
+    Object.keys(calls).forEach((name) => refused.add(name));
+  };
 
   /** What was not allowed, or could not be, is not asked for again. */
   const learn = ({ offers, missing }: TLiveQuestion) => {
     refused.clear();
+    unknown.clear();
     offers.filter(({ isAllowed }) => !isAllowed).forEach(({ name }) => refused.add(name));
-    missing.forEach(({ name }) => refused.add(name));
+    missing.forEach(({ name, code }) => {
+      refused.add(name);
+      if (!FINAL.has(code)) {
+        unknown.set(name, code);
+      }
+    });
   };
 
   /** Asks the person once, and resolves when they have answered or there is nothing to ask. */
@@ -209,6 +222,7 @@ export function createSession({
   const restart = () => {
     hasAsked = false;
     refused.clear();
+    unknown.clear();
     set({ problems: new Map(), question: undefined, end: settings ? undefined : 'off' });
     reload();
   };
@@ -236,11 +250,16 @@ export function createSession({
           return refuse('off');
         }
         if (refused.has(name)) {
-          note(name, 'declined');
+          /** Only the person learns more: the page must not know which servers they have. */
+          note(name, unknown.get(name) ?? 'declined');
           return refuse('declined');
         }
         const before = round;
         const { answer, at } = await caller.call(call, signal);
+        /** Another request has found out meanwhile that nothing more may be shown. */
+        if (state.end) {
+          return refuse('off');
+        }
         const code = answer.ok ? undefined : answer.code;
         if (code === 'declined' && round !== before) {
           continue;
@@ -273,6 +292,12 @@ export function createSession({
       const isRecent = readAt !== undefined && Date.now() - readAt < FRESH_MS;
       if (gone === 0 && isRecent && problems.size === 0) {
         return false;
+      }
+      if (unknown.size > 0) {
+        unknown.forEach((_code, name) => refused.delete(name));
+        unknown.clear();
+        /** There may be more to allow than the last time. */
+        hasAsked = false;
       }
       set({ problems: new Map(), ...(state.end === 'off' && settings && { end: undefined }) });
       reload();

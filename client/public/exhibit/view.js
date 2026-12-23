@@ -12,6 +12,8 @@
   const MAX_CALLS = 50;
   const MAX_PARAMS = 10;
   const MAX_NAME = 128;
+  /** No value that a version can declare is longer. */
+  const MAX_VALUE = 2 * 1024;
   const LINK = /^(?:https?|mailto):/i;
   const { src, hosts, plain, links } = document.currentScript.dataset;
   /** Only a live page has this list. What it has read must not leave in an address of its making. */
@@ -91,7 +93,7 @@
     const isValid = ([key, value]) =>
       key.length <= MAX_NAME &&
       (['number', 'boolean'].includes(typeof value) ||
-        (typeof value === 'string' && value.length <= MAX_TEXT));
+        (typeof value === 'string' && value.length <= MAX_VALUE));
     if (
       typeof name !== 'string' ||
       name.length > MAX_NAME ||

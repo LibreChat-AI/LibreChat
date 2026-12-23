@@ -235,6 +235,31 @@ describe('calls of a page', () => {
     expect(createMemory(client).forget()).toBe(0);
   });
 
+  it.each([
+    ['another person has signed in', 'foreign', () => (user = 'ben')],
+    ['live data is switched off', 'off', () => (httpStatus = 403)],
+  ])('show and keep nothing that arrives after %s', async (_name, end, change) => {
+    const session = start();
+    let release = () => {};
+    gate = new Promise<void>((resolve) => (release = resolve));
+    const early = ask(session, 'sales');
+    await until(() => requests.length === 1);
+    /** The first request goes on as it began, while the second finds out. */
+    const [first] = mockRun.mock.results;
+    gate = Promise.resolve();
+    const late = first.value;
+    change();
+    expect(await ask(session, 'crm')).toEqual(no('off'));
+    expect(session.read().end).toBe(end);
+    [user, httpStatus] = ['ana', 200];
+    release();
+    expect((await late).ok).toBe(true);
+    expect(await early).toEqual(no('off'));
+    expect(session.read().readAt).toBeUndefined();
+    expect(await ask(start(), 'sales')).toEqual(ok(1));
+    expect(requests).toHaveLength(3);
+  });
+
   it('stop when live data is switched off, and wait when there are too many', async () => {
     httpStatus = 429;
     const session = start();
@@ -309,6 +334,40 @@ describe('consent', () => {
     expect(Date.now() - before).toBeGreaterThan(900);
     expect(session.read().dialog).toBeUndefined();
     expect(session.read().question?.missing).toEqual(missing);
+  });
+
+  it('is asked for later when a server could not be looked at the first time', async () => {
+    const session = start();
+    answers = { sales: no('declined'), crm: no('declined') };
+    const [sales, crm] = question().offers;
+    const missing = [{ name: 'crm', server: 'crm', code: 'timeout' as const }];
+    getQuestion.mockResolvedValue(question({ offers: [sales], missing }));
+    answerQuestion.mockResolvedValue(
+      question({ offers: [{ ...sales, isAllowed: false }], missing, isAnswered: true }),
+    );
+    const both = Promise.all([ask(session, 'sales'), ask(session, 'crm')]);
+    await until(() => session.read().dialog === 'page');
+    expect(await session.allow([])).toBe('saved');
+    /** The page learns no more than that it has no answer. The person does. */
+    expect(await both).toEqual([no('declined'), no('declined')]);
+    expect(Object.fromEntries(session.read().problems)).toEqual({
+      sales: 'declined',
+      crm: 'timeout',
+    });
+
+    expect(session.refresh()).toBe(true);
+    getQuestion.mockResolvedValue(question({ offers: [sales, crm] }));
+    const before = requests.length;
+    expect(await ask(session, 'sales')).toEqual(no('declined'));
+    expect(requests).toHaveLength(before);
+    const again = ask(session, 'crm');
+    await until(() => session.read().dialog === 'page');
+    session.dismiss();
+    expect(await again).toEqual(no('declined'));
+    /** They have closed it themselves, so nothing opens it again. */
+    session.refresh();
+    expect(await ask(session, 'crm')).toEqual(no('declined'));
+    expect(session.read().dialog).toBeUndefined();
   });
 
   it('shows what has changed since it was asked', async () => {

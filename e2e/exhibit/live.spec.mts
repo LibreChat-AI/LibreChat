@@ -83,6 +83,15 @@ test.describe('in Chrome', REAL, () => {
     await tab.reload();
     await expect(tile(tab, 'sales')).toHaveText(/^\d+$/);
     expect(await requests(tab, id)).toHaveLength(3);
+
+    /** The longest value that a version can declare reaches LibreChat, a longer one does not. */
+    const isAnswered = (length: number) =>
+      tile(tab, 'sales').evaluate(async (_element, size) => {
+        const page = Reflect.get(window, 'librechat');
+        return (await page.call('sales', { note: 'x'.repeat(size) })).ok;
+      }, length);
+    expect(await isAnswered(2_048)).toBe(true);
+    expect(await isAnswered(2_049)).toBe(false);
   });
 
   test('has nothing to do for a person who says no', async ({ page: tab }) => {
