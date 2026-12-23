@@ -55,8 +55,16 @@ export async function resolveMCPReinitializeConfig(
   };
 }
 
-function refusedSavedValues(error: unknown, serverConfig: ParsedServerConfig | undefined): boolean {
-  return serverConfig != null && connectsWithSavedValues(serverConfig) && isMCPServerRefusal(error);
+function refusedSavedValues(
+  error: unknown,
+  serverConfig: ParsedServerConfig | undefined,
+  customUserVars: Record<string, string> | undefined,
+): boolean {
+  return (
+    serverConfig != null &&
+    connectsWithSavedValues(serverConfig, customUserVars) &&
+    isMCPServerRefusal(error)
+  );
 }
 
 /** Why a reinitialization could not connect, as the fixed code a client may see. */
@@ -64,9 +72,12 @@ export function getMCPConnectFailureReason({
   error,
   serverConfig,
   oauthRequired,
+  customUserVars,
 }: {
   error: unknown;
   serverConfig: ParsedServerConfig | undefined;
+  /** The values the user saved for this server. */
+  customUserVars?: Record<string, string>;
   /** Whether the connection already asked the user to sign in. */
   oauthRequired: boolean;
 }): Extract<
@@ -76,7 +87,7 @@ export function getMCPConnectFailureReason({
   if (oauthRequired) {
     return 'oauth_required';
   }
-  if (refusedSavedValues(error, serverConfig)) {
+  if (refusedSavedValues(error, serverConfig, customUserVars)) {
     return 'credentials_rejected';
   }
   return readsAsMCPSignIn(error, serverConfig?.requiresOAuth)
@@ -91,13 +102,14 @@ export function getMCPConnectFailureReason({
 export function getMCPToolListFailureReason(
   snapshot: Pick<MCPToolsSnapshot, 'failure'>,
   serverConfig: ParsedServerConfig | undefined,
+  customUserVars?: Record<string, string>,
 ):
   | Extract<MCPReinitializeFailureReason, 'credentials_rejected' | 'initialization_failed'>
   | undefined {
   if (snapshot.failure == null) {
     return undefined;
   }
-  return refusedSavedValues(snapshot.failure, serverConfig)
+  return refusedSavedValues(snapshot.failure, serverConfig, customUserVars)
     ? 'credentials_rejected'
     : 'initialization_failed';
 }
@@ -127,6 +139,7 @@ export function resolveMCPReinitializeResult({
   oauthRequired,
   availableTools,
   oauthExpiresAt,
+  customUserVars,
   connectFailureReason,
 }: Pick<
   MCPReinitializeResult,
@@ -136,10 +149,13 @@ export function resolveMCPReinitializeResult({
   /** The tool list read over the connection, when there was one to read it over. */
   snapshot: Pick<MCPToolsSnapshot, 'failure'> | undefined;
   serverConfig: ParsedServerConfig | undefined;
+  /** The values the user saved for this server. */
+  customUserVars?: Record<string, string>;
   connectFailureReason: MCPReinitializeFailureReason;
 }): MCPReinitializeResult {
   const hasTools = tools != null && tools.length > 0;
-  const listFailureReason = snapshot && getMCPToolListFailureReason(snapshot, serverConfig);
+  const listFailureReason =
+    snapshot && getMCPToolListFailureReason(snapshot, serverConfig, customUserVars);
   const ready = connected && listFailureReason == null;
   const success = oauthRequired ? Boolean(oauthUrl) || hasTools : ready || hasTools;
 

@@ -462,6 +462,12 @@ const BaseOptionsSchema = z.object({
          * values (e.g. username, project key, base URL) to render as plain text.
          */
         sensitive: z.boolean().optional(),
+        /**
+         * When true the server keeps its tools while the variable is unset, for example to
+         * let a user replace a shared credential with their own. Defaults to required. Has no
+         * effect on a variable used in the URL's host or in `oauth`.
+         */
+        optional: z.boolean().optional(),
       }),
     )
     .optional(),

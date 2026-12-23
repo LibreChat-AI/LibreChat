@@ -5804,6 +5804,8 @@ export type TStartupConfig = {
         {
           title: string;
           description: string;
+          sensitive?: boolean;
+          optional?: boolean;
         }
       >;
       chatMenu?: boolean;
