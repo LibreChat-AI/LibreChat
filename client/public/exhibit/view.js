@@ -9,6 +9,9 @@
   const MAX_REPORTS = 2;
   const MAX_ENTRIES = 20;
   const MAX_TEXT = 500;
+  const MAX_CALLS = 50;
+  const MAX_PARAMS = 10;
+  const MAX_NAME = 128;
   const LINK = /^(?:https?|mailto):/i;
   const { src, hosts, plain, links } = document.currentScript.dataset;
   /** Only a live page has this list. What it has read must not leave in an address of its making. */
@@ -23,6 +26,9 @@
   /** The document that told first how it went. One that a link leads to later is left out. */
   let reporter;
   let reports = 0;
+  /** Calls that LibreChat has not answered, by our number, with the page's own. */
+  const calls = new Map();
+  let lastCall = 0;
 
   const withinRate = () => {
     const now = performance.now();
@@ -73,9 +79,53 @@
     });
   };
 
+  /** A call that is not passed on is answered here, so that the page does not wait for it. */
+  const passCall = (sender, { id, params }, isTooMany) => {
+    const refuse = (code) => sender.postMessage({ id, answer: { ok: false, code } });
+    if (isTooMany || calls.size === MAX_CALLS) {
+      refuse('busy');
+      return;
+    }
+    const { name, isFresh } = params ?? {};
+    const values = Object.entries(params?.arguments ?? {});
+    const isValid = ([key, value]) =>
+      key.length <= MAX_NAME &&
+      (['number', 'boolean'].includes(typeof value) ||
+        (typeof value === 'string' && value.length <= MAX_TEXT));
+    if (
+      typeof name !== 'string' ||
+      name.length > MAX_NAME ||
+      values.length > MAX_PARAMS ||
+      !values.every(isValid)
+    ) {
+      refuse('invalid_params');
+      return;
+    }
+    const own = ++lastCall;
+    calls.set(own, { sender, id });
+    host.postMessage({
+      id: own,
+      method: 'tools/call',
+      params: { name, arguments: Object.fromEntries(values), isFresh: isFresh === true },
+    });
+  };
+
+  /** The page that waited for them is gone. */
+  const cancelCalls = () => {
+    for (const requestId of calls.keys()) {
+      host.postMessage({ method: 'notifications/cancelled', params: { requestId } });
+    }
+    calls.clear();
+  };
+
   /** What an artifact may ask for or tell. Everything else is dropped. */
   const fromPage = ({ data, currentTarget }) => {
-    if (!withinRate()) {
+    const isWithin = withinRate();
+    if (known && data?.method === 'tools/call') {
+      passCall(currentTarget, data, !isWithin);
+      return;
+    }
+    if (!isWithin) {
       return;
     }
     if (data?.method === 'exhibit/report') {
@@ -89,12 +139,20 @@
     if (typeof url !== 'string' || url.length > MAX_CHARS || !LINK.test(url)) {
       return;
     }
-    if (!known || (URL.canParse(url) && known.has(new URL(url).href))) {
-      host.postMessage({ method: 'ui/open-link', params: { url } });
-    }
+    const isKnown = !known || (URL.canParse(url) && known.has(new URL(url).href));
+    host.postMessage({
+      method: isKnown ? 'ui/open-link' : 'exhibit/link-refused',
+      params: { url },
+    });
   };
 
   const fromHost = ({ data }) => {
+    const call = calls.get(data?.id);
+    if (call) {
+      calls.delete(data.id);
+      call.sender.postMessage({ id: call.id, answer: data.answer, refresh: data.refresh });
+      return;
+    }
     if (data?.method !== 'ui/notifications/host-context-changed') {
       return;
     }
@@ -136,6 +194,7 @@
       return;
     }
     page?.close();
+    cancelCalls();
     const channel = new MessageChannel();
     page = channel.port1;
     page.onmessage = fromPage;
