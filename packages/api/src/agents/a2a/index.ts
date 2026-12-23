@@ -1,5 +1,6 @@
 export * from './run';
 export * from './chat';
+export * from './child';
 export * from './turn';
 export * from './errors';
 export * from './context';

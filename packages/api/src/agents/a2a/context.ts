@@ -1,5 +1,6 @@
 import { MAX_A2A_ID_LENGTH } from '@librechat/data-schemas';
 import type {
+  AgentRuntimeKind,
   A2ARuntimeOptions,
   TAgentsEndpoint,
   A2AAgentOption,
@@ -54,6 +55,29 @@ export function isA2AAgent(
   endpoint: RuntimeConfig | undefined,
 ): boolean {
   return getA2ABinding(agent, endpoint) != null;
+}
+
+/** What an agent runs on, or nothing when that is a model set up here. */
+export function getRuntimeKind(
+  agent: BoundAgent | null | undefined,
+  endpoint: RuntimeConfig | undefined,
+): AgentRuntimeKind | undefined {
+  if (agent?.sdk_runtime == null) return undefined;
+  return isA2AAgent(agent, endpoint) ? 'a2a' : 'other';
+}
+
+/**
+ * The agents as a list shows them. Whoever sees an agent may know the kind of its runtime, but
+ * not which one it is.
+ */
+export function listRuntimeKinds<T extends Record<string, unknown>>(
+  agents: readonly (T & BoundAgent)[],
+  endpoint: RuntimeConfig | undefined,
+): Array<Omit<T, 'sdk_runtime'> & Pick<Agent, 'runtime'>> {
+  return agents.map(({ sdk_runtime, ...agent }) => {
+    const runtime = getRuntimeKind({ sdk_runtime }, endpoint);
+    return runtime ? { ...agent, runtime } : agent;
+  });
 }
 
 /**

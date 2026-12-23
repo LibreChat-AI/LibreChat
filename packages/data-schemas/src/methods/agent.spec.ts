@@ -6312,6 +6312,18 @@ describe('Support Contact Field', () => {
       });
     });
 
+    test('tells which runtime an agent is bound to only when asked', async () => {
+      const sdk_runtime = { id: 'secret-runtime', protocolVersion: 1 };
+      await Agent.updateOne({ id: agentA1.id }, { sdk_runtime });
+      const listed = await getListAgentsByAccess({ accessibleIds: null });
+      expect(JSON.stringify(listed.data)).not.toMatch(/sdk_runtime|secret-runtime/);
+      const { data } = await getListAgentsByAccess({ accessibleIds: null, includeRuntime: true });
+      const bound = data.filter((agent) => agent.sdk_runtime != null);
+      expect(bound).toEqual([
+        expect.objectContaining({ id: agentA1.id, sdk_runtime: { id: 'secret-runtime' } }),
+      ]);
+    });
+
     test('unrestricted listing still applies filters and paginates without overlap', async () => {
       const first = await getListAgentsByAccess({
         accessibleIds: null,

@@ -35,6 +35,7 @@ jest.mock('~/server/services/Config', () => ({
     execute_code: true,
     file_search: true,
   }),
+  getAppConfig: jest.fn().mockResolvedValue({}),
 }));
 
 jest.mock('~/server/services/Files/strategies', () => ({
@@ -113,6 +114,7 @@ const {
   findPubliclyAccessibleResources,
   getResourcePermissionsMap,
 } = require('~/server/services/PermissionService');
+const { getAppConfig } = require('~/server/services/Config');
 
 const {
   CONTENT_TRAVERSAL_MAX_DEPTH,
@@ -3810,6 +3812,48 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       listSpy.mockRestore();
     });
 
+    test('tells viewers the kind of runtime of an agent, but not which one it is', async () => {
+      const bind = (agent, id) =>
+        Agent.updateOne({ id: agent.id }, { $set: { sdk_runtime: { id, protocolVersion: 1 } } });
+      await Promise.all([
+        bind(agentA1, 'secret-a2a'),
+        bind(agentA2, 'secret-module'),
+        bind(agentA3, 'secret-removed'),
+      ]);
+      mockReq.user = { id: userB.toString(), role: 'USER', idOnTheSource: null };
+      // The route loads no config for the request, so the handler has to read it.
+      delete mockReq.config;
+      getAppConfig.mockResolvedValueOnce({
+        endpoints: {
+          agents: {
+            sdkRuntimes: {
+              'secret-a2a': { a2a: { card: 'https://secret.example/card.json' }, roles: ['ADMIN'] },
+              'secret-module': { module: './secret.cjs', roles: ['ADMIN'] },
+            },
+          },
+        },
+      });
+      findAccessibleResources.mockResolvedValue([
+        agentA1._id,
+        agentA2._id,
+        agentA3._id,
+        agentB1._id,
+      ]);
+
+      await getListAgentsHandler(mockReq, mockRes);
+
+      const response = mockRes.json.mock.calls[0][0];
+      const kinds = Object.fromEntries(response.data.map(({ id, runtime }) => [id, runtime]));
+      expect(kinds).toEqual({
+        [agentA1.id]: 'a2a',
+        [agentA2.id]: 'other',
+        [agentA3.id]: 'other',
+        [agentB1.id]: undefined,
+      });
+      expect(JSON.stringify(response)).not.toMatch(/secret|sdk_runtime/);
+      expect(getAppConfig).toHaveBeenCalledWith({ baseOnly: true });
+    });
+
     test('lets a manage:agents role discover unshared agents by search', async () => {
       await db.grantCapability({
         principalType: PrincipalType.ROLE,
@@ -5401,6 +5445,36 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         }
       });
 
+      test('keeps an agent editable that lists a subagent on a module runtime, but adds none', async () => {
+        await Agent.updateOne(
+          { id: targetAgent.id },
+          { $set: { sdk_runtime: { id: 'inside', protocolVersion: 1 } } },
+        );
+        const subagents = config(targetAgent.id, 'direct');
+        await sharedParent(subagents);
+        const sdkRuntimes = { inside: { module: './runtime.cjs', roles: ['USER'] } };
+        mockReq.config.endpoints.agents.sdkRuntimes = sdkRuntimes;
+        mockReq.body = { name: 'Renamed parent', subagents };
+        await updateAgentHandler(mockReq, mockRes);
+        expect(mockRes.json).toHaveBeenLastCalledWith(
+          expect.objectContaining({ name: 'Renamed parent' }),
+        );
+
+        await sharedParent({ enabled: true });
+        mockReq.config.endpoints.agents.sdkRuntimes = sdkRuntimes;
+        mockReq.body = { subagents };
+        getResourcePermissionsMap.mockResolvedValueOnce(
+          new Map([[targetAgent._id.toString(), PermissionBits.VIEW]]),
+        );
+        await updateAgentHandler(mockReq, mockRes);
+        expect(mockRes.status).toHaveBeenLastCalledWith(400);
+        expect(mockRes.json).toHaveBeenLastCalledWith({
+          error:
+            'Agents that run on a runtime of their own can be subagents only when it is a configured A2A agent',
+          agent_ids: [targetAgent.id],
+        });
+      });
+
       test.each([
         ['add a direct reference', () => ({ enabled: true }), (id) => config(id, 'direct')],
         [
@@ -6018,6 +6092,83 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       });
       const persisted = await Agent.findOne({ id: agentId }).lean();
       expect(persisted.name).toBe('Current Router');
+    });
+
+    describe('with a handoff to an agent that now runs on a runtime of its own', () => {
+      const refusal = {
+        error: 'Agents that run on a runtime of their own cannot be part of handoffs',
+      };
+
+      beforeEach(async () => {
+        await Agent.updateOne(
+          { id: targetAgent.id },
+          { $set: { sdk_runtime: { id: 'booking', protocolVersion: 1 } } },
+        );
+        getResourcePermissionsMap.mockResolvedValueOnce(
+          new Map([[targetAgent._id.toString(), PermissionBits.VIEW]]),
+        );
+        mockReq.body = {};
+      });
+
+      test('duplicateAgentHandler should return 400 and create nothing', async () => {
+        const agentId = `agent_${nanoid()}`;
+        await Agent.create({
+          id: agentId,
+          author: mockReq.user.id,
+          name: 'Router',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          edges: [{ from: agentId, to: targetAgent.id, edgeType: 'handoff' }],
+        });
+        const before = await Agent.countDocuments();
+        mockReq.params = { id: agentId };
+
+        await duplicateAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(mockRes.json).toHaveBeenCalledWith({ ...refusal, agent_ids: [targetAgent.id] });
+        expect(await Agent.countDocuments()).toBe(before);
+      });
+
+      test('revertAgentVersionHandler should return 400 and restore nothing', async () => {
+        const agentId = `agent_${nanoid()}`;
+        await Agent.create({
+          id: agentId,
+          author: mockReq.user.id,
+          name: 'Current Router',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          versions: [
+            {
+              name: 'Historical Router',
+              provider: 'openai',
+              model: 'gpt-4',
+              tools: [],
+              edges: [{ from: agentId, to: targetAgent.id, edgeType: 'handoff' }],
+            },
+          ],
+        });
+        // The version names its own agent too, so both have to be viewable.
+        const source = await Agent.findOne({ id: agentId }).lean();
+        getResourcePermissionsMap.mockReset().mockResolvedValue(new Map());
+        getResourcePermissionsMap.mockResolvedValueOnce(
+          new Map([
+            [source._id.toString(), PermissionBits.VIEW],
+            [targetAgent._id.toString(), PermissionBits.VIEW],
+          ]),
+        );
+        mockReq.params = { id: agentId };
+        mockReq.body = { version_index: 0 };
+
+        await revertAgentVersionHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(mockRes.json).toHaveBeenCalledWith({ ...refusal, agent_ids: [targetAgent.id] });
+        const persisted = await Agent.findOne({ id: agentId }).lean();
+        expect(persisted.name).toBe('Current Router');
+      });
     });
   });
 

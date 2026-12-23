@@ -1,9 +1,9 @@
 import { logger } from '@librechat/data-schemas';
 import { Providers, Run } from '@librechat/agents';
 import { ErrorTypes } from 'librechat-data-provider';
+import type { AgentInputs, GenericTool, RunConfig } from '@librechat/agents';
 import type { A2ARuntimeOptions } from 'librechat-data-provider';
 import type { IAgentA2AContext } from '@librechat/data-schemas';
-import type { GenericTool, RunConfig } from '@librechat/agents';
 import type { ToolInputValidationError } from '../toolValidation';
 import type { A2AFileHost } from './files';
 import type { A2ATurn } from './model';
@@ -61,6 +61,27 @@ export function hasRevisedA2AAnswer(run: object | null | undefined): boolean {
   return run != null && models.get(run)?.revised === true;
 }
 
+/** The graph's entry of a remote agent, without the model that stands for it. */
+export const createA2AAgentInputs = ({
+  agentId,
+  runtimeId,
+  graphTools,
+}: {
+  agentId: string;
+  runtimeId: string;
+  graphTools: GenericTool[];
+}): AgentInputs => ({
+  agentId,
+  graphTools,
+  provider: Providers.OPENAI,
+  /** Never called. It names no real host, so that a call by mistake reaches nobody. */
+  clientOptions: {
+    model: runtimeId,
+    apiKey: 'none',
+    configuration: { baseURL: 'http://a2a.invalid' },
+  },
+});
+
 /**
  * Builds the run of a remote agent: the usual graph, with the remote agent as its model. Its
  * input is written out here, field by field, so nothing that a local agent carries (instructions,
@@ -96,19 +117,7 @@ export async function createA2ARun({
       type: 'standard',
       signal,
       ...(checkpointer != null ? { compileOptions: { checkpointer } } : {}),
-      agents: [
-        {
-          agentId,
-          graphTools,
-          provider: Providers.OPENAI,
-          /** Never called. It names no real host, so that a call by mistake reaches nobody. */
-          clientOptions: {
-            model: runtimeId,
-            apiKey: 'none',
-            configuration: { baseURL: 'http://a2a.invalid' },
-          },
-        },
-      ],
+      agents: [createA2AAgentInputs({ agentId, runtimeId, graphTools })],
     },
   });
   if (!run.Graph) throw new SdkAgentRuntimeError('sdk_runtime_invalid');

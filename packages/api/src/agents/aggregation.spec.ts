@@ -1,7 +1,9 @@
+import { createContentAggregator } from '@librechat/agents';
 import { Constants, ContentTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
+import type { SubagentActivityUpdateEvent } from './subagentActivity';
 import type { SubagentBuffer } from './aggregation';
-import { attachSubagentContent, stampSkillId } from './aggregation';
+import { attachSubagentContent, feedSubagentAggregator, stampSkillId } from './aggregation';
 
 type Call = {
   id: string;
@@ -75,6 +77,86 @@ describe('attachSubagentContent', () => {
     expect(callOf(content[0]).subagentIdentity?.subagentAgentId).toBe('agent_silent');
     expect(callOf(content[0]).subagent_content).toBeUndefined();
     expect(callOf(content[1]).subagent_content).toEqual([text('kept')]);
+  });
+
+  it('goes on after a pause with what the child had done, at any depth', () => {
+    const asked = { id: 'ask', name: 'ask_user_question', args: '"Day?"', output: 'Monday' };
+    const part = (tool_call: object) =>
+      ({ type: ContentTypes.TOOL_CALL, tool_call }) as unknown as TMessageContentParts;
+    const inner = { ...callOf(call('inner')), subagent_content: [text('looked'), part(asked)] };
+    const outer = { ...callOf(call('outer')), subagent_content: [text('started'), part(inner)] };
+    const content = [part(outer)];
+    const buffers = new Map([
+      ['inner', buffer([part({ id: 'ask', name: 'ask_user_question', args: '' }), text('booked')])],
+      ['outer', buffer([part({ ...callOf(call('inner')), output: 'booked' }), text('done')])],
+    ]);
+
+    attachSubagentContent(content, buffers);
+
+    expect(callOf(content[0]).subagent_content).toEqual([
+      text('started'),
+      part({
+        ...callOf(call('inner')),
+        output: 'booked',
+        subagent_content: [text('looked'), part(asked), text('booked')],
+      }),
+      text('done'),
+    ]);
+    attachSubagentContent(content, new Map([['inner', buffer([text('later')])]]));
+    const [, below] = callOf(content[0]).subagent_content ?? [];
+    expect(callOf(below).subagent_content).toHaveLength(4);
+  });
+
+  it('takes the activity from before a pause when the result has replaced the call', () => {
+    const paused = [call('done'), call('open')];
+    const buffers = new Map([
+      ['done', buffer([text('all of it')], 'agent_done')],
+      ['open', buffer([text('looked')], 'agent_open')],
+    ]);
+    attachSubagentContent(paused, buffers);
+    const content = [call('done'), call('open')];
+
+    attachSubagentContent(
+      content,
+      new Map([['open', buffer([text('booked')])]]),
+      undefined,
+      paused,
+    );
+
+    expect(content.map((part) => callOf(part))).toEqual([
+      expect.objectContaining({
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_done' },
+        subagent_content: [text('all of it')],
+      }),
+      expect.objectContaining({
+        subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_open' },
+        subagent_content: [text('looked'), text('booked')],
+      }),
+    ]);
+  });
+
+  it('keeps a call that was open at a pause and finished in the run that went on', () => {
+    const asked = { id: 'ask', name: 'ask_user_question', args: '"Day?"', output: 'Monday' };
+    const child: SubagentBuffer & ReturnType<typeof createContentAggregator> =
+      createContentAggregator();
+    const feed = (phase: SubagentActivityUpdateEvent['phase'], data: unknown) =>
+      feedSubagentAggregator(child, { phase, data } as SubagentActivityUpdateEvent, () => {});
+    feed('run_step_completed', { result: { id: 'before', index: 0, tool_call: asked } });
+    feed('run_step', {
+      id: 'after',
+      index: 2,
+      type: 'message_creation',
+      stepDetails: { type: 'message_creation', message_creation: { message_id: 'm' } },
+    });
+    feed('message_delta', { id: 'after', delta: { content: [text('booked')] } });
+    const content = [call('outer')];
+
+    attachSubagentContent(content, new Map([['outer', child]]));
+
+    expect(callOf(content[0]).subagent_content).toEqual([
+      { type: ContentTypes.TOOL_CALL, tool_call: asked },
+      expect.objectContaining({ type: ContentTypes.TEXT, text: 'booked' }),
+    ]);
   });
 
   it('attaches a buffer once when a transcript names its own call, and drops what has no call', () => {

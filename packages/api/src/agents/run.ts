@@ -69,6 +69,7 @@ import type { AppConfig, IAgentFadingTier } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
 import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from '~/agents/hitl/hooks';
+import type { A2ABinding, A2AChildHost, A2AFileHost, A2AParent, A2ATurn } from './a2a';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
@@ -97,7 +98,6 @@ import type { RunFileSession } from './files/session';
 import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
-import type { A2AFileHost, A2ATurn } from './a2a';
 import type { AgentUsage } from '~/insights/runs';
 import type { RunFadingTiers } from './fading';
 import type { ServerRequest } from '~/types';
@@ -162,6 +162,14 @@ import {
   createContextPressure,
   resolveCompactionPolicy,
 } from './overflow';
+import {
+  createA2ARun,
+  canA2AChildAsk,
+  describeA2AChild,
+  collectA2AChildren,
+  wrapSubagentContext,
+  createA2AChildInputs,
+} from './a2a';
 import {
   resolveStreamLimits,
   resolveModelTransportTimeouts,
@@ -241,7 +249,6 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { getWithheldCredential } from './withheld';
 import { frameDynamicInstructions } from './tail';
-import { createA2ARun } from './a2a';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -690,6 +697,8 @@ export type LazySubagentAgent = Pick<
   /** Lightweight graph-member metadata used only by run-wide capability gates. */
   subagentGraphMemberMetadata?: SubagentTreeNode[];
   resolve: (context: SubagentResolveContext) => Promise<RunAgent>;
+  /** The remote agent this child runs on, which takes the place of its model, tools and settings. */
+  a2a?: A2ABinding;
   /**
    * Wraps the whole selection, through the inputs handed to the SDK, so host state the
    * call reserved is kept only when the child is actually exposed.
@@ -712,6 +721,7 @@ type SubagentTreeNode = Pick<
   | 'mcpToolAliases'
 > & {
   model_parameters?: Pick<NonNullable<RunAgent['model_parameters']>, 'model'> | null;
+  a2a?: A2ABinding;
   codeExecutionChoices?: CodeExecutionContext[];
   subagentAgentConfigs?: SubagentTreeNode[];
   lazySubagentConfigs?: SubagentTreeNode[];
@@ -2309,9 +2319,17 @@ function assertSubagentDepth(depth: number, agentId: string): void {
   }
 }
 
+interface AgentInputOptions {
+  isSubagent?: boolean;
+  /** Set for a child that runs remotely, with the signal of its call. */
+  a2a?: { binding: A2ABinding; signal: AbortSignal };
+}
+
+type BuildAgentInput = (agent: RunAgent, opts?: AgentInputOptions) => AgentInputs;
+
 function createLazySubagentConfig(
   child: LazySubagentAgent,
-  toInput: (child: RunAgent, opts?: { isSubagent?: boolean }) => AgentInputs,
+  toInput: BuildAgentInput,
   agentsEConfig: Partial<TAgentsEndpoint> | undefined,
   ancestors: Set<string>,
   depth: number,
@@ -2325,6 +2343,9 @@ function createLazySubagentConfig(
     const resolvedChild = await child.resolve(context);
     if (context.signal.aborted) {
       throw context.signal.reason ?? new Error('Subagent resolution was aborted.');
+    }
+    if (child.a2a != null) {
+      return toInput(resolvedChild, { a2a: { binding: child.a2a, signal: context.signal } });
     }
     onResolvedAgent?.(resolvedChild);
     /** Graph members initialized with the child may run on its per-call machine. */
@@ -2356,8 +2377,10 @@ function createLazySubagentConfig(
     type: child.id,
     name: child.name ?? child.id,
     description:
-      child.description ??
-      `Delegate a subtask to the ${child.name ?? child.id} agent in an isolated context.`,
+      child.a2a != null
+        ? describeA2AChild(child.description)
+        : (child.description ??
+          `Delegate a subtask to the ${child.name ?? child.id} agent in an isolated context.`),
     configId: child.configId,
     allowNested: true,
     maxTurns: resolveSubagentMaxTurns(agentsEConfig, child),
@@ -2508,15 +2531,18 @@ export function agentRequestsAskUserQuestion(agent: {
 
 /**
  * Whether an event actor's run may stop for a person: endpoint tool approval, an agent that can
- * ask the user a question, or a skill learning review.
+ * ask the user a question, itself or through a remote subagent, or a skill learning review.
  */
 export function canEventActorPause(
   req: ServerRequest | undefined,
-  agents: ReadonlyArray<Parameters<typeof agentRequestsAskUserQuestion>[0] & LearningAgent>,
+  agents: ReadonlyArray<
+    Parameters<typeof agentRequestsAskUserQuestion>[0] & LearningAgent & A2AParent
+  >,
 ): boolean {
   return (
     isHITLEnabled(req?.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval) ||
     agents.some(agentRequestsAskUserQuestion) ||
+    canA2AChildAsk(agents, isAskUserQuestionAdminDisabled(req?.config)) ||
     canSkillLearningPause(req, agents)
   );
 }
@@ -2664,10 +2690,7 @@ function outgoingHandoffEdges(edges: readonly GraphEdge[] | undefined, agentId: 
  * explicit eager children and inert lazy descriptors. Returns an empty array
  * when subagents are disabled or no spawn targets are available.
  */
-function buildIsolatedAgentInputs(
-  child: RunAgent,
-  toInput: (agent: RunAgent, opts?: { isSubagent?: boolean }) => AgentInputs,
-): AgentInputs {
+function buildIsolatedAgentInputs(child: RunAgent, toInput: BuildAgentInput): AgentInputs {
   const childInputs = toInput(child, { isSubagent: true });
   if ((child.backgroundToolNames?.length ?? 0) > 0) {
     childInputs.toolDefinitions = stripBackgroundFromToolDefinitions(
@@ -2727,7 +2750,7 @@ function sealSubagentInputs(
 function buildSubagentConfigs(
   agent: RunAgent,
   agentInput: AgentInputs,
-  toInput: (child: RunAgent, opts?: { isSubagent?: boolean }) => AgentInputs,
+  toInput: BuildAgentInput,
   state: SubagentBuildState,
   agentsEConfig: Partial<TAgentsEndpoint> | undefined,
   ancestors: Set<string> = new Set(),
@@ -3642,7 +3665,22 @@ export async function createRun({
           return [{ entry, ...entry.forRun(sessionSendApproval) }];
         })
       : [];
-  const buildAgentInput = (agent: RunAgent, opts: { isSubagent?: boolean } = {}): AgentInputs => {
+  const a2aChildren = collectA2AChildren(agents);
+  /** Read when a call sets its child up, by which time the run knows whether it can wait. */
+  const a2aChildHost: A2AChildHost = {
+    canAsk: false,
+    files: a2aFiles,
+    showSteps: a2aSteps,
+    runId: resolvedRunId,
+    toolInputValidationErrors,
+    toolEnd: customHandlers?.[GraphEvents.TOOL_END],
+    conversationId: conversationId ?? requestBody?.conversationId,
+    onStart: (agentId) => agentUsage?.sdk(agentId, true),
+  };
+  const buildAgentInput: BuildAgentInput = (agent, opts = {}) => {
+    if (opts.a2a != null) {
+      return createA2AChildInputs(agent, opts.a2a.binding, opts.a2a.signal, a2aChildHost);
+    }
     if (agent.id !== agents[0]?.id && agent.sdk_runtime != null) {
       throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
     }
@@ -4552,13 +4590,17 @@ export async function createRun({
     askDecisionSupported: hitl != null,
   });
 
-  if (hitl || asksUserQuestions || eventActorCheckpointing) {
+  /** A remote subagent asks through its own graph, which waits only in a run that can. */
+  const childrenAsk =
+    hitlCapable && pauseGap == null && canA2AChildAsk(agents, askToolAdminDisabled);
+  if (hitl || asksUserQuestions || childrenAsk || eventActorCheckpointing) {
     const checkpointer = await getAgentCheckpointer(
       agentsEndpointConfig?.checkpointer,
       conversationId ?? requestBody?.conversationId,
       hooks?.hasHookFor('Stop', resolvedRunId) || hooks?.hasHookFor('StopFinalize', resolvedRunId),
     );
     graphConfig.compileOptions = { ...graphConfig.compileOptions, checkpointer };
+    a2aChildHost.canAsk = childrenAsk && checkpointer != null;
   }
 
   const streamLimits = resolveStreamLimits(agentsEndpointConfig, appConfig?.exhibits);
@@ -4664,10 +4706,17 @@ export async function createRun({
     subagentTasks: activeSubagentTasks,
     // Without it a subagent that cannot start logs nothing beyond the SDK's fixed `cause`.
     onSubagentResolutionFailure: reportSubagentResolutionFailure,
-    ...(runFilesActive &&
-      runFiles != null && {
-        subagentContext: { prepare: runFiles.prepare, complete: runFiles.complete },
-      }),
+    ...(a2aChildren.size > 0
+      ? {
+          subagentContext: wrapSubagentContext(
+            (agentId) => a2aChildren.has(agentId),
+            runFilesActive ? runFiles : undefined,
+          ),
+        }
+      : runFilesActive &&
+        runFiles != null && {
+          subagentContext: { prepare: runFiles.prepare, complete: runFiles.complete },
+        }),
     // Exclude side-effecting / large-free-form-arg tools from eager execution.
     // Eager speculatively runs a tool mid-stream; for a big streamed arg (a
     // file body, a bash heredoc, a code block) the accumulated args can diverge
@@ -4752,6 +4801,8 @@ export async function createRun({
     // policy: a PostToolBatch-only registry keeps the SDK's eager execution fast paths
     // (it gates on result-altering hooks, not registry presence).
     ...(hitl && { humanInTheLoop: hitl.humanInTheLoop }),
+    /** Keeps the checkpoint of a child. Without a policy hook it asks for no approval. */
+    ...(!hitl && a2aChildHost.canAsk && { humanInTheLoop: { enabled: true } }),
     ...(hooks && { hooks }),
     // Preemption is observation-only like the boundary hooks: the poll never
     // mutates and the SDK refuses to seal unless a PreemptBoundary matcher is

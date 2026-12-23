@@ -41,7 +41,7 @@ export const canLabelTurn = (
 export const readHeldCredits = (options: A2AChatOptions): number | undefined =>
   isA2ATurn(options) ? 0 : readChatTurnState(options.req).heldCredits;
 
-/** What the chat hands to `createRun` for a remote agent, and nothing for any other agent. */
+/** What the chat hands to `createRun` for a remote agent, whether it is the run's or a subagent. */
 export function createA2ARunOptions(
   options: A2AChatOptions,
   {
@@ -61,10 +61,10 @@ export function createA2ARunOptions(
   onA2AContext?: () => void;
 } {
   const binding = getA2ABinding(options.agent, getAgentsConfig(options));
-  if (!binding) return {};
+  const shared = { a2aFiles: options.a2aFiles, a2aSteps: true };
+  if (!binding) return shared;
   return {
-    a2aFiles: options.a2aFiles,
-    a2aSteps: true,
+    ...shared,
     onA2AContext: onContext,
     ...(rows && { a2aTurn: createA2AChatTurn({ rows, binding, contextMeta }) }),
   };

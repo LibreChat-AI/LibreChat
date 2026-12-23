@@ -808,6 +808,35 @@ describe('durable ask-user answers', () => {
     expect(next.map((part) => JSON.parse(part.tool_call.args))).toEqual(['First?', 'Second?']);
   });
 
+  it('answers a question that a subagent put, by its id alone', () => {
+    const ask = (id: string) => ({
+      type: 'tool_call',
+      tool_call: { id, name: 'ask_user_question', args: '' },
+    });
+    const outer = {
+      type: 'tool_call',
+      tool_call: { id: 'sub-1', name: 'subagent', subagent_content: [ask('ask-1'), ask('ask-2')] },
+    };
+    const inner = {
+      type: 'tool_call',
+      tool_call: { id: 'sub-0', name: 'subagent', subagent_content: [outer] },
+    };
+    const content = [inner];
+    const [part] = attachAskUserQuestionAnswers(content, [
+      { request: 'Day?', output: 'Monday', toolCallId: 'ask-2' },
+    ]);
+    const [below] = part.tool_call.subagent_content;
+    expect(below.tool_call.subagent_content).toEqual([
+      ask('ask-1'),
+      expect.objectContaining({
+        tool_call: expect.objectContaining({ id: 'ask-2', args: '"Day?"', output: 'Monday' }),
+      }),
+    ]);
+    expect(attachAskUserQuestionAnswers(content, [{ request: 'Day?', output: 'Monday' }])).toBe(
+      content,
+    );
+  });
+
   it('keeps a legacy answer on the earlier ask when a later ask is unanswered', () => {
     const content: Array<{
       type: string;

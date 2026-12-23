@@ -268,6 +268,21 @@ describe('applyPendingAction — subagent-nested tool calls', () => {
 });
 
 describe('applyPendingAction — ask_user_question', () => {
+  it('shows a question of a subagent like any other, whatever is said of its origin', () => {
+    const question = { id: 'reply', question: 'Which day?', header: 'Travel (travel.example.com)' };
+    const payload = {
+      type: 'ask_user_question',
+      question,
+      questions: [question],
+      tool_call_id: 'a2a_1',
+    };
+    const subagent = { run_id: 'r1', agent_id: 'agent_travel', subagent_type: 'agent_travel' };
+    const message = msg({ content: [textPart('hi')] });
+    const result = applyPendingAction(message, askAction({ payload: { ...payload, subagent } }));
+    expect(result).toEqual(applyPendingAction(message, askAction({ payload })));
+    expect(findLiveAskUserQuestion([result])).toMatchObject({ questions: [question] });
+  });
+
   it('appends a synthetic ask-user-question part carrying the actionId and question', () => {
     const message = msg({ content: [textPart('hello')] });
     const result = applyPendingAction(message, askAction());

@@ -68,11 +68,12 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
     hold(): () => void {
       return reserve();
     },
-    sdk(runtimeId: string): void {
+    /** A failure of the run is its own, so a child never becomes the active member. */
+    sdk(runtimeId: string, child = false): void {
       if (isEphemeralAgentId(runtimeId)) return;
       const id = stripAgentIdSuffix(runtimeId);
       started.add(id);
-      current().active = id;
+      if (!child) current().active = id;
     },
     children(next?: EventHandler): EventHandler {
       const members = new Map<string, string>();

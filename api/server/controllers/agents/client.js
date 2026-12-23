@@ -760,11 +760,15 @@ class AgentClient extends BaseClient {
    * `finally`).
    */
   finalizeSubagentContent() {
-    attachSubagentContent(this.contentParts, this.subagentAggregatorsByToolCallId, (id, err) =>
-      logger.warn(
-        `[AgentClient] Failed to attach subagent content for tool_call ${id}`,
-        getSafeErrorMetadata(err),
-      ),
+    attachSubagentContent(
+      this.contentParts,
+      this.subagentAggregatorsByToolCallId,
+      (id, err) =>
+        logger.warn(
+          `[AgentClient] Failed to attach subagent content for tool_call ${id}`,
+          getSafeErrorMetadata(err),
+        ),
+      this.pausedContent,
     );
   }
 
@@ -4063,6 +4067,9 @@ class AgentClient extends BaseClient {
       const pause = await resolveRunPause({
         req: this.options.req,
         canPause: runCanPause,
+        agents: topLevelAgents,
+        usesCheckpointer: runUsesCheckpointer,
+        askUserQuestionAdminDisabled,
         sharedStore: GenerationJobManager.isRedis,
         getCheckpointer: () => getAgentCheckpointer(agentsEConfig?.checkpointer),
         conversationId: this.conversationId,
@@ -4372,7 +4379,7 @@ class AgentClient extends BaseClient {
         // Start the prune alongside graph construction. The all-settled barrier
         // below still guarantees it completes before the graph is exposed or run.
         const shouldPruneCheckpoint =
-          streamId && this.eventActorInvocationId == null && runUsesCheckpointer && pause.prunes;
+          streamId && this.eventActorInvocationId == null && pause.prunes;
         let checkpointPrunePromise = Promise.resolve();
         if (shouldPruneCheckpoint && this.checkpointNamespace !== '') {
           checkpointPrunePromise = deleteAgentCheckpoint(
@@ -4971,6 +4978,7 @@ class AgentClient extends BaseClient {
       if (Array.isArray(seedContent) && seedContent.length > 0) {
         this.contentParts.push(...seedContent);
         this.seededParts = this.contentParts.length;
+        this.pausedContent = seedContent;
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(
