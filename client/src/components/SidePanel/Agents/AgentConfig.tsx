@@ -174,7 +174,11 @@ export default function AgentConfig({
           minRows={1}
           maxRows={6}
           variant="field"
-          className="resize-none"
+          /* One row is as tall as the single-line field it sits under. */
+          className={cn(
+            'resize-none',
+            workspace ? 'min-h-theme-field max-md:min-h-11' : 'min-h-9 py-1.5',
+          )}
           id="description"
           placeholder={localize('com_agents_description_placeholder')}
           aria-label={localize('com_ui_agent_description')}
