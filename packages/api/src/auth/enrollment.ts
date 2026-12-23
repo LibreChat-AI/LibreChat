@@ -6,13 +6,13 @@ import {
 import type { AuthMethod, TwoFactorEnrollmentUpdate } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
+  ConsumeTOTPStep,
   TwoFactorConfigReader,
   TwoFactorEnrollmentRequest,
   TwoFactorEnrollmentDependencies,
   StoredTwoFactorAccount,
 } from './twoFactor';
 import type { UserDocumentId } from '~/auth/verification';
-import type { ConsumeTOTPStep } from './totp';
 import {
   TOKEN_RETIREMENT_FIELDS,
   hasPasswordResetSince,

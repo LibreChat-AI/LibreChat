@@ -14,7 +14,6 @@ import type {
 import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { UserDocumentId } from '~/auth/verification';
-import type { MatchTOTPStep } from './totp';
 import { isEnabled, math } from '~/utils';
 
 type Lifetimes = AppConfig['twoFactor'];
@@ -164,6 +163,16 @@ export type TwoFactorSetupUser = Pick<
   StoredTwoFactorAccount,
   '_id' | 'provider' | 'twoFactorEnabled' | 'pendingTotpSecret' | 'pendingBackupCodes'
 >;
+
+/** The time step an authenticator code belongs to, or `null` when it does not match. */
+export type MatchTOTPStep = (secret: string | null, token: string) => Promise<number | null>;
+
+/** Resolves true only for the first use of a step later than the last one accepted. */
+export type ConsumeTOTPStep = (
+  userId: string,
+  totpSecret: string,
+  step: number,
+) => Promise<boolean>;
 
 export interface TwoFactorEnrollmentDependencies {
   getUserById: (userId: string, projection: string) => Promise<TwoFactorSetupUser | null>;

@@ -1,17 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { StoredTwoFactorAccount } from './twoFactor';
+import type { ConsumeTOTPStep, MatchTOTPStep, StoredTwoFactorAccount } from './twoFactor';
 
 const STEP_MS = 30 * 1000;
-
-/** The time step an authenticator code belongs to, or `null` when it does not match. */
-export type MatchTOTPStep = (secret: string | null, token: string) => Promise<number | null>;
-
-/** Resolves true only for the first use of a step later than the last one accepted. */
-export type ConsumeTOTPStep = (
-  userId: string,
-  totpSecret: string,
-  step: number,
-) => Promise<boolean>;
 
 /** Constant-time comparison; codes have a fixed, public length, so a mismatch returns early. */
 function equalCodes(expected: string, candidate: unknown): boolean {
