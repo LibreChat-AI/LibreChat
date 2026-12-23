@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 import { Spinner } from '@librechat/client';
 import { useDeploymentThemeOverride } from '~/Providers/DeploymentTheme';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import useLocalize from '~/hooks/useLocalize';
 
 const ShareRoute = lazyWithRecovery(() => import('./ShareRoute'));
 
@@ -11,10 +12,11 @@ const ShareRoute = lazyWithRecovery(() => import('./ShareRoute'));
  * mounts the view, so no frame paints the viewer's theme on the link.
  */
 function ShareLoading() {
+  const localize = useLocalize();
   useDeploymentThemeOverride(false, undefined);
   return (
     <div className="flex h-screen items-center justify-center">
-      <Spinner />
+      <Spinner aria-label={localize('com_ui_loading')} />
     </div>
   );
 }

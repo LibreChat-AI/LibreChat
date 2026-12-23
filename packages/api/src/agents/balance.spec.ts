@@ -2,8 +2,8 @@ import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { EventEmitter } from 'events';
-import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { FileSources, agentsEndpointSchema } from 'librechat-data-provider';
 import { createMethods, createModels, createResponseStorage } from '@librechat/data-schemas';
 import type { IUser, IBalance, AppConfig, StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentRunBalanceDeps } from './balance';
@@ -240,6 +240,31 @@ async function account(tokenCredits: number, tenantId?: string): Promise<IUser> 
   await Balance.create({ user: user._id, tokenCredits });
   return user;
 }
+
+describe('a remote A2A agent', () => {
+  it('runs on an empty balance, and lets its pause be answered on one', async () => {
+    const { balance, logViolation } = setup();
+    const user = new mongoose.Types.ObjectId().toString();
+    const card = 'https://agent.example/card.json';
+    const agents = agentsEndpointSchema.parse({ sdkRuntimes: { travel: { a2a: { card } } } });
+    const req = {};
+    const run = {
+      req,
+      res: {},
+      user,
+      prompt: 'Hello',
+      appConfig: { ...enabled, endpoints: { agents } } as Pick<AppConfig, 'balance' | 'endpoints'>,
+    };
+    const sdk_runtime = { id: 'travel', protocolVersion: 1 as const };
+    await expect(balance.admit({ ...run, agent })).rejects.toBeInstanceOf(AgentRunBalanceError);
+    logViolation.mockClear();
+    await expect(balance.admit({ ...run, agent: { ...agent, sdk_runtime } })).resolves.toBe(
+      undefined,
+    );
+    expect(logViolation).not.toHaveBeenCalled();
+    expect(readChatTurnState(req).heldCredits).toBe(0);
+  });
+});
 
 describe('admitBackground', () => {
   async function app(tokenCredits: number, appConfig: AppConfig) {

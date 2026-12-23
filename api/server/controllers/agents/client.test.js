@@ -1964,6 +1964,82 @@ describe('AgentClient - interrupt discovery persistence', () => {
     );
   });
 
+  it.each([
+    ['charges the text of a resumed run without reported usage', [], false, ['after']],
+    ['skips the hidden text of a resumed chain', [], true, ['last']],
+    [
+      'charges no estimate when the provider reported usage',
+      [{ input_tokens: 10, output_tokens: 5 }],
+      false,
+      null,
+    ],
+  ])('%s', async (_case, collectedUsage, hidden, counted) => {
+    jest.clearAllMocks();
+    const { Tokenizer } = require('@librechat/api');
+    await Tokenizer.initEncoding('o200k_base');
+    const { spendTokens } = require('~/models');
+    const streamId = `conversation-resume-estimate-${hidden}-${collectedUsage.length}`;
+    const job = await GenerationJobManager.createJob(streamId, 'user-123', streamId);
+    const text = (value) => ({ type: ContentTypes.TEXT, text: value });
+    const contentParts = [];
+    mockCreateRun.mockImplementationOnce(async () => ({
+      Graph: null,
+      resume: jest.fn(async () => {
+        contentParts.push(text('after'), ...(hidden ? [text('last')] : []));
+      }),
+      processStream: jest.fn().mockResolvedValue(),
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    }));
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
+        config: { endpoints: { [EModelEndpoint.agents]: {} } },
+        ...asTurn({ streamId }),
+      },
+      res: {},
+      agent: {
+        id: 'agent-123',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+        hide_sequential_outputs: hidden,
+      },
+      contentParts,
+      collectedUsage,
+      artifactPromises: [],
+      jobCreatedAt: job.createdAt,
+    });
+    client.conversationId = streamId;
+    client.responseMessageId = `response-${streamId}`;
+
+    await client.resumeCompletion({
+      resumeValue: { decisions: [] },
+      seedContent: [text('before')],
+      streamId,
+      checkpointNamespace: 'resume-estimate',
+    });
+
+    if (counted == null) {
+      expect(spendTokens).not.toHaveBeenCalled();
+      return;
+    }
+    expect(spendTokens).toHaveBeenCalledTimes(1);
+    expect(spendTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ user: 'user-123', model: 'gpt-4', context: 'message' }),
+      {
+        promptTokens: undefined,
+        completionTokens: jest
+          .requireActual('@librechat/api')
+          .countFormattedMessageTokens(
+            { role: 'assistant', content: counted.map(text) },
+            'o200k_base',
+          ),
+      },
+    );
+  });
+
   it('publishes the inherited context meta before a fresh run streams', async () => {
     const streamId = 'conversation-context-meta-stream-seed';
     const job = await GenerationJobManager.createJob(streamId, 'user-123', streamId);
@@ -3192,6 +3268,10 @@ describe('AgentClient - startup telemetry', () => {
       });
       expect(run.resume).toHaveBeenCalledTimes(1);
       expect(processMemory).not.toHaveBeenCalled();
+      const rebuilt = mockCreateRun.mock.calls.at(-1)[0];
+      /** `createRun` builds the approval hooks itself then, for this conversation. */
+      expect(rebuilt.resolvedToolApprovalHooks).toBeUndefined();
+      expect(rebuilt).toMatchObject({ user: { id: 'user-123' }, conversationId: 'memory-resume' });
     });
   });
 
@@ -5069,6 +5149,55 @@ describe('AgentClient - titleConvo', () => {
       ).rejects.toThrow('Run not initialized');
     });
 
+    it('titles a remote agent’s chat from the message, without a model or a run', async () => {
+      const card = 'https://agent.example/card.json';
+      client.run = null;
+      client.options.agent.sdk_runtime = { id: 'travel', protocolVersion: 1 };
+      client.options.req.config.endpoints.agents = { sdkRuntimes: { travel: { a2a: { card } } } };
+      const abortController = new AbortController();
+      const title = client.titleConvo({ text: 'Book  me a train', abortController });
+      await expect(title).resolves.toBe('Book me a train');
+      expect(mockRun.generateTitle).not.toHaveBeenCalled();
+      expect(client.isUnbilled()).toBe(true);
+      expect(client.buildActivityLabelWiring('stream', abortController.signal)).toBeUndefined();
+      expect(client.buildActivityPhaseWiring('stream', abortController.signal)).toBeUndefined();
+      expect(client.buildReasoningLabelWiring('stream', abortController.signal)).toBeUndefined();
+      delete client.options.agent.sdk_runtime;
+      expect(client.isUnbilled()).toBe(false);
+    });
+
+    it('titles a chat in the region the agent uses on its own Bedrock endpoint', async () => {
+      const env = {
+        BEDROCK_AWS_ACCESS_KEY_ID: 'test-key-id',
+        BEDROCK_AWS_SECRET_ACCESS_KEY: 'test-secret',
+        BEDROCK_AWS_DEFAULT_REGION: 'us-east-1',
+      };
+      const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+      Object.assign(process.env, env);
+      mockAgent.endpoint = EModelEndpoint.bedrock;
+      mockAgent.provider = Providers.BEDROCK;
+      mockAgent.model_parameters = { model: 'amazon.nova-lite-v1:0', region: 'eu-west-1' };
+      mockReq.config.endpoints = { [EModelEndpoint.bedrock]: {} };
+
+      try {
+        await client.titleConvo({ text: 'Test', abortController: new AbortController() });
+      } finally {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) {
+            delete process.env[key];
+          } else {
+            process.env[key] = value;
+          }
+        }
+      }
+
+      expect(mockRun.generateTitle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientOptions: expect.objectContaining({ region: 'eu-west-1' }),
+        }),
+      );
+    });
+
     it('waits for the run in immediate mode instead of throwing', async () => {
       client.run = null;
       const abortController = new AbortController();
@@ -5369,30 +5498,28 @@ describe('AgentClient - titleConvo', () => {
         transactions: {
           enabled: true,
         },
-        messageId: 'response-123',
         endpointTokenConfig: undefined,
         crossEndpoint: true,
       });
     });
 
     it('should forward the title endpoint token config with crossEndpoint: true when titleEndpoint is freeOfCharge', async () => {
-      mockReq.config = {
-        endpoints: {
-          [EModelEndpoint.openAI]: {
-            titleEndpoint: 'FreeTitles',
-            titleModel: 'llama3-small',
-          },
-          [EModelEndpoint.custom]: [
-            {
-              name: 'FreeTitles',
-              apiKey: 'ollama',
-              baseURL: 'http://localhost:11434/v1',
-              models: { default: ['llama3-small'] },
-              freeOfCharge: true,
-            },
-          ],
+      const endpoints = {
+        [EModelEndpoint.openAI]: {
+          titleEndpoint: 'FreeTitles',
+          titleModel: 'llama3-small',
         },
+        [EModelEndpoint.custom]: [
+          {
+            name: 'FreeTitles',
+            apiKey: 'ollama',
+            baseURL: 'http://localhost:11434/v1',
+            models: { default: ['llama3-small'] },
+            freeOfCharge: true,
+          },
+        ],
       };
+      mockReq.config = { config: { endpoints }, endpoints };
 
       const text = 'Test conversation text';
       const abortController = new AbortController();
@@ -5475,7 +5602,7 @@ describe('AgentClient - titleConvo', () => {
       expect(result).toBeUndefined();
       expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(privateValue);
       expect(errorSpy).toHaveBeenCalledWith(
-        '[api/server/controllers/agents/client.js #titleConvo] Error',
+        '[generateRunTitle] Error',
         expect.objectContaining({ type: 'Error' }),
       );
       errorSpy.mockRestore();
@@ -11497,6 +11624,30 @@ describe('AgentClient - titleConvo', () => {
       );
     });
 
+    it('still reads stored memories when the memory endpoint is refused, and passes other failures on', async () => {
+      const { ErrorTypes } = require('librechat-data-provider');
+      mockCheckAccess.mockResolvedValue(true);
+      mockCreateMemoryProcessor.mockClear();
+      mockGetFormattedMemories.mockResolvedValue({
+        withKeys: '',
+        withoutKeys: 'tea: yes',
+        totalTokens: 3,
+      });
+      client = new AgentClient(mockOptions);
+      client.conversationId = 'convo-123';
+      client.responseMessageId = 'response-123';
+
+      mockInitializeAgent.mockRejectedValueOnce(
+        new Error(JSON.stringify({ type: ErrorTypes.ENDPOINT_ADDRESS_BLOCKED })),
+      );
+      await expect(client.useMemory()).resolves.toMatchObject({ withoutKeys: 'tea: yes' });
+      expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
+      expect(client.processMemory).toBeUndefined();
+
+      mockInitializeAgent.mockRejectedValueOnce(new Error('other'));
+      await expect(client.useMemory()).rejects.toThrow('other');
+    });
+
     it('passes the shared linked-instructions resolver, without recording usage, so a linked memory agent still resolves its instructions', async () => {
       mockCheckAccess.mockResolvedValue(true);
       mockInitializeAgent.mockResolvedValue({
@@ -11875,10 +12026,7 @@ describe('AgentClient - titleConvo', () => {
       expect(mockInitializeAgent).not.toHaveBeenCalled();
       expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
       expect(client.processMemory).toBeUndefined();
-      expect(errorSpy).toHaveBeenCalledWith(
-        '[api/server/controllers/agents/client.js #useMemory] Error loading memories',
-        { type: 'Error' },
-      );
+      expect(errorSpy).toHaveBeenCalledWith('[memory] Error loading memories', { type: 'Error' });
       expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('DB connection failed');
       errorSpy.mockRestore();
     });

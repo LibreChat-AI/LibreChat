@@ -66,7 +66,7 @@ export default function SkillFileEditor({ skillId, nodeId, fileName }: SkillFile
   if (isLoading) {
     return (
       <div className="bg-presentation flex h-full items-center justify-center">
-        <Spinner className="text-text-tertiary" />
+        <Spinner className="text-text-tertiary" aria-label={localize('com_ui_loading')} />
       </div>
     );
   }

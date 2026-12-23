@@ -51,6 +51,8 @@ export interface Setup {
   replicated?: boolean;
   /** Run events and state in Redis, as behind more than one server, and not in memory. */
   redis?: boolean;
+  /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
+  stable?: boolean;
   /** How long a run waits for an approval. */
   approvalSeconds?: number;
   /**
@@ -79,6 +81,8 @@ export interface Setup {
   root?: string;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
   code?: boolean;
+  /** An approval hook asks about `echo_mcp_plain`, and notes in this file whom it was built for. */
+  hook?: string;
   /** Chats without a saved agent look into their files, in a stand-in (`search.mts`). */
   search?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */

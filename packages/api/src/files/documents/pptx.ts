@@ -16,6 +16,12 @@ const PPTX_MAX_SLIDES = 500;
 const PRESENTATION = 'ppt/presentation.xml';
 const RELATIONSHIPS = 'ppt/_rels/presentation.xml.rels';
 
+/** DrawingML, which holds the text of a slide, in its transitional and strict forms. */
+const DRAWINGML = new Set([
+  'http://schemas.openxmlformats.org/drawingml/2006/main',
+  'http://purl.oclc.org/ooxml/drawingml/main',
+]);
+
 export interface PptxSlide {
   number: number;
   title: string;
@@ -140,7 +146,7 @@ const XML_MAX_FAULTS = 100;
 interface XmlEvents {
   /** `depth` counts the elements around this one, so the root has 0. */
   open: (name: string, attributes: Record<string, string>, depth: number) => void;
-  close?: (name: string) => void;
+  close?: (name: string, depth: number) => void;
   text?: (value: string) => void;
 }
 
@@ -158,7 +164,7 @@ function readXml(xml: string, { open, close, text }: XmlEvents): void {
   parser.on('opentag', ({ name, attributes }) => open(name, attributes, depth++));
   parser.on('closetag', ({ name }) => {
     depth--;
-    close?.(name);
+    close?.(name, depth);
   });
   if (text) {
     parser.on('text', text);
@@ -167,28 +173,75 @@ function readXml(xml: string, { open, close, text }: XmlEvents): void {
   parser.write(xml).close();
 }
 
+interface DrawingEvents {
+  /** `element` is the local name of a DrawingML element, undefined for any other. */
+  open: (element?: string) => void;
+  close: (element?: string) => void;
+  text: (value: string) => void;
+}
+
 /**
- * Pull the visible text out of a slide XML. PPTX text lives in `<a:t>`
- * elements, grouped by `<a:p>` (paragraph). We keep paragraph boundaries so
+ * `readXml` that names DrawingML elements under whichever prefix the part binds to them, `a`
+ * being only the usual one. The bindings in scope are kept here: the namespace mode of the
+ * parser looks a prefix up through every open element, which is quadratic on a nested part.
+ */
+function readDrawing(xml: string, { open, close, text }: DrawingEvents): void {
+  const bound = new Map<string, string | undefined>();
+  /** The bindings each open element replaced, by its depth. */
+  const replaced: Array<Array<[string, string | undefined]> | undefined> = [];
+  const drawing = (name: string): string | undefined => {
+    const colon = name.indexOf(':');
+    const uri = bound.get(name.slice(0, Math.max(colon, 0)));
+    /* A part that declares no namespace for `a` still means DrawingML by it. */
+    const known = uri === undefined ? name.startsWith('a:') : DRAWINGML.has(uri);
+    return known ? name.slice(colon + 1) : undefined;
+  };
+  readXml(xml, {
+    open: (name, attributes, depth) => {
+      let previous: Array<[string, string | undefined]> | undefined;
+      for (const key in attributes) {
+        if (key === 'xmlns' || key.startsWith('xmlns:')) {
+          const prefix = key.slice('xmlns:'.length);
+          (previous ??= []).push([prefix, bound.get(prefix)]);
+          bound.set(prefix, attributes[key]);
+        }
+      }
+      replaced[depth] = previous;
+      open(drawing(name));
+    },
+    close: (name, depth) => {
+      const element = drawing(name);
+      for (const [prefix, uri] of replaced[depth] ?? []) {
+        bound.set(prefix, uri);
+      }
+      close(element);
+    },
+    text,
+  });
+}
+
+/**
+ * Pull the visible text out of a slide XML. PPTX text lives in DrawingML `t`
+ * elements, grouped by `p` (paragraph). We keep paragraph boundaries so
  * the rendered slide preserves bullet/line structure, and a soft line break
- * (`<a:br>`) inside a paragraph as a newline.
+ * (`br`) inside a paragraph as a newline.
  */
 function extractSlideText(xml: string): { title: string; body: string[] } {
   const paragraphs: string[] = [];
   let runs: string[] | undefined;
   let inText = false;
-  readXml(xml, {
-    open: (name) => {
-      if (name === 'a:p') {
+  readDrawing(xml, {
+    open: (element) => {
+      if (element === 'p') {
         runs = [];
-      } else if (name === 'a:br') {
+      } else if (element === 'br') {
         runs?.push('\n');
       }
-      inText = name === 'a:t';
+      inText = element === 't';
     },
-    close: (name) => {
+    close: (element) => {
       inText = false;
-      if (name !== 'a:p') {
+      if (element !== 'p') {
         return;
       }
       const text = runs?.join('').trim();

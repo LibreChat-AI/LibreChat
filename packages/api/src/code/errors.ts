@@ -29,6 +29,11 @@ export class CodeWorkspaceSelectionError extends Error {
   }
 }
 
+/** The failure a chat shows as "this code environment is not available", without the address. */
+export function createRefusedCodeEnvironmentError(): Error {
+  return new Error(JSON.stringify({ type: ErrorTypes.CODE_ENVIRONMENT_REFUSED }));
+}
+
 interface CodeWorkspaceErrorLike {
   code?: string;
   reason?: string;

@@ -171,7 +171,7 @@ describe('Startup readiness wiring', () => {
   it('starts code-environment lifecycle reconciliation only after Mongo connects', () => {
     const connectIndex = source.indexOf('await connectDb();');
     const reconcileIndex = source.indexOf(
-      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
     );
     const listenIndex = source.indexOf('const server = app.listen');
 
@@ -179,7 +179,9 @@ describe('Startup readiness wiring', () => {
     expect(reconcileIndex).toBeGreaterThan(connectIndex);
     expect(listenIndex).toBeGreaterThan(reconcileIndex);
     expect(
-      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose, idleCeilingMs \}\);/g),
+      source.match(
+        /startCodeEnvironmentLifecycleReconciler\(\{ mongoose, getAppConfig, idleCeilingMs \}\);/g,
+      ),
     ).toHaveLength(1);
   });
 
@@ -189,7 +191,7 @@ describe('Startup readiness wiring', () => {
       'const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;',
     );
     const reconcileIndex = source.indexOf(
-      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
     );
     const triggerStart = source.indexOf('await initializeAgentTriggerService({');
 

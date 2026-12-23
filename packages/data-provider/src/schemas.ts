@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
 import type { StoredContentPart } from './types/content';
-import type { AgentSubagentGraph } from './types/agents';
 import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
 import type { TFile } from './types/files';
@@ -482,6 +482,8 @@ export const defaultAgentFormValues = {
   instructions: '',
   model: '',
   model_parameters: {},
+  /** A remote agent or SDK runtime to run on. `null` runs the model above. */
+  sdk_runtime: null as SdkRuntimeBinding | null,
   tools: [],
   tool_options: {},
   provider: {},
@@ -1214,6 +1216,10 @@ export const tMessageSchema = z.object({
         .array(agentFadingTierSchema.extend({ agentId: z.string().min(1) }))
         .optional()
         .describe('Latched context-fading tiers keyed by agent ID, stored as entries'),
+      a2a: z
+        .object({ runtimeId: z.string(), contextId: z.string() })
+        .optional()
+        .describe("Ties the conversation to a remote A2A agent's memory of it; server-side only"),
     })
     .optional(),
   /**

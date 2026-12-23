@@ -4,14 +4,14 @@ import { changeLanguageSafely, initializeI18n } from '~/locales/i18n';
 import { render, screen } from 'test/layout-test-utils';
 import ProviderKeyRow from '../ProviderKeyRow';
 
-const mockExpiry = '2026-08-11T12:00:00.000Z';
+const mockExpiry = '2999-08-11T12:00:00.000Z';
+let mockSaved: string | null | undefined;
 
 jest.mock('~/hooks', () => ({
   useClockFormat: () => true,
   useLocalize: jest.requireActual('~/hooks/useLocalize').default,
   useUserKey: () => ({
-    getExpiry: () => mockExpiry,
-    checkExpiry: () => true,
+    savedExpiry: mockSaved,
   }),
 }));
 
@@ -22,8 +22,24 @@ describe('ProviderKeyRow', () => {
     await initializeI18n();
   });
 
+  beforeEach(() => {
+    mockSaved = mockExpiry;
+  });
+
   afterEach(async () => {
     await changeLanguageSafely('en');
+  });
+
+  it.each([
+    ['none is saved', null, true],
+    ['it is still loading', undefined, false],
+  ])('offers to set a key when %s', (_state, saved, missing) => {
+    mockSaved = saved;
+    render(<ProviderKeyRow endpoint="openAI" endpointsConfig={{} as TEndpointsConfig} />);
+
+    expect(screen.queryByText(/current key/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('No key set') != null).toBe(missing);
+    expect(screen.getByRole('button', { name: 'Set API Key' })).toBeInTheDocument();
   });
 
   it('interpolates a finite key expiry without leaving a placeholder', () => {

@@ -353,10 +353,10 @@ const refreshController = async (req, res) => {
 
         if (error || !user) {
           logger.warn(
-            `[refreshController] Redirecting to /login: error=${error ?? 'null'}, user=${user ? 'exists' : 'null'}`,
+            `[refreshController] Refusing the refresh: error=${error ?? 'null'}, user=${user ? 'exists' : 'null'}`,
           );
           clearSessionHintCookie(res);
-          return res.status(401).redirect('/login');
+          return res.status(401).send('Unauthorized');
         }
 
         if (user._id.toString() !== refreshUser._id.toString()) {
@@ -368,14 +368,14 @@ const refreshController = async (req, res) => {
             },
           );
           clearSessionHintCookie(res);
-          return res.status(401).redirect('/login');
+          return res.status(401).send('Unauthorized');
         }
 
         if (
           !(await confirmOpenIdEmailBinding(refreshResult, claims.sub, openidIssuer, updateUser))
         ) {
           clearSessionHintCookie(res);
-          return res.status(401).redirect('/login');
+          return res.status(401).send('Unauthorized');
         }
 
         // Handle migration: update user with openidId if found by email without openidId

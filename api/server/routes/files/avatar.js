@@ -4,6 +4,8 @@ const { logger } = require('@librechat/data-schemas');
 const {
   inspectContent,
   toClientImageURL,
+  removeStagedUpload,
+  deleteReplacedAvatar,
   extractFileContent,
   hasActiveFileFieldPolicy,
   contentFilterBlockResponse,
@@ -58,6 +60,16 @@ router.post('/', async (req, res) => {
       tenantId: req.user.tenantId,
     });
 
+    await deleteReplacedAvatar({
+      previous: req.user.avatar,
+      /** Only a manual upload is saved to the account here. */
+      next: manual === 'true' && url,
+      user: { id: userId, tenantId: req.user.tenantId },
+      config: appConfig,
+      strategy: fileStrategy,
+      getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+    });
+
     res.json({ url: toClientImageURL(url, process.env) });
   } catch (error) {
     const message = 'An error occurred while uploading the profile picture';
@@ -65,7 +77,7 @@ router.post('/', async (req, res) => {
     res.status(500).json({ message });
   } finally {
     try {
-      await fs.unlink(req.file.path);
+      await removeStagedUpload(req.file.path);
       logger.debug('[/files/images/avatar] Temp. image upload file deleted');
     } catch {
       logger.debug('[/files/images/avatar] Temp. image upload file already deleted');

@@ -52,6 +52,11 @@ import {
   extractResponseInputFileContent,
 } from '../responses/service';
 import {
+  UNTITLED_RESPONSE,
+  bindStoredClientResults,
+  loadForegroundResponseHistory,
+} from '../responses/foreground';
+import {
   emitResponseCreated,
   createResponseTracker,
   emitResponseInProgress,
@@ -65,7 +70,6 @@ import {
   handleResponseReasoningFailure,
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
-import { bindStoredClientResults, loadForegroundResponseHistory } from '../responses/foreground';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
@@ -75,6 +79,7 @@ import { getMessageFilterPii, createApiModelCallbacks } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
+import { resolveA2ARequestTurn, toA2ARequestMessages } from '../a2a';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
@@ -91,6 +96,7 @@ import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getTransactionsConfig } from '~/app/config';
+import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { applyContextToAgent } from '../context';
 import { setUpRemoteAgentRun } from './setup';
@@ -454,6 +460,7 @@ export async function runRemoteResponse(
             request.previous_response_id == null
               ? undefined
               : { conversationId, rejectSubagentThread: true },
+          startedAt: responseRuntime.acceptedAt ?? receivedAt,
           logPrefix: LOG_PREFIX,
         },
         services,
@@ -490,6 +497,10 @@ export async function runRemoteResponse(
             { getMessages: deps.db.getMessages },
           )
         : [];
+      const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, {
+        instructions: request.instructions,
+        messages: [...toA2ARequestMessages(previousMessages), ...inputMessages],
+      });
       const submitted = bindStoredClientResults(inputMessages, previousMessages, previousMessageId);
       const inputChain = responseRuntime.inputChain(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
@@ -563,7 +574,8 @@ export async function runRemoteResponse(
       });
 
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
-      const earlierSkills = await services.primeSkills({
+      const primedSkills = await services.primeSkills({
+        ...collectTurnSkills(primaryConfig),
         payload: previousMessages,
         signal: execution.signal,
         accessibleSkillIds,
@@ -574,7 +586,7 @@ export async function runRemoteResponse(
       });
       const initialSessions = helpers.buildInitialToolSessions({
         agents: runAgents,
-        skillSessions: earlierSkills.initialSessions,
+        skillSessions: primedSkills.initialSessions,
       });
 
       const mcpManager = deps.getMCPManager();
@@ -636,7 +648,7 @@ export async function runRemoteResponse(
           modelBoundAgents,
           previousMessages,
           submitted,
-          skills: earlierSkills.skills,
+          skills: primedSkills.skills,
           input: request.input,
           chain: inputChain.messages,
           store: request.store,
@@ -702,16 +714,33 @@ export async function runRemoteResponse(
         parentMessageId,
         fileWrites: artifactPromises,
       };
+      const resolveTitle = (candidate: string) =>
+        helpers.resolveConversationTitle({
+          filters: appConfig?.filters,
+          candidate,
+          fallback: SAFE_CONVERSATION_TITLE,
+        });
+      /** Only the turn that starts a conversation names it. A resumed run's was named when it
+       *  paused. */
+      const starts = request.previous_response_id == null && turn.hooks.resume == null;
+      const title = starts
+        ? services.prepareTitle?.({
+            responseId,
+            conversationId,
+            parentMessageId,
+            agent: primaryConfig,
+            messages: inputMessages,
+            fallback: resolveTitle(agent.name || UNTITLED_RESPONSE),
+          })
+        : undefined;
       const turnStorage: Parameters<typeof turn.stage>[1] = {
         saveConvo: deps.db.saveConvo,
         saveMessage: deps.db.saveMessage,
         announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
-        resolveTitle: (_request, candidate) =>
-          helpers.resolveConversationTitle({
-            filters: appConfig?.filters,
-            candidate,
-            fallback: SAFE_CONVERSATION_TITLE,
-          }),
+        resolveTitle: (_request, candidate) => {
+          if (!starts) return null;
+          return title ? SAFE_CONVERSATION_TITLE : resolveTitle(candidate);
+        },
         traceFields: helpers.getLangfuseTraceMessageFields,
       };
       turn.open(
@@ -720,7 +749,11 @@ export async function runRemoteResponse(
           clientToolNames: clientTools.clientToolNames,
           mcpServerNames: aggregator?.mcpServerNames,
         },
-        turnStorage,
+        {
+          ...turnStorage,
+          /** A stopped run generates no title, so its conversation gets the agent's name. */
+          resolveTitle: (_request, candidate) => (starts ? resolveTitle(candidate) : null),
+        },
       );
 
       const collectedUsage: UsageMetadata[] = [];
@@ -826,6 +859,7 @@ export async function runRemoteResponse(
             collectedUsage,
             options: {
               ...(await responseRuntime.graphOptions(runAgents)),
+              a2aTurn,
               messages: responseRuntime.graphMessages(formattedMessages),
               clientToolNames: clientTools.clientToolNames,
             },
@@ -856,6 +890,7 @@ export async function runRemoteResponse(
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
             transport,
+            onStored: (stored) => title?.start(run, stored),
           },
           turnStorage,
         );

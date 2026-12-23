@@ -342,6 +342,26 @@ describe('getAvailableEndpointsConfig', () => {
     expect(Object.keys(result ?? {})).toEqual(['Anthropic', 'Google']);
   });
 
+  it('marks an endpoint whose stored address is refused, and offers it still', async () => {
+    const req = {
+      config: {
+        config: {},
+        endpoints: {
+          [EModelEndpoint.custom]: [
+            { name: 'Anthropic', apiKey: 'k', baseURL: 'http://10.2.2.2/v1' },
+            { name: 'Google', apiKey: 'k', baseURL: 'https://8.8.8.8/v1' },
+          ],
+        },
+      },
+    } as unknown as ServerRequest;
+    const result = await getAvailableEndpointsConfig(req, {
+      getEndpointsConfig,
+      loadConfigModels: jest.fn(),
+    });
+    expect(result?.Anthropic).toMatchObject({ addressBlocked: true });
+    expect(result?.Google).not.toHaveProperty('addressBlocked');
+  });
+
   it('never resolves models when no endpoint filters', async () => {
     const loadConfigModels = jest.fn(async () => ({ Anthropic: [], Google: [] }));
     const result = await getAvailableEndpointsConfig(request(), {

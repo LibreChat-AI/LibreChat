@@ -1,9 +1,11 @@
 import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
+import type { Response } from 'express';
 import type { UserGenerationControl } from '../user/generations';
 import type { UserDocumentId } from './verification';
 import { stopUserGenerations } from '../user/generations';
+import { redirectToAuthFailure } from '../oauth/callback';
 
 export class BanLogStore extends Keyv {
   override async delete(key: string | string[]): Promise<boolean> {
@@ -179,4 +181,45 @@ export async function persistViolationBan(
       logger.warn('[BAN] Could not stop all generations for the banned account');
     });
   }
+}
+
+/**
+ * Runs the ban middleware outside a middleware chain and throws the error it hands to `next`.
+ * The middleware defaults `next` to a no-op, so a bare call would read a check that could not
+ * complete as a user without a ban. Callers still read `req.banned` and `res.headersSent`.
+ */
+export async function runBanCheck<Req, Res>(
+  check: (req: Req, res: Res, next: (error?: unknown) => void) => Promise<unknown>,
+  req: Req,
+  res: Res,
+): Promise<void> {
+  let failure: unknown;
+  await check(req, res, (error) => {
+    failure = error;
+  });
+  if (failure) {
+    throw failure;
+  }
+}
+
+/**
+ * Ban gate for a sign-in callback. Returns whether the sign-in may continue: `check` has already
+ * answered a banned user, and a check that cannot complete goes to the login error page.
+ */
+export async function passSignInBanCheck<Req extends { banned?: boolean }, Res extends Response>(
+  check: (req: Req, res: Res, next: (error?: unknown) => void) => Promise<unknown>,
+  req: Req,
+  res: Res,
+  clientDomain?: string,
+): Promise<boolean> {
+  try {
+    await runBanCheck(check, req, res);
+  } catch (error) {
+    logger.error('[passSignInBanCheck] Ban check failed to complete', error);
+    if (!res.headersSent) {
+      redirectToAuthFailure(res, { clientDomain, authFailedError: ErrorTypes.AUTH_FAILED });
+    }
+    return false;
+  }
+  return !req.banned;
 }

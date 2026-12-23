@@ -30,7 +30,7 @@ jest.mock('~/endpoints/models', () => ({
 
 jest.mock('~/cache', () => ({
   standardCache: jest.fn(() => ({ get: jest.fn().mockResolvedValue(null) })),
-  tokenConfigCache: jest.fn(() => ({ get: jest.fn().mockResolvedValue(null) })),
+  tokenConfigCache: jest.fn(() => ({ get: jest.fn().mockResolvedValue(null), set: jest.fn() })),
 }));
 
 jest.mock('~/utils', () => ({
@@ -398,6 +398,34 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     fetchModels.mockReset().mockResolvedValue([]);
   });
 
+  it('remembers a failed fetch, and uses the config a later success stores', async () => {
+    const { tokenConfigCache } = jest.requireMock('~/cache');
+    const entries = new Map<string, unknown>();
+    tokenConfigCache.mockReturnValue({
+      get: async (key: string) => entries.get(key),
+      set: async (key: string, value: unknown) => entries.set(key, value),
+    });
+    const { signal } = new AbortController();
+    const params = () => ({ ...createTokenConfigParams({}), signal });
+
+    await initializeCustom(params());
+    await initializeCustom(params());
+
+    expect(fetchModels).toHaveBeenCalledTimes(1);
+    expect(fetchModels).toHaveBeenCalledWith(expect.objectContaining({ signal }));
+
+    const config = { 'gpt-4': { prompt: 1, completion: 2, context: 1000 } };
+    entries.set(fetchModels.mock.calls[0][0].tokenKey, config);
+
+    await expect(initializeCustom(params())).resolves.toMatchObject({
+      endpointTokenConfig: config,
+    });
+    tokenConfigCache.mockImplementation(() => ({
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn(),
+    }));
+  });
+
   it('forwards the native provider to token-config discovery', async () => {
     await initializeCustom(
       createTokenConfigParams({
@@ -597,18 +625,20 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   });
 
   it('sets wildcard zero rates without context when freeOfCharge is true', async () => {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'LocalOllama',
       apiKey: 'ollama',
       baseURL: 'http://localhost:11434/v1',
       models: { default: ['llama3'] },
       freeOfCharge: true,
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
 
     const params: BaseInitializeParams = {
       req: {
         user: { id: 'user-1', email: 'user@example.com' },
         body: {},
-        config: {},
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'LocalOllama',
       model_parameters: { model: 'llama3' },
@@ -639,7 +669,8 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   });
 
   it('preserves static tokenConfig context limits while zeroing rates when freeOfCharge is true', async () => {
-    mockGetCustomEndpointConfig.mockReturnValue({
+    const local = {
+      name: 'openrouter',
       apiKey: 'ollama',
       baseURL: 'http://localhost:11434/v1',
       models: { fetch: true },
@@ -647,13 +678,14 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       tokenConfig: {
         'llama3-custom': { prompt: 1, completion: 2, context: 131072 },
       },
-    });
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
 
     const params: BaseInitializeParams = {
       req: {
         user: { id: 'user-1', email: 'user@example.com' },
         body: {},
-        config: {},
+        config: { config: { endpoints: { custom: [local] } } },
       } as unknown as BaseInitializeParams['req'],
       endpoint: 'openrouter',
       model_parameters: { model: 'llama3-custom' },

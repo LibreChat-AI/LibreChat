@@ -3,7 +3,11 @@ import crypto from 'node:crypto';
 import { createReadStream } from 'fs';
 import { readFile, stat } from 'fs/promises';
 import type { Response } from 'express';
-import { UnsupportedProviderAudioError, UnsupportedTextEncodingError } from '~/files/upload/errors';
+import {
+  CodeUploadsNotConfiguredError,
+  UnsupportedProviderAudioError,
+  UnsupportedTextEncodingError,
+} from '~/files/upload/errors';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
 const USER_FACING_UPLOAD_ERRORS = [
@@ -111,7 +115,7 @@ export function appendLeafSuffix(leaf: string, suffix: string, maxBytes: number)
  * without exposing provider, filesystem, filename, or submitted-content details.
  */
 export function resolveUploadErrorMessage(
-  error: { message?: string } | null | undefined,
+  error: { message?: string; cause?: unknown } | null | undefined,
   defaultMessage = 'Error processing file',
   redactDetails = false,
 ): string {
@@ -121,6 +125,13 @@ export function resolveUploadErrorMessage(
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;
+  }
+  /* The Code API adapter wraps this one; its own message names server settings for the log. */
+  if (
+    error instanceof CodeUploadsNotConfiguredError ||
+    error?.cause instanceof CodeUploadsNotConfiguredError
+  ) {
+    return 'com_error_files_code_not_configured';
   }
   const errorMessage = error?.message;
   if (!errorMessage) {

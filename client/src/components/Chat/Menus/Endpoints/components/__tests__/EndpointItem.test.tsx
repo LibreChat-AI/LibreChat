@@ -69,6 +69,16 @@ describe('EndpointItem', () => {
     expect(mockHandleSelectEndpoint).not.toHaveBeenCalled();
   });
 
+  it('explains an endpoint whose address the server refuses, and does not select it', () => {
+    render(<EndpointItem endpoint={{ ...customEndpoint, isBlocked: true }} endpointIndex={0} />);
+
+    const row = screen.getByRole('button', { name: /Custom/ });
+    expect(row).toHaveTextContent('com_error_endpoint_address_blocked');
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(row);
+    expect(mockHandleSelectEndpoint).not.toHaveBeenCalled();
+  });
+
   it('keeps non-agent endpoints without models selectable', () => {
     render(<EndpointItem endpoint={customEndpoint} endpointIndex={0} />);
 

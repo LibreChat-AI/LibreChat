@@ -116,7 +116,7 @@ describe('Experimental server configuration', () => {
   it('starts code-environment lifecycle reconciliation after Mongo connects in each worker', () => {
     const connectIndex = source.indexOf('await connectDb();');
     const reconcileIndex = source.indexOf(
-      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
     );
     const listenIndex = source.indexOf('const server = app.listen');
 
@@ -124,7 +124,9 @@ describe('Experimental server configuration', () => {
     expect(reconcileIndex).toBeGreaterThan(connectIndex);
     expect(listenIndex).toBeGreaterThan(reconcileIndex);
     expect(
-      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose, idleCeilingMs \}\);/g),
+      source.match(
+        /startCodeEnvironmentLifecycleReconciler\(\{ mongoose, getAppConfig, idleCeilingMs \}\);/g,
+      ),
     ).toHaveLength(1);
   });
 
@@ -134,7 +136,7 @@ describe('Experimental server configuration', () => {
       'const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;',
     );
     const reconcileIndex = source.indexOf(
-      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
     );
     const sweepIndex = source.indexOf('initializeScheduleErasureSweep({ idleCeilingMs });');
 

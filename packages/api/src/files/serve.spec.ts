@@ -1,7 +1,9 @@
 import express from 'express';
 import request from 'supertest';
-import { Readable } from 'stream';
+import { createReadStream } from 'fs';
+import { PassThrough, Readable } from 'stream';
 import { FileSources } from 'librechat-data-provider';
+import type { Request, Response } from 'express';
 import type { FileResponderDeps, ResponderFile, ServeFileOptions } from './serve';
 import { createFileResponder } from './serve';
 
@@ -33,7 +35,7 @@ function app(
 }
 
 describe('createFileResponder', () => {
-  it('streams a safe type inline from the stored name, marked to be revalidated', async () => {
+  it('streams a safe type inline, marked to be revalidated', async () => {
     const getDownloadStream = jest.fn(async () => Readable.from(['abc']));
     const res = await request(app({}, { disposition: 'inline' }, { getDownloadStream })).get('/');
 
@@ -44,7 +46,16 @@ describe('createFileResponder', () => {
       'content-disposition': 'inline; filename="photo.png"',
       'x-content-type-options': 'nosniff',
     });
-    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/user/photo.png');
+  });
+
+  it('asks Firebase storage for the whole stored download URL', async () => {
+    const getDownloadStream = jest.fn(async () => Readable.from(['abc']));
+    const filepath =
+      'https://firebasestorage.googleapis.com/v0/b/app/o/images%2Fuser%2Fphoto.png?alt=media&token=t';
+    const served = { source: FileSources.firebase, filepath };
+    await request(app(served, { disposition: 'inline' }, { getDownloadStream })).get('/');
+
+    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), filepath);
   });
 
   it.each(['text/html', 'image/svg+xml', undefined])('never opens %s inline', async (type) => {
@@ -91,5 +102,22 @@ describe('createFileResponder', () => {
 
   it('answers 501 for storage that cannot be read', async () => {
     expect((await request(app({}, { disposition: 'inline' }, {})).get('/')).status).toBe(501);
+  });
+
+  it('keeps the process up when the client leaves before a missing file opens', async () => {
+    const stream = createReadStream('/nonexistent/librechat-missing.png');
+    const closed = new Promise<void>((resolve) => stream.once('close', () => resolve()));
+    const serve = createFileResponder({
+      cleanFileName: (name) => name,
+      getStrategyFunctions: () => ({ getDownloadStream: async () => stream }),
+      getContentDisposition: (name) => name,
+    });
+    const res = Object.assign(new PassThrough(), { setHeader: jest.fn() });
+    res.once('pipe', () => res.destroy());
+
+    await serve({ headers: {} } as Request, res as object as Response, file, {
+      disposition: 'inline',
+    });
+    await expect(closed).resolves.toBeUndefined();
   });
 });

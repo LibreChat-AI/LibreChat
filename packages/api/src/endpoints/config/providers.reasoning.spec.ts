@@ -10,7 +10,11 @@ jest.mock('../custom/initialize', () => ({
 
 import { providerConfigMap, getProviderConfig } from './providers';
 
-const params = { endpoint: 'OpenRouter', db: {} } as unknown as ProviderInitializeParams;
+const params = {
+  endpoint: 'OpenRouter',
+  req: { config: {} },
+  db: {},
+} as unknown as ProviderInitializeParams;
 
 describe('custom endpoint initializers are wired with the reasoning dependencies', () => {
   beforeEach(() => {

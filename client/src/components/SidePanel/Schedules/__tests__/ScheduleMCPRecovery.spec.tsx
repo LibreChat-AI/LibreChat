@@ -46,7 +46,7 @@ it('explains missing unattended credentials without suggesting interactive recon
   );
 
   expect(screen.getByRole('alert')).toHaveTextContent(
-    'Company Graph (root-agent): com_ui_schedule_mcp_unattended_auth',
+    'Company Graph (root-agent): com_ui_schedule_mcp_background_sign_in',
   );
   expect(screen.queryByRole('button')).not.toBeInTheDocument();
   expect(onOpenAgent).not.toHaveBeenCalled();

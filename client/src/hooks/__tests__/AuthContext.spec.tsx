@@ -14,6 +14,7 @@ import {
   SystemRoles,
   QueryKeys,
   dataService,
+  LocalStorageKeys,
   DEFAULT_CLIENT_LIMITS,
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
@@ -39,6 +40,7 @@ import {
   chatSortAtom,
   resetChatFilterSessionAtom,
 } from '~/components/Conversations/chatFilters';
+import { useCodeApprovalModePreference } from '../Agents/codeApprovalPreference';
 import { mcpConnectResultsAtom, mcpServerInitStatesAtom } from '~/store/mcp';
 import { AuthContextProvider, useAuthContext } from '../AuthContext';
 import { useGetRole as useRoleQuery } from '~/data-provider/roles';
@@ -113,8 +115,12 @@ jest.mock('~/data-provider', () => ({
 
 const authConfig: TAuthConfig = { loginRedirect: '/login', test: true };
 
-/** A failed logout persists a mark that would keep every later provider signed out. */
-afterEach(clearLogoutPending);
+/** A failed logout persists a mark that would keep every later provider signed out, and a sign-in
+ * records its account as the owner of the stored choices. */
+afterEach(() => {
+  clearLogoutPending();
+  localStorage.clear();
+});
 
 function TestConsumer() {
   const ctx = useAuthContext();
@@ -1344,6 +1350,76 @@ describe('AuthContextProvider: read-aloud cache at every session end', () => {
       capturedAuthContext?.completeAuthentication('token-2', { id: 'same' } as never);
     });
     expect(getCachedTTSAudio('departing')).toBeDefined();
+  });
+});
+
+describe('AuthContextProvider: stored choices belong to one account', () => {
+  const setup = `${LocalStorageKeys.LAST_CONVO_SETUP}_0`;
+  const approval = LocalStorageKeys.LAST_CODE_APPROVAL_MODE;
+  const search = `${LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_}new`;
+
+  function Approval() {
+    return <span data-testid="approval">{useCodeApprovalModePreference().get() ?? 'none'}</span>;
+  }
+
+  /** Signs in through the page-load refresh, the way a social or passkey sign-in arrives. That
+   * answer names the account by `_id` only. */
+  const refreshAs = async (_id: string) => {
+    mockRefreshMutate.mockClear();
+    const view = renderProviderLive();
+    const [, options] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onSuccess: (data: unknown) => void },
+    ];
+    await act(async () =>
+      options.onSuccess({ user: { _id, role: 'USER' }, token: `${_id}-token` }),
+    );
+    view.unmount();
+  };
+
+  const seed = () => {
+    localStorage.setItem(setup, JSON.stringify({ promptPrefix: 'Answer in French' }));
+    localStorage.setItem(search, 'true');
+    localStorage.setItem(approval, JSON.stringify('fullAccess'));
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('adopts storage without an owner and keeps it when the same account returns', async () => {
+    seed();
+    await refreshAs('first');
+    await refreshAs('first');
+
+    expect(localStorage.getItem(setup)).not.toBeNull();
+    expect(localStorage.getItem(search)).toBe('true');
+    expect(localStorage.getItem(approval)).not.toBeNull();
+  });
+
+  it('starts a different account with its own choices after a page-load sign-in', async () => {
+    await refreshAs('first');
+    seed();
+    await refreshAs('second');
+
+    expect(localStorage.getItem(setup)).toBeNull();
+    expect(localStorage.getItem(search)).toBeNull();
+    expect(localStorage.getItem(approval)).toBeNull();
+  });
+
+  it('resets a choice already on screen when a different account completes sign-in', async () => {
+    renderProvider();
+    act(() => {
+      capturedAuthContext?.completeAuthentication('token', { id: 'first' } as never);
+    });
+    seed();
+    render(<Approval />);
+    expect(screen.getByTestId('approval')).toHaveTextContent('fullAccess');
+
+    await act(async () => {
+      capturedAuthContext?.completeAuthentication('token', { id: 'second' } as never);
+    });
+
+    expect(screen.getByTestId('approval')).toHaveTextContent('none');
+    expect(localStorage.getItem(setup)).toBeNull();
   });
 });
 

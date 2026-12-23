@@ -1,9 +1,14 @@
 import { Readable } from 'node:stream';
+import { createReadStream } from 'node:fs';
 import { getStorage } from 'firebase/storage';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { FileContext, FileSources, cloudfrontConfigSchema } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { getArchiveFileKeys, createArchiveFileHandlers } from './archive';
+import {
+  getArchiveFileKeys,
+  createArchiveFileHandlers,
+  createArchiveDownloadHandler,
+} from './archive';
 import { parseS3Key } from '~/storage/s3/crud';
 
 const config = {
@@ -404,4 +409,20 @@ it('does not report the whole file missing when an unconfirmed copy delete fails
     cause: error,
   });
   expect(files.delete).not.toHaveBeenCalled();
+});
+
+it('keeps the process up when the client leaves and the archived copy is gone', async () => {
+  const stream = createReadStream('/nonexistent/librechat-missing.bin');
+  const closed = new Promise<void>((resolve) => stream.once('close', () => resolve()));
+  const download = createArchiveDownloadHandler({
+    getStream: async () => stream,
+    getMetadata: () => ({}),
+    getContentDisposition: (filename) => filename,
+    logger: { error: jest.fn() },
+  });
+  const request = { fileAccess: { file: { ...primary, filename: 'result.txt' } } };
+
+  await download(request as never, { destroyed: true } as never, jest.fn());
+
+  await expect(closed).resolves.toBeUndefined();
 });

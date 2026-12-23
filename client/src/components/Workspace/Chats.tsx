@@ -109,6 +109,10 @@ export default function Chats() {
               label={localize('com_ui_search_chats')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              resultCount={
+                suspended || listing.isLoading || listing.isError ? undefined : conversations.length
+              }
+              hasMoreResults={listing.hasNextPage === true}
             />
           </div>
         </div>

@@ -201,7 +201,7 @@ test.describe('detached subagent activity', () => {
       await panel.getByRole('button', { name: 'Close' }).click();
       await openChatHistory(page);
       const conversationRows = page.getByTestId('convo-item');
-      await expect(conversationRows.locator('button[aria-current="page"]')).toBeVisible();
+      await expect(conversationRows.locator('a[aria-current="page"]')).toBeVisible();
       for (const child of children) {
         await expect(conversationRows.filter({ hasText: `Subagent: ${child.id}` })).toHaveCount(0);
       }

@@ -279,6 +279,8 @@ export default function Manage({
                 setConfirm(null);
                 setFilter(event.target.value);
               }}
+              resultCount={links.isLoading || links.isError ? undefined : visible.length}
+              hasMoreResults={links.hasNextPage === true}
             />
           )}
           {links.isLoading && <Loading />}

@@ -7,9 +7,10 @@ const {
   planActionSaveForRequest,
   deleteActionForRequest,
   legacyActionDomainEncode,
-  validateActionOAuthMetadata,
+  checkActionOAuthForRequest,
   ACTION_CREDENTIAL_REFRESH_MESSAGE,
-  buildActionOAuthTokenDeleteQueries,
+  parseActionSaveBody,
+  persistAgentAction,
   blockFilteredActionProjection,
 } = require('@librechat/api');
 const {
@@ -31,12 +32,6 @@ const db = require('~/models');
 const { canAccessAgentResource } = require('~/server/middleware');
 
 const router = express.Router();
-
-async function deleteActionOAuthTokens(action_id) {
-  await Promise.all(
-    buildActionOAuthTokenDeleteQueries(action_id).map((query) => db.deleteTokens(query)),
-  );
-}
 
 const checkAgentCreate = generateCheckAccess({
   permissionType: PermissionTypes.AGENTS,
@@ -101,11 +96,11 @@ router.post(
     try {
       const { agent_id } = req.params;
 
-      /** @type {{ functions: FunctionTool[], action_id: string, metadata: ActionMetadata }} */
-      const { functions, action_id: _action_id, metadata: _metadata } = req.body;
-      if (!functions.length) {
-        return res.status(400).json({ message: 'No functions provided' });
+      const body = parseActionSaveBody(req.body);
+      if (!body.ok) {
+        return res.status(400).json({ message: body.error.message });
       }
+      const { functions, action_id: _action_id, metadata: _metadata } = body.value;
 
       if (
         blockFilteredActionProjection(req.config?.filters, res, {
@@ -164,7 +159,7 @@ router.post(
           previousLegacyDomain: legacyActionDomainEncode(storedAction?.metadata?.domain),
           createId: nanoid,
         },
-        appConfig?.actions,
+        appConfig,
         res,
       );
       if (!plannedUpdate) return;
@@ -185,48 +180,34 @@ router.post(
         });
       }
 
-      try {
-        await validateActionOAuthMetadata(
-          plannedUpdate.metadata.auth,
-          appConfig?.actions?.allowedAddresses,
-          appConfig?.actions?.allowedDomains,
-        );
-      } catch (error) {
-        return res.status(400).json({ message: error.message });
-      }
-
-      // Force version update since actions are changing
-      const updatedAgent = await db.updateAgent(
-        { id: agent_id },
-        { tools: plannedUpdate.tools, actions: plannedUpdate.actions },
-        {
-          updatingUserId: req.user.id,
-          forceVersion: true,
-          preserveMCPAccess: true,
-        },
-      );
-      if (plannedUpdate.deleteOAuthTokens && requestedActionId) {
-        // A conflict must preserve tokens; invalidate them before publishing the new target.
-        await deleteActionOAuthTokens(requestedActionId);
-      }
-      await attachOwnerContacts([updatedAgent]);
+      if (!(await checkActionOAuthForRequest(plannedUpdate.metadata.auth, appConfig, res))) return;
 
       // Only update user field for new actions
-      const actionUpdateData = {
-        action_id: plannedUpdate.actionId,
-        metadata: plannedUpdate.metadata,
-        agent_id,
-      };
+      const record = { metadata: plannedUpdate.metadata, agent_id };
       if (plannedUpdate.isNew) {
         // For new actions, use the agent owner's user ID
-        actionUpdateData.user = agent_author || req.user.id;
+        record.user = agent_author || req.user.id;
       }
 
-      /** @type {Action} */
-      const updatedAction = await db.updateAction(
-        { actionId: action_id, agentId: agent_id },
-        actionUpdateData,
+      const { agent: updatedAgent, action: updatedAction } = await persistAgentAction(
+        {
+          agentId: agent_id,
+          userId: req.user.id,
+          actionId: action_id,
+          isNew: plannedUpdate.isNew,
+          deleteSignIns: plannedUpdate.deleteOAuthTokens,
+          next: { tools: plannedUpdate.tools, actions: plannedUpdate.actions },
+          previous: { tools: agentTools, actions: agentActions },
+          record,
+        },
+        {
+          updateAgent: db.updateAgent,
+          updateAction: db.updateAction,
+          deleteAction: db.deleteAction,
+          deleteTokens: db.deleteTokens,
+        },
       );
+      await attachOwnerContacts([updatedAgent]);
 
       const sensitiveFields = ['api_key', 'oauth_client_id', 'oauth_client_secret'];
       for (let field of sensitiveFields) {

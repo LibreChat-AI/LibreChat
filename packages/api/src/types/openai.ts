@@ -48,6 +48,11 @@ export interface OpenAIConfigOptions {
   directEndpoint?: boolean;
   reverseProxyUrl?: string | null;
   baseURLIsUserProvided?: boolean;
+  /**
+   * The endpoint's name when a stored config document decides `reverseProxyUrl`: every connection
+   * is checked, behind the proxy too, and what is refused is reported under this name.
+   */
+  storedEndpoint?: string;
   allowedAddresses?: string[] | null;
   defaultQuery?: Record<string, string | undefined>;
   headers?: Record<string, string>;

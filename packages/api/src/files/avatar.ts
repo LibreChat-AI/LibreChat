@@ -11,7 +11,7 @@ interface AvatarDownloadOptions {
 
 function createAvatarAgent(url: URL, signal: AbortSignal, proxy?: string) {
   if (proxy) {
-    const agent = createSSRFSafeNodeProxyAgent(proxy, null, { allowProxyDns: true });
+    const agent = createSSRFSafeNodeProxyAgent(proxy);
     agent.connectOpts.signal = signal;
     return agent;
   }

@@ -82,6 +82,49 @@ function createDeps(overrides = {}) {
 
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {
+    it('hands a config merged from stored overrides on once, and not the base config', async () => {
+      const onConfigMerged = jest.fn();
+      const deps = createDeps({ onConfigMerged });
+      const { getAppConfig } = createAppConfigService(deps);
+      await getAppConfig();
+      expect(onConfigMerged).not.toHaveBeenCalled();
+
+      deps.getApplicableConfigs.mockResolvedValue([
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'USER',
+          priority: 10,
+          overrides: { interface: { modelSelect: false } },
+        },
+      ]);
+      const merged = await getAppConfig({ role: 'USER' });
+      await getAppConfig({ role: 'USER' });
+      expect(onConfigMerged).toHaveBeenCalledTimes(1);
+      expect(onConfigMerged).toHaveBeenCalledWith(merged);
+    });
+
+    it('serves and caches what the check of a merged config returns', async () => {
+      const deps = createDeps({
+        onConfigMerged: async (config: AppConfig) => ({
+          ...config,
+          registration: { checked: true },
+        }),
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      deps.getApplicableConfigs.mockResolvedValue([
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'USER',
+          priority: 10,
+          overrides: { interface: { modelSelect: false } },
+        },
+      ]);
+      const checked = expect.objectContaining({ registration: { checked: true } });
+      expect(await getAppConfig({ role: 'USER' })).toEqual(checked);
+      expect(await getAppConfig({ role: 'USER' })).toEqual(checked);
+      expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps tenant usage coverage independent of user and role overrides', async () => {
       const deps = createDeps();
       const deployment = {
@@ -1246,7 +1289,7 @@ describe('createAppConfigService', () => {
             legacyEntry === 'missing' ? undefined : legacyValue,
           );
           expect(
-            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v3:${scopeVersion}`),
+            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v4:${scopeVersion}`),
           ).toBe(BASE_OVERRIDE_SENTINEL);
 
           // A legacy replica can populate its own key after the new replica writes.
@@ -1452,7 +1495,7 @@ describe('createAppConfigService', () => {
       const cachedKeys = [...deps._cache._store.keys()];
       const overrideKey = cachedKeys.find((k) => k.includes('_OVERRIDE_:'));
       expect(overrideKey).toMatch(
-        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v3:[a-f0-9]{64}$/,
+        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v4:[a-f0-9]{64}$/,
       );
     });
 
@@ -1621,7 +1664,7 @@ describe('createAppConfigService', () => {
           k.includes('_OVERRIDE_:'),
         );
         expect(overrideKey).toMatch(
-          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v3:[a-f0-9]{64}$/,
+          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v4:[a-f0-9]{64}$/,
         );
         expect(overrideKey).not.toContain('__default__');
       });
@@ -1826,7 +1869,7 @@ describe('createAppConfigService', () => {
       expect([...deps._cache._store.keys()]).toEqual(
         expect.arrayContaining([
           expect.stringMatching(
-            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v3:[a-f0-9]{64}$/,
+            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v4:[a-f0-9]{64}$/,
           ),
         ]),
       );

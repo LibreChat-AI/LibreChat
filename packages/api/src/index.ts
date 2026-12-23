@@ -3,6 +3,7 @@ export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
 export * from './acl/audit';
 export * from './acl/middleware';
+export * from './acl/owner';
 export * from './acl/principals';
 export * from './acl/directory';
 export * from './acl/search';
@@ -104,6 +105,7 @@ export type { SearchKey } from './search/replacement';
 export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
+export * from './import/file';
 export * from './import/importers';
 export * from './import/routes';
 /* Memory */

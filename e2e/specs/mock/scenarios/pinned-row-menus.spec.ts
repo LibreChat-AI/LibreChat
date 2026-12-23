@@ -74,7 +74,7 @@ test.describe('pinned row menus on a pointer device', () => {
       await page.mouse.move(900, 450);
       const keyboardRow = pinnedRow(page, pins[3].title);
       const keyboardTrigger = keyboardRow.getByRole('button', { name: MENU_LABEL });
-      await keyboardRow.getByRole('button', { name: new RegExp(`^${pins[3].title}`) }).focus();
+      await keyboardRow.getByRole('link', { name: new RegExp(`^${pins[3].title}`) }).focus();
       for (let step = 0; step < 6; step++) {
         if (await keyboardTrigger.evaluate((node) => node === document.activeElement)) {
           break;

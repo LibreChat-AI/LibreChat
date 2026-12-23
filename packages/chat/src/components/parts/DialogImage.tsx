@@ -784,7 +784,7 @@ export default function DialogImage({
                   <img
                     ref={imageRef}
                     src={src}
-                    alt={title ?? 'Image'}
+                    alt={accessibleTitle}
                     decoding="async"
                     onError={() => {
                       if (src) {

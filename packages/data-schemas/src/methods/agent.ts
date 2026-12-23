@@ -859,10 +859,9 @@ export interface AgentDeps {
 
 /** Plain projection used to discover runnable agent graphs without exposing Mongoose. */
 /** The agent fields a models list reads. */
-export type AgentModelSummary = Pick<
-  IAgent,
-  '_id' | 'id' | 'name' | 'description' | 'provider' | 'author'
-> & { createdAt?: Date };
+export type AgentModelSummary = Pick<IAgent, '_id' | 'id' | 'name' | 'description' | 'provider'> & {
+  createdAt?: Date;
+};
 
 export interface AgentGraphNode {
   id: string;
@@ -1751,7 +1750,7 @@ export function createAgentMethods(
     const Agent = mongoose.models.Agent as Model<IAgent>;
     return await Agent.find(
       { _id: { $in: agentIds } },
-      { id: 1, name: 1, description: 1, provider: 1, author: 1, createdAt: 1 },
+      { id: 1, name: 1, description: 1, provider: 1, createdAt: 1 },
     ).lean<AgentModelSummary[]>();
   }
 

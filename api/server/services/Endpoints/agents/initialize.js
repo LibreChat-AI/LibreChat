@@ -10,6 +10,7 @@ const {
   isEnabled,
   initializeAgent,
   withTurnUsage,
+  createSkillFilePrimer,
   primeInvokedSkillsForProfiles,
   validateAgentModel,
   requestRun,
@@ -20,6 +21,7 @@ const {
   selectChatMessageAttachments,
   resolveToolRoleGrants,
   createChatSdkFileSession,
+  createA2AFileHost,
   createArtifactChannel,
   getCodeApiAuthHeaders,
   hasEntityEmbeddings,
@@ -79,6 +81,8 @@ const { createRunFileBindings } = require('~/server/services/Files/runFiles');
 const { getAppConfig } = require('~/server/services/Config');
 const resolveWatchTools = require('~/server/services/Events/watch');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
+const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 
 /**
  * Initializes the AgentClient for a given request/response cycle.
@@ -293,6 +297,7 @@ const initializeClientWithProvider = async ({
         getAccessibleMcpServerNames,
         buildAgentToolContext,
         createProvisionFilesCallback,
+        primeSkillFiles: createSkillFilePrimer({ req, ...getSkillToolDeps() }),
         threadStore: subagentThreadTaskStore,
       },
       skills: {
@@ -319,7 +324,13 @@ const initializeClientWithProvider = async ({
       resolveLinkedInstructions: getLinkedInstructionsResolver(),
       initializeAgent: (params) => initializeAgent({ ...params, req }, agentDeps),
       validateAgentModel: (agent) =>
-        validateAgentModel({ config: appConfig, agent, getEndpointModels, reportViolation }),
+        validateAgentModel({
+          agent,
+          config: appConfig,
+          role: req.user?.role,
+          getEndpointModels,
+          reportViolation,
+        }),
       /** Event-driven mode: only load tool definitions, not full instances */
       loadAgentTools: (load) =>
         loadAgentTools({
@@ -501,6 +512,18 @@ const initializeClientWithProvider = async ({
       getInputs: () => primaryConfig.currentRequestAttachments,
       loadFiles: (ids) => db.getRunFileCandidates(ids, req.user.tenantId, { storageOnly: true }),
       filterFiles: filterFilesByAgentAccess,
+      getStrategyFunctions,
+    }),
+    a2aFiles: createA2AFileHost({
+      req,
+      agentId: primaryConfig.id,
+      getInputs: () => primaryConfig.currentRequestAttachments,
+      loadFiles: (ids) => db.getRunFileCandidates(ids, req.user.tenantId, { storageOnly: true }),
+      filterFiles: filterFilesByAgentAccess,
+      createFile: db.createFile,
+      findFileById: db.findFileById,
+      getRetentionExpiry,
+      getFileStrategy,
       getStrategyFunctions,
     }),
     /** Resolved endpoint token/pricing config so spending and cost reflect

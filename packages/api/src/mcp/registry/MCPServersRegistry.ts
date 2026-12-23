@@ -597,7 +597,10 @@ export class MCPServersRegistry {
       const yamlSnapshot = await this.cacheConfigsRepo.getAll();
       if (!this.isUnmodifiedYamlServer(yamlSnapshot, serverName, rawConfig)) {
         const cached = await this.configCacheRepo.get(
-          this.configCacheKey(serverName, rawConfig, { allowedDomains, allowedAddresses }),
+          this.configCacheKey(serverName, this.markStoredProxy(serverName, rawConfig), {
+            allowedDomains,
+            allowedAddresses,
+          }),
         );
         if (!cached || cached.inspectionFailed) {
           return undefined;
@@ -1413,7 +1416,7 @@ export class MCPServersRegistry {
         }
         const parsed = await this.ensureSingleConfigServer(
           serverName,
-          rawConfig,
+          this.markStoredProxy(serverName, rawConfig),
           allowlists,
           limit,
         );
@@ -1429,6 +1432,18 @@ export class MCPServersRegistry {
     }
 
     return result;
+  }
+
+  /**
+   * Tags a config whose `proxy` librechat.yaml does not set for this server, so the connection
+   * checks the proxy's address. A tag the stored config brings along is never trusted.
+   */
+  private markStoredProxy(serverName: string, rawConfig: t.MCPOptions): t.ParsedServerConfig {
+    const { storedProxy: _, ...config }: t.ParsedServerConfig = rawConfig;
+    const operator = this.yamlServerOptions.get(serverName);
+    const own = operator && 'proxy' in operator ? operator.proxy : undefined;
+    const stored = 'proxy' in config && config.proxy != null && config.proxy !== own;
+    return stored ? { ...config, storedProxy: true } : config;
   }
 
   /**

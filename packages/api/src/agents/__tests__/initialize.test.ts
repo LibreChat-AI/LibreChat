@@ -57,6 +57,7 @@ import {
   PermissionTypes,
   RetentionMode,
   AgentCapabilities,
+  agentsEndpointSchema,
   exhibitsConfigSchema,
   configSchema,
   setFileConfigRegexCompiler,
@@ -469,6 +470,33 @@ describe('initializeAgent — execution context', () => {
     expect(result.azureOptions).toEqual(azureOptions);
     expect(result.model_parameters).not.toHaveProperty('azureOpenAIApiInstanceName');
     expect(agent).not.toHaveProperty('azureOptions');
+  });
+
+  it.each([
+    ['needs no key for the model of an agent that runs on a remote A2A agent', 'travel', 0],
+    ['reads the key of any other agent', undefined, 1],
+  ])('%s', async (_name, id, calls) => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const getOptions = jest.fn().mockResolvedValue({ llmConfig: { model: agent.model } });
+    mockGetProviderConfig.mockReturnValue({ getOptions, overrideProvider: Providers.OPENAI });
+    const agents = agentsEndpointSchema.parse({
+      sdkRuntimes: { travel: { a2a: { card: 'https://travel.example.com/card.json' } } },
+    });
+    const result = await initializeAgent(
+      {
+        req: { ...req, config: { endpoints: { agents } } } as unknown as ServerRequest,
+        res,
+        agent: id ? { ...agent, sdk_runtime: { id, protocolVersion: 1 } } : agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        /** Nor does it matter whether that model's provider is allowed. */
+        allowedProviders: new Set([id ? Providers.ANTHROPIC : Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    expect(getOptions).toHaveBeenCalledTimes(calls);
+    expect(result.model_parameters).toMatchObject({ model: 'test-model' });
   });
 
   it('initializes without Express request or response objects', async () => {
@@ -6082,6 +6110,8 @@ describe('initializeAgent — code-generated file thread filter (regression)', (
 
     expect(getConvoFiles).toHaveBeenCalledTimes(1);
     expect(getMessages).toHaveBeenCalledTimes(1);
+    expect(getConvoFiles).toHaveBeenCalledWith('conv-1', 'user-1');
+    expect(getMessages.mock.calls[0][0]).toEqual({ conversationId: 'conv-1', user: 'user-1' });
 
     releaseConvoFiles([]);
     releaseMessages([]);
@@ -9336,7 +9366,7 @@ describe('initializeAgent — files the conversation leaves out', () => {
       { ...db, getToolFilesByIds, getFiles: lookup(), getConvoExcludedFiles },
     );
 
-    expect(getConvoExcludedFiles).toHaveBeenCalledWith('conversation-1');
+    expect(getConvoExcludedFiles).toHaveBeenCalledWith('conversation-1', 'user-1');
     expect(getToolFilesByIds).toHaveBeenCalledWith(
       [kept.file_id],
       new Set([EToolResources.file_search]),
@@ -9664,7 +9694,7 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
     );
 
     expect(getMessages).toHaveBeenCalledWith(
-      { conversationId: 'conv-1' },
+      { conversationId: 'conv-1', user: 'user-1' },
       'messageId parentMessageId files attachments',
     );
     expect(getFiles).toHaveBeenCalledTimes(1);

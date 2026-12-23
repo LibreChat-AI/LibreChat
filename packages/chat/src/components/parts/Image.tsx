@@ -178,7 +178,9 @@ const Image = ({
       <button
         ref={triggerRef}
         type="button"
-        aria-label={`View ${altText} in dialog`}
+        aria-label={localize('com_ui_view_image_in_dialog', {
+          0: altText || localize('com_ui_image_preview'),
+        })}
         aria-haspopup="dialog"
         onClick={() => setIsOpen(true)}
         className={cn(

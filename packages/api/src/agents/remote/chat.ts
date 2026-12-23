@@ -46,6 +46,7 @@ import {
   assertModelBoundContent,
   hasModelBoundContentProtection,
 } from '~/middleware/modelBoundContent';
+import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { createOwnedToolEndHandler, createToolExecuteHandler } from '../handlers';
 import { createApiModelCallbacks, getMessageFilterPii } from '../policy';
@@ -55,7 +56,6 @@ import { createRemoteExecutionContext } from '../authority/context';
 import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { extractManualSkills, injectSkillPrimes } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
-import { buildInitialToolSessions } from '../codeFilesSession';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { resolveChatConversationId } from '../openai/output';
 import { createRemoteRunFailure } from '../failures/remote';
@@ -64,8 +64,10 @@ import { waitForAgentExecutionWrites } from './lifecycle';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { convertMessages } from '../openai/service';
 import { prepareRemoteChatPrompt } from './prompt';
+import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { applyContextToAgent } from '../context';
+import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
 import { buildRunToolSet } from '../tools';
@@ -355,6 +357,7 @@ export async function runRemoteChat(
         );
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
+      const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, request);
 
       const parentMessageId = request.parent_message_id ?? null;
       let mcpParentMessageId: string | null | undefined;
@@ -399,6 +402,7 @@ export async function runRemoteChat(
         modelBoundAgents,
         agentToolContexts,
         handoffAgentConfigs,
+        accessibleSkillIds,
         runAgents,
         getRoutedToolContext,
       } = setup;
@@ -593,7 +597,19 @@ export async function runRemoteChat(
         ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
       };
 
-      const initialSessions = helpers.buildInitialToolSessions({ agents: runAgents });
+      const turnSkills = await services.primeSkills({
+        ...collectTurnSkills(primaryConfig),
+        signal: execution.signal,
+        accessibleSkillIds,
+        executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
+          userId: principal.userId,
+          conversationId,
+        }),
+      });
+      const initialSessions = helpers.buildInitialToolSessions({
+        agents: runAgents,
+        skillSessions: turnSkills.initialSessions,
+      });
 
       const run = await helpers.createRemoteRun(
         {
@@ -610,7 +626,7 @@ export async function runRemoteChat(
             resolvedFiles: modelBoundFiles,
           }),
           collectedUsage,
-          options: projection.runOptions,
+          options: { ...projection.runOptions, a2aTurn },
           sdkFiles: sdkFiles?.session,
           settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
         },

@@ -2257,3 +2257,37 @@ describe('ToolCallGroup sole tool', () => {
  * (the session rail, taking a reader to a background tool) has to open the group first, and has
  * only the call's id to go on.
  */
+
+describe("ToolCallGroup with a remote agent's steps", () => {
+  const step = (tool: string, output?: string): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id: tool,
+      name: 'a2a_step',
+      args: { tool },
+      output,
+      runStepStatus: 'completed',
+    },
+  });
+  const label = (...parts: TMessageContentParts[]) => {
+    renderGroup({
+      parts: parts.map((part, idx) => ({ part, idx })),
+      isSubmitting: false,
+      isLast: false,
+      showThinking: false,
+      lastContentIdx: parts.length - 1,
+      renderPart: () => null,
+    });
+    return screen.getByRole('button', { expanded: false }).getAttribute('aria-label');
+  };
+  it('says that all ran when each has a result', () => {
+    expect(label(step('weather', '21'), step('search', ''))).toBe('Ran 2 actions, weather, search');
+  });
+
+  it('says how many have no result, and not that they ran', () => {
+    expect(label(step('weather', '21'), step('search'))).toBe(
+      '2 actions, weather, search · 1 without a result',
+    );
+  });
+});

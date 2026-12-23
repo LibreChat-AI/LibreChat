@@ -115,7 +115,7 @@ function setup({ strict = false }: { strict?: boolean } = {}) {
       prime: jest.fn(async () => ({})),
     },
     resolveToolRoleGrants: jest.fn(
-      note('role grants', { runCode: true, fileSearch: true, webSearch: true }),
+      note('role grants', { runCode: true, fileSearch: true, webSearch: true, skills: true }),
     ),
     resolveMemoryAvailability: jest.fn(note('memory', false)),
     resolveLinkedInstructions: undefined,
@@ -196,6 +196,7 @@ describe('prepareChatRun', () => {
       runCode: true,
       fileSearch: true,
       webSearch: true,
+      skills: true,
     });
     deps.resolveMemoryAvailability = hold('memory', false);
     deps.validateAgentModel = hold('agent model', { isValid: true });

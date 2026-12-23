@@ -30,6 +30,7 @@ const { createProvisionFilesCallback } = require('~/server/services/Files/provis
 const { loadAgentTools, loadToolsForExecution } = require('~/server/services/ToolService');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
+const { titleTasks } = require('~/server/services/Endpoints/agents/titles');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { createRunFileBindings } = require('~/server/services/Files/runFiles');
 const balance = require('~/server/services/Agents/balance');
@@ -43,6 +44,7 @@ const db = require('~/models');
 module.exports = createRemoteAgentPorts({
   db,
   proxy: process.env.PROXY,
+  titles: { tasks: titleTasks, env: process.env },
   keyRuns,
   balance,
   prepareGrant: (input) => require('~/server/services/ApiKeys/grants').prepare(input),

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, useLayoutEffect } from 'react';
 import { useAtom } from 'jotai';
+import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { submissionByIndex } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue } from 'recoil';
-import { Button, Spinner, useToastContext } from '@librechat/client';
 import {
   useParams,
   useLocation,
@@ -51,11 +51,13 @@ import {
   useProjectsAccess,
 } from '~/hooks';
 import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
+import useChatTitle from '~/hooks/Conversations/useChatTitle';
 import { rememberedModel } from '~/utils/buildDefaultConvo';
 import { applyDraftApproval } from '~/utils/draftApproval';
 import { hasRetiredSavedSpec } from '~/utils/convos';
 import { ToolCallsMapProvider } from '~/Providers';
 import ChatView from '~/components/Chat/ChatView';
+import Pending from '~/components/Chat/Pending';
 import { NotificationSeverity } from '~/common';
 import useAuthRedirect from './useAuthRedirect';
 import temporaryStore from '~/store/temporary';
@@ -108,13 +110,20 @@ export default function ChatRoute() {
     key,
     conversationId,
     pending: (conversationId !== Constants.NEW_CONVO || conversation != null) && !holds,
+    /** Retry was pressed for this route and its chat is not here yet. */
+    retried: false,
   });
   if (routeState.conversationId !== conversationId || routeState.key !== key) {
     const moved =
       routeState.conversationId !== conversationId || navigationType === NavigationType.Pop;
-    setRouteState({ key, conversationId, pending: moved ? !holds : routeState.pending });
-  } else if (routeState.pending && holds) {
-    setRouteState({ key, conversationId, pending: false });
+    setRouteState({
+      key,
+      conversationId,
+      pending: moved ? !holds : routeState.pending,
+      retried: !moved && routeState.retried,
+    });
+  } else if ((routeState.pending || routeState.retried) && holds) {
+    setRouteState({ key, conversationId, pending: false, retried: false });
   }
   /** The reset below is a passive effect, which a history transition commits late, and until it
    * runs the departed turn's stream keeps writing into the new-chat cache that reset clears.
@@ -125,6 +134,7 @@ export default function ChatRoute() {
     }
   }, [routeState.pending, started, conversationId, setSubmission]);
   useAppStartup({ startupConfig, user });
+  useChatTitle({ conversationId, conversation, appTitle: startupConfig?.appTitle });
   const { newConversation } = useNewConvo();
   const { showToast } = useToastContext();
   const localize = useLocalize();
@@ -472,7 +482,10 @@ export default function ChatRoute() {
     startupQuery.isError ||
     endpointsQuery.isError ||
     roles.failed;
+  const startFailed = conversation == null && roles.failed;
+  const waiting = routeState.pending || routeState.retried || startFailed;
   const retryRoute = () => {
+    setRouteState({ ...routeState, retried: true });
     if (initialConvoQuery.isError) void initialConvoQuery.refetch();
     if (startupQuery.isError) void startupQuery.refetch();
     if (endpointsQuery.isError) void endpointsQuery.refetch();
@@ -481,25 +494,14 @@ export default function ChatRoute() {
 
   return (
     <ToolCallsMapProvider conversationId={conversation?.conversationId ?? ''}>
-      {routeState.pending && (
-        <div className="flex h-screen items-center justify-center" aria-live="polite" role="status">
-          {routeFailure ? (
-            <div className="flex flex-col items-center gap-3" role="alert">
-              <p>{localize('com_ui_conversation_load_error')}</p>
-              <Button onClick={retryRoute}>{localize('com_ui_retry')}</Button>
-            </div>
-          ) : (
-            <Spinner tone="primary" />
-          )}
-        </div>
+      {waiting && (
+        <Pending failed={routeFailure} retrying={routeState.retried} onRetry={retryRoute} />
       )}
-      <div hidden={routeState.pending} className={routeState.pending ? 'hidden' : 'contents'}>
+      <div hidden={waiting} className={waiting ? 'hidden' : 'contents'}>
         <ChatView
           index={index}
           project={verifiedChatProjectId ? projectQuery.data : undefined}
           routePending={routeState.pending || conversation == null}
-          startFailed={conversation == null && roles.failed}
-          onRetryStart={roles.retry}
           historyReady={
             conversationId === Constants.NEW_CONVO ||
             conversation?.conversationId === conversationId ||

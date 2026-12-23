@@ -8,6 +8,10 @@ jest.mock('~/data-provider/Tools/queries', () => ({
   useMCPAuthValuesQuery: () => ({ data: { authValueFlags: mockAuthValueFlags.current } }),
 }));
 
+jest.mock('~/hooks/MCP/useMCPIconMap', () => ({
+  useMCPTitleMap: () => new Map(),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values?.[0] != null ? `${key}:${values[0]}` : key,

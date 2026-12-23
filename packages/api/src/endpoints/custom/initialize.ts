@@ -14,6 +14,7 @@ import type {
   AnthropicModelOptions,
   ProviderInitializeParams,
 } from '~/types';
+import { assertStoredAddress, getEndpointURLs, isStoredEndpoint } from '~/endpoints/address';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { resolveModelTransportTimeouts } from '~/agents/config';
 import { extractDefaultParams } from '~/endpoints/openai/llm';
@@ -34,6 +35,9 @@ function getTenantTokenScope(tenantId?: string | null): string {
   const normalizedTenantId = typeof tenantId === 'string' ? tenantId.trim() : '';
   return normalizedTenantId;
 }
+
+/** How long a failed token config fetch is remembered. */
+const TOKEN_CONFIG_FAILURE_TTL_MS = 30_000;
 
 /**
  * Cache key for an endpoint's fetched token config. User-scoped when the
@@ -183,6 +187,7 @@ function buildAnthropicCustomConfig({
   inferenceParameters,
   endpointConfig,
   userProvidesURL,
+  storedEndpoint,
   allowedAddresses,
 }: {
   apiKey: string;
@@ -191,6 +196,7 @@ function buildAnthropicCustomConfig({
   inferenceParameters?: Record<string, unknown>;
   endpointConfig: Partial<TEndpoint>;
   userProvidesURL: boolean;
+  storedEndpoint?: string;
   allowedAddresses?: string[] | null;
 }): InitializeResultBase {
   const result = getAnthropicLLMConfig(apiKey, {
@@ -199,6 +205,7 @@ function buildAnthropicCustomConfig({
     proxy: PROXY ?? undefined,
     reverseProxyUrl: baseURL,
     baseURLIsUserProvided: userProvidesURL,
+    storedEndpoint,
     allowedAddresses,
     headers: userProvidesURL ? undefined : endpointConfig.headers,
     addParams: endpointConfig.addParams,
@@ -297,9 +304,15 @@ export async function initializeCustom(
     throw new Error(`${endpoint} Base URL not provided.`);
   }
 
+  const allowedAddresses = appConfig?.endpoints?.allowedAddresses;
   if (userProvidesURL) {
-    await validateEndpointURL(baseURL, endpoint, appConfig?.endpoints?.allowedAddresses);
+    await validateEndpointURL(baseURL, endpoint, allowedAddresses);
   }
+  const isStored = isStoredEndpoint(appConfig, configuredEndpoint);
+  if (isStored) {
+    await assertStoredAddress(endpoint, getEndpointURLs(configuredEndpoint), allowedAddresses);
+  }
+  const storedEndpoint = isStored && !userProvidesURL ? endpoint : undefined;
 
   let endpointTokenConfig: EndpointTokenConfig | undefined;
 
@@ -339,19 +352,24 @@ export async function initializeCustom(
     endpointTokenConfig = (cachedConfig as EndpointTokenConfig) || undefined;
   }
 
+  /** A recent failed fetch is not retried on every turn; a success fills `tokenKey` itself. */
+  const failureKey = `${tokenKey}:failed`;
   if (
     FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
     endpointConfig &&
     endpointConfig.models?.fetch &&
-    !endpointTokenConfig
+    !endpointTokenConfig &&
+    !(await cache.get(failureKey))
   ) {
     await fetchModels({
+      signal: params.signal,
       apiKey,
       provider: endpointConfig.provider,
       bearerAuth: endpointConfig.bearerAuth === true,
       baseURL,
       baseURLIsUserProvided: userProvidesURL,
-      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+      baseURLIsStored: storedEndpoint != null,
+      allowedAddresses,
       name: endpoint,
       user: userId,
       tokenKey,
@@ -369,6 +387,9 @@ export async function initializeCustom(
       // above when these headers will be forwarded.
     });
     endpointTokenConfig = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
+    if (!endpointTokenConfig) {
+      await cache.set(failureKey, true, TOKEN_CONFIG_FAILURE_TTL_MS);
+    }
   }
 
   if (endpointConfig.freeOfCharge === true) {
@@ -385,7 +406,8 @@ export async function initializeCustom(
   const clientOptions: Record<string, unknown> = {
     reverseProxyUrl: baseURL ?? null,
     baseURLIsUserProvided: userProvidesURL,
-    allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+    storedEndpoint,
+    allowedAddresses,
     transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),
     proxy: PROXY ?? null,
     ...customOptions,
@@ -405,7 +427,8 @@ export async function initializeCustom(
       inferenceParameters,
       endpointConfig,
       userProvidesURL,
-      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+      storedEndpoint,
+      allowedAddresses,
     });
     options.endpointTokenConfig = endpointTokenConfig;
   } else {

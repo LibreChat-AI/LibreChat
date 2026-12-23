@@ -16,6 +16,8 @@ export interface ResponseTurnWrites {
   };
   conversation: { conversationId: string; [key: string]: unknown };
   initialAgentId: string | null;
+  /** When the conversation started, should this turn be the one that stores it. */
+  createdAtOnInsert?: Date;
   messages: Pick<
     IMessage,
     | 'messageId'

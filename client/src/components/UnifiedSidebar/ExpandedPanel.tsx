@@ -318,7 +318,9 @@ function ExpandedPanel({
       />
       {coreReady ? (
         <>
-          <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto">
+          {/* A scroll container clips what its rows draw outside themselves, so it reaches into
+              the rail's padding to leave room for their focus rings without moving them. */}
+          <div className="-mx-2 -my-1.5 flex min-h-0 flex-1 scroll-py-1.5 flex-col gap-1 overflow-x-hidden overflow-y-auto px-2 py-1.5">
             <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
             {visibleLinks.map((link) => (
               <NavIconButton

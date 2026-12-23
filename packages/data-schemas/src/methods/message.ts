@@ -1,6 +1,8 @@
 import {
   Constants,
   ContentTypes,
+  A2A_STEP_TOOL,
+  isFailurePart,
   isFailedToolOutput,
   backgroundResultMetadata,
   HITL_MESSAGE_FILTER_FIELDS,
@@ -339,11 +341,16 @@ function inspectContent(content: IMessage['content']) {
   for (let index = 0; index < content.length; index++) {
     const part = content[index] as {
       type?: string;
-      tool_call?: { output?: unknown; runStepStatus?: string; inputValidationError?: boolean };
+      tool_call?: {
+        name?: string;
+        output?: unknown;
+        runStepStatus?: string;
+        inputValidationError?: boolean;
+      };
     } | null;
     if (part?.type === 'steer') {
       paths.push(`/content/${index}`);
-    } else if (part?.type === ContentTypes.ERROR) {
+    } else if (isFailurePart(part)) {
       failed = true;
     } else if (part?.type === ContentTypes.TOOL_CALL && index === content.length - 1) {
       // A tool failure followed by a recovery is not a failed turn.
@@ -351,7 +358,10 @@ function inspectContent(content: IMessage['content']) {
       failed ||=
         call?.runStepStatus === 'failed' ||
         call?.inputValidationError === true ||
-        (typeof call?.output === 'string' && isFailedToolOutput(call.output));
+        /** What a remote agent reports of its own steps is its text, and no verdict on the turn. */
+        (call?.name !== A2A_STEP_TOOL &&
+          typeof call?.output === 'string' &&
+          isFailedToolOutput(call.output));
     }
   }
   return { paths, failed };

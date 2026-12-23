@@ -26,6 +26,7 @@ export default function AgentFooter({
   setActivePanel,
   setCurrentAgentId,
   isAvatarUploading = false,
+  remote = false,
   formId,
   save = 'saved',
   version,
@@ -36,6 +37,8 @@ export default function AgentFooter({
 > & {
   updateMutation: ReturnType<typeof useUpdateAgentMutation>;
   isAvatarUploading?: boolean;
+  /** The agent is bound to a runtime, also one that is not available here, and may have no model. */
+  remote?: boolean;
   /** The form this footer saves, so its Save still submits from the page header. */
   formId?: string;
   /** Where the form stands against what is stored, shown beside Save on a page. */
@@ -61,7 +64,7 @@ export default function AgentFooter({
   const model = useWatch({ control, name: 'model' });
   /** The two things the server cannot create an agent without; Save waits for both
    *  instead of failing on submit. */
-  const ready = (name ?? '').trim() !== '' && (model ?? '') !== '';
+  const ready = (name ?? '').trim() !== '' && (remote || (model ?? '') !== '');
   const hasAccessToShareAgents = useShareScopes(ResourceType.AGENT).canShare;
   const hasAccessToShareRemoteAgents = useShareScopes(ResourceType.REMOTE_AGENT).canShare;
   const { hasPermission, isLoading: permissionsLoading } = useResourcePermissions(

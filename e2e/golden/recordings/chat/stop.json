@@ -174,7 +174,6 @@
         "lastResponseAt": "<time>",
         "lastResponseMessageId": "<id:3>",
         "lastSeenAt": "<time>",
-        "maxContextTokens": 30400,
         "messages": ["<object:1>", "<object:2>"],
         "model": "<agent main>",
         "resendFiles": true,

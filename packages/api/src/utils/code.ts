@@ -3,7 +3,8 @@ import https from 'https';
 import { isAxiosError } from 'axios';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TurnCaller } from '~/agents/scope';
-import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from '~/code/limits';
+/* Relative: legacy `api` specs load this file from source, where `~` is `api/`. */
+import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from '../code/limits';
 
 /**
  * Dedicated agents for code-server requests, preventing socket pool contamination.
@@ -481,7 +482,7 @@ export function withCodeApiUploadRecovery<S, T>(params: {
 
 /** Best-effort disposal for the stream shapes accepted by upload adapters: a
  * single readable or a batch of `{ stream }` entries. */
-function disposeCodeApiUploadSource(source: unknown): void {
+export function disposeCodeApiUploadSource(source: unknown): void {
   try {
     if (Array.isArray(source)) {
       source.forEach(disposeCodeApiUploadSource);
@@ -494,10 +495,17 @@ function disposeCodeApiUploadSource(source: unknown): void {
       disposeCodeApiUploadSource((source as { stream?: unknown }).stream);
       return;
     }
-    const destroy = (source as { destroy?: unknown }).destroy;
-    if (typeof destroy === 'function') {
-      destroy.call(source);
+    const { destroy, once } = source as { destroy?: unknown; once?: unknown };
+    if (typeof destroy !== 'function') {
+      return;
     }
+    /* A file stream opens after this turn, so destroying one that no upload consumed can
+     * still emit the failed open, and callers delete the stored file at this point. Without
+     * a listener that error ends the process; the upload error already reports the failure. */
+    if (typeof once === 'function') {
+      once.call(source, 'error', () => undefined);
+    }
+    destroy.call(source);
   } catch {
     /* Cleanup must not replace the upload or cancellation error being propagated. */
   }

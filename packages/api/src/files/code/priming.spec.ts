@@ -575,6 +575,20 @@ describe('openCodeFileSource', () => {
     expect(stream.destroyed).toBe(true);
   });
 
+  it('keeps the cancellation when the file is gone and still opening', async () => {
+    const controller = new AbortController();
+    let closed: Promise<unknown> | undefined;
+    const opened = openCodeFileSource(async () => {
+      const stream = createReadStream('/nonexistent/librechat-missing.csv');
+      closed = new Promise((resolve) => stream.once('close', () => resolve(undefined)));
+      controller.abort();
+      return stream;
+    }, controller.signal);
+
+    await expect(opened).rejects.toMatchObject({ name: 'AbortError' });
+    await closed;
+  });
+
   it('passes other storage failures through unchanged', async () => {
     const denied = { code: 'AccessDenied', status: 403 };
     await expect(openCodeFileSource(() => Promise.reject(denied))).rejects.toBe(denied);

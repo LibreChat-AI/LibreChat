@@ -4,6 +4,18 @@
 # Configuration version (required)
 version: 1.3.19
 
+# Where settings saved in the admin panel may use a variable (`${NAME}`). They may use it at the
+# addresses this file or the environment already sends it to, at the provider's own address for the
+# built-in names (OPENAI_API_KEY, ...; alone, if set, at the reverse proxy or the address
+# variable the provider's client reads, such as OPENAI_BASE_URL), and at the
+# ones listed here. An address covers the paths below it: same scheme, host and port. Settings a
+# platform admin saved, and everything in this file, are not limited. An entry saved elsewhere is
+# not available, with one log line that says what to add here. Names listed here need not be in
+# CONFIG_OVERRIDE_ENV_ALLOWLIST. Read at startup.
+# envDestinations:
+#   MY_GATEWAY_KEY:
+#     - "https://gateway.example.com/v1"
+
 # Cache settings: Set to true to enable caching
 cache: true
 
@@ -955,10 +967,12 @@ actions:
 
 # Custom endpoint baseURL exemption list
 # SECURITY: User-provided baseURLs (`baseURL: 'user_provided'`) are validated against
-# the same SSRF block as Actions and MCP. If your users legitimately point at private
-# services (self-hosted Ollama, internal LLM gateway, etc.), list those hostname/IP
-# + port pairs here so the validator allows them through. Public destinations are
-# unaffected.
+# the same SSRF block as Actions and MCP, and so are addresses saved in the admin panel
+# (custom endpoints, Azure OpenAI groups, summarization). If your users or administrators
+# legitimately point at private services (self-hosted Ollama, internal LLM gateway, etc.),
+# list those hostname/IP + port pairs here so the validator allows them through. Public
+# destinations are unaffected, and so is every baseURL set in this file.
+# Set these exemptions in librechat.yaml. Tenant, role, and user overrides do not apply.
 #
 # Entries must include a port: `host:port`, `private.ip:port`, or `[ipv6]:port`.
 # Do not use URLs, paths, CIDR ranges, bare hosts/IPs, or public IP literals.
@@ -1009,6 +1023,10 @@ actions:
 #   # include a port (`host:port`, `private.ip:port`, or `[ipv6]:port`) and must
 #   # not be URLs, paths, CIDR ranges, bare hosts/IPs, or public IP literals.
 #   # Hostname entries trust whatever IP they resolve to on the listed port.
+#   # Behind an HTTP(S) proxy, a server is looked up here and the proxy receives the checked
+#   # address. A hostname listed here is sent to the proxy by name instead, for a host that only
+#   # the proxy can resolve or a proxy that filters by name. Behind a SOCKS proxy, every MCP
+#   # server hostname must be listed.
 #   allowedAddresses:
 #     - 'host.docker.internal:8080'
 #     - '127.0.0.1:8080'
@@ -1164,6 +1182,16 @@ endpoints:
   #         url: wss://runtime.example/sdk
   #         secret: ${SDK_RUNTIME_SECRET}
   #         hostModel: true
+  #     # A remote agent that speaks the A2A protocol. Users whose role is listed can pick it under
+  #     # "Runs on" in the agent builder, by its label. They never see the address or the secret.
+  #     travel:
+  #       label: Travel desk
+  #       roles: [ADMIN, USER]
+  #       a2a:
+  #         card: https://travel.example/.well-known/agent-card.json
+  #         auth: { type: bearer, secret: '${TRAVEL_AGENT_TOKEN}' }
+  #         # Tool calls it reports that are shown for one answer, also over the questions in it.
+  #         maxSteps: 200
   #   # Maximum provider response-body inactivity for Agent model calls. Defaults to 15 minutes;
   #   # each received chunk resets the timer. Set to 0 to disable the idle timeout.
   #   modelResponseBodyTimeoutMs: 900000
@@ -1361,6 +1389,8 @@ endpoints:
   #     principalWorkers:
   #       enabled: true
   #       maxPerUser: 25
+  #     # An environment saved in the admin panel is used only when this list has one with the
+  #     # same baseURL.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
   #     # `remote-bridge` backend leases work to an outbound @librechat/code worker.
   #     environments:
@@ -1385,6 +1415,8 @@ endpoints:
   #         # Lets authenticated users create principal-bound environments and
   #         # receive a one-time code for an outbound @librechat/code worker.
   #         # The administrator secret stays in the named environment variable.
+  #         # Before you change this id or baseURL, revoke the paired machines on the bridge:
+  #         # removing one afterwards removes it in LibreChat only, and logs that.
   #         owner: deployment
   #         # Optionally expose only these bounded preferences to environment owners.
   #         configSchema:
@@ -1857,8 +1889,9 @@ endpoints:
     # Set `provider: anthropic` to use the native Anthropic client instead of the
     # default OpenAI-compatible one — for Anthropic itself or Anthropic-compatible
     # gateways (e.g. AI gateways, OpenCode Zen). The `baseURL` must be the API root
-    # the Anthropic SDK appends `/v1/messages` to. List models explicitly: model
-    # auto-fetch uses the OpenAI `/models` convention and is not used for this provider.
+    # the Anthropic SDK appends `/v1/messages` to. `models.fetch: true` reads the
+    # model list from `<baseURL>/v1/models` with the same API key header as chat
+    # (`x-api-key`, or Bearer with `bearerAuth`); `default` is used if none are returned.
     - name: 'Claude-Compatible'
       provider: 'anthropic'
       # (optional) send the resolved API key (operator or user_provided) as

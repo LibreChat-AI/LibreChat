@@ -118,6 +118,12 @@ export default function Agents() {
               label={localize('com_ui_workspace_search_agents')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              resultCount={
+                query !== search || agents.isLoading || agents.isError || agents.isPreviousData
+                  ? undefined
+                  : rows.length
+              }
+              hasMoreResults={agents.hasNextPage === true}
             />
           </div>
         </WorkspaceSearch>

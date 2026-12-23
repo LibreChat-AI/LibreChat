@@ -1,11 +1,14 @@
 import { logger } from '@librechat/data-schemas';
+import { createHmac, randomBytes } from 'node:crypto';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { Constants, buildServerNameAliases } from 'librechat-data-provider';
 import type { TUpdateUserPlugins } from 'librechat-data-provider';
 import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
 import type { RequestHandler } from 'express';
+import type { ParsedServerConfig } from './types';
+import { getMissingCustomUserVars, splitMCPToolKey } from './utils';
 import { getPluginAuthMap } from '~/agents/auth';
-import { splitMCPToolKey } from './utils';
 
 /** Reads one server's customUserVars from a `getUserMCPAuthMap` result */
 export function getServerCustomUserVars(
@@ -13,6 +16,58 @@ export function getServerCustomUserVars(
   serverName: string,
 ): Record<string, string> | undefined {
   return userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`];
+}
+
+const fingerprintKey = randomBytes(32);
+
+/**
+ * Identifies one set of saved values without keeping them. Keyed per process, so a fingerprint
+ * cannot be matched against guessed values elsewhere; still never log it.
+ */
+export function fingerprintUserVars(customUserVars: Record<string, string> = {}): string {
+  const entries = Object.entries(customUserVars).sort(([a], [b]) => (a < b ? -1 : 1));
+  return createHmac('sha256', fingerprintKey).update(JSON.stringify(entries)).digest('base64');
+}
+
+/**
+ * Reads the values a user has saved for one server right before a tool call. A running turn holds
+ * the values it started with, and the user may have changed or deleted them since. Throws when
+ * they cannot be read or a required one is gone, so the call never goes out with older values.
+ */
+export async function loadCurrentUserVars({
+  userId,
+  serverName,
+  serverConfig,
+  findPluginAuthsByKeys,
+}: {
+  userId: string;
+  serverName: string;
+  serverConfig: ParsedServerConfig;
+  findPluginAuthsByKeys: PluginAuthMethods['findPluginAuthsByKeys'];
+}): Promise<Record<string, string>> {
+  let saved: Record<string, string> | undefined;
+  try {
+    const auths = await getUserMCPAuthMap({
+      userId,
+      servers: [serverName],
+      findPluginAuthsByKeys,
+      throwOnError: true,
+    });
+    saved = getServerCustomUserVars(auths, serverName);
+  } catch {
+    throw new McpError(
+      ErrorCode.InternalError,
+      `The values saved for MCP server "${serverName}" could not be read. Try again.`,
+    );
+  }
+  const missing = getMissingCustomUserVars(serverConfig, saved);
+  if (missing.length > 0) {
+    throw new McpError(
+      ErrorCode.InvalidRequest,
+      `MCP server "${serverName}" requires user-provided variable(s) [${missing.join(', ')}] which are not set`,
+    );
+  }
+  return saved ?? {};
 }
 
 export async function getUserMCPAuthMap({

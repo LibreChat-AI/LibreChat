@@ -166,7 +166,11 @@ export default function MemoryCreateDialog({
             disabled={isLoading || hasErrors}
             aria-label={localize('com_ui_create_memory')}
           >
-            {isLoading ? <Spinner className="size-4" /> : localize('com_ui_create')}
+            {isLoading ? (
+              <Spinner className="size-4" aria-label={localize('com_ui_creating')} />
+            ) : (
+              localize('com_ui_create')
+            )}
           </Button>
         }
       />

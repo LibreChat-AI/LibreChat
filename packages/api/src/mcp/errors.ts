@@ -398,8 +398,8 @@ export class MCPDomainNotAllowedError extends Error {
   public readonly statusCode = 403;
   public readonly domain: string;
 
-  constructor(domain: string) {
-    super(`Domain "${domain}" is not allowed`);
+  constructor(domain: string, rule?: string) {
+    super(`Domain "${domain}" is not allowed${rule ? `. ${rule}` : ''}`);
     this.name = 'MCPDomainNotAllowedError';
     this.domain = domain;
     Object.setPrototypeOf(this, MCPDomainNotAllowedError.prototype);

@@ -185,7 +185,7 @@ export function parseEnvAllowlist(value?: string | null): string[] {
 }
 
 /** The env names the string at `segments` references (an Azure base URL template is none). */
-function referencedNames(text: string, segments: readonly string[]): string[] {
+export function referencedNames(text: string, segments: readonly string[]): string[] {
   return Array.from(text.matchAll(ENV_REFERENCE), (match) => match[1]).filter(
     (name) => !isAzureURLTemplate(name, segments),
   );
@@ -195,7 +195,7 @@ function referencedNames(text: string, segments: readonly string[]): string[] {
  * Visits every string under `value` (object values and array items, not keys) outside literal
  * text, with its location.
  */
-function visitExpandedStrings(
+export function visitExpandedStrings(
   value: unknown,
   visit: (text: string, segments: readonly string[]) => void,
   segments: readonly string[] = [],
@@ -331,8 +331,9 @@ export function collectDefaultEnvReferenceSections(config: unknown): Map<string,
 }
 
 /**
- * The allowlist: names librechat.yaml references (`config` is the raw YAML config), the
- * built-in endpoints' credential names and the operator's extra names, anywhere; and each
+ * The allowlist: names librechat.yaml references (`config` is the raw YAML config) or lists under
+ * `envDestinations`, the built-in endpoints' credential names and the operator's extra names,
+ * anywhere (where the merged config sends each is `destinations.ts`'s to decide); and each
  * reference loading librechat.yaml introduces, at its own location
  * ({@link collectLoadedReferences}). Vertex AI's settings ({@link ENV_VERTEX_SETTINGS_PATH})
  * allow only the names librechat.yaml's own Vertex AI settings reference, its key file's only in
@@ -354,6 +355,9 @@ export function createEnvReferencePolicy(options: {
     ENDPOINT_CREDENTIAL_ENV_NAMES.forEach((name) => names.add(name));
   }
   (options.allowlist ?? []).forEach((name) => names.add(name));
+  Object.keys(getAtPath(options.config, ['envDestinations']) ?? {}).forEach((name) =>
+    names.add(name),
+  );
   const loaded = collectLoadedReferences(options.config);
   const vertex = collectVertexReferences(options.config);
   const allowsAt = (name: string, segments: readonly string[]): boolean => {

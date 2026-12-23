@@ -82,6 +82,21 @@ function getUserCredentialValue(
 }
 
 /**
+ * The region a side call (title, activity label) takes from the agent it serves, so it runs where
+ * the turn does. Only on the agent's own Bedrock endpoint; a different endpoint keeps its own.
+ */
+export function getAgentRegion(
+  agent: { endpoint?: string | null; model_parameters?: { region?: string } | null },
+  endpoint: string,
+): { region?: string } {
+  const region = agent.model_parameters?.region;
+  if (endpoint !== EModelEndpoint.bedrock || agent.endpoint !== endpoint || !region) {
+    return {};
+  }
+  return { region };
+}
+
+/**
  * Initializes Bedrock endpoint configuration.
  *
  * This module handles configuration for AWS Bedrock endpoints, including support for

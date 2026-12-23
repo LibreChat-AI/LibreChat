@@ -5,7 +5,9 @@ import {
   Constants,
   ContentTypes,
   FileSources,
+  A2A_STEP_TOOL,
   artifactShownBy,
+  hideA2AStepHost,
   isConfiguredSender,
   lockArtifactResult,
   holdsArtifactContent,
@@ -748,7 +750,8 @@ function shownArtifacts(messages: readonly t.IMessage[]): ArtifactVersionRef[] {
 /**
  * Calls as everyone with the link may see them. A skill call's `skillId` names a record in the
  * author's library, which a shared view never opens, so a link (and a copy continued from it)
- * carries only the output the call recorded. For artifacts see `toPublicArtifactCall`.
+ * carries only the output the call recorded. The step of a remote agent does not say where that
+ * agent runs. For artifacts see `toPublicArtifactCall`.
  * Subagent transcripts nest calls of their own. Returns the same array when nothing changes.
  */
 function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unknown[] {
@@ -768,6 +771,11 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
     if (holdsArtifactContent(rest.name)) {
       result ??= [...content];
       result[i] = toPublicArtifactCall(part, rest, included);
+      continue;
+    }
+    if (rest.name === A2A_STEP_TOOL) {
+      result ??= [...content];
+      result[i] = { ...part, tool_call: { ...rest, args: hideA2AStepHost(rest.args) } };
       continue;
     }
     const nested = Array.isArray(transcript) ? toPublicCalls(transcript, included) : transcript;

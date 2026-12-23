@@ -45,6 +45,7 @@ import Tokenizer, { type EncodingName } from '~/utils/tokenizer';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { countRetainedToolTokens } from './client';
+import { getWithheldCredential } from './withheld';
 
 type SpendTokensFn = (txData: TxMetadata, tokenUsage: TokenUsage) => Promise<unknown>;
 type SpendStructuredTokensFn = (
@@ -256,7 +257,7 @@ interface CollectorMessage extends ModelEndOutput {
 
 interface CollectorOutput {
   generations?: ReadonlyArray<
-    ReadonlyArray<{ message?: CollectorMessage } | undefined> | undefined
+    ReadonlyArray<{ text?: string; message?: CollectorMessage } | undefined> | undefined
   >;
 }
 
@@ -1211,7 +1212,13 @@ export function resolveAgentTokenConfig({
       const reusesCustomAgentClient =
         !summarizationResolved.isCustom &&
         agentResolved?.customEndpointConfig != null &&
-        agentSdkProvider === summarizationResolved.sdkProvider;
+        agentSdkProvider === summarizationResolved.sdkProvider &&
+        getWithheldCredential({
+          appConfig,
+          isNamed: false,
+          endpoint: rawAgentEndpoint ?? '',
+          parameters: appConfig?.summarization?.parameters,
+        }) == null;
       if (agentResolved?.canonical !== summarizationResolved.endpoint && !reusesCustomAgentClient) {
         return summarizationResolved.endpointTokenConfig;
       }

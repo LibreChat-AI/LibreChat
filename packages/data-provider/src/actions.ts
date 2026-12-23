@@ -244,6 +244,32 @@ export class FunctionSignature {
   }
 }
 
+/** Path segments of a URL path, without any query or fragment. */
+const pathSegments = (path: string) => path.split(/[?#]/, 1)[0].split('/');
+
+/**
+ * Throws when substituted values turn a segment of `template` into `.` or `..`, which URL parsing
+ * resolves away, or leave it empty, which can turn an item path into the parent path. A segment may
+ * be empty when every parameter in it sets `allowEmptyValue`. Values are encoded, so both paths
+ * always have the same number of segments.
+ */
+function assertPathSegments(template: string, path: string, emptyAllowed?: Set<string>): void {
+  const declared = pathSegments(template);
+  pathSegments(path).forEach((segment, index) => {
+    const source = declared[index];
+    if (segment === source) {
+      return;
+    }
+    if (segment === '.' || segment === '..') {
+      throw new Error('Invalid path parameter: a path segment cannot be "." or ".."');
+    }
+    const names = Array.from(source.matchAll(/\{([^{}]+)\}/g), (match) => match[1]);
+    if (segment === '' && !names.every((name) => emptyAllowed?.has(name))) {
+      throw new Error('Invalid path parameter: a path segment cannot be empty');
+    }
+  });
+}
+
 type Location = 'query' | 'path' | 'header' | 'body';
 
 class RequestConfig {
@@ -257,6 +283,8 @@ class RequestConfig {
     readonly parameterLocations?: Record<string, Location>,
     readonly aliases?: Map<string, string>,
     readonly bodyPolicy?: z.ZodTypeAny,
+    /** Names of the path parameters that set `allowEmptyValue`. */
+    readonly emptyAllowed?: Set<string>,
   ) {}
 }
 
@@ -340,6 +368,7 @@ class RequestExecutor {
         }
       }
     }
+    assertPathSegments(this.config.basePath, this.path, this.config.emptyAllowed);
     return this;
   }
 
@@ -544,6 +573,7 @@ export class ActionRequest {
     parameterLocations?: Record<string, Location>,
     aliases?: Map<string, string>,
     bodyPolicy?: z.ZodTypeAny,
+    emptyAllowed?: Set<string>,
   ) {
     this.config = new RequestConfig(
       domain,
@@ -555,6 +585,7 @@ export class ActionRequest {
       parameterLocations,
       aliases,
       bodyPolicy,
+      emptyAllowed,
     );
   }
 
@@ -726,6 +757,7 @@ export function openapiToFunction(
       }
       const paramLocations: Record<string, Location> = Object.create(null);
       const aliases = new Map<string, string>();
+      const emptyAllowed = new Set<string>();
       let bodyPolicy: z.ZodTypeAny | undefined;
       const operationObj = operation as OpenAPIV3.OperationObject & {
         'x-openai-isConsequential'?: boolean;
@@ -838,6 +870,7 @@ export function openapiToFunction(
           schema: resolveRef(param.schema!, openapiSpec.components),
           required: param.required,
           description: param.description,
+          allowEmptyValue: param.allowEmptyValue === true,
         }));
       const implicit = [...new Set(resolvedSchema.required)].filter(
         (name) => !Object.prototype.hasOwnProperty.call(resolvedSchema.properties ?? {}, name),
@@ -849,6 +882,7 @@ export function openapiToFunction(
           required: true,
           schema: {},
           description: undefined,
+          allowEmptyValue: false,
         })),
       );
       for (const [name, property] of Object.entries(resolvedSchema.properties ?? {})) {
@@ -858,6 +892,7 @@ export function openapiToFunction(
           schema: resolveRef(property, openapiSpec.components),
           required: resolvedSchema.required?.includes(name),
           description: undefined,
+          allowEmptyValue: false,
         });
       }
 
@@ -894,6 +929,9 @@ export function openapiToFunction(
           parametersSchema.required.push(key);
         }
         paramLocations[key] = field.location;
+        if (field.location === 'path' && field.allowEmptyValue) {
+          emptyAllowed.add(field.name);
+        }
       }
 
       const functionSignature = new FunctionSignature(
@@ -914,6 +952,7 @@ export function openapiToFunction(
         paramLocations,
         aliases,
         bodyPolicy,
+        emptyAllowed,
       );
 
       requestBuilders[operationId] = actionRequest;

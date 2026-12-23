@@ -4,6 +4,9 @@ import { maxWorkers, workerIdleMemoryLimit } from '../../config/jest.workers.cjs
 const swcTransformer = fileURLToPath(new URL('../../config/jest.swc.cjs', import.meta.url));
 
 const esModules = [
+  // Its nested `jose` ships ES modules only, so both names are needed.
+  '@a2a-js/sdk',
+  'jose',
   'mongodb',
   '@librechat/agents',
   '@librechat/code',

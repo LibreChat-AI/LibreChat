@@ -71,7 +71,7 @@ export class CodeBridgePairingError extends Error {
 
 export class CodeBridgeLifecycleError extends Error {
   constructor(
-    public readonly reason: 'rejected' | 'invalid' | 'timeout' | 'failed',
+    public readonly reason: 'rejected' | 'invalid' | 'timeout' | 'failed' | 'unconfigured',
     public readonly upstreamStatus?: number,
   ) {
     super(`Code bridge lifecycle request ${reason}`);

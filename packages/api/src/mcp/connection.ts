@@ -5,7 +5,6 @@ import { MCP_UI_EXTENSION_ID } from 'librechat-data-provider';
 import { fetch as undiciFetch, Agent, ProxyAgent } from 'undici';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { WebSocketClientTransport } from '@modelcontextprotocol/sdk/client/websocket.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
   StdioClientTransport,
@@ -50,16 +49,24 @@ import {
   captureMCPRequestScope,
 } from './signal';
 import {
+  isSSRFTarget,
+  resolveHostnameSSRF,
+  createSSRFSafeDispatcher,
+  createSSRFSafeProxyAgent,
+  createSSRFSafeUndiciConnect,
+} from '~/auth';
+import {
   createMCPAppSSEEventGuard,
   getMCPAppOperationLimits,
   guardMCPAppSSEEvents,
 } from './apps/budget';
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
-import { createSSRFSafeUndiciConnect, isSSRFTarget, resolveHostnameSSRF } from '~/auth';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
+import { isHttpProxy, reportUnresolvedTarget, usesCheckedAddress } from './proxy';
+import { isOAuthServer, isToolAllowed, isUserSourced } from './utils';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
-import { isOAuthServer, isToolAllowed } from './utils';
+import { DispatchedWebSocketTransport } from './websocket';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
 import { countCycle, releaseCycle } from './cycles';
@@ -110,6 +117,8 @@ type MCPProxyConfig =
   | {
       type: 'explicit';
       proxyUrl: string;
+      /** librechat.yaml does not set this proxy, so its address must be public or exempt. */
+      checked?: boolean;
     }
   | {
       type: 'env';
@@ -693,6 +702,9 @@ function getUrlPort(url: URL | string): string {
   return '';
 }
 
+/** The port a proxy connection uses; SOCKS has its own default. */
+const getProxyPort = (proxyUrl: string): string => getUrlPort(proxyUrl) || '1080';
+
 function getTrimmedEnv(...keys: string[]): string | undefined {
   for (const key of keys) {
     const rawValue = process.env[key];
@@ -703,11 +715,12 @@ function getTrimmedEnv(...keys: string[]): string | undefined {
   return undefined;
 }
 
-function getMCPProxyConfig(options: t.MCPOptions): MCPProxyConfig | undefined {
+function getMCPProxyConfig(options: t.ParsedServerConfig): MCPProxyConfig | undefined {
   const configuredProxy =
     'proxy' in options && typeof options.proxy === 'string' ? options.proxy.trim() : '';
   if (configuredProxy) {
-    return { type: 'explicit', proxyUrl: configuredProxy };
+    const checked = options.storedProxy === true || isUserSourced(options);
+    return { type: 'explicit', proxyUrl: configuredProxy, ...(checked && { checked }) };
   }
 
   const libreChatProxy = process.env.PROXY?.trim() ?? '';
@@ -959,12 +972,25 @@ function createMCPDispatcher(options: {
   bodyTimeout: number;
   headersTimeout: number;
   proxyUrl?: string;
+  proxyConnect?: ReturnType<typeof createSSRFSafeUndiciConnect>;
+  /** Gives the proxy an address checked here against `allowedAddresses`, not the host name. */
+  checkedAddress?: boolean;
+  allowedAddresses?: string[] | null;
   keepAliveTimeout?: number;
   keepAliveMaxTimeout?: number;
   connect?: ReturnType<typeof createSSRFSafeUndiciConnect>;
 }): ManagedDispatcher {
-  const { bodyTimeout, headersTimeout, proxyUrl, keepAliveTimeout, keepAliveMaxTimeout, connect } =
-    options;
+  const {
+    bodyTimeout,
+    headersTimeout,
+    proxyUrl,
+    proxyConnect,
+    checkedAddress,
+    allowedAddresses,
+    keepAliveTimeout,
+    keepAliveMaxTimeout,
+    connect,
+  } = options;
 
   const baseOptions = {
     bodyTimeout,
@@ -974,17 +1000,53 @@ function createMCPDispatcher(options: {
   };
 
   if (proxyUrl) {
-    return new ProxyAgent({
-      uri: proxyUrl,
+    const proxyOptions = {
       ...baseOptions,
-      ...getTunnelOptions(baseOptions),
-    });
+      ...(proxyConnect != null ? { proxyTls: proxyConnect } : {}),
+    };
+    if (checkedAddress) {
+      return createSSRFSafeProxyAgent(
+        proxyUrl,
+        allowedAddresses,
+        proxyOptions,
+        null,
+        reportUnresolvedTarget,
+      );
+    }
+    return new ProxyAgent({ uri: proxyUrl, ...proxyOptions, ...getTunnelOptions(baseOptions) });
   }
 
   return new Agent({
     ...baseOptions,
     ...(connect != null ? { connect } : {}),
   });
+}
+
+/** The connector that checks a proxy librechat.yaml does not set, on the address it connects to. */
+function getProxyConnect(
+  proxyConfig: MCPProxyConfig | undefined,
+  allowedAddresses?: string[] | null,
+): ReturnType<typeof createSSRFSafeUndiciConnect> | undefined {
+  if (proxyConfig?.type !== 'explicit' || !proxyConfig.checked) {
+    return undefined;
+  }
+  return createSSRFSafeUndiciConnect(allowedAddresses, getProxyPort(proxyConfig.proxyUrl));
+}
+
+/** Refuses such a proxy by name or IP literal, which a connection does not look up. */
+function assertProxyAllowed(
+  proxyConfig: MCPProxyConfig | undefined,
+  allowedAddresses?: string[] | null,
+): void {
+  if (proxyConfig?.type !== 'explicit' || !proxyConfig.checked) {
+    return;
+  }
+  const { hostname } = new URL(proxyConfig.proxyUrl);
+  if (isSSRFTarget(hostname, allowedAddresses, getProxyPort(proxyConfig.proxyUrl))) {
+    throw new Error(
+      'SSRF protection: the MCP proxy must have a public address, or be listed in mcpSettings.allowedAddresses in librechat.yaml',
+    );
+  }
 }
 
 async function assertProxiedRequestTargetAllowed(
@@ -1003,15 +1065,17 @@ async function assertProxiedRequestTargetAllowed(
   if (isAddressAllowed(targetUrl.hostname, allowedAddresses, port)) {
     return;
   }
-  if (!parseIPLiteral(targetUrl.hostname)) {
+  const isLiteral = parseIPLiteral(targetUrl.hostname) != null;
+  if (!isLiteral && !isHttpProxy(proxyUrl)) {
     throw new Error(
       `SSRF protection: proxied MCP request target "${targetUrl.hostname}" must be an IP literal or an explicitly allowed host`,
     );
   }
 
+  /** The dispatcher looks a name up when it opens the tunnel, and checks that answer. */
   const isBlockedTarget =
     isSSRFTarget(targetUrl.hostname, allowedAddresses, port) ||
-    (await resolveHostnameSSRF(targetUrl.hostname, allowedAddresses, port));
+    (isLiteral && (await resolveHostnameSSRF(targetUrl.hostname, allowedAddresses, port)));
 
   if (!isBlockedTarget) {
     return;
@@ -1436,10 +1500,14 @@ export class MCPConnection extends EventEmitter {
       const proxyUrl = getProxyUrlForRequest(proxyConfig, targetUrlString);
       const targetPort = getUrlPort(targetUrlString);
       const needsSSRFConnect = !proxyUrl && (useSSRFProtection || forceSafeDirectConnect);
+      const checkedAddress =
+        useSSRFProtection &&
+        usesCheckedAddress(proxyUrl, targetUrlString, dispatcherAllowedAddresses);
+      const connectPolicy = needsSSRFConnect ? targetPort : 'open';
       const key = [
         bodyTimeout,
         proxyUrl ?? 'direct',
-        needsSSRFConnect ? targetPort : 'open',
+        checkedAddress ? 'checked' : connectPolicy,
         forceSafeDirectConnect ? 'redirect' : 'configured',
       ].join(':');
       const existingAgent = requestDispatchers.get(key);
@@ -1454,6 +1522,9 @@ export class MCPConnection extends EventEmitter {
         bodyTimeout,
         headersTimeout: effectiveTimeout,
         proxyUrl,
+        proxyConnect: getProxyConnect(proxyConfig, allowedAddresses),
+        checkedAddress,
+        allowedAddresses: dispatcherAllowedAddresses,
         ...(connect != null ? { connect } : {}),
       });
       requestDispatchers.set(key, agent);
@@ -1514,6 +1585,7 @@ export class MCPConnection extends EventEmitter {
       );
       const originalOrigin = new URL(currentUrlString).origin;
       for (let redirects = 0; ; redirects++) {
+        assertProxyAllowed(proxyConfig, allowedAddresses);
         await assertProxiedRequestTargetAllowed(
           currentUrlString,
           proxyConfig,
@@ -1785,27 +1857,25 @@ export class MCPConnection extends EventEmitter {
           }
           this.url = options.url;
           /**
-           * SSRF pre-check: always validate resolved IPs for WebSocket, regardless
-           * of allowlist configuration. Allowlisting a domain grants trust to that
-           * name, not to whatever IP it resolves to at runtime (DNS rebinding).
+           * Always validate resolved IPs for WebSocket, regardless of allowlist
+           * configuration. Allowlisting a domain grants trust to that name, not to
+           * whatever IP it resolves to at runtime (DNS rebinding).
            *
-           * Note: WebSocketClientTransport does its own DNS resolution, creating a
-           * small TOCTOU window. This is an SDK limitation — the transport accepts
-           * only a URL with no custom DNS lookup hook.
+           * This check covers IP literals, which need no lookup, and names a blocked
+           * host early. The dispatcher repeats it on the address the socket uses.
            */
           const wsUrl = new URL(options.url);
           const wsHostname = wsUrl.hostname;
-          const isSSRF = await resolveHostnameSSRF(
-            wsHostname,
-            this.allowedAddresses,
-            getUrlPort(wsUrl),
-          );
+          const wsPort = getUrlPort(wsUrl);
+          const isSSRF = await resolveHostnameSSRF(wsHostname, this.allowedAddresses, wsPort);
           if (isSSRF) {
             throw new Error(
               `SSRF protection: WebSocket host "${wsHostname}" resolved to a private/reserved IP address`,
             );
           }
-          return new WebSocketClientTransport(new URL(options.url));
+          const agent = createSSRFSafeDispatcher(this.allowedAddresses);
+          this.agents.push(agent);
+          return new DispatchedWebSocketTransport(wsUrl, agent);
         }
 
         case 'sse': {
@@ -1832,7 +1902,11 @@ export class MCPConnection extends EventEmitter {
           const getSSEDispatcher = (targetUrlString: string): ManagedDispatcher => {
             const proxyUrl = getProxyUrlForRequest(this.proxyConfig, targetUrlString);
             const targetPort = getUrlPort(targetUrlString);
-            const key = `${proxyUrl ?? 'direct'}:${this.useSSRFProtection && !proxyUrl ? targetPort : 'open'}`;
+            const checkedAddress =
+              this.useSSRFProtection &&
+              usesCheckedAddress(proxyUrl, targetUrlString, this.allowedAddresses);
+            const connectPolicy = this.useSSRFProtection && !proxyUrl ? targetPort : 'open';
+            const key = `${proxyUrl ?? 'direct'}:${checkedAddress ? 'checked' : connectPolicy}`;
             const existingAgent = sseAgents.get(key);
             if (existingAgent) {
               return existingAgent;
@@ -1848,6 +1922,9 @@ export class MCPConnection extends EventEmitter {
               keepAliveTimeout: sseTimeout,
               keepAliveMaxTimeout: sseTimeout * 2,
               proxyUrl,
+              proxyConnect: getProxyConnect(this.proxyConfig, this.allowedAddresses),
+              checkedAddress,
+              allowedAddresses: this.allowedAddresses,
               ...(connect != null ? { connect } : {}),
             });
             sseAgents.set(key, agent);
@@ -1873,6 +1950,7 @@ export class MCPConnection extends EventEmitter {
                     url as UndiciRequestInfo,
                     init as UndiciRequestInit,
                   );
+                  assertProxyAllowed(this.proxyConfig, this.allowedAddresses);
                   await assertProxiedRequestTargetAllowed(
                     urlString,
                     this.proxyConfig,
