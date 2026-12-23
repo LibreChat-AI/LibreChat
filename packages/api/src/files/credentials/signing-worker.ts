@@ -1,0 +1,195 @@
+import { fetch } from 'undici';
+import { readFileSync } from 'node:fs';
+import { parentPort } from 'node:worker_threads';
+import { initSync, WasmBuilder, WasmReader } from '@contentauth/c2pa-wasm';
+import type { CoseSigner, SigningAlgorithm, StampRequest } from './cose';
+import { getEnvProxyDispatcher } from '~/utils/proxy';
+import { FileReaderSync, SyncBlob } from './blob';
+import { createCoseSigner } from './cose';
+
+/**
+ * How the image came to be, as far as the server knows:
+ * - `generated`: one of our tools asked a model for a new image.
+ * - `edited`: one of our tools asked a model to change images it was given.
+ * - `returned`: a tool returned it, and nothing more is known (every MCP image).
+ */
+export type ImageSource = 'generated' | 'edited' | 'returned';
+
+export interface SignJob {
+  id: number;
+  image: Uint8Array;
+  type: string;
+  /** The bytes the tool returned; absent when they are too large to read. */
+  original?: Uint8Array;
+  /** Read from the bytes; absent when they are not a supported image. */
+  originalType?: string;
+  source: ImageSource;
+  actions: { action: string; description?: string }[];
+  version: string;
+  alg: SigningAlgorithm;
+  key: string;
+  chain: string;
+  timestampUrl?: string;
+  remainingMs: number;
+}
+
+export type SignReply =
+  | { id: number; ok: true; image: Uint8Array; stamp?: boolean }
+  | { id: number; ok: false };
+
+const SOURCE_TYPES = {
+  generated: 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia',
+  edited: 'http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia',
+};
+
+/** Nothing here may reach the network or a trust list; both are the reader's concern. */
+const CONTEXT = JSON.stringify({
+  verify: {
+    verify_trust: false,
+    ocsp_fetch: false,
+    remote_manifest_fetch: false,
+    verify_after_sign: true,
+  },
+});
+
+const MAX_GROWTH_BYTES = 5 * 1024 * 1024;
+const MAX_STAMP_MS = 5_000;
+/** Kept back from the time stamp call so the image can still be finished before the deadline. */
+const FINISH_MS = 2_000;
+
+/** What the module reports for a file without a record, as opposed to one it cannot read. */
+const NO_RECORD = 'C2pa(JumbfNotFound)';
+
+/** The time stamp call below imports its own `fetch`, so this only stops the C2PA module. */
+const refuse = () => Promise.reject(new TypeError('Network access is disabled'));
+Object.assign(globalThis, { FileReaderSync, fetch: refuse });
+initSync({ module: readFileSync(require.resolve('@contentauth/c2pa-wasm/c2pa.wasm')) });
+
+type RecordState = 'present' | 'absent' | 'unreadable';
+
+async function readRecordState(job: SignJob): Promise<RecordState> {
+  if (!job.original || !job.originalType) {
+    return 'unreadable';
+  }
+  try {
+    const blob = new SyncBlob(job.original, job.originalType);
+    (await WasmReader.fromBlob(job.originalType, blob, CONTEXT)).free();
+    return 'present';
+  } catch (error) {
+    return error === NO_RECORD ? 'absent' : 'unreadable';
+  }
+}
+
+function createStampRequest(url: string, deadline: number): StampRequest | undefined {
+  const remaining = deadline - performance.now();
+  const reserve = Math.min(FINISH_MS, remaining / 2);
+  const budget = Math.floor(Math.min(MAX_STAMP_MS, remaining - reserve));
+  if (budget <= 0) {
+    return undefined;
+  }
+  return async (query) => {
+    const reply = await fetch(url, {
+      method: 'POST',
+      body: query,
+      redirect: 'error',
+      signal: AbortSignal.timeout(budget),
+      dispatcher: getEnvProxyDispatcher(),
+      headers: { 'content-type': 'application/timestamp-query' },
+    });
+    if (!reply.ok) {
+      await reply.body?.cancel();
+    }
+    return reply;
+  };
+}
+
+/** `created` states how we made the image; the others name the original, with or without its record. */
+type Lineage = 'created' | 'original' | 'named';
+
+async function signOnce(job: SignJob, lineage: Lineage, signer: CoseSigner): Promise<Uint8Array> {
+  const builder = WasmBuilder.fromJson(
+    JSON.stringify({ claim_generator_info: [{ name: 'LibreChat', version: job.version }] }),
+    CONTEXT,
+  );
+  try {
+    if (lineage === 'created' && job.source !== 'returned') {
+      builder.setIntent({ create: SOURCE_TYPES[job.source] });
+    } else {
+      builder.setIntent('edit');
+      const parent = JSON.stringify({
+        title: 'Original image',
+        relationship: 'parentOf',
+        ...(job.originalType ? { format: job.originalType } : {}),
+      });
+      if (lineage === 'original' && job.original && job.originalType) {
+        const blob = new SyncBlob(job.original, job.originalType);
+        await builder.addIngredientFromBlob(parent, job.originalType, blob);
+      } else {
+        builder.addIngredient(parent);
+      }
+    }
+    for (const action of job.actions) {
+      builder.addAction(action);
+    }
+    return await builder.sign(signer, [], job.type, new SyncBlob(job.image, job.type));
+  } finally {
+    builder.free();
+  }
+}
+
+async function signJob(job: SignJob): Promise<{ image: Uint8Array; stamp?: boolean }> {
+  const deadline = performance.now() + job.remainingMs;
+  const record = await readRecordState(job);
+  let stamp: boolean | undefined;
+
+  const run = async (lineage: Lineage): Promise<Uint8Array> => {
+    const request = job.timestampUrl ? createStampRequest(job.timestampUrl, deadline) : undefined;
+    stamp = job.timestampUrl ? false : undefined;
+    const { alg, key, chain } = job;
+    const onStamp = (ok: boolean): void => {
+      stamp = ok;
+    };
+    try {
+      const signer = createCoseSigner({ alg, key, chain, stamp: request, onStamp });
+      return await signOnce(job, lineage, signer);
+    } catch (error) {
+      if (!stamp) {
+        throw error;
+      }
+      /* The server answered with a token the module rejects; the image is still worth signing. */
+      stamp = false;
+      return signOnce(job, lineage, createCoseSigner({ alg, key, chain }));
+    }
+  };
+
+  if (record === 'absent' && job.source !== 'returned') {
+    return { image: await run('created'), stamp };
+  }
+  if (job.original && job.originalType) {
+    try {
+      /* A record cannot outgrow the file it came in, so only a large original needs a trial. It
+       * runs without a time stamp, which keeps the server to one request per image. */
+      if (job.original.length > MAX_GROWTH_BYTES) {
+        const { alg, key, chain } = job;
+        const trial = await signOnce(job, 'original', createCoseSigner({ alg, key, chain }));
+        if (trial.length - job.image.length > MAX_GROWTH_BYTES) {
+          return { image: await run('named'), stamp };
+        }
+      }
+      return { image: await run('original'), stamp };
+    } catch {
+      /* The original cannot be carried along; name it without its record instead. */
+    }
+  }
+  return { image: await run('named'), stamp };
+}
+
+parentPort?.on('message', async (job: SignJob) => {
+  let reply: SignReply;
+  try {
+    reply = { id: job.id, ok: true, ...(await signJob(job)) };
+  } catch {
+    reply = { id: job.id, ok: false };
+  }
+  parentPort?.postMessage(reply);
+});

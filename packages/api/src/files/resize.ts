@@ -2,16 +2,18 @@ import sharp from 'sharp';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { FileContext } from 'librechat-data-provider';
-import type { TImageWatermarkConfig } from 'librechat-data-provider';
+import type { TImageCredentialsConfig, TImageWatermarkConfig } from 'librechat-data-provider';
 import type { ResizeOptions } from 'sharp';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
 import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import type { RemoteFileDownloader } from '~/storage/url';
+import type { ProviderImage } from './credentials';
 import {
   applyImageWatermark,
   shouldWatermarkImageTool,
   supportsExifOutputFormat,
 } from './watermark';
+import { shouldSignImageTool, signImage, warnUnsigned } from './credentials';
 import { isModelOnlyArtifact } from '~/agents/tools';
 import { resolveImageMimeType } from './mime';
 
@@ -123,6 +125,7 @@ export type ImageGenerationSetting =
       px?: number;
       keepOriginal?: boolean;
       watermark?: TImageWatermarkConfig;
+      contentCredentials?: TImageCredentialsConfig;
     };
 
 export type ResizeImageOptions = {
@@ -235,10 +238,37 @@ export async function describeImageBuffer(
   return { buffer: inputBuffer, bytes: inputBuffer.length, width, height, type };
 }
 
+/** Like `describeImageBuffer`, for bytes that may turn out not to be an image. */
+async function describeOrKeep(
+  buffer: Buffer,
+): Promise<{ buffer: Buffer; type?: string; width?: number; height?: number }> {
+  return (await describeImageBuffer(buffer).catch(() => null)) ?? { buffer };
+}
+
+/** Last step before storage: signs the finished image, or returns it as it is. */
+async function withCredentials<T extends { buffer: Buffer; bytes?: number }>(
+  image: T,
+  options: {
+    original: Buffer;
+    provider?: ProviderImage;
+    labelled: boolean;
+    toolName: string;
+    setting?: ImageGenerationSetting;
+  },
+): Promise<T> {
+  const { provider, ...rest } = options;
+  const [finished, original] = await Promise.all([
+    describeOrKeep(image.buffer),
+    describeOrKeep(provider?.buffer ?? options.original),
+  ]);
+  const signed = await signImage({ ...rest, image: finished, original, provider });
+  return signed ? { ...image, buffer: signed, bytes: signed.length } : image;
+}
+
 /**
  * Prepares a generated image buffer for storage: keeps supported raster formats byte-for-byte
  * when `keepOriginal` is enabled, otherwise resizes and optionally burns a visible watermark pill
- * for eligible image-generation tools.
+ * for eligible image-generation tools and signs the result when Content Credentials are on.
  */
 export async function prepareGeneratedImage(
   inputBuffer: Buffer,
@@ -247,6 +277,8 @@ export async function prepareGeneratedImage(
     configuredSetting?: ImageGenerationSetting;
     endpoint?: string;
     toolName?: string;
+    /** The image service's own bytes, when the tool changed them before returning. */
+    provider?: ProviderImage;
     resize: (
       buffer: Buffer,
       resolution: ImageGenerationResolution,
@@ -272,11 +304,21 @@ export async function prepareGeneratedImage(
     watermarkActive ? { keepExif: true } : undefined,
   );
 
-  if (!watermarkActive) {
-    return resized;
-  }
+  const prepared = watermarkActive
+    ? await applyImageWatermark(resized.buffer, output.watermark)
+    : resized;
 
-  return applyImageWatermark(resized.buffer, output.watermark);
+  const { toolName, configuredSetting } = options;
+  if (!toolName || output.keepOriginal || !shouldSignImageTool(toolName, configuredSetting)) {
+    return prepared;
+  }
+  return withCredentials(prepared, {
+    toolName,
+    original: inputBuffer,
+    provider: options.provider,
+    labelled: watermarkActive,
+    setting: configuredSetting,
+  });
 }
 
 /**
@@ -326,7 +368,7 @@ export async function encodeResizedImageBuffer(
 
 /**
  * Whether a direct URL-based image tool (such as legacy non-agent Flux) must buffer and
- * watermark its downloaded bytes instead of streaming the provider URL straight to storage.
+ * watermark or sign its downloaded bytes instead of streaming the provider URL straight to storage.
  * Also enforces the `keepOriginal: true` + `watermark.enabled: true` conflict check.
  */
 export function shouldBufferGeneratedImageUrl(
@@ -334,7 +376,9 @@ export function shouldBufferGeneratedImageUrl(
   toolName?: string,
 ): boolean {
   const output = resolveImageGenerationOutput(setting);
-  return shouldWatermarkImageTool(toolName, output.watermark);
+  return (
+    shouldWatermarkImageTool(toolName, output.watermark) || shouldSignImageTool(toolName, setting)
+  );
 }
 
 export type DirectImageUploadRequest = {
@@ -428,20 +472,45 @@ export type DirectGeneratedImageOptions<TResult = unknown> = {
 };
 
 /**
- * Saves a direct non-agent URL-based generated image (such as Flux): streams via `processFileURL`
- * when watermarking does not apply, or downloads through the caller-supplied bounded remote-file
- * reader and delegates to `uploadImageBuffer` so the buffer is watermarked before storage.
+ * Downloads a direct image that has to be changed before storage, or returns `null` to stream it
+ * as it is. A label is required once configured, so failing to download then fails the save;
+ * Content Credentials alone are not worth losing the image for.
  */
-export async function saveDirectGeneratedImage<TResult = unknown>(
+async function readDirectImage<TResult>(
   options: DirectGeneratedImageOptions<TResult>,
-): Promise<TResult> {
-  if (shouldBufferGeneratedImageUrl(options.imageGeneration, options.toolName)) {
-    if (!options.uploadImageBuffer || !options.readRemoteFileBuffer) {
+): Promise<Buffer | null> {
+  const { toolName, imageGeneration, readRemoteFileBuffer } = options;
+  if (!shouldBufferGeneratedImageUrl(imageGeneration, toolName)) {
+    return null;
+  }
+  const { watermark } = resolveImageGenerationOutput(imageGeneration);
+  const labelled = shouldWatermarkImageTool(toolName, watermark);
+  try {
+    if (!options.uploadImageBuffer || !readRemoteFileBuffer) {
       throw new Error(
         'Watermarking direct generated image output requires uploadImageBuffer and readRemoteFileBuffer.',
       );
     }
-    const buffer = await options.readRemoteFileBuffer(options.imageUrl);
+    return await readRemoteFileBuffer(options.imageUrl);
+  } catch (error) {
+    if (labelled) {
+      throw error;
+    }
+    warnUnsigned('original_unavailable');
+    return null;
+  }
+}
+
+/**
+ * Saves a direct non-agent URL-based generated image (such as Flux): streams via `processFileURL`
+ * when neither watermarking nor signing applies, or downloads through the caller-supplied bounded
+ * remote-file reader and delegates to `uploadImageBuffer` so the buffer is changed before storage.
+ */
+export async function saveDirectGeneratedImage<TResult = unknown>(
+  options: DirectGeneratedImageOptions<TResult>,
+): Promise<TResult> {
+  const buffer = await readDirectImage(options);
+  if (buffer && options.uploadImageBuffer) {
     return options.uploadImageBuffer({
       req: buildDirectImageUploadRequest({
         retentionRequest: options.retentionRequest,
@@ -476,8 +545,9 @@ export async function saveDirectGeneratedImage<TResult = unknown>(
 }
 
 /**
- * Applies watermarking to buffered image uploads when `context` is `FileContext.image_generation`
- * and watermarking is enabled for `toolName`; leaves non-generated uploads untouched.
+ * Applies watermarking and signing to buffered image uploads when `context` is
+ * `FileContext.image_generation` and they are enabled for `toolName`; leaves non-generated
+ * uploads untouched.
  */
 export async function prepareUploadedImageBuffer(
   image: {
@@ -502,26 +572,29 @@ export async function prepareUploadedImageBuffer(
   if (options.context !== FileContext.image_generation) {
     return image;
   }
-  const watermarked = await maybeWatermarkGeneratedImage(image.buffer, {
-    setting: options.setting,
-    toolName: options.toolName,
-  });
-  if (!watermarked) {
-    return image;
+  const { setting, toolName } = options;
+  const watermarked = await maybeWatermarkGeneratedImage(image.buffer, { setting, toolName });
+  const prepared = watermarked ? { ...watermarked, type: watermarked.type ?? image.type } : image;
+  if (!toolName || !shouldSignImageTool(toolName, setting)) {
+    return prepared;
   }
-  return {
-    buffer: watermarked.buffer,
-    width: watermarked.width,
-    height: watermarked.height,
-    bytes: watermarked.bytes,
-    type: watermarked.type ?? image.type,
-  };
+  /* A streamed image arrives here only to be signed, so nothing has read its size or type yet. */
+  const { type, width, height } = await describeOrKeep(prepared.buffer);
+  return withCredentials(
+    {
+      ...prepared,
+      type: type ?? prepared.type,
+      width: width ?? prepared.width,
+      height: height ?? prepared.height,
+    },
+    { toolName, setting, original: image.buffer, labelled: watermarked != null },
+  );
 }
 
 /**
- * Writes a legacy Stable Diffusion generated image to disk, applying the configured watermark
- * first when enabled and publishing via a sibling temp file so interrupted writes leave no partial
- * public image.
+ * Writes a legacy Stable Diffusion generated image to disk, applying the configured watermark and
+ * Content Credentials first when enabled and publishing via a sibling temp file so interrupted
+ * writes leave no partial public image.
  */
 export async function writeGeneratedImageFile(options: {
   buffer: Buffer;
@@ -529,11 +602,14 @@ export async function writeGeneratedImageFile(options: {
   setting?: ImageGenerationSetting;
   toolName?: string;
 }): Promise<void> {
-  const watermarked = await maybeWatermarkGeneratedImage(options.buffer, {
-    setting: options.setting,
-    toolName: options.toolName,
-  });
-  const outputBuffer = watermarked ? watermarked.buffer : options.buffer;
+  const { buffer: outputBuffer } = await prepareUploadedImageBuffer(
+    { buffer: options.buffer },
+    {
+      context: FileContext.image_generation,
+      setting: options.setting,
+      toolName: options.toolName,
+    },
+  );
   const tempPath = `${options.filepath}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(tempPath, outputBuffer);

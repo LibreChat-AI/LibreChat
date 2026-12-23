@@ -16,6 +16,7 @@ import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/d
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
+import { warnOnIneffectiveOptional } from '~/mcp/optional';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
 import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
@@ -62,6 +63,7 @@ export class MCPServerInspector {
     allowedDomains?: string[] | null,
     allowedAddresses?: string[] | null,
   ): Promise<t.ParsedServerConfig> {
+    warnOnIneffectiveOptional(serverName, rawConfig);
     // Validate domain against allowlist BEFORE attempting connection
     const server: t.ParsedServerConfig = rawConfig;
     const refusal = await findMCPRefusal(rawConfig, allowedDomains, allowedAddresses);

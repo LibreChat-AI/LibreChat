@@ -49,6 +49,7 @@ export type MCPOptions = z.infer<typeof MCPOptionsSchema> & {
     {
       title: string;
       description: string;
+      optional?: boolean;
     }
   >;
 };

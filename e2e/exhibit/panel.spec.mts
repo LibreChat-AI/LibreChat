@@ -438,7 +438,8 @@ const told = async (tab: Page, name: string): Promise<Kept> => {
   await expect.poll(() => kept.length).toBeGreaterThan(0);
   return kept[0];
 };
-const problems = (tab: Page): Locator => tab.getByRole('region').getByRole('status');
+/** Not the status that says it is loading, which can still be there. */
+const problems = (tab: Page): Locator => tab.getByRole('region').locator('p[role="status"]');
 
 test('says what is wrong with a page, and tells LibreChat', async ({ page: tab }) => {
   const kept = follow(tab);
