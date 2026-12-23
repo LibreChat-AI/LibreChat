@@ -188,6 +188,25 @@ function reportUngrantableKeyRuns(configPath: string, config: unknown): void {
   );
 }
 
+/** Every A2A task is a background response, so A2A alone answers 404 to everybody. */
+function reportUnservedA2A(configPath: string, config: unknown): void {
+  const root = config as {
+    endpoints?: {
+      agents?: {
+        remoteApi?: { a2a?: { enabled?: unknown }; background?: { enabled?: unknown } } | null;
+      } | null;
+    };
+  } | null;
+  const remote = root?.endpoints?.agents?.remoteApi;
+  if (remote?.a2a?.enabled !== true || remote.background?.enabled === true) {
+    return;
+  }
+  logger.warn(
+    `A2A is turned on in ${configPath} but not offered: it also needs ` +
+      'endpoints.agents.remoteApi.background.enabled.',
+  );
+}
+
 function reportThemeCheck(configPath: string, errors: string[], warnings: string[]): void {
   if (errors.length > 0) {
     logger.warn(
@@ -344,6 +363,7 @@ export function createCustomConfigLoader({
       reportPolicyLinkCheck(configPath, linkCheck.dropped);
       reportRetiredScheduleToolPolicy(configPath, loadedConfig);
       reportUngrantableKeyRuns(configPath, loadedConfig);
+      reportUnservedA2A(configPath, loadedConfig);
 
       setMaxSubagents(getConfiguredMaxSubagents(loadedConfig));
       /* `filters` PII patterns are sized by RE2, which the shared schema cannot carry. Every

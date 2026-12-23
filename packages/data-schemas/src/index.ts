@@ -93,6 +93,14 @@ export type {
 export type { FixedScheduleClaim } from './methods/fixedSchedule';
 export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
+export { createResponseTasks } from './methods/responseTasks';
+export type {
+  ResponseTasks,
+  ResponseTaskOwner,
+  ResponseTaskFilter,
+  ResponseTaskCursor,
+} from './methods/responseTasks';
+export { A2A_TASK_PREFIX } from './models/response';
 export {
   createSubscriptionGrantStorage,
   createAgentKeyMCPConsentStorage,

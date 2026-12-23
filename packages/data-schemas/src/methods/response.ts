@@ -13,13 +13,14 @@ import {
   alignResponses,
   joinResponseScope,
   responseScopeKeys,
+  responseOwnerScope,
   responseOwnerFilter,
   isResponseScopeClosed,
   initializeResponseScopes,
 } from './responseScope';
+import { createStoredResponseModel, A2A_TASK_PREFIX } from '~/models/response';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createResponseScopeModel } from '~/models/responseScope';
-import { createStoredResponseModel } from '~/models/response';
 import { publishResponseTurn } from './responsePublication';
 import { activeExpirationFilter } from '~/utils/retention';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -365,20 +366,8 @@ export function createResponseStorage(
       });
     return indexPromise;
   }
-  function ownerScope(owner: ResponseOwner) {
-    if (!owner.userId || owner.tenantId === '__SYSTEM__')
-      throw new TypeError('Invalid response owner');
-    const tenantId = getTenantId() || undefined;
-    if (
-      tenantId != null &&
-      tenantId !== SYSTEM_TENANT_ID &&
-      tenantId !== (owner.tenantId || undefined)
-    )
-      throw new TypeError('Response tenant does not match authenticated scope');
-    return responseOwnerFilter(owner);
-  }
   const scope = (owner: ResponseOwner) => ({
-    ...ownerScope(owner),
+    ...responseOwnerScope(owner),
     $and: [activeExpirationFilter<StoredResponseRecord>()],
   });
   async function scanOwners(
@@ -845,6 +834,7 @@ export function createResponseStorage(
       try {
         const created = await model.create({
           ...reservationInput,
+          ...(input.requestKey.startsWith(A2A_TASK_PREFIX) && { a2a: true }),
           ...(dispatch
             ? { dispatchOutbox: { kind: 'create', id: input.responseId, state: 'reserved' } }
             : {}),
@@ -879,7 +869,7 @@ export function createResponseStorage(
     },
     async confirmReservation(owner, responseId) {
       const record = await model
-        .findOne({ ...ownerScope(owner), responseId, ...undelivered })
+        .findOne({ ...responseOwnerScope(owner), responseId, ...undelivered })
         .read('primary')
         .lean();
       if (!record || (await admit(owner, record.conversationId, record.expiredAt))) return true;
@@ -949,7 +939,7 @@ export function createResponseStorage(
     },
     async readCleanupIdentity(owner, responseId, retained) {
       const record = await model
-        .findOne({ ...ownerScope(owner), responseId })
+        .findOne({ ...responseOwnerScope(owner), responseId })
         .select(
           'userId tenantId responseId agentId conversationId requestKey sourceKeyId parentMessageId generationCreatedAt expiredAt pendingTerminal.checkpointNamespace pendingTerminal.checkpointConfigJSON preparedTerminal.checkpointNamespace preparedTerminal.checkpointConfigJSON review.checkpointConfigJSON review.providerExecutionId',
         )

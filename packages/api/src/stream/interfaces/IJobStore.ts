@@ -164,6 +164,8 @@ export interface SerializableJobData {
   previewLength?: number;
   previewActivity?: ChannelRunActivity;
   previewTasks?: ChannelRunLiveTask[];
+  /** See `GenerationJobMetadata.a2aAnswers`. */
+  a2aAnswers?: string;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -615,6 +617,7 @@ export type JobMetadataPatch = Partial<
     | 'previewLength'
     | 'previewActivity'
     | 'previewTasks'
+    | 'a2aAnswers'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'

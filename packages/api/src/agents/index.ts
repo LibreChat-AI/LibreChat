@@ -144,6 +144,7 @@ export * from './loop';
 export * from './fading';
 export * from './contextMeta';
 export * from './a2a';
+export * from './a2a/server';
 export * from './publication';
 export * from './runtime';
 export * from './sdk';

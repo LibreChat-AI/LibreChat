@@ -16,7 +16,7 @@ export {
 export { createResponseReasoning, ResponseReasoningError } from './reasoning';
 export { prepareResponseReasoningPrompt, handleResponseReasoningFailure } from './prompt';
 export { restoreResponseToolSchemas } from './schemaInput';
-export { admitResponsesOutputProtection } from './admission';
+export { createRunAdmission, admitResponsesOutputProtection } from './admission';
 export { createBackgroundResponseService } from './background';
 export { createBackgroundResponsesHost } from './host';
 export { createInteractiveResponsesHost } from './interactive';

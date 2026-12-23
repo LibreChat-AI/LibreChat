@@ -6356,6 +6356,7 @@ export class RedisJobStore implements IJobStoreV2 {
       previewLength: parseJobEpoch(data.previewLength) ?? undefined,
       previewActivity: CHANNEL_RUN_ACTIVITIES.find((value) => value === data.previewActivity),
       previewTasks: data.previewTasks ? parsePreviewTasks(data.previewTasks) : undefined,
+      a2aAnswers: data.a2aAnswers || undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt

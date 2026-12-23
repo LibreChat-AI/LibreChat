@@ -1249,6 +1249,20 @@ endpoints:
   #         auth: { type: bearer, secret: '${TRAVEL_AGENT_TOKEN}' }
   #         # Tool calls it reports that are shown for one answer, also over the questions in it.
   #         maxSteps: 200
+  #   # Offer agents to clients that speak the A2A protocol (version 1, JSON-RPC), at
+  #   # /api/agents/a2a/v1/<agent id>. A client signs in with an agent API key and reaches the agents
+  #   # that are shared with the key's owner for remote use. Needs `background` too. Off by default.
+  #   remoteApi:
+  #     background:
+  #       enabled: true
+  #     a2a:
+  #       enabled: true
+  #       # Who offers the agents, as their cards say it.
+  #       provider: { organization: Example, url: https://example.com }
+  #       maxStreams: 200       # open streams and waiting calls, per server process
+  #       maxStreamsPerKey: 20  # the same for one API key
+  #       maxWaitMs: 60000      # how long a call may wait for the answer
+  #       maxStreamMs: 900000   # how long one stream stays open; the task goes on after it
   #   # Maximum provider response-body inactivity for Agent model calls. Defaults to 15 minutes;
   #   # each received chunk resets the timer. Set to 0 to disable the idle timeout.
   #   modelResponseBodyTimeoutMs: 900000

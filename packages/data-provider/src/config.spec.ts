@@ -5030,3 +5030,33 @@ describe('A2A runtime config', () => {
     expect(agentsEndpointSchema.safeParse({ sdkRuntimes: { both } }).success).toBe(false);
   });
 });
+
+describe('A2A serving configuration', () => {
+  const parse = (a2a: object) =>
+    configSchema.safeParse({
+      version: '1.3.19',
+      endpoints: { agents: { remoteApi: { a2a } } },
+    }).data?.endpoints?.agents?.remoteApi?.a2a;
+
+  it('is off, with limits, until an operator turns it on', () => {
+    expect(parse({})).toEqual({
+      enabled: false,
+      maxMessageBytes: 1_048_576,
+      maxWaitMs: 60_000,
+      maxStreamMs: 900_000,
+      streamIntervalMs: 1_000,
+      keepAliveMs: 15_000,
+      maxStreams: 200,
+      maxStreamsPerKey: 20,
+    });
+    expect(parse({ enabled: true, maxStreamsPerKey: 3 })).toMatchObject({
+      enabled: true,
+      maxStreamsPerKey: 3,
+    });
+    expect(parse({ maxStreamsPerKey: 0 })).toBeUndefined();
+  });
+
+  it('is set by librechat.yaml only', () => {
+    expect(BASE_ONLY_CONFIG_PATHS).toContain('endpoints.agents.remoteApi.a2a');
+  });
+});

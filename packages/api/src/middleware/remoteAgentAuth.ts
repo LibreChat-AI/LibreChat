@@ -385,6 +385,28 @@ async function updateResolvedUser(
 }
 
 /**
+ * Signs in with an agent API key alone, by the operator's and the tenant's rules for such keys.
+ * Tokens of an identity provider are refused, also where `createRemoteAgentAuth` takes them.
+ */
+export function createRemoteAgentKeyAuth({
+  apiKeyMiddleware,
+  getAppConfig,
+}: Pick<RemoteAgentAuthDeps, 'apiKeyMiddleware' | 'getAppConfig'>): RequestHandler {
+  return async (req, res, next) => {
+    try {
+      const config = await getAppConfig(getConfigOptions(req as Request));
+      if (!isApiKeyEnabled(config)) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      await runApiKeyAuth(req as Request, res, next, apiKeyMiddleware, getAppConfig);
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+/**
  * Factory for Remote Agent API auth middleware.
  *
  * Validates Bearer tokens against configured OIDC issuer via JWKS,

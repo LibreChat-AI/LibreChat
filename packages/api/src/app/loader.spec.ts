@@ -467,6 +467,14 @@ describe('createCustomConfigLoader retired schedule tool policy', () => {
     },
   );
 
+  it('tells an operator that A2A also needs background responses', async () => {
+    process.env.CONFIG_PATH = path.join(__dirname, '__fixtures__', 'remote', 'a2a.yaml');
+    const config = await createLoader()(false);
+
+    expect(config?.endpoints?.agents?.remoteApi?.a2a).toEqual({ enabled: true });
+    expect(warnings(warn)).toContain('endpoints.agents.remoteApi.background.enabled');
+  });
+
   it('says nothing about key runs to a deployment that does not mention the remote API', async () => {
     process.env.CONFIG_PATH = fixture('valid');
     await createLoader()(false);

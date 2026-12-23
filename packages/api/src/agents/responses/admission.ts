@@ -32,3 +32,34 @@ export function rejectResponsesOutputProtection(res: Response, config?: Assistan
 export const admitResponsesOutputProtection: RequestHandler = (req, res, next) => {
   if (!rejectResponsesOutputProtection(res, (req as ServerRequest).config)) next();
 };
+
+/** The checks of the app before a run that is asked for with a body of the Responses API. */
+export interface RunAdmissionSteps {
+  limiters: RequestHandler[];
+  protectOutput: RequestHandler;
+  attachSignIn: RequestHandler;
+  moderate: RequestHandler;
+  restoreSchemas: RequestHandler;
+  concurrency: { admit: RequestHandler; run: (handler: RequestHandler) => RequestHandler };
+  admitBalance: RequestHandler;
+  continueTools: RequestHandler;
+}
+
+/**
+ * Puts a run behind those checks, in the one order they work in, whatever protocol its caller
+ * speaks. `access` checks the agent, for a route that has not done so before.
+ */
+export const createRunAdmission =
+  (steps: RunAdmissionSteps) =>
+  (handler: RequestHandler, access: RequestHandler[] = []): RequestHandler[] => [
+    ...steps.limiters,
+    steps.protectOutput,
+    ...access,
+    steps.attachSignIn,
+    steps.moderate,
+    steps.restoreSchemas,
+    steps.concurrency.admit,
+    steps.admitBalance,
+    steps.continueTools,
+    steps.concurrency.run(handler),
+  ];
