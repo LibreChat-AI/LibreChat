@@ -404,6 +404,8 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       inputChain: (chain) => ({ ...chain, lastStoredId: chain.parentMessageId }),
       graphOptions: async () => ({}),
       graphMessages: (messages) => messages,
+      pausedSkills: () => [],
+      keepAuthoredSkills: () => undefined,
       seedAggregator: () => undefined,
       composeResponse: (value) => value,
       composeFiles: async (files) => files,
@@ -800,15 +802,18 @@ describe('the bundled files of the skills a run loads itself', () => {
     );
   });
 
-  it('are there for the first command of a subagent that always applies them', async () => {
+  it.each([
+    ['/chat', { messages: [{ role: 'user', content: 'Run it' }] }],
+    ['/responses', { input: 'Run it', store: false }],
+  ])('are there for the first command of a subagent on %s', async (path, input) => {
     visible = skillIds;
     command = true;
     const caller = user;
     user = { ...user, role: 'CODER' } as RemoteRequest['user'];
     try {
       await request(createApp(config))
-        .post('/chat')
-        .send({ model: 'agent_lead', messages: [{ role: 'user', content: 'Run it' }] })
+        .post(path)
+        .send({ model: 'agent_lead', ...input })
         .expect(200);
     } finally {
       user = caller;
