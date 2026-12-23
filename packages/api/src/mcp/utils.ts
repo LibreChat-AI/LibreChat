@@ -28,7 +28,7 @@ import {
   removeShadowedOpenIDAuthorization,
 } from '~/mcp/openid';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
-import { describeUserVars, getOptionalUserVars, isUserVarSet } from './optional';
+import { describeUserVars, getOptionalUserVars, isUserVarSet, replacesAdminKey } from './optional';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
 import { hasUserCredentialPlaceholder } from '~/utils/oidc';
 import { isEnabled } from '~/utils/common';
@@ -458,7 +458,10 @@ export function connectsWithSavedValues(
   config: ParsedServerConfig,
   saved?: Record<string, string> | null,
 ): boolean {
-  if (config.requiresOAuth !== false || config.obo != null || config.apiKey?.source === 'admin') {
+  if (config.requiresOAuth !== false || config.obo != null) {
+    return false;
+  }
+  if (config.apiKey?.source === 'admin' && !replacesAdminKey(config, saved)) {
     return false;
   }
   const carriesSession =

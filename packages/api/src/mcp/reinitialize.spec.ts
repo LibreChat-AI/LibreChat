@@ -99,16 +99,24 @@ describe('getMCPConnectFailureReason', () => {
       ...serverConfig,
       customUserVars: { SAVED_KEY: { title: 'Key', description: '', optional: true } },
     } as ParsedServerConfig;
-    const optionalReason = (customUserVars?: Record<string, string>) =>
+    const optionalReason = (
+      customUserVars?: Record<string, string>,
+      config: Partial<ParsedServerConfig> = {},
+    ) =>
       getMCPConnectFailureReason({
         error: refused,
         oauthRequired: false,
-        serverConfig: optional,
+        serverConfig: { ...optional, ...config } as ParsedServerConfig,
         customUserVars,
       });
+    const shared: Partial<ParsedServerConfig> = {
+      apiKey: { source: 'admin', authorization_type: 'bearer', key: 'shared' },
+    };
 
     expect(optionalReason()).not.toBe('credentials_rejected');
     expect(optionalReason({ SAVED_KEY: 'mine' })).toBe('credentials_rejected');
+    expect(optionalReason(undefined, shared)).not.toBe('credentials_rejected');
+    expect(optionalReason({ SAVED_KEY: 'mine' }, shared)).toBe('credentials_rejected');
   });
 
   it.each([

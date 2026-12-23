@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { extractEnvVariable } from 'librechat-data-provider';
-import type { TPluginAuthConfig } from 'librechat-data-provider';
-import { isGeneratedUserApiKeyVariable } from './headers';
+import type { MCPOptions, TPluginAuthConfig } from 'librechat-data-provider';
+import { getAdminApiKeyHeader, isGeneratedUserApiKeyVariable } from './headers';
 
 type UserVar = { title?: string; description?: string; sensitive?: boolean; optional?: boolean };
 
@@ -12,6 +12,8 @@ interface UserVarConfig {
   dbId?: string;
   oauth?: unknown;
   url?: string;
+  apiKey?: Partial<NonNullable<MCPOptions['apiKey']>> | null;
+  headers?: Record<string, string | undefined>;
 }
 
 /** Everything before the path: the scheme and the host, also when a variable supplies either. */
@@ -56,6 +58,35 @@ export function getOptionalUserVars(config: UserVarConfig): string[] {
     }
   }
   return flagged.filter((name) => !essential.some((value) => value.includes(`{{${name}}}`)));
+}
+
+/** Whether a template uses one of these variables, directly or through an operator's `${ENV}`. */
+export function referencesUserVar(value: unknown, names: string[], sandboxed: boolean): boolean {
+  if (names.length === 0 || typeof value !== 'string') {
+    return false;
+  }
+  const template = sandboxed ? value : extractEnvVariable(value);
+  return names.some((name) => template.includes(`{{${name}}}`));
+}
+
+/** Whether a value the user saved for an optional variable takes the operator's key's header. */
+export function replacesAdminKey(
+  config: UserVarConfig,
+  saved: Record<string, string> | null | undefined,
+  sandboxed: boolean = config.source === 'user' || !!config.dbId,
+): boolean {
+  const header = getAdminApiKeyHeader(config.apiKey)?.name.toLowerCase();
+  if (header == null) {
+    return false;
+  }
+  const optional = getOptionalUserVars(config);
+  const unset = optional.filter((name) => !isUserVarSet(saved?.[name]));
+  return Object.entries(config.headers ?? {}).some(
+    ([name, value]) =>
+      name.toLowerCase() === header &&
+      referencesUserVar(value, optional, sandboxed) &&
+      !referencesUserVar(value, unset, sandboxed),
+  );
 }
 
 /** Tells the operator, once per inspection, which `optional` flags cannot take effect. */

@@ -25,7 +25,12 @@ import {
   filterUserApiKeyHeaders,
   isGeneratedUserApiKeyVariable,
 } from '~/mcp/headers';
-import { getOptionalUserVars, isUserVarSet } from '~/mcp/optional';
+import {
+  isUserVarSet,
+  replacesAdminKey,
+  referencesUserVar,
+  getOptionalUserVars,
+} from '~/mcp/optional';
 
 /**
  * Provenance marker for MCP servers contributed by an Agent Plugins package.
@@ -472,15 +477,6 @@ function processSingleValue({
   return value;
 }
 
-/** Whether a template uses one of these variables, directly or through an operator's `${ENV}`. */
-function referencesUserVar(value: string, names: string[], dbSourced: boolean): boolean {
-  if (names.length === 0 || typeof value !== 'string') {
-    return false;
-  }
-  const template = processAdminValue(value, dbSourced);
-  return names.some((name) => template.includes(`{{${name}}}`));
-}
-
 function processAdminValue(originalValue: string, dbSourced: boolean): string {
   if (typeof originalValue !== 'string') {
     return String(originalValue);
@@ -580,16 +576,7 @@ export function processMCPEnv(params: {
 
   const adminHeader = getAdminApiKeyHeader(newObj.apiKey);
   const objWithHeaders = newObj as { headers?: Record<string, string> };
-  /** A user who filled in an optional variable replaces the operator's key in the same header. */
-  const replaced =
-    adminHeader != null &&
-    Object.entries(objWithHeaders.headers ?? {}).some(
-      ([name, value]) =>
-        name.toLowerCase() === adminHeader.name.toLowerCase() &&
-        referencesUserVar(value, optional, dbSourced) &&
-        !referencesUserVar(value, unset, dbSourced),
-    );
-  if (adminHeader && !replaced) {
+  if (adminHeader && !replacesAdminKey(newObj, savedUserVars, dbSourced)) {
     objWithHeaders.headers = {
       ...objWithHeaders.headers,
       [adminHeader.name]: adminHeader.value,
