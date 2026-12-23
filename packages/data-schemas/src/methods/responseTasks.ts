@@ -1,5 +1,6 @@
-import type { QueryFilter } from 'mongoose';
+import type { Model, QueryFilter } from 'mongoose';
 import type { ResponseOwner, StoredResponseRecord, StoredResponseStatus } from '~/models/response';
+import type { IMessage } from '~/types';
 import { createStoredResponseModel, A2A_TASK_KEYS } from '~/models/response';
 import { responseOwnerScope, responseScopeKeys } from './responseScope';
 import { createResponseScopeModel } from '~/models/responseScope';
@@ -26,6 +27,14 @@ export interface ResponseTaskCursor {
   responseId: string;
 }
 
+/** Where a file is kept, and what else is known of it, is not read. */
+function readFileNames(attachments: readonly unknown[] = []): string[] {
+  const names = attachments.map((file) =>
+    file != null && typeof file === 'object' && 'filename' in file ? file.filename : undefined,
+  );
+  return [...new Set(names.filter((name): name is string => typeof name === 'string' && !!name))];
+}
+
 /** Reads the responses that A2A clients started, each only for the key and agent it belongs to. */
 export interface ResponseTasks {
   find: (
@@ -39,6 +48,8 @@ export interface ResponseTasks {
     page: { limit: number; after?: ResponseTaskCursor },
   ) => Promise<StoredResponseRecord[]>;
   count: (owner: ResponseTaskOwner, filter: ResponseTaskFilter) => Promise<number>;
+  /** Names of the files that the answers with these ids came with. */
+  files: (owner: ResponseOwner, responseIds: string[]) => Promise<Map<string, string[]>>;
 }
 
 export function createResponseTasks(mongoose: typeof import('mongoose')): ResponseTasks {
@@ -106,5 +117,16 @@ export function createResponseTasks(mongoose: typeof import('mongoose')): Respon
     list,
     find: async (owner, filter) => (await list(owner, filter, { limit: 1 }))[0] ?? null,
     count: (owner, filter) => model.countDocuments(query(owner, filter)),
+    async files({ userId }, responseIds) {
+      if (responseIds.length === 0) return new Map();
+      const messages: Model<IMessage> = mongoose.models.Message;
+      const rows = await messages
+        .find({ user: userId, messageId: { $in: responseIds } })
+        .select('messageId attachments.filename')
+        .lean();
+      return new Map(
+        rows.map(({ messageId, attachments }) => [messageId, readFileNames(attachments)]),
+      );
+    },
   };
 }

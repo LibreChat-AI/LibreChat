@@ -151,6 +151,10 @@ export const createKey = (user: IUser, name = 'key'): Promise<{ id: string; key:
 export const revokeKey = (user: IUser, id: string): Promise<unknown> =>
   scoped(() => db.deleteAgentApiKey(id, user._id), user.tenantId);
 
+/** Gives a user another role. Only `USER` may use agents from outside. */
+export const changeRole = (user: IUser, role: string): Promise<unknown> =>
+  scoped(() => db.updateUser(String(user._id), { role }), user.tenantId);
+
 /** A real server: routes, sign-in, durable queue, worker re-entry and storage. Only the model is not. */
 export async function serve(options: Partial<A2AServingConfig> = {}) {
   GenerationJobManager.configure({
@@ -210,8 +214,11 @@ export async function serve(options: Partial<A2AServingConfig> = {}) {
     },
     findUser: (id) => db.findUser({ _id: id }),
     getKey: db.getAgentApiKeyById,
-    getRole: async () =>
-      new mongoose.models.Role({ name: 'USER', permissions: { REMOTE_AGENTS: { USE: true } } }),
+    getRole: async (name) =>
+      new mongoose.models.Role({
+        name,
+        permissions: { REMOTE_AGENTS: { USE: name === 'USER' } },
+      }),
     getConfig: async () => config,
     getDeploymentConfig: async () => config,
     isPrincipalActive: async () => true,
@@ -351,7 +358,6 @@ export async function serve(options: Partial<A2AServingConfig> = {}) {
       const agent = [...agents.values()].find(({ _id }) => _id.equals(String(resourceId)));
       return agent ? bitsOf(agent.id) : 0;
     },
-    getMessage: db.getMessage,
   });
   const refuse: RequestHandler = (_req, res, next) => {
     if (!state.refuse) return next();

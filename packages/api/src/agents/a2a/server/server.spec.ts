@@ -8,6 +8,7 @@ import {
   serve,
   createKey,
   revokeKey,
+  changeRole,
   createUser,
   countQueries,
   stopDatabase,
@@ -451,6 +452,19 @@ it('tells a caller nothing of what went wrong, or of how the answer was made', a
   });
   expect(JSON.stringify(task)).not.toMatch(SECRET);
   expect(JSON.stringify(task)).not.toContain(String(owner._id));
+  const list = (includeArtifacts: boolean) =>
+    client.listTasks({
+      tenant: '',
+      contextId: task.contextId,
+      status: TaskState.TASK_STATE_UNSPECIFIED,
+      pageSize: 10,
+      pageToken: '',
+      historyLength: undefined,
+      statusTimestampAfter: undefined,
+      includeArtifacts,
+    });
+  expect((await list(true)).tasks[0].artifacts).toEqual(task.artifacts);
+  expect((await list(false)).tasks[0].artifacts).toEqual([]);
 });
 
 it('answers within the time a call may wait, and cancels what runs', async () => {
@@ -468,7 +482,10 @@ it('answers within the time a call may wait, and cancels what runs', async () =>
   await expect(cancel(client, task.id)).rejects.toThrow('already ended');
 });
 
-it('ends a stream when its key is revoked, and sends nothing more', async () => {
+it.each([
+  ['its key is revoked', () => revokeKey(owner, key.id)],
+  ['its owner may not use agents from outside any more', () => changeRole(owner, 'GUEST')],
+])('ends a stream when %s, and sends nothing more', async (_when, withdraw) => {
   const { connect, state } = await serve({ keepAliveMs: 1000 });
   const client = await connect(key.key);
   const open = held('secret-answer');
@@ -476,7 +493,7 @@ it('ends a stream when its key is revoked, and sends nothing more', async () => 
   const events: StreamResponse[] = [];
   for await (const event of client.sendMessageStream(say('Hello'))) {
     events.push(event);
-    if (events.length === 1) await revokeKey(owner, key.id);
+    if (events.length === 1) await withdraw();
   }
   open.end();
   expect(JSON.stringify(events)).not.toMatch(SECRET);

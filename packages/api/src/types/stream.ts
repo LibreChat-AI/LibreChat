@@ -51,8 +51,8 @@ export interface GenerationJobMetadata {
   previewActivity?: ChannelRunActivity;
   /** Safe live tool-step names and states for native task_update/plan_update stream chunks. */
   previewTasks?: ChannelRunLiveTask[];
-  /** The last message of an A2A client that answered a question, so that a repeat answers no other. */
-  a2aAnswer?: string;
+  /** The messages of an A2A client that answered a question, so that a repeat answers no other. */
+  a2aAnswers?: string;
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;

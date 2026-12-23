@@ -95,7 +95,7 @@ export interface BackgroundResponsesHost {
   /** For another protocol whose runs are background responses, behind the same checks. */
   responses: {
     isReady: () => boolean;
-    service: (req: Request) => ReturnType<typeof createBackgroundResponseService>;
+    service: (req?: Request) => ReturnType<typeof createBackgroundResponseService>;
   };
   /** Trusted transports must derive this owner from current actor/source authority. Never expose directly as service-token authority. */
   readInteractiveReview: (

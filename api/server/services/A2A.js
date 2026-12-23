@@ -14,7 +14,6 @@ module.exports = createA2AServer({
   responses: { ...backgroundResponses, submit: submitInteractiveReview },
   getEffectivePermissions,
   getAgent: db.getAgent,
-  getMessage: db.getMessage,
   getBaseConfig: () => getAppConfig({ baseOnly: true }),
   onError: (error) => logger.error('[A2A server] Request failed', getSafeErrorMetadata(error)),
 });

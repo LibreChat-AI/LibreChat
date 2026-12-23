@@ -90,6 +90,29 @@ shared(
   },
 );
 
+shared('an answer that is sent again does not answer the next question', async (run) => {
+  const agent = await run.agent('main', { tools: ['ask_user_question'] });
+  const ask = (question: string) => ({
+    tools: [{ name: 'ask_user_question', args: { question } }],
+  });
+  run.script('main', ask('Which colour?'), ask('Which size?'), ask('For whom?'), {
+    text: ['Done'],
+  });
+  const asked = (task: unknown) => text(task, 'status', 'message', 'parts', 0, 'text');
+  const id = text(await start(agent, message('order', 'Order it')), 'id');
+  assert.equal(asked(await here.poll(agent, id, 'INPUT_REQUIRED')), 'Which colour?');
+  const answers = ['Blue', 'Large', 'Me'].map((words) => message(words, words, { taskId: id }));
+  const give = async (index: number, server: A2A) =>
+    at(await server.call(agent, 'SendMessage', answers[index]), 'task');
+
+  assert.equal(asked(await give(0, there)), 'Which size?');
+  assert.equal(asked(await give(1, here)), 'For whom?');
+  assert.equal(asked(await give(0, here)), 'For whom?');
+  assert.equal(asked(await give(1, there)), 'For whom?');
+  assert.equal(state(await give(2, there)), 'COMPLETED');
+  assert.equal(harness.provider.attempts.length, 4);
+});
+
 shared('a task is canceled on another server, and its run and stream end', async (run) => {
   const agent = await run.agent('main');
   run.script('main', { hold: new Gate() });

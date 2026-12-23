@@ -157,3 +157,31 @@ it('reads tasks from an index that holds nothing but them', async () => {
   expect(plan).toContain('updatedAt_-1_responseId_-1');
   expect(plan).toContain('"isPartial":true');
 });
+
+it('names the files of answers, each only to its owner', async () => {
+  const save = (messageId: string, user: string, attachments?: unknown[]) =>
+    mongoose.models.Message.create({
+      user,
+      messageId,
+      attachments,
+      conversationId: 'files',
+      isCreatedByUser: false,
+      tenantId: 'tenant-a',
+    });
+  const files = await scoped(async () => {
+    await save('made', 'owner', [
+      { filename: 'a.csv', filepath: '/secret' },
+      { filename: 'a.csv' },
+      { type: 'file_search' },
+    ]);
+    await save('none', 'owner');
+    await save('foreign', 'somebody', [{ filename: 'b.csv' }]);
+    return tasks.files(owner, ['made', 'none', 'foreign', 'missing']);
+  });
+  expect(files).toEqual(
+    new Map([
+      ['made', ['a.csv']],
+      ['none', []],
+    ]),
+  );
+});

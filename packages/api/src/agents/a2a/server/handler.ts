@@ -18,7 +18,6 @@ import type {
 } from '@librechat/data-schemas';
 import type { A2AServingConfig, Agent } from 'librechat-data-provider';
 import type { NextFunction, Response, RequestHandler } from 'express';
-import type { Types } from 'mongoose';
 import type { createBackgroundResponseService } from '~/agents/responses/background';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { ResponseDecisionSubmission } from '~/agents/responses/decision';
@@ -56,7 +55,12 @@ import { startSseKeepalive } from '~/stream/keepalive';
 import { setupStreamingResponse } from '~/agents/sse';
 import { buildServedCard } from './card';
 
-type AgentRecord = ServedAgent & Pick<Agent, 'sdk_runtime'> & { _id: Types.ObjectId };
+type AgentRecord = ServedAgent & Pick<Agent, 'sdk_runtime'> & { _id: { toString: () => string } };
+
+type AccessQuery = Omit<
+  Parameters<GetRemoteAgentPermissionsDeps['getEffectivePermissions']>[0],
+  'resourceId'
+> & { resourceId: string };
 
 export interface A2AServerDeps {
   /** The settings of the operator, without those of a role or a person. */
@@ -66,19 +70,16 @@ export interface A2AServerDeps {
   /** The address of the web app, for links to a chat. */
   appOrigin?: string;
   getAgent: (query: { id: string }) => Promise<AgentRecord | null>;
-  getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
+  getEffectivePermissions: (query: AccessQuery) => Promise<number>;
   tasks: ResponseTasks;
   /** Background responses, which every task is. */
   responses: {
     isReady: () => boolean;
-    service: (req: ApiKeyAuthRequest) => ReturnType<typeof createBackgroundResponseService>;
+    /** Without a request, each call reads the owner of the task again. */
+    service: (req?: ApiKeyAuthRequest) => ReturnType<typeof createBackgroundResponseService>;
     submit: ResponseDecisionSubmission;
   };
   jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'updateMetadata'>;
-  getMessage: (params: {
-    user: string;
-    messageId: string;
-  }) => Promise<{ attachments?: unknown[] } | null>;
   onError: (error: unknown) => void;
 }
 
@@ -91,6 +92,8 @@ interface Exchange {
   record?: StoredResponseRecord;
   /** The answer to a question that waits, not given yet. */
   answer?: { actionId: string; answer?: string; answers?: Record<string, string> };
+  /** The messages that have answered earlier questions of the task. */
+  answered?: string[];
 }
 
 export type A2AHandler = (
@@ -120,14 +123,6 @@ export interface A2AServer {
 
 const readOrigin = (value: string | undefined): string =>
   (value || 'http://localhost:3080').replace(/\/+$/, '');
-
-/** Names of the files an answer came with. Where they are kept is not for the caller. */
-function readFileNames(attachments: readonly unknown[] = []): string[] {
-  const names = attachments.map((file) =>
-    file != null && typeof file === 'object' && 'filename' in file ? file.filename : undefined,
-  );
-  return [...new Set(names.filter((name): name is string => typeof name === 'string' && !!name))];
-}
 
 const sha256 = (...parts: string[]): string =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -217,19 +212,29 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       }
     };
 
-  /** What a task shows that its record does not hold. */
-  async function describe(record: StoredResponseRecord, text?: string): Promise<TaskDetails> {
-    if (!isEnded(record)) return { text };
-    const message = await deps.getMessage({ user: record.userId, messageId: record.responseId });
-    return {
-      files: readFileNames(message?.attachments),
-      chatURL: `${appOrigin}/c/${encodeURIComponent(record.conversationId)}`,
-    };
+  /** Shows tasks with the files that their answers came with, which a record does not hold. */
+  async function showTasks(
+    owner: ResponseTaskOwner,
+    records: readonly StoredResponseRecord[],
+    details: TaskDetails = {},
+  ): Promise<Task[]> {
+    const ended = details.artifacts === false ? [] : records.filter(isEnded);
+    const files = await deps.tasks.files(
+      owner,
+      ended.map(({ responseId }) => responseId),
+    );
+    return records.map((record) =>
+      toTask(record, {
+        ...details,
+        files: files.get(record.responseId),
+        chatURL: `${appOrigin}/c/${encodeURIComponent(record.conversationId)}`,
+      }),
+    );
   }
 
   function createReader(req: ApiKeyAuthRequest, historyLength?: number): TaskReader {
     const owner = ownerOf(req);
-    const service = deps.responses.service(req);
+    let service = deps.responses.service(req);
     const readRecord: TaskReader['readRecord'] = ({ responseId }) =>
       deps.tasks.find(owner, { responseId });
     return {
@@ -245,10 +250,12 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       },
       async refresh(record) {
         const result = await service.lookup(owner, record.responseId);
+        // The sign-in is recent for the first check only. Later ones ask who the owner is by then.
+        service = deps.responses.service();
         return result?.ok ? readRecord(record) : null;
       },
       toTask: async (record, text) =>
-        toTask(record, { ...(await describe(record, text)), historyLength }),
+        (await showTasks(owner, [record], { text, historyLength }))[0],
     };
   }
 
@@ -365,9 +372,9 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
     ]);
     const page = records.slice(0, limit);
     // Two states share one stored status, so the task itself decides which one it is in.
-    const tasks = page
-      .map((record) => toTask(record, { historyLength, artifacts }))
-      .filter((task) => state == null || task.status?.state === state);
+    const tasks = (await showTasks(owner, page, { historyLength, artifacts })).filter(
+      (task) => state == null || task.status?.state === state,
+    );
     const nextPageToken = records.length > limit ? writeCursor(page[page.length - 1]) : '';
     const list = { tasks, totalSize, nextPageToken, pageSize: tasks.length };
     // The codec leaves out what is empty or zero, but the protocol requires these four.
@@ -375,12 +382,13 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
   }
 
   async function sendCanceled(req: ApiKeyAuthRequest, res: Response, taskId: string) {
+    const owner = ownerOf(req);
     const record = await findTask(req, taskId);
     if (isEnded(record)) throw new TaskNotCancelableError('The task has already ended.');
-    const result = await deps.responses.service(req).cancel(ownerOf(req), taskId);
+    const result = await deps.responses.service(req).cancel(owner, taskId);
     if (!result.ok) throw result.status === 404 ? notFound() : unavailable();
-    const current = await findTask(req, taskId);
-    sendResult(req, res, Task.toJSON(toTask(current, await describe(current))));
+    const [task] = await showTasks(owner, [await findTask(req, taskId)]);
+    sendResult(req, res, Task.toJSON(task));
   }
 
   const keyOf = ({ sourceKeyId, agentId }: ResponseTaskOwner, messageId: string): string =>
@@ -416,14 +424,15 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
     req: ApiKeyAuthRequest,
     { message }: SendCall,
     taskId: string,
-  ): Promise<Pick<Exchange, 'record' | 'answer'>> {
+  ): Promise<Pick<Exchange, 'record' | 'answer' | 'answered'>> {
     const found = await findTask(req, taskId);
     if (message.contextId && message.contextId !== found.conversationId) throw notFound();
     const reader = createReader(req);
     const record = await reader.refresh(found);
     if (!record) throw notFound();
     const job = await deps.jobs.getJobStore().getJob(taskId);
-    if (job?.a2aAnswer === sha256(message.id, message.text)) return { record };
+    const answered = job?.a2aAnswers?.split(' ') ?? [];
+    if (answered.includes(sha256(message.id, message.text))) return { record };
     if (isEnded(record)) throw unsupported('The task has ended. Send a message without its id.');
     const action = readPendingAction(record);
     if (action?.payload.type === 'tool_approval')
@@ -431,10 +440,10 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
     if (action?.payload.type !== 'ask_user_question')
       throw unsupported('The task is not waiting for an answer.');
     const { actionId, payload } = action;
-    if (!payload.questions) return { record, answer: { actionId, answer: message.text } };
+    if (!payload.questions) return { record, answered, answer: { actionId, answer: message.text } };
     // One message answers them all: which part belongs to which question is for the agent to read.
     const answers = Object.fromEntries(payload.questions.map(({ id }) => [id, message.text]));
-    return { record, answer: { actionId, answers } };
+    return { record, answered, answer: { actionId, answers } };
   }
 
   /** Lets the shared checks before a run answer in the words of this protocol. */
@@ -482,14 +491,14 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
 
   async function begin(req: ApiKeyAuthRequest, exchange: Exchange, call: SendCall): Promise<void> {
     const owner = ownerOf(req);
-    const { answer, record } = exchange;
+    const { answer, record, answered = [] } = exchange;
     if (answer && record) {
       const { responseId, generationCreatedAt } = record;
       const result = await deps.responses.submit(owner, responseId, answer);
       if (!result.ok) throw refuseAnswer(result);
-      const a2aAnswer = sha256(call.message.id, call.message.text);
+      const a2aAnswers = [...answered, sha256(call.message.id, call.message.text)].join(' ');
       await deps.jobs
-        .updateMetadata(responseId, { a2aAnswer }, generationCreatedAt)
+        .updateMetadata(responseId, { a2aAnswers }, generationCreatedAt)
         .catch(deps.onError);
       exchange.record = await findTask(req, responseId);
       return;
@@ -562,11 +571,15 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       const agent = await deps.getAgent({ id: req.params.agentId });
       // An agent with a runtime of its own would act there with the operator's credential.
       if (!user || !agent || agent.sdk_runtime != null) return sendMissing(res);
+      const { getEffectivePermissions } = deps;
       const permissions = await getRemoteAgentPermissions(
-        deps,
+        {
+          getEffectivePermissions: ({ resourceId, ...query }) =>
+            getEffectivePermissions({ ...query, resourceId: String(resourceId) }),
+        },
         user.id,
         user.role,
-        agent._id,
+        String(agent._id),
         user.idOnTheSource,
       );
       if (!hasPermissions(permissions, PermissionBits.VIEW)) return sendMissing(res);
