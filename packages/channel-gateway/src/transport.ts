@@ -51,18 +51,21 @@ export async function boundedBody(response: Response, limit: number): Promise<Bu
 /**
  * Why LibreChat will not start this run, however often it is asked; nothing when a later try may
  * succeed. Outages, conflicts and limits pass, and the next claim settles a run that lost its key.
+ * A changed request does not pass: an earlier start is stored under this run's key, and telling
+ * LibreChat of the refusal gives back that response instead of ending the run.
  */
 export function lastingRefusal(error: unknown): ChannelRunRefusal | undefined {
   if (!(error instanceof ServiceError) || error.status >= 500) return;
   const known = CHANNEL_RUN_REFUSALS.find((code) => code === error.code);
-  if (known) return known;
+  if (known || error.code === requestChanged) return known ?? 'start_refused';
   if (error.code !== keyChanged && [400, 402, 403].includes(error.status)) return 'start_refused';
 }
 
 const keyChanged = 'api_key_authority_changed';
+const requestChanged = 'idempotency_conflict';
 /** Refusals a caller may act on; any other code stays hidden. */
 const namedLimits = new Set(['token_balance', 'concurrent_runs_exceeded', 'rate_limit_exceeded']);
-const namedRefusals = new Set<string>([keyChanged, ...CHANNEL_RUN_REFUSALS]);
+const namedRefusals = new Set<string>([keyChanged, requestChanged, ...CHANNEL_RUN_REFUSALS]);
 
 export class ServiceClient {
   private readonly base: string;
