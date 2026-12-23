@@ -78,9 +78,14 @@ function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** Whether exactly these calls are allowed. */
-const isSame = ({ offers }: TLiveQuestion, names: string[]): boolean =>
-  offers.every(({ name, isAllowed }) => isAllowed === names.includes(name));
+/**
+ * Whether the answer to `asked` is kept, with exactly these calls allowed. A call whose server could
+ * not be looked at now is missing in `now`, and nothing is known about it.
+ */
+const isKept = (now: TLiveQuestion, asked: TLiveQuestion, names: string[]): boolean =>
+  now.isAnswered &&
+  now.offers.every(({ name, isAllowed }) => isAllowed === names.includes(name)) &&
+  asked.offers.every(({ name }) => now.offers.some((offer) => offer.name === name));
 
 const refuse = (code: TLiveCode): PageReply => ({ answer: { ok: false, code } });
 
@@ -348,7 +353,7 @@ export function createSession({
         }
         /** It may have been saved all the same, and the person must not be told otherwise. */
         const now = await load().catch(() => undefined);
-        if (!now?.isAnswered || !isSame(now, names)) {
+        if (!now || !isKept(now, question, names)) {
           return 'failed';
         }
         saved = now;

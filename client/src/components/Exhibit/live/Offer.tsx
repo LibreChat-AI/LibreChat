@@ -9,7 +9,7 @@ import reveal from './reveal';
 const OWNERS: Record<TLiveOffer['owner'], TranslationKeys> = {
   deployment: 'com_ui_exhibit_live_owner_deployment',
   viewer: 'com_ui_exhibit_live_owner_viewer',
-  other: 'com_ui_exhibit_live_owner_other',
+  other: 'com_ui_exhibit_live_owner_someone',
 };
 
 /** Text as it is, everything else as it is sent. Each has a box of its own, so none can imitate another. */

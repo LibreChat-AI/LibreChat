@@ -59,7 +59,9 @@ function Makers({ question, title }: { question: TLiveQuestion; title: string })
   return (
     <>
       <p>
-        {localize(isOwn(maker) ? 'com_ui_exhibit_live_made_own' : 'com_ui_exhibit_live_made_other')}
+        {localize(
+          isOwn(maker) ? 'com_ui_exhibit_live_made_own' : 'com_ui_exhibit_live_made_someone',
+        )}
       </p>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5">
         {rows.map(([label, value]) => (

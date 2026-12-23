@@ -421,6 +421,23 @@ describe('consent', () => {
     expect(await waiting).toEqual(ok(1));
   });
 
+  it('is not said to be saved when a call it is about cannot be looked at', async () => {
+    const session = start();
+    getQuestion.mockResolvedValue(allowing(['sales', 'crm']));
+    session.review();
+    expect(await session.ask()).toBe('asked');
+    answerQuestion.mockRejectedValue(new Error('offline'));
+    const [sales] = allowing(['sales']).offers;
+    getQuestion.mockResolvedValue({
+      ...allowing(['sales']),
+      offers: [sales],
+      missing: [{ name: 'crm', server: 'crm', code: 'timeout' }],
+    });
+    /** On the server the call that was left out is still allowed. */
+    expect(await session.allow(['sales'])).toBe('failed');
+    expect(session.read().dialog).toBe('person');
+  });
+
   it('is not shown to, or given by, another person who has signed in', async () => {
     const session = start();
     await ask(session, 'sales');
