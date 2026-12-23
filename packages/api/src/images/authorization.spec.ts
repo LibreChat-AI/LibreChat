@@ -203,6 +203,18 @@ describe('createImageAuthorizationMiddleware', () => {
     expect(response.status).toHaveBeenCalledWith(403);
   });
 
+  it('keeps a trashed image unavailable behind a stripped base path with open links', async () => {
+    (deps.getBasePath as jest.Mock).mockReturnValue('/chat');
+    const path = `/images/${VIEWER_ID}/profile.png`;
+    deps.isTrashedImagePath = async (_id, paths) => paths.includes(path);
+    const middleware = createImageAuthorizationMiddleware({ secureImageLinks: false }, deps);
+
+    await middleware(createRequest(path), response, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(response.sendStatus).toHaveBeenCalledWith(404);
+  });
+
   describe('required enrollment and credential retirement', () => {
     const originalEnforcement = process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
 
