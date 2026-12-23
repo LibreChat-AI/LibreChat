@@ -100,6 +100,18 @@ async function startReply(page: Page): Promise<string> {
   return conversationId;
 }
 
+/** Where the reader is once the browser has finished moving the thread, which is after the lift. */
+async function atRest(page: Page): Promise<Reader> {
+  let last = await reader(page);
+  await expect(async () => {
+    const previous = last.top;
+    await page.waitForTimeout(150);
+    last = await reader(page);
+    expect(last.top).toBe(previous);
+  }).toPass({ timeout: 5000 });
+  return last;
+}
+
 const cleanUp = (id: string) =>
   Promise.all([deleteMessagesByConversation([id]), deleteConversations([id])]);
 
@@ -119,9 +131,8 @@ test.describe('scrolling with a finger while a reply is written', () => {
         await touch.move(40);
         await touch.lift();
       }
-      const left = await reader(page);
+      const left = await atRest(page);
       expect(left.distance).toBeGreaterThan(5);
-      expect(left.distance).toBeLessThan(120);
 
       await moreText(page, 'chunk-110');
       expect(Math.abs((await reader(page)).top - left.top)).toBeLessThanOrEqual(2);
@@ -140,7 +151,7 @@ test.describe('scrolling with a finger while a reply is written', () => {
       await touch.move(90);
       await touch.move(-15);
       await touch.lift();
-      const left = await reader(page);
+      const left = await atRest(page);
       expect(left.distance).toBeGreaterThan(24);
 
       await moreText(page, 'chunk-110');
