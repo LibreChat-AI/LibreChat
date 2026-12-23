@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { SubagentResolutionError } from '@librechat/agents';
+import { SubagentResolutionError, getSubagentResolutionFailureMessage } from '@librechat/agents';
 import type { SubagentResolutionDiagnostic } from '@librechat/agents';
 import {
   describeErrorCauses,
@@ -8,9 +8,13 @@ import {
   reportSubagentResolutionFailure,
 } from './subagent';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
+import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
+import { createMCPLoad } from '~/agents/authority/readiness';
+import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
-import { createMCPToolsFailureContext } from '../errors';
+import { asMCPLoadError } from '~/agents/remote/mcp';
+import { getMCPRequestContext } from '~/mcp/request';
 
 const SECRET = 'provider-secret-value';
 
@@ -131,24 +135,7 @@ describe('findMCPAuthenticationFailure', () => {
 });
 
 describe('reportSubagentResolutionFailure', () => {
-  it('returns the host classification while preserving operator logging', () => {
-    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const pending = createMCPToolsFailureContext('private-agent');
-    pending.recordOAuthResult({ oauthRequired: true });
-    expect(
-      reportSubagentResolutionFailure(diagnostic(), pending.createError(new Error(SECRET))),
-    ).toBe('authentication_required');
-    expect(reportSubagentResolutionFailure(diagnostic(), new MCPAuthenticationRefreshError())).toBe(
-      'tools_unavailable',
-    );
-    expect(
-      reportSubagentResolutionFailure(diagnostic({ aborted: true }), pending.createError()),
-    ).toBeUndefined();
-    expect(JSON.stringify(warn.mock.calls)).not.toContain(SECRET);
-    warn.mockRestore();
-  });
-
-  it('logs the underlying cause and the MCP server, and keeps the SDK classification', () => {
+  it('logs the underlying cause and the MCP server, and names the cause', () => {
     const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
     const error = new Error(`Initialization failed: ${SECRET}`, {
       cause: new ReauthenticationRequiredError('clickhouse-docs', 'expired'),
@@ -156,7 +143,7 @@ describe('reportSubagentResolutionFailure', () => {
 
     const cause = reportSubagentResolutionFailure(diagnostic(), error);
 
-    expect(cause).toBeUndefined();
+    expect(cause).toBe('authentication_required');
     expect(warn).toHaveBeenCalledWith(
       '[subagents] Subagent could not start: an MCP server it uses needs re-authentication',
       {
@@ -216,5 +203,93 @@ describe('reportSubagentResolutionFailure', () => {
       frames: expect.any(Array),
     });
     warn.mockRestore();
+  });
+
+  describe('what the parent agent is told', () => {
+    const child = 'pr-reviewer';
+    const missing = () =>
+      Object.assign(new Error(`Agent "${SECRET}" has no MCP tools`, { cause: new Error(SECRET) }), {
+        code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+      });
+
+    beforeEach(() => {
+      jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    /** The refusal the tool loader throws, after each agent's load ended without its server. */
+    function refuse(...loads: Array<[agentId: string, server: string, signIn: boolean]>): unknown {
+      const req = {};
+      const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+      for (const [agentId, server, signIn] of loads) {
+        createMCPLoad(context).end(agentId, [{ server, listed: false }], signIn ? [server] : []);
+      }
+      return asMCPLoadError(req, missing());
+    }
+
+    it('asks for a sign-in when a server of the subagent needs one', () => {
+      const cause = reportSubagentResolutionFailure(diagnostic(), refuse([child, 'github', true]));
+
+      expect(cause).toBe('authentication_required');
+      expect(getSubagentResolutionFailureMessage('authentication_required')).toBe(
+        'Subagent error: Required tool authentication is incomplete. Complete the sign-in prompt before retrying.',
+      );
+    });
+
+    it('reports missing tools when only another agent of the request needs a sign-in', () => {
+      const error = refuse(['parent', 'github', true], [child, 'search', false]);
+
+      expect(reportSubagentResolutionFailure(diagnostic(), error)).toBe('tools_unavailable');
+      expect(getSubagentResolutionFailureMessage('tools_unavailable')).toBe(
+        'Subagent error: Required tools are unavailable. Retry later.',
+      );
+    });
+
+    it.each([
+      ['missing tools with no server recorded', missing(), 'tools_unavailable'],
+      [
+        'a rejected credential',
+        new MCPAuthenticationRejectedError('github', false),
+        'authentication_required',
+      ],
+      [
+        'a rejection after the connection refreshed',
+        new MCPAuthenticationRejectedError('github', true),
+        'tools_unavailable',
+      ],
+      ['a refresh outage', new MCPAuthenticationRefreshError(), 'tools_unavailable'],
+      [
+        'an expired OpenID session',
+        new OpenIDReauthRequiredError(SECRET),
+        'authentication_required',
+      ],
+      [
+        'a missing upstream token',
+        new OboTokenResolutionError('missing_upstream_token', SECRET),
+        'authentication_required',
+      ],
+      [
+        'a failed token exchange that may pass',
+        new OboTokenResolutionError('exchange_failed', SECRET, true),
+        'tools_unavailable',
+      ],
+      ['a failure outside MCP', new Error(SECRET), undefined],
+      [
+        'a look-alike code',
+        Object.assign(new Error(SECRET), { code: 'MCP_AUTHENTICATION_REJECTED' }),
+        undefined,
+      ],
+    ])('classifies %s', (_label, error, expected) => {
+      expect(reportSubagentResolutionFailure(diagnostic(), error)).toBe(expected);
+    });
+
+    it('says nothing about a sign-in when the subagent was cancelled', () => {
+      expect(
+        reportSubagentResolutionFailure(
+          diagnostic({ aborted: true }),
+          new MCPAuthenticationRejectedError('github', false),
+        ),
+      ).toBeUndefined();
+    });
   });
 });

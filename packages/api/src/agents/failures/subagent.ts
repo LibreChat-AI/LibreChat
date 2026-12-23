@@ -6,9 +6,10 @@ import {
   MCPAuthenticationRejectedError,
   MCPTransportAuthenticationError,
 } from '~/mcp/errors';
+import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
-import { classifySubagentResolutionFailure } from '../errors';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
+import { refusedMCP } from '~/agents/authority/readiness';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getSafeErrorText } from '~/utils/errors';
@@ -174,9 +175,39 @@ export function findMCPAuthenticationFailure(error: unknown): MCPAuthenticationF
 }
 
 /**
- * Logs why a subagent could not start, which the SDK otherwise reports only as a fixed
- * `cause`. Host-owned MCP failures select fixed SDK messages; other failures retain the
- * SDK's existing classification. Operator logging and model-facing text remain separate.
+ * The SDK cause for a subagent that could not start because of its MCP servers, or undefined for
+ * any other failure. A refused tool load names the servers of every agent of the request, so only
+ * the failed subagent's own servers can ask for a sign-in.
+ */
+function classifyMCPFailure(
+  agentId: string,
+  error: unknown,
+  authentication: MCPAuthenticationFailure | undefined,
+): 'authentication_required' | 'tools_unavailable' | undefined {
+  const chain = errorChain(error);
+  const servers = chain.flatMap((link) => refusedMCP(link) ?? []);
+  const needsSignIn =
+    authentication?.retryable === false ||
+    chain.some((link) => link instanceof OpenIDReauthRequiredError) ||
+    servers.some((item) => item.agentId === agentId && item.status === 'mcp_reauth_required');
+  if (needsSignIn) {
+    return 'authentication_required';
+  }
+  const lacksTools =
+    authentication != null ||
+    servers.length > 0 ||
+    chain.some(
+      (link) =>
+        link instanceof Error &&
+        readProperty(link, 'code') === AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+    );
+  return lacksTools ? 'tools_unavailable' : undefined;
+}
+
+/**
+ * Logs why a subagent could not start, and names the cause when its MCP servers are the reason.
+ * The SDK turns that cause into a fixed sentence for the parent agent, so no error text, server
+ * name or credential reaches it. Any other failure keeps the SDK's own classification.
  */
 export const reportSubagentResolutionFailure: SubagentResolutionFailureHandler = (
   detail,
@@ -199,8 +230,9 @@ export const reportSubagentResolutionFailure: SubagentResolutionFailureHandler =
       frames: describeStackFrames(error),
     },
   );
-  const cause = classifySubagentResolutionFailure(detail, error);
-  return cause === 'unknown' ? undefined : cause;
+  return detail.aborted
+    ? undefined
+    : classifyMCPFailure(detail.subagentType, error, mcpAuthentication);
 };
 
 function describeMCPAuthenticationFailure(failure: MCPAuthenticationFailure | undefined): string {
