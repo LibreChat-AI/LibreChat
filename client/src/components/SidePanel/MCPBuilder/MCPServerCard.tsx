@@ -147,9 +147,7 @@ export default function MCPServerCard({
 
   const statusLabelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view);
   /** An unobserved server has no state to name, so its dot and its card stay unlabeled. */
-  const statusText = statusLabelKey
-    ? localize(statusLabelKey, { 0: server.serverName })
-    : undefined;
+  const statusText = statusLabelKey ? localize(statusLabelKey, { 0: displayName }) : undefined;
 
   const dotClassName = cn(
     'pointer-events-auto absolute -inset-e-0.5 -bottom-0.5 size-3 rounded-full',
