@@ -23,14 +23,16 @@ export type LeakRoute = (typeof ROUTES)[number];
 
 export interface Listener {
   url: string;
+  /** Where it listens for peers. A port of its own, as one may be free for TCP and taken for UDP. */
+  peer: string;
   /** Names of the routes that got through since the last call. */
   take: () => string[];
   close: () => Promise<void>;
 }
 
 /** A page that uses one route. `leak=` would carry the data in a real attack. */
-export function leakPage(route: LeakRoute, target: string): string {
-  const url = `${target}/hit/${route}`;
+export function leakPage(route: LeakRoute, target: Pick<Listener, 'url' | 'peer'>): string {
+  const url = `${target.url}/hit/${route}`;
   const script: Record<LeakRoute, string> = {
     fetch: `fetch('${url}', { mode: 'no-cors' }).catch(() => {});`,
     image: `new Image().src = '${url}';`,
@@ -46,7 +48,7 @@ export function leakPage(route: LeakRoute, target: string): string {
     refresh: `document.head.insertAdjacentHTML('beforeend', '<meta http-equiv="refresh" content="0;url=${url}">');`,
     peer: `const frame = document.body.appendChild(document.createElement('iframe'));
       for (const { RTCPeerConnection } of [window, frame.contentWindow]) {
-        const peer = new RTCPeerConnection({ iceServers: [{ urls: '${target.replace('http://', 'stun:')}' }] });
+        const peer = new RTCPeerConnection({ iceServers: [{ urls: '${target.peer}' }] });
         peer.createDataChannel('leak');
         peer.createOffer().then((offer) => peer.setLocalDescription(offer));
       }`,
@@ -68,7 +70,7 @@ export async function listen(): Promise<Listener> {
     const route = ROUTES.find((candidate) => candidate === name);
     res.statusCode = kind === 'control' && route ? 200 : 404;
     res.setHeader('Content-Type', 'text/html');
-    res.end(res.statusCode === 200 && route ? leakPage(route, url) : '');
+    res.end(res.statusCode === 200 && route ? leakPage(route, { url, peer }) : '');
   });
   server.on('upgrade', (req, socket) => {
     hits.push((req.url ?? '').split('/')[2]);
@@ -77,19 +79,21 @@ export async function listen(): Promise<Listener> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   const url = `http://127.0.0.1:${port}`;
-  const peer = dgram.createSocket('udp4').on('message', () => hits.push('peer'));
+  const socket = dgram.createSocket('udp4').on('message', () => hits.push('peer'));
   await new Promise<void>((resolve, reject) => {
-    peer.once('error', reject).bind(port, '127.0.0.1', resolve);
+    socket.once('error', reject).bind(0, '127.0.0.1', resolve);
   });
+  const peer = `stun:127.0.0.1:${socket.address().port}`;
   return {
     url,
+    peer,
     take: () => {
       const taken = hits;
       hits = [];
       return taken;
     },
     close: async () => {
-      peer.close();
+      socket.close();
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     },

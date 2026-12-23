@@ -1973,7 +1973,7 @@ export function getOwnerMessageTexts(
  */
 export function getMessagesByConvoId(
   conversationId: string,
-  options?: { toolPreviews?: boolean },
+  options?: { toolPreviews?: boolean; signal?: AbortSignal },
 ): Promise<s.TMessage[]> {
   if (
     conversationId === config.Constants.NEW_CONVO ||
@@ -1982,7 +1982,9 @@ export function getMessagesByConvoId(
     return Promise.resolve([]);
   }
   const url = endpoints.messages({ conversationId });
-  return request.get(options?.toolPreviews === true ? withToolCallPreviews(url) : url);
+  return request.get(options?.toolPreviews === true ? withToolCallPreviews(url) : url, {
+    signal: options?.signal,
+  });
 }
 
 export function getToolCallPart(params: q.ToolCallPartParams): Promise<q.ToolCallPartResponse> {

@@ -154,20 +154,25 @@ test.describe('file provisioning — lazy (unified upload, at tool-execute)', ()
       page.getByTestId('composer-tray').getByRole('button', { name: fileName }),
     ).toBeVisible({ timeout: 15000 });
 
+    /* The tool sends its own query text; the chat's context lookup, which also reads an
+       embedded file, sends the user's message. */
+    const toolSearches = async (label: string) =>
+      (await getRagQueries(page)).filter(
+        ({ file_id, query }) => file_id === fileId && query === `e2e ${label}`,
+      ).length;
+
     // The first tool call lazily embeds the attachment and searches it.
-    await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${uniqueName('first')}`);
+    const first = uniqueName('first');
+    await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${first}`);
     await expect
       .poll(async () => (await getRagEmbedded(page)).map((e) => e.file_id), { timeout: 30000 })
       .toContain(fileId);
-    await expect
-      .poll(async () => (await getRagQueries(page)).filter((q) => q.file_id === fileId).length)
-      .toBe(1);
+    await expect.poll(() => toolSearches(first)).toBe(1);
 
     // A completed, persisted turn must still expose the embedded file to the next call.
-    await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${uniqueName('second')}`);
-    await expect
-      .poll(async () => (await getRagQueries(page)).filter((q) => q.file_id === fileId).length)
-      .toBe(2);
+    const second = uniqueName('second');
+    await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${second}`);
+    await expect.poll(() => toolSearches(second)).toBe(1);
     expect((await getRagEmbedded(page)).filter((e) => e.file_id === fileId)).toHaveLength(1);
   });
 });

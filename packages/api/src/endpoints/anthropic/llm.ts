@@ -415,6 +415,11 @@ function getLLMConfig(
   ) {
     delete requestOptions.thinking.block_binding;
   }
+  /** The SDK binds thinking blocks by default, which would add `thinking`,
+   * `block_binding` and the beta header back after an administrator dropped them. */
+  if (shouldDropClientOptions || options.dropParams?.includes('thinking')) {
+    requestOptions.dropMismatchedThinkingBlocks = false;
+  }
   if (shouldDropClientOptions && requestsThinkingDisplayUpdates(requestOptions.thinking)) {
     (requestOptions.thinking as { display?: string }).display = ThinkingDisplay.summarized;
   }

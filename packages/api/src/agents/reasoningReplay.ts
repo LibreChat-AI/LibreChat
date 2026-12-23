@@ -32,6 +32,17 @@ export function callsAnthropicMessagesApi(llmConfig: object | null | undefined):
 }
 
 /**
+ * Whether `getLLMConfig` turned thinking-block binding off because `dropParams` removes `thinking`
+ * or `clientOptions`. Replay needs the binding, and the SDK turns it back on for agents that replay.
+ */
+function omitsThinkingBinding(llmConfig: object | null | undefined): boolean {
+  return (
+    (llmConfig as { dropMismatchedThinkingBlocks?: unknown } | null)
+      ?.dropMismatchedThinkingBlocks === false
+  );
+}
+
+/**
  * Identity of the model a history is restored for, as `formatAgentMessages` compares it with the
  * model that signed each stored reasoning block. Undefined when the agent's reasoning is neither
  * stored nor replayed: `createRun` records it only when this is defined, so both use one gate.
@@ -56,7 +67,9 @@ export function getReasoningReplayTarget(
   }
   const replays =
     replaysSignedReasoning(config, agent.provider, model) &&
-    (agent.provider !== Providers.ANTHROPIC || callsAnthropicMessagesApi(agent.model_parameters));
+    (agent.provider !== Providers.ANTHROPIC ||
+      (callsAnthropicMessagesApi(agent.model_parameters) &&
+        !omitsThinkingBinding(agent.model_parameters)));
   return replays ? { provider: agent.provider, model } : undefined;
 }
 
