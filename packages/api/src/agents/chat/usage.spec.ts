@@ -196,6 +196,22 @@ describe('createSubagentUsageEmitter', () => {
       { expectedCreatedAt: 7 },
     );
   });
+
+  it.each<[string, UsageMetadata, object]>([
+    [
+      'the lifetime of cache writes',
+      { input_token_details: { cache_creation: 900, cache_creation_1h: 900 } },
+      { cache_creation: 900, cache_creation_1h: 900 },
+    ],
+    ['cache_write_tokens', { cache_write_tokens: 500 }, { cache_creation: 500 }],
+  ])('sends %s like a call of the main agent', async (_case, counts, details) => {
+    const caller = {};
+    updateChatTurnState(caller, { streamId: 'stream' });
+    const target = stream(caller);
+    await createSubagentUsageEmitter(target)?.({ ...usage, ...counts, agentId: 'child' });
+    expect(target.sink).toEqual([expect.objectContaining({ input_token_details: details })]);
+    expect(target.sink[0]).not.toHaveProperty('agentId');
+  });
 });
 
 describe('recordTurnFallbackUsage', () => {
