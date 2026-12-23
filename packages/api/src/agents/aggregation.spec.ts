@@ -3,7 +3,12 @@ import { Constants, ContentTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import type { SubagentActivityUpdateEvent } from './subagentActivity';
 import type { SubagentBuffer } from './aggregation';
-import { attachSubagentContent, feedSubagentAggregator, stampSkillId } from './aggregation';
+import {
+  stampSkillId,
+  attachSubagentContent,
+  feedSubagentAggregator,
+  restoreSubagentContent,
+} from './aggregation';
 
 type Call = {
   id: string;
@@ -197,6 +202,80 @@ describe('attachSubagentContent', () => {
     attachSubagentContent(undefined, buffers);
     expect(buffers.size).toBe(1);
     expect(() => attachSubagentContent([call('outer')], undefined)).not.toThrow();
+  });
+});
+
+describe('restoreSubagentContent', () => {
+  const answer = { messageId: 'answer', conversationId: 'chat', user: 'user' };
+  const withChild = (id: string, ...parts: TMessageContentParts[]) => {
+    const part = call(id);
+    attachSubagentContent([part], new Map([[id, buffer(parts, `agent_${id}`)]]));
+    return part;
+  };
+
+  it('puts the saved activity on the calls that lack it, and changes nothing else', async () => {
+    const saved = [
+      withChild('one', withChild('nested', text('deep'))),
+      withChild('two', text('old')),
+    ];
+    const getMessages = jest.fn().mockResolvedValue([{ content: saved }]);
+    const state = {
+      runSteps: ['step'],
+      aggregatedContent: [text('Hi'), undefined, call('one'), withChild('two', text('live'))],
+    };
+    const before = structuredClone(state);
+
+    const restored = await restoreSubagentContent(state, answer, getMessages);
+
+    expect(restored).toEqual({
+      runSteps: ['step'],
+      aggregatedContent: [text('Hi'), undefined, saved[0], withChild('two', text('live'))],
+    });
+    expect(state).toEqual(before);
+    expect(getMessages.mock.calls).toEqual([[answer, 'content']]);
+  });
+
+  it.each([
+    ['no subagent was called', [text('Hi'), call('one', 'calculator')], 'answer'],
+    ['every call has its activity', [withChild('one', text('live'))], 'answer'],
+    ['the run saved no answer', [call('one')], undefined],
+  ])('reads nothing when %s', async (_case, aggregatedContent, messageId) => {
+    const getMessages = jest.fn();
+    const state = { aggregatedContent };
+    await expect(
+      restoreSubagentContent(state, { ...answer, messageId }, getMessages),
+    ).resolves.toBe(state);
+    expect(getMessages).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cannot be read', jest.fn().mockRejectedValue(new Error('down'))],
+    ['is gone', jest.fn().mockResolvedValue([])],
+    ['has no activity', jest.fn().mockResolvedValue([{ content: [call('one')] }])],
+    ['is of another call', jest.fn().mockResolvedValue([{ content: [withChild('x', text('x'))] }])],
+  ])('goes on with what there is when the saved answer %s', async (_case, getMessages) => {
+    const state = { aggregatedContent: [call('one')] };
+    await expect(restoreSubagentContent(state, answer, getMessages)).resolves.toEqual(state);
+  });
+
+  it('keeps the text from before the pause once the call has its result', async () => {
+    const getMessages = async () => [{ content: [withChild('one', text('before'))] }];
+    const restored = await restoreSubagentContent(
+      { aggregatedContent: [call('one')] },
+      answer,
+      getMessages,
+    );
+    const content = [call('one')];
+    attachSubagentContent(
+      content,
+      new Map([['one', buffer([text('after')])]]),
+      undefined,
+      restored?.aggregatedContent,
+    );
+    expect(callOf(content[0])).toMatchObject({
+      subagentIdentity: { subagentAgentId: 'agent_one' },
+      subagent_content: [text('before'), text('after')],
+    });
   });
 });
 
