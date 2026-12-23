@@ -210,6 +210,8 @@ describe('legacy MCP grants', () => {
         const [snapshot] = await methods.getAgents({ id });
         const principals = await methods.getUserPrincipals({ userId: ownerId });
         const plan = await authorizeAgentRestore({
+          userId: ownerId,
+          pruneFiles: async () => 0,
           agent: snapshot,
           versionTools: snapshot.versions?.[0].tools,
           authorizeTools: filter,
@@ -280,6 +282,8 @@ describe('legacy MCP grants', () => {
         );
         const [current] = await methods.getAgents({ id });
         const plan = await authorizeAgentRestore({
+          userId: ownerId,
+          pruneFiles: async () => 0,
           agent: current,
           versionTools: current.versions?.[0].tools,
           authorizeTools: (request) =>

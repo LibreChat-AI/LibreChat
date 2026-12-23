@@ -47,6 +47,7 @@ const {
   mapMarketplaceListError,
   instructionsContentForScan,
   authorizeAgentRestore,
+  getAgentRestoreErrorStatus,
   applySdkAgentBindingWrite,
   authorizeAgentTools,
   prepareDuplicateMCP,
@@ -1230,6 +1231,9 @@ const revertAgentVersionHandler = async (req, res) => {
       agent: existingAgent,
       versionTools: revertVersion.tools,
       versionActions: revertVersion.actions,
+      versionToolResources: revertVersion.tool_resources,
+      userId: req.user.id,
+      pruneFiles: pruneToolResourceFileIdsForAgent,
       authorizeTools: async (request) => {
         const [availableTools, configServers] = await Promise.all([
           getCachedTools().then((t) => t ?? {}),
@@ -1254,7 +1258,10 @@ const revertAgentVersionHandler = async (req, res) => {
         }),
     });
 
-    let updatedAgent = await db.revertAgentVersion({ id }, version_index, revertOptions);
+    let updatedAgent = await db.revertAgentVersion({ id }, version_index, {
+      ...revertOptions,
+      updatingUserId: req.user.id,
+    });
     const revertUpdates = {};
     if (
       hasLegacyEdgeSource ||
@@ -1273,22 +1280,6 @@ const revertAgentVersionHandler = async (req, res) => {
       hasCodeExecutionCaller
     ) {
       revertUpdates.tool_options = removeCodeExecutionCaller(updatedAgent.tool_options);
-    }
-
-    if (updatedAgent.tool_resources) {
-      const hadHydratedToolResourceFiles = Object.values(updatedAgent.tool_resources).some(
-        (resource) => Array.isArray(resource?.files),
-      );
-      normalizeToolResourceFiles(updatedAgent.tool_resources);
-      const removedCount = await pruneToolResourceFileIdsForAgent({
-        tool_resources: updatedAgent.tool_resources,
-        ownerIds: req.user.id,
-        existingToolResources: existingAgent.tool_resources,
-        logPrefix: '[/Agents/:id/revert]',
-      });
-      if (hadHydratedToolResourceFiles || removedCount > 0) {
-        revertUpdates.tool_resources = updatedAgent.tool_resources;
-      }
     }
 
     if (Object.keys(revertUpdates).length > 0) {
@@ -1314,10 +1305,7 @@ const revertAgentVersionHandler = async (req, res) => {
     return res.json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     logger.error('[/agents/:id/revert] Error reverting Agent version', error);
-    if (error?.statusCode === 409) {
-      return res.status(409).json({ error: error.message });
-    }
-    res.status(getSdkAgentWriteErrorStatus(error)).json({ error: error.message });
+    res.status(getAgentRestoreErrorStatus(error)).json({ error: error.message });
   }
 };
 /**
