@@ -23,11 +23,13 @@ import { isToolHiddenFromModel } from '~/mcp/apps';
 import { isEnabled } from '~/utils';
 
 /**
- * Whether a declared user variable is part of the server's host. Such a name exists only once a
- * user fills the variable in, and the connection checks the address it then has.
+ * Whether a declared user variable, or a LibreChat placeholder this server may use, is part of its
+ * host. Such a name exists only once the value is filled in, and the connection checks the address
+ * it then has.
  */
-function hasVariableHost({ customUserVars }: t.MCPOptions, origin: string): boolean {
-  return Object.keys(customUserVars ?? {}).some((name) =>
+function hasVariableHost(config: t.MCPOptions, origin: string): boolean {
+  if (hasRuntimeUrlPlaceholders(config) && origin.includes('{{librechat_')) return true;
+  return Object.keys(config.customUserVars ?? {}).some((name) =>
     origin.includes(`{{${name.toLowerCase()}}}`),
   );
 }
@@ -68,12 +70,12 @@ export class MCPServerInspector {
     const server: t.ParsedServerConfig = rawConfig;
     const refusal = await findMCPRefusal(rawConfig, allowedDomains, allowedAddresses);
     const domain = extractMCPServerDomain(rawConfig) ?? 'unknown';
-    if (refusal === 'domain') {
+    const pending = hasVariableHost(rawConfig, domain);
+    if (refusal === 'domain' && !pending) {
       throw new MCPDomainNotAllowedError(domain);
     }
     /** A user gets one answer for both; an operator's server keeps its retry after a failed lookup. */
-    const unknown =
-      refusal === 'unresolved' && isUserSourced(server) && !hasVariableHost(rawConfig, domain);
+    const unknown = refusal === 'unresolved' && isUserSourced(server) && !pending;
     if (refusal === 'blocked' || unknown) {
       const reason =
         refusal === 'blocked' ? 'it has a private address' : 'its host could not be looked up';
