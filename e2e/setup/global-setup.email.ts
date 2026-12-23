@@ -43,18 +43,7 @@ async function globalSetup(config: FullConfig) {
         { cause: error },
       );
     }
-    const registrationResponsePromise = page.waitForResponse(
-      (response) =>
-        response.request().method() === 'POST' &&
-        new URL(response.url()).pathname === '/api/auth/register',
-    );
     await submitRegistration(page, user);
-    const registrationResponse = await registrationResponsePromise;
-    if (!registrationResponse.ok()) {
-      throw new Error(
-        `Registration failed with ${registrationResponse.status()}: ${await registrationResponse.text()}`,
-      );
-    }
 
     const verificationEmail = await waitForMessage({
       to: user.email,

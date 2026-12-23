@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { sendRegistration } = require('./registration');
 
 const rootPath = path.resolve(__dirname, '../..');
 const baseURL = process.env.E2E_BASE_URL || 'http://localhost:3080';
@@ -297,7 +298,7 @@ async function register(page, user, timeout) {
   await page.getByLabel('Email').fill(user.email);
   await page.getByTestId('password').fill(user.password);
   await page.getByTestId('confirm_password').fill(user.password);
-  await page.getByLabel('Submit registration').click();
+  await sendRegistration(page, timeout);
 }
 
 async function login(page, user) {
@@ -322,14 +323,12 @@ async function writeStorageState(env, storagePath) {
     });
 
     await page.goto(baseURL, { timeout });
-    try {
-      await register(page, user, timeout);
-      await page.waitForURL(conversationURL, { timeout });
-    } catch {
-      await page.goto(loginURL, { timeout });
-      await login(page, user);
-      await page.waitForURL(conversationURL, { timeout });
-    }
+    await register(page, user, timeout);
+    await page.waitForURL(conversationURL, { timeout });
+    /** Registering opens no session, so the state to save comes from signing in. */
+    await page.goto(loginURL, { timeout });
+    await login(page, user);
+    await page.waitForURL(conversationURL, { timeout });
 
     fs.mkdirSync(path.dirname(storagePath), { recursive: true });
     await page.context().storageState({ path: storagePath });
