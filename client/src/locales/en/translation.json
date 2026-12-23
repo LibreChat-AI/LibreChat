@@ -4393,6 +4393,8 @@
   "com_ui_shop": "Shopping",
   "com_ui_show": "Show",
   "com_ui_show_all": "Show All",
+  "com_ui_show_all_files_one": "Show all {{count}} file",
+  "com_ui_show_all_files_other": "Show all {{count}} files",
   "com_ui_show_code": "Show Code",
   "com_ui_show_image_details": "Show Image Details",
   "com_ui_show_less": "Show less",
