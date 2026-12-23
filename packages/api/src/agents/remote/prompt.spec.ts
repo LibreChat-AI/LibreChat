@@ -1,6 +1,7 @@
 import { Providers } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { InternalMessage } from '../responses/service';
 import type { InputItem } from '../responses/types';
 import type { RemotePromptAgent } from './prompt';
 import type { FileInputHost } from './documents';
@@ -383,7 +384,7 @@ describe('prepareResponseRunPrompt', () => {
         instructions: 'Specialist.',
         allow_caller_instructions: second,
       };
-      const submitted = [
+      const submitted: InternalMessage[] = [
         { role: 'system', content: 'Answer in German.' },
         { role: 'user', content: 'Hello' },
       ];
