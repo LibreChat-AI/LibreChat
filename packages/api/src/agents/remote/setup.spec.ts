@@ -34,7 +34,12 @@ function createRun({
     appConfig: { endpoints: { agents: { capabilities } } },
     prepareGrant: prepareGrant ?? step('grant', undefined),
     resolveMCPStrict: step('strict', false),
-    resolveToolRoleGrants: step('roles', { runCode: false, fileSearch: true, webSearch: true }),
+    resolveToolRoleGrants: step('roles', {
+      runCode: false,
+      fileSearch: true,
+      webSearch: true,
+      skills: true,
+    }),
     canCreateSkill: step('skills', true),
     loadToolDefinitions: step('tools', { tools: [] }),
     discoverConnectedAgents: step('handoffs', { agentConfigs: new Map(), edges: [] }),

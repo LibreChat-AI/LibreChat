@@ -91,7 +91,8 @@ export interface AgentRunHost<TAdmitted, TTurn extends RunTurn = RunTurn, TConte
   admit: () => Promise<TAdmitted>;
   /** Settles what the main agent is set up from. Nothing has been loaded for an agent yet. */
   settle: (admitted: TAdmitted, access: RunAccess) => TTurn | Promise<TTurn>;
-  skills: SkillAccessDeps<SkillIds[number]>;
+  /** Whether the caller's role may use skills comes from `resolveToolRoleGrants`. */
+  skills: Omit<SkillAccessDeps<SkillIds[number]>, 'canUseSkills'>;
   resolveToolRoleGrants: () => Promise<ToolRoleGrants>;
   resolveMemoryAvailability: (capabilities: ReadonlySet<string>) => boolean | Promise<boolean>;
   loadTools: LoadTools;
@@ -206,7 +207,12 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
   const fileSearchEnabled = capabilities.has(AgentCapabilities.file_search);
   const skillsCapabilityEnabled = capabilities.has(AgentCapabilities.skills);
 
-  /** Independent reads, so they run together. The role is not read for two tools that are off. */
+  /** Read once, and not at all while everything it decides on here is off. */
+  const roleGrants =
+    codeEnabled || fileSearchEnabled || skillsCapabilityEnabled
+      ? host.resolveToolRoleGrants()
+      : null;
+  /** Independent reads, so they run together. */
   const [memoryAvailable, skillAccess, admitted, toolRoleGrants] = await Promise.all([
     host.resolveMemoryAvailability(capabilities),
     loadSkillAccess(
@@ -217,10 +223,10 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
         idOnTheSource: user.idOnTheSource,
         appConfig,
       },
-      host.skills,
+      { ...host.skills, canUseSkills: async () => (await roleGrants)?.skills === true },
     ),
     host.admit(),
-    codeEnabled || fileSearchEnabled ? host.resolveToolRoleGrants() : null,
+    roleGrants,
   ]);
 
   const access: RunAccess = {
