@@ -13,6 +13,7 @@ const {
   createAgentUpdateHandler,
   createAgentPanelCreateHandler,
   getAgentReferenceErrorResponse,
+  selectRemoteTeamMembers,
   isCodeInterpreterCapabilityEnabled,
   agentSubagentsSchema,
   resolveAvatarRefresh,
@@ -185,7 +186,7 @@ const sanitizeViewerSkillScope = (agent, accessibleSkillSet) => {
  * @param {Iterable<string>} agentIds
  * @param {string} userId
  * @param {string} userRole
- * @returns {Promise<{ missing: string[], unauthorized: string[] }>}
+ * @returns {Promise<{ missing: string[], unauthorized: string[], remote?: string[] }>}
  */
 const classifyAgentReferences = async (agentIds, userId, userRole) => {
   const ids = [...new Set(agentIds)];
@@ -210,8 +211,9 @@ const classifyAgentReferences = async (agentIds, userId, userRole) => {
       return (bits & PermissionBits.VIEW) === 0;
     })
     .map((a) => a.id);
+  const remote = agents.filter((a) => a.sdk_runtime != null).map((a) => a.id);
 
-  return { missing, unauthorized };
+  return { missing, unauthorized, remote };
 };
 
 /**
@@ -308,7 +310,7 @@ const validateSubagentReferences = async (
   userRole,
   allowedMissingIds = new Set(),
 ) => {
-  const { missing, unauthorized } = await classifyAgentReferences(
+  const { missing, unauthorized, remote } = await classifyAgentReferences(
     collectSubagentAgentIds(subagents),
     userId,
     userRole,
@@ -316,6 +318,7 @@ const validateSubagentReferences = async (
   return {
     missing: missing.filter((id) => !allowedMissingIds.has(id)),
     unauthorized,
+    remote: selectRemoteTeamMembers(subagents, remote),
   };
 };
 

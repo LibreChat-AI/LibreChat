@@ -4,7 +4,13 @@ import { EmptyState, Switch } from '@librechat/client';
 import { isSubagentGraphsEnabled } from 'librechat-data-provider';
 import type { ControllerRenderProps } from 'react-hook-form';
 import type { AgentForm } from '~/common';
-import { StaticAgentRow, AddAgentSelect, ListMeta, useSelectableAgents } from './AgentList';
+import {
+  isRemote,
+  ListMeta,
+  AddAgentSelect,
+  StaticAgentRow,
+  useSelectableAgents,
+} from './AgentList';
 import { setSubagentsEnabled } from '../Tools/items/orchestration';
 import OrchestrationPattern from './OrchestrationPattern';
 import { useLocalize } from '~/hooks';
@@ -159,6 +165,7 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
                   key={agentId}
                   agent={details}
                   name={details?.name ?? agentId}
+                  note={isRemote(details) ? localize('com_ui_agent_subagents_remote') : undefined}
                   onRemove={() => removeAgentAt(idx)}
                   removeLabel={localize('com_ui_agent_subagents_remove', {
                     0: details?.name ?? agentId,

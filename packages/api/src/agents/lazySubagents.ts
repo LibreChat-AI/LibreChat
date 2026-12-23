@@ -42,6 +42,7 @@ type VersionedAgent = Pick<
   | 'subagents'
   | 'memory_scope'
   | 'instructionsPrompt'
+  | 'sdk_runtime'
 > & {
   version?: number;
   actions?: string[];
@@ -118,6 +119,7 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     text_only,
     subagents,
     memory_scope,
+    sdk_runtime,
     actions,
     mcpServerNames,
   } = agent;
@@ -154,6 +156,8 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     text_only,
     subagents,
     memory_scope,
+    /** Left out when there is none, so that the identity of every other agent stays what it was. */
+    sdk_runtime: sdk_runtime ?? undefined,
     actions,
     mcpServerNames,
   };

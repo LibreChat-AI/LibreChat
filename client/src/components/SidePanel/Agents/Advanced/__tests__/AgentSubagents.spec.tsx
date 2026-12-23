@@ -43,8 +43,15 @@ jest.mock('../AgentList', () => ({
     return null;
   },
   ListMeta: () => null,
-  StaticAgentRow: () => null,
-  useSelectableAgents: () => ({ options: [], getAgent: () => undefined }),
+  StaticAgentRow: ({ name, note }: { name: string; note?: string }) => (
+    <p>{[name, note].filter(Boolean).join(': ')}</p>
+  ),
+  isRemote: jest.requireActual('../AgentList').isRemote,
+  useSelectableAgents: () => ({
+    options: [],
+    getAgent: (id: string) =>
+      id.startsWith('named_') ? { id, name: id, remote: id === 'named_remote' } : undefined,
+  }),
 }));
 
 jest.mock('../OrchestrationPattern', () => ({

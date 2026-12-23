@@ -56,7 +56,7 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
   const graphs = subagents?.graphs ?? [];
   const enabled = isSubagentGraphsEnabled(subagents, agentsConfig?.capabilities);
   const maximum = agentsConfig?.maxSubagents ?? MAX_SUBAGENTS;
-  const { options, getAgent } = useSelectableAgents({ currentAgentId });
+  const { options, getAgent } = useSelectableAgents({ currentAgentId, localOnly: true });
   const portalElement = useContext(AgentPickerPortalContext) ?? undefined;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [invalid, setInvalid] = useState(false);

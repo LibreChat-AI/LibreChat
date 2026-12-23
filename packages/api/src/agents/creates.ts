@@ -68,13 +68,17 @@ import { replaceEdgeSourceId } from './edges';
 export interface AgentReferenceCheck {
   missing: string[];
   unauthorized: string[];
+  /** Agents that run outside LibreChat, where one of ours has to take its turn. */
+  remote?: string[];
 }
 
 export type AgentReferenceErrorCode =
   | 'edge_agents_missing'
   | 'edge_agents_forbidden'
+  | 'edge_agents_remote'
   | 'subagent_agents_missing'
-  | 'subagent_agents_forbidden';
+  | 'subagent_agents_forbidden'
+  | 'subagent_agents_remote';
 
 export interface AgentReferenceError {
   code: AgentReferenceErrorCode;
@@ -93,6 +97,10 @@ const AGENT_REFERENCE_ERRORS: Record<
     status: 403,
     message: 'You do not have access to one or more agents referenced in edges',
   },
+  edge_agents_remote: {
+    status: 400,
+    message: 'Agents that run outside LibreChat cannot be part of handoffs',
+  },
   subagent_agents_missing: {
     status: 400,
     message: 'One or more agents referenced in subagents do not exist',
@@ -101,12 +109,16 @@ const AGENT_REFERENCE_ERRORS: Record<
     status: 403,
     message: 'You do not have access to one or more agents referenced in subagents',
   },
+  subagent_agents_remote: {
+    status: 400,
+    message: 'Agents that run outside LibreChat cannot be part of a team of subagents',
+  },
 };
 
-/** Missing references are reported before inaccessible ones. Returns `null` when all resolve. */
+/** Missing references come first, then inaccessible ones, then remote agents. Returns `null` when all resolve. */
 export function getAgentReferenceError(
   kind: 'edge' | 'subagent',
-  { missing, unauthorized }: AgentReferenceCheck,
+  { missing, unauthorized, remote = [] }: AgentReferenceCheck,
 ): AgentReferenceError | null {
   if (missing.length > 0) {
     return { code: `${kind}_agents_missing`, details: { agent_ids: missing } };
@@ -114,7 +126,22 @@ export function getAgentReferenceError(
   if (unauthorized.length > 0) {
     return { code: `${kind}_agents_forbidden`, details: { agent_ids: unauthorized } };
   }
+  if (remote.length > 0) {
+    return { code: `${kind}_agents_remote`, details: { agent_ids: remote } };
+  }
   return null;
+}
+
+/**
+ * The agents among `remote` that a team of these subagents would need. On its own, one of them is
+ * a subagent like any other. The members of a team share one graph, which runs only our models.
+ */
+export function selectRemoteTeamMembers(
+  subagents: AgentSubagentsConfig | undefined,
+  remote: readonly string[] = [],
+): string[] {
+  const members = new Set(subagents?.graphs?.flatMap((graph) => graph.agent_ids ?? []));
+  return remote.filter((id) => members.has(id));
 }
 
 /** Maps a refused agent reference to the HTTP status and body the agent routes send. */

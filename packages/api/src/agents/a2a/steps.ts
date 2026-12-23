@@ -1,6 +1,7 @@
 import { StepTypes } from '@librechat/agents';
 import { createHash, randomUUID } from 'node:crypto';
 import { A2A_STEP_TOOL } from 'librechat-data-provider';
+import { dispatchCustomEvent } from '@langchain/core/callbacks/dispatch';
 import type { A2ARuntimeOptions, A2AStepArgs } from 'librechat-data-provider';
 import type { Run } from '@librechat/agents';
 import type { A2AStep } from './parts';
@@ -197,7 +198,9 @@ export class StepCards {
       },
     };
     const event = 'on_run_step_completed';
-    await graph.handlerRegistry?.getHandler(event)?.handle(event, { result }, metadata, graph);
+    const handler = graph.handlerRegistry?.getHandler(event);
+    if (handler) await handler.handle(event, { result }, metadata, graph);
+    else await dispatchCustomEvent(event, { result }, graph.config);
     await graph.recordStepCompletion(stepId, { toolCallId: callId, metadata, at });
   }
 

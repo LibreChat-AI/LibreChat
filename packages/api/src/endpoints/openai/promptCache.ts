@@ -603,6 +603,7 @@ const agentInputDispositions: Record<keyof AgentInputs, PromptCacheDisposition> 
   agentId: excluded(
     'Host identifier, never sent. Two agents whose prefix is byte-identical should share one entry.',
   ),
+  createModel: excluded('Replaces the client, for an agent that has no model of ours.'),
   provider: excluded('Selects the client. The wire model above carries routing identity.'),
   endpoint: excluded('Host routing label, not part of any request body.'),
   codeSessionKey: excluded('Partitions code-session ids and file refs, not the prompt.'),

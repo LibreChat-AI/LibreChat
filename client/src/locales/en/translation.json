@@ -2015,6 +2015,7 @@
   "com_ui_agent_subagents_info": "Subagents run in isolated context windows. Verbose tool output stays scoped to the child; only a summary returns to this agent.",
   "com_ui_agent_subagents_info_2": "Enabling with no agents listed still allows self-spawn, so this agent can delegate focused subtasks to a fresh copy of itself.",
   "com_ui_agent_subagents_max": "Maximum {{0}} subagents reached.",
+  "com_ui_agent_subagents_remote": "Runs outside LibreChat and receives what this agent writes to it.",
   "com_ui_agent_subagents_remove": "Remove {{0}} from subagents",
   "com_ui_agent_subagents_share_files": "Share files with subagents",
   "com_ui_agent_subagents_share_files_info": "Share this message's files with authorized foreground subagents. Generated sandbox files stay private while subagents inspect and refine them. Subagents choose which versions to publish.",

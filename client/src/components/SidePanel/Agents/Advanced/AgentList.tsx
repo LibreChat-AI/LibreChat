@@ -27,11 +27,17 @@ export function AgentGlyph({ agent }: { agent?: Agent | ModelSpecHandoffTarget }
   );
 }
 
+/** Whether an agent of the list runs outside LibreChat. */
+export const isRemote = (agent?: Agent | ModelSpecHandoffTarget): boolean =>
+  agent != null && 'remote' in agent && agent.remote === true;
+
 interface UseSelectableAgentsParams {
   currentAgentId: string;
   /** Agent ids to omit from the options (e.g. already-selected ones). */
   exclude?: string[];
   additionalAgents?: ModelSpecHandoffTarget[];
+  /** Offers only agents that can take a turn in a run of ours, so none that runs elsewhere. */
+  localOnly?: boolean;
 }
 
 /**
@@ -42,6 +48,7 @@ export function useSelectableAgents({
   currentAgentId,
   exclude,
   additionalAgents,
+  localOnly = false,
 }: UseSelectableAgentsParams) {
   const savedAgents = useAgentsMapContext();
   const agentsMap = useMemo(() => {
@@ -59,6 +66,7 @@ export function useSelectableAgents({
       .filter((agent) => {
         if (!agent?.id) return false;
         if (agent.id === currentAgentId) return false;
+        if (localOnly && isRemote(agent)) return false;
         return !excludeSet.has(agent.id);
       })
       .map(
@@ -70,7 +78,7 @@ export function useSelectableAgents({
           }) as OptionWithIcon,
       );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentsMap, currentAgentId, excludeKey]);
+  }, [agentsMap, currentAgentId, excludeKey, localOnly]);
 
   const getAgent = (id: string): Agent | ModelSpecHandoffTarget | undefined => agentsMap?.[id];
 
@@ -184,14 +192,19 @@ interface StaticAgentRowProps {
   name: string;
   onRemove: () => void;
   removeLabel: string;
+  /** What to know about the agent before it is used, below its name. */
+  note?: string;
 }
 
 /** Borderless display row for a selected agent (avatar, name, remove). */
-export function StaticAgentRow({ agent, name, onRemove, removeLabel }: StaticAgentRowProps) {
+export function StaticAgentRow({ agent, name, onRemove, removeLabel, note }: StaticAgentRowProps) {
   return (
     <div className="hover:bg-surface-secondary flex items-center gap-2 rounded-lg px-1 py-1 transition">
       <AgentGlyph agent={agent} />
-      <span className="text-text-primary min-w-0 flex-1 truncate text-sm">{name}</span>
+      <div className="min-w-0 flex-1">
+        <p className="text-text-primary truncate text-sm">{name}</p>
+        {note != null && <p className="text-text-secondary text-xs">{note}</p>}
+      </div>
       <RemoveButton onClick={onRemove} label={removeLabel} />
     </div>
   );

@@ -242,6 +242,7 @@ const {
   MAX_AGENT_CONTEXT_SKILLS,
   normalizeContextMeta,
   isA2ATurn,
+  canA2AChildAsk,
   canLabelTurn,
   readHeldCredits,
   resolveA2ATitle,
@@ -4060,9 +4061,10 @@ class AgentClient extends BaseClient {
         agents: topLevelAgents,
         askUserQuestionAdminDisabled,
       });
+      const subagentMayAsk = canA2AChildAsk(topLevelAgents, askUserQuestionAdminDisabled);
       const pause = await resolveRunPause({
         req: this.options.req,
-        canPause: runCanPause,
+        canPause: runCanPause || subagentMayAsk,
         sharedStore: GenerationJobManager.isRedis,
         getCheckpointer: () => getAgentCheckpointer(agentsEConfig?.checkpointer),
         conversationId: this.conversationId,
@@ -4372,7 +4374,10 @@ class AgentClient extends BaseClient {
         // Start the prune alongside graph construction. The all-settled barrier
         // below still guarantees it completes before the graph is exposed or run.
         const shouldPruneCheckpoint =
-          streamId && this.eventActorInvocationId == null && runUsesCheckpointer && pause.prunes;
+          streamId &&
+          this.eventActorInvocationId == null &&
+          (runUsesCheckpointer || subagentMayAsk) &&
+          pause.prunes;
         let checkpointPrunePromise = Promise.resolve();
         if (shouldPruneCheckpoint && this.checkpointNamespace !== '') {
           checkpointPrunePromise = deleteAgentCheckpoint(

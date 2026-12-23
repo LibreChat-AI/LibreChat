@@ -2560,6 +2560,7 @@ export function createAgentMethods(
       category: 1,
       support_contact: 1,
       is_promoted: 1,
+      'sdk_runtime.id': 1,
     };
 
     if (includeSkillConfig) {
@@ -2595,7 +2596,9 @@ export function createAgentMethods(
       if (agent.author) {
         agent.author = (agent.author as Types.ObjectId).toString();
       }
-      return agent;
+      /** Whoever sees the agent may know that it runs elsewhere, but not on what. */
+      const { sdk_runtime: runtime, ...listed } = agent;
+      return runtime == null ? listed : { ...listed, remote: true };
     };
 
     /** Removes internal sort fields after the mode-specific cursor is built. */

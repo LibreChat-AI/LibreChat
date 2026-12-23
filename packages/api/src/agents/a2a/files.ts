@@ -30,6 +30,14 @@ export interface A2AFileHost {
   save: MCPFileTransferSaver;
 }
 
+/** Hands what was stored to the host. The graph of a subagent tells it of no tool's end. */
+export type A2AFileDelivery = (output: {
+  name: string;
+  tool_call_id: string;
+  content: string;
+  artifact: { mcp_files: TFile[] };
+}) => Promise<void> | void;
+
 interface Received {
   name: string;
   type: string;
@@ -99,9 +107,9 @@ export class A2AFiles {
   }
 
   /** The graph tool that stores the received files, so that they appear as attachments. */
-  createTool(signal?: AbortSignal): GenericTool {
+  createTool(signal?: AbortSignal, deliver?: A2AFileDelivery): GenericTool {
     return tool(
-      async () => {
+      async (_input, config?: { toolCall?: { id?: string } }) => {
         const files = this.received.splice(0);
         const stored = await Promise.all(files.map((file) => this.store(file, signal)));
         const saved = stored.filter((file) => file != null);
@@ -110,7 +118,12 @@ export class A2AFiles {
           ...saved.map(({ filename }) => filename),
           ...lost.map((name) => `${name}: could not be stored`),
         ].join('\n');
-        return [text, { mcp_files: saved }];
+        const artifact = { mcp_files: saved };
+        const id = config?.toolCall?.id;
+        if (id) {
+          await deliver?.({ name: A2A_FILES_TOOL, tool_call_id: id, content: text, artifact });
+        }
+        return [text, artifact];
       },
       {
         name: A2A_FILES_TOOL,

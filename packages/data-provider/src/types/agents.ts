@@ -1269,6 +1269,8 @@ export type Agent = {
   subagents?: AgentSubagentsConfig;
   /** Memory partition: `agent` isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
+  /** In lists only: whether the agent runs outside LibreChat. */
+  remote?: boolean;
 };
 
 export type TAgentsMap = Record<string, Agent | undefined>;

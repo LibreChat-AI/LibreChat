@@ -6289,6 +6289,15 @@ describe('Support Contact Field', () => {
       });
     });
 
+    test('tells that an agent runs elsewhere, but not on what', async () => {
+      const sdk_runtime = { id: 'secret-runtime', protocolVersion: 1 };
+      await Agent.updateOne({ id: agentA1.id }, { sdk_runtime });
+      const { data } = await getListAgentsByAccess({ accessibleIds: null });
+      const remote = data.filter((agent) => agent.remote === true);
+      expect(remote.map(({ id }) => id)).toEqual([agentA1.id]);
+      expect(JSON.stringify(data)).not.toMatch(/sdk_runtime|secret-runtime/);
+    });
+
     test('unrestricted listing still applies filters and paginates without overlap', async () => {
       const first = await getListAgentsByAccess({
         accessibleIds: null,

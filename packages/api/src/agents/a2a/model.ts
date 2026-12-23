@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { ErrorTypes } from 'librechat-data-provider';
 import { ChatGenerationChunk } from '@langchain/core/outputs';
-import { AIMessageChunk } from '@librechat/agents/langchain/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { AIMessageChunk, isToolMessage } from '@librechat/agents/langchain/messages';
 import type { CallbackManagerForLLMRun } from '@langchain/core/callbacks/manager';
 import type { A2ARuntimeOptions } from 'librechat-data-provider';
 import type { BaseMessage } from '@langchain/core/messages';
@@ -38,6 +38,8 @@ export interface A2AModelInput {
   /** Absent on a resumed run, which reads its question and answer from the conversation. */
   turn?: A2ATurn;
   canAsk: boolean;
+  /** Who asks, when that is not the agent the user talks to. */
+  asker?: string;
   files?: A2AFiles;
   steps?: StepCards;
   signal?: AbortSignal;
@@ -69,6 +71,18 @@ function isPause(value: unknown): value is A2APause {
     typeof value.taskId === 'string' &&
     typeof value.runtimeId === 'string'
   );
+}
+
+const readPause = (messages: BaseMessage[]): A2APause | undefined =>
+  messages
+    .map((message) => (message.getType() === 'ai' ? message.additional_kwargs.a2a : undefined))
+    .filter(isPause)
+    .pop();
+
+/** Whether the question at the end of the conversation was turned down before the user saw it. */
+function isRefused(messages: BaseMessage[]): boolean {
+  const last = messages.filter(isToolMessage).pop();
+  return last?.name === ASK_USER_QUESTION_TOOL_NAME && last.status === 'error';
 }
 
 function readAnswer(content: unknown): string {
@@ -147,6 +161,7 @@ export class A2AChatModel extends BaseChatModel {
     messages: BaseMessage[],
     callSignal?: AbortSignal,
   ): AsyncGenerator<AIMessageChunk> {
+    if (isRefused(messages)) return this.withdraw(messages);
     /** Back after the files were stored: the task has nothing more to say, or it has a question. */
     if (this.started) {
       /** Asked again after a failure. The message may have been acted on, so it is not sent twice. */
@@ -195,6 +210,16 @@ export class A2AChatModel extends BaseChatModel {
     }
   }
 
+  /** A hook of ours did not let the question through, so nobody will answer it. */
+  private async withdraw(messages: BaseMessage[]): Promise<never> {
+    const { options, host } = this.input;
+    const pause = readPause(messages);
+    if (pause) {
+      cancelA2ATask(await connectA2AAgent(options, host), pause.taskId, options.rpcTimeoutMs);
+    }
+    throw new A2ARunError(ErrorTypes.A2A_QUESTION_UNSUPPORTED);
+  }
+
   private async getStart(
     messages: BaseMessage[],
     agent: A2AAgent,
@@ -215,10 +240,7 @@ export class A2AChatModel extends BaseChatModel {
     }
 
     const last = messages[messages.length - 1];
-    const pause = messages
-      .map((message) => (message.getType() === 'ai' ? message.additional_kwargs.a2a : undefined))
-      .filter(isPause)
-      .pop();
+    const pause = readPause(messages);
     /** The agent may have been pointed at another server since. That one knows no such task. */
     if (last?.getType() !== 'tool' || pause?.runtimeId !== runtimeId) {
       throw new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
@@ -259,7 +281,7 @@ export class A2AChatModel extends BaseChatModel {
     if (output.type !== 'question') return;
     const { question } = output;
     const { pause, text } = question;
-    const card = createCard(question, agent.host);
+    const card = createCard(question, agent.host, this.input.asker);
     if (text.length > MAX_QUESTION_CHARS) yield new AIMessageChunk({ content: `\n\n${text}` });
     const call = createCall(createCallId(), ASK_USER_QUESTION_TOOL_NAME, { questions: [card] });
     call.additional_kwargs = { a2a: pause };

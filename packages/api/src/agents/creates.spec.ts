@@ -10,7 +10,7 @@ import {
   PermissionTypes,
   InstructionsPromptErrorCode,
 } from 'librechat-data-provider';
-import type { AgentInstructionsPrompt } from 'librechat-data-provider';
+import type { AgentInstructionsPrompt, AgentSubagentsConfig } from 'librechat-data-provider';
 import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
@@ -28,6 +28,7 @@ import {
   createAgentErrorResponse,
   createAgentPanelCreateHandler,
   getAgentReferenceErrorResponse,
+  selectRemoteTeamMembers,
   createAgentManagementCreateHandler,
 } from './creates';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
@@ -376,6 +377,36 @@ describe('createAgent service', () => {
     expect(error).toEqual({ code: 'edge_agents_forbidden', details: { agent_ids: [hidden.id] } });
     expect(response.status).toBe(403);
     await expect(countAgents()).resolves.toBe(1);
+  });
+
+  it('refuses a handoff to an agent that runs outside LibreChat', async () => {
+    const deps = makeDeps({
+      classifyAgentReferences: async (remote) => ({ missing: [], unauthorized: [], remote }),
+    });
+    const edges = [{ from: '', to: 'agent_remote', edgeType: 'handoff' as const }];
+    const { error, response } = expectRefusal(
+      await createAgent({ ...validInput, edges }, makeContext(deps)),
+    );
+    expect(error.code).toBe('edge_agents_remote');
+    expect(response).toEqual({
+      status: 400,
+      body: {
+        error: 'Agents that run outside LibreChat cannot be part of handoffs',
+        agent_ids: ['agent_remote'],
+      },
+    });
+  });
+
+  it('counts a remote agent as a team member only in a team', () => {
+    const graph = { agent_ids: ['agent_remote', 'agent_local'] };
+    const subagents = { enabled: true, agent_ids: ['agent_other'], graphs: [graph] };
+    expect(
+      selectRemoteTeamMembers(subagents as unknown as AgentSubagentsConfig, [
+        'agent_remote',
+        'agent_other',
+      ]),
+    ).toEqual(['agent_remote']);
+    expect(selectRemoteTeamMembers(undefined, ['agent_other'])).toEqual([]);
   });
 
   it('returns subagent codes and allows the new agent id as a missing reference', async () => {
