@@ -291,6 +291,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').convertMessages(...args),
   ),
   buildInitialToolSessions: jest.fn().mockReturnValue(mockInitialSessions),
+  primeInvokedSkillsForProfiles: jest.fn(async () => ({})),
   AgentRunEnvelopeError: MockAgentRunEnvelopeError,
   createAgentRunEnvelope: (...args) => mockCreateAgentRunEnvelope(...args),
   createRemoteExecutionContext: jest.fn((...args) =>

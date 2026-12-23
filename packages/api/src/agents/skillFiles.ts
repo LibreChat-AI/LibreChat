@@ -10,7 +10,7 @@ import {
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
 import type { SkillLearningMode } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
-import type { SkillInstructionLocation } from './skills';
+import type { SkillInstructionLocation, ResolvedSkillPrime } from './skills';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import {
@@ -728,6 +728,26 @@ export interface TurnSkill {
   source?: string;
   author?: string;
   learning?: SkillLearningMode;
+}
+
+/** A prime as the turn's initialization resolved it, with the id its storage gave it. */
+type ResolvedTurnPrime = Omit<TurnSkill, 'id'> & Pick<ResolvedSkillPrime, '_id'>;
+
+/**
+ * The skills a turn loads itself, by `$` selection or `always-apply`. They leave no `skill` call
+ * in the history, so priming has to be told about them.
+ */
+export function collectTurnSkills({
+  manualSkillPrimes,
+  alwaysApplySkillPrimes,
+}: {
+  manualSkillPrimes?: ResolvedTurnPrime[];
+  alwaysApplySkillPrimes?: ResolvedTurnPrime[];
+}): { skillNames: string[]; resolvedSkills: TurnSkill[] } {
+  const resolvedSkills = [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])].map(
+    ({ _id, ...skill }) => ({ ...skill, id: _id.toString() }),
+  );
+  return { skillNames: resolvedSkills.map((skill) => skill.name), resolvedSkills };
 }
 
 export interface PrimeInvokedSkillsDeps {

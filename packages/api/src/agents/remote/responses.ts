@@ -92,6 +92,7 @@ import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getTransactionsConfig } from '~/app/config';
+import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { applyContextToAgent } from '../context';
 import { setUpRemoteAgentRun } from './setup';
@@ -569,7 +570,8 @@ export async function runRemoteResponse(
       });
 
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
-      const earlierSkills = await services.primeSkills({
+      const primedSkills = await services.primeSkills({
+        ...collectTurnSkills(primaryConfig),
         payload: previousMessages,
         signal: execution.signal,
         accessibleSkillIds,
@@ -580,7 +582,7 @@ export async function runRemoteResponse(
       });
       const initialSessions = helpers.buildInitialToolSessions({
         agents: runAgents,
-        skillSessions: earlierSkills.initialSessions,
+        skillSessions: primedSkills.initialSessions,
       });
 
       const mcpManager = deps.getMCPManager();
@@ -642,7 +644,7 @@ export async function runRemoteResponse(
           modelBoundAgents,
           previousMessages,
           submitted,
-          skills: earlierSkills.skills,
+          skills: primedSkills.skills,
           input: request.input,
           chain: inputChain.messages,
           store: request.store,
