@@ -290,7 +290,6 @@
         "initial_agent_id": "<agent main>",
         "isArchived": false,
         "isTemporary": false,
-        "maxContextTokens": 30400,
         "messages": ["<object:1>", "<object:2>"],
         "resendFiles": true,
         "tags": [],
