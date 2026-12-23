@@ -50,7 +50,10 @@ describe('appChatHost.useMessages', () => {
     await waitFor(() =>
       expect(result.current).toEqual({ messages, isLoading: false, isFetching: false }),
     );
-    expect(getMessages).toHaveBeenCalledWith('convo-1', { toolPreviews: true });
+    expect(getMessages).toHaveBeenCalledWith('convo-1', {
+      toolPreviews: true,
+      signal: expect.any(AbortSignal),
+    });
   });
 
   describe('for a second reader of the conversation', () => {
