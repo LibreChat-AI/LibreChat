@@ -309,35 +309,31 @@ function PromptEditForm({
           />
         </FormProvider>
       }
+      headerAction={<SharePrompt group={group} disabled={false} />}
       leftButtons={
-        canDelete || group._id != null ? (
-          <div className="flex items-center gap-2">
-            {canDelete && (
-              <Button
-                ref={deleteRef}
-                type="button"
-                variant="destructive-soft"
-                size="icon"
-                aria-label={localize('com_ui_prompt_delete')}
-                onClick={() => setDeleting(true)}
-                disabled={saving}
-              >
-                <TrashIcon aria-hidden="true" />
-              </Button>
-            )}
+        canDelete ? (
+          <>
+            <Button
+              ref={deleteRef}
+              type="button"
+              variant="destructive-soft"
+              size="icon"
+              aria-label={localize('com_ui_prompt_delete')}
+              onClick={() => setDeleting(true)}
+              disabled={saving}
+            >
+              <TrashIcon aria-hidden="true" />
+            </Button>
             {/* Inside the editor, so the confirm stacks above it and dims it. */}
-            {canDelete && (
-              <DeleteGroup
-                open={deleting}
-                onOpenChange={setDeleting}
-                triggerRef={deleteRef}
-                groupId={f.groupId}
-                groupName={group.name}
-                onDelete={onClose}
-              />
-            )}
-            <SharePrompt group={group} disabled={false} />
-          </div>
+            <DeleteGroup
+              open={deleting}
+              onOpenChange={setDeleting}
+              triggerRef={deleteRef}
+              groupId={f.groupId}
+              groupName={group.name}
+              onDelete={onClose}
+            />
+          </>
         ) : null
       }
       buttons={
