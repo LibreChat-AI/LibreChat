@@ -849,8 +849,8 @@ export interface AttachmentData {
 
 /**
  * A stored file as a `librechat:attachment` event carries it. Its `url` accepts the credential the
- * run was made with; `filepath` is a browser route or a storage address. A code output that was too
- * large to store has no record, only the browser's download route.
+ * run was made with; `filepath` is a browser route or a storage address. A code output that could
+ * not be stored has no record, only the browser's download route.
  */
 export function toAttachmentData(
   file: Pick<

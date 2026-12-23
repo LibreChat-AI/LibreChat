@@ -49,6 +49,11 @@ describe('GET /api/agents/v1/files/:file_id/content', () => {
       ...fields,
     });
 
+  const allowRemoteAgents = () =>
+    db.updateAccessPermissions(SystemRoles.USER, {
+      [PermissionTypes.REMOTE_AGENTS]: { [Permissions.USE]: true },
+    });
+
   const createKey = (user, fields = {}) =>
     db.createAgentApiKey({ userId: user._id, name: 'files', ...fields });
 
@@ -102,10 +107,7 @@ describe('GET /api/agents/v1/files/:file_id/content', () => {
     createModels(mongoose);
     db = require('~/models');
     await db.seedDefaultRoles();
-    await mongoose.models.Role.updateOne(
-      { name: SystemRoles.USER },
-      { $set: { [`permissions.${PermissionTypes.REMOTE_AGENTS}.${Permissions.USE}`]: true } },
-    );
+    await allowRemoteAgents();
 
     app = express();
     app.use('/api/agents/v1/files', require('../files'));
@@ -203,7 +205,10 @@ describe('GET /api/agents/v1/files/:file_id/content', () => {
 
   it('keeps tenants apart', async () => {
     const member = await createUser('member', { tenantId: 'tenant-a' });
-    const { key } = await tenantStorage.run({ tenantId: 'tenant-a' }, () => createKey(member));
+    const { key } = await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+      await allowRemoteAgents();
+      return createKey(member);
+    });
     const own = await createStored(member, { tenantId: 'tenant-a' });
     const foreign = await createStored(member, { tenantId: 'tenant-b' });
 
