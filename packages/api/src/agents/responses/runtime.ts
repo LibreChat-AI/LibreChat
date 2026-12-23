@@ -1,12 +1,13 @@
+import { A2A_TASK_PREFIX } from '@librechat/data-schemas';
 import {
   checkpointerSchema,
   channelPreviewConfigSchema,
   responseReviewDecisionSchema,
 } from 'librechat-data-provider';
 import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
+import type { Agents, TMessage, TAgentsEndpoint } from 'librechat-data-provider';
 import type { EventHandler, Run, IState } from '@librechat/agents';
 import type { Request, Response as HttpResponse } from 'express';
-import type { Agents, TMessage } from 'librechat-data-provider';
 import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/host';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
@@ -237,6 +238,17 @@ export async function retireWorkerResponse(
   });
   if ((await retire(record, record.responseId)) !== 'stopped')
     throw new Error('Background response retirement is pending');
+}
+
+/** How often a run writes its answer so far, or nothing when nobody follows it. */
+function previewInterval(
+  requestKey: string,
+  agents: Partial<TAgentsEndpoint> | undefined,
+): number | undefined {
+  if (requestKey.startsWith(A2A_TASK_PREFIX)) return agents?.remoteApi?.a2a?.streamIntervalMs;
+  if (!requestKey.startsWith('channel:')) return undefined;
+  const settings = channelPreviewConfigSchema.safeParse(agents?.channels?.preview ?? {});
+  return settings.success && settings.data.mode !== 'off' ? settings.data.intervalMs : undefined;
 }
 
 /** Adapt only trusted background-worker requests; normal Responses keeps its synchronous lifecycle. */
@@ -1002,25 +1014,25 @@ export function createResponseExecutionRuntime(
     },
     answerPreview(execution) {
       const jobs = continuation.jobs;
-      if (
-        !admission ||
-        !jobs?.updateMetadata ||
-        !admission.record.requestKey.startsWith('channel:')
-      )
-        return;
-      const settings = channelPreviewConfigSchema.safeParse(
-        (req as ServerRequest).config?.endpoints?.agents?.channels?.preview ?? {},
+      if (!admission || !jobs?.updateMetadata) return;
+      const intervalMs = previewInterval(
+        admission.record.requestKey,
+        (req as ServerRequest).config?.endpoints?.agents,
       );
-      if (!settings.success || settings.data.mode === 'off') return;
+      if (intervalMs == null) return;
       const prior = previous();
-      const { responseId } = admission.record;
+      const { responseId, requestKey } = admission.record;
+      // A client of another system reads the answer only, never what the run does for it.
+      const textOnly = requestKey.startsWith(A2A_TASK_PREFIX);
       return createAnswerPreview({
-        intervalMs: settings.data.intervalMs,
+        intervalMs,
         prefix: prior ? responseOutputText(prior) : '',
         write: async (preview, previewLength, previewActivity, previewTasks) => {
           await jobs.updateMetadata?.(
             responseId,
-            { preview, previewLength, previewActivity, previewTasks },
+            textOnly
+              ? { preview, previewLength }
+              : { preview, previewLength, previewActivity, previewTasks },
             execution.createdAt,
           );
         },

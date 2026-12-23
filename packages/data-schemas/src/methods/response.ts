@@ -13,6 +13,7 @@ import {
   alignResponses,
   joinResponseScope,
   responseScopeKeys,
+  responseOwnerScope,
   responseOwnerFilter,
   isResponseScopeClosed,
   initializeResponseScopes,
@@ -365,20 +366,8 @@ export function createResponseStorage(
       });
     return indexPromise;
   }
-  function ownerScope(owner: ResponseOwner) {
-    if (!owner.userId || owner.tenantId === '__SYSTEM__')
-      throw new TypeError('Invalid response owner');
-    const tenantId = getTenantId() || undefined;
-    if (
-      tenantId != null &&
-      tenantId !== SYSTEM_TENANT_ID &&
-      tenantId !== (owner.tenantId || undefined)
-    )
-      throw new TypeError('Response tenant does not match authenticated scope');
-    return responseOwnerFilter(owner);
-  }
   const scope = (owner: ResponseOwner) => ({
-    ...ownerScope(owner),
+    ...responseOwnerScope(owner),
     $and: [activeExpirationFilter<StoredResponseRecord>()],
   });
   async function scanOwners(
@@ -879,7 +868,7 @@ export function createResponseStorage(
     },
     async confirmReservation(owner, responseId) {
       const record = await model
-        .findOne({ ...ownerScope(owner), responseId, ...undelivered })
+        .findOne({ ...responseOwnerScope(owner), responseId, ...undelivered })
         .read('primary')
         .lean();
       if (!record || (await admit(owner, record.conversationId, record.expiredAt))) return true;
@@ -949,7 +938,7 @@ export function createResponseStorage(
     },
     async readCleanupIdentity(owner, responseId, retained) {
       const record = await model
-        .findOne({ ...ownerScope(owner), responseId })
+        .findOne({ ...responseOwnerScope(owner), responseId })
         .select(
           'userId tenantId responseId agentId conversationId requestKey sourceKeyId parentMessageId generationCreatedAt expiredAt pendingTerminal.checkpointNamespace pendingTerminal.checkpointConfigJSON preparedTerminal.checkpointNamespace preparedTerminal.checkpointConfigJSON review.checkpointConfigJSON review.providerExecutionId',
         )

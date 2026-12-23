@@ -1287,6 +1287,34 @@ export const responseReasoningLimitsSchema = z.object({
 });
 export type ResponseReasoningLimits = z.infer<typeof responseReasoningLimitsSchema>;
 
+/**
+ * Offers the agents an API key may use to clients of the A2A protocol. Needs
+ * `background.enabled` too, because every task is a background response. Read from
+ * librechat.yaml only.
+ */
+export const a2aServingSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** Who offers the agents, as their cards say it. */
+  provider: z
+    .object({ organization: z.string().min(1).max(200), url: z.string().url() })
+    .optional(),
+  /** Longest text of one message. */
+  maxMessageBytes: z.number().int().min(1).max(3_145_728).default(1_048_576),
+  /** How long a call that waits for the answer is held before it gets the task as it is. */
+  maxWaitMs: z.number().int().min(1_000).max(600_000).default(60_000),
+  /** How long one stream stays open. The task goes on, and the client can subscribe again. */
+  maxStreamMs: z.number().int().min(1_000).max(86_400_000).default(900_000),
+  /** How often the answer so far is written by the run and read by a stream. */
+  streamIntervalMs: z.number().int().min(100).max(60_000).default(1_000),
+  /** How long a stream may be silent before it sends a keep-alive. */
+  keepAliveMs: z.number().int().min(1_000).max(300_000).default(15_000),
+  /** Open streams and waiting calls, per server process. */
+  maxStreams: z.number().int().min(1).max(100_000).default(200),
+  /** The same for one API key. */
+  maxStreamsPerKey: z.number().int().min(1).max(100_000).default(20),
+});
+export type A2AServingConfig = z.infer<typeof a2aServingSchema>;
+
 const remoteApiSchema = z.object({
   auth: remoteApiAuthSchema.optional(),
   integrations: remoteApiIntegrationsSchema.optional(),
@@ -1313,6 +1341,8 @@ const remoteApiSchema = z.object({
     .optional(),
   /** See {@link responseReasoningLimitsSchema}. */
   reasoning: responseReasoningLimitsSchema.optional(),
+  /** See {@link a2aServingSchema}. */
+  a2a: a2aServingSchema.optional(),
 });
 
 const managementClientBindingSchema = z

@@ -2,6 +2,11 @@ import { Schema } from 'mongoose';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
+/** What the request key of every response starts with that an A2A client asked for. */
+export const A2A_TASK_PREFIX = 'a2a:';
+/** The keys with that prefix, as a range that an index can use. */
+export const A2A_TASK_KEYS: { $gte: string; $lt: string } = { $gte: A2A_TASK_PREFIX, $lt: 'a2a;' };
+
 export interface ResponseOwner {
   userId: string;
   tenantId?: string;
@@ -232,6 +237,11 @@ export function createStoredResponseModel(
   schema.index({ tenantId: 1, userId: 1, requestKey: 1 }, { unique: true });
   schema.index({ tenantId: 1, userId: 1, conversationId: 1, createdAt: 1 });
   schema.index({ userId: 1, conversationId: 1, tenantId: 1 });
+  // Holds the tasks of A2A clients only, so no other response pays for it.
+  schema.index(
+    { tenantId: 1, userId: 1, sourceKeyId: 1, agentId: 1, updatedAt: -1, responseId: -1 },
+    { partialFilterExpression: { requestKey: A2A_TASK_KEYS } },
+  );
   applyTenantIsolation(schema);
   return (
     mongoose.models.StoredResponse ?? mongoose.model<StoredResponseRecord>('StoredResponse', schema)
