@@ -88,17 +88,24 @@ describe('createLazyAgentHistoryResolver', () => {
     });
     const historyOf = async (scope: SkillsScope) => {
       const child = { ...agent, skills: [skillId.toString()], skills_scope: scope };
-      const { historicalToolNames } = await resolver.resolve({
+      const { historicalToolNames, alwaysApplySkillPrimes } = await resolver.resolve({
         agent: child,
         codeExecutionAvailable: false,
         memoryAvailable: false,
       });
-      return ['skill', 'web_search'].filter((name) => historicalToolNames.includes(name));
+      return {
+        tools: ['skill', 'web_search'].filter((name) => historicalToolNames.includes(name)),
+        applied: alwaysApplySkillPrimes.map(({ name }) => name),
+      };
     };
 
-    expect(await historyOf(SkillsScope.all)).toEqual([]);
-    expect(await historyOf(SkillsScope.selected)).toEqual(['skill', 'web_search']);
-    expect(await historyOf(SkillsScope.all)).toEqual([]);
+    const without = { tools: [], applied: [] };
+    expect(await historyOf(SkillsScope.all)).toEqual(without);
+    expect(await historyOf(SkillsScope.selected)).toEqual({
+      tools: ['skill'],
+      applied: ['analysis'],
+    });
+    expect(await historyOf(SkillsScope.all)).toEqual(without);
   });
 
   it('preserves the resolved skill-authoring capability for lazy admission', async () => {

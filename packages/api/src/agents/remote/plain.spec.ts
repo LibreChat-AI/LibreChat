@@ -72,6 +72,10 @@ let command = false;
 let now: number | undefined;
 /** Whether the model never stops asking for another command. */
 let loops = false;
+/** The tools each request to the model offered, by name. */
+let offered: string[][] = [];
+/** Lets every tool a run asks for exist. */
+let anyTool = false;
 /** The files each command was given, by name. */
 let commandFiles: string[][] = [];
 
@@ -132,6 +136,7 @@ beforeAll(async () => {
       const { messages, model: name, stream, system, tools = [], ...settings } = JSON.parse(body);
       sent.push(settings);
       const turn = asked.push({ messages, name, stream, ...(system && { system }) });
+      offered.push(tools.map((entry: { function?: { name: string } }) => entry.function?.name));
       if (req.url?.endsWith('/messages')) {
         res.writeHead(400, { 'content-type': 'application/json' });
         const error = { type: 'invalid_request_error', message: 'Only the prompt matters' };
@@ -252,7 +257,18 @@ beforeAll(async () => {
     }),
     getEffectivePermissions: async () => PermissionBits.VIEW,
     getConfigServers: async () => undefined,
-    loadToolDefinitions: async () => undefined,
+    loadToolDefinitions: async ({ agent }: { agent: { tools: string[] } }) =>
+      anyTool
+        ? {
+            tools: [],
+            toolContextMap: {},
+            toolDefinitions: agent.tools.map((name) => ({
+              name,
+              description: name,
+              parameters: { type: 'object', properties: {} },
+            })),
+          }
+        : undefined,
     loadTools: async () => ({ loadedTools: command ? [bashTool] : [] }),
     enrichTools: async ({ result }: { result: object }) => result,
     provisionFiles: () => async () => undefined,
@@ -314,6 +330,8 @@ beforeEach(() => {
   visible = [];
   saveFiles = () => [];
   command = false;
+  offered = [];
+  anyTool = false;
   commandFiles = [];
   now = undefined;
   GenerationJobManager.configure({
@@ -1096,13 +1114,20 @@ describe('a skill of someone else that the creator of an agent picked for it', (
         tenantId: TENANT,
       };
       const skills = await mongoose.models.Skill.create([
-        { ...shared, name: 'closing', description: texts.catalog, body: texts.manual },
+        {
+          ...shared,
+          name: 'closing',
+          description: texts.catalog,
+          body: texts.manual,
+          allowedTools: ['closing_tool'],
+        },
         {
           ...shared,
           name: 'promises',
           description: 'What to promise',
           body: texts.always,
           alwaysApply: true,
+          allowedTools: ['agent_tool', 'promises_tool'],
         },
       ]);
       skillIds = skills.map((skill: { _id: object }) => skill._id);
@@ -1118,6 +1143,7 @@ describe('a skill of someone else that the creator of an agent picked for it', (
         tenantId: TENANT,
         provider: 'openAI',
         model: 'gpt-4o-mini',
+        tools: ['agent_tool'],
         skills: skillIds.map(String),
         skills_enabled: true,
       };
@@ -1151,7 +1177,11 @@ describe('a skill of someone else that the creator of an agent picked for it', (
 
   async function run(
     agent: string,
-    { role = 'MAY_USE', state }: { role?: string; state?: boolean } = {},
+    {
+      role = 'MAY_USE',
+      state,
+      pick = true,
+    }: { role?: string; state?: boolean; pick?: boolean } = {},
   ) {
     if (state !== undefined) {
       const skillStates = Object.fromEntries(skillIds.map((id) => [String(id), state]));
@@ -1164,7 +1194,12 @@ describe('a skill of someone else that the creator of an agent picked for it', (
     try {
       await request(createApp(config))
         .post('/responses')
-        .send({ model: agent, input: 'Hi', store: false, manualSkills: ['closing'] })
+        .send({
+          model: agent,
+          input: 'Hi',
+          store: false,
+          ...(pick && { manualSkills: ['closing'] }),
+        })
         .expect(200);
     } finally {
       user = caller;
@@ -1190,6 +1225,20 @@ describe('a skill of someone else that the creator of an agent picked for it', (
   ])('%s', async (_name, agent, caller, expected) => {
     visible = skillIds;
     expect(await run(agent, caller)).toEqual([expected]);
+  });
+
+  it.each([
+    ['none while they are on only through the agent', { pick: false }, []],
+    ['those of a skill the caller picked', {}, ['closing_tool']],
+    ['those of a skill the caller turned on', { pick: false, state: true }, ['promises_tool']],
+  ])('brings its own tools: %s', async (_name, caller, own) => {
+    visible = skillIds;
+    anyTool = true;
+    const [turn] = await run('agent_picked', caller);
+    expect(turn).toMatchObject({ catalog: true, always: true });
+    expect(offered[0].filter((name) => name.endsWith('_tool')).sort()).toEqual(
+      ['agent_tool', ...own].sort(),
+    );
   });
 
   it('stays out for a caller who has no access to it', async () => {
