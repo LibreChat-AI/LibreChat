@@ -1,4 +1,5 @@
 import http from 'node:http';
+import dgram from 'node:dgram';
 import type { AddressInfo } from 'node:net';
 
 /** Every way a page has to reach another server without being asked. */
@@ -15,6 +16,7 @@ export const ROUTES = [
   'form',
   'navigation',
   'refresh',
+  'peer',
 ] as const;
 
 export type LeakRoute = (typeof ROUTES)[number];
@@ -42,6 +44,12 @@ export function leakPage(route: LeakRoute, target: string): string {
     form: `document.body.insertAdjacentHTML('beforeend', '<form method="post" action="${url}"></form>'); document.forms[0].submit();`,
     navigation: `location.href = '${url}';`,
     refresh: `document.head.insertAdjacentHTML('beforeend', '<meta http-equiv="refresh" content="0;url=${url}">');`,
+    peer: `const frame = document.body.appendChild(document.createElement('iframe'));
+      for (const { RTCPeerConnection } of [window, frame.contentWindow]) {
+        const peer = new RTCPeerConnection({ iceServers: [{ urls: '${target.replace('http://', 'stun:')}' }] });
+        peer.createDataChannel('leak');
+        peer.createOffer().then((offer) => peer.setLocalDescription(offer));
+      }`,
   };
   return `<!doctype html><html><head><title>${route}</title></head><body><p>${route}</p><script>${script[route]}</script></body></html>`;
 }
@@ -69,6 +77,10 @@ export async function listen(): Promise<Listener> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   const url = `http://127.0.0.1:${port}`;
+  const peer = dgram.createSocket('udp4').on('message', () => hits.push('peer'));
+  await new Promise<void>((resolve, reject) => {
+    peer.once('error', reject).bind(port, '127.0.0.1', resolve);
+  });
   return {
     url,
     take: () => {
@@ -77,6 +89,7 @@ export async function listen(): Promise<Listener> {
       return taken;
     },
     close: async () => {
+      peer.close();
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     },

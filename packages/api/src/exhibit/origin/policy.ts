@@ -38,6 +38,12 @@ export const contentTypeOf = (file: string): string =>
 /** What the frame around an artifact may do, and what the artifact itself gets. */
 export const FRAME_SANDBOX = 'allow-scripts allow-forms';
 
+/**
+ * Value of `Connection-Allowlist`: an artifact page connects to the origin that served it, and opens
+ * no peer connections. Browsers that do not know the header ignore it.
+ */
+export const CONNECTIONS = '(response-origin)';
+
 const serialize = (directives: Readonly<Record<string, string>>): string =>
   Object.entries(directives)
     .map(([name, value]) => `${name} ${value}`)
