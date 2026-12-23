@@ -255,7 +255,7 @@ const cleanupAgentFiles = (req, agent) =>
   cleanupAgentFilesWithDeps(
     { req, agent },
     {
-      getFiles: (fileIds) => db.getFiles({ file_id: { $in: fileIds } }, null, { text: 0 }),
+      getFiles: db.getFiles,
       getSharedResourceFileIds: db.getSharedResourceFileIds,
       deleteFiles: processDeleteRequest,
     },

@@ -35,7 +35,11 @@ type AgentFile = {
 };
 
 export type AgentFileCleanupDeps<TFile extends AgentFile> = {
-  getFiles: (fileIds: string[]) => Promise<TFile[] | null | undefined>;
+  getFiles: (
+    filter: { file_id: { $in: string[] } },
+    sort: null,
+    select: { text: 0 },
+  ) => Promise<TFile[] | null | undefined>;
   /** Which of these ids an agent still lists. */
   getSharedResourceFileIds: (params: { file_ids: string[] }) => Promise<string[]>;
   /** The full delete pass: storage, vectors and metadata. */
@@ -71,7 +75,7 @@ export async function cleanupAgentFiles<TFile extends AgentFile>(
 
   try {
     const [files, sharedIds] = await Promise.all([
-      deps.getFiles(fileIds),
+      deps.getFiles({ file_id: { $in: fileIds } }, null, { text: 0 }),
       deps.getSharedResourceFileIds({ file_ids: fileIds }),
     ]);
     const shared = new Set(sharedIds);
