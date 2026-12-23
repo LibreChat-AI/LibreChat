@@ -17,6 +17,8 @@ type AggregateInput = Parameters<SubagentAggregator['aggregateContent']>[0];
 /** What a run buffered for one child: its content, and who it ran as once an update said so. */
 export type SubagentBuffer = Pick<SubagentAggregator, 'contentParts'> & {
   subagentIdentity?: SubagentIdentity;
+  /** Calls that were open when the run paused, and finished in the run that goes on after it. */
+  settled?: TMessageContentParts[];
 };
 
 type SubagentCall = {
@@ -54,51 +56,71 @@ function continueContent(
   return parts;
 }
 
+/** The calls of `content` that hold the activity of a subagent, at any depth, by their id. */
+function collectActivity(content: readonly (TMessageContentParts | undefined)[] = []) {
+  const calls = new Map<string, SubagentCall>();
+  const pending = [content];
+  for (let index = 0; index < pending.length; index++) {
+    for (const part of pending[index]) {
+      const call = part && callOf(part);
+      if (!call?.id || !Array.isArray(call.subagent_content)) continue;
+      calls.set(call.id, call);
+      pending.push(call.subagent_content);
+    }
+  }
+  return calls;
+}
+
 /**
  * Moves each buffered child onto the `subagent` call that started it, as `subagentIdentity` and
  * `subagent_content`, so a reload shows who ran and what they did. A child's own content can hold
  * calls of its own, so each attached transcript is searched in turn: a call made from inside a
  * subagent keeps its child the same way a call in the reply does. A buffer is attached once and
  * the rest, whose call never appeared, is dropped.
+ *
+ * `before` is what the turn held when it paused. The result of a call replaces its part, so the
+ * activity from before the pause is taken from there.
  */
 export function attachSubagentContent(
   content: readonly (TMessageContentParts | undefined)[] | undefined,
   buffers: Map<string, SubagentBuffer> | undefined,
   onError?: (toolCallId: string, error: unknown) => void,
+  before?: readonly (TMessageContentParts | undefined)[],
 ): void {
-  if (buffers == null || buffers.size === 0 || !Array.isArray(content)) {
+  const former = collectActivity(before);
+  if (!Array.isArray(content) || (!buffers?.size && former.size === 0)) {
     return;
   }
   const pending: (readonly (TMessageContentParts | undefined)[])[] = [content];
-  for (let index = 0; index < pending.length && buffers.size > 0; index++) {
+  for (let index = 0; index < pending.length; index++) {
     for (const part of pending[index]) {
-      if (part?.type !== ContentTypes.TOOL_CALL) {
-        continue;
-      }
-      const call = part[ContentTypes.TOOL_CALL] as SubagentCall | undefined;
+      const call = part && callOf(part);
       if (call?.name !== Constants.SUBAGENT || !call.id) {
         continue;
       }
-      const buffer = buffers.get(call.id);
-      if (buffer == null) {
-        if (Array.isArray(call.subagent_content)) pending.push(call.subagent_content);
-        continue;
-      }
-      buffers.delete(call.id);
+      const buffer = buffers?.get(call.id);
+      const earlier = former.get(call.id);
+      buffers?.delete(call.id);
+      former.delete(call.id);
       try {
-        if (buffer.subagentIdentity != null) {
-          call.subagentIdentity = buffer.subagentIdentity;
+        const identity = buffer?.subagentIdentity ?? earlier?.subagentIdentity;
+        if (identity != null) {
+          call.subagentIdentity = identity;
         }
         /** The aggregator's array is sparse: slots that never received content are holes. */
-        const parts = Array.isArray(buffer.contentParts)
-          ? (buffer.contentParts.filter((entry) => entry != null) as TMessageContentParts[])
-          : [];
-        if (parts.length > 0) {
-          call.subagent_content = Array.isArray(call.subagent_content)
-            ? continueContent(call.subagent_content, parts)
-            : parts;
+        const parts = [
+          ...(buffer?.settled ?? []),
+          ...(Array.isArray(buffer?.contentParts)
+            ? (buffer.contentParts.filter((entry) => entry != null) as TMessageContentParts[])
+            : []),
+        ];
+        const started = call.subagent_content ?? earlier?.subagent_content;
+        if (started != null) {
+          call.subagent_content = continueContent(started, parts);
+        } else if (parts.length > 0) {
+          call.subagent_content = parts;
         }
-        if (Array.isArray(call.subagent_content)) {
+        if (call.subagent_content != null) {
           pending.push(call.subagent_content);
         }
       } catch (error) {
@@ -106,7 +128,7 @@ export function attachSubagentContent(
       }
     }
   }
-  buffers.clear();
+  buffers?.clear();
 }
 
 /**
@@ -199,7 +221,7 @@ function subagentPhaseToGraphEvent(event: SubagentActivityUpdateEvent): GraphEve
  * sent on and on the buffered part.
  */
 export function feedSubagentAggregator(
-  aggregator: SubagentAggregator,
+  aggregator: SubagentAggregator & Pick<SubagentBuffer, 'settled'>,
   event: SubagentActivityUpdateEvent,
   applyChildTiming: ToolTimingAdapter['child'],
   run?: { skillCalls?: SkillCalls } | null,
@@ -217,6 +239,16 @@ export function feedSubagentAggregator(
     }
   }
   const graphEvent = subagentPhaseToGraphEvent(event);
+  if (graphEvent === GraphEvents.ON_RUN_STEP_COMPLETED) {
+    const result = (event.data as { result?: Agents.ToolEndEvent } | undefined)?.result;
+    if (result?.tool_call?.id && !aggregator.stepMap.has(result.id)) {
+      /** Its step began before the pause, so this buffer never saw it and would drop the result. */
+      const parts = (aggregator.settled ??= []);
+      parts.push({ type: ContentTypes.TOOL_CALL, tool_call: result.tool_call });
+      stampSkillId(run?.skillCalls, result, parts, parts.length - 1);
+      return;
+    }
+  }
   if (graphEvent) {
     aggregator.aggregateContent({ event: graphEvent, data: event.data as AggregateInput['data'] });
   }

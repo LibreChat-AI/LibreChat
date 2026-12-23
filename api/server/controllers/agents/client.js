@@ -761,11 +761,15 @@ class AgentClient extends BaseClient {
    * `finally`).
    */
   finalizeSubagentContent() {
-    attachSubagentContent(this.contentParts, this.subagentAggregatorsByToolCallId, (id, err) =>
-      logger.warn(
-        `[AgentClient] Failed to attach subagent content for tool_call ${id}`,
-        getSafeErrorMetadata(err),
-      ),
+    attachSubagentContent(
+      this.contentParts,
+      this.subagentAggregatorsByToolCallId,
+      (id, err) =>
+        logger.warn(
+          `[AgentClient] Failed to attach subagent content for tool_call ${id}`,
+          getSafeErrorMetadata(err),
+        ),
+      this.pausedContent,
     );
   }
 
@@ -4976,6 +4980,7 @@ class AgentClient extends BaseClient {
       if (Array.isArray(seedContent) && seedContent.length > 0) {
         this.contentParts.push(...seedContent);
         this.seededParts = this.contentParts.length;
+        this.pausedContent = seedContent;
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(
