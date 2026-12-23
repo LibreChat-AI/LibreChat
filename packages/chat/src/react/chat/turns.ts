@@ -25,6 +25,7 @@ import {
   submissionStartFamily,
   showStopButtonByIndex,
   launchedConversationFamily,
+  sentMessageFamily,
 } from '../generation';
 import { exceedsInlinePasteLimit } from '../../core/turns/size';
 import { revealedQueuedTurnFamily } from '../steer/atoms';
@@ -322,6 +323,9 @@ export function useTurns(
     );
 
     setMessages(shownTurnMessages(turn));
+    if (!turn.regenerateShaped && !isContinued) {
+      store.set(sentMessageFamily(index), currentMsg.messageId);
+    }
     if (turn.regenerateShaped && initialResponse.parentMessageId != null) {
       store.set(siblingIdxFamily(siblingKey(initialResponse.parentMessageId)), 0);
     }
