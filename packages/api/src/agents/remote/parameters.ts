@@ -53,15 +53,7 @@ const positive = (value: unknown): number | undefined =>
  * is left out, so it never costs the agent its own. `undefined` marks a setting of the agent that
  * cannot go together with one of the caller's.
  */
-export function applyCallerParameters({
-  own,
-  model,
-  locked,
-  caller,
-  provider,
-  reasoned,
-  customParams,
-}: {
+export function applyCallerParameters(params: {
   own: Settings;
   model: string;
   caller: Omit<CallerParameters, 'effort'>;
@@ -69,9 +61,11 @@ export function applyCallerParameters({
   customParams?: TEndpoint['customParams'];
   /** The fields an admin has locked, under any of their names. */
   locked?: ReadonlySet<string>;
-  /** Whether `own` already carries the caller's effort, which turns the thinking of Claude on. */
-  reasoned?: boolean;
+  /** `own` with the caller's effort, which turns the thinking of Claude on. */
+  reasoned?: Settings;
 }): Settings {
+  const { model, locked, caller, provider, reasoned, customParams } = params;
+  const own = reasoned ?? params.own;
   const target = { provider, model, customParams };
   const family = resolveParameterFamily(provider, customParams);
   const key = (name: string) => parameterKey(name, family);
@@ -125,7 +119,11 @@ export function applyCallerParameters({
     added.delete('temperature');
     added.delete(topP);
     if (reasoned) {
-      Object.assign(patch, { temperature: undefined, [topP]: undefined, topK: undefined });
+      const sampling = ['temperature', topP, 'topK'];
+      if (sampling.some((name) => lockedKeys.has(name) && current[name] != null)) {
+        return applyCallerParameters({ ...params, reasoned: undefined });
+      }
+      Object.assign(patch, Object.fromEntries(sampling.map((name) => [name, undefined])));
     }
   } else if (CLAUDE_4_PLUS.test(model)) {
     /** These models refuse the two together, even at their defaults. */
@@ -175,9 +173,9 @@ export async function resolveCallerParameters(
   const { customEndpointConfig } = getProviderConfig({ provider: agent.provider, appConfig });
   return applyCallerParameters({
     ...getAgentInferencePolicy(agent.provider, appConfig, customEndpointConfig),
-    own: applied ?? { ...agent.model_parameters },
+    own: { ...agent.model_parameters },
     model: agent.model ?? '',
-    reasoned: applied != null,
+    reasoned: applied,
     caller: parameters,
     locked,
   });

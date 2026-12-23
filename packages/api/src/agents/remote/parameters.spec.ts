@@ -163,6 +163,67 @@ describe('applyCallerParameters', () => {
       maxOutputTokens: 2000,
     });
   });
+
+  it.each(['claude-3-7-sonnet-latest', THINKER, ADAPTIVE])(
+    'keeps every locked value of %s, whatever a caller combines',
+    (model) => {
+      const owns: Record<string, unknown>[] = [false, true].flatMap((thinking) => [
+        { thinking, temperature: 0.3 },
+        { thinking, topP: 0.3, topK: 5 },
+        { thinking, thinkingBudget: 8000, maxOutputTokens: 9000 },
+        { thinking, effort: 'low', temperature: 0.3 },
+      ]);
+      const callers: CallerParameters[] = [undefined, 500, 2000, 8500].flatMap((max_tokens) => [
+        { max_tokens },
+        { max_tokens, temperature: 0.9 },
+        { max_tokens, top_p: 0.9 },
+        { max_tokens, temperature: 0.9, top_p: 0.9 },
+      ]);
+      const changed: unknown[] = [];
+      for (const own of owns) {
+        for (const name of Object.keys(own)) {
+          for (const caller of callers) {
+            const reasoning = ['thinking', 'thinkingBudget', 'effort'].includes(name);
+            /** `resolveCallerParameters` leaves an effort out where the reasoning is locked. */
+            const efforts = reasoning
+              ? [undefined]
+              : [undefined, { ...own, thinking: true, effort: 'high' }];
+            for (const reasoned of efforts) {
+              const locked = new Set([name]);
+              const target = { own, model, caller, locked, reasoned, provider: 'anthropic' };
+              const result = applyCallerParameters(target);
+              if (result[name] !== own[name]) {
+                changed.push({ name, own, caller, reasoned, result });
+              }
+            }
+          }
+        }
+      }
+      expect(changed).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['temperature', { temperature: 0.3 }],
+    ['top_p', { topP: 0.3 }],
+    ['topK', { topK: 5 }],
+  ])('leaves out an effort that would cost Claude its locked %s', (name, sampling) => {
+    const own = { thinking: false, ...sampling };
+    const target = {
+      own,
+      model: ADAPTIVE,
+      provider: 'anthropic',
+      caller: { max_tokens: 100 },
+      reasoned: { ...own, thinking: true, effort: 'high' },
+    };
+    expect(applyCallerParameters({ ...target, locked: new Set([name]) })).toEqual({
+      ...own,
+      maxOutputTokens: 100,
+    });
+    const free = applyCallerParameters(target);
+    expect(free).toMatchObject({ thinking: true, effort: 'high', maxOutputTokens: 100 });
+    expect(() => claudeRequest(ADAPTIVE, free)).not.toThrow();
+  });
 });
 
 describe('resolveCallerParameters', () => {
