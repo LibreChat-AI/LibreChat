@@ -71,12 +71,19 @@ export function getMCPAppToolsPublicationGeneration(config: ParsedServerConfig):
       runtimeConfig = { ...runtimeConfig, requestHeaders: requestConfig.headers };
     }
   }
+  let ownHeaders: Record<string, string> | undefined;
   if (declared !== config) {
     runtimeConfig = { ...runtimeConfig, customUserVars: config.customUserVars };
+    /** The operator's key covers a header that a user's own value can take over. */
+    const own = processMCPEnv({
+      options: { ...config, apiKey: undefined, customUserVars: declared.customUserVars },
+    });
+    ownHeaders = 'headers' in own ? own.headers : undefined;
   }
   const parsedConfig = MCPOptionsSchema.parse(runtimeConfig) as StableConfigValue;
+  const identity = ownHeaders ? [parsedConfig, ownHeaders] : parsedConfig;
   return createHash('sha256')
-    .update(JSON.stringify(sortConfigValue(parsedConfig)))
+    .update(JSON.stringify(sortConfigValue(identity)))
     .digest('hex');
 }
 

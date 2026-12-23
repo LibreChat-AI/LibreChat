@@ -86,20 +86,22 @@ describe('MCP tools-changed dispatch', () => {
     ).not.toBe(generation);
   });
 
-  it.each(['headers', 'requestHeaders'])(
-    'sees an edit to an entry of %s that uses an optional user variable',
-    (field) => {
-      const generation = (mode: string) =>
-        getMCPAppToolsPublicationGeneration({
-          type: 'streamable-http',
-          url: 'https://mcp.example.com/mcp',
-          [field]: { 'X-Mode': `${mode} {{TOKEN}}` },
-          customUserVars: { TOKEN: { title: 'Token', description: '', optional: true } },
-        } as ParsedServerConfig);
+  it.each([
+    ['headers', undefined],
+    ['requestHeaders', undefined],
+    ['headers', { source: 'admin', authorization_type: 'bearer', key: 'shared' }],
+  ])('sees an edit to %s that use an optional user variable, with key %j', (field, apiKey) => {
+    const generation = (scheme: string) =>
+      getMCPAppToolsPublicationGeneration({
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        apiKey,
+        [field]: { Authorization: `${scheme} {{TOKEN}}` },
+        customUserVars: { TOKEN: { title: 'Token', description: '', optional: true } },
+      } as ParsedServerConfig);
 
-      expect(generation('write')).not.toBe(generation('read'));
-    },
-  );
+    expect(generation('Token')).not.toBe(generation('Bearer'));
+  });
 
   it('rotates the declared identity when a chat override of the catalog API key changes', () => {
     const config: ParsedServerConfig = {
