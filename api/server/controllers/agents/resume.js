@@ -40,6 +40,7 @@ const {
   getAgentCheckpointer,
   isContentFilterError,
   preflightResumeContent,
+  restoreSubagentContent,
   reportLocatorTraversalFailure,
   getResumeProvenance,
   stampApprovalDecisions,
@@ -1157,6 +1158,11 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     );
     const missing = schedule.rejectMissingState(resumeState);
     if (missing) return sendGenerationJson(res, 409, missing, generationProtocolVersion);
+    resumeState = await restoreSubagentContent(
+      resumeState,
+      { messageId: job.metadata.responseMessageId, conversationId, user: userId },
+      getMessages,
+    );
     const batchedAnswer =
       mapped.resumeValue?.answers != null &&
       typeof mapped.resumeValue.answers === 'object' &&

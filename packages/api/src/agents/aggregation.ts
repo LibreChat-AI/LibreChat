@@ -1,4 +1,5 @@
 import { GraphEvents } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import { Constants, ContentTypes } from 'librechat-data-provider';
 import type {
   Agents,
@@ -10,6 +11,7 @@ import type {
 import type { createContentAggregator } from '@librechat/agents';
 import type { SubagentActivityUpdateEvent } from './subagentActivity';
 import type { ToolTimingAdapter } from './toolTiming';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 type SubagentAggregator = ReturnType<typeof createContentAggregator>;
 type AggregateInput = Parameters<SubagentAggregator['aggregateContent']>[0];
@@ -129,6 +131,52 @@ export function attachSubagentContent(
     }
   }
   buffers?.clear();
+}
+
+type PausedContent = { aggregatedContent?: (TMessageContentParts | undefined)[] };
+
+/** The answer that was saved when its run paused. */
+type SavedAnswer = { conversationId: string; messageId?: string; user: string };
+
+/**
+ * Gives the calls of a paused answer the activity of their subagents back. It is attached when the
+ * answer is saved, so content that is rebuilt from the stream, as on another server, lacks it.
+ * The saved answer is read only when a `subagent` call has no activity. If that fails, the run
+ * goes on without it.
+ */
+export async function restoreSubagentContent<T extends PausedContent>(
+  state: T | null | undefined,
+  { messageId, conversationId, user }: SavedAnswer,
+  getMessages: (
+    filter: Required<SavedAnswer>,
+    select: string,
+  ) => Promise<{ content?: unknown }[] | null | undefined>,
+): Promise<T | null | undefined> {
+  const lacks = (part: TMessageContentParts | undefined): boolean => {
+    const call = part && callOf(part);
+    return call?.name === Constants.SUBAGENT && !!call.id && call.subagent_content == null;
+  };
+  if (!messageId || !state?.aggregatedContent?.some(lacks)) return state;
+  try {
+    const [saved] = (await getMessages({ messageId, conversationId, user }, 'content')) ?? [];
+    const former = collectActivity(Array.isArray(saved?.content) ? saved.content : []);
+    if (former.size === 0) return state;
+    const aggregatedContent = state.aggregatedContent.map((part) => {
+      if (part?.type !== ContentTypes.TOOL_CALL || !lacks(part)) return part;
+      const before = former.get(part.tool_call.id ?? '');
+      if (!before) return part;
+      const { subagentIdentity, subagent_content } = before;
+      const activity = { ...(subagentIdentity && { subagentIdentity }), subagent_content };
+      return { ...part, tool_call: { ...part.tool_call, ...activity } };
+    });
+    return { ...state, aggregatedContent };
+  } catch (error) {
+    logger.warn(
+      '[restoreSubagentContent] Could not read the paused answer',
+      getSafeErrorMetadata(error),
+    );
+    return state;
+  }
 }
 
 /**
