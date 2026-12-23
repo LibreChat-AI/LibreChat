@@ -1,83 +1,87 @@
 import { logger } from '@librechat/data-schemas';
-import type { Readable } from 'node:stream';
-import type { Response } from 'express';
-import type { ServerRequest } from '~/types';
+import { FileContext } from 'librechat-data-provider';
+import type { IMongoFile } from '@librechat/data-schemas';
+import type { Request, Response } from 'express';
+import type { ResponderFile, ServeFile } from './serve';
+import { isGeneratedFileContext } from './upload/routing';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { resolveDownloadPath } from '~/storage/path';
-import { pipeToResponse } from '~/utils/streams';
+import { isActiveExpirationDate } from './retention';
+import { getBasePath } from '~/utils/path';
 
-interface RemoteAgentFile {
-  file_id: string;
-  filepath: string;
-  source?: string;
-  storageKey?: string | null;
-  type?: string;
-}
+type StoredFile = ResponderFile &
+  Pick<IMongoFile, 'user' | 'context' | 'metadata' | 'expiresAt' | 'expiredAt'>;
 
-type GetDownloadStream = (req: ServerRequest, path: string) => Promise<Readable>;
+/** A request that passed remote agent authentication and then the shared file access check. */
+type AuthorizedRequest = Request & {
+  user?: { id?: string };
+  fileAccess?: { file: StoredFile };
+};
 
-export interface RemoteAgentFileDownloadDependencies {
-  getStrategyFunctions: (source?: string) => {
-    getDownloadStream?: GetDownloadStream | null;
-  };
-}
-
+/** Where a remote agent client downloads a generated file with the credential of its run. */
 export function getRemoteAgentFileUrl(fileId: string): string {
-  return `/api/agents/v1/files/${encodeURIComponent(fileId)}/content`;
+  return `${getBasePath()}/api/agents/v1/files/${encodeURIComponent(fileId)}/content`;
 }
 
 /**
- * Streams a file already authorized by the route's file-access middleware.
- * Remote Agent credentials deliberately receive bytes, never a storage path or signed URL.
+ * Whether an agent produced the file. MCP files are stored as message attachments, like uploads,
+ * so only their provenance tells them apart. Output of the retired Assistants API is left out: no
+ * agent wrote it.
  */
-export async function sendRemoteAgentFile({
-  req,
-  res,
-  file,
-  getStrategyFunctions,
-}: {
-  req: ServerRequest;
-  res: Response;
-  file: RemoteAgentFile;
-  getStrategyFunctions: RemoteAgentFileDownloadDependencies['getStrategyFunctions'];
-}): Promise<void> {
-  const { getDownloadStream } = getStrategyFunctions(file.source);
-  if (!getDownloadStream) {
-    logger.warn('[remoteAgentFile] File has no streaming strategy', {
-      fileId: file.file_id,
-      source: file.source,
-    });
-    res.status(501).send('Not Implemented');
-    return;
+function isAgentOutput({ context, metadata }: StoredFile): boolean {
+  if (metadata?.mcpFileTransfer != null) {
+    return true;
   }
+  return context !== FileContext.assistants_output && isGeneratedFileContext(context);
+}
 
-  try {
-    const stream = await getDownloadStream(req, resolveDownloadPath(file));
-    if (res.destroyed) {
-      stream.destroy();
+function isExpired({ expiresAt, expiredAt }: StoredFile): boolean {
+  return [expiresAt, expiredAt].some(
+    (date) => date != null && !isActiveExpirationDate(new Date(date)),
+  );
+}
+
+/**
+ * Sends a file to a remote agent client. `fileAccess` answers what the user may read in the app;
+ * a remote credential reaches less: only what agents generated for that same user. Uploads,
+ * knowledge files and files reached through a shared agent stay behind the browser session.
+ */
+export function createRemoteAgentFileHandler({
+  serveFile,
+}: {
+  serveFile: ServeFile;
+}): (req: AuthorizedRequest, res: Response) => Promise<void> {
+  return async (req, res) => {
+    const file = req.fileAccess?.file;
+    if (!file || isExpired(file)) {
+      res.status(404).json({ error: 'Not Found', message: 'File not found' });
       return;
     }
-
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Type', file.type || 'application/octet-stream');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    pipeToResponse(stream, res, (error) => {
-      logger.error('[remoteAgentFile] File stream failed', {
+    if (!req.user?.id || file.user?.toString() !== req.user.id || !isAgentOutput(file)) {
+      logger.warn('[remoteAgentFile] File is outside remote agent access', {
+        fileId: file.file_id,
+        userId: req.user?.id,
+      });
+      res.status(403).json({
+        error: 'Forbidden',
+        message: 'Insufficient permissions to access this file',
+      });
+      return;
+    }
+    try {
+      await serveFile(req, res, file, { disposition: 'attachment' });
+    } catch (error) {
+      logger.error('[remoteAgentFile] Could not send file', {
         fileId: file.file_id,
         ...getSafeErrorMetadata(error),
       });
-    });
-  } catch (error) {
-    logger.error('[remoteAgentFile] Could not open file stream', {
-      fileId: file.file_id,
-      ...getSafeErrorMetadata(error),
-    });
-    if (res.headersSent) {
-      if (!res.writableEnded) {
+      if (res.headersSent) {
         res.destroy();
+        return;
       }
-      return;
+      for (const header of ['ETag', 'Content-Type', 'Content-Disposition']) {
+        res.removeHeader(header);
+      }
+      res.status(500).json({ error: 'Internal Server Error', message: 'Error downloading file' });
     }
-    res.status(500).send('Error downloading file');
-  }
+  };
 }

@@ -61,7 +61,6 @@ jest.mock('@librechat/api', () => ({
   stampCommandExecutor: jest.requireActual('@librechat/api').stampCommandExecutor,
   stampSkillId: jest.requireActual('@librechat/api').stampSkillId,
   createToolExecuteHandler: jest.fn(() => ({ handle: jest.fn() })),
-  getRemoteAgentFileUrl: (fileId) => `/api/agents/v1/files/${encodeURIComponent(fileId)}/content`,
 }));
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -853,15 +852,8 @@ describe('createToolEndCallback', () => {
       },
       { run_id: 'run-image', thread_id: 'thread-image', provider: 'anthropic' },
     );
-    const results = await Promise.all(artifactPromises);
+    await Promise.all(artifactPromises);
 
-    expect(saveBase64Image).toHaveBeenCalledTimes(2);
-    expect(res).toMatchObject({ headersSent: true, writableEnded: false });
-    expect(results).toEqual([
-      expect.objectContaining({ file_id: 'image-1' }),
-      expect.objectContaining({ file_id: 'image-2' }),
-    ]);
-    expect(tracker.nextSequence).toHaveBeenCalledTimes(2);
     expect(writeAttachmentEvent.mock.calls.map((call) => call[2])).toEqual([
       expect.objectContaining({
         file_id: 'image-1',

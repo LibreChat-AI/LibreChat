@@ -1,90 +1,124 @@
-import { once } from 'node:events';
-import { PassThrough, Readable } from 'node:stream';
-import type { Response } from 'express';
-import type { ServerRequest } from '~/types';
-import { getRemoteAgentFileUrl, sendRemoteAgentFile } from './remote';
+import express from 'express';
+import request from 'supertest';
+import { Readable } from 'stream';
+import { FileContext, FileSources } from 'librechat-data-provider';
+import type { NextFunction, Request, Response } from 'express';
+import type { FileResponderDeps } from './serve';
+import { createRemoteAgentFileHandler, getRemoteAgentFileUrl } from './remote';
+import { createFileResponder } from './serve';
 
-function createResponse() {
-  const body: Buffer[] = [];
-  const stream = new PassThrough();
-  stream.on('data', (chunk) => body.push(Buffer.from(chunk)));
-  const headers = new Map<string, string>();
-  const status = jest.fn().mockReturnValue(stream);
-  const send = jest.fn().mockReturnValue(stream);
-  Object.assign(stream, {
-    headersSent: false,
-    setHeader: jest.fn((name: string, value: string) => headers.set(name, value)),
-    status,
-    send,
+const hour = 60 * 60 * 1000;
+
+const generated = {
+  user: 'user-1',
+  file_id: 'file-1',
+  filename: 'report.html',
+  filepath: 'https://bucket.example/report.html?X-Amz-Signature=secret',
+  type: 'text/html',
+  source: FileSources.s3,
+  context: FileContext.execute_code,
+};
+
+function download(
+  file: object | undefined,
+  strategy: ReturnType<FileResponderDeps['getStrategyFunctions']> = {
+    getDownloadStream: async () => Readable.from(['bytes']),
+    getDownloadURL: async () => 'https://bucket.example/signed',
+  },
+) {
+  const handler = createRemoteAgentFileHandler({
+    serveFile: createFileResponder({
+      cleanFileName: (name) => name,
+      getStrategyFunctions: () => strategy,
+      getContentDisposition: (name, disposition) => `${disposition}; filename="${name}"`,
+    }),
   });
-  return { body, headers, res: stream as unknown as Response, send, status };
+  const app = express();
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    Object.assign(req, { user: { id: 'user-1' }, fileAccess: file && { file } });
+    next();
+  });
+  app.get('/', handler);
+  return request(app).get('/?direct=true');
 }
 
 describe('getRemoteAgentFileUrl', () => {
-  it('keeps the file identifier in one URL segment', () => {
-    expect(getRemoteAgentFileUrl('image/id')).toBe('/api/agents/v1/files/image%2Fid/content');
+  const { DOMAIN_CLIENT } = process.env;
+  afterEach(() => {
+    if (DOMAIN_CLIENT == null) delete process.env.DOMAIN_CLIENT;
+    else process.env.DOMAIN_CLIENT = DOMAIN_CLIENT;
+  });
+
+  it('keeps the file id in one segment, below the path LibreChat is served from', () => {
+    process.env.DOMAIN_CLIENT = 'https://example.com/chat';
+    expect(getRemoteAgentFileUrl('image/../id')).toBe(
+      '/chat/api/agents/v1/files/image%2F..%2Fid/content',
+    );
   });
 });
 
-describe('sendRemoteAgentFile', () => {
-  const req = {} as ServerRequest;
+describe('createRemoteAgentFileHandler', () => {
+  it('sends bytes as an attachment, never a storage address', async () => {
+    const res = await download(generated);
 
-  it('streams stored bytes with their media type and no cache', async () => {
-    const { body, headers, res } = createResponse();
-    const getDownloadStream = jest.fn(async () => Readable.from([Buffer.from('webp-bytes')]));
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe('bytes');
+    expect(res.headers).toMatchObject({
+      'cache-control': 'private, no-cache',
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="report.html"',
+      'x-content-type-options': 'nosniff',
+    });
+    expect(JSON.stringify(res.headers)).not.toContain('bucket.example');
+  });
 
-    await sendRemoteAgentFile({
-      req,
-      res,
-      file: {
-        file_id: 'image-1',
-        filepath: '/images/user/image.webp',
-        storageKey: 'users/user/image.webp',
-        source: 's3',
-        type: 'image/webp',
+  it.each([
+    ['a generated image', { context: FileContext.image_generation }],
+    ['a snapshot of code output', { context: FileContext.execute_code_snapshot }],
+    ['a published run artifact', { context: FileContext.run_artifact }],
+    [
+      'a file an MCP tool returned',
+      { context: FileContext.message_attachment, metadata: { mcpFileTransfer: {} } },
+    ],
+    ['a file that has not expired', { expiredAt: new Date(Date.now() + hour) }],
+  ])('sends %s', async (_name, fields) => {
+    expect((await download({ ...generated, ...fields })).status).toBe(200);
+  });
+
+  it.each([
+    ['an upload', { context: FileContext.message_attachment }],
+    ['an agent knowledge file', { context: FileContext.agents }],
+    ['an avatar', { context: FileContext.avatar }],
+    ['a skill file', { context: FileContext.skill_file }],
+    ['Assistants API output', { context: FileContext.assistants_output }],
+    ['a file without a context', { context: undefined }],
+    ['a file of another user, reached through a shared agent', { user: 'user-2' }],
+    ['a file without an owner', { user: undefined }],
+  ])('refuses %s', async (_name, fields) => {
+    expect((await download({ ...generated, ...fields })).status).toBe(403);
+  });
+
+  it.each([
+    ['the access check passed no file', undefined],
+    ['retention has ended', { ...generated, expiredAt: new Date(Date.now() - hour) }],
+    ['the upload lifetime has ended', { ...generated, expiresAt: new Date(Date.now() - hour) }],
+    ['the deadline cannot be read', { ...generated, expiredAt: 'never' }],
+  ])('answers 404 when %s', async (_name, file) => {
+    expect((await download(file)).status).toBe(404);
+  });
+
+  it('hides the reason when storage fails', async () => {
+    const res = await download(generated, {
+      getDownloadStream: async () => {
+        throw new Error('NoSuchKey users/user-1/report.html');
       },
-      getStrategyFunctions: () => ({ getDownloadStream }),
-    });
-    await once(res, 'finish');
-
-    expect(getDownloadStream).toHaveBeenCalledWith(req, 'users/user/image.webp');
-    expect(Buffer.concat(body).toString()).toBe('webp-bytes');
-    expect(headers).toEqual(
-      new Map([
-        ['Cache-Control', 'no-store'],
-        ['Content-Type', 'image/webp'],
-        ['X-Content-Type-Options', 'nosniff'],
-      ]),
-    );
-  });
-
-  it('returns 501 when the storage strategy cannot stream', async () => {
-    const { res, send, status } = createResponse();
-
-    await sendRemoteAgentFile({
-      req,
-      res,
-      file: { file_id: 'image-1', filepath: '/images/image.png', source: 'unsupported' },
-      getStrategyFunctions: () => ({}),
     });
 
-    expect(status).toHaveBeenCalledWith(501);
-    expect(send).toHaveBeenCalledWith('Not Implemented');
-  });
-
-  it('returns a safe server error when opening storage fails', async () => {
-    const { res, send, status } = createResponse();
-
-    await sendRemoteAgentFile({
-      req,
-      res,
-      file: { file_id: 'image-1', filepath: '/images/image.png', source: 'local' },
-      getStrategyFunctions: () => ({
-        getDownloadStream: jest.fn().mockRejectedValue(new Error('private storage path')),
-      }),
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({
+      error: 'Internal Server Error',
+      message: 'Error downloading file',
     });
-
-    expect(status).toHaveBeenCalledWith(500);
-    expect(send).toHaveBeenCalledWith('Error downloading file');
+    expect(res.headers).not.toHaveProperty('content-disposition');
   });
 });

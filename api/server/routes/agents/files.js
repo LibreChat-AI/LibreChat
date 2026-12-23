@@ -1,8 +1,9 @@
 const express = require('express');
-const { sendRemoteAgentFile } = require('@librechat/api');
-const { configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
+const { createFileResponder, createRemoteAgentFileHandler } = require('@librechat/api');
+const { checkBan, configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
 const { fileAccess } = require('~/server/middleware/accessResources/fileAccess');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
 const {
   preAuthTenantMiddleware,
   requireRemoteAgentAuth,
@@ -10,24 +11,22 @@ const {
 } = require('./middleware');
 
 const router = express.Router();
+const sendFile = createRemoteAgentFileHandler({
+  serveFile: createFileResponder({ cleanFileName, getStrategyFunctions, getContentDisposition }),
+});
 
 router.use(preAuthTenantMiddleware);
 router.use(requireRemoteAgentAuth);
+router.use(checkBan);
 router.use(requireTermsAcceptance);
 router.use(configMiddleware);
 router.use(checkRemoteAgentsFeature);
 
 /**
- * Remote Agents use their API credential rather than a browser session, so generated files need
- * a content route under the same authentication boundary as the Responses endpoint.
+ * @route GET /v1/files/:file_id/content
+ * @desc Download a file that an agent generated for the caller
+ * @access Private (remote agent credential required)
  */
-router.get('/:file_id/content', fileAccess, (req, res) =>
-  sendRemoteAgentFile({
-    req,
-    res,
-    file: req.fileAccess.file,
-    getStrategyFunctions,
-  }),
-);
+router.get('/:file_id/content', fileAccess, sendFile);
 
 module.exports = router;

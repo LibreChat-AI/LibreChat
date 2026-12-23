@@ -221,7 +221,11 @@ describe('createRemoteAgentPorts', () => {
       sequence_number: 4,
       message_id: 'resp_1',
       conversation_id: 'conversation-1',
-      attachment: { file_id: 'chart', url: '/files/chart.csv', tool_call_id: 'call_1' },
+      attachment: {
+        file_id: 'chart',
+        url: '/api/agents/v1/files/chart/content',
+        tool_call_id: 'call_1',
+      },
     });
   });
 
