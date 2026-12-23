@@ -71,6 +71,7 @@ import {
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
+import { DEFAULT_RESPONSE_SETTINGS, readResponseSettings } from '../responses/settings';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
 import { applyRemoteAgentContext, prepareRemoteResponsePrompt } from './prompt';
@@ -87,7 +88,6 @@ import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { injectSkillPrimes, extractManualSkills } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
-import { readResponseSettings } from '../responses/settings';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { stripUnusableSummaryParts } from '../compaction';
@@ -97,6 +97,7 @@ import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getTransactionsConfig } from '~/app/config';
+import { answersWithConfiguredModel } from '../sdk';
 import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { applyContextToAgent } from '../context';
@@ -359,6 +360,8 @@ export async function runRemoteResponse(
     return output.error(400, 'previous_response_id must be a string', 'invalid_request');
   }
   const agentId = request.model;
+  /** Whether a later turn sees the conversation of this one, and with it when that started. */
+  const keepsConversation = request.store === true || request.previous_response_id != null;
   const manualSkills = helpers.extractManualSkills(request);
   const legacyPii = getMessageFilterPii(appConfig);
   const filterConfig = { filters: appConfig?.filters, messageFilter: { pii: legacyPii } };
@@ -461,7 +464,7 @@ export async function runRemoteResponse(
             request.previous_response_id == null
               ? undefined
               : { conversationId, rejectSubagentThread: true },
-          startedAt: responseRuntime.acceptedAt ?? receivedAt,
+          startedAt: responseRuntime.acceptedAt ?? (keepsConversation ? receivedAt : undefined),
           logPrefix: LOG_PREFIX,
         },
         services,
@@ -490,17 +493,9 @@ export async function runRemoteResponse(
       const isResume = turn.hooks.resume != null;
 
       const effort = request.reasoning?.effort;
+      // An effort that the model does not take leaves the agent's own, which the answer reports.
       const modelParameters =
         effort == null ? undefined : await services.resolveReasoning({ agent, effort });
-      // A run that was accepted and paused goes on without it, as in web chat.
-      if (effort != null && !modelParameters && !isResume) {
-        return output.error(
-          400,
-          "The agent's model does not support this value of reasoning.effort",
-          'invalid_request',
-          'unsupported_value',
-        );
-      }
 
       const previousMessages = request.previous_response_id
         ? await loadForegroundResponseHistory(
@@ -572,10 +567,9 @@ export async function runRemoteResponse(
         resolveEndpointTokenConfig,
       } = setup;
       failureAgents = modelBoundAgents;
-      context.settings = readResponseSettings(
-        primaryConfig.model_parameters,
-        modelParameters && { effort },
-      );
+      context.settings = answersWithConfiguredModel(agent, appConfig?.endpoints?.agents)
+        ? readResponseSettings(primaryConfig.model_parameters)
+        : DEFAULT_RESPONSE_SETTINGS;
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
@@ -594,8 +588,11 @@ export async function runRemoteResponse(
       });
 
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
+      // The stored messages end before this turn, so a resumed one adds those it called itself.
+      const { skillNames, resolvedSkills } = collectTurnSkills(primaryConfig);
       const primedSkills = await services.primeSkills({
-        ...collectTurnSkills(primaryConfig),
+        resolvedSkills,
+        skillNames: [...skillNames, ...responseRuntime.pausedSkills()],
         payload: previousMessages,
         signal: execution.signal,
         accessibleSkillIds,
@@ -796,6 +793,7 @@ export async function runRemoteResponse(
         runId: responseId,
         agent,
         setup,
+        runtime,
         execution,
         principal,
         executionContext,
@@ -831,6 +829,8 @@ export async function runRemoteResponse(
           services,
           deps,
         );
+        const toolHandler = helpers.createToolExecuteHandler(toolExecuteOptions);
+        responseRuntime.keepAuthoredSkills(toolHandler);
         const handlers = reasonState.wrapHandlers({
           on_message_delta: source.on_message_delta,
           on_reasoning_delta: source.on_reasoning_delta,
@@ -854,10 +854,7 @@ export async function runRemoteResponse(
           on_custom_event: ignored,
           /** The deferral answer is emitted as the call's `function_call_output`,
            *  so a caller can tell an answered call from one handed back to it. */
-          on_tool_execute: clientTools.wrapToolExecute(
-            helpers.createToolExecuteHandler(toolExecuteOptions),
-            onDeferral,
-          ),
+          on_tool_execute: clientTools.wrapToolExecute(toolHandler, onDeferral),
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });

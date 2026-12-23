@@ -151,6 +151,7 @@ import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from 
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, getTemporalAgentInstructions } from './contextUpdates';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
+import { getPromptTime, isDatedByConversation, isStableContextEnabled } from './promptCache';
 import { getGoogleInputTokenLimit, getGoogleOutputReserve } from '~/endpoints/google/llm';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
@@ -161,7 +162,6 @@ import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { workspaceLifecycleDefinitions } from '~/code/worktree-tools';
-import { getPromptTime, isStableContextEnabled } from './promptCache';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { registerMemoryTools, memoryToolUsageGuard } from './memory';
@@ -2975,7 +2975,7 @@ export async function initializeAgent(
       });
       agent.instructions = undefined;
       recordConfiguredInstructions(agent, instructionTemplate);
-      if (isStableContextEnabled(appConfig)) {
+      if (isDatedByConversation(appConfig, runtime)) {
         if (
           hasActivePiiFields(appConfig?.filters?.agentInstructions?.pii, [
             'additional_instructions',

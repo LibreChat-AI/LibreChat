@@ -42,7 +42,12 @@ let user: RemoteRequest['user'];
 /** The skills that the caller may see. */
 let visible: object[] = [];
 /** What the model was asked, without what only names the run. */
-let asked: { messages: { content: unknown }[]; name: string; stream?: boolean }[] = [];
+let asked: {
+  messages: { role: string; content: string }[];
+  name: string;
+  stream?: boolean;
+  system?: object[];
+}[] = [];
 /** The other fields of each model request. */
 let sent: object[] = [];
 /** What the model does instead of answering. */
@@ -60,6 +65,8 @@ let runId = '';
 let saveFiles: () => ReturnType<typeof saveFile>[] = () => [];
 /** Whether the model runs one command before it answers. */
 let command = false;
+/** When the next request arrives, for the tests of what a prompt is dated by. */
+let now: number | undefined;
 /** The files each command was given, by name. */
 let commandFiles: string[][] = [];
 
@@ -117,9 +124,14 @@ beforeAll(async () => {
       body += chunk;
     });
     req.on('end', () => {
-      const { messages, model: name, stream, tools = [], ...settings } = JSON.parse(body);
+      const { messages, model: name, stream, system, tools = [], ...settings } = JSON.parse(body);
       sent.push(settings);
-      asked.push({ messages, name, stream });
+      asked.push({ messages, name, stream, ...(system && { system }) });
+      if (req.url?.endsWith('/messages')) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        const error = { type: 'invalid_request_error', message: 'Only the prompt matters' };
+        return res.end(JSON.stringify({ type: 'error', error }));
+      }
       if (name === TITLE_MODEL && naming === 'hang') return;
       if (name === TITLE_MODEL && naming === 'answer') {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -175,6 +187,8 @@ beforeAll(async () => {
   const { port } = model.address() as AddressInfo;
   process.env.OPENAI_API_KEY = 'test-key';
   process.env.OPENAI_REVERSE_PROXY = `http://127.0.0.1:${port}/v1`;
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  process.env.ANTHROPIC_REVERSE_PROXY = `http://127.0.0.1:${port}`;
 
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri(), { autoIndex: false });
@@ -210,8 +224,17 @@ beforeAll(async () => {
     balance: { admit: async () => undefined, takeDecision: async () => undefined },
     prepareGrant: async () => undefined,
     canCreateSkill: async () => false,
-    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini', 'gpt-5'] }),
-    getEndpointsConfig: async () => ({ openAI: { userProvide: false, order: 0 } }),
+    getEndpointModels: async () => ({
+      openAI: ['gpt-4o-mini', 'gpt-5'],
+      anthropic: ['claude-sonnet-4-5'],
+    }),
+    getEndpointsConfig: async () => ({
+      openAI: {
+        order: 0,
+        userProvide: false,
+        modelReasoningEfforts: { 'gpt-5': ['low', 'medium', 'high'] },
+      },
+    }),
     getEffectivePermissions: async () => PermissionBits.VIEW,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => undefined,
@@ -275,6 +298,7 @@ beforeEach(() => {
   saveFiles = () => [];
   command = false;
   commandFiles = [];
+  now = undefined;
   GenerationJobManager.configure({
     jobStore: new InMemoryJobStore(),
     eventTransport: new InMemoryEventTransport(),
@@ -283,7 +307,7 @@ beforeEach(() => {
 
 afterEach(() => GenerationJobManager.destroy());
 
-const base = () => ({ requestId: 'request-1', receivedAt: Date.now(), principal: user });
+const base = () => ({ requestId: 'request-1', receivedAt: now ?? Date.now(), principal: user });
 
 /** What a caller inside the process may use: plain values, and no request behind any of them. */
 function createServices(): RemoteAgentServices {
@@ -410,6 +434,8 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       inputChain: (chain) => ({ ...chain, lastStoredId: chain.parentMessageId }),
       graphOptions: async () => ({}),
       graphMessages: (messages) => messages,
+      pausedSkills: () => [],
+      keepAuthoredSkills: () => undefined,
       seedAggregator: () => undefined,
       composeResponse: (value) => value,
       composeFiles: async (files) => files,
@@ -631,18 +657,42 @@ describe('what a Responses caller asks of the model', () => {
     expect(body.reasoning).toEqual({ effort: 'high' });
   });
 
-  it('keeps the effort of the agent when it asks for none', async () => {
-    await ask({ reasoning: { summary: 'auto' } }, 'agent_thinker').expect(200);
+  it.each([
+    ['asks for none', { summary: 'auto' }],
+    ['asks for one that its model does not take', { effort: 'xhigh' }],
+  ])('keeps and reports the effort of the agent when it %s', async (_, reasoning) => {
+    const { body } = await ask({ reasoning }, 'agent_thinker').expect(200);
     expect(sent).toEqual([expect.objectContaining({ reasoning_effort: 'low' })]);
+    expect(body.reasoning).toEqual({ effort: 'low' });
+  });
+
+  it('answers without an effort when the model of the agent takes none', async () => {
+    const { body } = await ask({ reasoning: { effort: 'high' } }).expect(200);
+    expect(sent).toEqual([expect.not.objectContaining({ reasoning_effort: expect.anything() })]);
+    expect(body.reasoning).toBeNull();
   });
 
   it.each([
-    ['a model without reasoning', 'agent_plain', 'high'],
-    ['an unknown effort', 'agent_thinker', 'enormous'],
-  ])('refuses %s before the model is called', async (_, model, effort) => {
-    const { body } = await ask({ reasoning: { effort } }, model).expect(400);
-    expect(body.error).toMatchObject({ type: 'invalid_request', code: 'unsupported_value' });
-    expect(asked).toEqual([]);
+    ['none, for a runtime with a model of its own', {}, null],
+    ['its own, for a runtime that calls the model through us', { hostModel: true }, 'low'],
+  ])('reports the effort of an agent in a remote runtime: %s', async (_, options, effort) => {
+    const remote = { url: 'ws://127.0.0.1:1/sdk', secret: 's'.repeat(32), ...options };
+    const agents = { capabilities: [], sdkRuntimes: { away: { remote, roles: ['USER'] } } };
+    const runtime = { id: 'away', protocolVersion: 1 };
+    await mongoose.models.Agent.updateOne({ id: 'agent_thinker' }, { sdk_runtime: runtime });
+    try {
+      /** Nobody listens there. What the stream says first is enough. */
+      const { text } = await request(createApp({ endpoints: { agents } } as unknown as AppConfig))
+        .post('/responses')
+        .send({ model: 'agent_thinker', input: 'Hi', store: false, stream: true });
+      const [, opening] = /^data: (.*"response\.created".*)$/m.exec(text) ?? [];
+      expect(JSON.parse(opening).response.reasoning).toEqual(effort && { effort });
+    } finally {
+      await mongoose.models.Agent.updateOne(
+        { id: 'agent_thinker' },
+        { $unset: { sdk_runtime: 1 } },
+      );
+    }
   });
 
   it('reports the settings that the agent used, not those that the caller sent', async () => {
@@ -660,6 +710,88 @@ describe('what a Responses caller asks of the model', () => {
         { $unset: { model_parameters: 1 } },
       );
     }
+  });
+});
+
+describe('instructions that hold the time, with a stable context', () => {
+  const config = {
+    endpoints: { agents: { capabilities: [], promptCache: { stableContext: true } } },
+  } as unknown as AppConfig;
+  const days = ['2026-03-09', '2026-03-10'];
+  const at = (day: string, time = '10:00:00') => Date.parse(`${day}T${time}.000Z`);
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const agent = {
+        author: user.id,
+        tenantId: TENANT,
+        instructions: 'You keep a diary. It is {{iso_datetime}}.',
+      };
+      await mongoose.models.Agent.create({
+        ...agent,
+        id: 'agent_dated',
+        name: 'Dated',
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+      });
+      await mongoose.models.Agent.create({
+        ...agent,
+        id: 'agent_dated_cache',
+        name: 'Dated and cached',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+      });
+    }),
+  );
+
+  it.each([
+    ['/chat', (messages: object[]) => ({ messages })],
+    ['/responses', (messages: object[]) => ({ input: messages, store: false })],
+  ])('keeps the time behind a history that the caller sends (%s)', async (path, body) => {
+    const history = [
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: 'Second question' },
+    ];
+    for (const [time, messages] of [
+      ['10:00:00', history.slice(0, 1)],
+      ['10:05:00', history],
+    ] as const) {
+      now = at(days[0], time);
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_dated_cache', ...body([...messages]) });
+    }
+
+    const [first, second] = asked;
+    expect(second.system).toEqual(first.system);
+    const told = second.messages.map((message) => JSON.stringify(message));
+    expect(told[0]).toContain('First question');
+    expect(told.findIndex((text) => text.includes('T10:05:00.000Z'))).toBeGreaterThan(
+      told.findIndex((text) => text.includes('First answer')),
+    );
+  });
+
+  it.each([
+    ['tells the date once the day has changed', days[1], true],
+    ['tells no date on the same day', days[0], false],
+  ])('%s in a stored conversation', async (_label, day, told) => {
+    const ask = async (time: number, payload: object) => {
+      now = time;
+      const { body } = await request(createApp(config))
+        .post('/responses')
+        .send({ model: 'agent_dated', store: true, ...payload })
+        .expect(200);
+      return body.id;
+    };
+    const first = await ask(at(days[0]), { input: 'First question' });
+    await ask(at(day, '11:00:00'), { input: 'Second question', previous_response_id: first });
+
+    const [before, after] = asked.map(({ messages }) => messages[0].content);
+    expect(before).toContain(`It is ${days[0]}T10:00:00.000Z.`);
+    expect(after).toContain(`It is ${days[0]}T10:00:00.000Z.`);
+    expect(before).not.toContain('Current date for this run');
+    expect(after.includes(`Current date for this run: ${day}`)).toBe(told);
   });
 });
 
@@ -888,15 +1020,18 @@ describe('the bundled files of the skills a run loads itself', () => {
     );
   });
 
-  it('are there for the first command of a subagent that always applies them', async () => {
+  it.each([
+    ['/chat', { messages: [{ role: 'user', content: 'Run it' }] }],
+    ['/responses', { input: 'Run it', store: false }],
+  ])('are there for the first command of a subagent on %s', async (path, input) => {
     visible = skillIds;
     command = true;
     const caller = user;
     user = { ...user, role: 'CODER' } as RemoteRequest['user'];
     try {
       await request(createApp(config))
-        .post('/chat')
-        .send({ model: 'agent_lead', messages: [{ role: 'user', content: 'Run it' }] })
+        .post(path)
+        .send({ model: 'agent_lead', ...input })
         .expect(200);
     } finally {
       user = caller;

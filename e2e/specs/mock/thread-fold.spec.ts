@@ -192,10 +192,10 @@ test.describe('thread fold regressions', () => {
     await expect(messagesView(page).getByText(regeneratedReply)).toBeHidden();
     await expect(siblingCounter(page)).toHaveText('1 / 2');
 
-    /** Reload rebuilds selection from scratch (in-memory sibling atoms are
-     *  gone); whichever branch the default lands on, the durable tree must be
-     *  intact: both branches reachable through the switcher and the follow-up
-     *  turn present on branch one. A folded tree would strand one branch. */
+    /** Reload rebuilds the thread from the stored messages; whichever branch it
+     *  lands on, the durable tree must be intact: both branches reachable
+     *  through the switcher and the follow-up turn present on branch one. A
+     *  folded tree would strand one branch. */
     await page.reload({ timeout: 15000 });
     await expect(siblingCounter(page)).toHaveText(/[12] \/ 2/, { timeout: 30000 });
     if (!(await messagesView(page).getByText(followReply).isVisible())) {

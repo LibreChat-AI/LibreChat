@@ -366,6 +366,9 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
       <OGDialog open={isDialogOpen} onOpenChange={handleDialogOpenChange}>
         <OGDialogTrigger asChild>{trigger ?? defaultTrigger}</OGDialogTrigger>
         <OGDialogContent
+          /* React bubbles submit through portals, so without this a save here also
+             submits a form around the trigger (the Agent Builder's). */
+          onSubmit={(event) => event.stopPropagation()}
           className={
             dialogContentClassName ??
             'flex max-h-[90dvh] w-11/12 max-w-[30rem] flex-col gap-0 overflow-hidden'

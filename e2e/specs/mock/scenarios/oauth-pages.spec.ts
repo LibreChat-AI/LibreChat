@@ -65,6 +65,22 @@ test('the success page shows no server badge when the redirect names none @scena
   await expect(popup.getByRole('button', { name: 'Close Window' })).toBeVisible();
 });
 
+test('the success page shows a server title as plain text @scenario:oauth-success-server-title', async ({
+  page,
+  context,
+}) => {
+  await context.clock.install();
+  const title = 'Team <img src="x"> Calendar';
+  const popup = await openPopup(
+    page,
+    `/oauth/success?serverName=team_calendar&title=${encodeURIComponent(title)}`,
+  );
+
+  await expect(popup.getByText(title, { exact: true })).toBeVisible();
+  await expect(popup.getByText('team_calendar')).toHaveCount(0);
+  await expect(popup.locator('img[src="x"]')).toHaveCount(0);
+});
+
 test('a long server name stays inside the page @scenario:oauth-success-long-name', async ({
   page,
   context,

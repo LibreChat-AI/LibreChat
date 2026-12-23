@@ -56,7 +56,7 @@ export type TruncationValue = 'auto' | 'disabled';
 export type ServiceTier = 'auto' | 'default' | 'flex' | 'priority';
 
 /** Reasoning effort levels */
-export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Reasoning summary options */
 export type ReasoningSummary = 'concise' | 'detailed' | 'auto';

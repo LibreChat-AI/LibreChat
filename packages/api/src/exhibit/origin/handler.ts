@@ -3,7 +3,14 @@ import type { Request, RequestHandler, Response } from 'express';
 import type { ViewGrant, ViewTokens } from './token';
 import type { ArtifactOrigin } from './address';
 import type { ReaderBundle } from './reader';
-import { contentTypeOf, readerPolicy, filePolicy, viewPolicy, FRAME_SANDBOX } from './policy';
+import {
+  contentTypeOf,
+  readerPolicy,
+  filePolicy,
+  viewPolicy,
+  FRAME_SANDBOX,
+  CONNECTIONS,
+} from './policy';
 
 const PREFIX = '/exhibit/';
 /** Kept, and asked for again at each use, so that a copy does not outlive the access to it. */
@@ -275,6 +282,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Connection-Allowlist', CONNECTIONS);
     /** The artifact has no origin of its own, so it needs this to read its own files. */
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

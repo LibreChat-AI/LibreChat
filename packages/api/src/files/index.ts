@@ -26,6 +26,7 @@ export * from './parse';
 export * from './playback';
 export * from './preflight';
 export * from './provision';
+export * from './remote';
 export * from './upload/routing';
 export * from './upload/diagnostics';
 export * from './upload/fallback';

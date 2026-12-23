@@ -1520,9 +1520,19 @@ describe('nullable numeric request controls', () => {
     ['temperature', true],
     ['temperature', {}],
     ['temperature', []],
+    ['reasoning', { effort: 'enormous' }],
+    ['reasoning', { effort: 3 }],
   ])('rejects malformed %s=%p', (field, value) => {
     expect(validateResponseRequest({ ...base, [field]: value })).toMatchObject({ valid: false });
   });
+
+  it.each([undefined, null, {}, { effort: null }, { effort: 'low' }, { effort: 'max' }])(
+    'accepts the reasoning %j',
+    (reasoning) => {
+      const request = { ...base, reasoning };
+      expect(validateResponseRequest(request)).toEqual({ valid: true, request });
+    },
+  );
 
   it('preserves omitted controls and does not mutate the caller request', () => {
     const request = Object.freeze({ ...base });

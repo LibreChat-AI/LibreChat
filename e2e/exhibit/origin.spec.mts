@@ -218,7 +218,8 @@ test('has no origin, storage, cookies or access to the pages around it', async (
 
 test.describe('another server', () => {
   for (const route of ROUTES) {
-    test(`is not reached by ${route}`, async ({ page: tab, context }) => {
+    test(`is not reached by ${route}`, async ({ page: tab, context }, { project }) => {
+      test.skip(route === 'peer' && project.name !== 'chrome', 'Needs Connection-Allowlist');
       /** In a tab of its own, which may still be on its way to the other server when we go on. */
       const control = await context.newPage();
       await control.goto(`${listener.url}/control/${route}`);
@@ -226,6 +227,8 @@ test.describe('another server', () => {
       for (const other of context.pages().filter((candidate) => candidate !== tab)) {
         await other.close();
       }
+      /** A connection to a peer sends more than once. */
+      listener.take();
       await open(tab, `leak-${route}`);
       await expect(state(tab)).not.toHaveText('loading');
       await tab.waitForTimeout(SETTLE_MS);

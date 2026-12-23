@@ -78,6 +78,20 @@ export function getSdkAgentWriteErrorStatus(error: unknown): number {
     : 500;
 }
 
+/**
+ * Whether the model that a run prepares is the one that answers. A remote runtime calls a model of
+ * its own unless the operator gives it ours, so it never sees the parameters of the agent.
+ */
+export function answersWithConfiguredModel(
+  { sdk_runtime }: Pick<Agent, 'sdk_runtime'>,
+  endpoint: RuntimeConfig | undefined,
+): boolean {
+  if (sdk_runtime == null) return true;
+  const runtime = new Map(Object.entries(endpoint?.sdkRuntimes ?? {})).get(sdk_runtime.id);
+  if (runtime == null) return false;
+  return 'module' in runtime || ('remote' in runtime && runtime.remote.hostModel === true);
+}
+
 /** Applies an explicit write only after the operator has enabled its execution binding. */
 export function applySdkAgentBindingWrite(
   patch: { sdk_runtime?: SdkRuntimeBinding | null },
