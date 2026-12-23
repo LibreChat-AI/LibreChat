@@ -13,7 +13,10 @@ export default defineConfig({
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
-    /** The installed Chrome. `Connection-Allowlist` needs version 152, and the bundled one is older. */
-    { name: 'chrome', grep: /by peer/, use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
+    /**
+     * The installed Chrome, for what the bundled one does differently: it is older than
+     * `Connection-Allowlist` (152), and runs an artifact in the process of the page around it.
+     */
+    { name: 'chrome', grep: /@chrome/, use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
   ],
 });
