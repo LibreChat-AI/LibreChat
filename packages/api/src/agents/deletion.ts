@@ -59,11 +59,12 @@ export async function cleanupAgentFiles<TFile extends AgentFile>(
     agent,
   }: {
     req: Request & { config?: AppConfig };
-    agent: { tool_resources?: AgentToolResources | null };
+    /** What the delete removed; nothing when another request got there first. */
+    agent?: { tool_resources?: AgentToolResources | null } | null;
   },
   deps: AgentFileCleanupDeps<TFile>,
 ): Promise<void> {
-  const fileIds = collectToolResourceFileIds(agent.tool_resources);
+  const fileIds = collectToolResourceFileIds(agent?.tool_resources);
   if (fileIds.length === 0) {
     return;
   }

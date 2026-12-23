@@ -951,10 +951,7 @@ const deleteAgentHandler = async (req, res) => {
     if (!agent) {
       return res.status(404).json({ error: 'Agent not found' });
     }
-    const deleted = await db.deleteAgent({ id });
-    if (deleted) {
-      await cleanupAgentFiles(req, deleted);
-    }
+    await cleanupAgentFiles(req, await db.deleteAgent({ id }));
     return res.json({ message: 'Agent deleted' });
   } catch (error) {
     logger.error('[/Agents/:id] Error deleting Agent', error);
