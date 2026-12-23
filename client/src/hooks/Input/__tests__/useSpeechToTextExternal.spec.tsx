@@ -155,6 +155,7 @@ function setup({
   autoSendText = -1,
   decibelValue = -45,
 }: { autoSendText?: number; decibelValue?: number } = {}) {
+  localStorage.setItem('decibelValue', JSON.stringify(decibelValue));
   const setText = jest.fn();
   const onTranscriptionComplete = jest.fn();
   const onTranscriptionSettled = jest.fn();
@@ -163,7 +164,6 @@ function setup({
       initializeState={({ set }) => {
         set(store.speechToText, true);
         set(store.autoTranscribeAudio, true);
-        set(store.decibelValue, decibelValue);
       }}
     >
       {children}
