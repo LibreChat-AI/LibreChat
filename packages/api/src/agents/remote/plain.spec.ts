@@ -24,6 +24,7 @@ import type { ServerRequest } from '~/types/http';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createChatCompletionOutput } from '../openai/output';
+import { createCodeApiUploadRegistry } from '~/utils/code';
 import { createRemoteAgentExecutor } from './executor';
 import { createAgentRunEnvelope } from '../envelope';
 import { createRemoteAgentPorts } from './express';
@@ -186,6 +187,7 @@ beforeAll(async () => {
     getSkillToolDeps: () => ({
       getSkillByName: db.getSkillByName,
       listSkillFiles: db.listSkillFiles,
+      uploadRegistry: createCodeApiUploadRegistry(),
       getStrategyFunctions: () => ({
         getDownloadStream: async () => Readable.from(Buffer.from('print')),
       }),
