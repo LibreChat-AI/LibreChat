@@ -15,8 +15,9 @@ const ACTIVE_JOB_REARM_INTERVAL_MS = 5_000;
 
 /**
  * Re-arms the resume check when a run this pane did not start is announced (the active-job
- * list, an owed queued turn) or when `resumeStream` asks for it, forcing the status and
- * history reads it is about to make fresh first.
+ * list, an owed queued turn), may exist unannounced (a conversation the server continues by
+ * itself), or when `resumeStream` asks for it, forcing the status read it is about to make
+ * fresh first, and the history read too when a run is known.
  */
 export function useResumeAnnouncements({
   conversationId,
@@ -24,9 +25,11 @@ export function useResumeAnnouncements({
   owed,
   processedConvoRef,
   answeredActiveJobRef,
+  unannouncedRef,
   setExternalRunArm,
   setSubmission,
   routeConversationLoaded,
+  isSubmissionUnplaced,
   hasActiveSubmissionForThisConvo,
   hasLiveSubmissionForThisConvo,
   attachedGenerationCreatedAt,
@@ -36,18 +39,66 @@ export function useResumeAnnouncements({
   owed: OwedSuccessorState;
   processedConvoRef: MutableRefObject<string | null>;
   answeredActiveJobRef: MutableRefObject<{ conversationId: string; at: number } | null>;
+  /** The conversation whose pending status read was armed with its history left as it is. */
+  unannouncedRef: MutableRefObject<string | null>;
   setExternalRunArm: (update: (arm: number) => number) => void;
   setSubmission: (submission: TSubmission | null) => void;
   routeConversationLoaded: boolean;
+  /** The installed submission may be this conversation's, which its history has yet to tell. */
+  isSubmissionUnplaced: boolean;
   hasActiveSubmissionForThisConvo: boolean;
   hasLiveSubmissionForThisConvo: boolean;
   attachedGenerationCreatedAt: number | null;
 }): void {
   const cache = useChatHost().useMessageCache();
-  const { successorOwed, hasActiveJobForThisConvo, activeJobsUpdatedAt, receiptSignature } = owed;
+  const {
+    successorOwed,
+    runsExpected,
+    hasActiveJobForThisConvo,
+    activeJobsUpdatedAt,
+    receiptSignature,
+  } = owed;
   /** Receipt state at the last arm, so history is refetched on a transition
    *  rather than on every heartbeat of an unchanged queued turn. */
   const lastArmedReceiptSignatureRef = useRef<string | null>(null);
+  /** The conversation this pane was attached to a run in when the effect below last looked. */
+  const attachedHereRef = useRef<string | null>(null);
+  /** The conversation that was armed while the installed submission could not be placed. */
+  const armedUnplacedRef = useRef<string | null>(null);
+
+  /**
+   * An arm releases a finished submission of this conversation, but not one it cannot place yet.
+   * Such a one would read as attached as soon as the history places it, and block the check that
+   * the arm asked for, so it is released then. The status is asked for after that, so whichever
+   * run is current by then is the one found.
+   */
+  useEffect(() => {
+    const armed = armedUnplacedRef.current;
+    if (armed == null || (armed === conversationId && isSubmissionUnplaced)) {
+      return;
+    }
+    armedUnplacedRef.current = null;
+    if (
+      armed !== conversationId ||
+      !hasActiveSubmissionForThisConvo ||
+      hasLiveSubmissionForThisConvo
+    ) {
+      return;
+    }
+    setSubmission(null);
+    cache.refetchStreamStatus(armed);
+    processedConvoRef.current = null;
+    setExternalRunArm((arm) => arm + 1);
+  }, [
+    conversationId,
+    isSubmissionUnplaced,
+    hasActiveSubmissionForThisConvo,
+    hasLiveSubmissionForThisConvo,
+    setSubmission,
+    cache,
+    processedConvoRef,
+    setExternalRunArm,
+  ]);
 
   /**
    * Answer an active-job announcement for the conversation on screen.
@@ -75,29 +126,52 @@ export function useResumeAnnouncements({
    * own: the run it announces can start and finish between two list polls, and
    * the status read this arm enables is the authoritative answer either way:
    * active attaches, inactive means the history refetch below is the repair.
+   *
+   * A third source names no run at all: a conversation the server continues by
+   * itself, for a followed event. Nothing announces such a run before it exists
+   * and the list misses one shorter than its poll gap, so the status is simply
+   * asked again on every heartbeat. That read attaches to a run still going, and
+   * its outcome names the reply of one already over.
    */
-  const successorAnnounced = hasActiveJobForThisConvo || successorOwed;
+  const announced = hasActiveJobForThisConvo || successorOwed;
+  const successorAnnounced = announced || runsExpected;
   useEffect(() => {
     if (!successorAnnounced) {
       answeredActiveJobRef.current = null;
       return;
     }
-    if (!resumableEnabled || !conversationId || hasLiveSubmissionForThisConvo) {
+    if (!resumableEnabled || !conversationId) {
+      return;
+    }
+    if (hasLiveSubmissionForThisConvo) {
+      attachedHereRef.current = conversationId;
       return;
     }
 
     const answered = answeredActiveJobRef.current;
     const now = Date.now();
-    if (
-      answered != null &&
-      answered.conversationId === conversationId &&
-      now - answered.at < ACTIVE_JOB_REARM_INTERVAL_MS
-    ) {
+    const asked = answered != null && answered.conversationId === conversationId;
+    const justDetached = attachedHereRef.current === conversationId;
+    attachedHereRef.current = null;
+    /**
+     * An expected run has no moment of its own to be asked about, so it is asked about a full
+     * heartbeat after the pane last knew its history was whole: when it first learned to
+     * expect one (the mount's own status read has just answered), and when a run it was
+     * attached to ended (that run wrote the history itself). Asking at either moment would
+     * only repeat an answer already in hand.
+     */
+    if (!announced && (!asked || justDetached)) {
+      answeredActiveJobRef.current = { conversationId, at: now };
+      return;
+    }
+    if (asked && now - answered.at < ACTIVE_JOB_REARM_INTERVAL_MS) {
       return;
     }
     answeredActiveJobRef.current = { conversationId, at: now };
 
-    console.log('[ResumeOnLoad] Active job announced without an attachment', { conversationId });
+    if (announced) {
+      console.log('[ResumeOnLoad] Active job announced without an attachment', { conversationId });
+    }
     /**
      * A finished submission still installed here is the one thing standing
      * between this announcement and the attachment: it is what the check below
@@ -109,6 +183,7 @@ export function useResumeAnnouncements({
     if (hasActiveSubmissionForThisConvo) {
       setSubmission(null);
     }
+    armedUnplacedRef.current = isSubmissionUnplaced ? conversationId : null;
     cache.refetchStreamStatus(conversationId);
     /**
      * History is refetched only when this arm can actually change what the
@@ -117,11 +192,20 @@ export function useResumeAnnouncements({
      * turn was admitted, or dropped after finishing inside a poll gap). A
      * long wait behind an unadmitted turn re-arms status on the heartbeat but
      * must not download the conversation again each time.
+     *
+     * An arm for an expected run alone says nothing about history: no run is
+     * known to exist, and the status read decides whether one was missed. The
+     * receipt signature is left as it was, so the first arm an owed turn causes
+     * still reads as the transition it is. A run that read does find is marked
+     * through `unannouncedRef`, and reads the history before it is attached to.
      */
-    const receiptsTransitioned = lastArmedReceiptSignatureRef.current !== receiptSignature;
-    lastArmedReceiptSignatureRef.current = receiptSignature;
-    if (hasActiveJobForThisConvo || receiptsTransitioned) {
-      cache.invalidateMessages(conversationId);
+    unannouncedRef.current = announced ? null : conversationId;
+    if (announced) {
+      const receiptsTransitioned = lastArmedReceiptSignatureRef.current !== receiptSignature;
+      lastArmedReceiptSignatureRef.current = receiptSignature;
+      if (hasActiveJobForThisConvo || receiptsTransitioned) {
+        cache.invalidateMessages(conversationId);
+      }
     }
     processedConvoRef.current = null;
     setExternalRunArm((arm) => arm + 1);
@@ -129,7 +213,9 @@ export function useResumeAnnouncements({
     conversationId,
     resumableEnabled,
     successorAnnounced,
+    announced,
     hasActiveJobForThisConvo,
+    isSubmissionUnplaced,
     hasActiveSubmissionForThisConvo,
     hasLiveSubmissionForThisConvo,
     attachedGenerationCreatedAt,
@@ -139,6 +225,7 @@ export function useResumeAnnouncements({
     cache,
     processedConvoRef,
     answeredActiveJobRef,
+    unannouncedRef,
     setExternalRunArm,
   ]);
 
@@ -172,6 +259,7 @@ export function useResumeAnnouncements({
     }
     cache.refetchStreamStatus(conversationId);
     cache.invalidateMessages(conversationId);
+    unannouncedRef.current = null;
     processedConvoRef.current = null;
     setExternalRunArm((arm) => arm + 1);
   }, [
@@ -185,6 +273,7 @@ export function useResumeAnnouncements({
     setSubmission,
     cache,
     processedConvoRef,
+    unannouncedRef,
     setExternalRunArm,
   ]);
 }

@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Provider } from 'jotai';
-import { RecoilRoot } from 'recoil';
+import { Provider, useSetAtom } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
+import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { act, renderHook } from '@testing-library/react';
-import { useEventHandlers } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { submissionByIndex, useEventHandlers } from '@librechat/chat/react';
+import { hydrateSubmissionMessages, buildResumeEventSubmission } from '@librechat/chat';
 import { Constants, EModelEndpoint, QueryKeys, LocalStorageKeys } from 'librechat-data-provider';
 import type {
   ChatCreatedFrame,
@@ -20,9 +21,11 @@ import {
   getActiveComposerDraftId,
 } from '~/utils/drafts';
 import { setFileSearchChoice, getFileSearchChoice, clearFileSearchChoices } from '~/utils/choices';
+import { adoptDraftApproval, pickDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 import { beginFileSearchUpload, completeFileSearchUpload } from '~/hooks/Files/search';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { StreamHostTestProvider } from 'test/streamHost';
+import store from '~/store';
 
 const mockStatus = jest.fn();
 const mockStartupConfig = jest.fn();
@@ -92,12 +95,16 @@ function setup(
       </Provider>
     </QueryClientProvider>
   );
+  const newConversation = jest.fn();
   const hook = renderHook(
     () => {
       const [conversation, setConversation] = useState<TConversation | null>(current);
+      const setSubmission = useSetAtom(submissionByIndex(0));
+      const setActiveConversation = useSetRecoilState(store.conversationByIndex(0));
       const handlers = useEventHandlers({
         isAddedRequest,
         setConversation,
+        newConversation,
         setMessages: jest.fn(),
         getMessages: () => currentMessages,
         setCompleted: jest.fn(),
@@ -107,6 +114,8 @@ function setup(
       return {
         conversation,
         setConversation,
+        setActiveConversation,
+        setSubmission,
         workspace: useCodeWorkspace(conversation),
         ...handlers,
       };
@@ -143,7 +152,7 @@ function setup(
     created: true,
     message: submission.userMessage,
   };
-  return { ...hook, submission, createdData, queryClient };
+  return { ...hook, submission, createdData, queryClient, newConversation };
 }
 
 describe('created composer identity', () => {
@@ -338,6 +347,42 @@ describe('created composer identity', () => {
     },
   );
 
+  it.each(['created', 'final'] as const)(
+    'does not apply the old spec’s tool settings on %s after the pane retargets',
+    (event) => {
+      const currentMessages: TMessage[] = [];
+      const original = { ...initialConversation, conversationId: 'saved-chat', spec: 'spec-a' };
+      const { result, submission, createdData, queryClient } = setup(
+        original,
+        false,
+        currentMessages,
+      );
+      currentMessages.push(submission.userMessage, submission.initialResponse);
+      const current = { ...original, spec: 'spec-b' };
+      act(() => {
+        result.current.setActiveConversation(current);
+        result.current.setConversation(current);
+      });
+      const stale = { ...submission, ephemeralAgent: { web_search: true } };
+      act(() => {
+        if (event === 'created') {
+          result.current.createdHandler(createdData, stale);
+        } else {
+          result.current.finalHandler(
+            {
+              conversation: original,
+              requestMessage: stale.userMessage,
+              responseMessage: { ...stale.initialResponse, text: 'Finished reply' },
+            },
+            stale,
+          );
+        }
+      });
+      expect(mockApplyAgentTemplate).not.toHaveBeenCalled();
+      queryClient.clear();
+    },
+  );
+
   it('adopts only the composer bound to the acknowledged launch', () => {
     const { result, submission, unmount } = setup();
     const release = registerComposerDraft(0, Constants.NEW_CONVO, 'pending', {});
@@ -351,6 +396,106 @@ describe('created composer identity', () => {
     release();
     unmount();
   });
+});
+
+describe('draft approval recovery', () => {
+  beforeEach(() => {
+    mockStatus.mockReturnValue([]);
+    mockStartupConfig.mockReturnValue({});
+  });
+
+  it('keeps the no-id pick through error recovery', () => {
+    const { result, submission, queryClient, newConversation } = setup();
+    submission.conversation = { ...submission.conversation, conversationId: undefined };
+    const id = 'saved-chat';
+    const saved = {
+      ...initialConversation,
+      conversationId: id,
+      title: 'Saved title',
+      messages: ['saved-turn'],
+    };
+    const key = [QueryKeys.conversation, id];
+    queryClient.setQueryData(key, saved);
+    act(() => result.current.setSubmission(submission));
+    pickDraftApproval(queryClient, submission, 'fullAccess');
+    pickDraftApproval(queryClient, submission, 'acceptEdits');
+    act(() => result.current.errorHandler({ submission }));
+
+    expect(newConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({ conversationId: id, codeApprovalMode: 'acceptEdits' }),
+        preset: expect.objectContaining({ codeApprovalMode: 'acceptEdits' }),
+      }),
+    );
+    expect(queryClient.getQueryData(key)).toEqual({ ...saved, codeApprovalMode: 'acceptEdits' });
+    expect(mergeDraftApproval(queryClient, saved)).toEqual({
+      ...saved,
+      codeApprovalMode: 'acceptEdits',
+    });
+  });
+
+  it.each([
+    ['direct final', 'same reply', 'ask', 'response-1', 'fullAccess'],
+    ['direct final', 'newer mode', 'acceptEdits', 'response-1', 'acceptEdits'],
+    ['direct final', 'newer reply', 'ask', 'response-2', 'ask'],
+    ['reconnect', 'same reply', 'ask', 'response-1', 'fullAccess'],
+    ['reconnect', 'newer mode', 'acceptEdits', 'response-1', 'acceptEdits'],
+    ['reconnect', 'newer reply', 'ask', 'response-2', 'ask'],
+  ] as const)(
+    '%s reconciles %s against the original saved final frame',
+    (source, _, mode, reply, expected) => {
+      const messages: TMessage[] = [];
+      const { result, submission, queryClient } = setup(initialConversation, false, messages);
+      submission.conversation = {
+        ...submission.conversation,
+        conversationId: undefined,
+        codeApprovalMode: 'ask',
+      };
+      const id = 'saved-chat';
+      const saved = {
+        ...initialConversation,
+        conversationId: id,
+        codeApprovalMode: 'ask' as const,
+        lastResponseAt: '2026-11-21T12:01:00Z',
+        lastResponseMessageId: submission.initialResponse.messageId,
+      };
+      pickDraftApproval(queryClient, submission, 'fullAccess');
+      const response = { ...submission.initialResponse, conversationId: id };
+      const hydrated: EventSubmission = {
+        ...hydrateSubmissionMessages(submission, id),
+        initialResponse: response,
+      };
+      adoptDraftApproval(queryClient, submission, id, hydrated);
+      const final =
+        source === 'reconnect'
+          ? buildResumeEventSubmission(hydrated, hydrated.userMessage, {
+              conversationId: id,
+              responseMessageId: response.messageId,
+              runSteps: [],
+            })
+          : hydrated;
+      messages.push(final.userMessage, response);
+      act(() => result.current.setConversation({ ...saved, codeApprovalMode: 'fullAccess' }));
+      act(() =>
+        result.current.finalHandler(
+          {
+            conversation: saved,
+            requestMessage: final.userMessage,
+            responseMessage: { ...response, text: 'Finished reply' },
+          },
+          final,
+        ),
+      );
+      expect(result.current.conversation?.codeApprovalMode).toBe('fullAccess');
+
+      const record = { ...saved, codeApprovalMode: mode, lastResponseMessageId: reply };
+      expect(mergeDraftApproval(queryClient, record)).toEqual({
+        ...record,
+        codeApprovalMode: expected,
+      });
+      queryClient.clear();
+    },
+  );
 });
 
 describe('workspace decision at stream acknowledgement', () => {
@@ -392,7 +537,6 @@ describe('workspace decision at stream acknowledgement', () => {
           result.current.syncHandler(
             {
               sync: true,
-              thread_id: 'thread',
               conversationId: 'saved-chat',
               requestMessage: submission.userMessage,
               responseMessage: submission.initialResponse,
@@ -468,7 +612,6 @@ describe('workspace decision at stream acknowledgement', () => {
           result.current.syncHandler(
             {
               sync: true,
-              thread_id: 'thread',
               conversationId: 'saved-chat',
               requestMessage: submission.userMessage,
               responseMessage: submission.initialResponse,

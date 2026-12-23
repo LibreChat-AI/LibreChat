@@ -3,12 +3,22 @@ import { resolve } from 'node:path';
 import { Run } from '@librechat/agents';
 import { createRequire } from 'node:module';
 import { extractEnvVariable } from 'librechat-data-provider';
-import type { Agent, SdkRuntimeBinding, TAgentsEndpoint } from 'librechat-data-provider';
+import { createRemoteSdkRun } from '@librechat/agents/runtime';
+import type {
+  Agent,
+  A2ARuntimeOptions,
+  SdkRuntimeBinding,
+  TAgentsEndpoint,
+} from 'librechat-data-provider';
+import type {
+  RemoteSdkOptions,
+  SdkAgentIdentity,
+  RemoteSdkResumeState,
+} from '@librechat/agents/runtime';
 import type { RunConfig } from '@librechat/agents';
-import type { RemoteSdkOptions, RemoteSdkResumeState } from './remoteSdk/types';
-import type { SdkAgentIdentity } from './remoteSdk/identity';
-import { createRemoteSdkRun } from './remoteSdk/client';
-export type { SdkAgentIdentity } from './remoteSdk/identity';
+import type { SdkFileSession } from './remoteSdk/attachments';
+import type { SdkModelHost } from './remoteSdk/builder';
+export type { SdkAgentIdentity } from '@librechat/agents/runtime';
 
 export interface SdkAgentRuntime {
   protocolVersion: 1;
@@ -23,9 +33,15 @@ export type SdkAgentRuntimeLoader = (module: string) => unknown;
 
 type AgentBinding = Pick<Agent, 'id' | 'sdk_runtime' | 'subagents'>;
 type RuntimeConfig = Pick<NonNullable<TAgentsEndpoint>, 'sdkRuntimes'>;
+export type A2ARegistration = {
+  binding: SdkRuntimeBinding;
+  a2a: A2ARuntimeOptions;
+  module?: never;
+  remote?: never;
+};
 type SdkRegistration = { binding: SdkRuntimeBinding } & (
-  | { module: string; remote?: never }
-  | { module?: never; remote: RemoteSdkOptions }
+  | { module: string; remote?: never; a2a?: never }
+  | { module?: never; remote: RemoteSdkOptions; a2a?: never }
 );
 
 export class SdkAgentRuntimeError extends Error {
@@ -36,6 +52,8 @@ export class SdkAgentRuntimeError extends Error {
       | 'sdk_runtime_composition_unsupported'
       | 'sdk_runtime_invalid'
       | 'sdk_runtime_policy_unsupported'
+      | 'sdk_runtime_tools_unsupported'
+      | 'sdk_runtime_extension_required'
       | 'sdk_runtime_identity_mismatch',
   ) {
     super('The SDK agent runtime is unavailable for this request.');
@@ -58,6 +76,20 @@ export function getSdkAgentWriteErrorStatus(error: unknown): number {
     error.issues.some((issue) => issue.path[0] === 'sdk_runtime')
     ? 400
     : 500;
+}
+
+/**
+ * Whether the model that a run prepares is the one that answers. A remote runtime calls a model of
+ * its own unless the operator gives it ours, so it never sees the parameters of the agent.
+ */
+export function answersWithConfiguredModel(
+  { sdk_runtime }: Pick<Agent, 'sdk_runtime'>,
+  endpoint: RuntimeConfig | undefined,
+): boolean {
+  if (sdk_runtime == null) return true;
+  const runtime = new Map(Object.entries(endpoint?.sdkRuntimes ?? {})).get(sdk_runtime.id);
+  if (runtime == null) return false;
+  return 'module' in runtime || ('remote' in runtime && runtime.remote.hostModel === true);
 }
 
 /** Applies an explicit write only after the operator has enabled its execution binding. */
@@ -84,7 +116,8 @@ export function resolveSdkAgentBinding(
   endpoint: RuntimeConfig | undefined,
   role: string | undefined,
   modelProtectionActive = false,
-): SdkRegistration | undefined {
+  hostPolicySupported = false,
+): SdkRegistration | A2ARegistration | undefined {
   if (!agents.some((agent) => agent.sdk_runtime != null)) return undefined;
   const binding = agents[0]?.sdk_runtime;
   if (agents.length !== 1 || binding == null || agents[0]?.subagents?.enabled === true) {
@@ -99,7 +132,15 @@ export function resolveSdkAgentBinding(
   if (role == null || !configured.roles.includes(role)) {
     throw new SdkAgentRuntimeError('sdk_runtime_forbidden');
   }
-  if ('remote' in configured && modelProtectionActive) {
+  if ('a2a' in configured) {
+    if (modelProtectionActive) throw new SdkAgentRuntimeError('sdk_runtime_policy_unsupported');
+    return { binding, a2a: configured.a2a };
+  }
+  if (
+    'remote' in configured &&
+    modelProtectionActive &&
+    !(configured.remote.hostModel && hostPolicySupported)
+  ) {
     throw new SdkAgentRuntimeError('sdk_runtime_policy_unsupported');
   }
   return 'module' in configured
@@ -114,14 +155,20 @@ export async function createSdkAgentRun({
   identity,
   signal,
   resumeState,
+  modelHost,
+  files,
   loadModule = requireRuntime,
+  onStart,
 }: {
-  registration: SdkRegistration;
+  registration: SdkRegistration | A2ARegistration;
   config: RunConfig;
   identity: Omit<SdkAgentIdentity, 'runtimeId' | 'runId'>;
   signal?: AbortSignal;
   resumeState?: RemoteSdkResumeState;
+  modelHost?: SdkModelHost;
+  files?: SdkFileSession;
   loadModule?: SdkAgentRuntimeLoader;
+  onStart?: (agentId: string) => void;
 }): ReturnType<typeof Run.create> {
   signal?.throwIfAborted();
   if (!identity.agentId || !identity.userId) {
@@ -132,13 +179,50 @@ export async function createSdkAgentRun({
     runId: config.runId,
     runtimeId: registration.binding.id,
   });
+  // SDK runtimes can execute without a host model. Observe the actual
+  // stream entry point, leaving creation and resume outside collection.
+  function observe(run: Awaited<ReturnType<typeof Run.create>>) {
+    if (!onStart) return run;
+    const process = run.processStream.bind(run);
+    run.processStream = (...args) => {
+      const [input, options] = args;
+      if (
+        !signal?.aborted &&
+        !options?.signal?.aborted &&
+        'messages' in input &&
+        input.messages?.length
+      ) {
+        onStart?.(boundIdentity.agentId);
+      }
+      return process(...args);
+    };
+    return run;
+  }
+  /** A remote A2A agent has a run of its own, which `createRun` builds. */
+  if (registration.a2a != null) throw new SdkAgentRuntimeError('sdk_runtime_invalid');
   if (registration.remote != null) {
-    return createRemoteSdkRun({
-      config,
-      identity: boundIdentity,
-      resumeState,
-      remote: { ...registration.remote, secret: extractEnvVariable(registration.remote.secret) },
-    });
+    if (
+      (registration.remote.hostModel && !modelHost) ||
+      (registration.remote.hostFiles && !files)
+    ) {
+      throw new SdkAgentRuntimeError('sdk_runtime_unavailable');
+    }
+    return observe(
+      await createRemoteSdkRun({
+        config,
+        identity: boundIdentity,
+        resumeState,
+        hostServices: {
+          ...(registration.remote.hostModel
+            ? modelHost?.bind(config, boundIdentity, signal)
+            : undefined),
+          ...(registration.remote.hostFiles
+            ? { files: files?.bind(boundIdentity, signal) }
+            : undefined),
+        },
+        remote: { ...registration.remote, secret: extractEnvVariable(registration.remote.secret) },
+      }),
+    );
   }
   let runtime: SdkAgentRuntime;
   try {
@@ -157,5 +241,5 @@ export async function createSdkAgentRun({
   if (!(run instanceof Run) || run.id !== config.runId) {
     throw new SdkAgentRuntimeError('sdk_runtime_identity_mismatch');
   }
-  return run;
+  return observe(run);
 }

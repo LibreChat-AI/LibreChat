@@ -501,6 +501,39 @@ describe('buildHistoricalToolNames', () => {
     );
   });
 
+  it('resolves server-owned delimiter-bearing MCP tools under wildcards without trusting ambiguous names', () => {
+    const primary = {
+      id: 'primary',
+      accessibleMcpServerNames: ['bar', 'version_mcp_bar'],
+      toolDefinitions: [{ name: `${Constants.mcp_all}${Constants.mcp_delimiter}bar` }],
+      toolRegistry: new Map([
+        ['gitlab-get_mcp_server_version_mcp_bar', { mcpRawServerName: 'bar' }],
+        ['spoof_mcp_bar', { mcpRawServerName: 'unauthorized' }],
+      ]),
+      mcpAvailableTools: {
+        bar: {
+          deferred_mcp_query_mcp_bar: { function: {} },
+        },
+      },
+    };
+    const messages = [
+      {
+        tool_calls: [
+          { function: { name: 'gitlab-get_mcp_server_version_mcp_bar' } },
+          { function: { name: 'deferred_mcp_query_mcp_bar' } },
+          { function: { name: 'legacy_mcp_tool_mcp_bar' } },
+          { function: { name: 'spoof_mcp_bar' } },
+        ],
+      },
+    ];
+
+    const toolSet = buildRunToolSet(primary, null, null, messages);
+    expect(toolSet.has('gitlab-get_mcp_server_version_mcp_bar')).toBe(true);
+    expect(toolSet.has('deferred_mcp_query_mcp_bar')).toBe(true);
+    expect(toolSet.has('legacy_mcp_tool_mcp_bar')).toBe(false);
+    expect(toolSet.has('spoof_mcp_bar')).toBe(false);
+  });
+
   it('does not inspect history when the run has no MCP wildcard', () => {
     const message = {};
     Object.defineProperty(message, 'content', {
@@ -796,6 +829,24 @@ describe('registerCodeExecutionTools', () => {
     expect(bashDescription(false)).toContain(
       'temp files, and background processes are not durable',
     );
+  });
+
+  it('warns that background commands overlap later ones only when they are sent detached', () => {
+    const bashDescription = (workspaceDetachedCommands?: boolean): string | undefined =>
+      registerCodeExecutionTools({
+        toolRegistry: undefined,
+        toolDefinitions: [],
+        includeBash: true,
+        workspaceTools: true,
+        workspaceOperations: new Set(['execute_command']),
+        workspaceDetachedCommands,
+      }).toolDefinitions.find((def) => def.name === 'bash_tool')?.description;
+
+    const overlap =
+      'A run_in_background command runs alongside later commands in the same worktree; do not background one that later commands depend on finishing first (installs, git operations).';
+    expect(bashDescription(true)).toContain(overlap);
+    expect(bashDescription(false)).not.toContain('runs alongside');
+    expect(bashDescription()).toBe(bashDescription(false));
   });
 
   it.each([
@@ -1443,6 +1494,9 @@ describe('registerFileAuthoringTools', () => {
     expect(toolRegistry.get('create_file')?.description).toContain('references/template.html');
     expect(toolRegistry.get('create_file')?.description).toContain('templates/{file}');
     expect(toolRegistry.get('edit_file')?.description).toContain('edit_file cannot rename skills');
+    for (const tool of result.toolDefinitions) {
+      expect(tool.parameters?.required).toContain('title');
+    }
     expect(toolRegistry.get('edit_file')?.description).toContain('Keep SKILL.md concise');
     expect(toolRegistry.get('edit_file')?.description).toContain('templates/');
     expect(filePathDescription(toolRegistry.get('create_file'))).toContain(
@@ -1451,6 +1505,32 @@ describe('registerFileAuthoringTools', () => {
     expect(filePathDescription(toolRegistry.get('edit_file'))).toContain(
       'edit_file cannot rename skills',
     );
+  });
+
+  it('registers skill-only descriptions when code execution is disabled', () => {
+    const toolRegistry = makeRegistry();
+    const result = registerFileAuthoringTools({
+      toolRegistry,
+      toolDefinitions: [],
+      includeSkillFileInstructions: true,
+      includeCodeEnvInstructions: false,
+    });
+
+    const createFile = result.toolDefinitions.find((d) => d.name === 'create_file');
+    const editFile = result.toolDefinitions.find((d) => d.name === 'edit_file');
+    expect(createFile?.description).toContain('skills/{skillName}/...');
+    expect(createFile?.description).toContain('Do NOT use it for general documents');
+    expect(createFile?.description).not.toContain('/mnt/data/');
+    expect(createFile?.description).not.toContain('code-execution sandbox');
+    expect(filePathDescription(createFile)).not.toContain('/mnt/data/');
+    expect(filePathDescription(createFile)).not.toContain('code-execution sandbox');
+    expect(editFile?.description).toContain('Do NOT use it for general documents');
+    expect(editFile?.description).not.toContain('/mnt/data/');
+    expect(editFile?.description).not.toContain('code-execution sandbox');
+    expect(filePathDescription(editFile)).not.toContain('/mnt/data/');
+    expect(filePathDescription(editFile)).not.toContain('code-execution sandbox');
+    expect(isFileAuthoringToolDefinition(createFile)).toBe(true);
+    expect(isFileAuthoringToolDefinition(editFile)).toBe(true);
   });
 
   it('registers code-only descriptions for code-exec-only agents', () => {
@@ -1560,6 +1640,12 @@ describe('registerFileAuthoringTools', () => {
       toolDefinitions: [],
       includeSkillFileInstructions: true,
     });
+    const skillOnly = registerFileAuthoringTools({
+      toolRegistry: makeRegistry(),
+      toolDefinitions: [],
+      includeSkillFileInstructions: true,
+      includeCodeEnvInstructions: false,
+    });
     const codeOnlyRegistry = makeRegistry();
     const codeOnly = registerFileAuthoringTools({
       toolRegistry: codeOnlyRegistry,
@@ -1582,6 +1668,7 @@ describe('registerFileAuthoringTools', () => {
     expect(
       maxToolDescriptionLength([
         ...skillAware.toolDefinitions,
+        ...skillOnly.toolDefinitions,
         ...codeOnly.toolDefinitions,
         ...upgraded.toolDefinitions,
         ...attached.toolDefinitions,

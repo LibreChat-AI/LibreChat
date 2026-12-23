@@ -1,5 +1,10 @@
 import z from 'zod';
-import { EModelEndpoint, supportsContext1m, gptPointReleaseFamily } from 'librechat-data-provider';
+import {
+  EModelEndpoint,
+  gptVariantBase,
+  supportsContext1m,
+  gptPointReleaseFamily,
+} from 'librechat-data-provider';
 import type { EndpointTokenConfig, TokenConfig } from '~/types';
 
 /**
@@ -64,7 +69,9 @@ const openAIModels = {
   'gpt-5.6': 1050000,
   'gpt-5.6-terra': 1050000,
   'gpt-5.6-luna': 1050000,
+  'gpt-5.6-cyber': 400000,
   'gpt-6-cyber': 1050000,
+  'gpt-6.2-cyber': 1050000,
   'gpt-6-astra': 1050000, // >272K input prices at the long-context tier (2x input/cache, 1.5x output)
   'gpt-6-sol': 1050000, // >272K input prices at the long-context tier (2x input/cache, 1.5x output)
   'gpt-6.1-terra': 1050000,
@@ -80,12 +87,18 @@ const mistralModels = {
   'mistral-': 31990, // -10 from max
   'mistral-7b': 31990, // -10 from max
   'mistral-small': 31990, // -10 from max
+  /* Small 4. The `-latest` alias tracks it. */
+  'mistral-small-2603': 256000,
+  'mistral-small-latest': 256000,
   'mixtral-8x7b': 31990, // -10 from max
   'mixtral-8x22b': 65536,
   'mistral-large-2402': 127500,
   'mistral-large-2407': 127500,
   'mistral-large': 131000,
   'mistral-large-3': 255000,
+  'mistral-large-2512': 255000,
+  'mistral-large-4': 1000000,
+  'mistral-large-latest': 1000000,
   'mistral-saba': 32000,
   'ministral-3b': 131000,
   'ministral-8b': 131000,
@@ -95,6 +108,10 @@ const mistralModels = {
   'mistral-medium-3': 131000,
   'mistral-medium-3.5': 262144,
   'mistral-medium-3-5': 262144,
+  'mistral-5-flash': 1000000,
+  'mistral-5-0-flash': 1000000,
+  'mistral-5-nano': 1000000,
+  'mistral-5-0-nano': 1000000,
   'ministral-8b-2512': 262144,
   'ministral-14b-2512': 262144,
 };
@@ -124,6 +141,9 @@ const googleModels = {
   'gemma4-26b': 256000,
   'gemma-4-26b-a4b': 256000,
   'gemma-4-26b': 256000,
+  'gemma4:12b': 256000,
+  'gemma4-12b': 256000,
+  'gemma-4-12b': 256000,
   gemma4: 128000,
   'gemma-4': 128000,
   gemini: 30720, // -2048 from max
@@ -150,8 +170,12 @@ const googleModels = {
   'gemini-3.7-flash': 1048576,
   'gemini-3.8-flash': 1048576,
   /** Shared across input, thinking and output; output is still capped by `maxOutputTokens`. */
+  'gemini-4': 1048576,
   'gemini-4-argon': 1048576,
+  'gemini-4-carbon': 1048576,
+  'gemini-4-neon': 1048576,
   'gemini-4-hydrogen': 1048576,
+  'gemini-helium': 1048576,
 };
 
 const anthropicModels = {
@@ -190,11 +214,15 @@ const anthropicModels = {
   'claude-sonnet-5': 1000000,
   'claude-sonnet-5-5': 1000000,
   'claude-sonnet-5.5': 1000000,
+  'claude-sonnet-5-6': 1000000,
+  'claude-sonnet-5.6': 1000000,
   'claude-opus-4-6': 1000000,
   'claude-opus-4-7': 1000000,
   'claude-opus-4-8': 1000000,
   'claude-opus-5-5': 1000000,
   'claude-opus-5.5': 1000000,
+  'claude-opus-5-6': 1000000,
+  'claude-opus-5.6': 1000000,
   'claude-opus-5': 1000000,
   'claude-fable-5': 1000000,
   'claude-mythos-5': 1000000,
@@ -235,6 +263,7 @@ const deepseekModels = {
   'deepseek-v3.2': 163840,
   'deepseek-v3.2-speciale': 131072,
   'deepseek-v4': 1048576,
+  'deepseek-flash': 1048576,
   'deepseek-v4-flash': 1048576,
   'deepseek-v4-pro': 1048576,
 };
@@ -340,12 +369,15 @@ const metaModels = {
   'llama4-maverick': 1048576,
   'llama-4-maverick': 1048576,
   // Muse (newest)
-  musespark: 1000000,
-  'muse-spark': 1000000,
-  'muse-spark-1.1': 1000000,
-  'muse-spark-1.2': 1000000,
+  musespark: 1048576,
+  'muse-spark': 1048576,
+  'muse-spark-1.1': 1048576,
+  'muse-spark-1.2': 1048576,
+  'muse-ember': 1048576,
+  'muse-wonder': 1048576,
   'muse-glimmer': 131072,
   'muse-glimmer-30b': 131072,
+  'muse-glimmer-1.5': 1048576,
 };
 
 const qwenModels = {
@@ -382,11 +414,18 @@ const qwenModels = {
   'qwen3.6-plus': 1000000,
   'qwen3.6-flash': 1000000,
   'qwen3.7': 262144,
+  'qwen3.7-max': 1000000,
   'qwen3.7-plus': 1000000,
   'qwen3.7-flash': 1000000,
   'qwen3.8': 262144,
+  'qwen3.8-max': 1000000,
   'qwen3.8-plus': 1000000,
   'qwen3.8-flash': 1000000,
+  // Qwen4: hosted Max serves 1M, the open weights have a 1,048,576 native window
+  qwen4: 1000000,
+  'qwen4-max': 1000000,
+  'qwen4:35b': 1048576,
+  'qwen4-35b': 1048576,
 };
 
 const ai21Models = {
@@ -503,6 +542,8 @@ const xAIModels = {
   'grok-3-mini-fast': 131072,
   'grok-code-fast': 256000, // 256K context
   'grok-4': 256000, // 256K context
+  'grok-4.20': 1000000, // 1M context
+  'grok-4-20': 1000000,
   'grok-4-fast': 2000000, // 2M context
   'grok-4-1-fast': 2000000, // 2M context (covers reasoning & non-reasoning variants)
   'grok-4.5': 500000,
@@ -522,17 +563,20 @@ const aggregateModels = {
   'glm-4.5-air': 131000,
   'glm-4.5v': 66000,
   'glm-4.6': 200000,
+  'glm-4.6v': 128000,
   'glm-4.7': 204800,
   'glm-4.7-flash': 202752,
   'glm-5': 204800,
   'glm-5.1': 204800,
   'glm-5.2': 1048576,
   'glm-5.3': 1048576,
+  'glm-5.4': 1048576,
   // MiniMax
   'minimax-m1': 1000000,
   'minimax-m2': 204800,
   'minimax-m2.7': 204800,
   'minimax-m3': 1048576,
+  'minimax-m4': 1000000,
   // GPT-OSS
   'gpt-oss': 131000,
   'gpt-oss:20b': 131000,
@@ -606,13 +650,20 @@ function findLongestKey(lowerModelName: string, tokensMap: ModelKeyedMap): strin
  *
  * A GPT point release with no key of its own (`gpt-6.1-sol`) resolves to its
  * family's (`gpt-6-sol`), for context windows, output limits and pricing alike.
+ * A vendor variant with no key of its own (`gpt-daybreak-blue-6-sol`) resolves
+ * the same way through its base release (`gpt-6-sol`).
  */
 export function findMatchingPattern(modelName: string, tokensMap: ModelKeyedMap): string | null {
   const direct = findVendorAwarePattern(modelName, tokensMap);
   if (direct != null) {
     return direct;
   }
-  const family = gptPointReleaseFamily(modelName);
+  const base = gptVariantBase(modelName);
+  const release = base == null ? null : findVendorAwarePattern(base, tokensMap);
+  if (release != null) {
+    return release;
+  }
+  const family = gptPointReleaseFamily(base ?? modelName);
   return family == null ? null : findVendorAwarePattern(family, tokensMap);
 }
 
@@ -704,7 +755,23 @@ export function getModelMaxTokens(
   if (context1mValue != null) {
     return context1mValue;
   }
-  return getModelTokenValue(modelName, maxTokensMap[endpoint as keyof typeof maxTokensMap]);
+  const modelContext = getModelTokenValue(modelName, maxTokensMap[endpoint]);
+  if (modelContext != null) {
+    return modelContext;
+  }
+
+  // A generation selector supplies context only, not a billable model or pricing key.
+  if (
+    [
+      EModelEndpoint.openAI,
+      EModelEndpoint.azureOpenAI,
+      EModelEndpoint.agents,
+      EModelEndpoint.custom,
+    ].includes(endpoint)
+  ) {
+    return getModelTokenValue(modelName, { 'gpt-6': 1050000 });
+  }
+  return undefined;
 }
 
 /**

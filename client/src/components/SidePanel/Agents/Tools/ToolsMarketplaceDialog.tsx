@@ -23,12 +23,14 @@ import {
 } from './items/selectors';
 import { useAgentFileEntries, useAgentItems, useUninstallToolCredentials } from './hooks';
 import MarketplaceSidebar, { MarketplaceFilterBar } from './MarketplaceSidebar';
+import { computeToggleAction, replaceOtherArtifacts } from './items/mutations';
+import { useLocalize, useToolFavorites, useAgentCapabilities } from '~/hooks';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
+import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import AddMcpServerDialog from './ItemDialog/AddMcpServerDialog';
-import { computeToggleAction } from './items/mutations';
-import { useLocalize, useToolFavorites } from '~/hooks';
 import MarketplaceCatalog from './MarketplaceCatalog';
+import { useAgentPanelContext } from '~/Providers';
 import ItemDialog from './ItemDialog/ItemDialog';
 import { applyFilter } from './items/filtering';
 import { NEW_ACTION_ID } from './items/types';
@@ -51,12 +53,18 @@ export default function ToolsMarketplaceDialog({
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { getValues, setValue } = useFormContext<AgentForm>();
+  const { agentsConfig } = useAgentPanelContext();
   const uninstallToolCredentials = useUninstallToolCredentials();
 
   /** Skills are excluded here — they have their own picker (`SkillsDialog`). */
   const { catalog, selected: selectedItems } = useAgentItems({ agentId });
 
   const { favoriteKeys, toggle: toggleFavorite } = useToolFavorites();
+  const { defaultDeferLoadingEnabled } = useAgentCapabilities(
+    agentsConfig?.capabilities,
+    agentsConfig?.defaultDeferLoading,
+  );
+  const applyDeferDefault = useDeferDefault(defaultDeferLoadingEnabled);
 
   const [view, setView] = useState<View>('marketplace');
   const [kind, setKind] = useState<Kind>('all');
@@ -127,14 +135,33 @@ export default function ToolsMarketplaceDialog({
         return;
       }
       const patch = computeToggleAction(item, { selected });
+      const replaced = replaceOtherArtifacts(patch, {
+        artifacts: getValues('artifacts'),
+        tools: getValues('tools'),
+      });
+      if (replaced.artifacts != null) {
+        setValue(AgentCapabilities.artifacts, replaced.artifacts, { shouldDirty: true });
+      }
+      if (replaced.tools) {
+        setValue('tools', replaced.tools, { shouldDirty: true });
+      }
       switch (patch.type) {
         case 'configure':
           setDetailItem(item);
           break;
         case 'subagents':
-          setValue('subagents', setSubagentsEnabled(getValues('subagents'), patch.enabled), {
-            shouldDirty: true,
-          });
+          setValue(
+            'subagents',
+            setSubagentsEnabled(getValues('subagents'), patch.enabled, agentsConfig?.capabilities),
+            { shouldDirty: true },
+          );
+          break;
+        case 'graphs-remove':
+          setValue(
+            'subagents',
+            { ...getValues('subagents'), graphsEnabled: false },
+            { shouldDirty: true },
+          );
           break;
         case 'handoffs-remove':
           setValue('edges', removeHandoffs(getValues('edges')), { shouldDirty: true });
@@ -174,6 +201,9 @@ export default function ToolsMarketplaceDialog({
             Array.from(new Set([...current, mcpServerToken(item.id), ...toolIds])),
             { shouldDirty: true },
           );
+          /** A wildcard attachment names no tools, so it has no per-tool options to start. */
+          const named = item.server.requestScoped ? [] : (item.server.tools ?? []);
+          applyDeferDefault(named.map((t) => t.tool_id).filter((id) => !current.includes(id)));
           break;
         }
         case 'mcp-remove': {
@@ -192,7 +222,16 @@ export default function ToolsMarketplaceDialog({
           break;
       }
     },
-    [getValues, setValue, selectedIds, uninstallToolCredentials, catalog, fileCounts],
+    [
+      getValues,
+      setValue,
+      selectedIds,
+      uninstallToolCredentials,
+      catalog,
+      fileCounts,
+      agentsConfig?.capabilities,
+      applyDeferDefault,
+    ],
   );
 
   const handleCardClick = useCallback(
@@ -240,14 +279,14 @@ export default function ToolsMarketplaceDialog({
           space below the catalog on a tall screen. Below md the shell is the
           full-bleed sheet and the body is capped to the same 100dvh, because its
           `h-full` resolves against a grid area sized to the whole catalog. */}
-      <OGDialogContent className="border-border-medium h-[100dvh] max-h-[100dvh] w-full max-w-full overflow-hidden rounded-none p-0 shadow-xl md:h-auto md:max-h-[92vh] md:w-11/12 md:max-w-[75rem] md:rounded-2xl">
+      <OGDialogContent className="h-[100dvh] max-h-[100dvh] w-full max-w-full overflow-hidden md:h-auto md:max-h-[92vh] md:w-11/12 md:max-w-[75rem]">
         <OGDialogTitle className="sr-only">{localize('com_ui_tools_marketplace')}</OGDialogTitle>
         <OGDialogDescription className="sr-only">
           {localize('com_ui_tools_marketplace_description')}
         </OGDialogDescription>
         {/* min-w-0: as a grid item of the dialog content, an `auto` minimum would
             size this column to the chip row's min-content and overflow the viewport. */}
-        <div className="flex h-full max-h-[100dvh] min-w-0 flex-col md:h-[88vh] md:max-h-[52.5rem] md:flex-row">
+        <div className="flex h-full max-h-[100dvh] min-w-0 flex-col md:h-[calc(88vh-3rem)] md:max-h-[52.5rem] md:flex-row">
           {isDesktop && (
             <MarketplaceSidebar
               activeView={view}
@@ -260,10 +299,7 @@ export default function ToolsMarketplaceDialog({
             />
           )}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {/* md:ps-6, not md:px-6: a responsive variant is emitted after the base
-                utilities, so md:px-6 would reset the pe-12 that keeps the search
-                field clear of the dialog's close button. */}
-            <div className="flex items-center gap-2 px-4 py-3 pe-12 md:py-4 md:ps-6">
+            <div className="flex items-center gap-2 pe-8 pb-3 md:pb-4">
               <div className="relative flex-1">
                 <Search
                   className="text-text-tertiary pointer-events-none absolute top-1/2 left-3 z-[1] size-4 -translate-y-1/2"

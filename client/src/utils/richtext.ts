@@ -8,6 +8,16 @@ import { apiBaseUrl } from 'librechat-data-provider';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { directive } from 'micromark-extension-directive';
 import { directiveFromMarkdown } from 'mdast-util-directive';
+import {
+  artifactDirective,
+  countBreaks,
+  remarkApproxTilde,
+  remarkResources,
+  singleDollarMath,
+  toAbsoluteFilePath,
+  toAbsoluteLinkPath,
+  trimBreakWhitespace,
+} from '@librechat/chat';
 import type {
   AlignType,
   Definition,
@@ -18,9 +28,6 @@ import type {
   Table,
 } from 'mdast';
 import type { Extension as MicromarkExtension } from 'micromark-util-types';
-import { mcpUIResourcePlugin } from '~/components/MCPUIResource/plugin';
-import { remarkApproxTilde } from './tilde';
-import { singleDollarMath } from './latex';
 
 /**
  * Which message renderer this copy has to match. `Markdown` (assistant turns)
@@ -57,7 +64,7 @@ type SuperSubNode = {
   children: SerializableNode[];
 };
 
-/** `mcpUIResourcePlugin` produces these in place of its own protocol markers. */
+/** `remarkResources` produces these in place of its own protocol markers. */
 type McpResourceNode = {
   type: 'mcp-ui-resource' | 'mcp-ui-carousel';
 };
@@ -184,24 +191,16 @@ function generatedFileUrl(url: string, userId: string | undefined): string {
     return url;
   }
 
-  const base = `${apiBaseUrl()}/api`;
-  return filepath.startsWith('files/') ? `${base}/${filepath}` : `${base}/files/${filepath}`;
+  return filepath.startsWith('files/') ? `/api/${filepath}` : `/api/files/${filepath}`;
 }
 
 const anchor = (url: string, children: string, userId: string | undefined): string => {
-  const resolved = resolveUrl(generatedFileUrl(url, userId));
+  const resolved = resolveUrl(toAbsoluteLinkPath(generatedFileUrl(url, userId), apiBaseUrl()));
   return resolved.length > 0 ? `<a href="${escapeHtml(resolved)}">${children}</a>` : children;
 };
 
-/**
- * The renderer prepends the deployment base to rooted `/images/` sources, which
- * a leading slash would otherwise discard on a subdirectory install.
- */
-const IMAGE_ROOT = '/images/';
-
 const image = (url: string, alt: string): string => {
-  const rooted = url.startsWith(IMAGE_ROOT) ? `${apiBaseUrl()}${url}` : url;
-  const resolved = resolveUrl(rooted);
+  const resolved = resolveUrl(toAbsoluteFilePath(url, apiBaseUrl()));
   return resolved.length > 0
     ? `<img src="${escapeHtml(resolved)}" alt="${escapeHtml(alt)}" />`
     : escapeHtml(alt);
@@ -214,7 +213,13 @@ const image = (url: string, alt: string): string => {
  * serialized.
  */
 function collectContext(nodes: readonly SerializableNode[], context: SerializeContext): void {
-  for (const node of nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    // Both neighbors must be normalized before the first one is serialized.
+    if (node.type === 'html' && countBreaks(node.value)) {
+      trimBreakWhitespace(nodes[i - 1], nodes[i + 1]);
+      continue;
+    }
     if (node.type === 'definition') {
       /** CommonMark gives precedence to the first definition of a label. */
       if (!context.definitions.has(node.identifier)) {
@@ -280,16 +285,15 @@ function serializeTable(node: Table, context: SerializeContext): string {
   return `<table style="${STYLES.table}">${head}${body && `<tbody>${body}</tbody>`}</table>`;
 }
 
-/**
- * Raw HTML is emitted as text because the message renderer does not enable
- * `rehype-raw` either: what the user sees is the literal markup, and the
- * clipboard copy must not smuggle live markup into the paste target.
- */
+// Only bare breaks become fixed HTML. Escape every other raw tag, including breaks with attributes.
 function serializeNode(node: SerializableNode, context: SerializeContext): string {
   switch (node.type) {
     case 'text':
-    case 'html':
       return escapeText(node.value);
+    case 'html': {
+      const count = countBreaks(node.value);
+      return count ? '<br />'.repeat(count) : escapeText(node.value);
+    }
     case 'paragraph':
       return `<p>${serializeChildren(node.children, context)}</p>`;
     case 'heading':
@@ -414,12 +418,15 @@ export function markdownToHtml(
   markdown: string,
   mode: RichTextMode = { variant: 'full', latex: false },
 ): string {
-  const extensions: MicromarkExtension[] = [gfm(), math({ singleDollarTextMath: false })];
+  const extensions: MicromarkExtension[] = [
+    gfm({ singleTilde: false }),
+    math({ singleDollarTextMath: false }),
+  ];
   if (mode.variant === 'full') {
-    extensions.push(directive());
+    extensions.push(directive(), artifactDirective());
   }
   if (mode.latex) {
-    extensions.push(singleDollarMath);
+    extensions.push(singleDollarMath());
   }
 
   const tree = fromMarkdown(markdown, {
@@ -430,7 +437,7 @@ export function markdownToHtml(
   remarkApproxTilde()(tree);
   applySuperSub(tree);
   if (mode.variant === 'full') {
-    mcpUIResourcePlugin()(tree);
+    remarkResources()(tree);
   }
 
   const children = tree.children as SerializableNode[];

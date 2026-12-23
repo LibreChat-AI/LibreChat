@@ -6,6 +6,7 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPOAuthTokens } from './types';
 import { getMCPAppToolsPublicationGeneration } from '~/mcp/toolsChanged';
 import { getMCPOAuthLeaseId, MCPTokenStorage } from './tokens';
+import { assertCredentialHosts } from '~/mcp/hosts';
 import { MCPOAuthHandler } from './handler';
 import { isOAuthServer } from '~/mcp/utils';
 
@@ -111,11 +112,13 @@ export interface MCPOAuthRetainedFence {
 }
 
 interface CleanupDeletedUsersParams {
-  ownerUserId: string;
+  /** Omitted when the caller cleans one page of a larger audience and the owner separately. */
+  ownerUserId?: string;
   serverName: string;
   serverConfig?: MCPOptions;
   snapshot: MCPServerOAuthDeletionSnapshot;
-  getTokenUserIds: () => Promise<Array<{ toString(): string } | string>>;
+  /** Omitted when the caller pages the remaining token holders itself. */
+  getTokenUserIds?: () => Promise<Array<{ toString(): string } | string>>;
   getUserPrincipals: (userId: string) => Promise<OAuthAclSubject[]>;
   resolveAllowlists: (
     userId: string,
@@ -152,15 +155,16 @@ export async function cleanupDeletedMCPServerOAuthUsers({
   strictRevocation,
   retainFence,
 }: CleanupDeletedUsersParams): Promise<MCPOAuthRevocationFailure[]> {
-  const tokenUserIdsAfterDelete = (await getTokenUserIds()).map(String);
+  const tokenUserIdsAfterDelete = ((await getTokenUserIds?.()) ?? []).map(String);
+  const owners = ownerUserId ? [ownerUserId] : [];
   const candidateUserIds = [
-    ...new Set([ownerUserId, ...snapshot.tokenUserIds, ...tokenUserIdsAfterDelete]),
+    ...new Set([...owners, ...snapshot.tokenUserIds, ...tokenUserIdsAfterDelete]),
   ];
   /** Named by the view ACL itself, so they had access without a principal lookup. */
   const viewerUserIds = new Set(
     (snapshot.viewerUserIds ?? []).filter((userId) => userId !== ownerUserId),
   );
-  const affectedUserIds = [ownerUserId, ...viewerUserIds];
+  const affectedUserIds = [...owners, ...viewerUserIds];
   const sharedCandidates = candidateUserIds.filter(
     (userId) => userId !== ownerUserId && !viewerUserIds.has(userId),
   );
@@ -630,10 +634,14 @@ async function cleanupMCPServerOAuthWithFenceHeld({
     return;
   }
 
-  const revocationMetadata = {
+  const revocationMetadata: Parameters<typeof MCPOAuthHandler.revokeOAuthToken>[3] = {
     serverUrl: storedServerUrl,
     clientId: clientInfo.client_id,
     clientSecret: clientInfo.client_secret ?? '',
+    clientSource: storedClientSource,
+    tokenEndpoint: clientMetadata.token_endpoint,
+    configuredTokenEndpoint: serverConfig.oauth?.token_url,
+    configuredRevocationEndpoint: serverConfig.oauth?.revocation_endpoint,
     revocationEndpoint: clientMetadata.revocation_endpoint,
     revocationEndpointAuthMethodsSupported: Array.isArray(
       clientMetadata.revocation_endpoint_auth_methods_supported,
@@ -644,6 +652,10 @@ async function cleanupMCPServerOAuthWithFenceHeld({
       : undefined,
   };
   const oauthHeaders = serverConfig.oauth_headers ?? {};
+  /** A configured client pins its endpoints; a dynamic one found them through the server's URL. */
+  const oauth = storedClientSource === 'configured' ? serverConfig.oauth : undefined;
+  const serverUrl = 'url' in serverConfig ? serverConfig.url : undefined;
+  const revocationTemplate = oauth?.revocation_endpoint ?? oauth?.token_url ?? serverUrl;
   const allowedDomains = appConfig?.mcpSettings?.allowedDomains;
   const allowedAddresses = appConfig?.mcpSettings?.allowedAddresses;
   const revocationFailures: string[] = [];
@@ -655,6 +667,15 @@ async function cleanupMCPServerOAuthWithFenceHeld({
       continue;
     }
     try {
+      assertCredentialHosts({
+        serverName,
+        allowedDomains,
+        definition: {
+          oauth_headers: oauthHeaders,
+          oauth: { client_secret: oauth?.client_secret, revocation_endpoint: revocationTemplate },
+        },
+        destinations: { oauth: { revocation_endpoint: clientMetadata.revocation_endpoint } },
+      });
       await dependencies.oauthHandler.revokeOAuthToken(
         serverName,
         token,

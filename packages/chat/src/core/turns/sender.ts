@@ -1,5 +1,10 @@
 import { getResponseSender, getEphemeralSender, isAgentsEndpoint } from 'librechat-data-provider';
-import type { TModelSpec, TEndpointOption, TEndpointsConfig } from 'librechat-data-provider';
+import type {
+  TModelSpec,
+  TEndpointOption,
+  TEndpointsConfig,
+  LocalizedLocaleInput,
+} from 'librechat-data-provider';
 
 /**
  * The response sender label for an endpoint option, mirroring the server's resolution
@@ -13,6 +18,7 @@ export function resolveSender(
   endpointOption: TEndpointOption,
   endpointsConfig: TEndpointsConfig | undefined,
   modelSpecs: TModelSpec[] | undefined,
+  lang?: LocalizedLocaleInput,
 ): string {
   const { modelDisplayLabel } = endpointsConfig?.[endpointOption.endpoint ?? ''] ?? {};
   if (isAgentsEndpoint(endpointOption.endpoint)) {
@@ -24,6 +30,7 @@ export function resolveSender(
     modelLabel: endpointOption.modelLabel,
     specLabel: modelSpec?.label,
     modelDisplayLabel,
+    lang,
   });
   return sender || getResponseSender({ ...endpointOption, modelDisplayLabel });
 }

@@ -26,6 +26,8 @@ export interface AskAnswerView {
   locked: boolean;
   /** The last answer failed; the question stays answerable. */
   errored: boolean;
+  /** Whether it failed because the user's balance is empty. */
+  exhausted?: boolean;
   canSubmit: boolean;
   toggleChecked: (index: number) => void;
   /** Submits the checked options, folding in any free-form text. */
@@ -102,6 +104,7 @@ function QuestionPanel({
     multiSelect,
     locked,
     errored,
+    exhausted,
     toggleChecked,
     canSubmit,
     submit,
@@ -140,7 +143,7 @@ function QuestionPanel({
   return (
     <div className="absolute bottom-full z-10 mb-2 w-full">
       <div
-        className="popover border-border-light bg-surface-secondary rounded-theme-popover flex max-h-[60vh] flex-col border p-2 shadow-lg [view-transition-name:ask-question]"
+        className="popover border-border-light bg-surface-secondary rounded-theme-popover flex max-h-[60vh] flex-col border p-2 shadow-sm [view-transition-name:ask-question]"
         onKeyDown={(e) => {
           if (isCancelKey(e.nativeEvent) && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -181,7 +184,7 @@ function QuestionPanel({
             className="text-text-warning flex shrink-0 items-center gap-1.5 px-2 pt-1 text-xs"
           >
             <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {localize('com_ui_ask_answer_error')}
+            {localize(exhausted ? 'com_error_token_balance_hidden' : 'com_ui_ask_answer_error')}
           </div>
         )}
         <div className="flex shrink-0 items-center justify-between gap-2 p-2">
@@ -191,12 +194,12 @@ function QuestionPanel({
               : localize('com_ui_ask_type_below')}
           </Button>
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" disabled={locked} onClick={() => skip()}>
+            <Button size="compact" variant="outline-tray" disabled={locked} onClick={() => skip()}>
               {localize('com_ui_skip')}
             </Button>
             {multiSelect && options.length > 0 && (
               <Button
-                size="sm"
+                size="compact"
                 variant="submit"
                 disabled={locked || (!canSubmit && !composerHasText)}
                 onClick={() => submit(composerText)}
@@ -266,7 +269,7 @@ export default function AskPopover({
       <div className="absolute bottom-full z-10 mb-2 w-full">
         {/* The prompt and answers scroll within their own caps; this outer cap keeps the card on
             screen when both are at their limit on a short viewport. */}
-        <div className="popover border-border-light bg-surface-secondary rounded-theme-popover flex max-h-[70vh] flex-col overflow-y-auto border shadow-lg [view-transition-name:ask-question]">
+        <div className="popover border-border-light bg-surface-secondary rounded-theme-popover flex max-h-[70vh] flex-col gap-2 overflow-y-auto border p-2 shadow-sm [view-transition-name:ask-question]">
           {renderQuestions({
             liveAsk,
             questions: liveAsk.questions,

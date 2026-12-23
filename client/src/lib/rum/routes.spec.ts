@@ -5,7 +5,12 @@ describe('normalizeRumPath', () => {
     expect(normalizeRumPath('/c/65a5e0a7d1c2b3a4f5e6d789')).toBe('/c/:conversationId');
     expect(normalizeRumPath('/c/new')).toBe('/c/new');
     expect(normalizeRumPath('/share/65a5e0a7d1c2b3a4f5e6d789')).toBe('/share/:shareId');
-    expect(normalizeRumPath('/assistants/asst_123')).toBe('/assistants/:assistantId');
+  });
+
+  it("keeps the secret of an artifact's public link out of the page and the API path", () => {
+    const linkId = 'Abc_def-0123456789abcdefGHIJKLMN';
+    expect(normalizeRumPath(`/share/artifact/${linkId}`)).toBe('/share/artifact/:linkId');
+    expect(normalizeRumPath(`/api/share/artifact/${linkId}`)).toBe('/api/share/artifact/:linkId');
   });
 
   it('normalizes generic UUID and ObjectId path segments', () => {

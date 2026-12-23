@@ -54,7 +54,7 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
     /** Capture the tenant before entering system context, and execute the bounded
      * query inside it. MongoDB's null match includes absent tenantId fields. */
     const roles = await runAsSystem(async () =>
-      AccessRole.find({ tenantId: { $in: [tenantId, null] } })
+      AccessRole.find({ tenantId: { $in: [tenantId ?? null, null] } })
         .session(session ?? null)
         .read('primary')
         .lean<IAccessRole[]>()
@@ -82,7 +82,7 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
   ): Promise<IAccessRole | null> {
     const AccessRole = mongoose.models.AccessRole as Model<IAccessRole>;
     if (!inTenantScope()) {
-      return await AccessRole.findOne({ accessRoleId })
+      return await AccessRole.findOne({ accessRoleId: accessRoleId.toString() })
         .session(session ?? null)
         .read('primary')
         .lean<IAccessRole>()
@@ -143,9 +143,9 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
   ): Promise<IAccessRole | null> {
     const AccessRole = mongoose.models.AccessRole as Model<IAccessRole>;
     return await AccessRole.findOneAndUpdate(
-      { accessRoleId },
+      { accessRoleId: accessRoleId.toString() },
       { $set: updateData },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IAccessRole>();
   }
 
@@ -156,7 +156,7 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
    */
   async function deleteRole(accessRoleId: string | Types.ObjectId): Promise<DeleteResult> {
     const AccessRole = mongoose.models.AccessRole as Model<IAccessRole>;
-    return await AccessRole.deleteOne({ accessRoleId });
+    return await AccessRole.deleteOne({ accessRoleId: accessRoleId.toString() });
   }
 
   /**
@@ -206,6 +206,48 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
         name: 'com_ui_role_owner',
         description: 'com_ui_role_owner_desc',
         resourceType: ResourceType.CODE_ENVIRONMENT,
+        permBits: RoleBits.OWNER,
+      },
+      {
+        accessRoleId: AccessRoleIds.EVENT_CONNECTION_VIEWER,
+        name: 'com_ui_role_viewer',
+        description: 'com_ui_role_viewer_desc',
+        resourceType: ResourceType.EVENT_CONNECTION,
+        permBits: RoleBits.VIEWER,
+      },
+      {
+        accessRoleId: AccessRoleIds.EVENT_CONNECTION_EDITOR,
+        name: 'com_ui_role_editor',
+        description: 'com_ui_role_editor_desc',
+        resourceType: ResourceType.EVENT_CONNECTION,
+        permBits: RoleBits.EDITOR,
+      },
+      {
+        accessRoleId: AccessRoleIds.EVENT_CONNECTION_OWNER,
+        name: 'com_ui_role_owner',
+        description: 'com_ui_role_owner_desc',
+        resourceType: ResourceType.EVENT_CONNECTION,
+        permBits: RoleBits.OWNER,
+      },
+      {
+        accessRoleId: AccessRoleIds.LISTING_VIEWER,
+        name: 'com_ui_role_viewer',
+        description: 'com_ui_role_viewer_desc',
+        resourceType: ResourceType.LISTING,
+        permBits: RoleBits.VIEWER,
+      },
+      {
+        accessRoleId: AccessRoleIds.LISTING_EDITOR,
+        name: 'com_ui_role_editor',
+        description: 'com_ui_role_editor_desc',
+        resourceType: ResourceType.LISTING,
+        permBits: RoleBits.EDITOR,
+      },
+      {
+        accessRoleId: AccessRoleIds.LISTING_OWNER,
+        name: 'com_ui_role_owner',
+        description: 'com_ui_role_owner_desc',
+        resourceType: ResourceType.LISTING,
         permBits: RoleBits.OWNER,
       },
       {
@@ -293,6 +335,48 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
         permBits: RoleBits.OWNER,
       },
       {
+        accessRoleId: AccessRoleIds.ARTIFACT_VIEWER,
+        name: 'com_ui_role_viewer',
+        description: 'com_ui_role_viewer_desc',
+        resourceType: ResourceType.ARTIFACT,
+        permBits: RoleBits.VIEWER,
+      },
+      {
+        accessRoleId: AccessRoleIds.ARTIFACT_EDITOR,
+        name: 'com_ui_role_editor',
+        description: 'com_ui_role_editor_desc',
+        resourceType: ResourceType.ARTIFACT,
+        permBits: RoleBits.EDITOR,
+      },
+      {
+        accessRoleId: AccessRoleIds.ARTIFACT_OWNER,
+        name: 'com_ui_role_owner',
+        description: 'com_ui_role_owner_desc',
+        resourceType: ResourceType.ARTIFACT,
+        permBits: RoleBits.OWNER,
+      },
+      {
+        accessRoleId: AccessRoleIds.PROJECT_VIEWER,
+        name: 'com_ui_role_viewer',
+        description: 'com_ui_role_viewer_desc',
+        resourceType: ResourceType.PROJECT,
+        permBits: RoleBits.VIEWER,
+      },
+      {
+        accessRoleId: AccessRoleIds.PROJECT_EDITOR,
+        name: 'com_ui_role_editor',
+        description: 'com_ui_role_editor_desc',
+        resourceType: ResourceType.PROJECT,
+        permBits: RoleBits.EDITOR,
+      },
+      {
+        accessRoleId: AccessRoleIds.PROJECT_OWNER,
+        name: 'com_ui_role_owner',
+        description: 'com_ui_role_owner_desc',
+        resourceType: ResourceType.PROJECT,
+        permBits: RoleBits.OWNER,
+      },
+      {
         accessRoleId: AccessRoleIds.SHARED_LINK_VIEWER,
         name: 'com_ui_role_viewer',
         description: 'com_ui_role_viewer_desc',
@@ -314,7 +398,7 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
       const upsertedRole = await AccessRole.findOneAndUpdate(
         { accessRoleId: role.accessRoleId },
         { $setOnInsert: role },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       ).lean<IAccessRole>();
 
       if (upsertedRole) {

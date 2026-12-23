@@ -1,8 +1,13 @@
 import { logger } from '@librechat/data-schemas';
-import { codeEnvironmentAdmissionSchema } from 'librechat-data-provider';
+import {
+  codeEnvironmentAdmissionSchema,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
+} from 'librechat-data-provider';
 import type { WorkspaceToolRequest } from './workspace';
 import type { CodeBridgeFetch } from './bridge';
 import {
+  workspaceErrorKind,
   executeWorkspaceTool,
   WorkspaceToolHttpError,
   resolveAttachedWorkspaceReadFileLines,
@@ -1940,6 +1945,68 @@ describe('executeWorkspaceTool', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  test('sends a detached command unchanged on the synchronous transport', async () => {
+    const request: WorkspaceToolRequest = {
+      protocolVersion: 1,
+      operation: 'execute_command',
+      workspaceId: 'primary',
+      command: 'npm test',
+      timeoutMs: 60_000,
+      detached: true,
+    };
+    const fetchImpl = jest.fn(async (..._args: Parameters<CodeBridgeFetch>) =>
+      Response.json({
+        protocolVersion: 1,
+        operation: 'execute_command',
+        workspaceId: 'primary',
+        exitCode: 0,
+        stdout: 'ready',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+      }),
+    );
+
+    await expect(
+      executeWorkspaceTool({
+        baseURL: 'https://code.example.com/v1',
+        authHeaders: {},
+        request,
+        fetchImpl,
+      }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: 'ready' });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('https://code.example.com/v1/workspace-tools/execute');
+    expect(init?.body).toBe(JSON.stringify(request));
+  });
+
+  test.each<[string, object]>([
+    ['a false flag', { detached: false }],
+    ['a non-boolean flag', { detached: 'true' }],
+    [
+      'an environment action',
+      { detached: true, environmentAction: { name: 'setup', fingerprint: 'c'.repeat(64) } },
+    ],
+  ])('rejects a detached command with %s before dispatch', async (_case, fields) => {
+    const fetchImpl = jest.fn();
+
+    await expect(
+      executeWorkspaceTool({
+        baseURL: 'https://code.example.com/v1',
+        authHeaders: {},
+        request: {
+          protocolVersion: 1,
+          operation: 'execute_command',
+          workspaceId: 'primary',
+          command: 'setup',
+          ...fields,
+        } as WorkspaceToolRequest,
+        fetchImpl,
+      }),
+    ).rejects.toMatchObject({ reason: 'invalid' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   test('accepts a bounded command result from the selected attached worker', async () => {
     const fetchImpl = jest.fn(async () =>
       Response.json({
@@ -2275,6 +2342,50 @@ describe('executeWorkspaceTool', () => {
     ).toBeUndefined();
     expect(new WorkspaceToolHttpError('rejected', 409, 'not json').editConflict).toBeUndefined();
     expect(new WorkspaceToolHttpError('rejected', 503, '{}').editConflict).toBeUndefined();
+  });
+
+  test.each([
+    [422, 'WORKSPACE_INTERRUPTED', WORKSPACE_INTERRUPTED_NOTICE],
+    [409, 'WORKSPACE_INTERRUPTED', 'Workspace tool request rejected (upstreamStatus: 409)'],
+    [422, 'WORKSPACE_QUARANTINED', 'Workspace tool request rejected (upstreamStatus: 422)'],
+  ])('a %i %s body yields only its own host notice', (status, code, message) => {
+    const error = new WorkspaceToolHttpError(
+      'rejected',
+      status,
+      JSON.stringify({ code, error: 'worker text' }),
+    );
+    expect(error.message.startsWith(message)).toBe(true);
+    expect(error.message).not.toContain('worker text');
+  });
+
+  test('uses a redacted quarantine notice and never retries the rejected request', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ code: 'WORKSPACE_QUARANTINED', error: 'private diagnostics' }),
+        {
+          status: 409,
+        },
+      ),
+    );
+    await expect(
+      executeWorkspaceTool({
+        baseURL: 'https://code.example/v1',
+        authHeaders: {},
+        fetchImpl,
+        request: {
+          protocolVersion: 1,
+          operation: 'read_file',
+          workspaceId: 'primary',
+          path: 'a.txt',
+        },
+      }),
+    ).rejects.toMatchObject({
+      message: WORKSPACE_QUARANTINED_NOTICE,
+      upstreamStatus: 409,
+      upstreamCode: 'WORKSPACE_QUARANTINED',
+      upstreamBody: '{"code":"WORKSPACE_QUARANTINED"}',
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   test('names the code of a complete JSON rejection body only', () => {
@@ -2710,5 +2821,47 @@ describe('workspace admission policy and independent budgets', () => {
         queueWaitMs: expect.any(Number),
       }),
     );
+  });
+});
+
+describe('workspaceErrorKind', () => {
+  const rejected = (status: number, body: string) =>
+    new WorkspaceToolHttpError('rejected', status, body);
+
+  it.each([
+    ['a queue timeout', rejected(503, '{"code":"WORKSPACE_QUEUE_TIMEOUT"}')],
+    ['a Code API rate limit', rejected(429, '{"error":"rate_limited"}')],
+    ['a quarantine', rejected(409, '{"code":"WORKSPACE_QUARANTINED"}')],
+    ['an interruption', rejected(422, '{"code":"WORKSPACE_INTERRUPTED"}')],
+    ['an expired assignment', rejected(504, '{"code":"ASSIGNMENT_EXPIRED"}')],
+    ['an invalid worker result', rejected(502, '{"code":"RESULT_INVALID"}')],
+    ['an offline worker', rejected(503, '{"code":"WORKER_OFFLINE"}')],
+    ['a busy worker', rejected(503, '{"code":"WORKER_BUSY"}')],
+    ['a full worker queue', rejected(429, '{"code":"WORKER_QUEUE_FULL"}')],
+    ['a quarantined worker', rejected(409, '{"code":"WORKER_QUARANTINED"}')],
+    ['an unavailable command service', rejected(503, '{"code":"COMMAND_UNAVAILABLE"}')],
+    ['an unavailable write service', rejected(503, '{"code":"WRITE_UNAVAILABLE"}')],
+    ['a server error without a code', rejected(502, 'Bad Gateway')],
+    ['a transport timeout', new WorkspaceToolHttpError('timeout')],
+    ['a transport failure', new WorkspaceToolHttpError('failed')],
+    ['an invalid response', new WorkspaceToolHttpError('invalid')],
+    ['an exhausted budget', new WorkspaceToolHttpError('insufficient_time')],
+    ['a lost generation lease', new WorkspaceToolHttpError('generation_lease_unavailable')],
+  ])('marks %s as an environment failure', (_case, error) => {
+    expect(workspaceErrorKind(error)).toBe('environment');
+  });
+
+  it.each([
+    ['a refused request', rejected(422, '{"code":"INVALID_REQUEST"}')],
+    ['an invalid path', rejected(422, '{"code":"INVALID_PATH"}')],
+    ['a missing path', rejected(422, '{"code":"NOT_FOUND"}')],
+    ['an edit conflict', rejected(409, '{"code":"EDIT_CONFLICT"}')],
+    ['an existing file', rejected(409, '{"code":"FILE_EXISTS"}')],
+    ['a command timeout', rejected(504, '{"code":"COMMAND_TIMEOUT"}')],
+    ['a disabled write', rejected(403, '{"code":"WRITE_DISABLED"}')],
+    ['a client error without a code', rejected(400, 'Bad Request')],
+    ['another error', new Error('Workspace tool request rejected')],
+  ])('leaves %s unmarked', (_case, error) => {
+    expect(workspaceErrorKind(error)).toBeUndefined();
   });
 });

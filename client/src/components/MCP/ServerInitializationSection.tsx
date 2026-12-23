@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { RefreshCw, Trash2 } from 'lucide-react';
-import { Button, Spinner } from '@librechat/client';
+import { Button, Spinner, TooltipAnchor } from '@librechat/client';
 import { useLocalize, useMCPServerManager } from '~/hooks';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
-import { openInNewTab } from '~/utils';
+import { getMCPControlState } from './mcpServerUtils';
+import Revoke from '~/components/MCP/Revoke';
 
 interface ServerInitializationSectionProps {
   sidePanel?: boolean;
@@ -33,6 +34,7 @@ export default function ServerInitializationSection({
     availableMCPServers,
     availableMCPServersMap,
     connectionStatus,
+    connectionViews,
     revokeOAuthForServer,
   } = useMCPServerManager({
     conversationId,
@@ -43,7 +45,8 @@ export default function ServerInitializationSection({
   useMCPRefresh({ enabled: availableMCPServers.length > 0 });
 
   const serverStatus = connectionStatus?.[serverName];
-  const isConnected = serverStatus?.connectionState === 'connected';
+  const view = connectionViews?.[serverName];
+  const isConnected = getMCPControlState(serverStatus, view) === 'connected';
   const hasPendingOAuth =
     requiresOAuth &&
     serverStatus?.requiresOAuth === true &&
@@ -51,6 +54,17 @@ export default function ServerInitializationSection({
   const canCancel = isCancellable(serverName) || hasPendingOAuth;
   const isServerInitializing = isInitializing(serverName);
   const serverOAuthUrl = getOAuthUrl(serverName);
+  const displayName = availableMCPServersMap?.[serverName]?.title?.trim() || serverName;
+  const oauthHost = useMemo(() => {
+    if (!serverOAuthUrl) {
+      return '';
+    }
+    try {
+      return new URL(serverOAuthUrl).hostname;
+    } catch {
+      return '';
+    }
+  }, [serverOAuthUrl]);
 
   const requestScoped =
     serverStatus?.requestScoped === true ||
@@ -94,13 +108,28 @@ export default function ServerInitializationSection({
             onClick={() => cancelOAuthFlow(serverName)}
             disabled={!canCancel}
             variant="outline"
-            title={!canCancel ? 'disabled' : undefined}
           >
             {localize('com_ui_cancel')}
           </Button>
-          <Button variant="submit" onClick={() => openInNewTab(serverOAuthUrl)} className="flex-1">
-            {localize('com_ui_continue_oauth')}
-          </Button>
+          <TooltipAnchor
+            description={oauthHost}
+            side="top"
+            enabled={Boolean(oauthHost && oauthHost !== displayName)}
+            render={
+              <Button
+                asChild
+                variant="submit"
+                className="h-auto min-h-10 min-w-0 flex-1 text-center whitespace-normal"
+              >
+                {/* A real anchor navigates with genuine user activation everywhere; a scripted
+                   click() carries no user activation in WebKit and reaches Electron shells as a
+                   window-open request nothing may handle. See #18252. */}
+                <a href={serverOAuthUrl} target="_blank" rel="noopener noreferrer">
+                  {localize('com_ui_sign_in_to_domain', { 0: displayName })}
+                </a>
+              </Button>
+            }
+          />
         </div>
       </>
     );
@@ -116,7 +145,7 @@ export default function ServerInitializationSection({
   } else if (isReinit) {
     buttonText = localize('com_ui_reinitialize');
   } else if (requiresOAuth) {
-    buttonText = localize('com_ui_authenticate');
+    buttonText = localize('com_ui_sign_in_to_domain', { 0: displayName });
   } else {
     buttonText = localize('com_ui_mcp_initialize');
   }
@@ -130,15 +159,16 @@ export default function ServerInitializationSection({
   return (
     <div className="flex items-center gap-2">
       {shouldShowRevoke && (
-        <Button
-          size="sm"
-          variant="destructive-soft"
-          onClick={() => revokeOAuthForServer?.(serverName)}
-          aria-label={localize('com_ui_revoke')}
+        <Revoke
+          serverName={serverName}
+          kind="oauth"
+          onConfirm={() => revokeOAuthForServer?.(serverName)}
         >
-          <Trash2 className="h-4 w-4" />
-          {localize('com_ui_revoke')}
-        </Button>
+          <Button size="sm" variant="destructive-soft" aria-label={localize('com_ui_revoke')}>
+            <Trash2 className="size-theme-icon" />
+            {localize('com_ui_revoke')}
+          </Button>
+        </Revoke>
       )}
       {(shouldShowReinit || shouldShowInit) && (
         <Button
@@ -146,7 +176,11 @@ export default function ServerInitializationSection({
           onClick={() => initializeServer(serverName, false)}
           disabled={isServerInitializing}
           size={sidePanel ? 'sm' : 'default'}
-          className="flex-1"
+          className={
+            sidePanel
+              ? 'h-auto min-h-8 min-w-0 flex-1 text-center whitespace-normal'
+              : 'h-auto min-h-10 min-w-0 flex-1 text-center whitespace-normal'
+          }
         >
           {icon}
           {buttonText}

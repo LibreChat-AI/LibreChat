@@ -3,6 +3,7 @@ import {
   setAtPath,
   unsetAtPath,
   foldConfigMergeKey,
+  isBaseConfigPrincipal,
   resolveConfigLayers,
   mergeConfigOverridesWithSource,
 } from '@librechat/data-schemas';
@@ -14,27 +15,94 @@ import type {
   ConfigLayersResolution,
 } from '@librechat/data-schemas';
 import type { TCustomConfig } from 'librechat-data-provider';
+import type { RefusedReference } from './destinations';
 import type { EnvReferencePolicy } from './allowlist';
 import type { SecretRebinding } from './rebinding';
 import {
+  getPlatformSections,
   withoutSecretBindings,
   createSecretRebindingGuard,
   withoutStoredSecretBindings,
 } from './rebinding';
 import { getSecretPreviewKey, resolveRuntimeConfigSecrets } from '~/admin/secrets';
+import { withPairedReferences, ENV_DESTINATION_NOT_ALLOWED } from './destinations';
 import { neutralizeEnvReferences } from './allowlist';
 import { expandCustomEndpoint } from './params';
 
 export interface OverrideMergeOptions {
   /** Which `${NAME}` references values from override layers may resolve. */
   envPolicy: EnvReferencePolicy;
+  /** Tenant settings after the Base profile, before any principal-specific layers. */
+  onBaseInterface?: (settings: AppConfig['interfaceConfig']) => void;
   /** Told about each inherited secret a layer drops for sending it somewhere new. */
   onRebinding?: (rebinding: SecretRebinding) => void;
+  /** Told about each `${NAME}` reference whose entry is not used (`withPairedReferences`). */
+  onRefused?: (refused: RefusedReference) => void;
   /**
-   * Whether the Azure groups, Vertex AI and the Azure Assistants endpoint are derived again from
+   * Whether the Azure groups and Vertex AI are derived again from
    * what the layers write (`CONFIG_REDERIVE_ENDPOINTS`); without it those overrides stay inert.
    */
   rederiveEndpoints?: boolean;
+}
+
+/** `layer` with only the sections platform admins saved in `written`, its document as stored. */
+function pickPlatformSections(
+  layer: ConfigOverrideLayer,
+  written: ConfigOverrideLayer,
+): ConfigOverrideLayer[] {
+  const sections = getPlatformSections(written);
+  if (sections.size === 0) {
+    return [];
+  }
+  return [
+    {
+      ...layer,
+      overrides: Object.fromEntries(
+        Object.entries(layer.overrides ?? {}).filter(([section]) => sections.has(section)),
+      ),
+      tombstones: (layer.tombstones ?? []).filter((path) =>
+        sections.has(String(path).split('.')[0]),
+      ),
+    },
+  ];
+}
+
+/** The merged config without the entries that send a `${NAME}` where it is not paired. */
+function checkReferences(
+  base: AppConfig,
+  merged: AppConfig,
+  layers: readonly ConfigOverrideLayer[],
+  written: readonly ConfigOverrideLayer[],
+  options: Pick<OverrideMergeOptions, 'onRefused' | 'rederiveEndpoints'>,
+): AppConfig {
+  let open: Set<string> | undefined;
+  return withPairedReferences(base, merged, {
+    onRefused: options.onRefused,
+    isApproved(section) {
+      open ??= new Set(
+        written.flatMap((layer) => {
+          const approved = getPlatformSections(layer);
+          const paths = [...Object.keys(layer.overrides ?? {}), ...(layer.tombstones ?? [])];
+          return paths
+            .map((path) => String(path).split('.')[0])
+            .filter((key) => !approved.has(key));
+        }),
+      );
+      return !open.has(section);
+    },
+    getApproved() {
+      const approved = layers.flatMap((layer, index) =>
+        pickPlatformSections(layer, written[index]),
+      );
+      return approved.length === 0
+        ? null
+        : mergeConfigOverridesWithSource(base, approved, {
+            expandCustomEndpoint,
+            rederiveEndpoints: options.rederiveEndpoints,
+            afterLayer: createSecretRebindingGuard(),
+          }).appConfig;
+    },
+  });
 }
 
 /**
@@ -51,10 +119,17 @@ export function mergeOverrideLayersWithSource(
     return overrides === layer.overrides ? layer : { ...layer, overrides };
   });
   const { onRebinding, rederiveEndpoints } = options;
+  const guard = createSecretRebindingGuard(onRebinding);
   const { appConfig, raw } = mergeConfigOverridesWithSource(baseConfig, neutralized, {
     expandCustomEndpoint,
     rederiveEndpoints,
-    afterLayer: createSecretRebindingGuard(onRebinding),
+    afterLayer(step) {
+      const result = guard(step);
+      if (options.onBaseInterface && isBaseConfigPrincipal(step.layer)) {
+        options.onBaseInterface(result.interfaceConfig);
+      }
+      return result;
+    },
     onWebSearchKeyUnbound: ({ layer, apiKey }) =>
       onRebinding?.({
         layer,
@@ -63,7 +138,8 @@ export function mergeOverrideLayersWithSource(
         path: `webSearch.${apiKey}`,
       }),
   });
-  return { appConfig: withoutSecretBindings(appConfig), raw };
+  const merged = withoutSecretBindings(appConfig);
+  return { appConfig: checkReferences(baseConfig, merged, neutralized, layers, options), raw };
 }
 
 /**
@@ -71,11 +147,10 @@ export function mergeOverrideLayersWithSource(
  * admin-written values: each layer's disallowed `${NAME}` references resolve to nothing before it
  * merges, and a secret sent anywhere but the destination it was entered for is dropped
  * (`createSecretRebindingGuard`; web search keys by the merge's own rule, whose drops are
- * reported the same way). What startup derives from librechat.yaml is derived again for the
+ * reported the same way), and an entry that sends a `${NAME}` to an address it is not paired with
+ * is left unavailable (`withPairedReferences`). What startup derives from librechat.yaml is derived again for the
  * parts the layers write: custom endpoint parameters (`expandCustomEndpoint`), the agents memory
- * capability, and with `rederiveEndpoints` the Azure groups, Vertex AI and the Azure Assistants
- * endpoint. The
- * destination fingerprints stored beside secrets are read by the guard and left out of the
+ * capability, and with `rederiveEndpoints` the Azure groups and Vertex AI. The destination fingerprints stored beside secrets are read by the guard and left out of the
  * result (`withoutSecretBindings`). Secrets stay as stored, so the result may be cached as is.
  */
 export function mergeOverrideLayers(
@@ -155,7 +230,7 @@ function findEntryIndex(list: unknown, field: string, matches: (key: string) => 
  * folds; in the served config an MCP server is under `mcpConfig`; in the YAML-shaped result an
  * Azure `groupMap` group the merge resolved from `groups` is that group's entry.
  */
-function locateRebinding(
+export function locateRebinding(
   tree: unknown,
   segments: readonly string[],
   shape: 'served' | 'resolved',
@@ -283,13 +358,13 @@ export function resolveOverrideLayers(
       onRebinding?.({ layer, kind: 'secret', segments, path: segments.join('.') });
     },
   });
-  const merged = withoutSecretBindings(result.merged);
+  const bound = withoutSecretBindings(result.merged);
   let resolved = unboundKeys.reduce(
     (tree, segments) => withoutDroppedPreview(tree, segments),
     result.resolved,
   );
   for (const rebinding of rebindings) {
-    resolved = replayRebinding(resolved, merged, rebinding);
+    resolved = replayRebinding(resolved, bound, rebinding);
     const key = principalKey(rebinding.layer);
     extra.set(key, [
       ...(extra.get(key) ?? []),
@@ -300,6 +375,26 @@ export function resolveOverrideLayers(
       },
     ]);
   }
+  const merged = checkReferences(baseConfig, bound, neutralized, layers, {
+    rederiveEndpoints,
+    onRefused(refused) {
+      options.onRefused?.(refused);
+      /** The last layer that holds the reference is the one whose value the merge kept. */
+      const holder = [...layers].reverse().find(({ overrides }) => {
+        const segments = locateRebinding(overrides, refused.segments, 'resolved');
+        return segments != null && getAtPath(overrides, segments) !== undefined;
+      });
+      if (holder) {
+        const { segments } = refused;
+        const ignored: AdminConfigLayerIgnored = {
+          path: segments.join('.'),
+          segments,
+          reason: ENV_DESTINATION_NOT_ALLOWED,
+        };
+        extra.set(principalKey(holder), [...(extra.get(principalKey(holder)) ?? []), ignored]);
+      }
+    },
+  });
   return {
     merged,
     raw: result.raw,

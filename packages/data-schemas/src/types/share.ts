@@ -1,3 +1,4 @@
+import type { ArtifactVersionRef } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type { IMessage } from './message';
 
@@ -35,13 +36,22 @@ export interface SharedFileSnapshot {
 }
 
 export interface ISharedLink {
+  __v?: number;
   _id?: Types.ObjectId;
   conversationId: string;
   title?: string;
+  spec?: string;
   user?: string;
   messages?: Types.ObjectId[];
   shareId?: string;
   targetMessageId?: string;
+  fixedMessageSet?: boolean;
+  playgroundFence?: number;
+  playgroundSnapshot?: {
+    operation: string;
+    parents: { messageId: string; parentMessageId: string }[];
+  };
+  publicParents?: { messageId: string; parentMessageId: string }[];
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -56,6 +66,23 @@ export interface ISharedLink {
   snapshotFiles?: boolean;
   /** Per-share file snapshot referenced by the share-scoped file routes. */
   fileSnapshots?: SharedFileSnapshot[];
+  /**
+   * The artifact versions that were shared with the chat. Absent when the choice was not made. Each
+   * use asks again whether the person who made the link may share the artifact.
+   */
+  artifacts?: ArtifactVersionRef[];
+  /** The key the link was created for, cleared once it no longer holds it; never selected. */
+  claim?: string;
+  /**
+   * The chat project the chat is shared with, see `methods/projectChats.ts`. Such a row is no link:
+   * it has an `author` and no `user`, nobody is granted anything on it, and its `shareId` is a
+   * random value that no answer contains.
+   */
+  projectId?: string;
+  /** Whose chat it is, on rows with a `projectId`. */
+  author?: string;
+  /** The chat left the project only because its author lost access, so it stays shared. */
+  detached?: boolean;
 }
 
 export interface ShareServiceError extends Error {
@@ -85,6 +112,7 @@ export type SharedMessage = Pick<
   | 'iconURL'
   | 'isCreatedByUser'
   | 'isUserSubmitted'
+  | 'playgroundOrigin'
   | 'userSubmittedPaths'
   | 'userSubmittedMessageFieldPaths'
   | 'createdAt'
@@ -152,6 +180,8 @@ export interface GetShareLinkResult {
   shareId: string | null;
   targetMessageId?: string;
   snapshotFiles?: boolean;
+  /** Whether artifacts were to be shared with the chat. */
+  includeArtifacts?: boolean;
   success: boolean;
 }
 

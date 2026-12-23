@@ -1,6 +1,14 @@
 import { ComponentTypes } from 'librechat-data-provider';
 import type { SettingDefinition } from 'librechat-data-provider';
-import { countModified, groupParameters, hasControl, isModified, isWideParameter } from '../groups';
+import {
+  cellSpan,
+  isModified,
+  hasControl,
+  countModified,
+  packParameters,
+  groupParameters,
+  isWideParameter,
+} from '../groups';
 
 const setting = (key: string, over: Partial<SettingDefinition> = {}): SettingDefinition =>
   ({ key, type: 'number', component: 'slider', ...over }) as SettingDefinition;
@@ -199,5 +207,171 @@ describe('isWideParameter', () => {
     expect(
       isWideParameter(setting('promptCacheTtl', { type: 'string', component: 'combobox' })),
     ).toBe(false);
+  });
+});
+
+describe('packParameters', () => {
+  const slider = (key: string) => setting(key);
+  const toggle = (key: string) => setting(key, { type: 'boolean', component: 'switch' });
+  const number = (key: string) => setting(key, { type: 'number', component: 'input' });
+  const shape = (rows: ReturnType<typeof packParameters>) =>
+    rows.map((row) =>
+      row.segments.map(
+        (segment) =>
+          `${segment.section.id}${segment.lead ? '' : '+'}:${segment.cells
+            .map((cell) => cell.settings.map((s) => s.key).join('&'))
+            .join(',')}`,
+      ),
+    );
+
+  /** The set an OpenAI-compatible endpoint hands over: two full sections, one a
+   *  parameter too long for a row, and two short ones. */
+  const openAILike = groupParameters([
+    slider('temperature'),
+    slider('top_p'),
+    slider('frequency_penalty'),
+    slider('presence_penalty'),
+    number('maxContextTokens'),
+    number('max_tokens'),
+    number('fileTokenLimit'),
+    setting('stop', { type: 'array', component: 'tags' }),
+    slider('reasoning_effort'),
+    slider('reasoning_summary'),
+    slider('reasoning_mode'),
+    slider('reasoning_context'),
+    slider('verbosity'),
+    toggle('resendFiles'),
+    slider('imageDetail'),
+    toggle('web_search'),
+    toggle('useResponsesApi'),
+    toggle('disableStreaming'),
+  ]);
+
+  /** Three to a section, which never fills a row of four. */
+  const anthropicLike = groupParameters([
+    slider('temperature'),
+    slider('topP'),
+    slider('topK'),
+    number('maxContextTokens'),
+    number('maxOutputTokens'),
+    number('fileTokenLimit'),
+    toggle('thinking'),
+    number('thinkingBudget'),
+    slider('effort'),
+    slider('thinkingDisplay'),
+    toggle('resendFiles'),
+    toggle('promptCache'),
+    setting('promptCacheTtl', { type: 'string', component: 'dropdown' }),
+    toggle('web_search'),
+  ]);
+
+  it('leaves no slot empty when the sections add up to whole rows', () => {
+    const rows = packParameters(openAILike, 4);
+
+    expect(rows.map((row) => row.units)).toEqual([4, 4, 4, 4]);
+    expect(shape(rows).at(-1)).toEqual([
+      'reasoning+:verbosity',
+      'context:imageDetail,resendFiles&web_search',
+      'advanced:useResponsesApi&disableStreaming',
+    ]);
+  });
+
+  /** A switch is one line, so two are as tall as a field and take one slot between
+   *  them. They follow the fields so the pairs form whatever order they arrive in. */
+  it('gives two switches one slot, after the fields of their section', () => {
+    const [row] = packParameters(
+      groupParameters([toggle('resendFiles'), slider('imageDetail'), toggle('web_search')]),
+      4,
+    );
+
+    expect(row.segments[0].cells.map((cell) => [cell.kind, cell.settings.length])).toEqual([
+      ['field', 1],
+      ['switches', 2],
+    ]);
+  });
+
+  it('starts a section on its own row when it will not fit beside the last one', () => {
+    const rows = packParameters(anthropicLike, 4);
+
+    expect(rows.map((row) => row.units)).toEqual([3, 3, 4, 3]);
+    expect(rows.every((row) => row.segments.length === 1 && row.segments[0].lead)).toBe(true);
+  });
+
+  /** Tab order is the order of the document, so packing may share rows but never
+   *  reorder what it was given beyond putting each section's switches last. */
+  it('keeps the sections and their parameters in order', () => {
+    const keys = packParameters(openAILike, 4).flatMap((row) =>
+      row.segments.flatMap((segment) =>
+        segment.cells.flatMap((cell) => cell.settings.map((s) => s.key)),
+      ),
+    );
+
+    expect(keys).toEqual([
+      'temperature',
+      'top_p',
+      'frequency_penalty',
+      'presence_penalty',
+      'maxContextTokens',
+      'max_tokens',
+      'fileTokenLimit',
+      'stop',
+      'reasoning_effort',
+      'reasoning_summary',
+      'reasoning_mode',
+      'reasoning_context',
+      'verbosity',
+      'imageDetail',
+      'resendFiles',
+      'web_search',
+      'useResponsesApi',
+      'disableStreaming',
+    ]);
+  });
+
+  it('names a section once, on the row it begins', () => {
+    const leads = packParameters(openAILike, 2).flatMap((row) =>
+      row.segments.filter((segment) => segment.lead).map((segment) => segment.section.id),
+    );
+
+    expect(leads).toEqual(['sampling', 'limits', 'reasoning', 'context', 'advanced']);
+  });
+
+  it('gives free text two columns and a list of tags one', () => {
+    const [row] = packParameters(
+      groupParameters([
+        setting('modelLabel', { type: 'string', component: 'input' }),
+        setting('promptPrefix', { type: 'string', component: 'textarea' }),
+      ]),
+      4,
+    );
+    const [limits] = packParameters(
+      groupParameters([setting('stop', { type: 'array', component: 'tags' })]),
+      4,
+    );
+
+    expect(row.segments[0].cells.map((cell) => cell.units)).toEqual([2, 2]);
+    expect(limits.segments[0].cells.map((cell) => cell.units)).toEqual([1]);
+  });
+
+  it('puts one slot on each row of a single column', () => {
+    const rows = packParameters(anthropicLike, 1);
+
+    expect(rows.every((row) => row.units === 1)).toBe(true);
+    expect(rows).toHaveLength(13);
+  });
+});
+
+describe('cellSpan', () => {
+  it('divides a row of four by what it holds, down to halves', () => {
+    expect(cellSpan(4, 4)).toBe(3);
+    expect(cellSpan(3, 4)).toBe(4);
+    expect(cellSpan(2, 4)).toBe(6);
+    expect(cellSpan(1, 4)).toBe(6);
+  });
+
+  it('lets a lone column take the row where rows hold two or one', () => {
+    expect(cellSpan(2, 2)).toBe(6);
+    expect(cellSpan(1, 2)).toBe(12);
+    expect(cellSpan(1, 1)).toBe(12);
   });
 });

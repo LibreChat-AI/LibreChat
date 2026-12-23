@@ -155,16 +155,8 @@ describe('LangfuseConnection', () => {
     expect(screen.getByText('com_ui_langfuse_status_not_configured')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_cancel' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_save' })).toHaveClass('bg-surface-submit');
-    expect(screen.getByTestId('langfuse-connection-status')).toHaveTextContent(
-      'com_ui_langfuse_status_not_configured',
-    );
     expect(screen.queryByText('com_ui_langfuse_description')).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'com_ui_langfuse_enable' }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'com_ui_langfuse_disable' }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' })).toBeDisabled();
     expect(mockTest).not.toHaveBeenCalled();
   });
 
@@ -182,15 +174,6 @@ describe('LangfuseConnection', () => {
     expect(screen.getByTestId('langfuse-connection-loading')).toBeVisible();
     expect(screen.getByText('com_ui_loading')).toBeInTheDocument();
     expect(screen.queryByText('com_ui_langfuse_status_not_configured')).not.toBeInTheDocument();
-  });
-
-  it('opens the connection explanation when the help button is clicked', async () => {
-    render(<LangfuseConnection />);
-
-    expect(screen.queryByText('com_ui_langfuse_description')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_langfuse_beta_info' }));
-
-    expect(await screen.findByText('com_ui_langfuse_beta_info')).toBeVisible();
   });
 
   it('renders a retryable error when the stored connection cannot be loaded', async () => {
@@ -271,12 +254,12 @@ describe('LangfuseConnection', () => {
 
     expect(screen.getByTestId('langfuse-destination')).toHaveTextContent(destinationLabels.us);
     expect(screen.queryByLabelText('com_ui_langfuse_public_key')).not.toBeInTheDocument();
-    expect(screen.getByText('pk-lf-...515f')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('pk-lf-...515f')).toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_langfuse_secret_key')).not.toBeInTheDocument();
-    expect(screen.getByText('sk-lf-...515f')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('sk-lf-...515f')).toBeInTheDocument();
     expect(screen.queryByText('com_ui_save')).not.toBeInTheDocument();
     expect(screen.getByTestId('langfuse-destination')).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'com_ui_langfuse_disable' })).toBeEnabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' })).toBeEnabled();
     await waitFor(() => expect(mockTest).toHaveBeenCalledTimes(1));
     expect(mockTest.mock.calls[0][0]).toEqual({
       destination: 'us',
@@ -303,11 +286,8 @@ describe('LangfuseConnection', () => {
     render(<LangfuseConnection />);
 
     await waitFor(() =>
-      expect(screen.getByText('com_ui_langfuse_test_invalid_credentials')).toBeInTheDocument(),
+      expect(screen.getByText('com_ui_langfuse_status_failed')).toBeInTheDocument(),
     );
-    expect(
-      screen.getByText('com_ui_langfuse_test_invalid_credentials').closest('div'),
-    ).toHaveAttribute('title', 'com_ui_langfuse_status_failed_hover');
   });
 
   it('saves the typed secret key without a duplicate preflight test', async () => {
@@ -332,7 +312,11 @@ describe('LangfuseConnection', () => {
     });
   });
 
-  it('shows the display secret key immediately after saving a new connection', async () => {
+  it('checks the saved connection and keeps its masked secret when verification fails', async () => {
+    let finish: ((result: { success: boolean }) => void) | undefined;
+    mockTest.mockImplementation((_payload, options) => {
+      finish = options.onSuccess;
+    });
     mockUpdate.mockImplementation((_payload, options) => {
       options?.onSuccess?.({
         configured: true,
@@ -358,9 +342,17 @@ describe('LangfuseConnection', () => {
 
     await userEvent.click(screen.getByText('com_ui_save'));
 
-    expect(mockTest).not.toHaveBeenCalled();
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('com_ui_langfuse_status_checking');
+    expect(mockTest).toHaveBeenCalledWith(
+      { destination: 'us', publicKey: 'pk-lf-1' },
+      expect.anything(),
+    );
+    act(() => finish?.({ success: false }));
+    expect(status).toHaveTextContent('com_ui_langfuse_status_failed');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_langfuse_secret_key')).not.toBeInTheDocument();
-    expect(screen.getByText('sk-lf-...cret')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('sk-lf-...cret')).toBeInTheDocument();
   });
 
   it('requires secret re-entry before saving a destination change', async () => {
@@ -386,7 +378,7 @@ describe('LangfuseConnection', () => {
     expect(mockTest).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/com_ui_langfuse_secret_key/)).toBeVisible();
     expect(screen.getByText('com_ui_langfuse_status_not_verified')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_save')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText(/com_ui_langfuse_secret_key/), {
       target: { value: 'sk-lf-replacement' },
@@ -427,13 +419,11 @@ describe('LangfuseConnection', () => {
 
     expect(screen.queryByRole('button', { name: 'com_ui_cancel' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeVisible();
-    expect(
-      screen.queryByRole('button', { name: 'com_ui_langfuse_disable' }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' })).toBeDisabled();
     expect(screen.getByLabelText('com_ui_langfuse_public_key')).toHaveValue('pk-lf-1');
     expect(screen.getByLabelText('com_ui_langfuse_public_key')).toHaveFocus();
     expect(
-      screen.queryByLabelText(/com_ui_langfuse_secret_key/, { selector: 'input' }),
+      screen.queryByLabelText(/com_ui_langfuse_secret_key/, { selector: 'input[type=password]' }),
     ).not.toBeInTheDocument();
 
     await userEvent.click(
@@ -508,7 +498,7 @@ describe('LangfuseConnection', () => {
 
     expect(mockTest).not.toHaveBeenCalled();
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('com_ui_langfuse_save_error')).toBeVisible();
+    expect(screen.getByText('com_ui_langfuse_status_failed')).toBeVisible();
   });
 
   it('replaces a connected status with a failure when an edited public key is rejected', async () => {
@@ -551,7 +541,7 @@ describe('LangfuseConnection', () => {
       }),
       expect.any(Object),
     );
-    expect(screen.getByText('com_ui_langfuse_save_error')).toBeVisible();
+    expect(screen.getByText('com_ui_langfuse_status_failed')).toBeVisible();
   });
 
   it('saves immediately without testing when disabling a configured connection', async () => {
@@ -580,7 +570,7 @@ describe('LangfuseConnection', () => {
       });
     });
 
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_langfuse_disable' }));
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' }));
 
     expect(mockTest).not.toHaveBeenCalled();
     expect(mockUpdate).toHaveBeenCalledTimes(1);
@@ -590,7 +580,7 @@ describe('LangfuseConnection', () => {
       publicKey: 'pk-lf-1',
     });
     expect(screen.queryByText('com_ui_save')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'com_ui_langfuse_enable' })).toBeEnabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' })).not.toBeChecked();
   });
 
   it('allows disabling a connection whose saved destination was removed', async () => {
@@ -610,10 +600,10 @@ describe('LangfuseConnection', () => {
     expect(screen.getByTestId('langfuse-destination')).toHaveTextContent(
       'removed-destination - com_ui_langfuse_destination_unavailable',
     );
-    expect(screen.getByText('com_ui_langfuse_destination_removed')).toBeVisible();
+    expect(screen.getByText('com_ui_langfuse_status_failed')).toBeVisible();
     expect(mockTest).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_langfuse_disable' }));
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' }));
 
     expect(mockUpdate).toHaveBeenCalledWith(
       {
@@ -651,7 +641,7 @@ describe('LangfuseConnection', () => {
     await waitFor(() => expect(mockTest).toHaveBeenCalledTimes(1));
     mockTest.mockClear();
 
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_langfuse_enable' }));
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' }));
 
     expect(mockTest).not.toHaveBeenCalled();
     expect(mockUpdate).toHaveBeenCalledWith(
@@ -659,13 +649,15 @@ describe('LangfuseConnection', () => {
       expect.any(Object),
     );
     expect(screen.queryByText('com_ui_save')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'com_ui_langfuse_disable' })).toBeEnabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' })).toBeEnabled();
   });
 
   it('hides the Langfuse prompts switch when prompt sync is not available', () => {
     render(<LangfuseConnection />);
 
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('switch', { name: 'com_ui_langfuse_prompt_sync' }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'com_ui_langfuse_prompt_sync_open' }),
     ).not.toBeInTheDocument();
@@ -687,7 +679,7 @@ describe('LangfuseConnection', () => {
 
     render(<LangfuseConnection />);
 
-    expect(screen.getByRole('switch')).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_prompt_sync' })).toBeInTheDocument();
     expect(screen.getByText('com_ui_langfuse_prompt_sync')).toBeInTheDocument();
   });
 
@@ -744,7 +736,7 @@ describe('LangfuseConnection', () => {
     });
 
     render(<LangfuseConnection />);
-    await userEvent.click(screen.getByRole('switch'));
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_prompt_sync' }));
 
     expect(mockUpdatePromptSync).toHaveBeenCalledWith({ enabled: true }, expect.any(Object));
   });
@@ -776,7 +768,7 @@ describe('LangfuseConnection', () => {
       target: { value: 'pk-lf-unsaved' },
     });
 
-    await userEvent.click(screen.getByRole('switch'));
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_prompt_sync' }));
 
     expect(mockUpdatePromptSync).toHaveBeenCalledWith({ enabled: true }, expect.any(Object));
     expect(screen.getByLabelText('com_ui_langfuse_public_key')).toHaveValue('pk-lf-unsaved');
@@ -816,7 +808,7 @@ describe('LangfuseConnection', () => {
       });
     });
     mockPromptsDialog.mockClear();
-    await userEvent.click(screen.getByRole('switch'));
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_prompt_sync' }));
 
     // Unmounted entirely — not merely passed `open={false}` — so its submitted
     // list/get state (and any in-flight query) is gone rather than just hidden.
@@ -834,7 +826,7 @@ describe('LangfuseConnection', () => {
         promptSync: { available: true, enabled: true },
       });
     });
-    await userEvent.click(screen.getByRole('switch'));
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_prompt_sync' }));
 
     expect(mockPromptsDialog).toHaveBeenLastCalledWith(expect.objectContaining({ open: false }));
   });
@@ -856,7 +848,7 @@ describe('LangfuseConnection', () => {
 
     render(<LangfuseConnection />);
 
-    expect(screen.getByRole('switch')).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_prompt_sync' })).toBeDisabled();
   });
 
   it('disables the Save control while the prompt-sync mutation is in flight', async () => {
@@ -895,7 +887,7 @@ describe('LangfuseConnection', () => {
 
     render(<LangfuseConnection />);
 
-    expect(screen.getByRole('button', { name: 'com_ui_langfuse_enable' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' })).toBeDisabled();
   });
 
   function withPromptSyncEnabled() {
@@ -1043,7 +1035,7 @@ describe('LangfuseConnection', () => {
     expect(
       screen.queryByRole('button', { name: 'com_ui_langfuse_prompt_sync_run' }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('switch')).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_langfuse_prompt_sync' })).toBeDisabled();
   });
 
   it('disables the Save button and the destination and key inputs while a sync is in flight', async () => {
@@ -1142,10 +1134,10 @@ describe('prompt-only Langfuse settings', () => {
     expect(screen.queryByTestId('langfuse-destination')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_langfuse_public_key')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_langfuse_secret_key')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('langfuse-connection-status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: 'com_ui_langfuse_disable' }),
+      screen.queryByRole('switch', { name: 'com_ui_langfuse_tracing' }),
     ).not.toBeInTheDocument();
     expect(mockTest).not.toHaveBeenCalled();
 

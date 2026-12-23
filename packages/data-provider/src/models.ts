@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import type { LocalizedString, TModelSpecPreset } from './schemas';
 import type { AgentSubagentsConfig } from './types/agents';
-import type { TModelSpecPreset } from './schemas';
 import type { TEphemeralAgent } from './types';
 import {
   EModelEndpoint,
@@ -8,6 +8,7 @@ import {
   eModelEndpointSchema,
   AuthType,
   authTypeSchema,
+  localizedStringSchema,
 } from './schemas';
 import { getMaxSubagents } from './limits';
 
@@ -15,12 +16,12 @@ type ModelSpecSubagentsConfig = Omit<AgentSubagentsConfig, 'graphs'>;
 
 export type TModelSpec = {
   name: string;
-  label: string;
+  label: LocalizedString;
   preset: TModelSpecPreset;
   order?: number;
   default?: boolean;
   softDefault?: boolean;
-  description?: string;
+  description?: LocalizedString;
   /**
    * Optional group name for organizing specs in the UI selector.
    * - If it matches an endpoint name (e.g., "openAI", "groq"), the spec appears nested under that endpoint
@@ -48,6 +49,8 @@ export type TModelSpec = {
    * Defaults to true (listed).
    */
   showInMenu?: boolean;
+  /** Offer this preset as a handoff target, independently of model-menu visibility. */
+  handoff?: boolean;
   iconURL?: string | EModelEndpoint; // Allow using project-included icons
   authType?: AuthType;
   /** Hide the chat input tool badge row while this model spec is active. */
@@ -56,6 +59,12 @@ export type TModelSpec = {
   fileSearch?: boolean;
   executeCode?: boolean;
   memory?: boolean;
+  /**
+   * Whether this spec's model reads images. `false` gives the spec's agent a short text note in
+   * place of each image; it outranks the `vision` of the model's entry and of its endpoint, and
+   * yields only to the agent's own "Text-only model" switch.
+   */
+  vision?: boolean;
   /** Equip the spec's ephemeral agent with the `ask_user_question` HITL tool. */
   askUserQuestion?: boolean;
   /**
@@ -200,12 +209,12 @@ export function materializeModelSpecEndpoints<
 
 export const tModelSpecSchema = z.object({
   name: z.string(),
-  label: z.string(),
+  label: localizedStringSchema,
   preset: tModelSpecPresetSchema,
   order: z.number().optional(),
   default: z.boolean().optional(),
   softDefault: z.boolean().optional(),
-  description: z.string().optional(),
+  description: localizedStringSchema.optional(),
   group: z.string().optional(),
   groupIcon: z.union([z.string(), eModelEndpointSchema]).optional(),
   showIconInMenu: z.boolean().optional(),
@@ -213,6 +222,7 @@ export const tModelSpecSchema = z.object({
   showOnLanding: z.boolean().optional(),
   conversation_starters: z.array(z.string()).optional(),
   showInMenu: z.boolean().optional(),
+  handoff: z.boolean().optional(),
   iconURL: z.union([z.string(), eModelEndpointSchema]).optional(),
   authType: authTypeSchema.optional(),
   hideBadgeRow: z.boolean().optional(),
@@ -220,6 +230,7 @@ export const tModelSpecSchema = z.object({
   fileSearch: z.boolean().optional(),
   executeCode: z.boolean().optional(),
   memory: z.boolean().optional(),
+  vision: z.boolean().optional(),
   askUserQuestion: z.boolean().optional(),
   runInBackground: z.union([z.boolean(), z.array(z.string())]).optional(),
   describeIntent: z.union([z.boolean(), z.array(z.string())]).optional(),
@@ -315,6 +326,25 @@ export function specOverridesUserToggle(
   return specField != null && modelSpec[specField] != null;
 }
 
+const NO_WITHHELD_TOGGLES: ReadonlySet<keyof TEphemeralAgent> = new Set();
+
+/**
+ * The toggles a spec holds authority over, by `specOverridesUserToggle`'s rule.
+ * Empty for a spec that withholds toggles but configures none of them.
+ */
+export function getWithheldToggles(
+  modelSpec: TModelSpec | null | undefined,
+): ReadonlySet<keyof TEphemeralAgent> {
+  if (!specWithholdsUserToggles(modelSpec)) {
+    return NO_WITHHELD_TOGGLES;
+  }
+  return new Set(
+    SPEC_CAPABILITY_FIELDS.filter(([, specField]) => modelSpec[specField] != null).map(
+      ([toggleField]) => toggleField,
+    ),
+  );
+}
+
 /**
  * Drops the request's toggle for one capability when the spec holds authority
  * over it. For the sites that resolve a single field rather than a whole
@@ -345,16 +375,13 @@ export function resolveSpecUserToggles(
   if (!specWithholdsUserToggles(modelSpec)) {
     return userToggles;
   }
-  const preserved: Record<string, unknown> = {};
-  let preservedCount = 0;
-  for (const key of Object.keys(userToggles)) {
-    if (specOverridesUserToggle(modelSpec, key as keyof TEphemeralAgent)) {
-      continue;
-    }
-    preserved[key] = (userToggles as Record<string, unknown>)[key];
-    preservedCount++;
-  }
-  return preservedCount > 0 ? (preserved as TEphemeralAgent) : undefined;
+  /** `Object.fromEntries` defines own data properties, so a request key named
+   *  `__proto__` stays a plain field instead of reaching the prototype setter and
+   *  reintroducing a suppressed toggle through inheritance. */
+  const preserved = Object.entries(userToggles).filter(
+    ([key]) => !specOverridesUserToggle(modelSpec, key as keyof TEphemeralAgent),
+  );
+  return preserved.length > 0 ? (Object.fromEntries(preserved) as TEphemeralAgent) : undefined;
 }
 
 /**

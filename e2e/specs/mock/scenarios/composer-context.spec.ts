@@ -69,7 +69,7 @@ test.describe('composer context', () => {
     await expect(dialog).toBeHidden();
     await expect(activeChip).toContainText('Memory');
 
-    await activeChip.getByRole('button', { name: 'Remove Memory', exact: true }).click();
+    await activeChip.getByRole('button', { name: 'Memory', exact: true }).click();
     await expect(activeChip).toBeHidden();
 
     await palette.click();

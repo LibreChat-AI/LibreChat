@@ -1,9 +1,10 @@
 import { useRef, useEffect } from 'react';
 import { useStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
-import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import { useLocalize, useToastContext } from '@librechat/client';
 import { launchedConversationFamily } from '@librechat/chat/react';
+import { QueryKeys, isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { ChatTurnsParams, TurnServices } from '@librechat/chat/react';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import {
@@ -12,9 +13,11 @@ import {
   markPasteSubmitted,
   bindComposerLaunch,
   getRouteChatProjectId,
+  isTemporaryConversation,
 } from '~/utils';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
+import { activePlayground } from '~/components/Chat/Playground/state';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
 import useSetFilesToDelete from '~/hooks/Files/useSetFilesToDelete';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
@@ -31,11 +34,29 @@ export default function useTurnServices({
   conversation,
 }: Pick<ChatTurnsParams, 'index' | 'conversation'>): TurnServices {
   const navigate = useNavigate();
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
   const queryClient = useQueryClient();
   const discardFiles = useDiscardPastedFiles(index, conversation?.conversationId);
   const setFilesToDelete = useSetFilesToDelete();
   const agentsMap = useAgentsMapContext();
-  const { isTemporary, config, auth, getEphemeralAgent, addedConversation } = useChatSettings();
+  const settings = useChatSettings();
+  const { config, auth, getEphemeralAgent } = settings;
+  /**
+   * The conversation main chat is being compared with rides along with main chat's turns, from
+   * either of its panes. A conversation in any other pane is on its own: that comparison's
+   * readiness, workspace and approvals have no say in what it can send.
+   */
+  const ridesMainChat = index === 0 || index === 1;
+  const addedConversation = ridesMainChat ? settings.addedConversation : null;
+  /**
+   * Whether main chat's turns are temporary is the page's setting, which the route keeps in step
+   * with the conversation on screen. A conversation in any other pane is not that conversation,
+   * so its turns are temporary when it is, or when the deployment makes every chat so.
+   */
+  const isTemporary = ridesMainChat
+    ? settings.isTemporary
+    : isTemporaryConversation(conversation) || isForcedTemporaryRetention(config.retentionMode);
   const { getExpiry } = useUserKey(conversation?.endpoint ?? '');
   const getConversation = useGetConversation(index);
   const codeWorkspaceState = useCodeWorkspace(conversation, addedConversation);
@@ -79,6 +100,8 @@ export default function useTurnServices({
     getUserKey: getExpiry,
     getRouteProjectId: getRouteChatProjectId,
     canSubmit: (submitted) => {
+      const active = store.get(activePlayground);
+      if (active && active === submitted?.conversationId) return false;
       const { config, addedConversation } = readiness.current;
       return (
         config.loaded !== false &&
@@ -96,6 +119,8 @@ export default function useTurnServices({
       navigate(path);
     },
     cancelUploads,
+    notifyPasteTooLarge: () =>
+      showToast({ message: localize('com_ui_pasted_text_exceeds_send_limit'), status: 'warning' }),
     discardFiles,
     releaseFiles: (fileIds) => markPasteSubmitted(...fileIds),
     clearFilesToDelete: () => setFilesToDelete({}),

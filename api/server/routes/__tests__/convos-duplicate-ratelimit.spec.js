@@ -3,10 +3,12 @@ const request = require('supertest');
 
 const MOCKS = '../__test-utils__/convos-route-mocks';
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
+jest.mock('~/server/services/Integrations', () => ({ service: null }));
 
 jest.mock('@librechat/agents', () => require(MOCKS).agents());
 jest.mock('@librechat/api', () =>
   require(MOCKS).api({
+    ...jest.requireActual('../../../../packages/api/src/middleware/resourceLimiters.ts'),
     limiterCache: jest.fn(() => undefined),
     createContentFilter: jest.fn(() => (req, res, next) => next()),
     inspectContent: jest.fn(() => null),
@@ -42,15 +44,20 @@ jest.mock('~/server/middleware', () => {
 });
 
 jest.mock('~/server/services/Config', () => require(MOCKS).appConfig());
+jest.mock('../imports', () => ({
+  status: jest.fn(),
+  upload: jest.fn(),
+  inspect: jest.fn(),
+  update: jest.fn(),
+}));
 jest.mock('~/server/utils/import/fork', () => require(MOCKS).forkUtils());
 jest.mock('~/server/utils/import', () => require(MOCKS).importUtils());
 jest.mock('~/server/routes/files/multer', () => require(MOCKS).multerSetup());
 jest.mock('multer', () => require(MOCKS).multerLib());
-jest.mock('~/server/services/Endpoints/azureAssistants', () => require(MOCKS).assistantEndpoint());
-jest.mock('~/server/services/Endpoints/assistants', () => require(MOCKS).assistantEndpoint());
 jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () =>
   require(MOCKS).subagentThreadStore(),
 );
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
 jest.mock('~/server/services/Endpoints/agents/backgroundCompletion', () => ({
   pendingBackgroundToolCompletions: { list: jest.fn() },
 }));

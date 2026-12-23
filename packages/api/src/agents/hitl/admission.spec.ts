@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { Constants } from 'librechat-data-provider';
 import { createToolPolicyHook } from '@librechat/agents';
 import type { AgentToolOptions } from 'librechat-data-provider';
@@ -8,11 +9,13 @@ import type { ToolApprovalHook } from './hooks';
 import {
   agentRunUsesCheckpointer,
   canAgentGraphPause,
+  resolveScheduledPause,
   copyToolApprovalAdmissionMetadata,
 } from './admission';
 import { buildToolClassification, aliasMCPToolOptions } from '~/tools/classification';
 import { MAX_TOOL_OPTION_ENTRIES, MAX_TOOL_OPTION_KEY_BYTES } from '../options';
 import { loadToolDefinitions } from '~/tools/definitions';
+import { registerMCPSignInTools } from '~/mcp/signin';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { agentUpdateSchema } from '../validation';
@@ -57,6 +60,41 @@ describe('canAgentGraphPause', () => {
         agents: [agent],
       }),
     ).toBe(true);
+  });
+
+  describe('with an MCP sign-in tool', () => {
+    const agent = (attended: boolean) => ({
+      tools: [],
+      ...registerMCPSignInTools({
+        signIns: [
+          {
+            serverName: 'Notes',
+            ...(attended && {
+              attended: {
+                signIn: async () => 'signed_in' as const,
+                reload: async () => ({ toolDefinitions: [], toolRegistry: new Map() }),
+              },
+            }),
+          },
+        ],
+        toolDefinitions: [],
+        toolRegistry: undefined,
+        selected: ['write_mcp_Notes'],
+      }),
+    });
+
+    test.each([
+      ['a tool the sign-in can bring is reviewed', ['write_mcp_Notes'], true, true],
+      ['nobody can sign in', ['*'], false, false],
+      ['only the sign-in tool matches', ['sign_in_mcp_Notes'], true, false],
+    ])('answers when %s', (_label, ask, attended, expected) => {
+      expect(
+        canAgentGraphPause({
+          policy: { enabled: true, mode: 'bypass', ask },
+          agents: [agent(attended)],
+        }),
+      ).toBe(expected);
+    });
   });
 
   test('fails closed for an unresolved lazy tool surface that could pause', () => {
@@ -1332,9 +1370,10 @@ test('nonliteral case-variant hook matchers remain conservative only on eligible
       resolvedProgrammaticHooks: [hook],
     }),
   ).toBe(false);
+  // An invalid matcher fails closed and guards every tool, so it can pause eligible calls.
   expect(
     canAgentGraphPause({ policy, agents, resolvedProgrammaticHooks: [{ ...hook, matcher: '[' }] }),
-  ).toBe(false);
+  ).toBe(true);
   expect(
     canAgentGraphPause({
       policy,
@@ -1681,5 +1720,80 @@ describe('bounded approval admission', () => {
         resolvedProgrammaticHooks: [{ hook: askHook, toolNames: [name] }],
       }),
     ).toThrow('safety work limit');
+  });
+});
+
+describe('resolveScheduledPause', () => {
+  const saver = jest.fn(async () => ({}));
+  let warn: jest.SpyInstance;
+  beforeEach(() => {
+    saver.mockClear();
+    warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+  });
+  afterEach(() => warn.mockRestore());
+
+  it('keeps the wiring of a run that is not scheduled, whatever the deployment has', async () => {
+    await expect(
+      resolveScheduledPause({
+        scheduled: false,
+        canPause: true,
+        sharedStore: false,
+        getCheckpointer: async () => null,
+      }),
+    ).resolves.toEqual({ capable: true, prunes: true });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the wiring of a scheduled run that cannot pause, without asking for a checkpointer', async () => {
+    await expect(
+      resolveScheduledPause({
+        scheduled: true,
+        canPause: false,
+        sharedStore: false,
+        getCheckpointer: saver,
+      }),
+    ).resolves.toEqual({ capable: true, prunes: true });
+    expect(saver).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('starts a scheduled run that could pause without the wiring where there is no shared store, and says so', async () => {
+    await expect(
+      resolveScheduledPause({
+        scheduled: true,
+        canPause: true,
+        sharedStore: false,
+        getCheckpointer: saver,
+        conversationId: 'run-1',
+      }),
+    ).resolves.toEqual({ capable: false, prunes: true, missing: 'shared_store' });
+    expect(saver).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('run-1');
+    expect(warn.mock.calls[0][0]).toContain('shared_store');
+  });
+
+  it('starts it without the wiring where there is no durable checkpointer, and prunes nothing', async () => {
+    await expect(
+      resolveScheduledPause({
+        scheduled: true,
+        canPause: true,
+        sharedStore: true,
+        getCheckpointer: async () => null,
+      }),
+    ).resolves.toEqual({ capable: false, prunes: false, missing: 'durable_checkpointer' });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the wiring where the deployment can hold the pause', async () => {
+    await expect(
+      resolveScheduledPause({
+        scheduled: true,
+        canPause: true,
+        sharedStore: true,
+        getCheckpointer: saver,
+      }),
+    ).resolves.toEqual({ capable: true, prunes: true });
+    expect(warn).not.toHaveBeenCalled();
   });
 });

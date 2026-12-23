@@ -66,4 +66,44 @@ describe('Badge', () => {
     expect(badge).toHaveClass('text-text-primary');
     expect(badge).not.toHaveClass('hover:text-badge-label');
   });
+
+  it('applies a single uncompounded press scale without box-shadow transitions and honors reduced motion', () => {
+    const { rerender } = render(<Badge label="Tools" isAvailable={true} />);
+    const badge = screen.getByRole('button', { name: 'Tools' });
+
+    expect(badge).toHaveClass(
+      'transition-[scale,color,background-color]',
+      'motion-safe:active:scale-[0.97]',
+      'motion-reduce:transition-none',
+      'focus-visible:ring-2',
+    );
+    expect(badge).not.toHaveClass('active:scale-95', 'transition-shadow');
+
+    // Disabled badge must not scale or draw active inset shadow on press
+    rerender(<Badge id="1" label="Tools" isAvailable={true} isInChat />);
+    const locked = screen.getByRole('button', { name: 'Tools' });
+    expect(locked).not.toHaveClass('motion-safe:active:scale-[0.97]', 'active:shadow-inner');
+
+    // Dragging badge applies static elevation role and reduced-motion-safe lift without inline style
+    rerender(<Badge label="Tools" isAvailable={true} isDragging />);
+    const dragging = screen.getByRole('button', { name: 'Tools' });
+    expect(dragging).toHaveClass('shadow-(--theme-elevation-drag)', 'motion-safe:scale-110');
+    expect(dragging).not.toHaveClass('motion-safe:active:scale-[0.97]');
+    expect(dragging.style.boxShadow).toBe('');
+  });
+
+  it('uses CSS reduced-motion-safe entrance on the editing action button', () => {
+    const { container } = render(<Badge label="Tools" isAvailable={true} isEditing />);
+    const removeButton = screen.getByRole('button', { name: 'Remove Tools' });
+
+    expect(container.firstElementChild?.className).not.toContain('active:scale-[0.97]');
+    expect(removeButton).toHaveClass(
+      'motion-safe:animate-in',
+      'motion-safe:fade-in-0',
+      'motion-safe:zoom-in-95',
+      'motion-reduce:animate-none',
+      'motion-reduce:transition-none',
+      'focus-visible:ring-2',
+    );
+  });
 });

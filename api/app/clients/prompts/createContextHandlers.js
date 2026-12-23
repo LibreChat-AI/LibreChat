@@ -1,10 +1,12 @@
 const axios = require('axios');
 const {
   isEnabled,
-  generateShortLivedToken,
+  generateRagToken,
   logAxiosError,
   createRagContextHandlers,
 } = require('@librechat/api');
+const { getResourcePermissionsMap } = require('~/server/services/PermissionService');
+const { getAgents } = require('~/models');
 
 function createContextHandlers(req, userMessageContent) {
   return createRagContextHandlers({
@@ -14,8 +16,10 @@ function createContextHandlers(req, userMessageContent) {
     fullContextSetting: process.env.RAG_USE_FULL_CONTEXT,
     httpClient: axios,
     isEnabled,
-    generateShortLivedToken,
+    generateToken: generateRagToken,
     logAxiosError,
+    getAgents,
+    getResourcePermissionsMap,
   });
 }
 

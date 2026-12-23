@@ -4,6 +4,7 @@
     "noEmit": false,
     "declaration": true,
     "emitDeclarationOnly": true,
+    "rootDir": "./src",
     "declarationDir": "./dist/types",
     "outDir": "./dist/types"
   },

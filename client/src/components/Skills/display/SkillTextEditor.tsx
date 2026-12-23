@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { Button, Textarea, useToastContext } from '@librechat/client';
+import { Button, Textarea, LiveStatus, useToastContext } from '@librechat/client';
 import type { TSkillFileContentResponse } from 'librechat-data-provider';
 import { useUploadSkillFileMutation } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -74,7 +74,7 @@ export default function SkillTextEditor({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex min-h-0 flex-1 font-mono">
         <Textarea
           value={content}
@@ -82,6 +82,8 @@ export default function SkillTextEditor({
           onKeyDown={(event) => {
             if ((event.ctrlKey || event.metaKey) && event.key === 's') {
               event.preventDefault();
+              /* This file saves on its own; the page's Save is for the skill. */
+              event.stopPropagation();
               save();
             }
           }}
@@ -114,6 +116,7 @@ export default function SkillTextEditor({
         >
           {upload.isLoading ? localize('com_ui_saving') : localize('com_ui_save')}
         </Button>
+        <LiveStatus message={upload.isLoading ? localize('com_ui_saving') : ''} />
       </div>
     </div>
   );

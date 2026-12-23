@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { A2AQuestions } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { MessagePartsHost } from '../../../../react/host';
 import { emptyToolCallChrome, MessagePartsHostProvider } from '../../../../react/host';
@@ -10,28 +11,6 @@ import { FailedRevealContext } from '../../reveal';
 import AskUserQuestionCall from '../Call';
 
 beforeAll(initEnglish);
-
-const translations: Record<string, string> = {
-  com_ui_asked: 'Asked',
-  com_ui_asking: 'Asking',
-  com_ui_question_failed: "Question wasn't shown",
-  com_ui_question_failed_description:
-    "The agent couldn't show this question and may retry automatically.",
-  com_ui_question_unanswered: 'No answer was given',
-  com_ui_you_answered: 'You answered:',
-  com_ui_asked_n_questions: 'Asked {{0}} questions',
-  com_ui_asking_n_questions: 'Asking {{0}} questions',
-};
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string, values?: Record<string, string>) => {
-    const template = translations[key] ?? key;
-    return values == null
-      ? template
-      : template.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => values[name] ?? '');
-  },
-}));
 
 const createHost = (autoExpand: boolean): MessagePartsHost => ({
   useMessage: () => ({ messageId: 'msg-1', isSubmitting: false, isLatestMessage: true }),
@@ -57,6 +36,8 @@ const createHost = (autoExpand: boolean): MessagePartsHost => ({
   useFileMap: () => undefined,
   useToast: () => jest.fn(),
   useSandboxStarting: () => false,
+  usePtcTrace: () => ({ entries: [], dropped: 0 }),
+  useLoadedSkill: () => undefined,
   useToolArtifactClaim: () => [null, jest.fn()],
   useSteerEscalating: () => false,
   usePaneConversationId: () => null,
@@ -68,6 +49,25 @@ const createHost = (autoExpand: boolean): MessagePartsHost => ({
 /** Settled records mount collapsed, exactly like every other tool card. */
 const renderCall = (ui: React.ReactElement, autoExpand = false) =>
   render(<MessagePartsHostProvider host={createHost(autoExpand)}>{ui}</MessagePartsHostProvider>);
+
+describe('the record of a remote agent\u2019s question', () => {
+  it('has our words in the language of the user', () => {
+    const item = {
+      id: A2AQuestions.SIGN_IN,
+      header: 'raw',
+      question: 'travel.example.com',
+      options: [{ label: 'raw', value: 'done' }],
+    };
+    const output = JSON.stringify({ answers: { [item.id]: 'done' } });
+    renderCall(
+      <AskUserQuestionCall args={{ questions: [item] }} output={output} toolCallId="a2a" />,
+      true,
+    );
+    expect(screen.getByText('The agent needs you to sign in somewhere else')).toBeInTheDocument();
+    expect(screen.getByText("I've done it")).toBeInTheDocument();
+    expect(screen.queryByText('raw')).not.toBeInTheDocument();
+  });
+});
 
 describe('AskUserQuestionCall', () => {
   const args = JSON.stringify({
@@ -147,7 +147,7 @@ describe('AskUserQuestionCall', () => {
 
     const header = screen.getByRole('button');
     expect(header.querySelector('.fold-glyph svg')).toHaveClass('text-text-warning');
-    expect(header).toHaveTextContent('com_ui_tool_failed');
+    expect(header).toHaveTextContent('· failed');
     expect(header.querySelector('.shimmer')).toBeNull();
     expect(screen.queryByTestId('stream-elapsed')).toBeNull();
   });

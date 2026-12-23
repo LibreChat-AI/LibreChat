@@ -1,14 +1,13 @@
-import { createContext, useContext, ReactNode, Context } from 'react';
+import { createContext, useContext, useMemo, ReactNode, Context } from 'react';
 import { JSX } from 'react/jsx-runtime';
-import type { TShowToast } from '~/common';
 import useToast from '~/hooks/useToast';
 
 type ToastContextType = {
-  showToast: ({ message, severity, showIcon, duration }: TShowToast) => void;
+  showToast: ReturnType<typeof useToast>['showToast'];
 };
 
 export const ToastContext: Context<ToastContextType> = createContext<ToastContextType>({
-  showToast: () => ({}),
+  showToast: () => undefined,
 });
 
 export function useToastContext(): ToastContextType {
@@ -17,6 +16,7 @@ export function useToastContext(): ToastContextType {
 
 export default function ToastProvider({ children }: { children: ReactNode }): JSX.Element {
   const { showToast } = useToast();
+  const value = useMemo(() => ({ showToast }), [showToast]);
 
-  return <ToastContext.Provider value={{ showToast }}>{children}</ToastContext.Provider>;
+  return <ToastContext.Provider value={value}>{children}</ToastContext.Provider>;
 }

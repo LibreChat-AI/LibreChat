@@ -1,5 +1,4 @@
 import { Agent } from 'undici';
-import { logger } from '@librechat/data-schemas';
 import { AnthropicClientOptions } from '@librechat/agents';
 import {
   THINKING_BINDING_BETA,
@@ -20,6 +19,7 @@ import type { Dispatcher } from 'undici';
 import type {
   AnthropicLLMConfigResult,
   AnthropicConfigOptions,
+  AnthropicVertexCredentials,
   AnthropicCredentials,
 } from '~/types/anthropic';
 import {
@@ -30,14 +30,12 @@ import {
   configureReasoning,
   getClaudeHeaders,
 } from './helpers';
-import {
-  createAnthropicVertexClient,
-  isAnthropicVertexCredentials,
-  getVertexDeploymentName,
-} from './vertex';
+import { createAnthropicVertexClient, getVertexDeploymentName } from './vertex';
+import { filterUnshadowedHeaders, mergeHeaders } from '~/utils/headers';
+import { createAnthropicBearerClientFactory } from './bearer';
+import { getStoredTransport } from '~/endpoints/address';
 import { createSSRFSafeUndiciConnect } from '~/auth';
 import { getProxyDispatcher } from '~/utils/proxy';
-import { mergeHeaders } from '~/utils/headers';
 
 const WEB_SEARCH_BETA = 'web-search-2025-03-05';
 
@@ -71,28 +69,6 @@ function mergeFetchOptions(
     ...currentOptions,
     ...options,
   } as NonNullable<AnthropicClientOptions['clientOptions']>['fetchOptions'];
-}
-
-/**
- * Parses credentials from string or object format
- * - If a valid JSON string is passed, it parses and returns the object
- * - If a plain API key string is passed, it wraps it in an AnthropicCredentials object
- * - If an object is passed, it returns it directly
- * - If undefined, returns an empty object
- */
-function parseCredentials(
-  credentials: string | AnthropicCredentials | undefined,
-): AnthropicCredentials {
-  if (typeof credentials === 'string') {
-    try {
-      return JSON.parse(credentials);
-    } catch {
-      // If not valid JSON, treat as a plain API key
-      logger.debug('[Anthropic] Credentials not JSON, treating as API key');
-      return { [AuthKeys.ANTHROPIC_API_KEY]: credentials };
-    }
-  }
-  return credentials && typeof credentials === 'object' ? credentials : {};
 }
 
 /** Known Anthropic parameters that map directly to the client config */
@@ -134,7 +110,7 @@ function applyDefaultParams(target: Record<string, unknown>, defaults: Record<st
  * @returns Configuration options for creating an Anthropic LLM instance, with null and undefined values removed.
  */
 function getLLMConfig(
-  credentials: string | AnthropicCredentials | undefined,
+  credentials: string | AnthropicCredentials | AnthropicVertexCredentials | undefined,
   options: AnthropicConfigOptions = {},
 ): AnthropicLLMConfigResult {
   /**
@@ -215,10 +191,22 @@ function getLLMConfig(
     },
   };
 
-  const creds = parseCredentials(credentials);
-  const apiKey = creds[AuthKeys.ANTHROPIC_API_KEY] ?? null;
+  const vertex =
+    credentials != null &&
+    typeof credentials === 'object' &&
+    AuthKeys.GOOGLE_SERVICE_KEY in credentials
+      ? credentials
+      : undefined;
+  let apiKey: string | null = null;
+  if (typeof credentials === 'string') {
+    apiKey = credentials;
+  } else if (!vertex && credentials && AuthKeys.ANTHROPIC_API_KEY in credentials) {
+    apiKey = credentials[AuthKeys.ANTHROPIC_API_KEY] ?? null;
+  }
 
-  if (isAnthropicVertexCredentials(creds)) {
+  const isBearerAuth = !vertex && options.bearerAuth === true;
+
+  if (vertex) {
     // Vertex AI configuration - use custom client with optional YAML config
     // Map the visible model name to the actual deployment name for Vertex AI
     const deploymentName = getVertexDeploymentName(
@@ -231,10 +219,14 @@ function getLLMConfig(
     requestOptions.model = deploymentName;
 
     requestOptions.createClient = () =>
-      createAnthropicVertexClient(creds, requestOptions.clientOptions, options.vertexOptions);
+      createAnthropicVertexClient(vertex, requestOptions.clientOptions, options.vertexOptions);
   } else if (apiKey) {
-    // Direct API configuration
-    requestOptions.apiKey = apiKey;
+    if (isBearerAuth) {
+      requestOptions.createClient = createAnthropicBearerClientFactory(apiKey);
+    } else {
+      // Direct API configuration
+      requestOptions.apiKey = apiKey;
+    }
   } else {
     throw new Error(
       'Invalid credentials provided. Please provide either a valid Anthropic API key or service account credentials for Vertex AI.',
@@ -307,7 +299,10 @@ function getLLMConfig(
   const shouldProtectUserBaseURL =
     options.baseURLIsUserProvided === true && !!options.reverseProxyUrl;
   const proxyDispatcher = getProxyDispatcher(options.proxy);
-  if (proxyDispatcher && !shouldProtectUserBaseURL && requestOptions.clientOptions) {
+  const { storedEndpoint } = options;
+  const storedURL =
+    storedEndpoint != null && !shouldProtectUserBaseURL ? options.reverseProxyUrl : undefined;
+  if (proxyDispatcher && !shouldProtectUserBaseURL && !storedURL && requestOptions.clientOptions) {
     mergeFetchOptions(requestOptions.clientOptions, {
       dispatcher: proxyDispatcher,
     });
@@ -383,6 +378,10 @@ function getLLMConfig(
         return;
       }
 
+      if (param === 'createClient' && isBearerAuth) {
+        return;
+      }
+
       if (param in requestOptions) {
         delete requestOptions[param as keyof AnthropicClientOptions];
       }
@@ -416,6 +415,11 @@ function getLLMConfig(
   ) {
     delete requestOptions.thinking.block_binding;
   }
+  /** The SDK binds thinking blocks by default, which would add `thinking`,
+   * `block_binding` and the beta header back after an administrator dropped them. */
+  if (shouldDropClientOptions || options.dropParams?.includes('thinking')) {
+    requestOptions.dropMismatchedThinkingBlocks = false;
+  }
   if (shouldDropClientOptions && requestsThinkingDisplayUpdates(requestOptions.thinking)) {
     (requestOptions.thinking as { display?: string }).display = ThinkingDisplay.summarized;
   }
@@ -434,7 +438,7 @@ function getLLMConfig(
       name: 'web_search',
     });
 
-    if (isAnthropicVertexCredentials(creds) && !shouldDropClientOptions) {
+    if (vertex && !shouldDropClientOptions) {
       if (!requestOptions.clientOptions) {
         requestOptions.clientOptions = {};
       }
@@ -450,29 +454,41 @@ function getLLMConfig(
     if (!requestOptions.clientOptions) {
       requestOptions.clientOptions = {};
     }
-    requestOptions.clientOptions.defaultHeaders = appendAnthropicBetaHeader(
-      requestOptions.clientOptions.defaultHeaders as Record<string, string> | undefined,
-      bindsThinkingBlocks(resolvedModel) ? THINKING_BINDING_BETA : FINE_GRAINED_TOOL_STREAMING_BETA,
-    );
-    if (requestsThinkingDisplayUpdates(requestOptions.thinking)) {
-      requestOptions.clientOptions.defaultHeaders = appendAnthropicBetaHeader(
-        requestOptions.clientOptions.defaultHeaders as Record<string, string> | undefined,
-        THINKING_DISPLAY_UPDATES_BETA,
-      );
+    /** Without the first, every model holds back the arguments of a tool until they are complete. */
+    const betas = [FINE_GRAINED_TOOL_STREAMING_BETA];
+    if (bindsThinkingBlocks(resolvedModel)) {
+      betas.push(THINKING_BINDING_BETA);
     }
+    if (requestsThinkingDisplayUpdates(requestOptions.thinking)) {
+      betas.push(THINKING_DISPLAY_UPDATES_BETA);
+    }
+    requestOptions.clientOptions.defaultHeaders = betas.reduce(
+      appendAnthropicBetaHeader,
+      requestOptions.clientOptions.defaultHeaders as Record<string, string> | undefined,
+    );
+  }
+
+  if (isBearerAuth) {
+    delete requestOptions.apiKey;
   }
 
   /**
    * Attach admin-configured custom headers (e.g. AI-gateway metadata) beneath
    * the provider-managed headers above, so beta/protocol headers always win.
    * Placeholders are kept intact here and resolved at request time.
+   * When Bearer auth is enabled, exclude colliding `Authorization` and
+   * `x-api-key` headers so the selected Bearer token stays authoritative and
+   * `x-api-key` is never sent.
    */
-  if (options.headers && Object.keys(options.headers).length > 0 && !shouldDropClientOptions) {
+  const configuredHeaders = isBearerAuth
+    ? filterUnshadowedHeaders({ Authorization: '', 'x-api-key': '' }, options.headers)
+    : options.headers;
+  if (configuredHeaders && Object.keys(configuredHeaders).length > 0 && !shouldDropClientOptions) {
     if (!requestOptions.clientOptions) {
       requestOptions.clientOptions = {};
     }
     requestOptions.clientOptions.defaultHeaders = mergeHeaders(
-      options.headers,
+      configuredHeaders,
       requestOptions.clientOptions.defaultHeaders as Record<string, string> | undefined,
     );
   }
@@ -490,6 +506,19 @@ function getLLMConfig(
       }),
       redirect: 'error',
     });
+  }
+
+  if (storedEndpoint != null && storedURL) {
+    requestOptions.clientOptions ??= {};
+    const { fetch, fetchOptions } = getStoredTransport({
+      endpoint: storedEndpoint,
+      url: requestOptions.anthropicApiUrl ?? storedURL,
+      allowedAddresses: options.allowedAddresses,
+    });
+    if (fetch) {
+      requestOptions.clientOptions.fetch = fetch;
+    }
+    mergeFetchOptions(requestOptions.clientOptions, fetchOptions);
   }
 
   return {

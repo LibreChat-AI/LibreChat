@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { isUserEditableSkillSource } from 'librechat-data-provider';
 import { logger, validateRelativePath } from '@librechat/data-schemas';
 import type { UpsertSkillFileInput } from '@librechat/data-schemas';
 import type { TSkillFile, TSkill } from 'librechat-data-provider';
@@ -90,7 +91,7 @@ export function createSkillUploadHandler(
       if (!skill) {
         return res.status(404).json({ error: 'Skill not found' });
       }
-      if ((skill.source ?? 'inline') !== 'inline') {
+      if (!isUserEditableSkillSource(skill.source)) {
         return res.status(403).json({ error: 'Externally managed skill files are read-only' });
       }
       if (

@@ -101,20 +101,15 @@ const DetailDialog = ({
   actionsDisabled?: boolean;
 }) => {
   const [open, setOpen] = React.useState(true);
-  /* Stands in for the grid card the dialog morphs out of: the copy the words
-     are measured against lives there, not in the dialog. */
-  const cardDescription = React.useRef<HTMLParagraphElement>(null);
   return (
     <OGDialog open={open} onOpenChange={setOpen}>
       <OGDialogTrigger asChild>
         <button type="button">{mockOpenerLabel}</button>
       </OGDialogTrigger>
-      {morph != null && <p ref={cardDescription}>{agent.description}</p>}
       {open && (
         <AgentDetailContent
           agent={agent}
           morph={morph}
-          descriptionSource={morph == null ? undefined : () => cardDescription.current}
           actionsUnavailable={actionsUnavailable}
           actionsDisabled={actionsDisabled}
         />
@@ -234,73 +229,101 @@ describe('AgentDetailContent', () => {
     expect(link.closest('p')).not.toBeInTheDocument();
   });
 
-  it('renders the morphed copy word by word without reading it twice', () => {
+  it('renders plain description as one semantic paragraph without per-word layers', () => {
     const description = 'Compare sources quickly.';
     renderDetail({ ...baseAgent, description }, '/app', 'open');
     const dialog = within(screen.getByRole('dialog'));
 
-    /* Assistive technology gets the description once, as one string ... */
     const copies = dialog.getAllByText(description);
     expect(copies).toHaveLength(1);
-    /* ... while the animation gets a node per word, hidden from it. */
-    const words = copies[0].parentElement?.querySelectorAll('[aria-hidden="true"] > span');
-    expect(Array.from(words ?? [], (word) => word.textContent)).toEqual([
-      'Compare',
-      'sources',
-      'quickly.',
-    ]);
+    expect(copies[0].tagName).toBe('P');
+    expect(copies[0].querySelectorAll('[aria-hidden="true"] > span')).toHaveLength(0);
+    expect(
+      dialog.getByRole('heading', { name: 'Agent One' }).closest('[data-phase]'),
+    ).toHaveAttribute('data-phase', 'open');
   });
 
-  it('keeps the description while the morph hands the surface back', () => {
-    const description = 'Compare sources quickly.';
-    renderDetail({ ...baseAgent, description }, '/app', 'closing');
-
-    expect(within(screen.getByRole('dialog')).getByText(description)).toBeInTheDocument();
-  });
-
-  it('turns the words around when a reopen interrupts the close', async () => {
-    /* The close sends the copy back to the card's wrapping and takes the lines
-       the card cannot show away with it. Reopening mid-flight has to bring them
-       back, not leave the paragraph stuck on its way out. */
+  it('keeps the description while closing and restores title focus on mid-close reopen', async () => {
     const description = 'Compare sources quickly.';
     const { setMorph } = renderDetail({ ...baseAgent, description }, '/app', 'open');
-    const paragraph = () => within(screen.getByRole('dialog')).getByText(description).parentElement;
-    const words = () =>
-      Array.from(paragraph()?.querySelectorAll<HTMLElement>('[aria-hidden="true"] > span') ?? []);
-    await waitFor(() => expect(words().every((word) => word.style.opacity !== '0')).toBe(true));
-    expect(words()).toHaveLength(3);
+    const dialog = within(screen.getByRole('dialog'));
+    const surface = dialog.getByRole('heading', { name: 'Agent One' }).closest('[data-phase]');
+    expect(surface).toHaveAttribute('data-phase', 'open');
 
     setMorph('closing');
-    expect(words().every((word) => word.style.opacity === '0')).toBe(true);
+    expect(surface).toHaveAttribute('data-phase', 'closing');
+    expect(dialog.getByText(description)).toBeInTheDocument();
 
+    (document.activeElement as HTMLElement | null)?.blur?.();
     setMorph('open');
-    await waitFor(() => expect(words().every((word) => word.style.opacity !== '0')).toBe(true));
+    expect(surface).toHaveAttribute('data-phase', 'open');
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Agent One' })).toHaveFocus());
   });
-  it('clears word animation styles when refreshed copy changes during the morph', async () => {
+
+  it('updates refreshed copy cleanly in place while the dialog stays open', () => {
     const initial = { ...baseAgent, description: 'Compare sources quickly.' };
     const refreshed = { ...initial, description: 'Compare sources today.' };
     const { setAgent } = renderDetail(initial, '/app', 'open');
-    const initialWords = Array.from(
-      within(screen.getByRole('dialog'))
-        .getByText(initial.description)
-        .parentElement?.querySelectorAll<HTMLElement>('[aria-hidden="true"] > span') ?? [],
-    );
-    expect(initialWords.some((word) => word.style.willChange !== '')).toBe(true);
 
-    const words = () =>
-      Array.from(
-        within(screen.getByRole('dialog'))
-          .getByText(refreshed.description)
-          .parentElement?.querySelectorAll<HTMLElement>('[aria-hidden="true"] > span') ?? [],
-      );
-
+    expect(within(screen.getByRole('dialog')).getByText(initial.description)).toBeInTheDocument();
     setAgent(refreshed);
-    await waitFor(() => {
-      expect(words()).toHaveLength(3);
-      expect(
-        words().every((word) => word.style.willChange === '' && word.style.transition === ''),
-      ).toBe(true);
-    });
+    expect(within(screen.getByRole('dialog')).getByText(refreshed.description)).toBeInTheDocument();
+  });
+
+  it('uses standalone dialog animations when rendered without morph and static mode under reduced motion', () => {
+    const standalone = renderDetail(baseAgent);
+    const standaloneDialog = screen.getByRole('dialog');
+    expect(standaloneDialog).toHaveAttribute('data-agent-detail-dialog', 'standalone');
+    expect(standaloneDialog.querySelector('[data-agent-detail-surface]')).toBeNull();
+    standalone.unmount();
+
+    const morphed = renderDetail(baseAgent, '/app', 'open');
+    const morphedDialog = screen.getByRole('dialog');
+    expect(morphedDialog).toHaveAttribute('data-agent-detail-dialog', 'animated');
+    expect(morphedDialog.querySelector('[data-agent-detail-surface="open"]')).not.toBeNull();
+    morphed.unmount();
+
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+    try {
+      renderDetail(baseAgent);
+      const reducedStandalone = screen.getByRole('dialog');
+      expect(reducedStandalone).toHaveAttribute('data-agent-detail-dialog', 'static');
+      expect(reducedStandalone.querySelector('[data-agent-detail-surface]')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it('disables surface and scrim transition classes under prefers-reduced-motion', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+    try {
+      renderDetail(baseAgent, '/app', 'open');
+      const dialog = screen.getByRole('dialog');
+      expect(dialog).toHaveAttribute('data-agent-detail-dialog', 'static');
+      expect(dialog.querySelector('[data-agent-detail-surface]')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it('uses the public owner name when no support contact is configured', () => {

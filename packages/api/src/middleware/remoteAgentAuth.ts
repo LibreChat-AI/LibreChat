@@ -5,6 +5,7 @@ import type { RequestHandler, Request, Response, NextFunction } from 'express';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { JwtPayload } from 'jsonwebtoken';
 import type { GetAppConfigOptions } from '../app/service';
+import type { RemoteFileDownloader } from '~/storage/url';
 import type { RecordAuditEntry } from '~/admin/audit';
 import type { ServerRequest } from '~/types/http';
 import type { ContextRequest } from './tenant';
@@ -12,11 +13,21 @@ import {
   getLibreChatRolesForOpenIdSync,
   getOpenIdRolesForOpenIdSync,
   getOpenIdRoleSyncOptions,
+  writeIdpRoleChange,
   selectOpenIdRole,
-  recordIdpRoleChange,
 } from '../auth/openidRoleSync';
-import { clearOidcAccessTokenCache, extractBearerToken, verifyOidcAccessToken } from '../auth/oidc';
-import { findOpenIDUser, getOpenIdEmail, normalizeOpenIdIssuer } from '../auth/openid';
+import {
+  findOpenIDUser,
+  getOpenIdEmailEvidence,
+  normalizeOpenIdIssuer,
+  confirmOpenIdEmailBinding,
+} from '../auth/openid';
+import {
+  extractBearerToken,
+  createOidcDownloader,
+  verifyOidcAccessToken,
+  clearOidcAccessTokenCache,
+} from '../auth/oidc';
 import { tenantContextMiddleware } from './tenant';
 
 export interface RemoteAgentAuthDeps {
@@ -28,6 +39,8 @@ export interface RemoteAgentAuthDeps {
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   /** Records role changes made by OpenID role sync; fail-open. */
   recordAuditEntry?: RecordAuditEntry;
+  /** Fetches an issuer's documents. */
+  downloader?: RemoteFileDownloader;
 }
 
 type OidcConfig = NonNullable<
@@ -38,7 +51,7 @@ type AgentAuthConfig = NonNullable<NonNullable<TAgentsEndpoint['remoteApi']>['au
 type EnabledOidcConfig = OidcConfig & { audience: string; issuer: string };
 type ScopeClaim = string | string[] | undefined;
 type UserResolution =
-  | { status: 'resolved'; user: IUser; updateData: Partial<IUser> }
+  | { status: 'resolved'; user: IUser; updateData: Partial<IUser>; needsEmailBinding?: boolean }
   | { status: 'missing' }
   | { status: 'rejected'; error: string };
 
@@ -69,8 +82,15 @@ function hasRequiredScopes(requiredScope: string | undefined, payload: JwtPayloa
 function verifyRemoteOidcAccessToken(
   token: string,
   oidcConfig: EnabledOidcConfig,
+  config: AppConfig,
+  downloader: RemoteFileDownloader,
 ): Promise<JwtPayload> {
-  return verifyOidcAccessToken(token, oidcConfig, { useOpenIdJwksEnv: true });
+  return verifyOidcAccessToken(token, oidcConfig, {
+    downloader,
+    useOpenIdJwksEnv: true,
+    // `config.config` is librechat.yaml itself, without the stored overrides merged over it.
+    operator: config.config?.endpoints?.agents?.remoteApi?.auth?.oidc,
+  });
 }
 
 function getConfigOptions(req: Request): GetAppConfigOptions {
@@ -201,6 +221,7 @@ async function enforceOidcTenantPolicy(
   user: IUser,
   initialOptions: GetAppConfigOptions,
   getAppConfig: RemoteAgentAuthDeps['getAppConfig'],
+  downloader: RemoteFileDownloader,
 ): Promise<boolean> {
   if (isResolvedUserConfigScope(initialOptions, user)) return true;
 
@@ -212,7 +233,7 @@ async function enforceOidcTenantPolicy(
   }
 
   try {
-    const payload = await verifyRemoteOidcAccessToken(token, oidcConfig);
+    const payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config, downloader);
     if (hasRequiredScopes(oidcConfig.scope, payload)) return true;
     logger.warn(
       `[remoteAgentAuth] Token missing resolved tenant required scope: ${oidcConfig.scope}`,
@@ -234,9 +255,9 @@ async function resolveUser(
     return { status: 'rejected', error: 'missing_sub_claim' };
   }
 
-  const { user, error, migration } = await findOpenIDUser({
+  const { user, error, migration, needsEmailBinding } = await findOpenIDUser({
     findUser,
-    email: getOpenIdEmail(payload, 'remoteAgentAuth'),
+    ...getOpenIdEmailEvidence(payload, 'remoteAgentAuth'),
     openidId: payload.sub,
     openidIssuer: oidcConfig.issuer,
     idOnTheSource: payload['oid'] as string | undefined,
@@ -250,7 +271,7 @@ async function resolveUser(
 
   const updateData: Partial<IUser> = {};
 
-  if (migration) {
+  if (migration && !needsEmailBinding) {
     updateData.provider = 'openid';
     updateData.openidId = payload.sub;
     updateData.openidIssuer = normalizeOpenIdIssuer(oidcConfig.issuer);
@@ -265,12 +286,13 @@ async function resolveUser(
     access_token: token,
     ...(payload.exp != null ? { expires_at: payload.exp } : {}),
   };
-  return { status: 'resolved', user, updateData };
+  return { status: 'resolved', user, updateData, needsEmailBinding };
 }
 
 async function selectOpenIdRoleForOpenIdSync(
   payload: JwtPayload,
   user: IUser,
+  audience: string,
   getRolesByNames: RemoteAgentAuthDeps['getRolesByNames'],
 ): Promise<string | undefined> {
   const options = getOpenIdRoleSyncOptions();
@@ -295,6 +317,7 @@ async function selectOpenIdRoleForOpenIdSync(
   const openIdRoleValues = await getOpenIdRolesForOpenIdSync({
     options,
     accessClaims: payload,
+    audience,
     decodeToken: () => payload,
     resolveGroupOverage: async () => [],
   });
@@ -335,18 +358,30 @@ async function selectOpenIdRoleForOpenIdSync(
 
 async function updateResolvedUser(
   userResolution: Extract<UserResolution, { status: 'resolved' }>,
+  identity: { subject: string; issuer: string },
   updateUser: RemoteAgentAuthDeps['updateUser'],
+  write: (userId: string, updateData: Partial<IUser>) => Promise<IUser | null>,
 ): Promise<boolean> {
-  if (Object.keys(userResolution.updateData).length === 0) {
+  const update = async () => {
+    if (
+      !(await confirmOpenIdEmailBinding(
+        userResolution,
+        identity.subject,
+        identity.issuer,
+        updateUser,
+      ))
+    ) {
+      return false;
+    }
+    if (Object.keys(userResolution.updateData).length > 0) {
+      await write(userResolution.user.id, userResolution.updateData);
+    }
     return true;
-  }
-
-  const update = async () => updateUser(userResolution.user.id, userResolution.updateData);
+  };
   if (userResolution.user.tenantId && getTenantId() !== userResolution.user.tenantId) {
-    return Boolean(await tenantStorage.run({ tenantId: userResolution.user.tenantId }, update));
+    return tenantStorage.run({ tenantId: userResolution.user.tenantId }, update);
   }
-
-  return Boolean(await update());
+  return update();
 }
 
 /**
@@ -378,6 +413,7 @@ export function createRemoteAgentAuth({
   isPrincipalActive,
   getAppConfig,
   recordAuditEntry,
+  downloader = createOidcDownloader(),
 }: RemoteAgentAuthDeps): RequestHandler {
   /**
    * Annotated as `express.Request` (and helpers below take the same type)
@@ -430,7 +466,7 @@ export function createRemoteAgentAuth({
       let payload: JwtPayload;
 
       try {
-        payload = await verifyRemoteOidcAccessToken(token, oidcConfig);
+        payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config, downloader);
         if (!hasRequiredScopes(oidcConfig.scope, payload)) {
           logger.warn(`[remoteAgentAuth] Token missing required scope: ${oidcConfig.scope}`);
           res.status(401).json({ error: 'Unauthorized' });
@@ -475,6 +511,7 @@ export function createRemoteAgentAuth({
           userResolution.user,
           initialConfigOptions,
           getAppConfig,
+          downloader,
         ))
       ) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -485,6 +522,7 @@ export function createRemoteAgentAuth({
       const selectedRole = await selectOpenIdRoleForOpenIdSync(
         payload,
         userResolution.user,
+        oidcConfig.audience,
         getRolesByNames,
       );
       const roleChanged = Boolean(selectedRole);
@@ -500,6 +538,7 @@ export function createRemoteAgentAuth({
           userResolution.user,
           initialConfigOptions,
           getAppConfig,
+          downloader,
         ))
       ) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -514,18 +553,30 @@ export function createRemoteAgentAuth({
         return;
       }
 
-      const persisted = await updateResolvedUser(userResolution, updateUser);
-      if (roleChanged && persisted) {
-        await recordIdpRoleChange({
-          recordAuditEntry,
-          userId: userResolution.user.id,
-          previousRole,
-          role: selectedRole,
-          source: 'remote_agent_oidc',
-          tenantId: userResolution.user.tenantId,
-        });
-      }
+      const updated = await updateResolvedUser(
+        userResolution,
+        { subject: payload.sub ?? '', issuer: oidcConfig.issuer },
+        updateUser,
+        (userId, update) =>
+          roleChanged
+            ? writeIdpRoleChange({
+                userId,
+                update,
+                observedRole: previousRole,
+                updateUser,
+                findUser,
+                getRolesByNames,
+                recordAuditEntry,
+                source: 'remote_agent_oidc',
+                tenantId: userResolution.user.tenantId,
+              })
+            : updateUser(userId, update),
+      );
 
+      if (!updated) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
       req.user = userResolution.user;
       return continueWithAuthenticatedTenantContext(req, res, next);
     } catch (err) {

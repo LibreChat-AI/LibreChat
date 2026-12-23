@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { stripedBar } from './Charts/stripes';
 import { cn } from '~/utils';
 
 /** Static class lookups — Tailwind cannot see an interpolated `bg-series-${n}`. */
@@ -53,6 +54,17 @@ export interface MeterSegment {
   outlined?: boolean;
 }
 
+const seriesText = [
+  'text-series-1',
+  'text-series-2',
+  'text-series-3',
+  'text-series-4',
+  'text-series-5',
+  'text-series-6',
+  'text-series-7',
+  'text-series-8',
+] as const;
+
 /** A hatch can't be expressed with semantic utilities; the stripe colour is
  *  still read from the theme at paint time so it follows every theme. */
 const hatchStyle = (spacing: string): React.CSSProperties => ({
@@ -87,6 +99,7 @@ export function MeterSwatch({
 }
 
 export interface SegmentedMeterProps extends React.ComponentPropsWithoutRef<'div'> {
+  striped?: boolean;
   segments: MeterSegment[];
   /** Denominator for every segment width; the shortfall renders as free track */
   max: number;
@@ -118,7 +131,7 @@ const SEGMENT_MIN = 0.125;
 export const SegmentedMeter: React.ForwardRefExoticComponent<
   SegmentedMeterProps & React.RefAttributes<HTMLDivElement>
 > = React.forwardRef<HTMLDivElement, SegmentedMeterProps>(
-  ({ segments, max, highlightId, className, ...props }, ref) => {
+  ({ segments, striped, max, highlightId, className, ...props }, ref) => {
     const rendered = segments.filter((segment) => segment.value > 0);
     const gapBudget = Math.max(rendered.length - 1, 0) * SEGMENT_GAP;
     const fractions = rendered.map((segment) => Math.min(segment.value / max, 1));
@@ -147,8 +160,10 @@ export const SegmentedMeter: React.ForwardRefExoticComponent<
               key={segment.id}
               aria-hidden="true"
               className={cn(
-                'h-full transition-[width,opacity] duration-300 motion-reduce:transition-none',
-                seriesSwatchClass(segment),
+                'h-full transition-opacity duration-150 motion-reduce:transition-none',
+                striped && !segment.hatched && !segment.outlined
+                  ? cn(stripedBar, seriesText[slotIndex(segment.slot)])
+                  : seriesSwatchClass(segment),
                 highlightId != null && segment.id !== highlightId && 'opacity-40',
               )}
               style={{

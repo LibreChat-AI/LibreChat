@@ -1,9 +1,144 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { logger, scopedCacheKey } from '@librechat/data-schemas';
-import { Time, getSpeechText, findLastSeparatorIndex } from 'librechat-data-provider';
-import type { TMessage } from 'librechat-data-provider';
+import {
+  Time,
+  getSpeechText,
+  extractEnvVariable,
+  findLastSeparatorIndex,
+  MAX_TTS_PREFETCH_CHUNKS,
+  isSpeechProviderConfigured,
+  DEFAULT_TTS_PREFETCH_CHUNKS,
+} from 'librechat-data-provider';
+import type { TMessage, TCustomConfig } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { AxiosRequestConfig } from 'axios';
+import type { Readable } from 'node:stream';
+import type { Response } from 'express';
+import type { RequestUser, SpeechTransport } from '~/types';
+import {
+  isClientDisconnect,
+  logAxiosError,
+  pipeSegment,
+  PrefetchCanceledError,
+  addConfiguredHeaders,
+} from '~/utils';
+import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
+import { guardStoredRequest } from '~/endpoints/address';
+import { sendOpenIDReauthResponse } from '~/utils/oidc';
+import { applyAxiosProxyConfig } from '~/utils/proxy';
+import { resolveConfigSecret } from '~/admin/secrets';
+
+const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
+
+type SpeechHost = { url?: string; instanceName?: string };
+
+/** `appConfig.config` is librechat.yaml itself; `appConfig.speech` has stored overrides merged in. */
+export function getSpeechTransport(
+  appConfig: Pick<AppConfig, 'config' | 'speech'> | undefined,
+  section: 'stt' | 'tts',
+  provider: string,
+): SpeechTransport {
+  const find = (config?: Partial<Record<string, unknown>>) =>
+    config?.[provider] as SpeechHost | undefined;
+  const host = find(appConfig?.speech?.[section]);
+  const operator = find(appConfig?.config?.speech?.[section]);
+  return {
+    allowedAddresses: appConfig?.speech?.[section]?.allowedAddresses,
+    operatorHost:
+      operator != null &&
+      operator.url === host?.url &&
+      operator.instanceName === host?.instanceName,
+  };
+}
+
+/** Behind a proxy, only a host the operator set may be left for the proxy to resolve. */
+export function applySpeechTransport(
+  config: AxiosRequestConfig,
+  url: string,
+  { allowedAddresses, operatorHost }: SpeechTransport = {},
+): void {
+  if (operatorHost) {
+    applyAxiosProxyConfig(config, url);
+  } else {
+    guardStoredRequest(config, url, allowedAddresses);
+  }
+  applySSRFSafeAgentIfDirect(config, url, allowedAddresses);
+}
+
+export interface OpenAITTSSchema {
+  url?: string;
+  headers?: Record<string, string>;
+  apiKey?: string;
+  model?: string;
+  voices?: string[];
+  backend?: string;
+}
+
+export interface OpenAITTSRequestData {
+  input: string;
+  model?: string;
+  voice?: string;
+  backend?: string;
+}
+
+export interface OpenAITTSHeaders {
+  'Content-Type': 'application/json';
+  Authorization?: string;
+  [key: string]: string | undefined;
+}
+
+/**
+ * Prepares the URL, JSON payload, and headers for an OpenAI-compatible TTS request.
+ */
+export function prepareOpenAITTSRequest(
+  schema: OpenAITTSSchema | undefined,
+  input: string,
+  voice?: string,
+  user?: Partial<RequestUser>,
+): [string, OpenAITTSRequestData, OpenAITTSHeaders] {
+  const url = extractEnvVariable(schema?.url || '') || DEFAULT_OPENAI_TTS_URL;
+
+  if (
+    schema?.voices &&
+    schema.voices.length > 0 &&
+    (!voice || !schema.voices.includes(voice)) &&
+    !schema.voices.includes('ALL')
+  ) {
+    throw new Error(`Voice ${voice} is not available.`);
+  }
+
+  const data: OpenAITTSRequestData = {
+    input,
+    model: schema?.model,
+    voice: schema?.voices && schema.voices.length > 0 ? voice : undefined,
+    backend: schema?.backend,
+  };
+
+  const apiKey = resolveConfigSecret(schema?.apiKey) || '';
+  const baseHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+  };
+  const headers = addConfiguredHeaders(baseHeaders, schema?.headers, user) as OpenAITTSHeaders;
+
+  return [url, data, headers];
+}
+
+/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for TTS failures. */
+export function handleTTSServiceError(error: unknown, res: Response, message: string): void {
+  if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  logAxiosError({ message, error });
+  if (!res.headersSent) {
+    res.status(500).send('An error occurred');
+  }
+}
 
 const MAX_NOT_FOUND_COUNT = 6;
 const MAX_NO_CHANGE_COUNT = 10;
+/** How long automatic playback waits before reading a message with no new text again. */
+const POLL_INTERVAL_MS = 1250;
 
 export type SpeechChunk = { text: string; isFinished: boolean };
 
@@ -14,14 +149,36 @@ export interface SpeechMessageCache {
   set(key: string, value: CachedSpeech, ttl?: number): unknown;
 }
 
+/** Public TTS settings for the browser. Provider credentials stay on the server. */
+export function getPublicTTSSettings(tts: NonNullable<TCustomConfig['speech']>['tts']): {
+  ttsExternal: boolean;
+  cacheMaxEntries?: number;
+} {
+  const hasNonProviderSetting =
+    tts?.cacheMaxEntries != null ||
+    tts?.prefetchChunks != null ||
+    tts?.maxInputChars != null ||
+    tts?.allowedAddresses != null;
+  return {
+    ttsExternal: hasNonProviderSetting ? isSpeechProviderConfigured(tts) : !!tts,
+    cacheMaxEntries: tts?.cacheMaxEntries,
+  };
+}
+
 /** Default cap on the text one text-to-speech request may synthesize. */
 export const DEFAULT_TTS_MAX_INPUT_CHARS = 20_000;
+export { DEFAULT_TTS_PREFETCH_CHUNKS, MAX_TTS_PREFETCH_CHUNKS };
 
 /** Lengths only: the text itself may be private. */
 function warnSpeechCapped(length: number, maxInputChars: number): void {
   logger.warn(
     `[TTS] Text of ${length} characters exceeds speech.tts.maxInputChars (${maxInputChars}); reading the first ${maxInputChars}`,
   );
+}
+
+/** Isolates cached message text by tenant and caller, including across rolling upgrades. */
+export function getSpeechMessageCacheKey(user: string, messageId: string): string {
+  return scopedCacheKey(`tts:${JSON.stringify([user, messageId])}`);
 }
 
 /**
@@ -52,7 +209,7 @@ export function createSpeechChunkProcessor({
   let noChangeCount = 0;
   let processedText = '';
   let warnedCap = false;
-  const cacheKey = scopedCacheKey(messageId);
+  const cacheKey = getSpeechMessageCacheKey(user, messageId);
 
   return async function processChunks() {
     if (notFoundCount >= MAX_NOT_FOUND_COUNT) {
@@ -108,6 +265,316 @@ export function createSpeechChunkProcessor({
 
     return chunks;
   };
+}
+
+/**
+ * Speaks a message while it is written: reads its finished text with `poll`, synthesizes each
+ * chunk and writes the audio into `res` until the last chunk is spoken. Once `signal` aborts (the
+ * client left), the message is not read again and no provider request is made for it.
+ */
+export async function streamSpeech({
+  res,
+  poll,
+  signal,
+  synthesize,
+}: {
+  res: Response;
+  /** The chunk processor from `createSpeechChunkProcessor`. */
+  poll: () => Promise<SpeechChunk[] | string>;
+  /** Aborts when the client leaves, as the one from `abortOnClose(res)` does. */
+  signal: AbortSignal;
+  /** One provider request for `text`, resolving to its audio. */
+  synthesize: (text: string) => Promise<Readable>;
+}): Promise<void> {
+  try {
+    while (!signal.aborted) {
+      const chunks = await poll();
+      if (typeof chunks === 'string') {
+        logger.error(`Error processing audio stream updates: ${chunks}`);
+        res.status(500).end();
+        return;
+      }
+
+      if (chunks.length === 0) {
+        try {
+          await delay(POLL_INTERVAL_MS, undefined, { signal });
+        } catch (error) {
+          if (signal.aborted) {
+            return;
+          }
+          throw error;
+        }
+        continue;
+      }
+
+      for (const chunk of chunks) {
+        /** The client can leave while the message is read or a segment is written. */
+        if (signal.aborted) {
+          return;
+        }
+        try {
+          const audio = await synthesize(chunk.text);
+          await pipeSegment(audio, res, { end: chunk.isFinished });
+        } catch (error) {
+          const headersAlreadySent = res.headersSent;
+          if (sendOpenIDReauthResponse(error, res)) {
+            if (headersAlreadySent && !res.destroyed) {
+              res.destroy();
+            }
+            return;
+          }
+          logAxiosError({
+            message: `[TTS] Error processing an audio stream update of ${chunk.text.length} characters:`,
+            error,
+          });
+          if (!res.headersSent) {
+            res.status(500).end();
+          }
+          return;
+        }
+        if (chunk.isFinished) {
+          return;
+        }
+      }
+    }
+  } catch (error) {
+    logAxiosError({ message: '[TTS] Failed to fetch audio:', error });
+    if (!res.headersSent) {
+      res.status(500).end();
+    }
+  }
+}
+
+type PrefetchedChunk = {
+  promise: Promise<Readable>;
+  stream?: Readable;
+  streamError?: Error;
+  closedPrematurely?: boolean;
+  detach?: () => void;
+};
+
+function resolvePrefetchChunks(prefetchChunks?: number): number {
+  if (typeof prefetchChunks !== 'number' || !Number.isFinite(prefetchChunks)) {
+    return DEFAULT_TTS_PREFETCH_CHUNKS;
+  }
+  return Math.min(MAX_TTS_PREFETCH_CHUNKS, Math.max(1, Math.trunc(prefetchChunks)));
+}
+
+function destroyBufferedStream(stream?: Readable): void {
+  if (!stream) {
+    return;
+  }
+  if (typeof stream.on === 'function') {
+    stream.on('error', () => undefined);
+  }
+  if (typeof stream.destroy === 'function' && !stream.destroyed) {
+    stream.destroy();
+  }
+}
+
+/**
+ * Synthesizes pre-split read-aloud `chunks` with bounded concurrency and streams their audio into
+ * `res` in chunk order. At most `prefetchChunks` provider requests stay in flight at once; each
+ * request follows `signal` (client disconnect) and an internal run signal that cancels remaining
+ * prefetches and tears down buffered streams if any earlier chunk fails.
+ */
+export async function streamSpeechChunks({
+  res,
+  chunks,
+  signal,
+  synthesize,
+  prefetchChunks,
+  userId,
+}: {
+  res: Response;
+  chunks: SpeechChunk[];
+  /** Aborts when the client leaves, as the one from `abortOnClose(res)` does. */
+  signal: AbortSignal;
+  /** One provider request for `text`, resolving to its audio stream. */
+  synthesize: (text: string, requestSignal: AbortSignal) => Promise<Readable>;
+  /** Maximum concurrent provider requests in flight; defaults to `DEFAULT_TTS_PREFETCH_CHUNKS`. */
+  prefetchChunks?: number;
+  /** Optional user identifier for debug logging. */
+  userId?: string;
+}): Promise<void> {
+  if (signal.aborted) {
+    return;
+  }
+
+  const endIndex = chunks.findIndex((chunk) => chunk.isFinished);
+  const activeChunks = endIndex === -1 ? chunks : chunks.slice(0, endIndex + 1);
+  if (activeChunks.length === 0) {
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+    return;
+  }
+
+  const concurrency = resolvePrefetchChunks(prefetchChunks);
+  const runController = new AbortController();
+  const runSignal = AbortSignal.any([signal, runController.signal]);
+  const pending = new Map<number, PrefetchedChunk>();
+  let stopped = false;
+  let completed = false;
+  let anyPrefetchFailed = false;
+
+  const startChunk = (index: number): void => {
+    const chunk = activeChunks[index];
+    if (!chunk || stopped || anyPrefetchFailed || runSignal.aborted) {
+      return;
+    }
+
+    let promise: Promise<Readable>;
+    try {
+      promise = Promise.resolve(synthesize(chunk.text, runSignal));
+    } catch (error) {
+      promise = Promise.reject(error);
+    }
+
+    const entry: PrefetchedChunk = { promise };
+    pending.set(index, entry);
+
+    /**
+     * Attach settlement and stream listeners right away so a rejected prefetch never becomes an
+     * unhandled rejection and a buffered stream that errors or closes while waiting behind earlier
+     * chunks cannot crash the process or hang `pipeSegment`.
+     */
+    promise.then(
+      (stream) => {
+        try {
+          if (stopped || runSignal.aborted) {
+            destroyBufferedStream(stream);
+            return;
+          }
+          entry.stream = stream;
+          if (stream == null || typeof stream.on !== 'function') {
+            return;
+          }
+          if (stream.errored) {
+            entry.streamError = stream.errored;
+            anyPrefetchFailed = true;
+            return;
+          }
+          if (stream.destroyed && !stream.readableEnded) {
+            entry.closedPrematurely = true;
+            anyPrefetchFailed = true;
+            return;
+          }
+          const onError = (error: Error): void => {
+            entry.streamError = error;
+            anyPrefetchFailed = true;
+          };
+          const onClose = (): void => {
+            if (!stream.readableEnded && !entry.streamError) {
+              entry.closedPrematurely = true;
+              anyPrefetchFailed = true;
+            }
+          };
+          stream.on('error', onError);
+          stream.on('close', onClose);
+          entry.detach = () => {
+            stream.off('error', onError);
+            stream.off('close', onClose);
+          };
+        } catch (error) {
+          entry.streamError = error instanceof Error ? error : new Error(String(error));
+          anyPrefetchFailed = true;
+        }
+      },
+      () => {
+        anyPrefetchFailed = true;
+      },
+    );
+  };
+
+  try {
+    const initialCount = Math.min(concurrency, activeChunks.length);
+    for (let i = 0; i < initialCount; i++) {
+      startChunk(i);
+    }
+
+    for (let index = 0; index < activeChunks.length; index++) {
+      if (signal.aborted) {
+        return;
+      }
+
+      const chunk = activeChunks[index];
+      const entry = pending.get(index);
+      pending.delete(index);
+
+      try {
+        if (!entry) {
+          throw new Error('Missing prefetched speech chunk');
+        }
+        const audio = await entry.promise;
+        entry.detach?.();
+
+        if (signal.aborted) {
+          destroyBufferedStream(audio);
+          return;
+        }
+        if (entry.streamError) {
+          destroyBufferedStream(audio);
+          throw entry.streamError;
+        }
+        if (entry.closedPrematurely || (audio != null && audio.destroyed && !audio.readableEnded)) {
+          destroyBufferedStream(audio);
+          throw new Error('Audio stream closed before playback');
+        }
+
+        logger.debug(`[textToSpeech] user: ${userId} | writing audio stream`);
+        if (audio != null && audio.readableEnded) {
+          if (chunk.isFinished && !res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+        } else {
+          await pipeSegment(audio, res, { end: chunk.isFinished });
+        }
+
+        if (chunk.isFinished) {
+          completed = true;
+          return;
+        }
+
+        startChunk(index + concurrency);
+      } catch (innerError) {
+        const headersAlreadySent = res.headersSent;
+        if (sendOpenIDReauthResponse(innerError, res)) {
+          if (headersAlreadySent && !res.destroyed) {
+            res.destroy();
+          }
+          return;
+        }
+        logAxiosError({
+          message: `[TTS] Error processing manual update of ${chunk.text.length} characters:`,
+          error: innerError,
+        });
+        if (!signal.aborted && !isClientDisconnect(innerError)) {
+          if (!res.headersSent) {
+            res.status(500).end();
+          } else if (!res.destroyed) {
+            res.destroy();
+          }
+        }
+        return;
+      }
+    }
+
+    completed = true;
+    if (!signal.aborted && !res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+  } finally {
+    stopped = true;
+    if (!completed && !signal.aborted) {
+      runController.abort(new PrefetchCanceledError());
+    }
+    for (const entry of pending.values()) {
+      entry.detach?.();
+      destroyBufferedStream(entry.stream);
+    }
+    pending.clear();
+  }
 }
 
 /**

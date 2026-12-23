@@ -79,9 +79,11 @@ export default function SharedLinkButton({
   resolveTargetMessageId,
   showQR,
   setShowQR,
+  qrCodeEnabled,
   sharedLink,
   setSharedLink,
   snapshotFiles,
+  includeArtifacts,
 }: {
   share: TSharedLinkGetResponse | undefined;
   conversationId: string;
@@ -89,9 +91,11 @@ export default function SharedLinkButton({
   resolveTargetMessageId?: () => Promise<string>;
   showQR: boolean;
   setShowQR: (showQR: boolean) => void;
+  qrCodeEnabled: boolean;
   sharedLink: string;
   setSharedLink: (sharedLink: string) => void;
   snapshotFiles?: boolean;
+  includeArtifacts?: boolean;
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -163,7 +167,12 @@ export default function SharedLinkButton({
     setIsPublishing(true);
     try {
       const updateShare = await publishWithTailRetry(resolvePublicationTarget, (resolvedTargetId) =>
-        mutateAsync({ shareId, targetMessageId: resolvedTargetId, snapshotFiles }),
+        mutateAsync({
+          shareId,
+          targetMessageId: resolvedTargetId,
+          snapshotFiles,
+          includeArtifacts,
+        }),
       );
       setRefreshAnimationId((animationId) => animationId + 1);
       setSharedLink(generateShareLink(updateShare.shareId));
@@ -184,7 +193,12 @@ export default function SharedLinkButton({
     setIsPublishing(true);
     try {
       const share = await publishWithTailRetry(resolvePublicationTarget, (resolvedTargetId) =>
-        mutate({ conversationId, targetMessageId: resolvedTargetId, snapshotFiles }),
+        mutate({
+          conversationId,
+          targetMessageId: resolvedTargetId,
+          snapshotFiles,
+          includeArtifacts,
+        }),
       );
       setSharedLink(generateShareLink(share.shareId));
     } catch (error) {
@@ -349,23 +363,25 @@ export default function SharedLinkButton({
                 )}
               />
 
-              <TooltipAnchor
-                description={qrCodeLabel}
-                render={(props) => (
-                  <Button
-                    {...props}
-                    type="button"
-                    onClick={() => setShowQR(!showQR)}
-                    variant="outline"
-                    size="icon"
-                    className="size-9 sm:size-10"
-                    aria-pressed={showQR}
-                    aria-label={qrCodeLabel}
-                  >
-                    <QrCode className="size-4" aria-hidden="true" />
-                  </Button>
-                )}
-              />
+              {qrCodeEnabled && (
+                <TooltipAnchor
+                  description={qrCodeLabel}
+                  render={(props) => (
+                    <Button
+                      {...props}
+                      type="button"
+                      onClick={() => setShowQR(!showQR)}
+                      variant="outline"
+                      size="icon"
+                      className="size-9 sm:size-10"
+                      aria-pressed={showQR}
+                      aria-label={qrCodeLabel}
+                    >
+                      <QrCode className="size-4" aria-hidden="true" />
+                    </Button>
+                  )}
+                />
+              )}
 
               <TooltipAnchor
                 description={localize('com_ui_delete_link')}
@@ -398,6 +414,8 @@ export default function SharedLinkButton({
               <OGDialogTitle>{localize('com_ui_update_shared_link_confirm_title')}</OGDialogTitle>
               <OGDialogDescription>
                 {localize('com_ui_update_shared_link_confirm_description')}
+                {includeArtifacts === true &&
+                  ` ${localize('com_ui_share_artifacts_update_confirm')}`}
               </OGDialogDescription>
             </OGDialogHeader>
             <div className="flex justify-end gap-2 pt-4">

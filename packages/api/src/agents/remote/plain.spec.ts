@@ -1,0 +1,1217 @@
+import express from 'express';
+import request from 'supertest';
+import mongoose from 'mongoose';
+import { Readable } from 'node:stream';
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { tool } from '@langchain/core/tools';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { FileContext, FileSources, PermissionBits } from 'librechat-data-provider';
+import { createModels, createMethods, logger, runAsSystem } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { AddressInfo } from 'node:net';
+import type { Response } from 'express';
+import type { Server } from 'node:http';
+import type {
+  RemoteAgentHost,
+  RemoteChatOutput,
+  RemoteAgentServices,
+  RemoteResponsesOutput,
+} from './ports';
+import type { RemoteAgentPorts, RemoteAgentWiring, RemoteRequest } from './express';
+import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
+import type { ResponseTitleHost } from '../responses/title';
+import type { ServerRequest } from '~/types/http';
+import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { createChatCompletionOutput } from '../openai/output';
+import { createCodeApiUploadRegistry } from '~/utils/code';
+import { createRemoteAgentExecutor } from './executor';
+import { createTitleService } from '~/titles/service';
+import { createAgentRunEnvelope } from '../envelope';
+import { createRemoteAgentPorts } from './express';
+import { GenerationJobManager } from '~/stream';
+
+const TENANT = 'tenant-1';
+const appConfig = { endpoints: { agents: { capabilities: [] } } } as unknown as AppConfig;
+
+let mongo: MongoMemoryServer;
+let model: Server;
+let ports: RemoteAgentPorts;
+let user: RemoteRequest['user'];
+/** The skills that the caller may see. */
+let visible: object[] = [];
+/** What the model was asked, without what only names the run. */
+let asked: {
+  messages: { role: string; content: string }[];
+  name: string;
+  stream?: boolean;
+  system?: object[];
+}[] = [];
+/** The other fields of each model request. */
+let sent: object[] = [];
+/** What the model does instead of answering. */
+let failure: 'refuse' | 'cut' | undefined;
+/** How the title model answers; `hang` never does. */
+let naming: 'answer' | 'refuse' | 'hang' = 'answer';
+/** Titles the conversations of the runs, for the tests that turn it on. */
+let titles: ResponseTitleHost | undefined;
+const TITLE_MODEL = 'title-model';
+const env = { ...process.env };
+/** The Responses run that was asked for last, until it has stored its turn. */
+let settled: Promise<unknown> | undefined;
+/** The run that was opened last, and the files that its tools save. */
+let runId = '';
+let saveFiles: () => ReturnType<typeof saveFile>[] = () => [];
+/** Whether the model runs one command before it answers. */
+let command = false;
+/** When the next request arrives, for the tests of what a prompt is dated by. */
+let now: number | undefined;
+/** The files each command was given, by name. */
+let commandFiles: string[][] = [];
+
+const bashTool = tool(
+  async (_args, config) => {
+    const { _injected_files: files = [] } = config.toolCall as { _injected_files?: object[] };
+    commandFiles.push(files.map((file) => (file as { name: string }).name));
+    return 'done';
+  },
+  {
+    name: 'bash_tool',
+    description: 'Runs a command',
+    schema: { type: 'object', properties: { command: { type: 'string' } } },
+  },
+);
+const methods = () => createMethods(mongoose);
+
+/** Stores a file as code execution does, and gives back what a run gets for it. */
+async function saveFile(
+  conversationId: string,
+  { file_id, text = file_id }: { file_id: string; text?: string },
+) {
+  const file = {
+    file_id,
+    user: user.id,
+    conversationId,
+    messageId: runId,
+    filename: `${file_id}.txt`,
+    filepath: `/uploads/${file_id}.txt`,
+    bytes: text.length,
+    type: 'text/plain',
+    source: FileSources.local,
+    context: FileContext.execute_code_snapshot,
+    text,
+    metadata: {
+      codeOutput: {
+        messageId: runId,
+        sha256: createHash('sha256').update(text).digest('hex'),
+      },
+    },
+  };
+  await mongoose.models.File.create(file);
+  return { ...file, toolCallId: 'call_1' };
+}
+
+const collectFiles = ({ artifactPromises }: { artifactPromises: Promise<unknown>[] }) => {
+  artifactPromises.push(...saveFiles());
+  return async () => undefined;
+};
+
+beforeAll(async () => {
+  model = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      const { messages, model: name, stream, system, tools = [], ...settings } = JSON.parse(body);
+      sent.push(settings);
+      asked.push({ messages, name, stream, ...(system && { system }) });
+      if (req.url?.endsWith('/messages')) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        const error = { type: 'invalid_request_error', message: 'Only the prompt matters' };
+        return res.end(JSON.stringify({ type: 'error', error }));
+      }
+      if (name === TITLE_MODEL && naming === 'hang') return;
+      if (name === TITLE_MODEL && naming === 'answer') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        const message = { role: 'assistant', content: 'A Friendly Greeting' };
+        return res.end(
+          JSON.stringify({
+            id: 'title',
+            object: 'chat.completion',
+            created: 1,
+            model: name,
+            choices: [{ index: 0, message, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+          }),
+        );
+      }
+      if (failure === 'refuse' || name === TITLE_MODEL) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        const error = { message: 'The model said no', code: 'refused' };
+        return res.end(JSON.stringify({ error }));
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = (delta: object, finish_reason: string | null = null, usage?: object) =>
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'completion',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: name,
+            choices: [{ index: 0, delta, finish_reason }],
+            usage,
+          })}\n\n`,
+        );
+      chunk({ role: 'assistant', content: 'Hello from ' });
+      if (failure === 'cut') return setTimeout(() => res.destroy(), 50);
+      if (command && !messages.some(({ role }: { role: string }) => role === 'tool')) {
+        const delegates = tools.some(
+          (entry: { function: { name: string } }) => entry.function.name === 'subagent',
+        );
+        const task = { description: 'Run it', subagent_type: 'agent_coder' };
+        const call = delegates
+          ? { name: 'subagent', arguments: JSON.stringify(task) }
+          : { name: 'bash_tool', arguments: '{"command":"ls"}' };
+        chunk({ tool_calls: [{ index: 0, id: 'call_bash', type: 'function', function: call }] });
+        chunk({}, 'tool_calls');
+        return res.end('data: [DONE]\n\n');
+      }
+      chunk({ content: 'the model.' });
+      chunk({}, 'stop', { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 });
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  const { port } = model.address() as AddressInfo;
+  process.env.OPENAI_API_KEY = 'test-key';
+  process.env.OPENAI_REVERSE_PROXY = `http://127.0.0.1:${port}/v1`;
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  process.env.ANTHROPIC_REVERSE_PROXY = `http://127.0.0.1:${port}`;
+
+  mongo = await MongoMemoryServer.create();
+  await mongoose.connect(mongo.getUri(), { autoIndex: false });
+  createModels(mongoose);
+  const db = createMethods(mongoose);
+  await runAsSystem(async () => {
+    const owner = await mongoose.models.User.create({
+      email: 'plain@example.test',
+      role: 'USER',
+      tenantId: TENANT,
+    });
+    user = { id: String(owner._id), role: 'USER', tenantId: TENANT } as RemoteRequest['user'];
+    await mongoose.models.Agent.create({
+      id: 'agent_plain',
+      name: 'Plain',
+      author: owner._id,
+      tenantId: TENANT,
+      provider: 'openAI',
+      model: 'gpt-4o-mini',
+      instructions: 'Answer briefly.',
+    });
+  });
+  ports = createRemoteAgentPorts({
+    db,
+    get titles() {
+      return titles;
+    },
+    keyRuns: {
+      open: (_req: object, run: { runId: string }) => {
+        runId = run.runId;
+      },
+    },
+    balance: { admit: async () => undefined, takeDecision: async () => undefined },
+    prepareGrant: async () => undefined,
+    canCreateSkill: async () => false,
+    getEndpointModels: async () => ({
+      openAI: ['gpt-4o-mini', 'gpt-5'],
+      anthropic: ['claude-sonnet-4-5'],
+    }),
+    getEndpointsConfig: async () => ({
+      openAI: {
+        order: 0,
+        userProvide: false,
+        modelReasoningEfforts: { 'gpt-5': ['low', 'medium', 'high'] },
+      },
+    }),
+    getEffectivePermissions: async () => PermissionBits.VIEW,
+    getConfigServers: async () => undefined,
+    loadToolDefinitions: async () => undefined,
+    loadTools: async () => ({ loadedTools: command ? [bashTool] : [] }),
+    enrichTools: async ({ result }: { result: object }) => result,
+    provisionFiles: () => async () => undefined,
+    toolEnd: collectFiles,
+    streamToolEnd: collectFiles,
+    summarization: () => ({}),
+    getSkillMethods: () => db,
+    getSkillToolDeps: () => ({
+      getSkillByName: db.getSkillByName,
+      listSkillFiles: db.listSkillFiles,
+      uploadRegistry: createCodeApiUploadRegistry(),
+      getStrategyFunctions: () => ({
+        getDownloadStream: async () => Readable.from(Buffer.from('print')),
+      }),
+      batchUploadCodeEnvFiles: async ({
+        id,
+        files,
+      }: {
+        id: string;
+        files: { filename: string }[];
+      }) => ({
+        storage_session_id: `session-${id}`,
+        files: files.map(({ filename }) => ({ fileId: `uploaded-${id}`, filename })),
+      }),
+    }),
+    buildAgentToolContext: ({
+      agent,
+      config,
+    }: {
+      agent: object;
+      config: { toolDefinitions?: object[] };
+    }) => ({ agent, toolDefinitions: config.toolDefinitions }),
+    resolveMemoryAvailability: () => false,
+    getLinkedInstructionsResolver: () => async () => undefined,
+    findAccessibleResources: async () => visible,
+    withDeploymentSkillIds: (ids: object[]) => ids,
+    getTokenConfigStore: () => undefined,
+    getMCPManager: () => ({}),
+    getKey: () => undefined,
+    agentLogHandler: { handle: () => undefined },
+    contextualizeModelUsage: (usage: object) => usage,
+  } as unknown as RemoteAgentWiring);
+});
+
+afterAll(async () => {
+  process.env = env;
+  await mongoose.disconnect();
+  await mongo.stop();
+  await new Promise((resolve) => model.close(resolve));
+});
+
+beforeEach(() => {
+  asked = [];
+  sent = [];
+  failure = undefined;
+  naming = 'answer';
+  visible = [];
+  saveFiles = () => [];
+  command = false;
+  commandFiles = [];
+  now = undefined;
+  GenerationJobManager.configure({
+    jobStore: new InMemoryJobStore(),
+    eventTransport: new InMemoryEventTransport(),
+  });
+});
+
+afterEach(() => GenerationJobManager.destroy());
+
+const base = () => ({ requestId: 'request-1', receivedAt: now ?? Date.now(), principal: user });
+
+/** What a caller inside the process may use: plain values, and no request behind any of them. */
+function createServices(): RemoteAgentServices {
+  const turn: RemoteAgentServices['turn'] = { user, config: appConfig };
+  /** Context and files still name a request. They read only its caller and its config. */
+  const bare = turn as ServerRequest;
+  const unused = () => {
+    throw new Error('not used by an agent without tools');
+  };
+  return {
+    user,
+    appConfig,
+    tenantId: TENANT,
+    turn,
+    get hasResolvedConversation() {
+      return 'resolvedConversation' in turn;
+    },
+    publish: (facts) => {
+      Object.assign(turn, facts);
+    },
+    openRecord: () => undefined,
+    openSdkFiles: () => undefined,
+    openRunFiles: () => undefined,
+    balance: { admit: async () => undefined, takeDecision: async () => undefined },
+    prepareGrant: async () => undefined,
+    isGranted: () => false,
+    isTemporary: () => false,
+    resolveMCPStrict: async () => false,
+    checkMCPLoad: () => undefined,
+    resolveToolRoleGrants: async () => ({
+      runCode: false,
+      fileSearch: false,
+      webSearch: false,
+      skills: false,
+    }),
+    canCreateSkill: async () => false,
+    primeSkills: async () => ({}),
+    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    resolveReasoning: async () => undefined,
+    getConfigServers: async () => undefined,
+    loadToolDefinitions: async () => null,
+    loadTools: unused,
+    enrichTools: unused,
+    provisionFiles: () => unused,
+    discoverConnectedAgents: async () => ({
+      edges: [],
+      agentConfigs: new Map(),
+      skippedAgentIds: new Set(),
+    }),
+    resolveSubagents: async ({ primaryConfig, agentToolContexts }) => ({
+      agentToolContexts,
+      runAgents: [primaryConfig],
+      handoffAgentConfigs: new Map(),
+      userMCPAuthMap: undefined,
+      getToolContext: () => agentToolContexts.get(primaryConfig.id)!,
+    }),
+    buildScopedContext: async () => new Map(),
+    buildMemory: async () => '',
+    applyContext: (apply, params, deps) => apply({ ...params, req: bare }, deps),
+    files: (host) => ({ ...host, req: bare }),
+  };
+}
+
+function chatOutput(): { output: RemoteChatOutput; answers: unknown[]; frames: string[] } {
+  const answers: unknown[] = [];
+  const frames: string[] = [];
+  const writer = { write: (frame: string) => frames.push(frame) > 0 };
+  const output: RemoteChatOutput = {
+    writer,
+    connection: { isClosed: () => false, onClose: () => () => undefined },
+    beginStream: () => undefined,
+    end: () => undefined,
+    json: (body) => {
+      answers.push(body);
+    },
+    error: (status, message) => {
+      throw new Error(`${status}: ${message}`);
+    },
+    executionError: (error) => {
+      throw error;
+    },
+    toolEnd: () => async () => undefined,
+    attachments: () => () => undefined,
+    summarization: () => ({}),
+    createCompletion: (options) =>
+      createChatCompletionOutput({
+        ...options,
+        req: {} as Parameters<typeof createChatCompletionOutput>[0]['req'],
+        writer,
+        storage: {} as Parameters<typeof createChatCompletionOutput>[0]['storage'],
+      }),
+  };
+  return { output, answers, frames };
+}
+
+function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] } {
+  const answers: unknown[] = [];
+  /** The transport and writer are typed as an HTTP response. A plain answer uses only `json`. */
+  const response = {
+    json: (body: unknown) => {
+      answers.push(body);
+      return response;
+    },
+  } as Partial<Response> as Response;
+  const output: RemoteResponsesOutput = {
+    writer: response,
+    beginStream: () => undefined,
+    error: (status, message) => {
+      throw new Error(`${status}: ${message}`);
+    },
+    executionError: (error) => {
+      throw error;
+    },
+    retire: async () => undefined,
+    toolEnd: () => async () => undefined,
+    attachments: () => () => undefined,
+    streamToolEnd: () => async () => undefined,
+    streamAttachments: () => () => undefined,
+    summarization: () => ({}),
+    createRuntime: ({ generateResponseId }) => ({
+      background: false,
+      responseId: generateResponseId?.() ?? 'resp_plain',
+      hooks: {},
+      inputChain: (chain) => ({ ...chain, lastStoredId: chain.parentMessageId }),
+      graphOptions: async () => ({}),
+      graphMessages: (messages) => messages,
+      pausedSkills: () => [],
+      keepAuthoredSkills: () => undefined,
+      seedAggregator: () => undefined,
+      composeResponse: (value) => value,
+      composeFiles: async (files) => files,
+      visibleOutputTokens: (tokens) => tokens,
+      completeTurn: (_input, complete) => complete(),
+      toolContext: () => ({ streamId: null }),
+      processRun: (run, ...args) => run.processStream(...args),
+      resolveContinuation: async () => ({
+        conversationId: 'conversation-plain',
+        parentMessageId: 'parent-plain',
+      }),
+    }),
+    transport: () => ({ type: 'json', response }),
+  };
+  return { output, answers };
+}
+
+/** The route as the app builds it: the same executor, with a host bound to a request. */
+function createApp(config = appConfig) {
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    Object.assign(req, { user, config, tenantId: TENANT });
+    next();
+  });
+  const executor = createRemoteAgentExecutor(ports.deps);
+  app.post('/chat', async (req, res) => {
+    const envelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload: req.body,
+    });
+    await executor.chat(envelope, ports.chat(envelope, { req: req as RemoteRequest, res }));
+  });
+  app.post('/responses', async (req, res) => {
+    const envelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'responses',
+      payload: req.body,
+    });
+    settled = executor.responses(
+      envelope,
+      ports.responses(envelope, { req: req as RemoteRequest, res }),
+    );
+    await settled;
+  });
+  return app;
+}
+
+/** An answer without its ids and times, which differ between any two runs. */
+const stable = (value: unknown) =>
+  JSON.parse(
+    JSON.stringify(value, (key, inner) =>
+      ['id', 'created', 'created_at', 'completed_at'].includes(key) ? undefined : inner,
+    ),
+  );
+
+describe('a remote agent run without Express', () => {
+  const chat = { model: 'agent_plain', messages: [{ role: 'user' as const, content: 'Hi' }] };
+  const responses = { model: 'agent_plain', input: 'Hi', store: false };
+
+  it('answers Chat Completions as the route does', async () => {
+    const http = await request(createApp()).post('/chat').send(chat).expect(200);
+    const { output, answers } = chatOutput();
+    const envelope: ChatCompletionRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload: chat,
+    });
+    const host: RemoteAgentHost<RemoteChatOutput> = { services: createServices(), output };
+
+    await createRemoteAgentExecutor(ports.deps).chat(envelope, host);
+
+    expect(http.body.choices[0].message.content).toBe('Hello from the model.');
+    expect(answers.map(stable)).toEqual([stable(http.body)]);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toEqual(asked[0]);
+  });
+
+  it('streams Chat Completions as the route does', async () => {
+    const payload = { ...chat, stream: true };
+    const http = await request(createApp()).post('/chat').send(payload).expect(200);
+    const { output, frames } = chatOutput();
+    const envelope: ChatCompletionRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload,
+    });
+
+    await createRemoteAgentExecutor(ports.deps).chat(envelope, {
+      services: createServices(),
+      output,
+    });
+
+    const events = (text: string) =>
+      text
+        .split('\n\n')
+        .filter((frame) => frame.startsWith('data: {'))
+        .map((frame) => stable(JSON.parse(frame.slice('data: '.length))));
+    expect(events(http.text).length).toBeGreaterThan(2);
+    expect(events(frames.join(''))).toEqual(events(http.text));
+  });
+
+  it('answers Responses as the route does', async () => {
+    const http = await request(createApp()).post('/responses').send(responses).expect(200);
+    const { output, answers } = responsesOutput();
+    const envelope: ResponsesRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'responses',
+      payload: responses,
+    });
+    const host: RemoteAgentHost<RemoteResponsesOutput> = { services: createServices(), output };
+
+    await createRemoteAgentExecutor(ports.deps).responses(envelope, host);
+
+    expect(http.body).toMatchObject({ object: 'response', status: 'completed' });
+    expect(answers.map(stable)).toEqual([stable(http.body)]);
+    expect(asked[1]).toEqual(asked[0]);
+  });
+});
+
+describe('a streamed Responses run that fails', () => {
+  const ask = async () => {
+    const payload = { model: 'agent_plain', input: 'Hi', store: false, stream: true };
+    const { text } = await request(createApp()).post('/responses').send(payload).expect(200);
+    const frames = text
+      .split('\n')
+      .filter((line) => line.startsWith('data: '))
+      .map((line) => line.slice('data: '.length));
+    expect(frames.pop()).toBe('[DONE]');
+    return frames.map((frame) => JSON.parse(frame));
+  };
+  const ends = ['response.completed', 'response.failed', 'error'];
+
+  it.each(['refuse', 'cut'] as const)('says so once, as the last event (%s)', async (kind) => {
+    failure = kind;
+    const events = await ask();
+    const last = events[events.length - 1];
+    expect(events.filter(({ type }) => ends.includes(type))).toEqual([last]);
+    expect(events.map((event) => event.sequence_number)).toEqual(events.map((_, index) => index));
+    expect(last).toMatchObject({
+      type: 'response.failed',
+      response: { id: events[0].response.id, status: 'failed', completed_at: null, usage: null },
+    });
+  });
+
+  it('gives the error the JSON answer gives', async () => {
+    failure = 'refuse';
+    const payload = { model: 'agent_plain', input: 'Hi', store: false };
+    const json = await request(createApp()).post('/responses').send(payload).expect(400);
+    const events = await ask();
+    const { error } = events[events.length - 1].response;
+    const { type, message, code } = json.body.error;
+    expect(message).toContain('The model said no');
+    const [failed, refused] = [events[0].response.id, message.match(/resp_\w+/)[0]];
+    expect(error).toEqual({ type, message: message.replace(refused, failed), code });
+  });
+
+  it('keeps what the caller has already received, as incomplete', async () => {
+    failure = 'cut';
+    const events = await ask();
+    expect(events[events.length - 1].response.output).toEqual([
+      expect.objectContaining({
+        type: 'message',
+        status: 'incomplete',
+        content: [expect.objectContaining({ type: 'output_text', text: 'Hello from ' })],
+      }),
+    ]);
+  });
+});
+
+describe('what a Responses caller asks of the model', () => {
+  const ask = (payload: object, model = 'agent_plain') =>
+    request(createApp())
+      .post('/responses')
+      .send({ model, input: 'Hi', store: false, ...payload });
+  const system = () => asked.map(({ messages }) => messages[0].content);
+
+  beforeAll(() =>
+    runAsSystem(() =>
+      mongoose.models.Agent.create({
+        id: 'agent_thinker',
+        name: 'Thinker',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-5',
+        model_parameters: { reasoning_effort: 'low' },
+      }),
+    ),
+  );
+
+  it.each([false, true])(
+    'adds its instructions to those of the agent (stream: %s)',
+    async (stream) => {
+      await ask({ instructions: 'Answer in French.', stream }).expect(200);
+      expect(system()).toEqual(['Answer briefly.\n\nAnswer in French.']);
+    },
+  );
+
+  it('puts them before a system message in the input', async () => {
+    const input = [
+      { type: 'message', role: 'system', content: 'Use capitals.' },
+      { type: 'message', role: 'user', content: 'Hi' },
+    ];
+    await ask({ instructions: 'Answer in French.', input }).expect(200);
+    expect(system()).toEqual(['Answer briefly.\n\nAnswer in French.\n\nUse capitals.']);
+  });
+
+  it('does not keep them for the next response, as the official API does not', async () => {
+    const first = await ask({ instructions: 'Answer in French.', store: true }).expect(200);
+    await ask({ previous_response_id: first.body.id, store: true }).expect(200);
+    expect(system()).toEqual(['Answer briefly.\n\nAnswer in French.', 'Answer briefly.']);
+  });
+
+  it('uses its reasoning effort in place of the one of the agent, and reports it', async () => {
+    const { body } = await ask({ reasoning: { effort: 'high' } }, 'agent_thinker').expect(200);
+    expect(sent).toEqual([expect.objectContaining({ reasoning_effort: 'high' })]);
+    expect(body.reasoning).toEqual({ effort: 'high' });
+  });
+
+  it.each([
+    ['asks for none', { summary: 'auto' }],
+    ['asks for one that its model does not take', { effort: 'xhigh' }],
+  ])('keeps and reports the effort of the agent when it %s', async (_, reasoning) => {
+    const { body } = await ask({ reasoning }, 'agent_thinker').expect(200);
+    expect(sent).toEqual([expect.objectContaining({ reasoning_effort: 'low' })]);
+    expect(body.reasoning).toEqual({ effort: 'low' });
+  });
+
+  it('answers without an effort when the model of the agent takes none', async () => {
+    const { body } = await ask({ reasoning: { effort: 'high' } }).expect(200);
+    expect(sent).toEqual([expect.not.objectContaining({ reasoning_effort: expect.anything() })]);
+    expect(body.reasoning).toBeNull();
+  });
+
+  it.each([
+    ['none, for a runtime with a model of its own', {}, null],
+    ['its own, for a runtime that calls the model through us', { hostModel: true }, 'low'],
+  ])('reports the effort of an agent in a remote runtime: %s', async (_, options, effort) => {
+    const remote = { url: 'ws://127.0.0.1:1/sdk', secret: 's'.repeat(32), ...options };
+    const agents = { capabilities: [], sdkRuntimes: { away: { remote, roles: ['USER'] } } };
+    const runtime = { id: 'away', protocolVersion: 1 };
+    await mongoose.models.Agent.updateOne({ id: 'agent_thinker' }, { sdk_runtime: runtime });
+    try {
+      /** Nobody listens there. What the stream says first is enough. */
+      const { text } = await request(createApp({ endpoints: { agents } } as unknown as AppConfig))
+        .post('/responses')
+        .send({ model: 'agent_thinker', input: 'Hi', store: false, stream: true });
+      const [, opening] = /^data: (.*"response\.created".*)$/m.exec(text) ?? [];
+      expect(JSON.parse(opening).response.reasoning).toEqual(effort && { effort });
+    } finally {
+      await mongoose.models.Agent.updateOne(
+        { id: 'agent_thinker' },
+        { $unset: { sdk_runtime: 1 } },
+      );
+    }
+  });
+
+  it('reports the settings that the agent used, not those that the caller sent', async () => {
+    await mongoose.models.Agent.updateOne(
+      { id: 'agent_plain' },
+      { $set: { model_parameters: { temperature: 0.2, max_tokens: 500 } } },
+    );
+    try {
+      const { body } = await ask({ temperature: 0.9, top_p: 0.5 }).expect(200);
+      expect(sent).toEqual([expect.objectContaining({ temperature: 0.2 })]);
+      expect(body).toMatchObject({ temperature: 0.2, top_p: 1, max_output_tokens: 500 });
+    } finally {
+      await mongoose.models.Agent.updateOne(
+        { id: 'agent_plain' },
+        { $unset: { model_parameters: 1 } },
+      );
+    }
+  });
+});
+
+describe('instructions that hold the time, with a stable context', () => {
+  const config = {
+    endpoints: { agents: { capabilities: [], promptCache: { stableContext: true } } },
+  } as unknown as AppConfig;
+  const days = ['2026-03-09', '2026-03-10'];
+  const at = (day: string, time = '10:00:00') => Date.parse(`${day}T${time}.000Z`);
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const agent = {
+        author: user.id,
+        tenantId: TENANT,
+        instructions: 'You keep a diary. It is {{iso_datetime}}.',
+      };
+      await mongoose.models.Agent.create({
+        ...agent,
+        id: 'agent_dated',
+        name: 'Dated',
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+      });
+      await mongoose.models.Agent.create({
+        ...agent,
+        id: 'agent_dated_cache',
+        name: 'Dated and cached',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+      });
+    }),
+  );
+
+  it.each([
+    ['/chat', (messages: object[]) => ({ messages })],
+    ['/responses', (messages: object[]) => ({ input: messages, store: false })],
+  ])('keeps the time behind a history that the caller sends (%s)', async (path, body) => {
+    const history = [
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: 'Second question' },
+    ];
+    for (const [time, messages] of [
+      ['10:00:00', history.slice(0, 1)],
+      ['10:05:00', history],
+    ] as const) {
+      now = at(days[0], time);
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_dated_cache', ...body([...messages]) });
+    }
+
+    const [first, second] = asked;
+    expect(second.system).toEqual(first.system);
+    const told = second.messages.map((message) => JSON.stringify(message));
+    expect(told[0]).toContain('First question');
+    expect(told.findIndex((text) => text.includes('T10:05:00.000Z'))).toBeGreaterThan(
+      told.findIndex((text) => text.includes('First answer')),
+    );
+  });
+
+  it.each([
+    ['tells the date once the day has changed', days[1], true],
+    ['tells no date on the same day', days[0], false],
+  ])('%s in a stored conversation', async (_label, day, told) => {
+    const ask = async (time: number, payload: object) => {
+      now = time;
+      const { body } = await request(createApp(config))
+        .post('/responses')
+        .send({ model: 'agent_dated', store: true, ...payload })
+        .expect(200);
+      return body.id;
+    };
+    const first = await ask(at(days[0]), { input: 'First question' });
+    await ask(at(day, '11:00:00'), { input: 'Second question', previous_response_id: first });
+
+    const [before, after] = asked.map(({ messages }) => messages[0].content);
+    expect(before).toContain(`It is ${days[0]}T10:00:00.000Z.`);
+    expect(after).toContain(`It is ${days[0]}T10:00:00.000Z.`);
+    expect(before).not.toContain('Current date for this run');
+    expect(after.includes(`Current date for this run: ${day}`)).toBe(told);
+  });
+});
+
+describe('a skill that an earlier turn of a stored response used', () => {
+  const agents = { capabilities: ['skills'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  const body = 'Always greet twice.';
+  let skillId: object;
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const skill = await mongoose.models.Skill.create({
+        name: 'greeting',
+        description: 'How to greet',
+        body,
+        author: user.id,
+        authorName: 'Owner',
+        tenantId: TENANT,
+      });
+      skillId = skill._id;
+      await mongoose.models.Agent.create({
+        id: 'agent_skilled',
+        name: 'Skilled',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        skills_enabled: true,
+      });
+    }),
+  );
+
+  /** Answers a first turn, lets its stored answer use the skill, and continues from it. */
+  async function continueTurn(payload: object = {}) {
+    const app = createApp(config);
+    const turn = { model: 'agent_skilled', store: true };
+    const first = await request(app)
+      .post('/responses')
+      .send({ ...turn, input: 'Greet me' })
+      .expect(200);
+    const tool_call = {
+      id: 'call_1',
+      name: 'skill',
+      args: JSON.stringify({ skillName: 'greeting' }),
+      output: 'Skill loaded',
+      type: 'tool_call',
+      progress: 1,
+    };
+    const stored = await mongoose.models.Message.collection.updateOne(
+      { messageId: first.body.id },
+      { $push: { content: { $each: [{ type: 'tool_call', tool_call }], $position: 0 } } } as object,
+    );
+    expect(stored.modifiedCount).toBe(1);
+    await request(app)
+      .post('/responses')
+      .send({ ...turn, input: 'And goodbye?', previous_response_id: first.body.id, ...payload })
+      .expect(200);
+    return asked.map((turn) => JSON.stringify(turn).split(body).length - 1);
+  }
+
+  it('gives the model its instructions again, once', async () => {
+    visible = [skillId];
+    expect(await continueTurn()).toEqual([0, 1]);
+  });
+
+  it('leaves them out when the caller may no longer see the skill', async () => {
+    expect(await continueTurn()).toEqual([0, 0]);
+  });
+
+  it('adds them once when the new turn asks for the skill as well', async () => {
+    visible = [skillId];
+    expect(await continueTurn({ manualSkills: ['greeting'] })).toEqual([0, 1]);
+  });
+});
+
+describe('the skills of a run whose caller has a role with or without them', () => {
+  const agents = { capabilities: ['skills'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  const texts = {
+    catalog: 'How to sign a letter',
+    manual: 'Sign with initials.',
+    always: 'Write in plain words.',
+  };
+  let skillIds: object[] = [];
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const owned = { author: user.id, authorName: 'Owner', tenantId: TENANT };
+      const skills = await mongoose.models.Skill.create([
+        { ...owned, name: 'signing', description: texts.catalog, body: texts.manual },
+        {
+          ...owned,
+          name: 'plain-words',
+          description: 'How to write',
+          body: texts.always,
+          alwaysApply: true,
+        },
+      ]);
+      skillIds = skills.map((skill: { _id: object }) => skill._id);
+      await mongoose.models.Role.create(
+        [true, false].map((USE) => ({
+          name: USE ? 'WITH_SKILLS' : 'WITHOUT_SKILLS',
+          tenantId: TENANT,
+          permissions: { SKILLS: { USE } },
+        })),
+      );
+      await mongoose.models.Agent.create({
+        id: 'agent_writer',
+        name: 'Writer',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        skills_enabled: true,
+      });
+    }),
+  );
+
+  it.each([
+    ['WITH_SKILLS', { catalog: true, manual: true, always: true }],
+    ['WITHOUT_SKILLS', { catalog: false, manual: false, always: false }],
+  ])('reach the model as the role %s allows', async (role, expected) => {
+    visible = skillIds;
+    const caller = user;
+    user = { ...user, role } as RemoteRequest['user'];
+    try {
+      await request(createApp(config))
+        .post('/responses')
+        .send({ model: 'agent_writer', input: 'Hi', store: false, manualSkills: ['signing'] })
+        .expect(200);
+    } finally {
+      user = caller;
+    }
+    expect(asked).toHaveLength(1);
+    const sent = JSON.stringify(asked[0]);
+    expect({
+      catalog: sent.includes(texts.catalog),
+      manual: sent.includes(texts.manual),
+      always: sent.includes(texts.always),
+    }).toEqual(expected);
+  });
+});
+
+describe('the bundled files of the skills a run loads itself', () => {
+  const agents = { capabilities: ['skills', 'execute_code', 'subagents'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  let skillIds: object[] = [];
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const owned = { author: user.id, authorName: 'Owner', tenantId: TENANT };
+      const skills = await mongoose.models.Skill.create(
+        ['sign-letter', 'house-style'].map((name) => ({
+          ...owned,
+          name,
+          description: `Use ${name}`,
+          body: 'Run scripts/run.py',
+          alwaysApply: name === 'house-style',
+          fileCount: 1,
+        })),
+      );
+      skillIds = skills.map((skill: { _id: object }) => skill._id);
+      await mongoose.models.SkillFile.create(
+        skills.map((skill: { _id: object }) => ({
+          ...owned,
+          skillId: skill._id,
+          relativePath: 'scripts/run.py',
+          file_id: `file-${skill._id}`,
+          filename: 'run.py',
+          filepath: `/storage/${skill._id}/run.py`,
+          source: 'local',
+          mimeType: 'text/x-python',
+          bytes: 5,
+        })),
+      );
+      await mongoose.models.Role.create({
+        name: 'CODER',
+        tenantId: TENANT,
+        permissions: { SKILLS: { USE: true }, RUN_CODE: { USE: true } },
+      });
+      await mongoose.models.Agent.create({
+        id: 'agent_coder',
+        name: 'Coder',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        tools: ['execute_code'],
+        skills_enabled: true,
+      });
+      await mongoose.models.Agent.create({
+        id: 'agent_lead',
+        name: 'Lead',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        subagents: { enabled: true, allowSelf: false, agent_ids: ['agent_coder'] },
+      });
+    }),
+  );
+
+  it.each([
+    ['/chat', { messages: [{ role: 'user', content: 'Run it' }] }],
+    ['/responses', { input: 'Run it', store: false }],
+  ])('are there for the first command on %s', async (path, input) => {
+    visible = skillIds;
+    command = true;
+    const caller = user;
+    user = { ...user, role: 'CODER' } as RemoteRequest['user'];
+    try {
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_coder', manualSkills: ['sign-letter'], ...input })
+        .expect(200);
+    } finally {
+      user = caller;
+    }
+
+    expect(commandFiles).toHaveLength(1);
+    expect(commandFiles[0]).toEqual(
+      expect.arrayContaining([
+        'skills/sign-letter/scripts/run.py',
+        'skills/house-style/scripts/run.py',
+      ]),
+    );
+  });
+
+  it.each([
+    ['/chat', { messages: [{ role: 'user', content: 'Run it' }] }],
+    ['/responses', { input: 'Run it', store: false }],
+  ])('are there for the first command of a subagent on %s', async (path, input) => {
+    visible = skillIds;
+    command = true;
+    const caller = user;
+    user = { ...user, role: 'CODER' } as RemoteRequest['user'];
+    try {
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_lead', ...input })
+        .expect(200);
+    } finally {
+      user = caller;
+    }
+
+    expect(commandFiles).toEqual([['skills/house-style/scripts/run.py']]);
+  });
+});
+
+describe('the files that a stored Responses run made', () => {
+  const ask = async (previous?: string, payload: object = {}) => {
+    await request(createApp())
+      .post('/responses')
+      .send({
+        model: 'agent_plain',
+        input: 'Hi',
+        store: true,
+        previous_response_id: previous,
+        ...payload,
+      })
+      .expect(200);
+    const reply = await methods().getMessage({ user: user.id, messageId: runId });
+    return { id: runId, conversationId: reply!.conversationId };
+  };
+  const list = async (
+    { id, conversationId }: { id: string; conversationId: string },
+    userId = user.id,
+  ) => {
+    const files = await methods().readResponseArtifacts(
+      { userId, tenantId: TENANT, conversationId, runId: id },
+      { kind: 'list', limit: 10 },
+    );
+    return files?.map(({ file_id }) => file_id);
+  };
+
+  it.each([false, true])('are in its catalog, and in no other one (stream: %s)', async (stream) => {
+    const before = await ask();
+    saveFiles = () => [
+      saveFile(before.conversationId, { file_id: `chart-${stream}` }),
+      saveFile(before.conversationId, { file_id: `counts-${stream}` }),
+    ];
+    const made = await ask(before.id, { stream });
+    saveFiles = () => [];
+    const after = await ask(made.id);
+
+    expect(made.conversationId).toBe(before.conversationId);
+    expect((await list(made))?.sort()).toEqual([`chart-${stream}`, `counts-${stream}`]);
+    expect(await list(before)).toEqual([]);
+    expect(await list(after)).toEqual([]);
+    expect(await list(made, String(new mongoose.Types.ObjectId()))).toBeUndefined();
+  });
+});
+
+describe('the title of a conversation that a Responses run starts', () => {
+  const NAMED = 'A Friendly Greeting';
+  const titled = (settings: object = {}, timeouts?: object) =>
+    ({
+      endpoints: {
+        agents: { capabilities: [] },
+        openAI: { titleModel: TITLE_MODEL, ...settings },
+      },
+      timeouts,
+    }) as unknown as AppConfig;
+  const charges = () =>
+    mongoose.models.Transaction.find({ context: 'title', user: user.id }).lean<
+      { rawAmount: number; conversationId: string }[]
+    >();
+  const service = () => {
+    const markers = new Map();
+    return createTitleService({
+      ...methods(),
+      markers: {
+        get: async (key) => markers.get(key),
+        set: async (key, marker) => markers.set(key, marker) != null,
+        delete: async (key) => markers.delete(key),
+      },
+      cache: { set: async () => undefined },
+      logger,
+    });
+  };
+  let host: ReturnType<typeof service>;
+  /** The title attempts of a test, each settled once its title is saved. */
+  let attempts: Promise<void>[] = [];
+  /** What the conversation was called when its title was asked for. */
+  let shown: unknown[] = [];
+
+  beforeEach(async () => {
+    await mongoose.models.Transaction.deleteMany({});
+    host = service();
+    attempts = [];
+    shown = [];
+    titles = {
+      tasks: {
+        admit: (owner) => {
+          let done = () => {};
+          attempts.push(new Promise((resolve) => (done = resolve)));
+          return (async () => {
+            const chat = await methods().getConvo(owner.userId, owner.conversationId);
+            shown.push(chat?.title);
+            const attempt = await host.tasks.admit(owner);
+            return { ...attempt, run: (input) => attempt.run(input).finally(done) };
+          })();
+        },
+      },
+    };
+  });
+
+  afterEach(() => {
+    titles = undefined;
+    host.destroy();
+  });
+
+  /** Answers one turn, waits for the title it may start, and reads the chat it is stored in. */
+  async function ask(config: AppConfig, payload: object = {}) {
+    const { body } = await request(createApp(config))
+      .post('/responses')
+      .send({ model: 'agent_plain', input: 'Hi there', store: true, ...payload })
+      .expect(200);
+    await settled;
+    await Promise.all(attempts);
+    const id = runId;
+    const reply = await methods().getMessage({ user: user.id, messageId: id });
+    const chat = reply && (await methods().getConvo(user.id, reply.conversationId));
+    return { id, body, chat, title: chat?.title };
+  }
+
+  it.each([false, true])('is generated once, and charged once (stream: %s)', async (stream) => {
+    const first = await ask(titled(), { stream });
+    expect(shown).toEqual(['New Chat']);
+    expect(first.title).toBe(NAMED);
+    expect(first.body).not.toHaveProperty('title');
+    const paid = await charges();
+    expect(paid.map(({ rawAmount }) => rawAmount).sort()).toEqual([-3, -7]);
+    expect(paid.every((row) => row.conversationId === first.chat?.conversationId)).toBe(true);
+
+    const next = await ask(titled(), { stream, input: 'More', previous_response_id: first.id });
+    expect(next.chat?.conversationId).toBe(first.chat?.conversationId);
+    expect(next.title).toBe(NAMED);
+    expect(await charges()).toHaveLength(2);
+  });
+
+  it.each([
+    ['on', titled()],
+    ['off', titled({ titleConvo: false })],
+  ])('stays as its user set it when the chat goes on (titles %s)', async (_, config) => {
+    const first = await ask(config);
+    const conversationId = first.chat!.conversationId!;
+    await methods().saveConvo(
+      { userId: user.id },
+      { conversationId, title: 'My own name' },
+      { titleSource: 'manual', appendMessageIds: [] },
+    );
+    const next = await ask(config, { previous_response_id: first.id });
+    expect(next.chat?.conversationId).toBe(conversationId);
+    expect(next.title).toBe('My own name');
+  });
+
+  it('is the name of the agent when titles are off', async () => {
+    expect((await ask(titled({ titleConvo: false }))).title).toBe('Plain');
+    expect(shown).toEqual([]);
+    expect(await charges()).toEqual([]);
+  });
+
+  it.each(['refuse', 'hang'] as const)(
+    'is the name of the agent when the title model fails (%s)',
+    async (kind) => {
+      naming = kind;
+      const answer = await ask(titled({}, { titleMs: 300 }));
+      expect(answer.body.status).toBe('completed');
+      expect(shown).toEqual(['New Chat']);
+      expect(answer.title).toBe('Plain');
+    },
+  );
+
+  it('is not generated for a response that is not stored', async () => {
+    const before = await mongoose.models.Conversation.countDocuments({});
+    const { chat, body } = await ask(titled(), { store: false });
+    expect(body.status).toBe('completed');
+    expect(chat).toBeNull();
+    expect(await mongoose.models.Conversation.countDocuments({})).toBe(before);
+    expect(asked).toHaveLength(1);
+  });
+});

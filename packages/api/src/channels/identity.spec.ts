@@ -24,6 +24,7 @@ const identity: ChannelExternalIdentity = {
   channelId: 'channel-a',
   channelRevision: 'channel-rev-1',
   teamId: 'T1',
+  appId: 'A1',
   externalUserId: 'U1',
   agentId: 'agent-a',
 };
@@ -192,9 +193,18 @@ it(
     const link = value(await service.confirm(identity, accepted.linkId, accepted.revision));
     expect(value(await service.resolve(identity, link.revision))).toEqual(link);
     expect(JSON.stringify(link)).not.toMatch(/apiKey|accessToken|refreshToken/);
-    const stored = await createChannelIdentityStorage(mongoose).readChannelIdentity(identity);
-    expect(JSON.stringify(stored)).not.toContain(secret);
-    expect(stored?.ticketHash).toHaveLength(64);
+    const stored = await createChannelIdentityStorage(mongoose).readWorkspaceIdentity(
+      identity.tenantId,
+      identity.teamId,
+      identity.appId!,
+      identity.externalUserId,
+      clock,
+    );
+    expect(stored.kind).toBe('workspace');
+    if (stored.kind === 'workspace') {
+      expect(JSON.stringify(stored.record)).not.toContain(secret);
+      expect(stored.record.ticketHash).toHaveLength(64);
+    }
   }),
 );
 
@@ -325,7 +335,7 @@ it(
 );
 
 it(
-  'does not list a prior channel revision as an active identity',
+  'marks a workspace link unavailable when channel authority fails without workspace eligibility hook',
   scoped(async () => {
     const { accepted } = await accept();
     value(await service.confirm(identity, accepted.linkId, accepted.revision));
@@ -333,7 +343,7 @@ it(
     expect((await service.list(principal))[0].state).toBe('unavailable');
     expect(await service.inspectActor({ ...identity, channelRevision: currentRevision })).toEqual({
       ok: true,
-      value: null,
+      value: expect.objectContaining({ state: 'unavailable' }),
     });
   }),
 );
@@ -348,8 +358,17 @@ it(
     };
     await expect(service.issue(identity)).rejects.toThrow('eligibility unavailable');
     await expect(service.list(principal)).rejects.toThrow('eligibility unavailable');
-    const stored = await dependencies.storage.readChannelIdentity(identity);
-    expect(stored).toMatchObject({ state: 'active', revision: linked.revision });
+    const stored = await dependencies.storage.readWorkspaceIdentity(
+      identity.tenantId,
+      identity.teamId,
+      identity.appId!,
+      identity.externalUserId,
+      clock,
+    );
+    expect(stored).toMatchObject({
+      kind: 'workspace',
+      record: { state: 'active', revision: linked.revision },
+    });
   }),
 );
 
@@ -650,4 +669,331 @@ it.each(['revoked', 'erased', 'replaced', 'expired', 'permission', 'channel'])(
       expect(update.mock.calls[1][1].accountLabel).toBeUndefined();
       expect(onError).not.toHaveBeenCalled();
     })(),
+);
+
+it(
+  'keeps a replacement ticket’s prompt when the previous confirmation loses its claim',
+  scoped(async () => {
+    const issue = async (eventId: string) => {
+      const issued = value(
+        await service.issue(identity, {
+          pendingPrompt: {
+            channelId: identity.channelId,
+            channelRevision: identity.channelRevision,
+            agentId: identity.agentId,
+            eventId,
+            externalChannelId: 'C01234567',
+            externalThreadKey: 'C01234567:1.0',
+            externalMessageKey: 'C01234567:1.0',
+            actor: {
+              teamId: identity.teamId,
+              appId: 'A1',
+              externalUserId: identity.externalUserId,
+            },
+            input: 'Check the schedule',
+          },
+        }),
+      );
+      return new URL(issued.url).hash.slice(1);
+    };
+    const first = await issue('EvFirst');
+    const preview = value(await service.preview(principal, first));
+    const accepted = value(await service.accept(principal, first, preview.revision));
+    let replacement = '';
+    const claim = dependencies.storage.claimChannelPendingPrompt;
+    dependencies.storage.claimChannelPendingPrompt = async (input) => {
+      value(await service.revoke(principal, input.linkId, input.revision));
+      replacement = await issue('EvReplacement');
+      return claim(input);
+    };
+    value(await service.confirm(identity, accepted.linkId, accepted.revision));
+    expect(value(await service.preview(principal, replacement)).hasPendingPrompt).toBe(true);
+  }),
+);
+
+it(
+  'links once per workspace across channels, slides expiration without changing revision, and replays a held first prompt exactly once',
+  scoped(async () => {
+    await db.createAgentChannel({
+      channelId: 'channel-b',
+      agentId: 'agent-b',
+      createdBy: 'creator',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'channel-rev-b',
+      slack: { teamId: identity.teamId, appId: 'A1', botUserId: 'UBOT' },
+    });
+    const replayedPrompts: Array<{
+      eventId: string;
+      input: string;
+      userId: string;
+      linkId: string;
+      linkRevision: string;
+    }> = [];
+    let allowAgentB = true;
+    service = createChannelIdentityService({
+      ...dependencies,
+      channelIsCurrent: async (actor) =>
+        (actor.channelId === 'channel-a' && actor.channelRevision === 'channel-rev-1') ||
+        (actor.channelId === 'channel-b' && actor.channelRevision === 'channel-rev-b'),
+      canUse: async (actor, userId) =>
+        allowedUsers.has(userId) && (actor.agentId !== 'agent-b' || allowAgentB),
+      isWorkspaceUserEligible: async (_tenantId, userId) => allowedUsers.has(userId),
+      replayPendingPrompt: async (prompt, linkedPrincipal) => {
+        replayedPrompts.push({
+          eventId: prompt.eventId,
+          input: prompt.input,
+          userId: linkedPrincipal.userId,
+          linkId: linkedPrincipal.linkId,
+          linkRevision: linkedPrincipal.linkRevision,
+        });
+        return true;
+      },
+    });
+
+    const issued = value(
+      await service.issue(identity, {
+        actorHandle: '@alice.smith',
+        originExternalChannelId: 'C01234567',
+        pendingPrompt: {
+          channelId: identity.channelId,
+          channelRevision: identity.channelRevision,
+          agentId: identity.agentId,
+          eventId: 'EvFirstPrompt',
+          externalChannelId: 'C01234567',
+          externalThreadKey: 'C01234567:1.0',
+          externalMessageKey: 'C01234567:1.0',
+          actor: { teamId: identity.teamId, appId: 'A1', externalUserId: identity.externalUserId },
+          input: 'Compare Q3 and Q4 churn',
+          attachments: true,
+        },
+      }),
+    );
+    const secret = new URL(issued.url).hash.slice(1);
+    const preview = value(await service.preview(principal, secret));
+    expect(preview.scope).toBe('workspace');
+    expect(preview.actorHandle).toBe('alice.smith');
+    expect(preview.originExternalChannelId).toBe('C01234567');
+    expect(preview.hasPendingPrompt).toBe(true);
+    expect(JSON.stringify(preview)).not.toContain('Compare Q3 and Q4 churn');
+
+    const accepted = value(await service.accept(principal, secret, preview.revision));
+    const confirmed = value(await service.confirm(identity, accepted.linkId, accepted.revision));
+    expect(confirmed.replayed).toBe(true);
+    expect(confirmed.replayedAttachments).toBe(true);
+    // Subsequent active inspection (e.g., confirmation retry after lost response) preserves the replay outcome without prompt text.
+    const retriedView = value(await service.inspectActor(identity));
+    expect(retriedView).toMatchObject({
+      state: 'active',
+      replayed: true,
+      replayedAttachments: true,
+    });
+    expect(JSON.stringify(retriedView)).not.toContain('Compare Q3 and Q4 churn');
+    expect(replayedPrompts).toEqual([
+      {
+        eventId: 'EvFirstPrompt',
+        input: 'Compare Q3 and Q4 churn',
+        userId: principal.userId,
+        linkId: confirmed.linkId,
+        linkRevision: confirmed.revision,
+      },
+    ]);
+    // Re-confirming is rejected and never replays twice.
+    expect(await service.confirm(identity, accepted.linkId, accepted.revision)).toEqual({
+      ok: false,
+      error: { code: 'changed' },
+    });
+    expect(replayedPrompts).toHaveLength(1);
+
+    // Same workspace link immediately resolves on channel-b while honoring channel-b ACLs.
+    const channelB: ChannelExternalIdentity = {
+      ...identity,
+      channelId: 'channel-b',
+      channelRevision: 'channel-rev-b',
+      agentId: 'agent-b',
+    };
+    const resolvedB = value(await service.resolve(channelB));
+    expect(resolvedB.userId).toBe(principal.userId);
+    expect(resolvedB.linkId).toBe(confirmed.linkId);
+    expect(resolvedB.revision).toBe(confirmed.revision);
+
+    // Background/read-only resolution never extends expiry; explicit activity-driven resolution slides it.
+    clock += 200_000;
+    const readOnly = value(await service.resolve(channelB, confirmed.revision));
+    expect(readOnly.revision).toBe(confirmed.revision);
+    expect(readOnly.expiresAtMs).toBe(confirmed.expiresAtMs);
+
+    const slid = value(await service.resolve(channelB, confirmed.revision, { slide: true }));
+    expect(slid.revision).toBe(confirmed.revision);
+    expect(slid.expiresAtMs).toBe(clock + dependencies.linkLifetimeMs);
+
+    // Denying channel-b ACL rejects resolve() without marking workspace link unlinked.
+    allowAgentB = false;
+    expect(await service.resolve(channelB)).toEqual({ ok: false, error: { code: 'forbidden' } });
+    expect(value(await service.inspectActor(channelB))).toMatchObject({
+      state: 'active',
+      actorHandle: 'alice.smith',
+    });
+
+    // A separate Slack app installed in the same team cannot reuse or inspect this workspace link.
+    await db.createAgentChannel({
+      channelId: 'attacker-channel',
+      agentId: 'attacker-agent',
+      createdBy: 'creator',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'attacker-rev',
+      slack: { teamId: identity.teamId, appId: 'A_EVIL', botUserId: 'UBOT_EVIL' },
+    });
+    const attackerIdentity: ChannelExternalIdentity = {
+      tenantId: identity.tenantId,
+      channelId: 'attacker-channel',
+      channelRevision: 'attacker-rev',
+      teamId: identity.teamId,
+      appId: 'A_EVIL',
+      externalUserId: identity.externalUserId,
+      agentId: 'attacker-agent',
+    };
+    expect(await service.resolve(attackerIdentity)).toEqual({
+      ok: false,
+      error: { code: 'changed' },
+    });
+    expect(await service.confirm(attackerIdentity, accepted.linkId, accepted.revision)).toEqual({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+  }),
+);
+
+it(
+  'preserves channel-local legacy link bindings during unmigrated multi-channel fallback',
+  scoped(async () => {
+    await db.createAgentChannel({
+      channelId: 'channel-b',
+      agentId: 'agent-b',
+      createdBy: 'creator',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'channel-rev-b',
+      slack: { teamId: identity.teamId, appId: 'A1', botUserId: 'UBOT' },
+    });
+    service = createChannelIdentityService({
+      ...dependencies,
+      channelIsCurrent: async () => true,
+      canUse: async (_actor, userId) => allowedUsers.has(userId),
+      isWorkspaceUserEligible: async (_tenantId, userId) => allowedUsers.has(userId),
+    });
+
+    // Seed two unmigrated legacy per-channel links where channel-b has a later expiry.
+    await dependencies.storage.saveChannelIdentity(
+      {
+        tenantId: identity.tenantId,
+        identity: { ...identity, appId: undefined },
+        linkId: 'legacy-a',
+        revision: 'legacy-rev-a',
+        state: 'active',
+        ticketHash: 'legacy-hash-a',
+        ticketExpiresAtMs: clock + 60_000,
+        expiresAtMs: clock + 120_000,
+        userId: principal.userId,
+        accountLabel: principal.accountLabel,
+      },
+      null,
+    );
+    await dependencies.storage.saveChannelIdentity(
+      {
+        tenantId: identity.tenantId,
+        identity: {
+          ...identity,
+          appId: undefined,
+          channelId: 'channel-b',
+          channelRevision: 'channel-rev-b',
+          agentId: 'agent-b',
+        },
+        linkId: 'legacy-b',
+        revision: 'legacy-rev-b',
+        state: 'active',
+        ticketHash: 'legacy-hash-b',
+        ticketExpiresAtMs: clock + 60_000,
+        expiresAtMs: clock + 300_000,
+        userId: principal.userId,
+        accountLabel: principal.accountLabel,
+      },
+      null,
+    );
+
+    // Resolving channel-a must return legacy-a (preserving in-flight run linkId/linkRevision).
+    const resolvedA = value(await service.resolve(identity));
+    expect(resolvedA.linkId).toBe('legacy-a');
+    expect(resolvedA.revision).toBe('legacy-rev-a');
+
+    // Resolving channel-b returns legacy-b.
+    const resolvedB = value(
+      await service.resolve({
+        ...identity,
+        channelId: 'channel-b',
+        channelRevision: 'channel-rev-b',
+        agentId: 'agent-b',
+      }),
+    );
+    expect(resolvedB.linkId).toBe('legacy-b');
+    expect(resolvedB.revision).toBe('legacy-rev-b');
+  }),
+);
+
+it(
+  'keeps unexpired accepted legacy tickets channel-local so another channel can issue a workspace link',
+  scoped(async () => {
+    await db.createAgentChannel({
+      channelId: 'channel-b',
+      agentId: 'agent-b',
+      createdBy: 'creator',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'channel-rev-b',
+      slack: { teamId: identity.teamId, appId: 'A1', botUserId: 'UBOT' },
+    });
+    service = createChannelIdentityService({
+      ...dependencies,
+      channelIsCurrent: async () => true,
+      canUse: async (_actor, userId) => allowedUsers.has(userId),
+      isWorkspaceUserEligible: async (_tenantId, userId) => allowedUsers.has(userId),
+    });
+    const channelB: ChannelExternalIdentity = {
+      ...identity,
+      channelId: 'channel-b',
+      channelRevision: 'channel-rev-b',
+      agentId: 'agent-b',
+    };
+
+    await dependencies.storage.saveChannelIdentity(
+      {
+        tenantId: identity.tenantId,
+        identity: { ...identity, appId: undefined },
+        linkId: 'legacy-accepted-a',
+        revision: 'legacy-rev-a',
+        state: 'accepted',
+        ticketHash: 'legacy-hash-a',
+        ticketExpiresAtMs: clock + 60_000,
+        expiresAtMs: clock + 120_000,
+        userId: principal.userId,
+        accountLabel: principal.accountLabel,
+      },
+      null,
+    );
+
+    // Channel A still sees its own accepted legacy ticket.
+    const currentA = value(await service.inspectActor(identity));
+    expect(currentA?.linkId).toBe('legacy-accepted-a');
+    expect(currentA?.state).toBe('accepted');
+
+    // Channel B does not receive channel A's incompatible accepted legacy ticket and can issue a workspace ticket.
+    expect(value(await service.inspectActor(channelB))).toBeNull();
+    const issued = value(await service.issue(channelB));
+    expect(issued.linkId).not.toBe('legacy-accepted-a');
+  }),
 );

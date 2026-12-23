@@ -241,7 +241,11 @@ export default function MemoryEditDialog({
               aria-label={localize('com_ui_save')}
               disabled={isLoading || !memoryAddress || hasErrors}
             >
-              {isLoading ? <Spinner className="size-4" /> : localize('com_ui_save')}
+              {isLoading ? (
+                <Spinner className="size-4" aria-label={localize('com_ui_saving')} />
+              ) : (
+                localize('com_ui_save')
+              )}
             </Button>
           ) : null
         }

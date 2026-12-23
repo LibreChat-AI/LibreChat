@@ -12,6 +12,7 @@ jest.mock('~/utils', () => ({
   logger: { log: jest.fn() },
 }));
 
+import { getTTSCacheGeneration, hasCachedTTSAudio, setCachedTTSAudio } from '~/utils/ttscache';
 import useSpeechSettingsInit from '../useSpeechSettingsInit';
 import store from '~/store';
 
@@ -35,6 +36,17 @@ describe('useSpeechSettingsInit', () => {
       data: { sttExternal: true, ttsExternal: true },
       isFetched: true,
     });
+  });
+
+  it('applies the deployment limit even when local storage has a value', () => {
+    localStorage.setItem('cacheMaxEntries', '50');
+    mockUseGetCustomConfigSpeechQuery.mockReturnValue({
+      data: { cacheMaxEntries: 0 },
+      isFetched: true,
+    });
+    renderHook(() => useSpeechSettingsHarness(), { wrapper });
+    setCachedTTSAudio('sample', new Blob(['audio']), getTTSCacheGeneration());
+    expect(hasCachedTTSAudio()).toBe(false);
   });
 
   it.each(['openai', 'azureOpenAI'])(
@@ -181,6 +193,23 @@ describe('useSpeechSettingsInit', () => {
     });
     expect(localStorage.getItem('engineSTT')).toBe(JSON.stringify('external'));
     expect(localStorage.getItem('engineTTS')).toBe(JSON.stringify('external'));
+  });
+
+  it.each([
+    [null, '-70'],
+    ['-60', '-60'],
+  ])('keeps a saved silence threshold of %s over the server default', (saved, stored) => {
+    if (saved !== null) {
+      localStorage.setItem('decibelValue', saved);
+    }
+    mockUseGetCustomConfigSpeechQuery.mockReturnValue({
+      data: { decibelValue: -70 },
+      isFetched: true,
+    });
+
+    renderHook(() => useSpeechSettingsHarness(), { wrapper });
+
+    expect(localStorage.getItem('decibelValue')).toBe(stored);
   });
 
   it('does not write browser defaults before a server default is provided', () => {

@@ -71,7 +71,7 @@ export function EventSubagentActivityGroup({
   return (
     <div
       className={cn(
-        'duration-theme-normal transition-max-width mx-auto min-w-0 flex-1 px-4 motion-reduce:transition-none sm:px-0',
+        'mx-auto min-w-0 flex-1 px-4 sm:px-0',
         getMessageRowWidthClass({ fullWidth, hasParallelContent }),
       )}
     >

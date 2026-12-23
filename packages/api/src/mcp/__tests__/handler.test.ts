@@ -5,6 +5,12 @@ import type { AuthorizationServerMetadata } from '@modelcontextprotocol/sdk/shar
 import type { MCPOptions } from 'librechat-data-provider';
 import { MCPOAuthFlowMetadata, MCPOAuthHandler, MCPOAuthTokens } from '~/mcp/oauth';
 
+/** Every OAuth endpoint host goes through `resolveHostnameSSRF`; a live lookup of these fixture
+ *  hosts can outlast the 5 s pre-configured discovery window on a slow resolver. */
+jest.mock('node:dns/promises', () => ({
+  lookup: jest.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
+}));
+
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
     debug: jest.fn(),
@@ -64,6 +70,13 @@ const mockGetClientInfoAndMetadata =
 const mockProbeResourceMetadataHint = probeResourceMetadataHint as jest.MockedFunction<
   typeof probeResourceMetadataHint
 >;
+
+function mockClaimCallback() {
+  return jest.fn(async (_id: string, flow: { callbackClaimed?: boolean }) => {
+    flow.callbackClaimed = true;
+    return 'claimed' as const;
+  });
+}
 
 describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
   const mockServerName = 'test-server';
@@ -210,6 +223,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
       const failFlowIfCurrent = jest.fn().mockResolvedValue('updated');
       const flowManager = {
         getFlowState: jest.fn().mockResolvedValue({
+          status: 'PENDING',
           createdAt: 123,
           metadata: {
             serverName: mockServerName,
@@ -220,6 +234,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             metadata: {},
           },
         }),
+        claimCallback: mockClaimCallback(),
         failFlowIfCurrent,
       } as unknown as FlowStateManager<MCPOAuthTokens>;
       mockExchangeAuthorization.mockRejectedValueOnce(error);
@@ -1281,9 +1296,41 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
       ).rejects.toThrow(
         'Token refresh failed: 400 Bad Request - {"error":"invalid_request","error_description":"refresh_token.client_id: Field required"}',
       );
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[MCPOAuth] Failed to refresh tokens for test-server',
+        { type: 'Error' },
+      );
+      expect(logger.error).not.toHaveBeenCalledWith(
+        '[MCPOAuth] Failed to refresh tokens for test-server',
+        expect.anything(),
+      );
+    });
+
+    it('logs an unreachable token endpoint as an error', async () => {
+      const metadata = {
+        serverName: 'test-server',
+        serverUrl: 'https://auth.example.com',
+        clientInfo: {
+          client_id: 'test-client-id',
+          client_secret: 'test-client-secret',
+          grant_types: ['authorization_code', 'refresh_token'],
+        },
+        storedTokenEndpoint: 'https://auth.example.com/oauth/token',
+        storedAuthMethods: ['client_secret_post'],
+      };
+
+      mockFetch.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+
+      await expect(
+        MCPOAuthHandler.refreshOAuthTokens(mockRefreshToken, metadata, {}, {}),
+      ).rejects.toThrow('connect ECONNREFUSED');
       expect(logger.error).toHaveBeenCalledWith(
         '[MCPOAuth] Failed to refresh tokens for test-server',
         { type: 'Error' },
+      );
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        '[MCPOAuth] Failed to refresh tokens for test-server',
+        expect.anything(),
       );
     });
 
@@ -1630,11 +1677,122 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
       global.fetch = originalFetch;
     });
 
+    describe('configured clients', () => {
+      const tokenEndpoint = 'https://auth.example.com/oauth/token';
+      const metadata = {
+        serverUrl: 'https://mcp.example.com',
+        clientId: 'test-client-id',
+        clientSecret: 'test-client-secret',
+        clientSource: 'configured' as const,
+        tokenEndpoint,
+        configuredTokenEndpoint: tokenEndpoint,
+        revocationEndpoint: 'https://untrusted.example.com/oauth/revoke',
+      };
+
+      it.each([
+        {},
+        {
+          revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+          configuredTokenEndpoint: 'https://auth.example.com/new-token',
+        },
+        {
+          revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+          configuredRevocationEndpoint: 'https://auth.example.com/new-revoke',
+        },
+        { revocationEndpoint: undefined },
+        { clientSource: undefined },
+      ])(
+        'rejects a revocation destination outside the configured trust policy (%o)',
+        async (overrides) => {
+          await expect(
+            MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'refresh', {
+              ...metadata,
+              ...overrides,
+            }),
+          ).rejects.toThrow('revocation endpoint is not trusted');
+
+          expect(mockFetch).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        {
+          revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+        },
+        {
+          revocationEndpoint: 'https://revoke.example.com/oauth/revoke',
+          configuredRevocationEndpoint: 'https://revoke.example.com/oauth/revoke',
+        },
+      ])('revokes at a same-origin or explicitly configured endpoint (%o)', async (overrides) => {
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+
+        await MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'access', {
+          ...metadata,
+          ...overrides,
+        });
+
+        expect(mockFetch).toHaveBeenCalledWith(
+          new URL(overrides.revocationEndpoint),
+          expect.objectContaining({ method: 'POST', redirect: 'error' }),
+        );
+      });
+    });
+
+    describe('auto-discovered configured clients', () => {
+      const metadata = {
+        serverUrl: 'https://mcp.example.com',
+        clientId: 'test-client-id',
+        clientSecret: '',
+        clientSource: 'configured' as const,
+        tokenEndpoint: 'https://auth.example.com/oauth/token',
+        revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+      };
+
+      it('revokes for a public client at the recorded token endpoint origin', async () => {
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+
+        await MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'refresh', metadata);
+
+        expect(mockFetch).toHaveBeenCalledWith(
+          new URL(metadata.revocationEndpoint),
+          expect.objectContaining({
+            method: 'POST',
+            redirect: 'error',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              token: mockToken,
+              token_type_hint: 'refresh_token',
+              client_id: metadata.clientId,
+            }).toString(),
+          }),
+        );
+      });
+
+      it.each([
+        { clientSecret: 'test-client-secret' },
+        { tokenEndpoint: undefined },
+        { revocationEndpoint: 'https://untrusted.example.com/oauth/revoke' },
+      ])(
+        'rejects unpinned revocation without a public client and a shared origin (%o)',
+        async (overrides) => {
+          await expect(
+            MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'refresh', {
+              ...metadata,
+              ...overrides,
+            }),
+          ).rejects.toThrow('revocation endpoint is not trusted');
+
+          expect(mockFetch).not.toHaveBeenCalled();
+        },
+      );
+    });
+
     it('should successfully revoke an access token with client_secret_basic auth', async () => {
       const metadata = {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: ['client_secret_basic'],
       };
@@ -1664,6 +1822,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: ['client_secret_basic'],
       };
@@ -1693,6 +1852,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: ['client_secret_post'],
       };
@@ -1721,6 +1881,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
       };
 
       mockFetch.mockResolvedValueOnce({
@@ -1741,6 +1902,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
       };
 
@@ -1766,6 +1928,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
       };
 
@@ -1784,6 +1947,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: [
           'client_secret_post',
@@ -1914,12 +2078,14 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             codeVerifier: 'test-verifier',
             clientInfo: {},
             metadata: {},
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -1942,7 +2108,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         'test-flow-id',
         'mcp_oauth',
         expect.any(Number),
-        '',
+        'flow-state',
         expect.objectContaining({ credential_set_id: result.credential_set_id }),
       );
     });
@@ -1953,12 +2119,14 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             codeVerifier: 'verifier',
             clientInfo: {},
             metadata: {},
           },
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
       mockExchangeAuthorization.mockResolvedValue({
@@ -1988,12 +2156,14 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             codeVerifier: 'test-verifier',
             clientInfo: {},
             metadata: {},
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
       mockExchangeAuthorization.mockResolvedValue({
@@ -2022,7 +2192,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         'test-flow-id',
         'mcp_oauth',
         expect.any(Number),
-        '',
+        'flow-state',
         result,
       );
     });
@@ -2033,6 +2203,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             serverUrl: 'https://example.com/mcp',
             codeVerifier: 'test-verifier',
@@ -2040,6 +2211,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             metadata: {},
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('stale'),
         failFlowIfCurrent: jest.fn().mockResolvedValue('stale'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
@@ -2069,7 +2241,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         'test-flow-id',
         'mcp_oauth',
         123,
-        '',
+        'flow-state',
         expect.objectContaining({ access_token: 'test-token' }),
       );
     });
@@ -2080,12 +2252,14 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             codeVerifier: 'test-verifier',
             clientInfo: {},
             metadata: {},
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
       mockExchangeAuthorization.mockResolvedValue({
@@ -2203,6 +2377,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             serverUrl: 'https://example.com/mcp',
             codeVerifier: 'test-verifier',
@@ -2221,6 +2396,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             },
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -2250,6 +2426,70 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
     });
   });
 
+  describe('Refresh token lifetime from the code exchange', () => {
+    const originalFetch = global.fetch;
+    const mockFetch = jest.fn() as unknown as jest.MockedFunction<typeof fetch>;
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      global.fetch = mockFetch;
+    });
+
+    afterAll(() => {
+      global.fetch = originalFetch;
+    });
+
+    /** The SDK parses a token response with a schema that drops every field it does not name. */
+    it('keeps the refresh lifetime the SDK drops from the exchange response', async () => {
+      const flowManager = {
+        getFlowState: jest.fn().mockResolvedValue({
+          status: 'PENDING',
+          createdAt: 123,
+          metadata: {
+            state: 'flow-state',
+            serverName: 'test-server',
+            serverUrl: 'https://example.com/mcp',
+            codeVerifier: 'test-verifier',
+            clientInfo: {
+              client_id: 'test-client-id',
+              redirect_uris: ['http://localhost:3080/api/mcp/test-server/oauth/callback'],
+            },
+            metadata: {
+              issuer: 'https://example.com',
+              authorization_endpoint: 'https://example.com/authorize',
+              token_endpoint: 'https://example.com/token',
+              response_types_supported: ['code'],
+            },
+          } as MCPOAuthFlowMetadata,
+        }),
+        claimCallback: mockClaimCallback(),
+        completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
+      } as unknown as FlowStateManager<MCPOAuthTokens>;
+      mockExchangeAuthorization.mockImplementationOnce(
+        jest.requireActual('@modelcontextprotocol/sdk/client/auth.js').exchangeAuthorization,
+      );
+      mockFetch.mockResolvedValueOnce(
+        Response.json({
+          access_token: 'test-token',
+          token_type: 'Bearer',
+          expires_in: 300,
+          refresh_token: 'test-refresh',
+          refresh_expires_in: 1800,
+        }),
+      );
+
+      const tokens = await MCPOAuthHandler.completeOAuthFlow(
+        'test-flow',
+        'test-auth-code',
+        flowManager,
+        {},
+      );
+
+      expect(tokens.refresh_token).toBe('test-refresh');
+      expect(tokens).toEqual(expect.objectContaining({ refresh_token_expires_in: 1800 }));
+    });
+  });
+
   describe('completeOAuthFlow auth method propagation', () => {
     const originalFetch = global.fetch;
     const mockFetch = jest.fn() as unknown as jest.MockedFunction<typeof fetch>;
@@ -2273,6 +2513,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             serverUrl: 'https://example.com/mcp',
             codeVerifier: 'test-verifier',
@@ -2291,6 +2532,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             },
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -2323,6 +2565,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             serverUrl: 'https://example.com/mcp',
             codeVerifier: 'test-verifier',
@@ -2340,6 +2583,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             },
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -2442,6 +2686,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: [] as string[],
       };
@@ -3423,6 +3668,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             },
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         failFlowIfCurrent: mockFailFlow,
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -3466,6 +3712,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             ...(sendResourceParameter !== undefined && { sendResourceParameter }),
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       }) as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -3510,6 +3757,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             sendResourceParameter: false,
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 

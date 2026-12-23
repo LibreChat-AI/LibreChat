@@ -131,10 +131,11 @@ export const buildResumeEventSubmission = (
 
   return {
     ...currentSubmission,
-    conversation: {
-      ...currentSubmission.conversation,
-      conversationId,
-    },
+    // Keep the launch identity unless sync actually assigns a different conversation.
+    conversation:
+      currentSubmission.conversation.conversationId === conversationId
+        ? currentSubmission.conversation
+        : { ...currentSubmission.conversation, conversationId },
     userMessage,
     initialResponse,
     /** Carried so every consumer of the resumed submission (the merges below,
@@ -210,6 +211,7 @@ export function buildSubmissionFromResumeState(
           text: userMessageData.text ?? '',
           isCreatedByUser: true,
           role: 'user',
+          ...(userMessageData.trigger != null && { trigger: userMessageData.trigger }),
         }) as TMessage)
       : (messages[messages.length - 2] ??
         ({

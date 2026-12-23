@@ -34,9 +34,12 @@ jest.mock('@librechat/api', () => ({
     type: error instanceof Error ? 'Error' : 'UnknownError',
     ...(Number.isInteger(error?.response?.status) && { status: error.response.status }),
   })),
-  applyAxiosProxyConfig: jest.fn(),
+  getSpeechTransport: jest.fn(),
   resolveConfigSecret: jest.fn((value) => value),
-  applySSRFSafeAgentIfDirect: jest.fn(),
+  /* Real OpenAI STT request preparation and language validation logic. */
+  getValidatedLanguageCode: jest.requireActual('@librechat/api').getValidatedLanguageCode,
+  prepareOpenAISTTRequest: jest.requireActual('@librechat/api').prepareOpenAISTTRequest,
+  applySpeechTransport: jest.fn(),
   contentFilterBlockResponse: jest.fn((finding) => ({
     error: 'content_filter_block',
     message: 'Submitted content contains a protected value. Remove it and try again.',
@@ -50,13 +53,18 @@ jest.mock('@librechat/api', () => ({
     source: 'file',
     field,
   })),
+  getBlockedUninspectableSTTErrorField: jest.fn((error, filters) => {
+    const { OpenIDReauthRequiredError } = jest.requireActual('@librechat/api');
+    if (error instanceof OpenIDReauthRequiredError) {
+      return null;
+    }
+    return require('@librechat/api').getBlockedUninspectableFileField(filters, ['transcript']);
+  }),
+  handleSTTServiceError: jest.requireActual('@librechat/api').handleSTTServiceError,
+  removeStagedUpload: jest.requireActual('@librechat/api').removeStagedUpload,
 }));
 jest.mock('librechat-data-provider', () => ({
-  extractEnvVariable: jest.fn(),
-  /* Real selection logic: these tests are about which provider a schema resolves to. */
-  listConfiguredSpeechProviders:
-    jest.requireActual('librechat-data-provider').listConfiguredSpeechProviders,
-  STTProviders: {},
+  ...jest.requireActual('librechat-data-provider'),
 }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
@@ -504,5 +512,193 @@ describe('STT transcript content filtering', () => {
       { type: 'Error', status: 503 },
     );
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(rawProviderDetail);
+  });
+
+  it('resolves schema headers for the requesting user and preserves provider headers', async () => {
+    const service = new STTService();
+    const user = { id: 'u1', email: 'user@example.com' };
+    const req = {
+      user,
+      config: {
+        speech: {
+          stt: {
+            openai: {
+              url: 'https://provider.test/stt',
+              apiKey: 'real-key',
+              model: 'whisper-1',
+              headers: {
+                'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+                authorization: 'Bearer spoofed',
+                'content-type': 'text/plain',
+              },
+            },
+          },
+        },
+      },
+      file: {
+        path: '/tmp/audio.webm',
+        originalname: 'audio.webm',
+        mimetype: 'audio/webm',
+        size: 5,
+      },
+      body: {},
+    };
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      sendStatus: jest.fn(),
+    };
+    const readFileSpy = jest.spyOn(fs, 'readFile').mockResolvedValueOnce(Buffer.from('audio'));
+    const unlinkSpy = jest.spyOn(fs, 'unlink').mockResolvedValueOnce();
+    axios.post.mockResolvedValueOnce({ status: 200, data: { text: 'hi' } });
+
+    try {
+      await service.processSpeechToText(req, res);
+    } finally {
+      readFileSpy.mockRestore();
+      unlinkSpy.mockRestore();
+    }
+
+    expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({
+      'Content-Type': 'multipart/form-data',
+      Authorization: 'Bearer real-key',
+      'x-end-user': 'user@example.com',
+    });
+    expect(res.json).toHaveBeenCalledWith({ text: 'hi' });
+  });
+});
+
+describe('STT OpenAI language fallback and extraParams integration', () => {
+  let readFileSpy;
+  let unlinkSpy;
+
+  const baseOpenAISchema = {
+    url: 'http://whisper.local/v1/audio/transcriptions',
+    apiKey: 'test-key',
+    model: 'whisper-1',
+  };
+
+  const createRequest = (openAISchema, language) => ({
+    config: {
+      speech: {
+        stt: {
+          openai: openAISchema,
+        },
+      },
+    },
+    file: {
+      path: '/tmp/audio.webm',
+      originalname: 'audio.webm',
+      mimetype: 'audio/webm',
+      size: 5,
+    },
+    body: language === undefined ? {} : { language },
+  });
+
+  const createResponse = () => ({
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn(),
+    sendStatus: jest.fn(),
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    readFileSpy = jest.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('audio'));
+    unlinkSpy = jest.spyOn(fs, 'unlink').mockResolvedValue();
+    axios.post.mockResolvedValue({ status: 200, data: { text: 'transcribed' } });
+  });
+
+  afterEach(() => {
+    readFileSpy.mockRestore();
+    unlinkSpy.mockRestore();
+  });
+
+  it.each([
+    {
+      desc: 'client language over schema default',
+      clientLang: 'en-US',
+      schemaLang: 'pl',
+      expected: 'en',
+    },
+    {
+      desc: 'schema fallback when client language is empty',
+      clientLang: '',
+      schemaLang: 'pl',
+      expected: 'pl',
+    },
+    {
+      desc: 'schema fallback when client language is omitted',
+      clientLang: undefined,
+      schemaLang: 'pl-PL',
+      expected: 'pl',
+    },
+    {
+      desc: 'no language when neither client nor schema sets one',
+      clientLang: '',
+      schemaLang: undefined,
+      expected: undefined,
+    },
+  ])('uses $desc during processSpeechToText', async ({ clientLang, schemaLang, expected }) => {
+    const schema = {
+      ...baseOpenAISchema,
+      ...(schemaLang ? { language: schemaLang } : {}),
+    };
+    const service = new STTService();
+    const res = createResponse();
+
+    await service.processSpeechToText(createRequest(schema, clientLang), res);
+
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(axios.post.mock.calls[0][1].language).toBe(expected);
+    expect(res.json).toHaveBeenCalledWith({ text: 'transcribed' });
+    expect(unlinkSpy).toHaveBeenCalledWith('/tmp/audio.webm');
+  });
+
+  it('forwards extraParams and filters reserved keys during processSpeechToText', async () => {
+    const schema = {
+      ...baseOpenAISchema,
+      language: 'pl',
+      extraParams: {
+        vad_filter: true,
+        temperature: 0,
+        file: 'blocked',
+        model: 'blocked',
+        language: 'de',
+        stream: true,
+        response_format: 'text',
+      },
+    };
+    const service = new STTService();
+    const res = createResponse();
+
+    await service.processSpeechToText(createRequest(schema, ''), res);
+
+    const payload = axios.post.mock.calls[0][1];
+    expect(payload.model).toBe('whisper-1');
+    expect(payload.language).toBe('pl');
+    expect(payload.vad_filter).toBe(true);
+    expect(payload.temperature).toBe(0);
+    expect(payload.file).not.toBe('blocked');
+    expect(payload.stream).toBeUndefined();
+    expect(payload.response_format).toBeUndefined();
+  });
+
+  it('applies schema language fallback and extraParams when sttRequest omits language (audio upload path)', async () => {
+    const schema = {
+      ...baseOpenAISchema,
+      language: 'pl',
+      extraParams: { vad_filter: true },
+    };
+    const service = new STTService();
+
+    const text = await service.sttRequest('openai', schema, {
+      audioBuffer: Buffer.from('audio'),
+      audioFile: { originalname: 'clip.webm', mimetype: 'audio/webm', size: 5 },
+    });
+
+    expect(text).toBe('transcribed');
+    const payload = axios.post.mock.calls[0][1];
+    expect(payload.language).toBe('pl');
+    expect(payload.vad_filter).toBe(true);
   });
 });

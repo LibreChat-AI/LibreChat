@@ -4,6 +4,7 @@ const { logger } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const {
   createOpenIDOboIdentityTuple,
+  getSafeErrorMetadata,
   getSkewedTokenCacheTtlMs,
   getUserLogId,
   getTokenExpiresAtMs,
@@ -114,7 +115,7 @@ async function performOboExchange({ user, accessToken, scopes, config, tokensCac
 
     logger.warn(
       `[OboTokenService] Transient OBO exchange failure for user: ${userLogId}, retrying once`,
-      error,
+      getSafeErrorMetadata(error),
     );
     await delay(OBO_RETRY_DELAY_MS);
 

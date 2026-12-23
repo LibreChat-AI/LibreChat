@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
 import type { ResumeSubmitTransport } from '../ApprovalContext';
 import ApprovalProvider, {
@@ -9,6 +10,7 @@ import ApprovalProvider, {
   useResumeSubmit,
 } from '../ApprovalContext';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { recordSavedApproval } from '~/utils/draftApproval';
 import { ChatContext } from '~/Providers/ChatContext';
 
 const mockApprovalMutate = jest.fn();
@@ -34,7 +36,7 @@ const chatContextValue = {
   setMessages: jest.fn(),
 } as unknown as React.ContextType<typeof ChatContext>;
 
-const createWrapper = (generationCreatedAt: number | null) =>
+const createWrapper = (generationCreatedAt: number | null, queryClient = new QueryClient()) =>
   function ResumeWrapper({ children }: { children: React.ReactNode }) {
     const [jotaiStore] = React.useState(() => {
       const created = createStore();
@@ -44,19 +46,50 @@ const createWrapper = (generationCreatedAt: number | null) =>
       return created;
     });
     return (
-      <JotaiProvider store={jotaiStore}>
-        <ChatSettingsContext.Provider value={{ ...defaultChatSettings, getEphemeralAgent }}>
-          <ChatContext.Provider value={chatContextValue}>
-            <ApprovalProvider>{children}</ApprovalProvider>
-          </ChatContext.Provider>
-        </ChatSettingsContext.Provider>
-      </JotaiProvider>
+      <QueryClientProvider client={queryClient}>
+        <JotaiProvider store={jotaiStore}>
+          <ChatSettingsContext.Provider value={{ ...defaultChatSettings, getEphemeralAgent }}>
+            <ChatContext.Provider value={chatContextValue}>
+              <ApprovalProvider>{children}</ApprovalProvider>
+            </ChatContext.Provider>
+          </ChatSettingsContext.Provider>
+        </JotaiProvider>
+      </QueryClientProvider>
     );
   };
 
 describe('app approval resume host', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  test('reads the current approval selection for both kinds of human input', () => {
+    const queryClient = new QueryClient();
+    const { result } = renderHook(
+      () => ({ approval: useApprovalContext(), resume: useResumeSubmit() }),
+      { wrapper: createWrapper(1000, queryClient) },
+    );
+
+    act(() => {
+      result.current.approval.registerToolCall('action-1', 'call-1');
+      result.current.approval.setDecision('action-1', 'call-1', {
+        tool_call_id: 'call-1',
+        decision: 'approve',
+      });
+      recordSavedApproval(queryClient, 'conversation-1', 'ask');
+      result.current.resume.submitToolApproval('action-1');
+      recordSavedApproval(queryClient, 'conversation-1', 'fullAccess');
+      result.current.resume.submitAskAnswer('ask-1', 'answer');
+    });
+
+    expect(mockApprovalMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ resumeCodeApprovalMode: 'ask' }),
+      expect.any(Object),
+    );
+    expect(mockAskMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ resumeCodeApprovalMode: 'fullAccess' }),
+      expect.any(Object),
+    );
   });
 
   test('sends conversation fields, the epoch and the ephemeral agent', () => {

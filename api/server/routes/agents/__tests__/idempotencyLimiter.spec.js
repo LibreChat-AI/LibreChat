@@ -16,6 +16,7 @@ const mockIngress = jest.fn((req, _res, next) => {
 });
 const mockCheckBan = jest.fn((_req, _res, next) => next());
 const mockConfigMiddleware = jest.fn((req, _res, next) => {
+  req.config = {};
   if (req.headers['x-test-private'] === 'yes') {
     req.config = { filters: { messages: { pii: { action: 'redact' } } } };
   }
@@ -23,6 +24,7 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     warn: jest.fn(),
@@ -32,6 +34,14 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
+  createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
+  createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,
+  authenticateFixedDispatch: jest.requireActual('@librechat/api').authenticateFixedDispatch,
+  rejectPrivateScheduleStream: jest.requireActual('@librechat/api').rejectPrivateScheduleStream,
+  rejectFixedStreamReference: jest.requireActual('@librechat/api').rejectFixedStreamReference,
+  rejectProtectedAssistantSteer: (...args) =>
+    jest.requireActual('@librechat/api').rejectProtectedAssistantSteer(...args),
   isEnabled: jest.fn(() => true),
   createBackgroundChildAbortGuard: jest.fn(() => (_req, _res, next) => next()),
   detectGenerationRetry: async (req, _res, next) => {
@@ -45,9 +55,10 @@ jest.mock('@librechat/api', () => ({
   generationRetryProbeLimiter: (...args) => mockRetryProbeLimiter(...args),
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
-  captureScheduleFireContext: jest.fn(),
+  applyDiscordAskMemoryPolicy: jest.fn(),
+  captureTurnOrigin: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
-  exemptFromUserLimiter: (...args) => mockExemptSchedule(...args),
+  exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),
   createPrivateTextIngress: jest.fn(
     () =>
@@ -61,19 +72,30 @@ jest.mock('@librechat/api', () => ({
     typeof req.body?.text === 'string',
 }));
 
-jest.mock('~/server/middleware', () => ({
-  uaParser: (_req, _res, next) => next(),
-  checkBan: (...args) => mockCheckBan(...args),
-  requireJwtAuth: (req, _res, next) => {
-    req.user = { id: 'user-1' };
-    next();
-  },
-  requireTermsAcceptance: (_req, _res, next) => next(),
-  moderateText: (_req, _res, next) => next(),
-  messageIpLimiter: (...args) => mockIpLimiter(...args),
-  configMiddleware: (...args) => mockConfigMiddleware(...args),
-  messageUserLimiter: (...args) => mockUserLimiter(...args),
-}));
+jest.mock('~/server/middleware', () => {
+  const middleware = {
+    uaParser: (_req, _res, next) => next(),
+    checkBan: (...args) => mockCheckBan(...args),
+    requireJwtAuth: (req, _res, next) => {
+      req.user = { id: 'user-1' };
+      next();
+    },
+    requireTermsAcceptance: (_req, _res, next) => next(),
+    moderateText: (_req, _res, next) => next(),
+    messageIpLimiter: (...args) => mockIpLimiter(...args),
+    configMiddleware: (...args) => mockConfigMiddleware(...args),
+    messageUserLimiter: (...args) => mockUserLimiter(...args),
+  };
+  const strictRequests = new WeakSet();
+  return {
+    ...middleware,
+    strictConfigMiddleware: (req, res, next) => {
+      if (strictRequests.has(req)) return next();
+      strictRequests.add(req);
+      return middleware.configMiddleware(req, res, next);
+    },
+  };
+});
 
 jest.mock('~/server/routes/agents/chat', () => {
   const router = require('express').Router();
@@ -86,6 +108,8 @@ jest.mock('~/server/routes/agents/v1', () => ({
 jest.mock('~/server/routes/agents/openai', () => require('express').Router());
 jest.mock('~/server/routes/agents/responses', () => require('express').Router());
 jest.mock('~/server/routes/agents/skills', () => require('express').Router());
+jest.mock('~/server/routes/agents/files', () => require('express').Router());
+jest.mock('~/server/routes/agents/conversations', () => require('express').Router());
 jest.mock('~/server/routes/agents/management', () => {
   const router = require('express').Router();
   router.use((_req, res) => res.status(200).json({ surface: 'management' }));
@@ -172,7 +196,12 @@ describe('start-generation idempotency before message limiters', () => {
     expect(mockConfigMiddleware).toHaveBeenCalledTimes(3);
   });
 
-  it.each(['/agents/chat/queued-turns', '/agents/chat/queued-turns/v2', '/agents/chat/steer'])(
+  it.each([
+    '/agents/chat/queued-turns',
+    '/agents/chat/queued-turns/v2',
+    '/agents/chat/queued-turns/v3',
+    '/agents/chat/steer',
+  ])(
     'loads policy once ahead of a banned text submission to %s without transforming it',
     async (path) => {
       mockCheckBan.mockImplementationOnce((req, res) => {

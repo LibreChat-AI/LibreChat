@@ -1,0 +1,268 @@
+{
+  "caller": {
+    "second": {
+      "answer": {
+        "body": {
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "Bye, bye",
+                "role": "assistant"
+              }
+            }
+          ],
+          "created": "<time>",
+          "id": "<completion:1>",
+          "model": "<agent main>",
+          "object": "chat.completion",
+          "usage": {
+            "completion_tokens": 103,
+            "primary": {
+              "completion_tokens": 103,
+              "prompt_tokens": 1103,
+              "total_tokens": 1206
+            },
+            "prompt_tokens": 1103,
+            "subagent": {
+              "completion_tokens": 0,
+              "prompt_tokens": 0,
+              "total_tokens": 0
+            },
+            "total_tokens": 1206
+          }
+        },
+        "status": 200,
+        "type": "application/json"
+      }
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "## Available Skills\n\n- golden-standing-completions: How to greet",
+          "role": "system"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-standing-completions\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-standing-completions\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-completions/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "Greet me",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Available Skills\n\n- golden-standing-completions: How to greet",
+          "role": "system"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-standing-completions\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-standing-completions\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-completions/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "Greet me",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"skillName\":\"golden-standing-completions\"}",
+                "name": "skill"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "Skill \"golden-standing-completions\" loaded. Follow the instructions below.",
+          "name": "skill",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-standing-completions\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-standing-completions\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-completions/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Available Skills\n\n- golden-standing-completions: How to greet",
+          "role": "system"
+        },
+        {
+          "content": "Greet me",
+          "role": "user"
+        },
+        {
+          "content": "Hi, hi",
+          "role": "assistant"
+        },
+        {
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-standing-completions\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-standing-completions\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-standing-completions/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.\n</skill_instructions>",
+          "role": "user"
+        },
+        {
+          "content": "And goodbye?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1103,
+        "output": 103
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 2203,
+        "keyId": "<object:1>",
+        "outputTokens": 203,
+        "runId": "<completion:2>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 1103,
+        "keyId": "<object:1>",
+        "outputTokens": 103,
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:2>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:2>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -103,
+        "tokenType": "completion",
+        "tokenValue": -618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:2>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:2>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1103,
+        "tokenType": "prompt",
+        "tokenValue": -6618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

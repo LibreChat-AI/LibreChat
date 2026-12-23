@@ -11,7 +11,7 @@ import {
 } from '@librechat/client';
 import type { Agents } from 'librechat-data-provider';
 import type { KeyboardEvent, ReactNode } from 'react';
-import type { AskAnswerSubmit } from '../../../react/parts/ask';
+import type { AskAnswerSubmit, AskCardMode } from '../../../react/parts/ask';
 import {
   isCancelKey,
   isReboundSubmitChord,
@@ -19,12 +19,13 @@ import {
   splitOtherOption,
   ASK_USER_DECLINED_ANSWER,
 } from '../../../core';
+import { askSubmitStatusAtom, getSubmitFailure } from '../../../react/parts/ask';
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import { forceResize, insertTextAtCursor } from '../../../core/textarea';
-import { askSubmitStatusAtom } from '../../../react/parts/ask';
 import { NO_HOST_BINDINGS } from '../../../core/shortcuts';
 import AskUserQuestions from './Questions';
+import { NAV_CLEARANCE } from '../rows';
 import AskOptions from '../AskOptions';
 
 /**
@@ -35,19 +36,7 @@ import AskOptions from '../AskOptions';
  */
 const arrivedSingleQuestions = new Set<string>();
 
-/** What the live pause shares with the composer. Omitted outside a live chat. */
-export type AskCardMode = {
-  popoverVisible: boolean;
-  collapsed: boolean;
-  expand: () => void;
-  liveAsk: { actionId: string } | null;
-  checked: number[];
-  toggleChecked: (index: number) => void;
-  submitOption: (index: number) => void;
-  submitAnswer: (values: string[]) => void;
-  answerText: string;
-  setAnswerText: (value: string) => void;
-};
+export type { AskCardMode };
 
 const INERT_ASK_MODE: AskCardMode = {
   popoverVisible: false,
@@ -143,7 +132,7 @@ function AskUserQuestionsCard({
   return (
     <div
       className={cn(
-        'border-border-light bg-surface-secondary my-2 flex w-full flex-col rounded-2xl border',
+        'bg-surface-secondary rounded-theme-surface-lg my-2 flex w-full flex-col p-2',
         live && '[view-transition-name:ask-question]',
         reserved && 'invisible',
       )}
@@ -233,6 +222,7 @@ function AskUserQuestionSingle({
 
   const status = getAskStatus(actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
+  const failure = getSubmitFailure(status);
   const showPlaceholder = popoverVisible && isLivePause;
 
   /**
@@ -252,7 +242,7 @@ function AskUserQuestionSingle({
         return;
       }
       arrivedSingleQuestions.add(actionId);
-      if (!isFocusIdle()) {
+      if (!isFocusIdle(cardRef.current)) {
         return;
       }
       const target = optionRefs.current.find((option) => option != null && !option.disabled);
@@ -399,23 +389,36 @@ function AskUserQuestionSingle({
     <div
       ref={cardRef}
       className={cn(
-        'border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2.5 rounded-2xl border p-3',
+        'border-border-light bg-surface-primary-alt rounded-theme-surface my-2 flex w-full flex-col gap-2.5 border p-3',
         showPlaceholder && 'invisible',
         isLivePause && !showPlaceholder && '[view-transition-name:ask-question]',
       )}
       aria-hidden={showPlaceholder || undefined}
       onKeyDown={handleCardKeyDown}
     >
-      <div className="text-text-secondary flex items-start justify-between gap-2">
-        <div className="min-w-0 pt-1">
-          <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
-            {question.question}
-          </p>
-          {question.description != null && question.description.length > 0 && (
-            <p className="text-text-secondary mt-0.5 text-xs [overflow-wrap:anywhere]">
-              {question.description}
+      <div
+        className={cn(
+          'text-text-secondary flex items-start justify-between gap-2',
+          NAV_CLEARANCE.pad,
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <span
+            aria-hidden="true"
+            className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm"
+          >
+            <MessageCircleQuestion className="size-4" />
+          </span>
+          <div className="flex min-h-8 min-w-0 flex-1 flex-col justify-center">
+            <p className="text-text-primary text-sm font-medium wrap-anywhere">
+              {question.question}
             </p>
-          )}
+            {question.description != null && question.description.length > 0 && (
+              <p className="text-text-secondary mt-0.5 text-xs wrap-anywhere">
+                {question.description}
+              </p>
+            )}
+          </div>
         </div>
         {collapsed && isLivePause && (
           <TooltipAnchor
@@ -467,18 +470,18 @@ function AskUserQuestionSingle({
         aria-label={localize('com_ui_your_answer')}
       />
 
-      <div className="flex items-center gap-3">
-        <Button size="sm" variant="outline" disabled={locked} onClick={handleSkip}>
+      <div className={cn('flex items-center gap-3', NAV_CLEARANCE.pad)}>
+        <Button size="compact" variant="outline" disabled={locked} onClick={handleSkip}>
           {localize('com_ui_skip')}
         </Button>
-        {(status === 'expired' || status === 'error') && (
+        {failure && (
           <span className="text-text-warning flex min-w-0 items-center text-xs">
             <TriangleAlert className="me-1.5 size-4 shrink-0" aria-hidden="true" />
-            {localize(status === 'expired' ? 'com_ui_approval_expired' : 'com_ui_approval_error')}
+            {localize(failure)}
           </span>
         )}
         <Button
-          size="sm"
+          size="compact"
           variant="submit"
           className="ms-auto"
           disabled={!canSubmit || locked}

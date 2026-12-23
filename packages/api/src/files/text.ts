@@ -3,36 +3,14 @@ import FormData from 'form-data';
 import { createReadStream } from 'fs';
 import { logger } from '@librechat/data-schemas';
 import { FileSources } from 'librechat-data-provider';
-import type { ServerRequest } from '~/types';
-import { logAxiosError, readFileAsString } from '~/utils';
+import type { DecodeTextOptions } from './decode';
+import type { TurnCaller } from '~/agents/scope';
+import { logAxiosError, readFileAsBuffer } from '~/utils';
 import { getFileExtractionLogDetails } from './extract';
-import { generateShortLivedToken } from '~/crypto/jwt';
-
-const MARKDOWN_MIME_TYPES = new Set([
-  'text/markdown',
-  'text/x-markdown',
-  'text/md',
-  'application/markdown',
-  'application/x-markdown',
-]);
-
-const MARKDOWN_EXTENSIONS_RE = /\.(md|markdown|mdown|mkdn|mkd|mdwn)$/i;
-
-function normalizeMimeType(mimetype: string): string {
-  if (!mimetype) {
-    return '';
-  }
-  const semi = mimetype.indexOf(';');
-  const base = semi === -1 ? mimetype : mimetype.slice(0, semi);
-  return base.trim().toLowerCase();
-}
-
-function isMarkdownFile(file: Express.Multer.File): boolean {
-  if (MARKDOWN_MIME_TYPES.has(normalizeMimeType(file.mimetype))) {
-    return true;
-  }
-  return MARKDOWN_EXTENSIONS_RE.test(file.originalname ?? '');
-}
+import { getRagFileOptions } from './rag/upload';
+import { generateRagToken } from '~/crypto/jwt';
+import { decodeTextBuffer } from './decode';
+import { isMarkdownFile } from './mime';
 
 /**
  * Attempts to parse text using RAG API, falls back to native text parsing.
@@ -51,7 +29,7 @@ export async function parseText({
   file_id,
   allowNativeFallback = true,
 }: {
-  req: ServerRequest;
+  req: TurnCaller;
   file: Express.Multer.File;
   file_id: string;
   allowNativeFallback?: boolean;
@@ -71,13 +49,16 @@ export async function parseText({
     }
     logger.error(message, getExtractionLogDetails(error).errorMetadata);
   };
+  const decodeOptions: DecodeTextOptions = {
+    allowWindows1252: req.config?.fileConfig?.text?.allowWindows1252Fallback ?? true,
+  };
   const nativeFallback = (): Promise<{ text: string; bytes: number; source: string }> => {
     if (!allowNativeFallback) {
       throw new Error(
         `[parseText] RAG text extraction unavailable for ${fileLabel} and native fallback is disabled`,
       );
     }
-    return parseTextNative(file);
+    return parseTextNative(file, decodeOptions);
   };
 
   if (!process.env.RAG_API_URL) {
@@ -90,7 +71,7 @@ export async function parseText({
     logger.debug(
       `[parseText] Markdown file detected (${markdownFileLabel}, ${file.mimetype}), using native parsing to preserve raw formatting`,
     );
-    return parseTextNative(file);
+    return parseTextNative(file, decodeOptions);
   }
 
   const userId = req.user?.id;
@@ -113,10 +94,10 @@ export async function parseText({
   }
 
   try {
-    const jwtToken = generateShortLivedToken(userId);
+    const jwtToken = generateRagToken(userId);
     const formData = new FormData();
     formData.append('file_id', file_id);
-    formData.append('file', createReadStream(file.path));
+    formData.append('file', createReadStream(file.path), getRagFileOptions(file));
 
     const formHeaders = formData.getHeaders();
 
@@ -153,18 +134,22 @@ export async function parseText({
  * @param file - The uploaded file
  * @returns
  */
-export async function parseTextNative(file: Express.Multer.File): Promise<{
+export async function parseTextNative(
+  file: Express.Multer.File,
+  options?: DecodeTextOptions,
+): Promise<{
   text: string;
   bytes: number;
   source: string;
 }> {
-  const { content: text, bytes } = await readFileAsString(file.path, {
+  const { content: buffer } = await readFileAsBuffer(file.path, {
     fileSize: file.size,
   });
+  const text = decodeTextBuffer(buffer, options);
 
   return {
     text,
-    bytes,
+    bytes: Buffer.byteLength(text, 'utf8'),
     source: FileSources.text,
   };
 }

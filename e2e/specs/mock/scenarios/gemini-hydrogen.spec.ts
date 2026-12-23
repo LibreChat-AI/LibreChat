@@ -11,7 +11,7 @@ import {
 import { cleanupAgent, closeMobileDrawer, uniqueAgentName } from '../agents.helpers';
 import { openPanel } from './panels';
 
-async function expectHydrogenConfig(page: Page, thinkingLevel: string) {
+async function expectHydrogenConfig(page: Page, thinkingLevel: string, maxOutputTokens = 65536) {
   await sendMessageAndWaitForCompletion(page, `E2E_REPORT_LLM_CONFIG ${Date.now()}`);
   const reply = messagesView(page)
     .getByText(/E2E llm config: /)
@@ -22,7 +22,7 @@ async function expectHydrogenConfig(page: Page, thinkingLevel: string) {
   expect(config).toMatchObject({
     model: 'gemini-4-hydrogen',
     thinkingLevel,
-    maxOutputTokens: 65536,
+    maxOutputTokens,
     sampling: [],
   });
   expect(config.maxContextTokens).toBeGreaterThan(32000);
@@ -74,9 +74,9 @@ test('Saved Hydrogen Agents normalize legacy controls and preserve the shared co
   });
   try {
     await page.goto(`${NEW_CHAT_PATH}?agent_id=${encodeURIComponent(agent.id)}`);
-    await expectHydrogenConfig(page, 'LOW');
+    await expectHydrogenConfig(page, 'LOW', 100000);
     await page.reload();
-    await expectHydrogenConfig(page, 'LOW');
+    await expectHydrogenConfig(page, 'LOW', 100000);
   } finally {
     await cleanupAgent(page, agent.id);
   }

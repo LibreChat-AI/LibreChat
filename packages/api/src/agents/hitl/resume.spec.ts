@@ -25,8 +25,13 @@ import {
   attachAskUserQuestionArgs,
   buildResolvedAskUserQuestion,
   appendResolvedAskUserQuestion,
+  appendResolvedToolApprovals,
+  attachResolvedDecisions,
+  attachToolApprovals,
+  parseResolvedToolApprovals,
   findAskUserQuestionContentIndex,
 } from './resume';
+import { buildToolApprovalPayload } from './__fixtures__/approval';
 
 describe('mapToolApprovalResolutions', () => {
   test('maps each decision type to the SDK discriminated shape, keyed by tool_call_id', () => {
@@ -293,6 +298,46 @@ describe('resolveToolApprovalResume', () => {
     expect(
       resolveToolApprovalResume(aliased, [{ tool_call_id: 'a', decision: 'approve' }]),
     ).toEqual({ status: 400, error: 'Invalid tool approval payload' });
+  });
+
+  test.each([null, 'approve', { decision: 'approve' }])(
+    'refuses a decision that names no tool call: %j',
+    (decision) => {
+      const decisions = JSON.parse(JSON.stringify([decision]));
+
+      expect(resolveToolApprovalResume(payload, decisions)).toEqual({
+        status: 400,
+        error: 'Invalid tool approval decisions',
+      });
+    },
+  );
+
+  test.each([[['not this one']], [{ text: 'not this one' }], [7], [null]])(
+    'refuses a reject reason that is not text: %j',
+    (reason) => {
+      const decisions = JSON.parse(
+        JSON.stringify([
+          { tool_call_id: 'a', decision: 'approve' },
+          { tool_call_id: 'b', decision: 'reject', reason },
+        ]),
+      );
+
+      expect(resolveToolApprovalResume(payload, decisions)).toEqual({
+        status: 400,
+        error: 'Invalid tool approval decisions',
+      });
+    },
+  );
+
+  test('keeps a text reject reason', () => {
+    expect(
+      resolveToolApprovalResume(payload, [
+        { tool_call_id: 'a', decision: 'approve' },
+        { tool_call_id: 'b', decision: 'reject', reason: 'not this one' },
+      ]),
+    ).toEqual({
+      resumeValue: { a: { type: 'approve' }, b: { type: 'reject', reason: 'not this one' } },
+    });
   });
 
   test('returns the SDK decision map only for a complete unambiguous batch', () => {
@@ -906,5 +951,83 @@ describe('attachAskUserQuestionArgs (pause-time stamp)', () => {
     expect(JSON.parse((next[0] as { tool_call: { args: string } }).tool_call.args)).toEqual(
       request,
     );
+  });
+});
+
+describe('durable tool approvals', () => {
+  const action = (actionId: string, ids: string[]): Agents.PendingAction => ({
+    actionId,
+    streamId: 'stream-1',
+    createdAt: 1,
+    payload: buildToolApprovalPayload(
+      ids.map((id) => ({ name: 'search', arguments: '{}', tool_call_id: id })),
+    ),
+  });
+  const choices = ['approve', 'reject', 'edit'];
+
+  it('adds each batch to the records and keeps the reason of a rejection', () => {
+    const first = appendResolvedToolApprovals(undefined, action('a-1', ['call-1']), [
+      { tool_call_id: 'call-1', decision: 'approve' },
+    ]);
+    const both = appendResolvedToolApprovals(first, action('a-2', ['call-2', 'call-3']), [
+      { tool_call_id: 'call-2', decision: 'reject', reason: 'no' },
+    ]);
+
+    expect(both).toEqual([
+      {
+        toolCallId: 'call-1',
+        approval: { actionId: 'a-1', allowed_decisions: choices, decision: 'approve' },
+      },
+      {
+        toolCallId: 'call-2',
+        approval: { actionId: 'a-2', allowed_decisions: choices, decision: 'reject', reason: 'no' },
+      },
+    ]);
+    expect(parseResolvedToolApprovals(JSON.stringify(both))).toStrictEqual(both);
+  });
+
+  it('has no records without a decision, and drops a malformed value', () => {
+    expect(appendResolvedToolApprovals(undefined, undefined, undefined)).toBeUndefined();
+    expect(parseResolvedToolApprovals(undefined)).toBeUndefined();
+    expect(parseResolvedToolApprovals('{')).toBeUndefined();
+    expect(parseResolvedToolApprovals('{}')).toBeUndefined();
+    expect(parseResolvedToolApprovals('[null]')).toBeUndefined();
+    expect(parseResolvedToolApprovals('[{"toolCallId":"call-1"}]')).toBeUndefined();
+  });
+
+  it('restores a missing record, also on a nested call, and changes nothing else', () => {
+    const approval = { actionId: 'a-1', allowed_decisions: [], decision: 'approve' as const };
+    const own = { ...approval, actionId: 'a-0' };
+    const call = (id: string) => ({ id, name: 'search' });
+    const content = [
+      { type: 'text' },
+      { type: 'tool_call', tool_call: call('call-1') },
+      { type: 'tool_call', tool_call: { ...call('call-2'), approval: own } },
+      {
+        type: 'tool_call',
+        tool_call: {
+          ...call('task'),
+          subagent_content: [{ type: 'tool_call', tool_call: call('call-3') }],
+        },
+      },
+    ];
+    const before = structuredClone(content);
+    const records = ['call-1', 'call-2', 'call-3'].map((toolCallId) => ({ toolCallId, approval }));
+
+    expect(attachToolApprovals(content, records)).toEqual([
+      { type: 'text' },
+      { type: 'tool_call', tool_call: { ...call('call-1'), approval } },
+      { type: 'tool_call', tool_call: { ...call('call-2'), approval: own } },
+      {
+        type: 'tool_call',
+        tool_call: {
+          ...call('task'),
+          subagent_content: [{ type: 'tool_call', tool_call: { ...call('call-3'), approval } }],
+        },
+      },
+    ]);
+    expect(content).toEqual(before);
+    expect(attachResolvedDecisions(content, {})).toBe(content);
+    expect(attachToolApprovals(content, [{ toolCallId: 'other', approval }])).toBe(content);
   });
 });

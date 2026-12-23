@@ -93,13 +93,16 @@ export function checkConfigTheme(config: unknown): ConfigThemeCheck {
     return unchanged;
   }
 
-  const theme = interfaceConfig.theme;
+  const theme =
+    typeof interfaceConfig.theme === 'string'
+      ? interfaceConfig.theme.trim()
+      : interfaceConfig.theme;
   const errors = collectErrors(theme).map(formatIssue);
   if (errors.length === 0) {
     const warningIssues = collectThemeWarningIssues(theme);
     const warnings = warningIssues.map(formatIssue);
     const served = isPlainThemeRecord(theme) ? withoutUnknownColors(theme, warningIssues) : theme;
-    if (served === theme) {
+    if (served === interfaceConfig.theme) {
       return { config, errors, warnings };
     }
     return {

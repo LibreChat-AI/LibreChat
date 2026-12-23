@@ -1,4 +1,5 @@
 import { isRtlElement } from '~/hooks/Nav/useDirection';
+import { COLLAPSED_WIDTH } from './constants';
 
 /**
  * Returns how wide a drag at `clientX` asks the sidebar to be: the distance from
@@ -15,4 +16,10 @@ export function createResizeMeasure(handle: HTMLElement): (clientX: number) => n
   }
   const origin = bounds?.left ?? 0;
   return (clientX) => clientX - origin;
+}
+
+export function resizeTarget(width: number, min: number, max: number): number {
+  return width < (COLLAPSED_WIDTH + min) / 2
+    ? COLLAPSED_WIDTH
+    : Math.max(min, Math.min(width, max));
 }

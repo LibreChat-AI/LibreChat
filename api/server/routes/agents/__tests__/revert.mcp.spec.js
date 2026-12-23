@@ -89,6 +89,11 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
     return server.serverName;
   }
 
+  async function grantFor(serverName) {
+    const server = await methods.findMCPServerByServerName(serverName);
+    return [{ name: serverName, source: 'user', dbId: server._id.toString() }];
+  }
+
   /** Alice owns the agent and shares EDIT with Bob. */
   async function shareAgent(agent) {
     await grantPermission({
@@ -148,6 +153,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [mcpTool(serverName)],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await methods.updateAgent(
       { id: agent.id },
@@ -206,6 +212,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [mcpTool(serverName)],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await methods.updateAgent(
       { id: agent.id },
@@ -247,6 +254,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [mcpTool(serverName)],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await shareAgent(agent);
     expect(await bobsServers()).toContain(serverName);
@@ -265,7 +273,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
     expect(stored.mcpServerNames).toEqual([]);
   });
 
-  it('an editor who reaches the server through another agent can restore it', async () => {
+  it('an editor who reaches the server only through another agent cannot restore it', async () => {
     const serverName = await createPrivateServer();
     const agent = await createDetachedAgent('agent_revert_other_grant', serverName);
     const other = await methods.createAgent({
@@ -276,6 +284,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [mcpTool(serverName)],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await grantPermission({
       principalType: PrincipalType.USER,
@@ -292,8 +301,8 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
 
     expect(res.status).toBe(200);
     const stored = await methods.getAgent({ id: agent.id });
-    expect(stored.tools).toEqual([mcpTool(serverName)]);
-    expect(stored.mcpServerNames).toEqual([serverName]);
+    expect(stored.tools).toEqual([]);
+    expect(stored.mcpServerNames).toEqual([]);
   });
 
   it('a direct grant revoked while the registry still caches it does not authorize the restore', async () => {
@@ -323,7 +332,10 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
     expect(stored.mcpServerNames).toEqual([]);
   });
 
-  it('an editor can restore another tool from a server the agent still uses', async () => {
+  it.each([
+    ['only through the agent', false],
+    ['directly', true],
+  ])('an editor who reaches a server %s restores another tool from it: %s', async (_, direct) => {
     const serverName = await createPrivateServer();
     const kept = mcpTool(serverName);
     const restored = `fetch${Constants.mcp_delimiter}${serverName}`;
@@ -335,6 +347,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [kept, restored],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await methods.updateAgent(
       { id: agent.id },
@@ -342,6 +355,17 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       { updatingUserId: alice._id.toString() },
     );
     await shareAgent(agent);
+    if (direct) {
+      const server = await methods.findMCPServerByServerName(serverName);
+      await grantPermission({
+        principalType: PrincipalType.USER,
+        principalId: bob._id,
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: server._id,
+        accessRoleId: AccessRoleIds.MCPSERVER_VIEWER,
+        grantedBy: alice._id,
+      });
+    }
     await waitForRegistryCache();
 
     currentUser = asUser(bob);
@@ -349,7 +373,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
 
     expect(res.status).toBe(200);
     const stored = await methods.getAgent({ id: agent.id });
-    expect(stored.tools).toEqual([kept, restored]);
+    expect(stored.tools).toEqual(direct ? [kept, restored] : [kept]);
     expect(stored.mcpServerNames).toEqual([serverName]);
   });
 });

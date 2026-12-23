@@ -8,8 +8,8 @@
  * @see https://openresponses.org/specification
  */
 
+import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
-import type { ResponseAccounting } from 'librechat-data-provider';
 
 export type ResponseResumeAdmissionResult =
   | {
@@ -56,7 +56,7 @@ export type TruncationValue = 'auto' | 'disabled';
 export type ServiceTier = 'auto' | 'default' | 'flex' | 'priority';
 
 /** Reasoning effort levels */
-export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Reasoning summary options */
 export type ReasoningSummary = 'concise' | 'detailed' | 'auto';
@@ -82,6 +82,8 @@ export interface InputImageContent {
 /** File input content */
 export interface InputFileContent {
   type: 'input_file';
+  file_url?: string;
+  detail?: 'auto' | 'low' | 'high';
   file_id?: string;
   file_data?: string;
   filename?: string;
@@ -148,7 +150,19 @@ export interface FileCitationAnnotation {
 }
 
 /** Union of annotation types */
-export type Annotation = UrlCitationAnnotation | FileCitationAnnotation;
+export type Annotation =
+  | UrlCitationAnnotation
+  | FileCitationAnnotation
+  | { type: 'file_citation'; file_id: string; filename: string; index: number }
+  | {
+      type: 'container_file_citation';
+      file_id: string;
+      container_id: string;
+      filename: string;
+      start_index: number;
+      end_index: number;
+    }
+  | { type: 'file_path'; file_id: string; index: number };
 
 /* =============================================================================
  * REASONING CONTENT
@@ -175,28 +189,29 @@ export type ReasoningContent = ReasoningTextContent;
 
 /** System message input item */
 export interface SystemMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'system';
   content: string | InputContent[];
 }
 
 /** Developer message input item */
 export interface DeveloperMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'developer';
   content: string | InputContent[];
 }
 
 /** User message input item */
 export interface UserMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'user';
   content: string | InputContent[];
 }
 
 /** Assistant message input item */
 export interface AssistantMessageItemParam {
-  type: 'message';
+  id?: string;
+  type?: 'message';
   role: 'assistant';
   content: string | ModelContent[];
 }
@@ -204,7 +219,7 @@ export interface AssistantMessageItemParam {
 /** Function call input item (for providing context) */
 export interface FunctionCallItemParam {
   type: 'function_call';
-  id: string;
+  id?: string;
   call_id: string;
   name: string;
   arguments: string;
@@ -260,8 +275,13 @@ export interface MessageItem {
   content: ModelContent[];
 }
 
+/** Internal round metadata stays off the Responses wire. */
+export const responseToolRound: unique symbol = Symbol('responseToolRound');
+
 /** Function call output item */
 export interface FunctionCallItem {
+  /** Internal SDK round identity used by the canonical message formatter. */
+  [responseToolRound]?: string;
   type: 'function_call';
   id: string;
   call_id: string;
@@ -303,7 +323,7 @@ export interface FunctionTool {
   name: string;
   description?: string | null;
   parameters?: Record<string, unknown> | null;
-  strict?: boolean;
+  strict?: boolean | null;
 }
 
 /** Hosted tool (provider-specific) */
@@ -352,6 +372,8 @@ export type Metadata = Record<string, string>;
 
 /** Open Responses API Request */
 export interface ResponseRequest {
+  /** Additional protocol fields requested by the caller. */
+  include?: string[];
   /** Immutable attached-environment choice (LibreChat extension). */
   code_environment_mode?: import('librechat-data-provider').CodeEnvironmentMode;
   /** Explicit registered workspaces for attached agents (LibreChat extension). */
@@ -384,13 +406,13 @@ export interface ResponseRequest {
   instructions?: string;
 
   /** Maximum output tokens */
-  max_output_tokens?: number;
+  max_output_tokens?: number | null;
 
   /** Maximum tool calls */
   max_tool_calls?: number;
 
   /** Sampling temperature */
-  temperature?: number;
+  temperature?: number | null;
 
   /** Top-p sampling */
   top_p?: number;
@@ -466,7 +488,13 @@ export interface IncompleteDetails {
 
 /** Error object */
 export interface ResponseError {
-  type: 'server_error' | 'invalid_request' | 'not_found' | 'model_error' | 'too_many_requests';
+  type:
+    | 'server_error'
+    | 'invalid_request'
+    | 'not_found'
+    | 'model_error'
+    | 'too_many_requests'
+    | 'insufficient_quota';
   code?: string;
   message: string;
   param?: string;
@@ -480,8 +508,17 @@ export interface TextField {
   };
 }
 
+/** Private provider receipts survive local response copies and are omitted by JSON serialization. */
+export const responsePrivateReasoning: unique symbol = Symbol('responsePrivateReasoning');
+export interface ResponseReasoningReceipt {
+  id: string;
+  encrypted_content: string;
+}
+
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
+  /** Null disables partial private reasoning for the rest of an interrupted generation. */
+  [responsePrivateReasoning]?: ResponseReasoningReceipt[] | null;
   /** Nonterminal warning: do not infer completion, cancellation or permission to replay work. */
   recovery?: 'execution_state_unavailable';
   /** LibreChat extension: authenticated browser review, never raw tool/OAuth secrets. */
@@ -494,6 +531,11 @@ export interface Response {
   };
   /** LibreChat extension; never inferred from the Agent ID in `model`. */
   accounting?: ResponseAccounting;
+  /**
+   * LibreChat extension: MCP servers the agent selected that did not load. On a response the
+   * run went without them (each `skipped`); on a failed one, why it was refused.
+   */
+  mcp?: ScheduleMCPOutcome[];
   /** Response ID */
   id: string;
 
@@ -798,6 +840,14 @@ export type ResponseEvent =
   | ContentPartDoneEvent
   | OutputTextDeltaEvent
   | OutputTextDoneEvent
+  | (BaseEvent & {
+      type: 'response.output_text.annotation.added';
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      annotation_index: number;
+      annotation: Annotation;
+    })
   | RefusalDeltaEvent
   | RefusalDoneEvent
   | FunctionCallArgumentsDeltaEvent
@@ -831,7 +881,23 @@ export interface ResponseContext {
    * echoed back on the response. Absent until the run resolves them.
    */
   tools?: FunctionTool[];
+  /** MCP servers the run went without, or was refused for, once its tools have loaded. */
+  mcp?: ScheduleMCPOutcome[];
+  /** The model parameters the run uses, once its agent is set up. */
+  settings?: ResponseSettings;
 }
+
+/** The model parameters that a response reports. A caller's own values are not applied, except for
+ *  the reasoning effort, so these are the agent's. */
+export type ResponseSettings = Pick<
+  Response,
+  | 'top_p'
+  | 'reasoning'
+  | 'temperature'
+  | 'presence_penalty'
+  | 'frequency_penalty'
+  | 'max_output_tokens'
+>;
 
 /** Validation result for requests */
 export interface RequestValidationResult {

@@ -2,11 +2,14 @@ const { FileSources } = require('librechat-data-provider');
 const {
   getS3URL,
   saveURLToS3WithMetadata,
+  createRemoteFileDownloader,
+  getProxyUrlForUrl,
   ImageService,
   parseDocument,
   uploadFileToS3,
   saveBufferToS3,
   getS3FileStream,
+  resolveStoredS3Key,
   getS3DownloadURL,
   deleteFileFromS3,
   getCloudFrontURL,
@@ -27,6 +30,7 @@ const {
   deleteFirebaseFile,
   saveBufferToFirebase,
   uploadFileToFirebase,
+  deleteFirebaseObject,
   uploadImageToFirebase,
   processFirebaseAvatar,
   getFirebaseFileStream,
@@ -44,6 +48,10 @@ const {
 } = require('./Local');
 const { resizeImageBuffer } = require('./images/resize');
 const { updateUser, updateFile } = require('~/models');
+
+let remoteFiles;
+const getRemoteFiles = () =>
+  (remoteFiles ??= createRemoteFileDownloader({ resolveProxy: getProxyUrlForUrl }));
 
 const imageServiceDeps = {
   resizeImageBuffer,
@@ -71,7 +79,7 @@ const {
   prepareAzureImageURL,
   processAzureAvatar,
 } = require('./Azure');
-const { uploadOpenAIFile, deleteOpenAIFile, getOpenAIFileStream } = require('./OpenAI');
+const { deleteOpenAIFile } = require('./OpenAI');
 const { deleteCodeEnvFile, getCodeOutputDownloadStream, uploadCodeEnvFile } = require('./Code');
 const { uploadVectors, deleteVectors } = require('./VectorDB');
 
@@ -81,7 +89,7 @@ const { uploadVectors, deleteVectors } = require('./VectorDB');
  * */
 const firebaseStrategy = () => ({
   handleFileUpload: uploadFileToFirebase,
-  saveURL: saveURLToFirebase,
+  saveURL: (params) => saveURLToFirebase(params, getRemoteFiles().readRemoteFileBuffer),
   getFileURL: getFirebaseURL,
   deleteFile: deleteFirebaseFile,
   saveBuffer: saveBufferToFirebase,
@@ -89,6 +97,7 @@ const firebaseStrategy = () => ({
   processAvatar: processFirebaseAvatar,
   handleImageUpload: uploadImageToFirebase,
   getDownloadStream: getFirebaseFileStream,
+  deleteByPath: deleteFirebaseObject,
 });
 
 /**
@@ -97,7 +106,7 @@ const firebaseStrategy = () => ({
  * */
 const localStrategy = () => ({
   handleFileUpload: uploadLocalFile,
-  saveURL: saveFileFromURL,
+  saveURL: (params) => saveFileFromURL(params, getRemoteFiles().readRemoteFileBuffer),
   getFileURL: getLocalFileURL,
   saveBuffer: saveLocalBuffer,
   deleteFile: deleteLocalFile,
@@ -113,7 +122,7 @@ const localStrategy = () => ({
  * */
 const s3Strategy = () => ({
   handleFileUpload: uploadFileToS3,
-  saveURL: saveURLToS3WithMetadata,
+  saveURL: (params) => saveURLToS3WithMetadata(params, getRemoteFiles().fetchRemoteFile),
   getFileURL: getS3URL,
   deleteFile: deleteFileFromS3,
   saveBuffer: saveBufferToS3,
@@ -121,6 +130,7 @@ const s3Strategy = () => ({
   processAvatar: processS3Avatar,
   handleImageUpload: uploadImageToS3,
   getDownloadStream: getS3FileStream,
+  getStorageKey: resolveStoredS3Key,
   getDownloadURL: getS3DownloadURL,
 });
 
@@ -130,7 +140,7 @@ const s3Strategy = () => ({
  */
 const cloudfrontStrategy = () => ({
   handleFileUpload: uploadFileToCloudFront,
-  saveURL: saveURLToCloudFrontWithMetadata,
+  saveURL: (params) => saveURLToCloudFrontWithMetadata(params, getRemoteFiles().fetchRemoteFile),
   getFileURL: getCloudFrontURL,
   deleteFile: deleteFileFromCloudFront,
   saveBuffer: saveBufferToCloudFront,
@@ -138,6 +148,7 @@ const cloudfrontStrategy = () => ({
   processAvatar: processCloudFrontAvatar,
   handleImageUpload: uploadImageToCloudFront,
   getDownloadStream: getCloudFrontFileStream,
+  getStorageKey: resolveStoredS3Key,
   getDownloadURL: getCloudFrontDownloadURL,
 });
 
@@ -147,7 +158,7 @@ const cloudfrontStrategy = () => ({
  * */
 const azureStrategy = () => ({
   handleFileUpload: uploadFileToAzure,
-  saveURL: saveURLToAzure,
+  saveURL: (params) => saveURLToAzure(params, getRemoteFiles().readRemoteFileBuffer),
   getFileURL: getAzureURL,
   deleteFile: deleteFileFromAzure,
   saveBuffer: saveBufferToAzure,
@@ -199,8 +210,8 @@ const openAIStrategy = () => ({
   /** @type {typeof prepareImagesLocal | null} */
   prepareImagePayload: null,
   deleteFile: deleteOpenAIFile,
-  handleFileUpload: uploadOpenAIFile,
-  getDownloadStream: getOpenAIFileStream,
+  handleFileUpload: null,
+  getDownloadStream: null,
 });
 
 /**
@@ -343,6 +354,9 @@ const getStrategyFunctions = (fileSource) => {
   }
 };
 
+const readRemoteFileBuffer = (...args) => getRemoteFiles().readRemoteFileBuffer(...args);
+
 module.exports = {
   getStrategyFunctions,
+  readRemoteFileBuffer,
 };

@@ -12,6 +12,15 @@ export interface IAgentApiKey extends Document {
   createdAt: Date;
   updatedAt: Date;
   tenantId?: string;
+  /** MCP grants the owner made for this key, by the agent each one covers. */
+  mcpGrants?: Record<string, unknown>;
+  /**
+   * A run this key starts is refused when an MCP server its agent selected does not load,
+   * rather than going on without it. Unset follows `endpoints.agents.remoteApi.mcpStrict`.
+   */
+  mcpStrict?: boolean;
+  /** A bound key that is stored, and not yet compared with the deletion of its account. */
+  unchecked?: boolean;
 }
 
 const agentApiKeySchema: Schema<IAgentApiKey> = new Schema(
@@ -59,11 +68,22 @@ const agentApiKeySchema: Schema<IAgentApiKey> = new Schema(
       type: String,
       index: true,
     },
+    mcpGrants: {
+      type: Schema.Types.Mixed,
+      default: undefined,
+    },
+    mcpStrict: {
+      type: Boolean,
+    },
+    unchecked: {
+      type: Boolean,
+    },
   },
   { timestamps: true },
 );
 
 agentApiKeySchema.index({ userId: 1, name: 1, tenantId: 1 });
+agentApiKeySchema.index({ unchecked: 1 }, { sparse: true });
 
 /**
  * TTL index for automatic cleanup of expired keys.

@@ -10,10 +10,11 @@ import {
   getAccessToken,
   requestJson,
   sendMessage,
+  stopIfRunning,
 } from '../helpers';
 
-const SERVERS = ['e2e-oauth', 'e2e-oauth-deferred'] as const;
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SERVERS = ['e2e-oauth', 'e2e-oauth-second'] as const;
+const SIGN_IN_BUTTON = /^Sign-in to E2E OAuth( Second)?$/i;
 const SIGN_IN_TOOL_PREFIX = 'oauth_mcp_';
 
 type GenerationStatus = {
@@ -89,11 +90,7 @@ async function signInsFor(page: Page, servers: readonly string[]) {
         .map((prompt) => prompt.toolName),
     };
   } finally {
-    const stop = page.getByRole('button', { name: 'Stop generating' });
-    if (await stop.isVisible({ timeout: 1000 }).catch(() => false)) {
-      await stop.click();
-      await expect(stop).toBeHidden({ timeout: 10000 });
-    }
+    await stopIfRunning(page);
     await cleanupAgent(page, agent.id);
   }
 }

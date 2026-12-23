@@ -8,6 +8,10 @@ import {
 } from 'librechat-data-provider';
 import type { MCPOptions } from 'librechat-data-provider';
 import type * as t from '~/types';
+import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
+import { migrateTenantIndexes } from '~/migrations/tenantIndexes';
+import { tenantStorage } from '~/config/tenantContext';
+import { createMCPNameModel } from '../models/mcpName';
 import { createMCPServerMethods } from './mcpServer';
 import { createAclEntryMethods } from './aclEntry';
 import mcpServerSchema from '~/schema/mcpServer';
@@ -22,6 +26,8 @@ let methods: ReturnType<typeof createMCPServerMethods>;
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   const mongoUri = mongoServer.getUri();
+  createMCPNameModel(mongoose);
+  applyTenantIsolation(mcpServerSchema);
   MCPServer = mongoose.models.MCPServer || mongoose.model('MCPServer', mcpServerSchema);
   if (!mongoose.models.AclEntry) {
     mongoose.model('AclEntry', aclEntrySchema);
@@ -45,6 +51,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await mongoose.connection.dropDatabase();
+  await mongoose.models.MCPName.syncIndexes();
 });
 
 describe('MCPServer Model Tests', () => {
@@ -500,6 +507,23 @@ describe('MCPServer Model Tests', () => {
   });
 
   describe('updateMCPServer', () => {
+    test('@scenario:replaced-config returns the config actually replaced by each writer', async () => {
+      const created = await methods.createMCPServer({
+        config: createSSEConfig('Audit', 'Initial'),
+        author: authorId,
+      });
+      const first = createSSEConfig('Audit', 'First');
+      const second = createSSEConfig('Audit', '$literal description');
+      await methods.updateMCPServer(created.serverName, { config: first });
+
+      const change = await methods.replaceMCPServerConfig(created.serverName, second);
+
+      expect(change?.previous.config).toEqual(first);
+      expect(change?.next).toEqual(await methods.findMCPServerByServerName(created.serverName));
+      expect(change?.next.config).toEqual(second);
+      expect(await methods.replaceMCPServerConfig('missing', second)).toBeNull();
+    });
+
     test('should update server config', async () => {
       const created = await methods.createMCPServer({
         config: createSSEConfig('Update Test', 'Original description'),
@@ -523,7 +547,7 @@ describe('MCPServer Model Tests', () => {
       expect(updated).toBeNull();
     });
 
-    test('should return updated document (new: true)', async () => {
+    test('should return the updated document', async () => {
       const created = await methods.createMCPServer({
         config: createSSEConfig('Return Test'),
         author: authorId,
@@ -664,6 +688,31 @@ describe('MCPServer Model Tests', () => {
       await methods.deleteMCPServersWithAcl(found.map((s) => s.id));
       expect(await methods.findMCPServerByServerName(created.serverName)).toBeNull();
       expect(await methods.findUserErasableMCPServers(ownerId.toString())).toEqual([]);
+    });
+
+    test('creating a second server for one listing returns the first', async () => {
+      await mongoose.models.MCPServer.syncIndexes();
+      const listingId = new mongoose.Types.ObjectId();
+      const config = {
+        type: 'streamable-http' as const,
+        url: 'https://mcp.example.com/mcp',
+        title: 'Shared',
+      };
+      const first = await methods.createMCPServer({ config, author: authorId, listingId });
+      const second = await methods.createMCPServer({ config, author: authorId, listingId });
+
+      expect(second._id.toString()).toBe(first._id.toString());
+      expect(await mongoose.models.MCPServer.countDocuments({ listingId })).toBe(1);
+    });
+
+    test('keeps a marketplace server when its publishing author is erased', async () => {
+      const authorId = new mongoose.Types.ObjectId();
+      await methods.createMCPServer({
+        config: { type: 'streamable-http', url: 'https://mcp.example.com/mcp', title: 'Shared' },
+        author: authorId,
+        listingId: new mongoose.Types.ObjectId(),
+      });
+      expect(await methods.findUserErasableMCPServers(authorId.toString())).toEqual([]);
     });
   });
 
@@ -877,5 +926,78 @@ describe('MCPServer Model Tests', () => {
       // Whitespace-only title after trimming results in fallback
       expect(server.serverName).toBe('mcp-server');
     });
+  });
+});
+
+test.each(['single', 'bulk'])(
+  'deleted server names remain reserved after %s deletion',
+  async (mode) => {
+    const author = new mongoose.Types.ObjectId();
+    const config: MCPOptions = { title: 'Reserved', type: 'sse', url: 'https://example.test/mcp' };
+    const first = await methods.createMCPServer({ author, config });
+    if (mode === 'single') await methods.deleteMCPServer(first.serverName);
+    else await methods.deleteMCPServersWithAcl([first._id.toString()]);
+    const next = await methods.createMCPServer({ author, config });
+    expect(next.serverName).not.toBe(first.serverName);
+  },
+);
+
+describe('tenant-scoped durable name reservations', () => {
+  const config: MCPOptions = { type: 'sse', url: 'https://example.com/mcp', title: 'Shared' };
+  const author = new mongoose.Types.ObjectId();
+  const run = <T>(tenantId: string, fn: () => Promise<T>) => tenantStorage.run({ tenantId }, fn);
+
+  it('persists tenant identity and permits the same title in two tenants', async () => {
+    const a = await run('a', async () => methods.createMCPServer({ config, author }));
+    const b = await run('b', async () => methods.createMCPServer({ config, author }));
+    expect(a.serverName).toBe(b.serverName);
+    expect(await mongoose.models.MCPName.collection.distinct('tenantId')).toEqual(
+      expect.arrayContaining(['a', 'b']),
+    );
+  });
+
+  it('retains names after single and bulk deletion without touching another tenant', async () => {
+    const a = await run('a', async () => methods.createMCPServer({ config, author }));
+    const b = await run('b', async () => methods.createMCPServer({ config, author }));
+    await run('a', async () => methods.deleteMCPServer(a.serverName));
+    expect(await run('a', async () => methods.createMCPServer({ config, author }))).toMatchObject({
+      serverName: 'shared-2',
+    });
+    expect(await run('a', async () => methods.deleteMCPServersWithAcl([String(b._id)]))).toBe(0);
+    expect(await run('b', async () => methods.deleteMCPServersWithAcl([String(b._id)]))).toBe(1);
+    expect(await run('b', async () => methods.createMCPServer({ config, author }))).toMatchObject({
+      serverName: 'shared-2',
+    });
+  });
+
+  it('keeps large tenantless reservations retired without exhausting the numeric range', async () => {
+    const collection = mongoose.models.MCPName.collection;
+    await collection.insertMany([
+      { name: 'shared-9007199254740991' },
+      { name: 'shared-9007199254740992' },
+      { name: 'shared-2' },
+    ]);
+    for (const tenantId of ['a', 'b']) {
+      expect(
+        await run(tenantId, async () => methods.createMCPServer({ config, author })),
+      ).toMatchObject({ serverName: 'shared-3' });
+    }
+  });
+
+  it('migrates the global index while preserving unattributable retired names', async () => {
+    const collection = mongoose.models.MCPName.collection;
+    await collection.dropIndex('name_1_tenantId_1');
+    await collection.createIndex({ name: 1 }, { unique: true });
+    await collection.insertOne({ name: 'shared' });
+    const result = await migrateTenantIndexes(mongoose.connection);
+    expect(result.errors).toEqual([]);
+    expect(result.dropped).toContain('mcpnames.name_1');
+    for (const tenantId of ['a', 'b']) {
+      expect(
+        await run(tenantId, async () => methods.createMCPServer({ config, author })),
+      ).toMatchObject({ serverName: 'shared-2' });
+    }
+    expect(await collection.findOne({ name: 'shared' })).not.toHaveProperty('tenantId');
+    expect((await migrateTenantIndexes(mongoose.connection)).errors).toEqual([]);
   });
 });

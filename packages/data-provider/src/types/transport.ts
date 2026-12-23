@@ -10,6 +10,7 @@ import type {
   TTokenUsageEvent,
   PtcToolCallEvent,
   TContextUsageEvent,
+  ArtifactVersionEvent,
   TSteerAppliedEvent,
   TSteerUpdatedEvent,
   TActivityLabelEvent,
@@ -17,9 +18,8 @@ import type {
   SandboxStartingEvent,
   TReasoningLabelAttemptEvent,
 } from './runs';
-import type { TMessage, TPayload, TConversation } from '../types';
+import type { TMessage, TPayload, TConversation, TEditedContent } from '../types';
 import type { TPromotedSteer } from './queuedTurns';
-import type { StreamContentData } from './content';
 import type { TAttachment } from '../schemas';
 import type { Agents } from './agents';
 import type { TFile } from './files';
@@ -32,22 +32,44 @@ import type { TFile } from './files';
  * {@link ChatEvent} by the client transport.
  */
 
+/**
+ * How a turn relates to what the conversation already holds. The client that started the turn
+ * knows; one that only watches it cannot tell from the frame's message alone, since a
+ * regeneration, a continued reply, an edited reply and a compaction all name a message the
+ * conversation already has.
+ */
+export type ChatCreatedTurn = {
+  /** The id the turn's reply is stored under. */
+  responseMessageId?: string;
+  /** The reply is a new answer to an already-answered message, drawn beside the earlier one. */
+  isRegenerate?: boolean;
+  /** No user turn was made: the frame's message is the leaf a compaction summarizes up to. */
+  compact?: boolean;
+  /**
+   * The saved reply a continued or an edited turn starts from. A continued reply keeps this id;
+   * an edited rerun is stored under a new one, so `responseMessageId` does not name it.
+   */
+  sourceMessageId?: string;
+  /** The reply named by `sourceMessageId` is carried on from where it stopped. */
+  isContinued?: boolean;
+  /** The reply named by `sourceMessageId` is rerun after this edit to one of its parts. */
+  editedContent?: TEditedContent;
+};
+
 /** `{ created: true }`: the user message was saved and generation started. */
 export type ChatCreatedFrame = {
   created: true;
   message: Partial<TMessage>;
   /** Present on resumable streams only. */
   streamId?: string;
+  /** The turn's shape. Absent from servers that predate it; a client then infers what it can. */
+  turn?: ChatCreatedTurn;
 };
 
-/**
- * `{ sync: true }`: server-assigned ids for the turn (Assistants), or the
- * snapshot a reconnecting client rebuilds from (resumable streams).
- */
+/** `{ sync: true }`: the snapshot a reconnecting client rebuilds from. */
 export type ChatSyncFrame = {
   sync: true;
   conversationId?: string;
-  thread_id?: string;
   messages?: TMessage[];
   requestMessage?: Partial<TMessage>;
   responseMessage?: Partial<TMessage>;
@@ -65,7 +87,6 @@ export type ChatFinalFrame = {
   terminalStatus?: 'complete' | 'error' | 'aborted';
   generationCreatedAt?: number;
   generationProtocolVersion?: number;
-  /** Assistants runs send only `parentMessageId` and `thread_id` here. */
   requestMessage?: Partial<TMessage> | null;
   responseMessage?: Partial<TMessage> | null;
   conversation?: Partial<TConversation> | null;
@@ -79,6 +100,8 @@ export type ChatFinalFrame = {
   /** Unapplied steers the server already made durable queued turns; never re-queue these locally. */
   promotedSteers?: TPromotedSteer[];
   error?: { message: string };
+  /** Ends a title stream: `true` once the title attempt settled, `false` when none was pending. */
+  titleSettled?: boolean;
 };
 
 /** `{ event: 'title' }`: a generated conversation title. */
@@ -87,6 +110,9 @@ export type ChatTitleFrame = {
   data?: {
     conversationId?: string;
     title?: string;
+    /** Set when a manual rename won over the generated title. */
+    titleSetByUser?: boolean;
+    titleRevision?: number;
   };
 };
 
@@ -116,7 +142,8 @@ export type ChatStepFrame =
   | { event: StepEvents.ON_SUMMARIZE_COMPLETE; data: Agents.SummarizeCompleteEvent }
   | { event: StepEvents.ON_SUBAGENT_UPDATE; data: SubagentUpdateEvent }
   | { event: StepEvents.ON_SANDBOX_STARTING; data: SandboxStartingEvent }
-  | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent };
+  | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent }
+  | { event: StepEvents.ON_ARTIFACT_VERSION; data: ArtifactVersionEvent };
 
 /** Any `{ event, data }` frame: step events plus the named side channels. */
 export type ChatEventFrame =
@@ -142,25 +169,12 @@ export type ChatTextFrame = {
   parentMessageId?: string;
 };
 
-/**
- * A content part streamed with its message ids (Assistants). Unlike
- * `TContentData`, `userMessageId` is optional: the Assistants emitters omit it.
- */
-export type ChatContentFrame = StreamContentData & {
-  messageId: string;
-  conversationId: string;
-  thread_id: string;
-  userMessageId?: string;
-  stream?: boolean;
-};
-
 /** Every JSON body the server writes on the `message` event. */
 export type ChatFrame =
   | ChatCreatedFrame
   | ChatSyncFrame
   | ChatFinalFrame
   | ChatEventFrame
-  | ChatContentFrame
   | ChatTextFrame;
 
 /**
@@ -174,6 +188,7 @@ export type ChatErrorData =
   | {
       text?: string;
       message?: string;
+      code?: string;
       /** `true` from `sendError` once headers are sent, else the reason. */
       error?: boolean | string | { message?: string };
       generationProtocolVersion?: number;
@@ -226,8 +241,6 @@ export type ChatEvent =
    * `start-step` and `finish-step`, which LibreChat carries as graph step events.
    */
   | { type: 'step'; data: ChatStepFrame }
-  /** AI SDK: `text-delta` and friends, for content-part streams (Assistants). */
-  | { type: 'content'; data: ChatContentFrame }
   /** AI SDK: `text-delta`, except the text is cumulative rather than a delta. */
   | { type: 'text'; data: ChatTextFrame }
   /**

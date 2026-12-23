@@ -1,5 +1,10 @@
 import { Transform } from 'stream';
+import { Agent, buildConnector, fetch } from 'undici';
+import type { Dispatcher, Response } from 'undici';
 import type { TransformCallback } from 'stream';
+import { createSSRFSafeProxyAgent, createSSRFSafeUndiciConnect } from '~/auth/agent';
+import { getOutboundDispatcher } from '~/utils/proxy';
+import { isSSRFTarget } from '~/auth/domain';
 
 export const DEFAULT_REMOTE_FILE_FETCH_TIMEOUT_MS: number = 15000;
 export const DEFAULT_REMOTE_FILE_FETCH_MAX_BYTES: number = 512 * 1024 * 1024;
@@ -62,6 +67,126 @@ export function assertRemoteFileURL(input: string): string {
   }
 
   return parsed.href;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REMOTE_FILE_REDIRECTS = 20;
+
+function createRemoteFileDispatcher(): Agent {
+  const connectRemoteFile = buildConnector(createSSRFSafeUndiciConnect());
+  return new Agent({
+    connect(options, callback) {
+      // Literal addresses skip DNS lookup. Check here so redirects use the same rules.
+      if (isSSRFTarget(options.hostname.replace(/^\[|\]$/g, ''))) {
+        callback(new Error('Remote file URL targets a blocked address'), null);
+        return;
+      }
+      connectRemoteFile(options, callback);
+    },
+  });
+}
+
+export interface RemoteFileDownloadDeps {
+  resolveProxy?: (url: string) => string | undefined;
+  transport?: typeof fetch;
+  directDispatcher?: Dispatcher;
+  createProxyDispatcher?: (url: string, signal: AbortSignal) => Dispatcher;
+  /** The route to an origin the operator configured. */
+  getTrustedDispatcher?: () => Dispatcher;
+  getTimeoutMs?: () => number;
+  getMaxBytes?: () => number;
+}
+
+export interface RemoteFileFetchOptions {
+  /** A URL the operator configured. Its origin keeps its route; every other host is checked. */
+  trustedUrl?: string;
+  maxRedirects?: number;
+}
+
+export interface RemoteFileDownloader {
+  fetchRemoteFile(input: string, options?: RemoteFileFetchOptions): Promise<Response>;
+  readRemoteFileBuffer(input: string, options?: RemoteFileFetchOptions): Promise<Buffer>;
+}
+
+export function createRemoteFileDownloader({
+  resolveProxy,
+  transport = fetch,
+  directDispatcher = createRemoteFileDispatcher(),
+  createProxyDispatcher = (url, signal) => createSSRFSafeProxyAgent(url, undefined, {}, signal),
+  getTrustedDispatcher = getOutboundDispatcher,
+  getTimeoutMs = getRemoteFileFetchTimeoutMs,
+  getMaxBytes = getRemoteFileFetchMaxBytes,
+}: RemoteFileDownloadDeps = {}): RemoteFileDownloader {
+  async function fetchRemoteFile(
+    input: string,
+    { trustedUrl, maxRedirects = MAX_REMOTE_FILE_REDIRECTS }: RemoteFileFetchOptions = {},
+  ): Promise<Response> {
+    const signal = AbortSignal.timeout(getTimeoutMs());
+    const trustedOrigin = trustedUrl ? new URL(trustedUrl).origin : undefined;
+    let url = assertRemoteFileURL(input);
+    for (let redirects = 0; redirects <= maxRedirects; redirects++) {
+      const trusted = new URL(url).origin === trustedOrigin ? getTrustedDispatcher() : undefined;
+      const proxyUrl = trusted ? undefined : resolveProxy?.(url);
+      const proxy = proxyUrl ? createProxyDispatcher(proxyUrl, signal) : undefined;
+      const options: Parameters<typeof fetch>[1] = {
+        dispatcher: trusted ?? proxy ?? directDispatcher,
+        signal,
+        redirect: 'manual',
+      };
+      try {
+        const response = await transport(url, options);
+        if (!REDIRECT_STATUSES.has(response.status)) {
+          return response;
+        }
+        const location = response.headers.get('location');
+        if (!location) return response;
+        await response.body?.cancel();
+        url = assertRemoteFileURL(new URL(location, url).href);
+      } finally {
+        if (proxy) void proxy.close().catch(() => proxy.destroy());
+      }
+    }
+    throw new Error('Too many remote file redirects');
+  }
+
+  async function readRemoteFileBuffer(
+    input: string,
+    options?: RemoteFileFetchOptions,
+  ): Promise<Buffer> {
+    const maxBytes = getMaxBytes();
+    const response = await fetchRemoteFile(input, options);
+    try {
+      if (!response.ok) throw new Error(`Failed to fetch URL: ${response.status}`);
+      assertRemoteFileContentLength(response.headers, maxBytes);
+    } catch (error) {
+      await response.body?.cancel();
+      throw error;
+    }
+    if (!response.body) return Buffer.alloc(0);
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          throw new Error(`Remote file response too large: ${size} bytes`);
+        }
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks, size);
+    } catch (error) {
+      await reader.cancel().catch(() => undefined);
+      throw error;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  return { fetchRemoteFile, readRemoteFileBuffer };
 }
 
 export function assertRemoteFileContentLength(

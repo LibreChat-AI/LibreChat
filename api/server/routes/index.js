@@ -1,5 +1,4 @@
 const accessPermissions = require('./accessPermissions');
-const assistants = require('./assistants');
 const categories = require('./categories');
 const adminAuth = require('./admin/auth');
 const adminConfig = require('./admin/config');
@@ -12,15 +11,21 @@ const adminRoles = require('./admin/roles');
 const adminSkills = require('./admin/skills');
 const adminUsers = require('./admin/users');
 const adminAuditLog = require('./admin/audit');
+const adminEvents = require('./admin/events');
 const endpoints = require('./endpoints');
 const staticRoute = require('./static');
 const messages = require('./messages');
 const memories = require('./memories');
 const presets = require('./presets');
 const projects = require('./projects');
+const marketplace = require('./marketplace');
 const prompts = require('./prompts');
 const schedules = require('./schedules');
+const events = require('./events');
+const ingress = require('./ingress');
 const skills = require('./skills');
+const exhibits = require('./exhibits');
+const artifactShare = require('./artifactShare');
 const balance = require('./balance');
 const actions = require('./actions');
 const apiKeys = require('./apiKeys');
@@ -30,6 +35,8 @@ const search = require('./search');
 const models = require('./models');
 const convos = require('./convos');
 const pullRequests = require('./pullRequests');
+const backgroundSignIn = require('./backgroundSignIn');
+const integrations = require('./integrations');
 const traces = require('./traces');
 const config = require('./config');
 const agents = require('./agents');
@@ -48,6 +55,8 @@ const insights = require('./insights');
 
 module.exports = {
   pullRequests,
+  backgroundSignIn,
+  integrations,
   insights,
   rum,
   mcp,
@@ -63,6 +72,7 @@ module.exports = {
   adminSkills,
   adminUsers,
   adminAuditLog,
+  adminEvents,
   keys,
   apiKeys,
   user,
@@ -82,15 +92,19 @@ module.exports = {
   models,
   prompts,
   projects,
+  marketplace,
   schedules,
+  events,
+  ingress,
   skills,
+  exhibits,
+  artifactShare,
   actions,
   presets,
   balance,
   messages,
   memories,
   endpoints,
-  assistants,
   categories,
   staticRoute,
   accessPermissions,

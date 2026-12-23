@@ -5,11 +5,35 @@ interface RequestStatus {
   requestId: string;
   state: 'queued' | 'admitted' | 'completed' | 'failed' | 'cancelled';
   result?: unknown;
-  error?: { code: string };
+  error?: { code: string; message?: string; commandFailure?: unknown };
 }
+
+/** Longer worker text is never one of the reasons LibreChat recognizes, so it is not kept. */
+const MAX_FAILURE_MESSAGE_LENGTH = 512;
 
 /** A failed body read is transport uncertainty, not malformed application data. */
 export class WorkspaceResponseTransportError extends Error {}
+
+/** Keeps a tight run budget from spending most of its admission on a possible resend. */
+const RESUBMISSION_WINDOW_SHARE = 0.1;
+
+/**
+ * Admission a submission leaves unclaimed so a lost POST can be resent under the same
+ * fingerprint without the resend's window running past the original one. The default
+ * covers a timed-out POST, the lookup that misses it, and the poll between them.
+ */
+function resubmissionWindowMs(
+  available: number,
+  options: Pick<
+    DurableWorkspaceTransport<unknown, unknown>,
+    'resubmissionWindowMs' | 'transportTimeoutMs' | 'pollIntervalMs'
+  >,
+): number {
+  return Math.min(
+    options.resubmissionWindowMs ?? 2 * options.transportTimeoutMs + options.pollIntervalMs,
+    Math.floor(available * RESUBMISSION_WINDOW_SHARE),
+  );
+}
 
 export interface DurableWorkspaceTransport<TRequest, TResult> {
   baseURL: string;
@@ -27,6 +51,8 @@ export interface DurableWorkspaceTransport<TRequest, TResult> {
   queueWaitMs: number;
   rateLimitWaitMs: number;
   pollIntervalMs: number;
+  /** Admission held back for a same-ID resend of a lost POST; omission derives it from transport. */
+  resubmissionWindowMs?: number;
   readJson: (response: Response, signal: AbortSignal) => Promise<unknown>;
   validateResult: (request: TRequest, value: unknown) => value is TResult;
   rejected: (
@@ -37,11 +63,16 @@ export interface DurableWorkspaceTransport<TRequest, TResult> {
     error: Error;
     rateLimitDelayMs?: number;
   }>;
-  terminalFailure: (code?: string) => Error;
+  /**
+   * `message` is the worker's own text and `commandFailure` its unvalidated classification:
+   * recognize them, never relay them.
+   */
+  terminalFailure: (code?: string, message?: string, commandFailure?: unknown) => Error;
   invalid: () => Error;
   insufficient: () => Error;
   timeout: () => Error;
   wait: (ms: number, signal?: AbortSignal) => Promise<void>;
+  beforeSubmit?: () => void;
   onRequest?: (method: string) => void;
   onRateLimitRejection?: () => void;
   onRateLimitWait?: (waitMs: number) => void;
@@ -55,19 +86,33 @@ function status(value: unknown, id: string): RequestStatus | undefined {
     !['queued', 'admitted', 'completed', 'failed', 'cancelled'].includes(String(record.state))
   )
     return;
-  const error = record.error;
-  if (
-    error !== undefined &&
-    (error == null ||
-      typeof error !== 'object' ||
-      typeof (error as Record<string, unknown>).code !== 'string')
-  )
-    return;
+  const error = record.error === undefined ? undefined : failure(record.error);
+  if (error === null) return;
   return {
     requestId: id,
     state: record.state as RequestStatus['state'],
     result: record.result,
-    ...(error === undefined ? {} : { error: { code: (error as { code: string }).code } }),
+    ...(error === undefined ? {} : { error }),
+  };
+}
+
+/**
+ * A failed request's code, its message when it is short enough to keep, and its command failure
+ * as received; null when malformed.
+ */
+function failure(value: unknown): RequestStatus['error'] | null {
+  if (value == null || typeof value !== 'object' || !('code' in value)) return null;
+  if (typeof value.code !== 'string') return null;
+  const message =
+    'message' in value &&
+    typeof value.message === 'string' &&
+    value.message.length <= MAX_FAILURE_MESSAGE_LENGTH
+      ? value.message
+      : undefined;
+  return {
+    code: value.code,
+    ...(message === undefined ? {} : { message }),
+    ...('commandFailure' in value ? { commandFailure: value.commandFailure } : {}),
   };
 }
 
@@ -118,12 +163,17 @@ export async function executeDurableWorkspaceRequest<TRequest, TResult>(
       const available = Math.floor(options.deadlineAtMs - Date.now() - options.completionReserveMs);
       if (submissionQueueWaitMs === undefined) {
         if (available < 1) throw options.insufficient();
-        submissionQueueWaitMs = Math.min(options.queueWaitMs, available);
+        submissionQueueWaitMs = Math.min(
+          options.queueWaitMs,
+          available - resubmissionWindowMs(available, options),
+        );
       } else if (available < submissionQueueWaitMs) {
         // Same-ID resubmission must keep its fingerprint without extending admission.
-        // A delayed first POST may still commit. Keep observing it until Stop/deadline.
+        // Past the reserved window, a delayed first POST may still commit. Keep
+        // observing it until Stop/deadline.
         return;
       }
+      options.beforeSubmit?.();
       submissionStarted = true;
     }
     activeMethod = method;
@@ -172,7 +222,11 @@ export async function executeDurableWorkspaceRequest<TRequest, TResult>(
       }
       if (current?.state === 'failed') {
         terminal = true;
-        throw options.terminalFailure(current.error?.code);
+        throw options.terminalFailure(
+          current.error?.code,
+          current.error?.message,
+          current.error?.commandFailure,
+        );
       }
       if (Date.now() >= options.deadlineAtMs) throw options.timeout();
       try {

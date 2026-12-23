@@ -1,6 +1,6 @@
 import path from 'path';
 import { Providers } from '@librechat/agents';
-import { EModelEndpoint, AuthKeys } from 'librechat-data-provider';
+import { EModelEndpoint, AuthKeys, isSensitiveEnvVar } from 'librechat-data-provider';
 import type {
   InitializeResultBase,
   GoogleConfigOptions,
@@ -14,9 +14,77 @@ import {
   mergeHeaders,
   resolveHeaders,
 } from '~/utils';
+import { resolveUserGoogleCredentials } from './auth';
 import { resolveEndpointRuntime } from '~/types';
 import { getGoogleTokenConfig } from './pricing';
 import { getGoogleConfig } from './llm';
+
+const ENV_PLACEHOLDER_REGEX = /\$\{([^}]+)\}/g;
+const UNRESOLVED_ENV_VAR_REGEX = /\$\{[^}]+\}/;
+
+/**
+ * Expands each `${VAR}` placeholder independently against `env`, leaving
+ * infrastructure secrets (`isSensitiveEnvVar`) and unset variables literal.
+ */
+function expandEnvPlaceholders(
+  value: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  return value.replace(ENV_PLACEHOLDER_REGEX, (match, name: string) => {
+    if (isSensitiveEnvVar(name)) {
+      return match;
+    }
+    const replacement = env[name];
+    return replacement ? replacement : match;
+  });
+}
+
+/**
+ * Resolves the configured Google reverse proxy or base URL from `librechat.yaml`
+ * (`endpoints.google.baseURL`) with fallback to `GOOGLE_REVERSE_PROXY`.
+ * Expands each `${VAR}` placeholder against `env` without throwing on unresolved
+ * ones so model discovery still suppresses direct Gemini API calls.
+ */
+export function getGoogleReverseProxyUrl(
+  configBaseURL?: string,
+  env: Readonly<Record<string, string | undefined>> = {},
+): string | undefined {
+  const rawConfig = typeof configBaseURL === 'string' ? configBaseURL.trim() : '';
+  if (rawConfig !== '') {
+    const resolved = expandEnvPlaceholders(rawConfig, env).trim();
+    if (resolved !== '') {
+      return resolved;
+    }
+  }
+  const rawEnv =
+    typeof env.GOOGLE_REVERSE_PROXY === 'string' ? env.GOOGLE_REVERSE_PROXY.trim() : '';
+  return rawEnv || undefined;
+}
+
+/**
+ * Resolves the Google endpoint base URL for outbound requests from `librechat.yaml`
+ * (`endpoints.google.baseURL`) with fallback to `GOOGLE_REVERSE_PROXY`.
+ * Expands each `${VAR}` placeholder against `env` and throws when any remain
+ * unresolved so requests fail closed instead of falling back to Google's default host.
+ */
+export function resolveGoogleBaseURL(
+  configBaseURL?: string,
+  env: Readonly<Record<string, string | undefined>> = {},
+): string | undefined {
+  const rawConfig = typeof configBaseURL === 'string' ? configBaseURL.trim() : '';
+  if (rawConfig !== '') {
+    const resolved = expandEnvPlaceholders(rawConfig, env).trim();
+    if (UNRESOLVED_ENV_VAR_REGEX.test(resolved)) {
+      throw new Error(`Missing Base URL for ${EModelEndpoint.google}.`);
+    }
+    if (resolved !== '') {
+      return resolved;
+    }
+  }
+  const rawEnv =
+    typeof env.GOOGLE_REVERSE_PROXY === 'string' ? env.GOOGLE_REVERSE_PROXY.trim() : '';
+  return rawEnv || undefined;
+}
 
 /**
  * Initializes Google/Vertex AI endpoint configuration.
@@ -31,7 +99,7 @@ export async function initializeGoogle(
 ): Promise<InitializeResultBase> {
   const { endpoint, model_parameters, db } = params;
   const { appConfig, user, requestBody } = resolveEndpointRuntime(params);
-  const { GOOGLE_KEY, GOOGLE_REVERSE_PROXY, GOOGLE_AUTH_HEADER, PROXY } = process.env;
+  const { GOOGLE_KEY, GOOGLE_AUTH_HEADER, PROXY } = process.env;
   const isUserProvided = GOOGLE_KEY === 'user_provided';
   const isVertexEndpoint = endpoint === Providers.VERTEXAI;
   const useUserProvidedGoogleKey = !isVertexEndpoint && isUserProvided;
@@ -68,7 +136,7 @@ export async function initializeGoogle(
   }
 
   const credentials: GoogleCredentials = useUserProvidedGoogleKey
-    ? (userKey as GoogleCredentials)
+    ? resolveUserGoogleCredentials(userKey)
     : {
         [AuthKeys.GOOGLE_SERVICE_KEY]: serviceKey,
         ...(!isVertexEndpoint && { [AuthKeys.GOOGLE_API_KEY]: GOOGLE_KEY }),
@@ -113,7 +181,7 @@ export async function initializeGoogle(
     : undefined;
 
   clientOptions = {
-    reverseProxyUrl: GOOGLE_REVERSE_PROXY ?? undefined,
+    reverseProxyUrl: resolveGoogleBaseURL(googleConfig?.baseURL, process.env),
     authHeader: isEnabled(GOOGLE_AUTH_HEADER) ?? undefined,
     proxy: PROXY ?? undefined,
     ...(headers && { headers }),

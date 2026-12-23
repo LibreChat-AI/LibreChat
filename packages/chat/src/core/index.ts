@@ -3,6 +3,7 @@ export * from './pending';
 export * from './decision';
 export * from './resumable';
 export * from './chat';
+export * from './apply';
 export * from './steps';
 export * from './steer';
 export * from './types';
@@ -32,3 +33,48 @@ export * from './thread';
 export * from './lanes';
 export * from './activity';
 export * from './code';
+export * from './markdown';
+export * from './clipboard';
+export {
+  buildFilesByName,
+  resolveInlineMedia,
+  resolveSandboxLink,
+  stripSandboxScheme,
+  toAbsoluteFilePath,
+  toAbsoluteLinkPath,
+  attachmentRenderKey,
+  findAttachmentByPath,
+  buildAttachmentsByName,
+  buildConversationFilesIndex,
+  buildConversationFilesByName,
+} from './media';
+export type { ConversationFilesIndex } from './media';
+export {
+  isImagePainted,
+  markImagePainted,
+  resetImageCaches,
+  cacheImageDimensions,
+  parseImageDimensions,
+  getCachedImageDimensions,
+} from './dimensions';
+export type { ImageDimensions } from './dimensions';
+export {
+  triggerDownload,
+  getDownloadFilename,
+  getCodeBlockFilename,
+  isHttpDownloadTarget,
+  registerDownloadFilename,
+  unregisterDownloadFilename,
+} from './download';
+export { selectContents } from './selection';
+export { scaleImage } from './scaleImage';
+export { groupParallelContent, lastParallelColumnCursorIdx } from './parallel';
+export type { ParallelColumn, ParallelSection } from './parallel';
+export { cachePreview, deletePreview, getCachedPreview, removePreviewEntry } from './previewCache';
+export * from './url';
+export * from './errors';
+export { isJson, extractJson } from './json';
+export * from './apps';
+export { isImageURL, getIconEndpoint, resolveProviderIcon, resolveFallbackProvider } from './icons';
+export type { ProviderIconParams, ProviderIconResolution } from './icons';
+export * from './same';

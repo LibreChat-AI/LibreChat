@@ -135,13 +135,10 @@ export const conversationPreset: {
       workspaceId: { type: StringConstructor; required: boolean };
       checkout: { type: StringConstructor; enum: string[]; default: undefined };
       agentIds: { type: StringConstructor[]; default: undefined };
+      additionalWorkspaceIds: { type: StringConstructor[]; default: undefined };
       _id: boolean;
     }[];
     default: undefined;
-  };
-  /* assistants */
-  assistant_id: {
-    type: StringConstructor;
   };
   instructions: {
     type: StringConstructor;
@@ -337,14 +334,11 @@ export const conversationPreset: {
         workspaceId: { type: String, required: true },
         checkout: { type: String, enum: [...CODE_WORKSPACE_CHECKOUT_MODES], default: undefined },
         agentIds: { type: [String], default: undefined },
+        additionalWorkspaceIds: { type: [String], default: undefined },
         _id: false,
       },
     ],
     default: undefined,
-  },
-  /* assistants */
-  assistant_id: {
-    type: String,
   },
   instructions: {
     type: String,

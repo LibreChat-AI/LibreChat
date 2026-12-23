@@ -4,11 +4,12 @@ import { useDuplicateAgentMutation } from '~/data-provider';
 import { isEphemeralAgent } from '~/common';
 import { useLocalize } from '~/hooks';
 
-export default function DuplicateAgent({ agent_id }: { agent_id: string }) {
+/** Copies an agent and reports the outcome, for any control that offers it. */
+export function useDuplicateAgent() {
   const localize = useLocalize();
   const { showToast } = useToastContext();
 
-  const duplicateAgent = useDuplicateAgentMutation({
+  return useDuplicateAgentMutation({
     onSuccess: () => {
       showToast({
         message: localize('com_ui_agent_duplicated'),
@@ -23,6 +24,11 @@ export default function DuplicateAgent({ agent_id }: { agent_id: string }) {
       });
     },
   });
+}
+
+export default function DuplicateAgent({ agent_id }: { agent_id: string }) {
+  const localize = useLocalize();
+  const duplicateAgent = useDuplicateAgent();
 
   if (isEphemeralAgent(agent_id)) {
     return null;
@@ -38,9 +44,8 @@ export default function DuplicateAgent({ agent_id }: { agent_id: string }) {
       side="top"
       render={
         <Button
-          size="sm"
+          size="icon-theme"
           variant="outline"
-          className="h-9"
           aria-label={localize('com_ui_duplicate_agent')}
           type="button"
           onClick={handleDuplicate}

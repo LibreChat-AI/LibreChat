@@ -26,6 +26,19 @@ export enum EToolResources {
   ocr = 'ocr',
 }
 
+/** Resources supported by agent file uploads and resource deletion. */
+const agentToolResources = new Set<string>([
+  EToolResources.execute_code,
+  EToolResources.file_search,
+  EToolResources.image_edit,
+  EToolResources.context,
+  EToolResources.ocr,
+]);
+
+export function isAgentToolResourceKey(value: unknown): value is EToolResources {
+  return typeof value === 'string' && agentToolResources.has(value);
+}
+
 export type Tool = {
   [type: string]: Tools;
 };
@@ -40,35 +53,6 @@ export type FunctionTool = {
     additionalProperties?: boolean; // must be false if strict is true https://platform.openai.com/docs/guides/structured-outputs/some-type-specific-keywords-are-not-yet-supported
   };
 };
-
-/**
- * A set of resources that are used by the assistant's tools. The resources are
- * specific to the type of tool. For example, the `code_interpreter` tool requires
- * a list of file IDs, while the `file_search` tool requires a list of vector store
- * IDs.
- */
-export interface ToolResources {
-  code_interpreter?: CodeInterpreterResource;
-  file_search?: FileSearchResource;
-}
-export interface CodeInterpreterResource {
-  /**
-   * A list of [file](https://platform.openai.com/docs/api-reference/files) IDs made
-   * available to the `code_interpreter`` tool. There can be a maximum of 20 files
-   * associated with the tool.
-   */
-  file_ids?: Array<string>;
-}
-
-export interface FileSearchResource {
-  /**
-   * The ID of the
-   * [vector store](https://platform.openai.com/docs/api-reference/vector-stores/object)
-   * attached to this assistant. There can be a maximum of 1 vector store attached to
-   * the assistant.
-   */
-  vector_store_ids?: Array<string>;
-}
 
 /**
  * Specifies who can invoke a tool.

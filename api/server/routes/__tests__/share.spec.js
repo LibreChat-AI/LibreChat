@@ -78,8 +78,14 @@ const mockCreateShareContentPreflight = jest.fn((filters, options = {}) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../../packages/api/src/shared-links/publication'),
+  withConversationHistory: (_db, _user, _conversation, action) => action(async () => {}),
+  createSharedFileResolver: jest.requireActual('../../../../packages/api/src/shared-links/files')
+    .createSharedFileResolver,
+  createFileResponder: jest.requireActual('../../../../packages/api/src/files/serve')
+    .createFileResponder,
+  createBaseConfigMiddleware: () => (_req, _res, next) => next(),
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
-  resolveDownloadPath: (file) => file.storageKey || file.filepath,
   assertModelBoundContent: (...args) => mockAssertModelBoundContent(...args),
   assertSharedFileMetadataAllowed: (...args) => mockAssertSharedFileMetadataAllowed(...args),
   createShareContentPreflight: (...args) => mockCreateShareContentPreflight(...args),
@@ -100,8 +106,6 @@ jest.mock('@librechat/api', () => ({
      to be wired to them, so they stand in as doubles here. */
   parseSharedLinksPageSize: (...args) => mockParseSharedLinksPageSize(...args),
   isValidSharedLinksCursor: (...args) => mockIsValidSharedLinksCursor(...args),
-  buildShareFileEtag: (file) =>
-    `"share-${file.file_id}-${file.previewRevision ?? 0}-${file.bytes ?? 0}-${file.filepath ?? ''}"`,
   MAX_SHARED_LINK_SEARCH_LENGTH: 256,
   createSharedLangfuseSessionResolver: jest.fn(
     () =>
@@ -209,6 +213,16 @@ jest.mock('~/server/middleware/limiters', () => ({
   }),
 }));
 
+const mockChosen = jest.fn();
+const mockMayShow = jest.fn(() => false);
+jest.mock('~/server/services/Exhibits', () => ({
+  chatArtifacts: { mayShow: (...args) => mockMayShow(...args) },
+  chatArtifactHandlers: {
+    chosen: (...args) => mockChosen(...args),
+    view: (req, res) => res.status(200).json(req.params),
+    offer: (_req, res) => res.status(200).json({ shown: 2, allowed: 1 }),
+  },
+}));
 jest.mock('~/server/utils/import/fork', () => ({
   forkSharedConversation: jest.fn(),
 }));
@@ -416,6 +430,23 @@ describe('share routes', () => {
       shareOwnerId: 'owner-123',
       config: langfuse,
     });
+  });
+
+  it.each([
+    [null, false],
+    [{ id: 'reader-123', role: 'USER', tenantId: 'tenant-other' }, true],
+  ])('asks whether the sharer lets artifacts be opened by %j', async (user, isSignedIn) => {
+    mockShareTenantId = 'tenant-abc';
+    mockSharedMessagesResult({ shareId: 'share-123', messages: [] });
+    await request(buildApp({ user })).get('/api/share/share-123').expect(200);
+    expect(mockMayShow).not.toHaveBeenCalled();
+
+    const [, , { showArtifacts }] = getSharedMessages.mock.calls[0];
+    await showArtifacts();
+    expect(mockMayShow).toHaveBeenCalledWith(
+      { id: 'owner-123', tenantId: 'tenant-abc' },
+      { isSignedIn },
+    );
   });
 
   it('omits the session link when the shared-session resolver denies access', async () => {
@@ -796,12 +827,15 @@ describe('share routes', () => {
       'msg-123',
       new Date('2030-01-01T00:00:00.000Z'),
       true,
+      undefined,
+      undefined,
     );
     expect(mockGrantCreationPermissions).toHaveBeenCalledWith(
       'link-123',
       'user-123',
       true,
       new Date('2030-01-01T00:00:00.000Z'),
+      expect.any(Function),
     );
     expect(mockSharedLinksAccess).toHaveBeenCalled();
   });
@@ -818,7 +852,28 @@ describe('share routes', () => {
       'msg-123',
       expect.anything(),
       true,
+      undefined,
+      undefined,
     );
+  });
+
+  it('shares the artifacts that were chosen, with a new link and with an update', async () => {
+    const choose = jest.fn();
+    mockChosen.mockReturnValue(choose);
+    mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
+    createSharedLink.mockResolvedValue({ _id: 'link-123', shareId: 'share-123' });
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
+    mockUpdatedShare({ _id: 'link-456', shareId: 'share-456' });
+    try {
+      await request(buildApp()).post('/api/share/convo-123').send({ includeArtifacts: true });
+      expect(mockChosen).toHaveBeenLastCalledWith(expect.anything());
+      expect(createSharedLink.mock.calls[0][6]).toBe(choose);
+      await request(buildApp()).patch('/api/share/share-456').send({ includeArtifacts: true });
+      expect(mockChosen).toHaveBeenLastCalledWith(expect.anything(), 'link-456');
+      expect(updateSharedLink.mock.calls[0][7]).toBe(choose);
+    } finally {
+      mockChosen.mockReset();
+    }
   });
 
   it('rejects invalid create options before resolving retention', async () => {
@@ -1031,6 +1086,8 @@ describe('share routes', () => {
       'msg-123',
       expect.anything(),
       false,
+      undefined,
+      undefined,
     );
   });
 
@@ -1049,6 +1106,8 @@ describe('share routes', () => {
       'msg-123',
       expect.anything(),
       false,
+      undefined,
+      undefined,
     );
   });
 
@@ -1067,6 +1126,7 @@ describe('share routes', () => {
       false,
       undefined,
       expect.any(Function),
+      undefined,
     );
   });
 
@@ -1168,6 +1228,7 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).toHaveBeenCalledWith(
       'link-456',
@@ -1230,9 +1291,22 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).toHaveBeenCalledWith('link-456', null);
     expect(mockSharedLinksAccess).toHaveBeenCalled();
+  });
+
+  it('counts the artifacts of a chat only for people who may share it', async () => {
+    mockSharedLinksAccess.mockImplementationOnce((_req, res) =>
+      res.status(403).json({ message: 'Forbidden' }),
+    );
+    const refused = await request(buildApp()).get('/api/share/link/convo-123/artifacts');
+    expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({ message: 'Forbidden' });
+
+    const counted = await request(buildApp()).get('/api/share/link/convo-123/artifacts');
+    expect(counted.body).toEqual({ shown: 2, allowed: 1 });
   });
 
   it('gates updates on the CREATE permission so revoking it stops link updates', async () => {
@@ -1261,6 +1335,7 @@ describe('share routes', () => {
       undefined,
       true,
       undefined,
+      expect.any(Function),
       undefined,
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).not.toHaveBeenCalled();
@@ -1290,6 +1365,7 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).toHaveBeenCalledWith('link-456', null);
   });
@@ -1312,6 +1388,7 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
   });
 
@@ -1407,7 +1484,14 @@ describe('share fork route', () => {
     forkSharedConversation.mockResolvedValue(forkResult);
 
     const response = await request(
-      buildApp({ user: { id: 'user-123', role: 'USER', tenantId: 'tenant-viewer' } }),
+      buildApp({
+        user: {
+          id: 'user-123',
+          role: 'USER',
+          tenantId: 'tenant-viewer',
+          idOnTheSource: 'viewer-source-id',
+        },
+      }),
     )
       .post('/api/share/share-123/fork')
       .send({ targetMessageIndex: 3, shareRevision: '2026-01-01T00:00:00.000Z' });
@@ -1419,6 +1503,7 @@ describe('share fork route', () => {
       shareResourceId: 'resource-123',
       requestUserId: 'user-123',
       userRole: 'USER',
+      idOnTheSource: 'viewer-source-id',
       userTenantId: 'tenant-viewer',
       targetMessageIndex: 3,
       shareRevision: '2026-01-01T00:00:00.000Z',
@@ -1870,6 +1955,7 @@ describe('share-scoped file routes', () => {
     getSharedLinkFile.mockResolvedValue({
       file: { file_id: 'file-1', source: 'local' },
       hasSnapshots: true,
+      owner: 'share-owner',
     });
     getFiles.mockResolvedValue([{ status: 'ready', text: 'extracted text', textFormat: 'text' }]);
 
@@ -1882,7 +1968,7 @@ describe('share-scoped file routes', () => {
       text: 'extracted text',
       textFormat: 'text',
     });
-    expect(getFiles).toHaveBeenCalledWith({ file_id: 'file-1' }, null, {});
+    expect(getFiles).toHaveBeenCalledWith({ file_id: 'file-1', user: 'share-owner' }, null, {});
   });
 
   it('404s for a file not in the snapshot without rebuilding it', async () => {
@@ -2028,7 +2114,7 @@ describe('share-scoped file routes', () => {
     expect(getDownloadStream).toHaveBeenCalled();
   });
 
-  it('strips a cache-busting query string before local streaming', async () => {
+  it('hands local storage the recorded path, which strips the cache-busting suffix itself', async () => {
     const getDownloadStream = jest.fn(async () => Readable.from(['bytes']));
     mockGetStrategyFunctions.mockReturnValue({ getDownloadStream });
     getSharedLinkFile.mockResolvedValue({
@@ -2047,7 +2133,7 @@ describe('share-scoped file routes', () => {
     const response = await request(buildApp()).get('/api/share/share-123/files/file-1');
 
     expect(response.status).toBe(200);
-    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/owner/pic.png');
+    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/owner/pic.png?v=2');
   });
 
   it('sweeps an orphaned pending preview to failed', async () => {

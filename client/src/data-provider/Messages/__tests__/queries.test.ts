@@ -361,6 +361,33 @@ describe('useGetMessagesByConvoId', () => {
     unmount();
   });
 
+  it('aborts the history request when the last observer unmounts', async () => {
+    const conversationId = 'cancelled-history';
+    const queryClient = new QueryClient();
+    const mockGet = jest.mocked(dataService.getMessagesByConvoId);
+    const onAbort = jest.fn();
+    mockGet.mockImplementationOnce((_id, options) => {
+      const request = deferred<TMessage[]>();
+      const signal = options?.signal;
+      signal?.addEventListener('abort', () => {
+        onAbort();
+        request.reject(signal.reason);
+      });
+      return request.promise;
+    });
+
+    const { unmount } = renderHook(() => useGetMessagesByConvoId(conversationId), {
+      wrapper: createWrapper(queryClient, `/c/${conversationId}`),
+    });
+    await waitFor(() => expect(mockGet).toHaveBeenCalled());
+    unmount();
+
+    expect(onAbort).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState([QueryKeys.messages, conversationId])?.fetchStatus).toBe(
+      'idle',
+    );
+  });
+
   it('loads server history after a cleared empty cache is removed', async () => {
     const conversationId = 'convo-id';
     const queryClient = new QueryClient({
@@ -384,7 +411,10 @@ describe('useGetMessagesByConvoId', () => {
       expect(result.current.data).toEqual(serverMessages);
     });
     expect(mockGetMessagesByConvoId).toHaveBeenCalledTimes(1);
-    expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+    expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(
+      conversationId,
+      expect.objectContaining({ toolPreviews: true }),
+    );
 
     unmount();
   });
@@ -409,7 +439,10 @@ describe('useGetMessagesByConvoId', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(
+        conversationId,
+        expect.objectContaining({ toolPreviews: true }),
+      );
     });
 
     act(() => {
@@ -455,7 +488,10 @@ describe('useGetMessagesByConvoId', () => {
     const refetchPromise = result.current.refetch();
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(
+        conversationId,
+        expect.objectContaining({ toolPreviews: true }),
+      );
     });
 
     act(() => {
@@ -532,7 +568,10 @@ describe('useGetMessagesByConvoId', () => {
     const refetchPromise = result.current.refetch();
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(
+        conversationId,
+        expect.objectContaining({ toolPreviews: true }),
+      );
     });
 
     act(() => {
@@ -591,9 +630,10 @@ describe('useGetMessagesByConvoId', () => {
     await waitFor(() => {
       expect(result.current.data).toBe(currentMessages);
     });
-    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(conversationId, {
-      toolPreviews: true,
-    });
+    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(
+      conversationId,
+      expect.objectContaining({ toolPreviews: true }),
+    );
     expect(queryClient.getQueryData([QueryKeys.messages, conversationId])).toBe(currentMessages);
 
     unmount();
@@ -637,9 +677,10 @@ describe('useGetMessagesByConvoId', () => {
     await waitFor(() => {
       expect(result.current.data).toBe(currentMessages);
     });
-    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(conversationId, {
-      toolPreviews: true,
-    });
+    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(
+      conversationId,
+      expect.objectContaining({ toolPreviews: true }),
+    );
     expect(queryClient.getQueryData([QueryKeys.messages, conversationId])).toBe(currentMessages);
     expect(logger.warn).toHaveBeenCalledWith(
       'messages',
@@ -836,7 +877,10 @@ describe('usePrefetchConversationMessages', () => {
       await Promise.resolve();
     });
     expect(mockGet).toHaveBeenCalledTimes(1);
-    expect(mockGet).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+    expect(mockGet).toHaveBeenCalledWith(
+      conversationId,
+      expect.objectContaining({ toolPreviews: true }),
+    );
   });
 
   it('keeps the prefetch for the view when another observer of the conversation mounts inside it', async () => {
@@ -1148,6 +1192,28 @@ describe('useCachedMessages', () => {
   });
 });
 
+describe('new-chat cache reset', () => {
+  it('stays empty when a load of the new-chat cache was already in flight', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = [QueryKeys.messages, Constants.NEW_CONVO];
+    const departed = [message({ conversationId: 'departed-convo' })];
+    queryClient.setQueryData(queryKey, departed);
+
+    /** Opening the new chat's view loads its cache, and the load answers with what it found. */
+    const load = queryClient.prefetchQuery(queryKey, () =>
+      loadConversationMessages(queryClient, Constants.NEW_CONVO, {
+        pathname: '/c/new',
+        isStreaming: () => false,
+      }),
+    );
+    clearMessagesCache(queryClient, 'departed-convo');
+    await load;
+
+    expect(queryClient.getQueryData(queryKey)).toEqual([]);
+    queryClient.clear();
+  });
+});
+
 describe('early session reply proof', () => {
   const conversationId = 'early-session-proof';
   const stamp = '2026-11-09T12:00:00.000Z';
@@ -1306,5 +1372,115 @@ describe('early session reply proof', () => {
     record();
     expect(queryClient.getQueryData(queryKey)).toEqual(optimistic);
     expect(hasServerFetchedReply(queryClient, conversationId, stamp)).toBe(false);
+  });
+});
+
+describe('leaving a conversation while its history loads', () => {
+  const conversationId = 'left-convo';
+  const queryKey = [QueryKeys.messages, conversationId];
+  const mockGet = jest.mocked(dataService.getMessagesByConvoId);
+  const row = (messageId: string) => message({ conversationId, messageId });
+
+  function view(client: QueryClient) {
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(MemoryRouter, { initialEntries: [`/c/${conversationId}`] }, children),
+      );
+    return renderHook(
+      () => useGetMessagesByConvoId(conversationId, { refetchOnMount: refetchMessagesOnMount }),
+      { wrapper },
+    );
+  }
+
+  async function leaveDuringLoad(client: QueryClient, duringLoad: () => void) {
+    mockGet.mockReset().mockImplementation(
+      (_id, options) =>
+        new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => reject(new Error('canceled')));
+        }),
+    );
+    const { unmount } = view(client);
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    act(duringLoad);
+    unmount();
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  it.each([
+    ['a warm cache', [row('old')]],
+    ['a first load', undefined],
+  ])('keeps a turn written during %s, and reloads on return', async (_label, cached) => {
+    const client = new QueryClient();
+    if (cached) client.setQueryData(queryKey, cached);
+    const sent = [...(cached ?? []), row('sent')];
+    await leaveDuringLoad(client, () => client.setQueryData(queryKey, sent));
+    expect(client.getQueryData(queryKey)).toEqual(sent);
+
+    const saved = [row('older'), ...sent, row('reply')];
+    mockGet.mockReset().mockResolvedValue(saved);
+    const { result, unmount } = view(client);
+    await waitFor(() => expect(result.current.data).toEqual(saved));
+    unmount();
+    client.clear();
+  });
+
+  it.each([false, true])(
+    'keeps writes during backoff when leaving after retry starts: %s',
+    async (retryStarted) => {
+      jest.useFakeTimers();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: 1, retryDelay: 1000 } },
+      });
+      try {
+        client.setQueryData(queryKey, [row('old')]);
+        mockGet
+          .mockReset()
+          .mockRejectedValueOnce(new Error('unavailable'))
+          .mockImplementationOnce(
+            (_id, options) =>
+              new Promise((_resolve, reject) => {
+                options?.signal?.addEventListener('abort', () => reject(new Error('canceled')));
+              }),
+          );
+        const { unmount } = view(client);
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(0);
+        });
+        expect(client.getQueryState(queryKey)?.fetchFailureCount).toBe(1);
+        const sent = [row('old'), row('sent')];
+        act(() => {
+          client.setQueryData(queryKey, sent);
+        });
+        if (retryStarted) {
+          await act(async () => {
+            await jest.advanceTimersByTimeAsync(1000);
+          });
+        }
+        expect(mockGet).toHaveBeenCalledTimes(retryStarted ? 2 : 1);
+        unmount();
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(0);
+        });
+        expect(client.getQueryData(queryKey)).toEqual(sent);
+      } finally {
+        client.clear();
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('does not bring back a conversation removed before the reader left', async () => {
+    const client = new QueryClient();
+    client.setQueryData(queryKey, [row('old')]);
+    await leaveDuringLoad(client, () => {
+      client.setQueryData(queryKey, [row('old'), row('sent')]);
+      client.removeQueries(queryKey);
+    });
+    expect(client.getQueryData(queryKey)).toBeUndefined();
+    client.clear();
   });
 });

@@ -88,7 +88,7 @@ function clickOrWait(targetValue: Target | null): Action[] {
 }
 
 const ui = extract((state: State) => {
-  const modelTrigger = state.document.querySelector('button[aria-label="Select a model"]');
+  const modelTrigger = state.document.querySelector('button[data-testid="model-selector-button"]');
   return {
     path: state.window.location.pathname,
     lastAction: state.lastAction,
@@ -106,8 +106,8 @@ const ui = extract((state: State) => {
     loginPassword: target(state, '#password', 'Login password'),
     loginSubmit: target(state, '[data-testid="login-button"]', 'Login'),
     composer: target(state, '#prompt-textarea', 'Message input'),
-    modelTrigger: target(state, 'button[aria-label="Select a model"]', 'Model selector'),
-    starterSpec: target(state, '[role="option"]', TARGET_MODEL_SPEC, TARGET_MODEL_SPEC),
+    modelTrigger: target(state, 'button[data-testid="model-selector-button"]', 'Model selector'),
+    starterSpec: target(state, '[role="treeitem"]', TARGET_MODEL_SPEC, TARGET_MODEL_SPEC),
   };
 });
 

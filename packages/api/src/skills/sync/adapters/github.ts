@@ -1,3 +1,7 @@
+import {
+  DEFAULT_GITHUB_SKILL_SYNC_API_URL,
+  normalizeSkillSyncGitHubApiUrl,
+} from 'librechat-data-provider';
 import type { SkillSyncGitHubSourceConfig } from 'librechat-data-provider';
 import type {
   RepoCommit,
@@ -9,8 +13,6 @@ import type {
 } from './types';
 import { normalizeRepoPath } from '../path';
 import { SkillSyncError } from '../errors';
-
-const GITHUB_API_BASE = 'https://api.github.com';
 
 export const GITHUB_FINE_GRAINED_TOKEN_RECOMMENDATION =
   'Use a GitHub fine-grained personal access token scoped to the selected repository with read-only Contents and Metadata permissions.';
@@ -63,8 +65,22 @@ function buildGitHubHeaders(token: string): HeadersInit {
   };
 }
 
-function buildGitHubUrl(pathname: string): string {
-  return `${GITHUB_API_BASE}${pathname}`;
+function resolveGitHubApiBase(apiUrl: string | undefined): string {
+  if (apiUrl === undefined) {
+    return DEFAULT_GITHUB_SKILL_SYNC_API_URL;
+  }
+  const normalized = normalizeSkillSyncGitHubApiUrl(apiUrl);
+  if (!normalized) {
+    throw new SkillSyncError(
+      'GITHUB_INVALID_API_URL',
+      'GitHub API URL must be an https:// base URL without credentials, query parameters, or fragments',
+    );
+  }
+  return normalized;
+}
+
+function buildGitHubUrl(pathname: string, apiBase = DEFAULT_GITHUB_SKILL_SYNC_API_URL): string {
+  return `${apiBase}${pathname}`;
 }
 
 function encodeGitHubPath(value: string): string {
@@ -97,10 +113,11 @@ async function githubJson<T>(params: {
   fetchFn: FetchFn;
   token: string;
   pathname: string;
+  apiBase?: string;
 }): Promise<T> {
   let response: Response;
   try {
-    response = await params.fetchFn(buildGitHubUrl(params.pathname), {
+    response = await params.fetchFn(buildGitHubUrl(params.pathname, params.apiBase), {
       headers: buildGitHubHeaders(params.token),
     });
   } catch {
@@ -151,6 +168,7 @@ function toRepoTreeEntry(entry: GitHubTreeEntry, path: string): RepoTreeEntry {
 
 export function createGitHubRepoAdapter(config: GitHubRepoAdapterConfig): GitRepoAdapter {
   const { source, token, fetchFn } = config;
+  const apiBase = resolveGitHubApiBase(source.apiUrl);
   const owner = encodeURIComponent(source.owner);
   const repo = encodeURIComponent(source.repo);
 
@@ -161,6 +179,7 @@ export function createGitHubRepoAdapter(config: GitHubRepoAdapterConfig): GitRep
       pathname: `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(treeSha)}${
         recursive ? '?recursive=1' : ''
       }`,
+      apiBase,
     });
   }
 
@@ -199,6 +218,7 @@ export function createGitHubRepoAdapter(config: GitHubRepoAdapterConfig): GitRep
       fetchFn,
       token,
       pathname: `/repos/${owner}/${repo}/commits/${encodeGitHubPath(source.ref)}`,
+      apiBase,
     });
     return { id: commit.sha, treeId: commit.commit.tree.sha };
   }
@@ -231,6 +251,7 @@ export function createGitHubRepoAdapter(config: GitHubRepoAdapterConfig): GitRep
       fetchFn,
       token,
       pathname: `/repos/${owner}/${repo}/git/blobs/${encodeURIComponent(entry.id)}`,
+      apiBase,
     });
     if (blob.encoding !== 'base64') {
       throw new SkillSyncError(

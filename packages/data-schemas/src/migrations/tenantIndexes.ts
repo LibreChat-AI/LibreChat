@@ -1,11 +1,12 @@
+import type { Connection, Schema } from 'mongoose';
 import type { IndexSpecification } from 'mongodb';
-import type { Connection } from 'mongoose';
 import conversationTagSchema from '~/schema/conversationTag';
 import skillSyncStatusSchema from '~/schema/skillSyncStatus';
 import agentCategorySchema from '~/schema/agentCategory';
 import { buildIndexWithRetry } from '~/utils/retry';
 import accessRoleSchema from '~/schema/accessRole';
 import mcpServerSchema from '~/schema/mcpServer';
+import { mcpNameSchema } from '~/models/mcpName';
 import messageSchema from '~/schema/message';
 import presetSchema from '~/schema/preset';
 import agentSchema from '~/schema/agent';
@@ -16,7 +17,7 @@ import roleSchema from '~/schema/role';
 import fileSchema from '~/schema/file';
 import logger from '~/config/winston';
 
-const TENANT_SCHEMAS = {
+const TENANT_SCHEMAS: Record<string, Pick<Schema, 'indexes'>> = {
   users: userSchema,
   roles: roleSchema,
   agents: agentSchema,
@@ -27,6 +28,7 @@ const TENANT_SCHEMAS = {
   accessroles: accessRoleSchema,
   conversationtags: conversationTagSchema,
   mcpservers: mcpServerSchema,
+  mcpnames: mcpNameSchema,
   files: fileSchema,
   groups: groupSchema,
   skillsyncstatuses: skillSyncStatusSchema,
@@ -64,6 +66,7 @@ const SUPERSEDED_INDEXES: Record<string, string[]> = {
   accessroles: ['accessRoleId_1'],
   conversationtags: ['tag_1_user_1'],
   mcpservers: ['serverName_1'],
+  mcpnames: ['name_1'],
   files: ['filename_1_conversationId_1_context_1'],
   groups: ['idOnTheSource_1_source_1'],
   skillsyncstatuses: ['provider_1_sourceId_1'],

@@ -10,6 +10,8 @@ import type { API, Comment, Context, Request } from './comment.mts';
 
 import {
   GATE_FOOTER,
+  SAMPLE_MARKER,
+  MUTATION_WORKFLOW,
   acceptRequest,
   gateDecision,
   parseCommand,
@@ -51,7 +53,7 @@ const record: Request = {
   actor: 'maintainer',
   phase: 'queued',
   conclusion: null,
-  check: 'both',
+  check: 'risk',
   scopes: ['data-schemas', 'api', 'server'],
   staticMutants: false,
 };
@@ -99,12 +101,14 @@ class GitHub implements API {
   runs = new Map<number, ReturnType<typeof run>>([[55, run()]]);
   head = head;
   state = 'open';
+  baseRef = 'dev';
+  baseTip = base;
   comments: Comment[] = [];
   statuses: { sha: string; state: string; description: string }[] = [];
   calls: { method: string; path: string; body?: object }[] = [];
   jobs: Job[] = [
     ...structuredClone(prerequisiteJobs),
-    { name: 'Mutation report (data-schemas)', conclusion: 'success', status: 'completed', id: 90 },
+    { name: 'Change risk (data-schemas)', conclusion: 'success', status: 'completed', id: 90 },
     structuredClone(reportJob),
   ];
   artifacts = [{ id: 91, name: 'quality-report', expired: false }];
@@ -113,7 +117,14 @@ class GitHub implements API {
     let result: object;
     if (path.endsWith('/permission')) result = { permission: this.permission };
     else if (path === 'pulls/1')
-      result = { number: 1, state: this.state, head: { sha: this.head }, base: { sha: base } };
+      result = {
+        number: 1,
+        state: this.state,
+        head: { sha: this.head },
+        base: { ref: this.baseRef, sha: base },
+      };
+    else if (method === 'GET' && path === `branches/${encodeURIComponent(this.baseRef)}`)
+      result = { commit: { sha: this.baseTip } };
     else if (method === 'GET' && path.startsWith('issues/1/comments?')) {
       const page = Number(new URLSearchParams(path.split('?')[1]).get('page'));
       result = this.comments.slice((page - 1) * 100, page * 100);
@@ -144,7 +155,9 @@ class GitHub implements API {
         ...run(),
         id: Number(path.split('/')[2]),
       };
-    } else if (path.includes('/jobs?')) result = { jobs: this.jobs };
+    } else if (method === 'POST' && path === `actions/workflows/${MUTATION_WORKFLOW}/dispatches`)
+      result = {};
+    else if (path.includes('/jobs?')) result = { jobs: this.jobs };
     else if (path.includes('/artifacts?')) result = { artifacts: this.artifacts };
     else throw new Error(`Unexpected API call: ${method} ${path}`);
     return structuredClone(result) as T;
@@ -162,13 +175,14 @@ test('commands validate choices and lists as data, with all scopes and static of
     scopes: ['api', 'server'],
     staticMutants: false,
   });
+  // The merge decision is change risk only: `check-all` and its alias `both` request risk.
   assert.deepEqual(parseCommand('/quality both scopes=data-schemas,server static=off'), {
-    check: 'both',
+    check: 'risk',
     scopes: ['data-schemas', 'server'],
     staticMutants: false,
   });
   assert.deepEqual(parseCommand('/quality check-all'), {
-    check: 'both',
+    check: 'risk',
     scopes: ['data-schemas', 'api', 'server'],
     staticMutants: false,
   });
@@ -177,7 +191,7 @@ test('commands validate choices and lists as data, with all scopes and static of
     parseCommand('/quality both scopes=all static=off'),
   );
   assert.deepEqual(parseCommand('/quality check-all scopes=data-schemas static=on'), {
-    check: 'both',
+    check: 'risk',
     scopes: ['data-schemas'],
     staticMutants: true,
   });
@@ -243,6 +257,34 @@ async function accept(api: GitHub, ctx: Context, pr: number, comment: Comment) {
   if (result) await refreshPull(api, ctx, pr);
   return result;
 }
+
+test('pins the live base tip for a new request and keeps it when Actions reruns it', async () => {
+  const api = new GitHub();
+  api.baseRef = 'release/canary';
+  api.baseTip = 'd'.repeat(40);
+  const first = await acceptRequest(api, context, 1, command());
+  assert.equal(first?.request.base, api.baseTip);
+  assert.equal(readRequest(api.comments[0])?.base, api.baseTip);
+  api.baseTip = 'e'.repeat(40);
+  const rerun = await acceptRequest(api, { ...context, attempt: 2 }, 1, command());
+  assert.equal(rerun?.request.base, first?.request.base);
+  assert.equal(api.calls.filter(({ path }) => path === 'branches/release%2Fcanary').length, 1);
+});
+
+test('does not replace an active request when the live base tip cannot be validated', async () => {
+  const api = new GitHub();
+  running(api);
+  const original = api.comments[0].body;
+  api.baseTip = 'not-a-commit';
+  await assert.rejects(
+    acceptRequest(api, { ...context, run: 56 }, 1, command(11, '/quality both static=on')),
+    /Invalid PR commit/,
+  );
+  assert.equal(api.comments.length, 1);
+  assert.equal(api.comments[0].body, original);
+  assert.equal(api.statuses.length, 0);
+  assert.equal(cancellations(api).length, 0);
+});
 
 test('trusted bots start exact-head requests without collaborator permissions and publish completion', async () => {
   const api = new GitHub();
@@ -354,7 +396,8 @@ test('one exact-head request comment moves through progress and completion with 
     },
   );
   assert.equal(api.statuses.at(-1)?.state, 'pending');
-  assert.match(api.comments[0].body, /Static mutants: \*\*off\*\*/);
+  assert.doesNotMatch(api.comments[0].body, /Static mutants/);
+  assert.match(api.comments[0].body, /- Mutation testing: not part of the decision\./);
   // The verdict leads, then the status; the request facts follow as one list item each.
   assert.match(
     api.comments[0].body,
@@ -429,10 +472,82 @@ test('check rows are sorted by kind, scope and shard; only the final report is l
 test('the request footer names what closes the gate and what stays advisory', () => {
   const body = renderRequest(record, context, head);
   assert.ok(body.endsWith(GATE_FOOTER));
-  assert.match(GATE_FOOTER, /every report job succeed/u);
-  assert.match(GATE_FOOTER, /incomplete mutation report/u);
+  assert.match(GATE_FOOTER, /every change-risk job succeed/u);
+  assert.match(GATE_FOOTER, /Mutation results never hold the gate/u);
+  assert.doesNotMatch(GATE_FOOTER, /mutation report|execution budget/u);
   assert.match(GATE_FOOTER, /change-risk file marked incomplete or unavailable.*does not close/su);
   assert.doesNotMatch(GATE_FOOTER, /incomplete reports keep the gate closed/u);
+});
+
+test('requests recorded before mutation left the decision still render their mutation shards', () => {
+  for (const check of ['both', 'mutation'] as const) {
+    const legacy = {
+      ...record,
+      check,
+      scopes: check === 'both' ? record.scopes : ['data-schemas'],
+    };
+    const body = renderRequest(legacy, context, head);
+    assert.deepEqual(readRequest(bot(body)), legacy);
+    assert.match(body, /- Mutation testing: data-schemas \(four shards\)/u);
+    assert.match(body, /- Static mutants: \*\*off\*\*/u);
+  }
+});
+
+test('/quality mutation dispatches an advisory sample and never touches the decision', async () => {
+  const api = new GitHub();
+  const dispatching = { ...context, ref: 'main' };
+  await acceptRequest(api, dispatching, 1, command(10, '/quality check-all'));
+  const decision = structuredClone(api.statuses);
+  const records = api.comments.length;
+  assert.equal(
+    await acceptRequest(api, dispatching, 1, command(11, '/quality mutation static=on')),
+    undefined,
+  );
+  assert.deepEqual(
+    api.calls.filter(({ path }) => path.endsWith('/dispatches')),
+    [
+      {
+        method: 'POST',
+        path: `actions/workflows/${MUTATION_WORKFLOW}/dispatches`,
+        body: {
+          ref: 'main',
+          inputs: { base, head, pr: '1', sample: 'on', static: 'on' },
+        },
+      },
+    ],
+  );
+  assert.deepEqual(api.statuses, decision, 'no status is written for a sample');
+  assert.equal(api.comments.length, records + 1);
+  const sample = api.comments.at(-1)!;
+  assert.ok(sample.body.startsWith(`${SAMPLE_MARKER}\n### Mutation sample (advisory)`));
+  assert.equal(readRequest(sample), undefined, 'a sample is not a decision record');
+  assert.match(sample.body, /does not affect the `Quality decision` status/u);
+  // The latest decision record still owns the gate after a sample request.
+  assert.equal(
+    gateDecision(
+      api.comments.flatMap((item) => readRequest(item) ?? []),
+      head,
+    ).request?.request,
+    10,
+  );
+  // A repeated request edits the same advisory comment.
+  await acceptRequest(api, dispatching, 1, command(12, '/quality mutation'));
+  assert.equal(api.comments.length, records + 1);
+  assert.equal(api.calls.filter(({ path }) => path.endsWith('/dispatches')).length, 2);
+  // A user comment that quotes the marker is never edited.
+  api.comments.push({
+    id: 7,
+    body: `${SAMPLE_MARKER}\nquoted`,
+    user: { login: 'x', type: 'User' },
+  });
+  await acceptRequest(api, dispatching, 1, command(13, '/quality mutation'));
+  assert.equal(api.comments.find(({ id }) => id === 7)?.body, `${SAMPLE_MARKER}\nquoted`);
+  await assert.rejects(acceptRequest(api, context, 1, command(14, '/quality mutation')), /ref/u);
+  for (const body of ['/quality mutation scopes=api', '/quality mutation scopes=server']) {
+    const before = api.calls.length;
+    await acceptRequest(api, dispatching, 1, command(15, body));
+    assert.ok(!api.calls.slice(before).some(({ path }) => path.endsWith('/dispatches')), body);
+  }
 });
 
 test('failures and cancellations keep the gate closed, while explicit ignore clears it', async () => {
@@ -571,7 +686,7 @@ test('successful workflows still require successful selection, tooling and selec
   for (const name of [
     'Select changed source',
     'Verify quality tooling',
-    'Mutation report (data-schemas)',
+    'Change risk (data-schemas)',
   ]) {
     for (const conclusion of ['skipped', 'failure', 'cancelled']) {
       const api = new GitHub();
@@ -582,7 +697,7 @@ test('successful workflows still require successful selection, tooling and selec
     }
     const api = new GitHub();
     await accept(api, context, 1, command());
-    if (name !== 'Mutation report (data-schemas)') {
+    if (name !== 'Change risk (data-schemas)') {
       api.jobs = api.jobs.filter((job) => job.name !== name);
       await publishRun(api, context, run());
       assert.equal(api.statuses.at(-1)?.state, 'failure', `Missing ${name}`);
@@ -624,9 +739,9 @@ test('failed-job reruns show reused successful jobs and the latest retried outco
   await accept(api, context, 1, command());
   api.jobs = [
     ...structuredClone(prerequisiteJobs),
-    { name: 'Mutation report (data-schemas)', status: 'completed', conclusion: 'failure', id: 89 },
+    { name: 'Change risk (data-schemas)', status: 'completed', conclusion: 'failure', id: 89 },
     { name: 'Change risk (api)', status: 'completed', conclusion: 'success', id: 88 },
-    { name: 'Mutation report (data-schemas)', status: 'completed', conclusion: 'success', id: 90 },
+    { name: 'Change risk (data-schemas)', status: 'completed', conclusion: 'success', id: 90 },
   ];
   await publishRun(api, context, { ...run(), run_attempt: 2 });
   assert.match(api.comments[0].body, /job\/88/);
@@ -1019,13 +1134,13 @@ test('a large report is cut by rank to fit one comment', async (t) => {
 test('a closed gate names its blockers in the verdict', async () => {
   const api = new GitHub();
   api.jobs = api.jobs.map((job) =>
-    job.name === 'Mutation report (data-schemas)' ? { ...job, conclusion: 'failure' } : job,
+    job.name === 'Change risk (data-schemas)' ? { ...job, conclusion: 'failure' } : job,
   );
   await accept(api, context, 1, command());
   await publishRun(api, context, run('completed', 'failure'));
   assert.match(
     api.comments[0].body,
-    /\*\*Gate: closed\.\*\* Blocked by: Mutation report \(data-schemas\) \(failure\), the workflow \(failure\)\./u,
+    /\*\*Gate: closed\.\*\* Blocked by: Change risk \(data-schemas\) \(failure\), the workflow \(failure\)\./u,
   );
 });
 

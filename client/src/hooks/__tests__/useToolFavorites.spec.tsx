@@ -87,6 +87,42 @@ describe('useToolFavorites', () => {
     );
   });
 
+  test.each([
+    { action: 'add', mutation: mockAddToolFavorite, kind: 'skill', starred: false },
+    { action: 'remove', mutation: mockRemoveToolFavorite, kind: 'tool', starred: true },
+  ])(
+    'a failed $action preserves a later successful favorite',
+    async ({ mutation, kind, starred }) => {
+      let reject!: (error: Error) => void;
+      mutation.mockReturnValueOnce(
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+      );
+      const { result } = renderHook(() => useToolFavorites(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      const first = { kind, id: 'dalle' };
+      const second = { kind: 'skill', id: 's1' };
+      let pending!: Promise<void>;
+      act(() => {
+        pending = result.current.toggle(first);
+      });
+      await waitFor(() => expect(result.current.isFavorite(first)).toBe(!starred));
+      await act(async () => {
+        await result.current.toggle(second);
+      });
+      await waitFor(() => expect(result.current.isFavorite(second)).toBe(true));
+
+      await act(async () => {
+        reject(new Error('Request failed'));
+        await pending;
+      });
+      await waitFor(() => expect(result.current.isFavorite(first)).toBe(starred));
+      expect(result.current.favorites).toEqual([...seeded, { itemType: 'skill', itemId: 's1' }]);
+    },
+  );
+
   test('never favorites actions', async () => {
     const { result } = renderHook(() => useToolFavorites(), { wrapper: createWrapper() });
     await waitFor(() => expect(result.current.isLoading).toBe(false));

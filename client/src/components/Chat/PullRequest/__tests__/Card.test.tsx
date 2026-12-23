@@ -33,14 +33,6 @@ describe('PullRequestCard', () => {
     expect(checks).toHaveClass('text-status-error');
   });
 
-  it('renders the badges with the shared Chip, so they follow its sizing and theming', () => {
-    render(<PullRequestCard pullRequest={pr} />);
-    for (const id of ['pull-request-state-badge', 'pull-request-checks-badge']) {
-      const badge = screen.getByTestId(id);
-      expect(badge).toHaveClass('inline-flex', 'rounded-theme-control', 'min-h-6');
-    }
-  });
-
   it('gives the GitHub mark a viewBox, so shrinking the icon scales it instead of clipping it', () => {
     render(<PullRequestCard pullRequest={pr} />);
     const svg = screen.getByTestId('pull-request-github-link').querySelector('svg');

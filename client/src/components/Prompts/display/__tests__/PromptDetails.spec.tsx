@@ -113,6 +113,14 @@ describe('PromptDetails', () => {
     expect(screen.getByRole('button', { name: 'com_ui_use_prompt' })).toBeEnabled();
   });
 
+  it('shows the blocked message for a native Production the server sends as blocked', () => {
+    renderDetails(makeGroup({ productionPrompt: { prompt: '', contentFilterBlocked: true } }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_prompt_resolve_error_blocked');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(resolvePromptGroup).not.toHaveBeenCalled();
+  });
+
   it('shows the resolving label and disables Use while a Langfuse group is loading', () => {
     resolvePromptGroup.mockReturnValue(new Promise(() => {}));
     const { container } = renderDetails(makeGroup({ source: 'langfuse', productionPrompt: null }));
@@ -168,6 +176,22 @@ describe('PromptDetails', () => {
     expect(
       await screen.findByRole('link', { name: 'com_ui_prompt_open_in_langfuse' }),
     ).toHaveAttribute('href', 'https://cloud.langfuse.test/project/project-1/prompts/greeting');
+  });
+
+  it('puts the Langfuse link in the header, once, and keeps the version line without it', async () => {
+    mockUser = { id: 'admin-1', role: SystemRoles.ADMIN };
+    resolvePromptGroup.mockResolvedValue(langfuseResolved());
+    renderDetails(makeGroup({ source: 'langfuse', productionPrompt: null }));
+
+    const links = await screen.findAllByRole('link', { name: 'com_ui_prompt_open_in_langfuse' });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveTextContent('com_ui_langfuse');
+    expect(links[0]).toHaveAttribute('target', '_blank');
+    // The header's metadata row holds the link, ahead of the prompt text.
+    const text = screen.getByText(/Live Langfuse text/);
+    expect(links[0].compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const versionLine = screen.getByText('com_ui_prompt_version {"0":3} · production, latest');
+    expect(versionLine.parentElement?.querySelector('a')).toBeNull();
   });
 
   it('hides the Open in Langfuse link for a regular user, for whom the server strips sourceUrl', async () => {

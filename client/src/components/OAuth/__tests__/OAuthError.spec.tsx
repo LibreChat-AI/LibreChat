@@ -7,6 +7,7 @@ const mockAnnounce = jest.fn();
 
 jest.mock('~/data-provider', () => ({
   announceOAuthSettled: (settlement: unknown) => mockAnnounce(settlement),
+  useGetStartupConfig: () => ({ data: { appTitle: 'LibreChat' }, isError: false }),
 }));
 
 jest.mock('~/hooks', () => ({

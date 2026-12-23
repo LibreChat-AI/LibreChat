@@ -58,6 +58,8 @@ jest.mock('~/hooks', () => ({
   useAgentsMap: () => ({}),
   useDefaultConvo: () => () => ({}),
   useSubmitMessage: () => ({ submitMessage: mockSubmit }),
+  useHasAccess: () => false,
+  activateCatalog: jest.fn(),
 }));
 jest.mock('~/Providers', () => ({
   useChatContext: () => mockContext,
@@ -66,6 +68,7 @@ jest.mock('~/Providers', () => ({
 jest.mock('~/data-provider', () => ({
   startupConfigKey: () => ['startupConfig'],
   useGetAgentByIdQuery: () => ({ data: null }),
+  useMCPServersQuery: () => ({ data: undefined, isLoading: false, isError: false }),
 }));
 jest.mock('~/hooks/Chat/ask/guards', () => ({ isHistoryRevalidating: () => false }));
 jest.mock('~/store', () => ({
@@ -110,7 +113,10 @@ describe('consumed prompt URL ownership', () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, cacheTime: Infinity } },
       });
-      client.setQueryData(['startupConfig'], { modelSpecs: { list: [] } });
+      client.setQueryData(['startupConfig'], {
+        autoSubmitFromUrlOptIn: true,
+        modelSpecs: { list: [] },
+      });
       const wrapper = ({ children }: { children: React.ReactNode }) =>
         React.createElement(QueryClientProvider, { client }, children);
       const textAreaRef = { current: document.createElement('textarea') };

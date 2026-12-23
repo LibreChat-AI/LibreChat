@@ -1,8 +1,8 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { MAX_PASSKEYS_PER_USER } from 'librechat-data-provider';
 import {
+  EmptyState,
   Button,
   Label,
   OGDialog,
@@ -29,6 +29,8 @@ import {
 import { isPasswordRejection, usePasskeyRegistration } from '~/hooks/Auth/usePasskey';
 import { useAuthContext, useLocalize } from '~/hooks';
 import PasskeyItem from './PasskeyItem';
+import '../security.css';
+import Row from '~/components/Nav/Settings/Row';
 
 const PASSWORD_FIELD_ID = 'passkey-confirm-password';
 const PASSWORD_ERROR_ID = 'passkey-confirm-password-error';
@@ -47,6 +49,7 @@ function Passkeys() {
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const passwordRef = useRef<HTMLInputElement | null>(null);
   const renameAfterCloseRef = useRef<string | null>(null);
+  const initialIdsRef = useRef<Set<string> | null>(null);
 
   const { data, isLoading, isError } = usePasskeysQuery({ enabled: isDialogOpen });
   const { data: startupConfig, refetch: refetchStartupConfig } = useGetStartupConfig();
@@ -55,7 +58,17 @@ function Passkeys() {
   const { mutate: renameMutate } = useRenamePasskeyMutation();
   const { mutateAsync: deleteMutate } = useDeletePasskeyMutation();
 
-  const passkeys = data?.passkeys ?? [];
+  const passkeys = useMemo(() => data?.passkeys ?? [], [data?.passkeys]);
+  /** Record passkeys present when the dialog first loads so only newly enrolled rows animate in. */
+  useEffect(() => {
+    if (!isDialogOpen) {
+      initialIdsRef.current = null;
+      return;
+    }
+    if (data != null && !isLoading && !isError && initialIdsRef.current === null) {
+      initialIdsRef.current = new Set(passkeys.map((passkey) => passkey.id));
+    }
+  }, [isDialogOpen, data, isLoading, isError, passkeys]);
   /** Falls back to the documented default while the startup config is still loading. */
   const maxPasskeys = startupConfig?.maxPasskeysPerUser ?? MAX_PASSKEYS_PER_USER;
   const atLimit = passkeys.length >= maxPasskeys;
@@ -179,16 +192,13 @@ function Passkeys() {
 
   return (
     <OGDialog open={isDialogOpen} onOpenChange={handleOpenChange}>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <Label className="font-light">{localize('com_ui_passkeys')}</Label>
-        </div>
+      <Row label={localize('com_ui_passkeys')}>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-label={localize('com_ui_passkeys')}>
             {localize('com_ui_manage')}
           </Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
 
       <OGDialogContent className="w-11/12 max-w-lg" showCloseButton={true}>
         <OGDialogHeader>
@@ -222,24 +232,17 @@ function Passkeys() {
             </div>
           )}
           {!isLoading && !isError && passkeys.length === 0 && (
-            <div className="border-border-light flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center">
-              <span className="text-text-tertiary">
-                <PasskeyIcon className="h-6 w-6" />
-              </span>
-              <p className="text-text-secondary text-sm">{localize('com_ui_passkey_empty')}</p>
-            </div>
+            <EmptyState icon={PasskeyIcon} title={localize('com_ui_passkey_empty')} />
           )}
           {!isLoading && passkeys.length > 0 && (
             <ul className="space-y-1.5">
-              <AnimatePresence initial={false}>
-                {passkeys.map((passkey) => (
-                  <motion.li
+              {passkeys.map((passkey) => {
+                const isNew =
+                  initialIdsRef.current !== null && !initialIdsRef.current.has(passkey.id);
+                return (
+                  <li
                     key={passkey.id}
-                    layout
-                    initial={{ opacity: 0, y: -8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    transition={{ duration: 0.15 }}
+                    data-settings-security-motion={isNew ? 'item' : undefined}
                     className="list-none"
                   >
                     <PasskeyItem
@@ -251,9 +254,9 @@ function Passkeys() {
                       onRename={handleRename}
                       onDelete={handleDelete}
                     />
-                  </motion.li>
-                ))}
-              </AnimatePresence>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -269,7 +272,7 @@ function Passkeys() {
               aria-expanded={isAddDialogOpen}
               aria-controls={ADD_DIALOG_ID}
             >
-              <Plus className="h-4 w-4" aria-hidden="true" />
+              <Plus className="size-theme-icon" aria-hidden="true" />
               {localize('com_ui_passkey_add')}
             </Button>
             {atLimit && (
@@ -320,9 +323,18 @@ function Passkeys() {
                   {localize('com_ui_cancel')}
                 </Button>
               </OGDialogClose>
-              <Button type="submit" variant="submit" disabled={isRegistering || password === ''}>
-                {isRegistering && <Spinner className="h-4 w-4" />}
-                {localize('com_ui_confirm')}
+              <Button
+                aria-busy={isRegistering}
+                type="submit"
+                variant="submit"
+                disabled={isRegistering || password === ''}
+              >
+                <span className="inline-grid place-items-center">
+                  <span className={isRegistering ? 'opacity-0' : undefined}>
+                    {localize('com_ui_confirm')}
+                  </span>
+                  {isRegistering && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </OGDialogFooter>
           </form>

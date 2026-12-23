@@ -1,9 +1,12 @@
+import dns from 'node:dns';
+import { logger } from '@librechat/data-schemas';
 import type { MCPConnection } from '~/mcp/connection';
 import type * as t from '~/mcp/types';
 import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
 import { createMockConnection } from './mcpConnectionsMock.helper';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { detectOAuthRequirement } from '~/mcp/oauth';
+import { getMCPErrorResponse } from '~/mcp/errors';
 
 // Mock external dependencies
 jest.mock('../../oauth/detectOAuth');
@@ -22,6 +25,102 @@ describe('MCPServerInspector', () => {
   });
 
   describe('inspect()', () => {
+    it('gives a user one answer for a private host and an unknown one', async () => {
+      const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const inspect = (source: t.MCPServerSource) => {
+        const config: t.ParsedServerConfig = {
+          type: 'streamable-http',
+          url: 'https://mcp.example.com/mcp',
+          requiresOAuth: true,
+          source,
+        };
+        return MCPServerInspector.inspect('test_server', config).then(
+          () => null,
+          (error: unknown) => getMCPErrorResponse(error),
+        );
+      };
+      try {
+        lookup.mockResolvedValue([{ address: '10.20.30.40', family: 4 }]);
+        const answer = await inspect('user');
+        expect(answer?.body.error).toBe('MCP_DOMAIN_NOT_ALLOWED');
+        expect(answer?.body.message).toContain('mcpSettings.allowedAddresses in librechat.yaml');
+        expect(answer?.body.message).not.toContain('10.20.30.40');
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('private address'));
+
+        lookup.mockRejectedValue(new Error('getaddrinfo ENOTFOUND mcp.example.com'));
+        expect(await inspect('user')).toEqual(answer);
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('could not be looked up'));
+        /** A lookup that fails while the server starts must not drop an operator's server. */
+        expect(await inspect('yaml')).toBeNull();
+      } finally {
+        lookup.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
+    it('names an optional flag without effect, also when the address is refused', async () => {
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const field = { title: 'Value', description: '', optional: true };
+      try {
+        await MCPServerInspector.inspect(
+          'test_server',
+          {
+            type: 'streamable-http',
+            url: 'https://{{REGION}}.example.com/{{TEAM}}/mcp',
+            requiresOAuth: false,
+            customUserVars: { REGION: field, TEAM: field },
+          },
+          undefined,
+          ['other.example.org'],
+        ).catch(() => undefined);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('no effect on REGION:'));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('does not look up a host that a user variable completes', async () => {
+      const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
+      lookup.mockRejectedValue(new Error('getaddrinfo ENOTFOUND'));
+      const inspect = (host: string) => {
+        const config: t.ParsedServerConfig = {
+          type: 'streamable-http',
+          url: `https://${host}/mcp`,
+          requiresOAuth: true,
+          source: 'user',
+          customUserVars: { ENDPOINT_ID: { title: 'Endpoint', description: 'Your endpoint' } },
+        };
+        return MCPServerInspector.inspect('test_server', config);
+      };
+      try {
+        await expect(inspect('{{ENDPOINT_ID}}.example.com')).resolves.toMatchObject({
+          url: 'https://{{ENDPOINT_ID}}.example.com/mcp',
+        });
+        await expect(inspect('{{OTHER}}.example.com')).rejects.toThrow('mcpSettings');
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
+    it('leaves allowedDomains to the connection when a user or request value sets the host', async () => {
+      const inspect = (host: string) =>
+        MCPServerInspector.inspect(
+          'test_server',
+          {
+            type: 'streamable-http',
+            url: `https://${host}/mcp`,
+            requiresOAuth: false,
+            customUserVars: { HOST: { title: 'Host', description: 'Your host' } },
+          },
+          undefined,
+          ['team.vendor.example'],
+        );
+      await expect(inspect('{{HOST}}')).resolves.toMatchObject({ url: 'https://{{HOST}}/mcp' });
+      await expect(inspect('{{LIBRECHAT_USER_USERNAME}}')).resolves.toBeDefined();
+      await expect(inspect('other.example')).rejects.toThrow('is not allowed');
+    });
+
     it('should process env and fetch all metadata for non-OAuth stdio server with serverInstructions=true', async () => {
       const rawConfig: t.MCPOptions = {
         type: 'stdio',
@@ -299,6 +398,25 @@ describe('MCPServerInspector', () => {
       expect(result.requiresOAuth).toBe(false);
       expect(result.capabilities).toBeUndefined();
       expect(result.toolFunctions).toBeUndefined();
+    });
+
+    it('should not classify an obo server as interactive OAuth from its Bearer challenge', async () => {
+      // The credential-less probe of an obo server gets the same 401 Bearer challenge an OAuth
+      // server sends, but OBO exchanges the signed-in user's token at connect time instead.
+      mockDetectOAuthRequirement.mockResolvedValue({
+        requiresOAuth: true,
+        method: 'protected-resource-metadata',
+      });
+
+      const rawConfig: t.MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://mcp-server.example.com/mcp',
+        obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
+      };
+
+      const result = await MCPServerInspector.inspect('test_server', rawConfig);
+
+      expect(result.requiresOAuth).toBe(false);
     });
 
     it('should keep custom serverInstructions string and not fetch from server', async () => {
@@ -694,6 +812,131 @@ describe('MCPServerInspector', () => {
       await expect(MCPServerInspector.getToolCatalog('my_server', mockConnection)).rejects.toThrow(
         'Incomplete tools/list snapshot for MCP server my_server',
       );
+    });
+
+    describe('toolFilter', () => {
+      beforeEach(() => {
+        mockConnection.fetchOrderedToolsSnapshot = jest.fn().mockResolvedValue({
+          complete: true,
+          tools: [
+            { name: 'searchJira', description: '', inputSchema: { type: 'object' } },
+            { name: 'createJiraIssue', description: '', inputSchema: { type: 'object' } },
+            { name: 'lookupJiraAccountId', description: '', inputSchema: { type: 'object' } },
+            { name: 'searchConfluence', description: '', inputSchema: { type: 'object' } },
+          ],
+        });
+      });
+
+      it('keeps only tools matching the include allowlist', async () => {
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { include: ['searchConfluence'] },
+        );
+
+        expect(Object.keys(result)).toEqual(['searchConfluence_mcp_atlassian']);
+      });
+
+      it('supports regex include patterns', async () => {
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { include: [{ regex: '.*Jira.*' }] },
+        );
+
+        expect(Object.keys(result).sort()).toEqual([
+          'createJiraIssue_mcp_atlassian',
+          'lookupJiraAccountId_mcp_atlassian',
+          'searchJira_mcp_atlassian',
+        ]);
+      });
+
+      it('removes tools matching the exclude blocklist', async () => {
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { exclude: ['lookupJiraAccountId'] },
+        );
+
+        expect(Object.keys(result)).not.toContain('lookupJiraAccountId_mcp_atlassian');
+        expect(Object.keys(result)).toHaveLength(3);
+      });
+
+      it('applies include before exclude', async () => {
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          {
+            include: [{ regex: '.*Jira.*' }],
+            exclude: ['lookupJiraAccountId'],
+          },
+        );
+
+        expect(Object.keys(result).sort()).toEqual([
+          'createJiraIssue_mcp_atlassian',
+          'searchJira_mcp_atlassian',
+        ]);
+      });
+
+      it('exposes all tools when filter is undefined or empty', async () => {
+        const { tools: noFilter } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+        );
+        const { tools: emptyFilter } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { include: [], exclude: [] },
+        );
+
+        expect(Object.keys(noFilter)).toHaveLength(4);
+        expect(Object.keys(emptyFilter)).toHaveLength(4);
+      });
+
+      it('uses connection.toolFilter when no explicit filter parameter is supplied', async () => {
+        const filteredConnection = {
+          ...mockConnection,
+          toolFilter: { include: ['searchConfluence'] },
+        } as unknown as MCPConnection;
+
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          filteredConnection,
+        );
+
+        expect(Object.keys(result)).toEqual(['searchConfluence_mcp_atlassian']);
+      });
+
+      it('applies toolFilter before server-name prefix stripping', async () => {
+        mockConnection.fetchOrderedToolsSnapshot = jest.fn().mockResolvedValue({
+          complete: true,
+          tools: [
+            { name: 'search', description: 'Unprefixed', inputSchema: { type: 'object' } },
+            { name: 'atlassian_search', description: 'Prefixed', inputSchema: { type: 'object' } },
+          ],
+        });
+
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { exclude: ['search'] },
+        );
+
+        expect(Object.keys(result)).toEqual(['search_mcp_atlassian']);
+        expect(result.search_mcp_atlassian.serverToolName).toBe('atlassian_search');
+      });
     });
   });
 });

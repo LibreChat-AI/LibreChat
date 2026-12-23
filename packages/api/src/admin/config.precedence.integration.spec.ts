@@ -110,14 +110,14 @@ function createHandlers(
     listAllConfigs: methods.listAllConfigs,
     findConfigByPrincipal: methods.findConfigByPrincipal,
     writeConfigDocument: methods.writeConfigDocument,
-    unsetConfigField: methods.unsetConfigField,
+    unsetConfigFieldTracked: methods.unsetConfigFieldTracked,
     deleteConfig: methods.deleteConfig,
     toggleConfigActiveTracked: methods.toggleConfigActiveTracked,
     setConfigPriority: methods.setConfigPriority,
     principalExists: methods.principalExists,
     hasConfigCapability: async () => true,
     hasAnyConfigReadAccess: async () => true,
-    hasCapability: async () => true,
+    hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     getAppConfig: async () => ({ config: yaml }) as never,
     ...overrides,
   });
@@ -383,6 +383,7 @@ describe('validation on the Base floor (W2-3)', () => {
           ({
             config: options?.tenantId === 'tenant-a' ? tenantYaml : {},
             mcpConfig: options?.tenantId === 'tenant-a' ? tenantYaml.mcpServers : undefined,
+            endpoints: options?.tenantId === 'tenant-a' ? tenantYaml.endpoints : undefined,
           }) as never,
       );
 
@@ -402,7 +403,7 @@ describe('validation on the Base floor (W2-3)', () => {
       const entry = {
         name: 'Second Region',
         apiKey: '${REGIONAL_KEY}',
-        baseURL: 'https://second.example.com/v1',
+        baseURL: 'https://regional.example.com/v1/second',
         models: { default: ['m'] },
       };
       const replace = (params: Record<string, string>) =>
@@ -733,13 +734,15 @@ describe('validation on the Base the write lands over (W2-3)', () => {
   });
 
   it('withdraws a write Base changed under before it committed, and answers as Base now judges it', async () => {
-    const handlers = createHandlers(providerYaml);
+    const handlers = createHandlers(providerYaml, { hasCapability: async () => true });
     await createRole('editor');
     await call(handlers.patchConfigField, { params: editor, body: setWelcome('first') });
+    const before = await stored('role', 'editor');
+    expect(before?.platformSections?.interface).toMatch(/^1:/);
     const invalidateConfigCaches = jest.fn().mockResolvedValue(undefined);
     const racing = racingHandlers(
       { before: () => switchBaseToAgentId(handlers) },
-      { invalidateConfigCaches },
+      { invalidateConfigCaches, hasCapability: async () => true },
     );
 
     const patched = await call(racing.patchConfigField, { params: editor, body: setModel });
@@ -749,6 +752,7 @@ describe('validation on the Base the write lands over (W2-3)', () => {
     expect((await stored('role', 'editor'))?.overrides).toEqual({
       interface: { customWelcome: 'first' },
     });
+    expect((await stored('role', 'editor'))?.platformSections?.interface).toMatch(/^3:/);
     expect(invalidateConfigCaches).toHaveBeenCalledTimes(1);
   });
 

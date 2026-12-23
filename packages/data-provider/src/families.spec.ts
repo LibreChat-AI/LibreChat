@@ -1,4 +1,4 @@
-import { gpt6Tier, gpt6Release, gptPointReleaseFamily } from './families';
+import { gpt6Tier, gpt6Release, gptVariantBase, gptPointReleaseFamily } from './families';
 
 describe('gptPointReleaseFamily', () => {
   it.each([
@@ -22,6 +22,33 @@ describe('gptPointReleaseFamily', () => {
     'claude-opus-5-5',
   ])('leaves %s alone', (model) => {
     expect(gptPointReleaseFamily(model)).toBeUndefined();
+  });
+});
+
+describe('gptVariantBase', () => {
+  it.each([
+    ['gpt-daybreak-blue-6-sol', 'gpt-6-sol'],
+    ['GPT-Daybreak-Blue-6-Luna', 'GPT-6-Luna'],
+    ['gpt-daybreak-blue-5.6-sol', 'gpt-5.6-sol'],
+    ['gpt-daybreak-blue-6-sol-2026-11-01', 'gpt-6-sol-2026-11-01'],
+    ['openai/gpt-daybreak-blue-6-sol', 'openai/gpt-6-sol'],
+    ['us.openai.gpt-daybreak-6.1-terra', 'us.openai.gpt-6.1-terra'],
+  ])('maps %s to its base release %s', (model, base) => {
+    expect(gptVariantBase(model)).toBe(base);
+  });
+
+  it.each([
+    'gpt-6-sol',
+    'gpt-6.1-sol',
+    'gpt-4o-mini',
+    'gpt-oss-120b',
+    'gpt-image-1',
+    'gpt-realtime-2025-08-28',
+    'gpt-audio-mini-2025-10-06',
+    'chatgpt-daybreak-6-sol',
+    'claude-opus-5-5',
+  ])('leaves %s alone', (model) => {
+    expect(gptVariantBase(model)).toBeUndefined();
   });
 });
 

@@ -34,6 +34,8 @@ const createHost = (fontSize: string): MessagePartsHost => ({
   useFileMap: () => undefined,
   useToast: () => jest.fn(),
   useSandboxStarting: () => false,
+  usePtcTrace: () => ({ entries: [], dropped: 0 }),
+  useLoadedSkill: () => undefined,
   useToolArtifactClaim: () => [null, jest.fn()],
   useSteerEscalating: () => false,
   usePaneConversationId: () => null,
@@ -48,9 +50,9 @@ function FontSize() {
 }
 
 describe('message parts host', () => {
-  it('requires a host when no provider or default supplies one', () => {
-    jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect(() => render(<FontSize />)).toThrow(/MessagePartsHostProvider/);
+  it("reads the package's own host when no provider or default supplies one", () => {
+    render(<FontSize />);
+    expect(screen.getByText('text-base')).toBeTruthy();
   });
 
   it('reads the registered default outside a provider, and the provider inside one', () => {

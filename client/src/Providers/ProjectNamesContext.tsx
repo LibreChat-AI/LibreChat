@@ -2,6 +2,7 @@ import { createContext, useMemo } from 'react';
 import type { ProjectListResponse } from 'librechat-data-provider';
 import type { InfiniteData } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
+import { listedProjects } from '~/data-provider/Projects/lists';
 
 export const ProjectNamesContext = createContext<{
   names: ReadonlyMap<string, string>;
@@ -19,10 +20,8 @@ export default function ProjectNamesProvider({
 }) {
   const names = useMemo(() => {
     const result = new Map<string, string>();
-    for (const page of data?.pages ?? []) {
-      for (const project of page.projects) {
-        result.set(project._id, project.name);
-      }
+    for (const project of listedProjects(data)) {
+      result.set(project._id, project.name);
     }
     return result;
   }, [data]);

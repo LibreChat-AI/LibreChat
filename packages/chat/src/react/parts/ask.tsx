@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import { atom } from 'jotai';
+import type { TranslationKeys } from '@librechat/client';
 import type { PrimitiveAtom } from 'jotai';
 import type { ReactNode } from 'react';
 
@@ -32,8 +33,35 @@ export const releasedComposerTextAtom: PrimitiveAtom<Record<string, ReleasedComp
   Record<string, ReleasedComposerStash>
 >({});
 
-/** Submission lifecycle shared by composer and message-content surfaces. */
-export type AskAnswerStatus = 'idle' | 'submitting' | 'submitted' | 'expired' | 'error';
+/** What the live pause shares with the composer. Omitted outside a live chat. */
+export type AskCardMode = {
+  popoverVisible: boolean;
+  collapsed: boolean;
+  expand: () => void;
+  liveAsk: { actionId: string } | null;
+  checked: number[];
+  toggleChecked: (index: number) => void;
+  submitOption: (index: number) => void;
+  submitAnswer: (values: string[]) => void;
+  answerText: string;
+  setAnswerText: (value: string) => void;
+};
+
+/**
+ * Submission lifecycle shared by composer and message-content surfaces. `error` and `balance`
+ * (refused because the user's balance is empty) leave the action open to another try.
+ */
+export type AskAnswerStatus = 'idle' | 'submitting' | 'submitted' | 'expired' | 'error' | 'balance';
+
+/** What a card says once its submission failed, where `error` is the card's own text for it. */
+export function getSubmitFailure(
+  status: AskAnswerStatus,
+  error: TranslationKeys = 'com_ui_approval_error',
+): TranslationKeys | undefined {
+  if (status === 'expired') return 'com_ui_approval_expired';
+  if (status === 'balance') return 'com_error_token_balance_hidden';
+  return status === 'error' ? error : undefined;
+}
 export const askSubmitStatusAtom: PrimitiveAtom<Record<string, AskAnswerStatus>> = atom<
   Record<string, AskAnswerStatus>
 >({});

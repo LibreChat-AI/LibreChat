@@ -542,6 +542,18 @@ const GEMINI_UNSUPPORTED_KEYS = new Set([
   'contentEncoding',
   'contentMediaType',
   'contentSchema',
+  /** OpenAPI keyword emitted beside `oneOf` (e.g. Pydantic `Field(discriminator=...)`). */
+  'discriminator',
+  /** JSON Schema applicators and conditionals with no Gemini `Schema` field. */
+  'unevaluatedProperties',
+  'unevaluatedItems',
+  'contains',
+  'minContains',
+  'maxContains',
+  'not',
+  'if',
+  'then',
+  'else',
 ]);
 
 /**

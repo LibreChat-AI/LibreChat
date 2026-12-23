@@ -1,11 +1,15 @@
 import { logger } from '@librechat/data-schemas';
-import { CREDENTIAL_RETIREMENT_INCOMPLETE_CODE } from 'librechat-data-provider';
+import {
+  CREDENTIAL_RETIREMENT_INCOMPLETE_CODE,
+  INVALID_RESET_TOKEN_CODE,
+} from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { PasswordResetUpdate } from './passwordResetUpdate';
 import { createPasswordResetUpdate } from './passwordResetUpdate';
 import { restampRetirementCutoff } from './twoFactor';
 import { clearSessionHintCookie } from '~/oauth/csrf';
 import { EMAIL_CHANGE_TOKEN_TYPE } from './email';
+import { isLocalAccount } from './password';
 
 /** The stored reset token, in both the typed shape and the untyped legacy one. */
 export interface PasswordResetToken {
@@ -21,6 +25,7 @@ export interface PasswordResetUser {
   email: string;
   name?: string;
   username?: string;
+  provider?: string | null;
   /** Set when a confirmed email change commits; absent on documents written before it. */
   emailChangedAt?: Date | string | null;
   /** Set by every password reset; a link issued before it has already been spent. */
@@ -64,7 +69,7 @@ export type PasswordResetOutcome =
   | { ok: false };
 
 export const PASSWORD_RESET_USER_FIELDS: string =
-  'email _id name username emailChangedAt credentialsChangedAt';
+  'email _id name username provider emailChangedAt credentialsChangedAt';
 
 /** The password changed but a credential minted during the change may still be accepted. */
 export const CREDENTIAL_RETIREMENT_INCOMPLETE: typeof CREDENTIAL_RETIREMENT_INCOMPLETE_CODE =
@@ -146,7 +151,10 @@ export function createResetPasswordController(deps: PasswordResetControllerDeps)
       return res.status(400).json({ message: 'Password reset failed' });
     }
     if (!result.ok) {
-      return res.status(400).json({ message: 'Invalid or expired password reset token' });
+      return res.status(400).json({
+        code: INVALID_RESET_TOKEN_CODE,
+        message: 'Invalid or expired password reset token',
+      });
     }
 
     /** From here the password has changed: retirement runs on every path. */
@@ -324,7 +332,7 @@ export async function commitPasswordReset(
   if (!resetTokenBindsToAccount(resetToken, account) || !account) {
     return { ok: false };
   }
-  if (isResetTokenSpent(resetToken, account)) {
+  if (!isLocalAccount(account) || isResetTokenSpent(resetToken, account)) {
     return { ok: false };
   }
 

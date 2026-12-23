@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createChatExpirationDate, createFallbackRetentionDate } from '@librechat/data-schemas';
 import {
   ContentTypes,
@@ -8,24 +9,42 @@ import {
 import type { AppConfig, ResponseTurnWrites } from '@librechat/data-schemas';
 import type { Response as HttpResponse } from 'express';
 import type { RequestHandler } from 'express';
+import type {
+  Response,
+  ResponseContext,
+  Usage,
+  ResponseAccounting,
+  FunctionCallItem,
+} from './types';
 import type { TurnConversationRequest, ConversationWriteContext } from '~/conversations/save';
-import type { Response, ResponseContext, Usage, ResponseAccounting } from './types';
+import type { StoredResponseMessage, StoredResponseOutputLayout } from './persistence';
 import type { PersistedReply, ReplyAnnouncement } from '~/conversations/announce';
 import type { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
-import type { StoredResponseMessage } from './persistence';
+import type { ResponseReasoningReceipt } from './reasoning';
+import type { McpIdentityAgent } from '../mcpIdentity';
 import type { InternalMessage } from './service';
 import {
   ResponsePersistenceError,
   selectResponseHistory,
   projectResponseMessage,
+  projectResponseInputContent,
+  pendingResponseCalls,
 } from './persistence';
+import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getConversationWriteContext } from '~/conversations/save';
+import { captureResponseProjectionState } from './projectionState';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { describeTextParts } from './annotations';
+import { storedClientToolCalls } from './stored';
+
+/** Names the conversation of an agent that has no name. */
+export const UNTITLED_RESPONSE = 'Open Responses Conversation';
 
 const inputSenders: Record<InternalMessage['role'], string> = {
   user: 'User',
@@ -52,6 +71,8 @@ export function withResponsePersistenceErrors(handler: RequestHandler): RequestH
 export interface ResponseHistoryMessage extends StoredResponseMessage {
   content?: unknown;
   metadata?: Record<string, unknown>;
+  responseFileReplay?: string;
+  expiredAt?: Date | null;
   isUserSubmitted?: boolean;
   userSubmittedPaths?: string[];
   userSubmittedMessageFieldPaths?: { path: string; field: string }[];
@@ -66,23 +87,86 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
-  >;
+  > & { pendingClientCalls?: FunctionCallItem[]; responseReasoning?: ResponseReasoningReceipt[] };
+
+const responseOrigin = z.object({ responseId: z.string(), callIds: z.array(z.string()).min(1) });
 
 function internalHistoryContent(message: ResponseHistoryMessage): InternalMessage['content'] {
   if (!Array.isArray(message.content)) return message.text ?? '';
-  const content = message.content;
-  if (
-    !content.every(
-      (part): part is { type: string; text?: string; image_url?: unknown } =>
-        part != null &&
-        typeof part === 'object' &&
-        'type' in part &&
-        typeof part.type === 'string' &&
-        (!('text' in part) || typeof part.text === 'string'),
+  const content: Exclude<InternalMessage['content'], string> = [];
+  for (const part of message.content) {
+    if (
+      part == null ||
+      typeof part !== 'object' ||
+      !('type' in part) ||
+      typeof part.type !== 'string' ||
+      ('text' in part && typeof part.text !== 'string')
     )
-  )
-    throw new ResponsePersistenceError();
+      throw new ResponsePersistenceError();
+    if (
+      part.type === ContentTypes.TOOL_CALL &&
+      'tool_call' in part &&
+      part.tool_call != null &&
+      typeof part.tool_call === 'object'
+    ) {
+      const call = part.tool_call;
+      if (
+        !message.isUserSubmitted &&
+        !message.isCreatedByUser &&
+        'clientToolCall' in call &&
+        call.clientToolCall === true &&
+        (!('output' in call) || call.output == null)
+      )
+        continue;
+    }
+    content.push(part);
+  }
   return content;
+}
+
+function matchesClientCalls(
+  content: InternalMessage['content'],
+  calls: FunctionCallItem[],
+): boolean {
+  if (!Array.isArray(content) || content.length < calls.length) return false;
+  return calls.every((call, index) => {
+    const part = content[index];
+    if (part.type !== ContentTypes.TOOL_CALL || !('tool_call' in part)) return false;
+    const tool = part.tool_call;
+    return (
+      tool != null &&
+      tool.id === call.call_id &&
+      tool.name === call.name &&
+      tool.args === call.arguments &&
+      tool.output != null
+    );
+  });
+}
+
+export function bindStoredClientResults(
+  inputs: InternalMessage[],
+  history: ForegroundHistoryMessage[],
+  parent: string,
+): InternalMessage[] {
+  const source = history[history.length - 1];
+  const first = inputs[0];
+  if (
+    source?.messageId !== parent ||
+    !source.pendingClientCalls?.length ||
+    first?.role !== 'assistant' ||
+    !matchesClientCalls(first.content, source.pendingClientCalls)
+  )
+    return inputs;
+  return [
+    {
+      ...first,
+      clientToolOrigin: {
+        responseId: parent,
+        callIds: source.pendingClientCalls.map((call) => call.call_id),
+      },
+    },
+    ...inputs.slice(1),
+  ];
 }
 
 function historyRole(message: ResponseHistoryMessage): InternalMessage['role'] {
@@ -92,13 +176,24 @@ function historyRole(message: ResponseHistoryMessage): InternalMessage['role'] {
 }
 
 /** A lookup outage is not an empty conversation; model history must fail closed. */
+const reasoningLayout = z.object({ outputLayout: z.array(z.unknown()) });
+const reasoningEntry = z.object({
+  type: z.literal('reasoning'),
+  id: z.string(),
+  encryptedContent: z.string().startsWith('lc_reason_1.').max(1024000),
+});
+
 export async function loadForegroundResponseHistory(
   input: { conversationId: string; userId: string; previousResponseId?: string },
   deps: {
-    getMessages: (query: {
-      conversationId: string;
-      user: string;
-    }) => Promise<ResponseHistoryMessage[] | null>;
+    getMessages: (
+      query: {
+        conversationId: string;
+        user: string;
+        messageId?: { $in: string[] };
+      },
+      select?: string,
+    ) => Promise<ResponseHistoryMessage[] | null>;
   },
 ): Promise<ForegroundHistoryMessage[]> {
   try {
@@ -108,40 +203,98 @@ export async function loadForegroundResponseHistory(
     );
     if (input.previousResponseId?.startsWith('resp_') && messages.length === 0)
       throw new ResponsePersistenceError();
-    return messages.map((message) => ({
-      role: historyRole(message),
-      content: internalHistoryContent(message),
-      messageId: message.messageId,
-      isCreatedByUser: message.isCreatedByUser === true,
-      ...(message.text !== undefined && { text: message.text }),
-      ...(typeof message.isUserSubmitted === 'boolean' && {
-        isUserSubmitted: message.isUserSubmitted,
-      }),
-      ...(message.userSubmittedPaths && { userSubmittedPaths: message.userSubmittedPaths }),
-      ...(message.userSubmittedMessageFieldPaths && {
-        userSubmittedMessageFieldPaths: message.userSubmittedMessageFieldPaths,
-      }),
-    }));
+    // A source can hold a whole document, and the branch is known only after the first read. So
+    // the private bytes come in a second one, for that branch, and only when it has files.
+    const replayIds = messages
+      .filter((m) => m.isUserSubmitted && m.metadata?.responseHasFileReplay === true)
+      .map((m) => m.messageId);
+    const envelopes = new Map<string, string>();
+    if (replayIds.length) {
+      const rows = await deps.getMessages(
+        { conversationId: input.conversationId, user: input.userId, messageId: { $in: replayIds } },
+        'messageId expiredAt +responseFileReplay',
+      );
+      for (const row of rows ?? [])
+        if (
+          row.responseFileReplay &&
+          (row.expiredAt == null || row.expiredAt.getTime() > Date.now())
+        )
+          envelopes.set(row.messageId, row.responseFileReplay);
+      if (replayIds.some((id) => !envelopes.has(id))) throw new ResponsePersistenceError();
+    }
+    const sources = new Map<string, FunctionCallItem[]>();
+    return messages.map((message) => {
+      const content = internalHistoryContent(message);
+      const calls =
+        Array.isArray(message.content) && message.metadata?.responseReceipt
+          ? storedClientToolCalls({ ...message, content: message.content })
+          : undefined;
+      if (calls?.length) sources.set(message.messageId, calls);
+      const origin =
+        message.isUserSubmitted === true
+          ? responseOrigin.safeParse(message.metadata?.responseClientToolOrigin)
+          : undefined;
+      const source =
+        origin?.success && origin.data.responseId === message.parentMessageId
+          ? sources.get(origin.data.responseId)
+          : undefined;
+      const verified =
+        origin?.success &&
+        source &&
+        source.length === origin.data.callIds.length &&
+        source.every((call, index) => call.call_id === origin.data.callIds[index]) &&
+        matchesClientCalls(content, source)
+          ? origin.data
+          : undefined;
+      const layout =
+        !message.isUserSubmitted && !message.isCreatedByUser
+          ? reasoningLayout.safeParse(message.metadata?.responseReceipt)
+          : undefined;
+      const responseReasoning = layout?.success
+        ? layout.data.outputLayout.flatMap((item) => {
+            const parsed = reasoningEntry.safeParse(item);
+            return parsed.success
+              ? [{ id: parsed.data.id, encrypted_content: parsed.data.encryptedContent }]
+              : [];
+          })
+        : [];
+      return {
+        ...(responseReasoning.length && { responseReasoning }),
+        role: historyRole(message),
+        ...(envelopes.has(message.messageId) && {
+          responseFileReplay: envelopes.get(message.messageId),
+        }),
+        content,
+        ...(calls?.length && { pendingClientCalls: calls }),
+        ...(verified && { clientToolOrigin: verified }),
+        messageId: message.messageId,
+        isCreatedByUser: message.isCreatedByUser === true,
+        ...(message.text !== undefined && { text: message.text }),
+        ...(typeof message.isUserSubmitted === 'boolean' && {
+          isUserSubmitted: message.isUserSubmitted,
+        }),
+        ...(message.userSubmittedPaths && { userSubmittedPaths: message.userSubmittedPaths }),
+        ...(message.userSubmittedMessageFieldPaths && {
+          userSubmittedMessageFieldPaths: message.userSubmittedMessageFieldPaths,
+        }),
+      };
+    });
   } catch {
     throw new ResponsePersistenceError();
   }
-}
-
-export interface StoredResponseOutputLayout {
-  id: string;
-  type: 'message' | 'function_call' | 'function_call_output';
-  callId?: string;
-  textParts?: number;
 }
 
 /** Keep accounting beside canonical message content, without a second copy of private output. */
 export function projectStoredResponseMessage(
   response: Response,
   parentMessageId: string,
+  mcpServerNames?: Readonly<Record<string, string>>,
+  privateReasoning: ResponseReasoningReceipt[] = getPrivateResponseReasoning(response),
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
   metadata: {
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
+      toolsJson?: string;
       previousResponseId: Response['previous_response_id'];
       createdAt: number;
       completedAt: number | null;
@@ -149,23 +302,44 @@ export function projectStoredResponseMessage(
     };
   };
 } {
+  const pending = pendingResponseCalls(response);
   return {
-    ...projectResponseMessage(response),
+    ...projectResponseMessage(response, mcpServerNames),
     parentMessageId,
     metadata: {
       responseReceipt: {
-        outputLayout: response.output.flatMap((item): StoredResponseOutputLayout[] => {
-          if (item.type === 'reasoning') return [];
-          return [
-            {
-              id: item.id,
-              type: item.type,
-              ...(item.type === 'message'
-                ? { textParts: item.content.filter((part) => part.type === 'output_text').length }
-                : { callId: item.call_id }),
-            },
-          ];
-        }),
+        ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
+        outputLayout: response.output
+          .flatMap((item): StoredResponseOutputLayout[] => {
+            if (item.type === 'reasoning')
+              return item.encrypted_content?.startsWith('lc_reason_1.')
+                ? [{ type: 'reasoning', id: item.id, encryptedContent: item.encrypted_content }]
+                : [];
+            return [
+              {
+                id: item.id,
+                type: item.type,
+                ...(item.type === 'message'
+                  ? describeTextParts(item.content)
+                  : {
+                      callId: item.call_id,
+                      ...(item.type === 'function_call' && pending.has(item.call_id)
+                        ? { pendingClientTool: true }
+                        : {}),
+                    }),
+              },
+            ];
+          })
+          .concat(
+            privateReasoning.map(
+              (receipt): StoredResponseOutputLayout => ({
+                type: 'reasoning',
+                id: receipt.id,
+                encryptedContent: receipt.encrypted_content,
+                privateReasoning: true,
+              }),
+            ),
+          ),
         ...(response.accounting && { accounting: response.accounting }),
         status: response.status,
         error: response.error,
@@ -185,6 +359,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
     conversationId: string;
     messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
     agentId: string;
+    mcpServerNamesByIndex?: ReadonlyArray<Readonly<Record<string, string>> | undefined>;
   },
   deps: {
     saveMessage: (
@@ -195,18 +370,24 @@ export async function saveForegroundResponseInputs<WriteContext>(
         parentMessageId: string;
         isCreatedByUser: boolean;
         isUserSubmitted: true;
-        metadata: { responseInputRole: InternalMessage['role'] };
+        metadata: {
+          responseInputRole: InternalMessage['role'];
+          responseHasFileReplay?: true;
+          responseClientToolOrigin?: InternalMessage['clientToolOrigin'];
+        };
         text: string;
         content: Exclude<InternalMessage['content'], string>;
         sender: string;
         endpoint: string;
         model: string;
       },
-      options: { context: string },
+      options: { context: string; responseFileReplay?: string },
     ) => Promise<unknown>;
   },
 ): Promise<void> {
-  for (const message of input.messages) {
+  for (let index = 0; index < input.messages.length; index++) {
+    const message = input.messages[index];
+    const mcpServerNames = input.mcpServerNamesByIndex?.[index];
     await requireResponseStorageWrite(
       deps.saveMessage(
         input.context,
@@ -216,18 +397,29 @@ export async function saveForegroundResponseInputs<WriteContext>(
           parentMessageId: message.parentMessageId,
           isCreatedByUser: message.role === 'user',
           isUserSubmitted: true,
-          metadata: { responseInputRole: message.role },
+          metadata: {
+            responseInputRole: message.role,
+            ...(message.responseFileReplay && { responseHasFileReplay: true as const }),
+            ...(message.clientToolOrigin && { responseClientToolOrigin: message.clientToolOrigin }),
+          },
           text:
             typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
           content:
             typeof message.content === 'string'
               ? [{ type: ContentTypes.TEXT, text: message.content }]
-              : message.content,
+              : projectResponseInputContent(
+                  message.content,
+                  message.clientToolOrigin,
+                  mcpServerNames,
+                ),
           sender: inputSenders[message.role],
           endpoint: EModelEndpoint.agents,
           model: input.agentId,
         },
-        { context: 'Responses API - save response input' },
+        {
+          context: 'Responses API - save response input',
+          ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
+        },
       ),
       { messageId: message.messageId, conversationId: input.conversationId },
     );
@@ -250,10 +442,17 @@ interface ForegroundTerminalFrame<Saved> {
   fail: (failure: ForegroundResponseFailure) => void;
 }
 
+/** What saves a turn and announces its reply, known before the run has any output. */
+export type OpenResponseTurn = Required<
+  Pick<ForegroundTerminalFrame<unknown>, 'prepare' | 'afterCommit'>
+>;
+
 export interface ForegroundResponseTerminal<Saved> {
+  /** Names the turn of a run that starts now, so that its output is kept if it is stopped. */
+  open: (turn: OpenResponseTurn) => void;
   onSettlementError: (error: unknown) => void;
   beforeSettle: (
-    execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>,
+    execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'trackCompletionWrite'>,
     error: unknown,
   ) => void;
   stage: (frame: ForegroundTerminalFrame<Saved>) => void;
@@ -266,6 +465,9 @@ export interface ForegroundResponseTerminal<Saved> {
 export interface ResponseTerminalCompletion<Execution = AgentExecutionEnrollment> {
   /** Required storage finished; persist a proposal while the provider still owns cleanup. */
   prepare: (response: Response, turnJSON?: string) => Promise<void>;
+  /** Keeps the output of a run that was stopped, while the provider still owns cleanup, and with
+   *  `prepareTurn` its turn in the conversation. */
+  prepareStopped: (prepareTurn?: OpenResponseTurn['prepare']) => Promise<void>;
   afterSettle: (execution: Execution, error: unknown) => Promise<Response | void>;
 }
 
@@ -308,6 +510,8 @@ export function createResponseTerminal<
   afterSettle: (execution: Execution, error: unknown) => Promise<void>;
 } {
   let staged: ForegroundTerminalFrame<Saved> | undefined;
+  let opened: OpenResponseTurn | undefined;
+  let stopped = false;
   let phase: 'open' | 'staged' | 'prepared' | 'done' = 'open';
   const fail = (cancelled = false): void => {
     const frame = staged;
@@ -361,6 +565,9 @@ export function createResponseTerminal<
     }
   };
   return {
+    open(turn: OpenResponseTurn): void {
+      opened = turn;
+    },
     onSettlementError(error: unknown): void {
       logger.error('[Responses API] Failed to settle execution', getSafeErrorMetadata(error));
       fail();
@@ -371,24 +578,47 @@ export function createResponseTerminal<
       phase = 'staged';
     },
     beforeSettle(
-      execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>,
+      execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'trackCompletionWrite'>,
       error: unknown,
     ): void {
+      if (completion && execution.signal.aborted) {
+        staged = undefined;
+        stopped = true;
+        phase = 'done';
+        execution.track(
+          completion.prepareStopped(opened?.prepare).catch((stopError) => {
+            logger.error(
+              '[Responses API] Error keeping stopped output',
+              getSafeErrorMetadata(stopError),
+            );
+          }),
+        );
+        return;
+      }
       if (!staged) return;
       if (phase !== 'staged') throw new Error('Response persistence was already prepared');
       phase = 'prepared';
       context.stored = false;
       if ((!completion && requestedStore !== true) || error != null || execution.signal.aborted)
         return;
+      const frame = staged;
+      if (!completion && pendingResponseCalls(frame.response).size > 0) {
+        execution.trackCompletionWrite(() => persist(frame));
+        return;
+      }
       // Account/conversation cleanup must still see this generation until all data writes finish.
       execution.track(persist(staged));
     },
     async afterSettle(execution: Execution, error: unknown): Promise<void> {
       if (completion) {
         const canonical = await completion.afterSettle(execution, error);
-        if (canonical && staged?.afterCommit) {
+        // A run that was stopped before it wrote anything has no reply to announce.
+        const afterCommit = stopped
+          ? canonical?.output.length && opened?.afterCommit
+          : staged?.afterCommit;
+        if (canonical && afterCommit) {
           try {
-            await staged.afterCommit(canonical);
+            await afterCommit(canonical);
           } catch (notificationError) {
             logger.error(
               '[Responses API] Error announcing stored response',
@@ -436,6 +666,7 @@ type OutputMessage = ReturnType<typeof projectStoredResponseMessage> & {
   model: string;
   finish_reason: string;
   tokenCount?: number;
+  attachments?: unknown[];
 };
 interface StoredReply extends PersistedReply {
   conversationId: string;
@@ -454,11 +685,17 @@ export interface ResponsePersistenceDependencies {
       endpoint: string;
       agent_id: string;
       title?: string;
-      model?: string;
+      model?: string | null;
     },
-    options: { context: string; initialAgentId: string | null },
+    options: {
+      context: string;
+      titleSource: 'initial';
+      initialAgentId: string | null;
+      createdAtOnInsert?: Date;
+    },
   ) => Promise<unknown>;
   announceReply: (announcement: ReplyAnnouncement) => Promise<unknown>;
+  /** The title of the conversation this turn creates. A stored conversation keeps its own. */
   resolveTitle: (request: CompletionRequest, candidate: string) => string | null;
   traceFields: typeof getLangfuseTraceMessageFields;
 }
@@ -470,11 +707,18 @@ export interface ResponseStageInput {
   response: Response;
   conversationId: string;
   agentId: string;
-  agent: { id?: string; name?: string; model?: string };
+  agent: { id?: string; name?: string | null; model?: string | null };
   codeEnvironmentDecision?: ConversationCodeEnvironmentDecision;
   messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
   parentMessageId: string;
   visibleOutputTokens?: number;
+  mcpIdentityRoots?: readonly (McpIdentityAgent | null | undefined)[];
+  mcpServerNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+  clientToolNames?: ReadonlySet<string>;
+  /** The files the run made, once they are saved; nothing when it made none. */
+  files?: () => Promise<unknown[] | undefined>;
+  /** Told once the turn is in its conversation, finished or paused. Must not throw. */
+  onStored?: (response: Response) => void;
   transport:
     | { type: 'json'; response: HttpResponse }
     | {
@@ -487,12 +731,23 @@ export interface ResponseStageInput {
 
 /** Only missing, immutable projection facts; private output stays in the terminal receipt. */
 export interface ResponseTurnIntent {
-  version: 1;
-  inputs: { index: number; messageId: string; parentMessageId: string }[];
+  projectionState?: ReturnType<typeof captureResponseProjectionState>;
+  version: 1 | 2 | 3;
+  inputs: {
+    index: number;
+    messageId: string;
+    parentMessageId: string;
+    clientToolOrigin?: InternalMessage['clientToolOrigin'];
+    responseFileReplay?: string;
+    mcpServerNames?: Record<string, string>;
+  }[];
   parentMessageId: string;
+  mcpServerNames?: Record<string, string>;
   context: Omit<ResponseTurnWrites['context'], 'expiredAt'> & { expiredAt?: string };
   conversation: ResponseTurnWrites['conversation'];
   initialAgentId: string | null;
+  /** The start of the conversation, when its prompts are dated by it. Absent in older intents. */
+  conversationCreatedAt?: string;
   trace: {
     langfuseCentralTraceExportEnabled?: boolean;
     langfuseSampled?: boolean;
@@ -500,6 +755,7 @@ export interface ResponseTurnIntent {
     langfuseRunId?: string;
   };
   visibleOutputTokens?: number;
+  attachments?: unknown[];
 }
 
 export function createResponsePersistence(
@@ -512,12 +768,35 @@ export function createResponsePersistence(
     messages,
     parentMessageId,
     visibleOutputTokens,
-  }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport'>,
+    mcpIdentityRoots,
+    mcpServerNames,
+    clientToolNames,
+    files,
+  }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'onStored'>,
   deps: ResponsePersistenceDependencies,
 ) {
   const context = getConversationWriteContext(request);
+  /** Saved as the time the conversation starts, so its next turn is dated the same. */
+  const { conversationCreatedAt } = request;
+  const resolveOutputServerNames = (result: Response): Record<string, string> | undefined =>
+    mcpIdentityRoots?.length || mcpServerNames
+      ? resolveResponseMcpServerNames({
+          response: result,
+          roots: mcpIdentityRoots ?? [],
+          liveServerNames: mcpServerNames,
+        })
+      : undefined;
+  const inputServerNamesByIndex = mcpIdentityRoots?.length
+    ? messages.map((message) =>
+        resolveInputMcpServerNames({
+          content: message.content,
+          roots: mcpIdentityRoots,
+          excludeToolNames: clientToolNames,
+        }),
+      )
+    : undefined;
   const conversationFields = () => {
-    const title = deps.resolveTitle(request, agent.name || 'Open Responses Conversation');
+    const title = deps.resolveTitle(request, agent.name || UNTITLED_RESPONSE);
     return {
       conversationId,
       endpoint: EModelEndpoint.agents,
@@ -539,7 +818,8 @@ export function createResponsePersistence(
     };
   };
   return {
-    async prepare(result: Response): Promise<string> {
+    /** `saved`: the questions and files of the turn are stored already, as after a pause. */
+    async prepare(result: Response, { saved = false }: { saved?: boolean } = {}): Promise<string> {
       const interfaceConfig = context.interfaceConfig;
       const isTemporary =
         isForcedTemporaryRetention(interfaceConfig?.retentionMode) || context.isTemporary;
@@ -554,14 +834,25 @@ export function createResponsePersistence(
           expiredAt = createFallbackRetentionDate();
         }
       }
+      const outputServerNames = resolveOutputServerNames(result);
+      const attachments = saved ? undefined : await files?.();
+      const inputs = saved ? [] : messages;
       const intent: ResponseTurnIntent = {
-        version: 1,
-        inputs: messages.map((message, index) => ({
-          index,
-          messageId: message.messageId,
-          parentMessageId: message.parentMessageId,
-        })),
+        version: inputs.some((m) => m.responseFileReplay) ? 3 : 2,
+        projectionState: captureResponseProjectionState(result),
+        inputs: inputs.map((message, index) => {
+          const inputServerNames = inputServerNamesByIndex?.[index];
+          return {
+            index,
+            ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
+            messageId: message.messageId,
+            parentMessageId: message.parentMessageId,
+            ...(message.clientToolOrigin && { clientToolOrigin: message.clientToolOrigin }),
+            ...(inputServerNames && { mcpServerNames: inputServerNames }),
+          };
+        }),
         parentMessageId,
+        ...(outputServerNames && { mcpServerNames: outputServerNames }),
         context: {
           userId: context.userId,
           isTemporary,
@@ -578,10 +869,13 @@ export function createResponsePersistence(
         },
         conversation: conversationFields(),
         initialAgentId: agent.id === agentId ? agentId : null,
+        ...(conversationCreatedAt && { conversationCreatedAt }),
         trace: await deps.traceFields(request.config, result.id, {
           isTemporary: isTemporaryTurn(request),
+          agentId: agent.id,
         }),
         visibleOutputTokens,
+        ...(attachments && { attachments }),
       };
       return JSON.stringify(intent);
     },
@@ -591,7 +885,11 @@ export function createResponsePersistence(
         conversationId,
         reply: {
           messageId: result.id,
-          ...projectStoredResponseMessage(result, parentMessageId),
+          ...projectStoredResponseMessage(
+            result,
+            parentMessageId,
+            resolveOutputServerNames(result),
+          ),
           isTemporary: isTemporaryTurn(request),
         },
         context: 'Responses API - announce canonical reply',
@@ -601,20 +899,30 @@ export function createResponsePersistence(
       await requireResponseStorageWrite(
         deps.saveConvo(context, conversationFields(), {
           context: 'Responses API - save conversation',
+          titleSource: 'initial',
           initialAgentId: agent.id === agentId ? agentId : null,
+          ...(conversationCreatedAt && { createdAtOnInsert: new Date(conversationCreatedAt) }),
         }),
         { conversationId },
       );
     },
     async saveInput(): Promise<void> {
       await saveForegroundResponseInputs(
-        { context, conversationId, messages, agentId },
+        {
+          context,
+          conversationId,
+          messages,
+          agentId,
+          ...(inputServerNamesByIndex ? { mcpServerNamesByIndex: inputServerNamesByIndex } : {}),
+        },
         { saveMessage: deps.saveMessage },
       );
     },
     async saveOutput(result: Response): Promise<StoredReply> {
+      const attachments = await files?.();
       const traceFields = await deps.traceFields(request.config, result.id, {
         isTemporary: isTemporaryTurn(request),
+        agentId: agent.id,
       });
       return requireResponseStorageWrite(
         deps.saveMessage(
@@ -622,7 +930,11 @@ export function createResponsePersistence(
           {
             messageId: result.id,
             conversationId,
-            ...projectStoredResponseMessage(result, parentMessageId),
+            ...projectStoredResponseMessage(
+              result,
+              parentMessageId,
+              resolveOutputServerNames(result),
+            ),
             isCreatedByUser: false,
             ...traceFields,
             sender: 'Agent',
@@ -630,6 +942,7 @@ export function createResponsePersistence(
             model: agentId,
             finish_reason: result.status === 'completed' ? 'stop' : result.status,
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
+            ...(attachments && { attachments }),
           },
           { context: 'Responses API - save assistant response' },
         ),
@@ -652,7 +965,7 @@ export function createResponsePersistence(
 
 /** Stage one shared persistence frame; the chosen terminal owner publishes after drain. */
 export function stageResponseResult(
-  { terminal, response, transport }: ResponseStageInput,
+  { terminal, response, transport, onStored }: ResponseStageInput,
   persistence: ReturnType<typeof createResponsePersistence>,
 ): void {
   terminal.stage({
@@ -662,9 +975,15 @@ export function stageResponseResult(
       await persistence.saveInput();
       return persistence.saveOutput(result);
     },
-    prepare: persistence.prepare,
-    afterCommit: persistence.announceCanonical,
-    afterStore: persistence.announce,
+    prepare: (result) => persistence.prepare(result),
+    afterCommit: async (result) => {
+      onStored?.(result);
+      await persistence.announceCanonical(result);
+    },
+    afterStore: async (saved) => {
+      onStored?.(response);
+      await persistence.announce(saved);
+    },
     fail: (failure) => {
       if (transport.type === 'stream') return transport.fail(failure);
       sendResponsesErrorResponse(

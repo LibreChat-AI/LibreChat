@@ -1,20 +1,27 @@
 import { Types } from 'mongoose';
-import { logger } from '@librechat/data-schemas';
+import { logger, tenantStorage } from '@librechat/data-schemas';
 import {
+  Constants,
   ContentTypes,
   isAgentsEndpoint,
   isEphemeralAgentId,
+  isRetiredEndpoint,
   getPromotedSteerRequestId,
 } from 'librechat-data-provider';
+import type {
+  AgentQueuedTurnMethods,
+  AgentQueuedTurnRecord,
+  AgentQueuedTurnEphemeralRun,
+} from '@librechat/data-schemas';
 import type {
   TPendingSteer,
   TPromotedSteer,
   TAgentQueuedTurnFileRef,
 } from 'librechat-data-provider';
-import type { AgentQueuedTurnMethods, AgentQueuedTurnRecord } from '@librechat/data-schemas';
 import type { SteerQueueItem, SteerPromotionOutcome } from '~/stream/interfaces/IJobStore';
 import type { SteeringLifecycle, SteerContentView } from '~/stream/SteeringLifecycle';
 import type { AgentQueuedTurnLifecycle, PromotedSteerHandoff } from '../queuedTurns';
+import type { InterruptedGeneration } from '~/stream/GenerationJobManager';
 import { createQueuedTurnDeliveryReservation } from '../queuedTurns';
 import { toPendingSteer } from '~/stream/SteeringLifecycle';
 import { toQueuedTurnReceipt } from '../queuedTurnHttp';
@@ -24,7 +31,13 @@ import { toSteerFileRef } from './refs';
 interface PromotionConversation {
   agent_id?: string;
   endpoint?: string;
+  endpointType?: string;
   tenantId?: string;
+}
+
+interface PromotionMessage {
+  unfinished?: boolean;
+  error?: boolean;
 }
 
 export interface SteerPromotionDeps {
@@ -35,9 +48,12 @@ export interface SteerPromotionDeps {
     | 'confirmAgentQueuedTurnSourceHandoff'
   > & {
     getConvo: (userId: string, conversationId: string) => Promise<PromotionConversation | null>;
+    getMessage: (filter: { user: string; messageId: string }) => Promise<PromotionMessage | null>;
   };
   lifecycle: Pick<AgentQueuedTurnLifecycle, 'schedule' | 'cancel'>;
   steering: Pick<SteeringLifecycle, 'promoteLeftover' | 'getReceipt'>;
+  /** A run that ends while this is true was ended by its server, not its user. */
+  isShuttingDown: () => boolean;
 }
 
 export interface SteerPromotionInput {
@@ -54,10 +70,17 @@ export interface SteerPromotionInput {
   responseMessageId: string;
   /** That response's content: a steer it already applied is never promoted. */
   responseContent?: SteerContentView;
-  /** Only a normally completed run promotes. The queued-turn resolver
-   * dead-letters a successor of an aborted or truncated response for review,
-   * which the tab-local path already models without a durable failure. */
+  /** A normally completed run promotes, and so does one its server ended
+   * (shutdown or stale reap). The queued-turn resolver dead-letters a successor
+   * of an aborted, failed or truncated response for review, so an interrupted
+   * run's steers become durable review rows instead of running on their own. A
+   * user's Stop is neither: its steers stay on the tab-local path. */
   completed: boolean;
+  /** The server, not the user or the model, ended this run. */
+  interrupted?: boolean;
+  /** A model-only run's settings, which its promoted turns replay. Without it
+   * a model-only chat's steers stay on the tab-local path. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
 }
 
 export interface SteerPromotionResult {
@@ -72,6 +95,7 @@ type PromotionTarget = {
   parentMessageId: string;
   /** Absent only when the lineage joined was opened by a root admission. */
   expectedPredecessorCreatedAt?: number;
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
 };
 
 function appliedSteerIds(content: SteerContentView): Set<string> {
@@ -107,6 +131,7 @@ function toFileRefs(files: SteerQueueItem['files']): TAgentQueuedTurnFileRef[] |
 async function resolveTarget(
   input: SteerPromotionInput,
   deps: SteerPromotionDeps,
+  interrupted: boolean,
 ): Promise<PromotionTarget | null> {
   const { user, conversationId } = input;
   if (!Types.ObjectId.isValid(user.id)) {
@@ -124,29 +149,61 @@ async function resolveTarget(
       generationCreatedAt: input.claim.createdAt,
     }),
   ]);
-  const agentId = conversation?.agent_id;
   if (
     conversation == null ||
     (user.tenantId == null
       ? conversation.tenantId != null
-      : conversation.tenantId !== user.tenantId) ||
-    !isAgentsEndpoint(conversation.endpoint) ||
-    typeof agentId !== 'string' ||
-    isEphemeralAgentId(agentId)
+      : conversation.tenantId !== user.tenantId)
   ) {
+    return null;
+  }
+  const run = runOf(conversation, input.ephemeralRun);
+  if (run == null) {
     return null;
   }
   if (lineage == null) {
     return {
       scope,
-      agentId,
+      ...run,
       parentMessageId: input.responseMessageId,
       expectedPredecessorCreatedAt: input.claim.createdAt,
     };
   }
+  /** Joining a lineage anchors the turn at its root, where admission picks the
+   * newest response. Only this run's own unfinished or failed response makes
+   * admission hold the turn for review; without it the turn would run behind
+   * an earlier response, so its steers stay parked instead. */
+  if (interrupted) {
+    const response = await deps.methods.getMessage({
+      user: user.id,
+      messageId: input.responseMessageId,
+    });
+    if (response?.unfinished !== true && response?.error !== true) {
+      return null;
+    }
+  }
   /** The lineage's own pair, exactly: a root lineage has no epoch, and giving
    * the promoted turn one would put it in a lineage of its own again. */
-  return { scope, agentId, ...lineage };
+  return { scope, ...run, ...lineage };
+}
+
+/** What a promoted turn runs: the conversation's saved agent, or in a model-only
+ * chat the ended run's own settings. */
+function runOf(
+  conversation: PromotionConversation,
+  ephemeralRun: AgentQueuedTurnEphemeralRun | undefined,
+): Pick<PromotionTarget, 'agentId' | 'ephemeralRun'> | null {
+  const { endpoint, endpointType, agent_id: agentId } = conversation;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(endpointType)) {
+    return null;
+  }
+  if (isAgentsEndpoint(endpoint)) {
+    return typeof agentId === 'string' && !isEphemeralAgentId(agentId) ? { agentId } : null;
+  }
+  if (endpoint == null || ephemeralRun == null) {
+    return null;
+  }
+  return { agentId: Constants.EPHEMERAL_AGENT_ID as string, ephemeralRun };
 }
 
 /** Retires a row whose steer the job store did not hand over. Nothing was
@@ -228,6 +285,7 @@ async function promoteOne(
       clientSteerId: item.clientSteerId,
       generationCreatedAt: input.claim.createdAt,
     },
+    ...(target.ephemeralRun != null && { ephemeralRun: target.ephemeralRun }),
   };
   const { turn } = await deps.methods.enqueueAgentQueuedTurn({
     ...enqueueInput,
@@ -333,11 +391,9 @@ export async function promoteDrainedSteers(
     pendingSteers: drained.map(toPendingSteer),
     promotedSteers: [],
   });
-  if (
-    !input.completed ||
-    input.claim.status !== 'complete' ||
-    !drained.some((item) => isPromotable(item, input.user.id))
-  ) {
+  const ended = input.completed && input.claim.status === 'complete';
+  const interrupted = input.interrupted === true || deps.isShuttingDown();
+  if (!(ended || interrupted) || !drained.some((item) => isPromotable(item, input.user.id))) {
     return legacy();
   }
   const applied = appliedSteerIds(input.responseContent ?? []);
@@ -358,7 +414,7 @@ export async function promoteDrainedSteers(
         pendingSteers.push(toPendingSteer(item));
         continue;
       }
-      target ??= await resolveTarget(input, deps);
+      target ??= await resolveTarget(input, deps, !ended);
       const attempt: PromotionAttempt =
         target == null ? { kind: 'legacy' } : await promoteOne(candidate, input, target, deps);
       settled.add(item.steerId);
@@ -383,6 +439,82 @@ export async function promoteDrainedSteers(
     };
   }
   return { pendingSteers, promotedSteers };
+}
+
+/** Rebuilds the drained list from what the end of `target` parked, in parked
+ * order. Each steer's full item comes from its `leftover` receipt for this
+ * generation; anything else stays as its client projection, which is never
+ * promotable and so holds every later steer back (FIFO). */
+async function readParkedLeftovers(
+  target: InterruptedGeneration,
+  steering: SteerPromotionDeps['steering'] & Pick<SteeringLifecycle, 'readParked'>,
+): Promise<SteerQueueItem[]> {
+  const owner = { userId: target.userId, tenantId: target.tenantId };
+  const parked = await steering.readParked(target.streamId, owner);
+  const receipts = await Promise.all(
+    parked.map((item) =>
+      item.clientSteerId == null ? null : steering.getReceipt(target.streamId, item.clientSteerId),
+    ),
+  );
+  return parked.map((item, index): SteerQueueItem => {
+    const receipt = receipts[index];
+    return receipt?.state === 'leftover' &&
+      receipt.generationCreatedAt === target.createdAt &&
+      receipt.item?.steerId === item.steerId
+      ? receipt.item
+      : { ...item, userId: target.userId, createdAt: item.createdAt ?? 0 };
+  });
+}
+
+/**
+ * Promotes the opted-in steers a run accepted but never applied after its
+ * server ended it: a graceful shutdown's terminal claim, or another replica's
+ * stale reap after a crash. Reads them back from the parked payload, so the
+ * reap itself stays one atomic script, then takes the completed path. What is
+ * not promoted stays parked for a returning client. Never throws.
+ */
+export async function promoteInterruptedSteers(
+  target: InterruptedGeneration,
+  deps: SteerPromotionDeps & {
+    steering: SteerPromotionDeps['steering'] & Pick<SteeringLifecycle, 'readParked'>;
+  },
+): Promise<void> {
+  const { userId, tenantId, responseMessageId } = target;
+  if (!responseMessageId) return;
+  try {
+    await tenantStorage.run({ tenantId, userId }, async () => {
+      const drainedSteers = await readParkedLeftovers(target, deps.steering);
+      if (drainedSteers.length === 0) return;
+      const { promotedSteers } = await promoteDrainedSteers(
+        {
+          claim: {
+            streamId: target.streamId,
+            createdAt: target.createdAt,
+            status: 'error',
+            drainedSteers,
+          },
+          conversationId: target.conversationId,
+          user: { id: userId, tenantId },
+          responseMessageId,
+          completed: false,
+          interrupted: true,
+          ...(target.ephemeralRun != null && { ephemeralRun: target.ephemeralRun }),
+        },
+        deps,
+      );
+      if (promotedSteers.length > 0) {
+        logger.info('[SteerPromotion] Promoted the steers of an interrupted run', {
+          conversationId: target.conversationId,
+          promoted: promotedSteers.length,
+        });
+      }
+    });
+  } catch (error) {
+    logger.warn('[SteerPromotion] Interrupted run steers left parked', {
+      conversationId: target.conversationId,
+      ...getSafeErrorMetadata(error),
+    });
+  }
 }
 
 /** The job-store side of a promoted turn's admission-time hand-off. */

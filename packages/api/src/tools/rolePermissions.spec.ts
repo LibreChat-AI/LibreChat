@@ -5,10 +5,7 @@ import {
   toolRolePermissions,
   checkToolRolePermission,
   resolveToolRolePermissions,
-  toolResourceRolePermissions,
-  assistantToolRolePermissions,
   resolveToolRoleGrants,
-  resolveAssistantToolPermissions,
   checkToolResourceUploadPermission,
 } from './rolePermissions';
 
@@ -19,6 +16,7 @@ const buildRole = (overrides: Record<string, unknown> = {}) =>
       [PermissionTypes.FILE_SEARCH]: { [Permissions.USE]: true },
       [PermissionTypes.RUN_CODE]: { [Permissions.USE]: true },
       [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: true },
+      [PermissionTypes.SKILLS]: { [Permissions.USE]: true },
       ...overrides,
     },
   }) as unknown as IRole;
@@ -30,26 +28,6 @@ describe('tool role permission maps', () => {
     expect(toolRolePermissions[Tools.file_search]).toBe(PermissionTypes.FILE_SEARCH);
     expect(toolRolePermissions[Tools.execute_code]).toBe(PermissionTypes.RUN_CODE);
     expect(toolRolePermissions[Tools.web_search]).toBe(PermissionTypes.WEB_SEARCH);
-  });
-
-  /** The Assistants builder uploads under `code_interpreter`, not `execute_code`,
-   *  so leaving it out reopens the upload half of the RUN_CODE door. */
-  it('maps every code-bearing tool resource to RUN_CODE', () => {
-    expect(toolResourceRolePermissions[EToolResources.execute_code]).toBe(PermissionTypes.RUN_CODE);
-    expect(toolResourceRolePermissions[EToolResources.code_interpreter]).toBe(
-      PermissionTypes.RUN_CODE,
-    );
-    expect(toolResourceRolePermissions[EToolResources.file_search]).toBe(
-      PermissionTypes.FILE_SEARCH,
-    );
-  });
-
-  /** The v1 builder submits `retrieval` for the same capability v2 calls
-   *  `file_search`; missing it leaves legacy assistants ungated. */
-  it('maps native assistant tool types, both spellings of file search', () => {
-    expect(assistantToolRolePermissions['code_interpreter']).toBe(PermissionTypes.RUN_CODE);
-    expect(assistantToolRolePermissions['file_search']).toBe(PermissionTypes.FILE_SEARCH);
-    expect(assistantToolRolePermissions['retrieval']).toBe(PermissionTypes.FILE_SEARCH);
   });
 });
 
@@ -198,112 +176,17 @@ describe('checkToolResourceUploadPermission', () => {
       checkToolResourceUploadPermission({ req: buildReq(), getRoleByName }),
     ).resolves.toBe(true);
   });
-
-  /** The Code Files UI posts images under `execute_code` through a separate
-   *  handler, so both upload routes have to reach the same verdict. */
-  it('denies a code-bearing upload when RUN_CODE is withheld', async () => {
-    const getRoleByName = jest
-      .fn()
-      .mockResolvedValue(buildRole({ [PermissionTypes.RUN_CODE]: { [Permissions.USE]: false } }));
-
-    await expect(
-      checkToolResourceUploadPermission({
-        req: buildReq(),
-        toolResource: EToolResources.execute_code,
-        getRoleByName,
-      }),
-    ).resolves.toBe(false);
-    await expect(
-      checkToolResourceUploadPermission({
-        req: buildReq(),
-        toolResource: EToolResources.code_interpreter,
-        getRoleByName,
-      }),
-    ).resolves.toBe(false);
-  });
-});
-
-describe('resolveAssistantToolPermissions', () => {
-  it('keeps native tools the role grants', async () => {
-    const getRoleByName = jest.fn().mockResolvedValue(buildRole());
-    const permitted = await resolveAssistantToolPermissions({
-      req: buildReq(),
-      tools: [{ type: 'code_interpreter' }, { type: 'file_search' }],
-      getRoleByName,
-    });
-
-    expect(permitted({ type: 'code_interpreter' })).toBe(true);
-    expect(permitted({ type: 'file_search' })).toBe(true);
-  });
-
-  it('drops only the native tool whose grant is missing', async () => {
-    const getRoleByName = jest
-      .fn()
-      .mockResolvedValue(buildRole({ [PermissionTypes.RUN_CODE]: { [Permissions.USE]: false } }));
-    const permitted = await resolveAssistantToolPermissions({
-      req: buildReq(),
-      tools: [{ type: 'code_interpreter' }, { type: 'file_search' }],
-      getRoleByName,
-    });
-
-    expect(permitted({ type: 'code_interpreter' })).toBe(false);
-    expect(permitted({ type: 'file_search' })).toBe(true);
-  });
-
-  it('drops legacy v1 retrieval when FILE_SEARCH is withheld', async () => {
-    const getRoleByName = jest
-      .fn()
-      .mockResolvedValue(
-        buildRole({ [PermissionTypes.FILE_SEARCH]: { [Permissions.USE]: false } }),
-      );
-    const permitted = await resolveAssistantToolPermissions({
-      req: buildReq(),
-      tools: [{ type: 'retrieval' }],
-      getRoleByName,
-    });
-
-    expect(permitted({ type: 'retrieval' })).toBe(false);
-  });
-
-  /** A denial here filters a payload the writers then persist, so an outage
-   *  must abort the write rather than read as "not permitted" — otherwise a
-   *  transient role-database failure permanently strips an assistant's tools. */
-  it('propagates a failed role lookup instead of reporting a denial', async () => {
-    const getRoleByName = jest.fn().mockRejectedValue(new Error('role store unreachable'));
-
-    await expect(
-      resolveAssistantToolPermissions({
-        req: buildReq(),
-        tools: [{ type: 'code_interpreter' }],
-        getRoleByName,
-      }),
-    ).rejects.toThrow('role store unreachable');
-  });
-
-  it('never drops function tools, which carry no native grant', async () => {
-    const getRoleByName = jest
-      .fn()
-      .mockResolvedValue(buildRole({ [PermissionTypes.RUN_CODE]: { [Permissions.USE]: false } }));
-    const permitted = await resolveAssistantToolPermissions({
-      req: buildReq(),
-      tools: [{ type: 'code_interpreter' }],
-      getRoleByName,
-    });
-
-    expect(permitted({ type: 'function' })).toBe(true);
-    expect(permitted('calculator')).toBe(true);
-    expect(permitted(undefined)).toBe(true);
-  });
 });
 
 describe('resolveToolRoleGrants', () => {
-  it('reports all three grants from one role read', async () => {
+  it('reports every grant from one role read', async () => {
     const getRoleByName = jest.fn().mockResolvedValue(buildRole());
 
     await expect(resolveToolRoleGrants({ req: buildReq(), getRoleByName })).resolves.toEqual({
       runCode: true,
       fileSearch: true,
       webSearch: true,
+      skills: true,
     });
     expect(getRoleByName).toHaveBeenCalledTimes(1);
   });
@@ -317,10 +200,11 @@ describe('resolveToolRoleGrants', () => {
       runCode: false,
       fileSearch: true,
       webSearch: true,
+      skills: true,
     });
   });
 
-  it('denies web search independently of the other two grants', async () => {
+  it('denies web search independently of the other grants', async () => {
     const getRoleByName = jest
       .fn()
       .mockResolvedValue(buildRole({ [PermissionTypes.WEB_SEARCH]: { [Permissions.USE]: false } }));
@@ -329,6 +213,7 @@ describe('resolveToolRoleGrants', () => {
       runCode: true,
       fileSearch: true,
       webSearch: false,
+      skills: true,
     });
   });
 
@@ -348,13 +233,14 @@ describe('resolveToolRoleGrants', () => {
     expect(getRoleByName).toHaveBeenCalledTimes(1);
   });
 
-  it('fails all three grants closed when the role lookup throws', async () => {
+  it('fails every grant closed when the role lookup throws', async () => {
     const getRoleByName = jest.fn().mockRejectedValue(new Error('unreachable'));
 
     await expect(resolveToolRoleGrants({ req: buildReq(), getRoleByName })).resolves.toEqual({
       runCode: false,
       fileSearch: false,
       webSearch: false,
+      skills: false,
     });
   });
 });

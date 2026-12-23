@@ -1,8 +1,8 @@
 import { Schema } from 'mongoose';
-import { SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
 import { scheduledMCPEnrollmentSchema } from 'librechat-data-provider';
-import { scheduledMCPFailureReasonSchema } from 'librechat-data-provider';
+import { scheduleTargets, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
 import type { IScheduleDocument } from '~/types/schedule';
+import { mcpOutcomeSchema } from './mcpOutcome';
 
 /** `cadence` is a nested path rather than a subdocument, so a validator on
  *  `cadence.hour` is called with the DOCUMENT as `this`, not the cadence object.
@@ -91,13 +91,22 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     },
     target: {
       type: String,
-      enum: ['new'],
+      enum: scheduleTargets,
       default: 'new',
+      immutable: true,
       required: true,
+    },
+    targetConversationId: {
+      type: String,
+      immutable: true,
+      required: function (this: IScheduleDocument) {
+        return this.target === 'fixed';
+      },
     },
     chatProjectId: {
       type: String,
     },
+    codeWorkspaces: { type: Schema.Types.Mixed, default: undefined },
     file_ids: {
       type: [String],
       default: undefined,
@@ -112,6 +121,10 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
       validate: (value: import('librechat-data-provider').ScheduledMCPEnrollment) =>
         scheduledMCPEnrollmentSchema.safeParse(value).success,
     },
+    mcpConsentRequired: {
+      type: Boolean,
+      default: undefined,
+    },
     cron: {
       type: String,
     },
@@ -119,6 +132,10 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
       type: Boolean,
       default: true,
       required: true,
+    },
+    /** Run only while every MCP server the agent uses is ready. Unset, one that is not is left out. */
+    mcpStrict: {
+      type: Boolean,
     },
     disabledReason: {
       type: String,
@@ -133,6 +150,7 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         'insufficient_balance',
         'project_deleted',
         'project_required',
+        'sign_in_required',
       ],
     },
     nextRunAt: {
@@ -234,34 +252,7 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         conversationId: { type: String },
         status: { type: String, required: true },
         error: { type: String },
-        mcp: {
-          type: [
-            {
-              _id: false,
-              server: { type: String, required: true },
-              agentId: { type: String },
-              detail: { type: String, enum: ['unattended_auth_required'] },
-              reason: { type: String, enum: scheduledMCPFailureReasonSchema.options },
-              recovery: {
-                type: String,
-                enum: ['authorize', 'configure', 'restore_permission', 'retry_later'],
-              },
-              automaticReplay: { type: Boolean, enum: [false] },
-              status: {
-                type: String,
-                required: true,
-                enum: [
-                  'ready',
-                  'mcp_reauth_required',
-                  'mcp_configuration_missing',
-                  'mcp_permission_denied',
-                  'mcp_unavailable',
-                ],
-              },
-            },
-          ],
-          default: undefined,
-        },
+        mcp: { type: [mcpOutcomeSchema], default: undefined },
         firedAt: { type: Date, required: true },
         scheduledFor: { type: Date },
       },

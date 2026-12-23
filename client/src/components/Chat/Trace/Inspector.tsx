@@ -1,8 +1,9 @@
 import { memo, useId, useState } from 'react';
 import copy from 'copy-to-clipboard';
+import { Copy, Check } from 'lucide';
 import { Link } from 'react-router-dom';
-import { X, Copy, Check, MessageSquare } from 'lucide-react';
-import { Button, Spinner, buttonVariants } from '@librechat/client';
+import { X, MessageSquare } from 'lucide-react';
+import { EmptyState, Button, Spinner, MorphIcon, buttonVariants } from '@librechat/client';
 import type { TTraceContent, TTraceRecordDetail } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { RecordPresentation, ToolCallView } from './present';
@@ -12,11 +13,12 @@ import StackedToolIcons from '~/components/Chat/Messages/Content/ToolOutput/Stac
 import { useConversationTraceRecordQuery } from '~/data-provider';
 import { useTraceFormat, recordDurationText } from './format';
 import { formatCost, formatTokens } from '~/utils/tokens';
+import { useAuthContext, useLocalize } from '~/hooks';
 import { appearanceOf, STATUS_LABEL } from './kinds';
 import { cn, renderAgentAvatar } from '~/utils';
+import { insertUserName } from '~/utils/name';
 import Conversation from './Conversation';
 import { formatJSON } from '~/utils/json';
-import { useLocalize } from '~/hooks';
 
 type Field = { label: TranslationKeys; value: ReactNode };
 type ToolFor = (name: string) => Pick<RecordPresentation, 'title' | 'caption'>;
@@ -116,7 +118,7 @@ function RecordContent({
     return <p className="text-text-secondary text-sm">{localize('com_ui_trace_content_hidden')}</p>;
   }
   if (!data.input && !data.output && !data.metadata) {
-    return <p className="text-text-secondary text-sm">{localize('com_ui_trace_content_empty')}</p>;
+    return <EmptyState icon={MessageSquare} title={localize('com_ui_trace_content_empty')} />;
   }
   const readable = data.prompt != null || data.reply != null;
   return (
@@ -179,7 +181,9 @@ function toContent(value?: string, previewed = false): TTraceContent | undefined
 /** The saved agent a record ran: who it is, its id to copy, and a chat with it one click away. */
 function AgentCard({ agent, agentId }: { agent: RecordPresentation['agent']; agentId: string }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
   const [copied, setCopied] = useState(false);
+  const description = insertUserName(agent?.description ?? '', user?.name);
   const copyId = () => {
     copy(agentId);
     setCopied(true);
@@ -187,9 +191,7 @@ function AgentCard({ agent, agentId }: { agent: RecordPresentation['agent']; age
   };
   return (
     <section className="flex flex-col gap-3">
-      {agent?.description != null && agent.description !== '' && (
-        <p className="text-text-secondary text-sm">{agent.description}</p>
-      )}
+      {description !== '' && <p className="text-text-secondary text-sm">{description}</p>}
       {agent == null && (
         <p className="text-text-secondary text-sm">{localize('com_ui_trace_agent_unavailable')}</p>
       )}
@@ -203,11 +205,7 @@ function AgentCard({ agent, agentId }: { agent: RecordPresentation['agent']; age
           onClick={copyId}
           aria-label={localize(copied ? 'com_ui_copied' : 'com_ui_trace_copy_agent_id')}
         >
-          {copied ? (
-            <Check className="size-4" aria-hidden="true" />
-          ) : (
-            <Copy className="size-4" aria-hidden="true" />
-          )}
+          <MorphIcon icon={copied ? Check : Copy} className="size-4" />
         </Button>
       </div>
       {agent != null && (

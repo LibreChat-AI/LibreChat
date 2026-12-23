@@ -15,6 +15,7 @@ const {
   persistMCPAuthorizationFenceRetry,
 } = require('~/server/services/MCPAuthorizationFenceRetry');
 const {
+  recordItemUsage,
   findPluginAuthsByKeys,
   findToken,
   createToken,
@@ -25,6 +26,8 @@ const { getLogStores } = require('~/cache');
 
 module.exports = createMCPAppsController({
   logger,
+  recordItemUsage,
+  usageKey: process.env.CREDS_KEY,
   sandboxPath: path.resolve(__dirname, '../../../client/public/mcp-sandbox.html'),
   sandboxFrameAncestors: process.env.MCP_SANDBOX_FRAME_ANCESTORS,
   readSandboxFile: fs.readFileSync,

@@ -4,6 +4,7 @@ import {
   scheduleMCPErrorOutcomes,
   scheduleMCPCardOutcomes,
   scheduleMCPRecoveryOutcomes,
+  scheduleMCPStatusLabel,
   scheduleMCPNeedsAgentRecovery,
   scheduleDisabledMCPLabel,
 } from '../errors';
@@ -87,7 +88,7 @@ it('preserves the permanent unattended-auth failure across API errors and saved 
     response: { status: 400, data: { code: 'mcp_configuration_missing', mcp: outcomes } },
   });
   expect(scheduleMCPErrorMessage(error, (key) => key)).toBe(
-    'Company Graph: com_ui_schedule_mcp_unattended_auth',
+    'Company Graph: com_ui_schedule_mcp_background_sign_in',
   );
   expect(scheduleMCPErrorOutcomes(error)).toEqual(outcomes);
   expect(
@@ -118,6 +119,13 @@ it('explains transient MCP infrastructure failures without server outcomes', () 
     response: { status: 503, data: { code: 'mcp_unavailable' } },
   });
   expect(scheduleMCPErrorMessage(error, (key) => key)).toBe('com_ui_schedule_mcp_unavailable');
+});
+
+it('says where to sign in when a run started by hand needs it', () => {
+  const error = Object.assign(new Error('Run skipped'), {
+    response: { status: 409, data: { skipped: 'sign_in_required' } },
+  });
+  expect(scheduleMCPErrorMessage(error, (key) => key)).toBe('com_ui_schedule_sign_in_required');
 });
 
 it('explains administrator-revoked MCP permission', () => {
@@ -173,4 +181,103 @@ it('does not offer agent reconnection for permission-only recovery', () => {
   expect(scheduleMCPNeedsAgentRecovery([{ server: 'Notion', status: 'mcp_reauth_required' }])).toBe(
     true,
   );
+});
+
+it('sends the owner to the authorization dialog, not the agent, for a missing or stale grant', () => {
+  for (const reason of [
+    'consent_missing',
+    'consent_expired',
+    'consent_revoked',
+    'binding_mismatch',
+  ] as const) {
+    const outcome = { server: 'warehouse', status: 'mcp_reauth_required' as const, reason };
+    const error = Object.assign(new Error('refused'), { response: { data: { mcp: [outcome] } } });
+    expect(scheduleMCPErrorMessage(error, (key) => key)).toBe(
+      'warehouse: com_ui_schedule_mcp_authorization',
+    );
+    expect(scheduleMCPNeedsAgentRecovery([outcome])).toBe(false);
+  }
+  const reconnect = {
+    server: 'warehouse',
+    status: 'mcp_reauth_required' as const,
+    reason: 'credential_rejected' as const,
+  };
+  const error = Object.assign(new Error('refused'), { response: { data: { mcp: [reconnect] } } });
+  expect(scheduleMCPErrorMessage(error, (key) => key)).toBe(
+    'warehouse: com_ui_schedule_mcp_reauth',
+  );
+  expect(scheduleMCPNeedsAgentRecovery([reconnect])).toBe(true);
+  expect(
+    scheduleMCPNeedsAgentRecovery([{ server: 'warehouse', status: 'mcp_reauth_required' }]),
+  ).toBe(true);
+});
+
+it('shows what the last run of a schedule that is on went without, and nothing else', () => {
+  const lastRun = {
+    status: 'success' as const,
+    firedAt: '2026-09-09T12:00:00.000Z',
+    mcp: [
+      { server: 'Notion', status: 'mcp_reauth_required' as const, skipped: true as const },
+      { server: 'Linear', status: 'ready' as const },
+    ],
+  };
+  expect(scheduleMCPRecoveryOutcomes({ enabled: true, lastRun })).toEqual([
+    { server: 'Notion', status: 'mcp_reauth_required', skipped: true },
+  ]);
+  // A server that was ready is nothing to tell the owner about, and neither is a failure
+  // a schedule that is still on has moved past.
+  expect(
+    scheduleMCPRecoveryOutcomes({
+      enabled: true,
+      lastRun: { ...lastRun, mcp: [{ server: 'Notion', status: 'mcp_reauth_required' as const }] },
+    }),
+  ).toEqual([]);
+  expect(scheduleMCPRecoveryOutcomes({ enabled: true })).toEqual([]);
+});
+
+it('says why a run went without a server, without telling the owner to enable anything', () => {
+  for (const [status, key] of [
+    ['mcp_reauth_required', 'com_ui_schedule_mcp_skipped_reauth'],
+    ['mcp_configuration_missing', 'com_ui_schedule_mcp_skipped_configuration'],
+    ['mcp_permission_denied', 'com_ui_schedule_mcp_skipped_permission'],
+    ['mcp_unavailable', 'com_ui_schedule_mcp_skipped_unavailable'],
+  ] as const) {
+    expect(scheduleMCPStatusLabel({ server: 'Notion', status, skipped: true })).toBe(key);
+    expect(scheduleMCPStatusLabel({ server: 'Notion', status })).not.toBe(key);
+  }
+});
+
+it('keeps the specific way out for a server a run went without', () => {
+  const unauthorized = {
+    server: 'Notion',
+    status: 'mcp_reauth_required' as const,
+    reason: 'consent_revoked' as const,
+    recovery: 'authorize' as const,
+    skipped: true as const,
+  };
+  // Reconnecting the server would not renew the schedule's grant.
+  expect(scheduleMCPStatusLabel(unauthorized)).toBe('com_ui_schedule_mcp_authorization');
+  expect(scheduleMCPNeedsAgentRecovery([unauthorized])).toBe(false);
+
+  const unattended = {
+    server: 'Vault',
+    status: 'mcp_configuration_missing' as const,
+    reason: 'provider_missing' as const,
+    skipped: true as const,
+  };
+  expect(scheduleMCPStatusLabel(unattended)).toBe('com_ui_schedule_mcp_background_sign_in');
+  // A server that takes the user's token as its bearer is refused with or without a sign-in.
+  expect(scheduleMCPStatusLabel({ ...unattended, recovery: 'configure' })).toBe(
+    'com_ui_schedule_mcp_unattended_auth',
+  );
+  expect(scheduleMCPNeedsAgentRecovery([unattended])).toBe(false);
+
+  // A plain sign-in is the owner's to fix from the agent.
+  const signedOut = {
+    server: 'Linear',
+    status: 'mcp_reauth_required' as const,
+    skipped: true as const,
+  };
+  expect(scheduleMCPStatusLabel(signedOut)).toBe('com_ui_schedule_mcp_skipped_reauth');
+  expect(scheduleMCPNeedsAgentRecovery([signedOut])).toBe(true);
 });

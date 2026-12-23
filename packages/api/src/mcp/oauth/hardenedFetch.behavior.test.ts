@@ -1,4 +1,6 @@
+import dns from 'node:dns';
 import http from 'node:http';
+import { connect } from 'node:net';
 import type { AddressInfo, Socket } from 'node:net';
 import { createHardenedOAuthFetch, resetHardenedOAuthFetchDispatchers } from './hardenedFetch';
 
@@ -96,8 +98,17 @@ describe('createHardenedOAuthFetch request policy', () => {
     }
   });
 
-  it('allows explicitly trusted local OAuth endpoints', async () => {
+  it('blocks private hosts that only match the domain allowlist', async () => {
     const oauthFetch = createHardenedOAuthFetch({ allowedDomains: ['localhost'] });
+    await expect(oauthFetch(`http://localhost:${server.port}/token`)).rejects.toThrow();
+    expect(server.requestCount()).toBe(0);
+  });
+
+  it('allows local OAuth endpoints with an explicit address and domain rule', async () => {
+    const oauthFetch = createHardenedOAuthFetch({
+      allowedDomains: ['localhost'],
+      allowedAddresses: [`localhost:${server.port}`],
+    });
 
     const response = await oauthFetch(`http://localhost:${server.port}/token`, {
       signal: AbortSignal.timeout(1000),
@@ -117,10 +128,14 @@ describe('createHardenedOAuthFetch request policy', () => {
       });
       try {
         await expect(
-          createHardenedOAuthFetch({ allowedDomains: ['localhost'] })(
-            `http://localhost:${redirector.port}/token`,
-            { method: 'POST', body: 'grant_type=refresh_token', redirect: 'follow' },
-          ),
+          createHardenedOAuthFetch({
+            allowedDomains: ['localhost'],
+            allowedAddresses: [`localhost:${redirector.port}`],
+          })(`http://localhost:${redirector.port}/token`, {
+            method: 'POST',
+            body: 'grant_type=refresh_token',
+            redirect: 'follow',
+          }),
         ).rejects.toThrow();
         expect(redirector.requestCount()).toBe(1);
         expect(target.requestCount()).toBe(0);
@@ -144,5 +159,87 @@ describe('createHardenedOAuthFetch request policy', () => {
     ).rejects.toThrow();
 
     expect(server.requestCount()).toBe(0);
+  });
+});
+
+describe('createHardenedOAuthFetch behind an outbound proxy', () => {
+  type LookupCallback = (error: Error | null, addresses: dns.LookupAddress[]) => void;
+  const proxyKeys = ['PROXY', 'proxy', 'NO_PROXY', 'no_proxy'] as const;
+  const environment = { ...process.env };
+  const asked = jest.fn();
+  let proxy: http.Server;
+  let target: TestServer;
+
+  beforeEach(async () => {
+    asked.mockClear();
+    target = await createLocalServer('127.0.0.1');
+    proxy = http.createServer();
+    proxy.on('connect', (request, client: Socket) => {
+      asked(request.url);
+      const upstream = connect(target.port, '127.0.0.1', () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        client.pipe(upstream).pipe(client);
+      });
+      upstream.on('error', () => client.destroy());
+      client.on('error', () => upstream.destroy());
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    for (const key of proxyKeys) delete process.env[key];
+    process.env.PROXY = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+    const lookup = jest.spyOn(dns, 'lookup') as unknown as jest.Mock;
+    lookup.mockImplementation((host: string, _options: object, callback: LookupCallback) => {
+      if (host === 'proxy-only.example.com') {
+        const error = Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), {
+          code: 'ENOTFOUND',
+        });
+        process.nextTick(callback, error, []);
+        return;
+      }
+      const address = host === 'auth.example.com' ? '8.8.8.8' : '10.1.2.3';
+      process.nextTick(callback, null, [{ address, family: 4 }]);
+    });
+  });
+
+  afterEach(async () => {
+    resetHardenedOAuthFetchDispatchers();
+    jest.restoreAllMocks();
+    for (const key of proxyKeys) {
+      if (environment[key] == null) delete process.env[key];
+      else process.env[key] = environment[key];
+    }
+    await target.close();
+    await new Promise((resolve) => proxy.close(resolve));
+  });
+
+  it('gives the proxy the checked address of the endpoint', async () => {
+    const response = await createHardenedOAuthFetch()('http://auth.example.com/token');
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(asked.mock.calls).toEqual([['8.8.8.8:80']]);
+  });
+
+  it.each(['internal.example.com', 'proxy-only.example.com'])(
+    'does not ask the proxy for %s, which has no public address here',
+    async (host) => {
+      await expect(createHardenedOAuthFetch()(`http://${host}/token`)).rejects.toThrow();
+      expect(asked).not.toHaveBeenCalled();
+    },
+  );
+
+  it('gives the proxy the name of a host that the operator lists', async () => {
+    const oauthFetch = createHardenedOAuthFetch({
+      allowedAddresses: ['proxy-only.example.com:80'],
+    });
+    const response = await oauthFetch('http://proxy-only.example.com/token');
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(asked.mock.calls).toEqual([['proxy-only.example.com:80']]);
+  });
+
+  it('connects directly to a host that NO_PROXY covers', async () => {
+    process.env.NO_PROXY = '127.0.0.1';
+    const response = await createHardenedOAuthFetch({
+      allowedAddresses: [`127.0.0.1:${target.port}`],
+    })(`http://127.0.0.1:${target.port}/token`);
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(asked).not.toHaveBeenCalled();
   });
 });

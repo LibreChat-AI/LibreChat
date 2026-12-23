@@ -149,6 +149,10 @@ export type ConfigIssueParams = {
   multipleOf?: number;
   /** `custom`: the stable reason a refinement names (`missing_port`), never its message. */
   reason?: string;
+  /** `custom` with `reason` `env_destination_not_allowed`: the variable's name, never its value. */
+  variable?: string;
+  /** `custom` with `reason` `private_address`: the `host:port` an operator would exempt. */
+  address?: string;
 };
 
 /** One validation issue as the admin API returns it: a location, a stable code, safe params. */
@@ -198,6 +202,7 @@ export type AdminConfigErrorCode =
   | 'PROCESS_MCP_CONFIG'
   | 'PROCESS_MCP_SERVER_OVERRIDE'
   | 'LANGFUSE_HEADERS_CONFIG'
+  | 'SPEECH_HEADERS_CONFIG'
   | 'SECRET_PATH'
   | 'UNKNOWN_SECTION'
   | 'CONFIG_UNSAFE_KEY'
@@ -536,12 +541,14 @@ export type AdminConfigChangeErrorResponse = {
  *   list, a group, or a path inside one), where the deployment does not resolve them
  *   (`CONFIG_REDERIVE_ENDPOINTS` off): `resolved` shows them merged, while the Azure clients read
  *   the groups librechat.yaml resolves to.
- * - `azure_unserved`: an Azure model list, or `assistants`, the merged groups do not serve.
+ * - `azure_unserved`: an Azure model list the merged groups do not serve.
  * - `secret_rebinding`: a credential the merge drops, or (`destination_restored`) a destination
  *   it sets back, because the credential would be sent somewhere it was not entered for
  *   (`secretRebinding`).
  * - `env_reference_not_allowed`: a `${NAME}` reference outside the env allowlist (`envAllowlist`),
  *   which resolves to nothing.
+ * - `env_destination_not_allowed`: a `${NAME}` reference whose entry is not used, because
+ *   librechat.yaml does not pair the name with the address the entry sends it to.
  * - `invalid_theme`: an `interface.theme` the client would reject; `librechat.yaml`'s applies.
  * - `tenant_hidden`: a custom endpoint `librechat.yaml` scopes to another tenant, or a model
  *   spec that uses one.
@@ -564,6 +571,7 @@ export type AdminConfigLayerIgnoreReason =
   | 'secret_rebinding'
   | 'destination_restored'
   | 'env_reference_not_allowed'
+  | 'env_destination_not_allowed'
   | 'invalid_theme'
   | 'tenant_hidden'
   | 'derived_path';
@@ -637,14 +645,17 @@ export type AdminEffectiveConfigResponse = {
  * - `not_listed`: `ENDPOINTS` names the endpoints to serve, without this one;
  * - `missing_credentials`: no credential for a built-in endpoint in the environment (`envVars`);
  * - `missing_api_key`, `missing_base_url`, `missing_models`: a custom endpoint without an
- *   `apiKey` (or one the merge dropped), a `baseURL`, or `models.default` or `models.fetch`.
+ *   `apiKey` (or one the merge dropped), a `baseURL`, or `models.default` or `models.fetch`;
+ * - `private_address`: a stored address that is private, which `endpoints.allowedAddresses` in
+ *   librechat.yaml does not exempt.
  */
 export type AdminCatalogEndpointReason =
   | 'not_listed'
   | 'missing_credentials'
   | 'missing_api_key'
   | 'missing_base_url'
-  | 'missing_models';
+  | 'missing_models'
+  | 'private_address';
 
 export type AdminCatalogEndpoint = {
   /** Whether the scope's users are served the endpoint (`GET /api/endpoints` lists it). */
@@ -846,16 +857,13 @@ export type AdminConfigEnvStatusResponse = {
  *   `apiKeyPreview`, matched across writes by `group` (omit it to keep it), left out of reads
  *   and decrypted for the Azure clients, which use it where the merge resolves a profile's
  *   `groups` (`endpointRederive`, `CONFIG_REDERIVE_ENDPOINTS=true`): as AppService resolves
- *   librechat.yaml's, into the `groupMap`, `modelGroupMap`, model list and assistant models the
+ *   librechat.yaml's, into the `groupMap`, `modelGroupMap` and model list the
  *   clients read. Without it, a profile's `groups` and a tombstone of them are stored but inert.
  *   A profile's `groups` merge by `group` over the groups below (`azureGroupMergeKey`), and a
  *   tombstone of `groups` removes everything they resolve to; groups that do not resolve (a
  *   duplicate group or model, a model without a deployment or version) stay unread, with a
  *   warning. The merged model lists name only models a merged group serves:
- *   a `modelNames`, `assistantModels` or `assistantGroups` an override writes directly is
- *   narrowed to them, with a warning. When none of the models the merge leaves supports
- *   assistants, `assistants` is off for that profile, with a warning, rather than on without a
- *   model (librechat.yaml refuses that combination at startup). An override that writes
+ *   override `modelNames` is narrowed to them, with a warning. An override that writes
  *   `endpoints.azureOpenAI.groupMap.<group>.apiKey` directly (a record secret,
  *   `rules.recordSecretFields`) gets the same treatment: encrypted with `apiKeyPreview`, kept
  *   when a write of its group omits it, left out of every read (GET `/base` included, where a
@@ -915,7 +923,8 @@ export type AdminConfigEnvStatusResponse = {
  *   A secret the layer writes counts as entered, a `${VAR}` reference included: restating the
  *   reference librechat.yaml uses beside a new destination keeps it, so for allowlisted names
  *   (`envAllowlist`) the rule stops a destination change that leaves the reference out, not one
- *   that restates it. Header maps are not covered.
+ *   that restates it. Inherited `headers` of a custom endpoint and `additionalHeaders` of an Azure
+ *   group are dropped the same way; other header maps are not covered.
  * - `resolvedApi`: `GET /resolved/:principalType/:principalId` returns what a profile resolves to
  *   over librechat.yaml and the Base document (`AdminResolvedConfigResponse`), and
  *   `GET /effective?userId=` what one user resolves to over every profile that applies to them
@@ -943,13 +952,16 @@ export type AdminConfigEnvStatusResponse = {
  *   write. It is for an admin without a tenant who holds broad `manage:configs` (otherwise 403
  *   `FORBIDDEN`), since it reaches every tenant. The answering instance drops its cached
  *   librechat.yaml, every merged config and its MCP config-source servers, then loads the file
- *   again before it answers. When the file loaded, it tells every other instance (with Redis) to
- *   do the same; each of them loads the file on its next read, keeping its last good config if
- *   that fails. It answers 200 `{ success: true, broadcast }` (`AdminConfigReloadResponse`), with
- *   `broadcast: false` when there is no Redis to publish on. When the loader refuses the file it
- *   answers 422 `CONFIG_RELOAD_INVALID` with `issues` by location, keeps the last good config and
- *   broadcasts nothing; a failed clear, or a failure to build the config from a file that loaded,
- *   answers 500 `CONFIG_RELOAD_FAILED`; a failed publish after this instance reloaded answers 503
+ *   again before it answers. When the file loaded, it applies the file's `interface` permissions
+ *   to the base roles as startup does (types the file sets explicitly are written, other stored
+ *   values are kept) and tells every other instance (with Redis) to reload; each of them loads the
+ *   file on its next read, keeping its last good config if that fails. It answers 200
+ *   `{ success: true, broadcast }` (`AdminConfigReloadResponse`), with `broadcast: false` when
+ *   there is no Redis to publish on. When the loader refuses the file it answers 422
+ *   `CONFIG_RELOAD_INVALID` with `issues` by location, keeps the last good config and broadcasts
+ *   nothing; a failed clear, a failure to build the config from a file that loaded, or a failure to
+ *   apply its permissions answers 500 `CONFIG_RELOAD_FAILED`; a failed publish after this instance
+ *   reloaded answers 503
  *   `CONFIG_RELOAD_BROADCAST_FAILED` (`AdminConfigReloadErrorResponse`). An instance that misses
  *   the broadcast (the publish failed, or its subscription was down) keeps its old
  *   librechat.yaml, which never expires, until a later reload or config write reaches it or it
@@ -981,7 +993,13 @@ export type AdminConfigEnvStatusResponse = {
  *   accepted options, numeric bounds with `inclusive`, `exact` and `type`, the failed string
  *   check, the multiple, or a refinement's stable `reason`; never a submitted value or a
  *   message. Each refused `allowedAddresses` entry is one `custom` issue with `reason` `empty`,
- *   `format`, `missing_port` or `public_ip`.
+ *   `format`, `missing_port` or `public_ip`. A model endpoint address (a custom endpoint's or
+ *   Azure group's, or one in `summarization.parameters`) that is private as written is one with
+ *   `reason` `private_address` and the `host:port` in `address`, unless librechat.yaml gives that
+ *   entry the same address or lists it in `endpoints.allowedAddresses`. Names are not resolved:
+ *   one that only turns out to be private is refused when it is used, not here. For the
+ *   address of a code environment librechat.yaml must have a code environment with that address,
+ *   or the issue's `reason` is `unlisted_code_environment`.
  * - `adminTermsExempt`: the admin config API (`/api/admin/config`, its reads and writes and
  *   `POST /reload`) stays open to an admin who has not accepted the terms of service
  *   (`interface.termsOfService.modalAcceptance`), so they can turn the setting off. Every other
@@ -1068,8 +1086,7 @@ export type AdminConfigEnvStatusResponse = {
  *   `endpoints.anthropic.vertex` derives the Vertex AI setup and the Anthropic models it serves,
  *   as librechat.yaml's does at startup: `enabled: false` turns Vertex AI off for the profile and
  *   serves the YAML-shaped `endpoints.anthropic.models`, and models a profile sets in
- *   `endpoints.anthropic.models` stay over Vertex's. A profile that turns Azure `assistants` on
- *   or off, or tombstones the Azure endpoint, gets the Azure Assistants endpoint derived again.
+ *   `endpoints.anthropic.models` stay over Vertex's.
  *   Off, those overrides are stored but inert, and checked on write all the same. Whether on or
  *   off, `vertex.serviceKeyFile` and `vertex.region` stay librechat.yaml's
  *   (`rules.baseOnlyPaths`): the merge ignores them wherever stored, and a change batch skips and
@@ -1115,7 +1132,8 @@ export type AdminConfigFeatureFlag =
   | 'azureGroupMergeKey'
   | 'customParamsExpansion'
   | 'specInterfaceRederive'
-  | 'endpointRederive';
+  | 'endpointRederive'
+  | 'agentCategories';
 
 export type AdminConfigFeatures = Record<AdminConfigFeatureFlag, boolean>;
 
@@ -1256,6 +1274,7 @@ export const AUDIT_CATEGORIES = [
   'acl',
   'credential',
   'audit',
+  'marketplace',
 ] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
 
@@ -1304,6 +1323,8 @@ export const AUDIT_ACTIONS = [
   'acl.granted',
   'acl.revoked',
   'acl.public_changed',
+  /** A chat project deleted with its grants; target `{ type: 'project', id }`. */
+  'project.deleted',
   'mcp_server.created',
   'mcp_server.updated',
   'mcp_server.deleted',
@@ -1314,6 +1335,63 @@ export const AUDIT_ACTIONS = [
   'skill_credential.deleted',
   'passkey.registered',
   'passkey.removed',
+  /**
+   * Admin action on a dead agent trigger delivery; target `{ type: 'dead_letter', id }`.
+   * Written `pending` before the action and again with its outcome.
+   */
+  'dead_letter.requeued',
+  'dead_letter.dismissed',
+  /**
+   * Admin action on an install of the agent events GitHub App bound to the tenant; target
+   * `{ type: 'event_connection', id, name }`. Written `pending` before the action and again
+   * with its outcome.
+   */
+  'event_connection.bound',
+  'event_connection.suspended',
+  'event_connection.resumed',
+  'event_connection.removed',
+  /**
+   * A webhook source added to the tenant, its secret rotated or its older secret retired, or
+   * the source removed; target `{ type: 'event_connection', id, name }`. No entry holds a
+   * secret. Written `pending` before the action and again with its outcome.
+   */
+  'event_source.created',
+  'event_source.rotated',
+  'event_source.retired',
+  'event_source.removed',
+  /**
+   * Marketplace v2 publishing and moderation; target `{ type: 'listing', id, name }`. A
+   * moderator approving their own listing records `self_approve`, never `approve`.
+   */
+  'marketplace.publish',
+  'marketplace.approve',
+  'marketplace.self_approve',
+  'marketplace.reject',
+  'marketplace.unlist',
+  'marketplace.relist',
+  'marketplace.restore',
+  'marketplace.dismiss',
+  'marketplace.takedown',
+  'marketplace.promote',
+  'marketplace.demote',
+  'marketplace.report',
+  /**
+   * The public link of an artifact, which opens it to people without an account; target
+   * `{ type: 'artifact', id }`. No entry holds the address. All but `withdrawn` are written
+   * `pending` before the action and again with its outcome.
+   */
+  'artifact_link.created',
+  'artifact_link.updated',
+  'artifact_link.replaced',
+  'artifact_link.withdrawn',
+  /**
+   * A person's decision on a tool call that waited for approval, when `audit.toolDecisions` is on;
+   * target `{ type: 'tool_call', id, name }`. No entry holds arguments, results or written text.
+   */
+  'tool_call.approved',
+  'tool_call.rejected',
+  'tool_call.edited',
+  'tool_call.responded',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1349,6 +1427,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'acl.granted': 'acl',
   'acl.revoked': 'acl',
   'acl.public_changed': 'acl',
+  'project.deleted': 'acl',
   'mcp_server.created': 'mcp',
   'mcp_server.updated': 'mcp',
   'mcp_server.deleted': 'mcp',
@@ -1359,6 +1438,36 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'skill_credential.deleted': 'credential',
   'passkey.registered': 'auth',
   'passkey.removed': 'auth',
+  'dead_letter.requeued': 'agent_run',
+  'dead_letter.dismissed': 'agent_run',
+  'event_connection.bound': 'credential',
+  'event_connection.suspended': 'credential',
+  'event_connection.resumed': 'credential',
+  'event_connection.removed': 'credential',
+  'event_source.created': 'credential',
+  'event_source.rotated': 'credential',
+  'event_source.retired': 'credential',
+  'event_source.removed': 'credential',
+  'marketplace.publish': 'marketplace',
+  'marketplace.approve': 'marketplace',
+  'marketplace.self_approve': 'marketplace',
+  'marketplace.reject': 'marketplace',
+  'marketplace.unlist': 'marketplace',
+  'marketplace.relist': 'marketplace',
+  'marketplace.restore': 'marketplace',
+  'marketplace.dismiss': 'marketplace',
+  'marketplace.takedown': 'marketplace',
+  'marketplace.promote': 'marketplace',
+  'marketplace.demote': 'marketplace',
+  'marketplace.report': 'marketplace',
+  'artifact_link.created': 'acl',
+  'artifact_link.updated': 'acl',
+  'artifact_link.replaced': 'acl',
+  'artifact_link.withdrawn': 'acl',
+  'tool_call.approved': 'approval',
+  'tool_call.rejected': 'approval',
+  'tool_call.edited': 'approval',
+  'tool_call.responded': 'approval',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

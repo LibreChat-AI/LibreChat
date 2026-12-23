@@ -21,9 +21,9 @@ import { useMediaQuery, useLocalize } from '~/hooks';
 import { DataTableSearch } from './DataTableSearch';
 import useRemScale from '~/hooks/useRemScale';
 import { MorphIcon } from '../MorphIcon';
+import EmptyState from '../EmptyState';
 import { cn, logger } from '~/utils';
 import { Button } from '../Button';
-import { Label } from '../Label';
 import { Spinner } from '~/svgs';
 
 const MAX_AUTO_FILL_ATTEMPTS = 3;
@@ -611,7 +611,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
       )}
       <div
         ref={tableContainerRef}
-        className="relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain will-change-scroll"
+        className="relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain"
         style={
           {
             /** Inherited by memoized cells and skeletons so one scaled breakpoint
@@ -764,21 +764,11 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
         </Table>
 
         {!isLoading && !showSkeletons && rows.length === 0 && (
-          <div
-            className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12"
-            role="status"
-            aria-live="polite"
-          >
-            <span className="bg-surface-tertiary text-text-tertiary flex size-11 items-center justify-center rounded-full">
-              {searchTerm ? (
-                <SearchX className="size-5" aria-hidden="true" />
-              ) : (
-                <Inbox className="size-5" aria-hidden="true" />
-              )}
-            </span>
-            <Label className="text-text-secondary text-center text-sm">
-              {searchTerm ? localize('com_ui_no_search_results') : localize('com_ui_no_data')}
-            </Label>
+          <div className="flex flex-1 flex-col" role="status" aria-live="polite">
+            <EmptyState
+              icon={searchTerm ? SearchX : Inbox}
+              title={searchTerm ? localize('com_ui_no_search_results') : localize('com_ui_no_data')}
+            />
           </div>
         )}
       </div>

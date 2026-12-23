@@ -1,0 +1,56 @@
+name: Chat Workbench
+
+on:
+  pull_request:
+    paths:
+      - 'packages/chat/**'
+      - 'packages/client/**'
+      - 'packages/data-provider/**'
+      - 'client/src/locales/en/**'
+      - 'scripts/css-chat.mts'
+      - 'package-lock.json'
+      - '.github/workflows/chat-workbench.yml'
+      - '!**.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:data-provider && npm run build:client-package
+      - run: npx playwright install --with-deps chromium
+      - name: Test the deadlines and the comparison
+        working-directory: packages/chat
+        run: npm run measure:test
+      # Reports what moved. It fails on a view that could not be drawn or on saved rows drawn
+      # again while a reply streams, never on a time.
+      - name: Measure every view
+        working-directory: packages/chat
+        run: |
+          set -o pipefail
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          npm run -s measure -- --compare | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: chat-workbench
+          path: packages/chat/workbench/.cache/runs/latest
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14

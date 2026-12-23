@@ -10,11 +10,8 @@ const mockCheckBan = jest.fn();
 const mockGenerateToken = jest.fn();
 const mockLogger = { info: jest.fn(), error: jest.fn() };
 
-jest.mock('librechat-data-provider', () => ({
-  CacheKeys: { ADMIN_OAUTH_EXCHANGE: 'admin-oauth-exchange' },
-}));
-
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
   DEFAULT_SESSION_EXPIRY: 60000,
 }));
@@ -24,6 +21,8 @@ jest.mock('@librechat/api', () => ({
   getAdminPanelUrl: (...args) => mockGetAdminPanelUrl(...args),
   isAdminPanelRedirect: (...args) => mockIsAdminPanelRedirect(...args),
   generateAdminExchangeCode: (...args) => mockGenerateAdminExchangeCode(...args),
+  getSessionExpiry: (...args) => jest.requireActual('@librechat/api').getSessionExpiry(...args),
+  passSignInBanCheck: (...args) => jest.requireActual('@librechat/api').passSignInBanCheck(...args),
 }));
 
 jest.mock('~/server/services/PermissionService', () => ({
@@ -127,6 +126,30 @@ describe('createOAuthHandler', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it('redirects to the login error page when the ban check cannot complete', async () => {
+    mockCheckBan.mockImplementation((req, res, next) => next(new Error('store unavailable')));
+    const handler = createOAuthHandler('http://admin.example.com/auth/openid/callback');
+    const res = buildRes();
+    const next = jest.fn();
+
+    await handler(buildReq(), res, next);
+
+    expect(res.redirect).toHaveBeenCalledWith(
+      'http://localhost:3080/login?redirect=false&error=auth_failed',
+    );
+    expect(mockGenerateToken).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('reads a SESSION_EXPIRY expression for the admin token', async () => {
+    process.env.SESSION_EXPIRY = '1000 * 60 * 5';
+    const handler = createOAuthHandler('http://admin.example.com/auth/openid/callback');
+
+    await handler(buildReq(), buildRes(), jest.fn());
+
+    expect(mockGenerateToken).toHaveBeenCalledWith(expect.any(Object), 300000);
+  });
+
   it('includes refresh token in admin exchange when OPENID_REUSE_TOKENS is enabled', async () => {
     process.env.OPENID_REUSE_TOKENS = 'true';
     const handler = createOAuthHandler('http://admin.example.com/auth/openid/callback');
@@ -163,10 +186,10 @@ describe('createOAuthHandler', () => {
 
     await handler(req, res, next);
 
+    /** A sign-in replaces no refresh token; naming its own would let the first refresh rejoin it. */
     expect(mockSendOpenIDAuthResponse).toHaveBeenCalledWith({
       tokenset: req.user.tokenset,
       user: req.user,
-      existingRefreshToken: 'openid-refresh-token',
       openidSubject: undefined,
       openidIssuer: undefined,
       discardSessionTokens: true,

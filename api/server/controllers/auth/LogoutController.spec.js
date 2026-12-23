@@ -7,6 +7,7 @@ const mockGetOpenIdConfig = jest.fn();
 const mockClearCloudFrontCookies = jest.fn();
 const mockDeleteAllRefreshTokenBridges = jest.fn();
 const mockRevokeOpenIDRefreshTokenChain = jest.fn();
+const mockSignOut = jest.fn();
 
 jest.mock('cookie');
 jest.mock('@librechat/api', () => ({
@@ -27,6 +28,9 @@ jest.mock('~/server/services/RefreshTokenBridge', () => ({
 }));
 jest.mock('~/server/services/OpenIDRefreshRecovery', () => ({
   revokeOpenIDRefreshTokenChain: (...args) => mockRevokeOpenIDRefreshTokenChain(...args),
+}));
+jest.mock('~/server/services/BackgroundSignIn', () => ({
+  signOut: (...args) => mockSignOut(...args),
 }));
 jest.mock('~/strategies', () => ({ getOpenIdConfig: () => mockGetOpenIdConfig() }));
 
@@ -71,6 +75,7 @@ beforeEach(() => {
   };
   cookies.parse.mockReturnValue({ refreshToken: 'cookie-rt' });
   mockLogoutUser.mockResolvedValue({ status: 200, message: 'Logout successful' });
+  mockSignOut.mockImplementation((_user, endSession) => endSession());
   mockDeleteAllRefreshTokenBridges.mockResolvedValue({ acknowledged: true, deletedCount: 1 });
   mockRevokeOpenIDRefreshTokenChain.mockResolvedValue(['cookie-rt', 'srt']);
   mockIsEnabled.mockReturnValue(true);
@@ -86,6 +91,29 @@ afterAll(() => {
 });
 
 describe('LogoutController', () => {
+  it('ends the session inside the sign-out that also removes the stored sign-in', async () => {
+    const res = buildRes();
+    await logoutController(buildReq(), res);
+    expect(mockSignOut).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'user1' }),
+      expect.any(Function),
+    );
+    expect(mockLogoutUser).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    mockClearCloudFrontCookies.mockClear();
+    mockSignOut.mockImplementationOnce(async (_user, endSession) => {
+      await endSession();
+      throw new Error('store unavailable');
+    });
+    const failed = buildRes();
+    await logoutController(buildReq(), failed);
+    expect(failed.status).toHaveBeenCalledWith(500);
+    for (const name of ['refreshToken', 'openid_access_token', 'openid_id_token', 'session_hint'])
+      expect(failed.clearCookie).toHaveBeenCalledWith(name);
+    expect(mockClearCloudFrontCookies).toHaveBeenCalledTimes(1);
+  });
+
   describe('id_token_hint from session', () => {
     it('sets id_token_hint when session has idToken', async () => {
       const req = buildReq();
@@ -253,7 +281,7 @@ describe('LogoutController', () => {
   });
 
   describe('error handling', () => {
-    it('returns 500 on logoutUser error', async () => {
+    it('returns 500 with a fixed message on logoutUser error', async () => {
       mockLogoutUser.mockRejectedValue(new Error('session error'));
       const req = buildReq();
       const res = buildRes();
@@ -261,7 +289,7 @@ describe('LogoutController', () => {
       await logoutController(req, res);
 
       expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({ message: 'session error' });
+      expect(res.json).toHaveBeenCalledWith({ message: 'Logout failed' });
     });
   });
 
@@ -334,6 +362,7 @@ describe('LogoutController', () => {
       expect(mockLogoutUser).not.toHaveBeenCalled();
       expect(req.session.openidTokens).toBeDefined();
       expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Logout failed' });
     });
 
     it('fails closed before deleting auth state when the refresh-flight fence fails', async () => {
@@ -347,6 +376,7 @@ describe('LogoutController', () => {
       expect(mockLogoutUser).not.toHaveBeenCalled();
       expect(req.session.openidTokens).toBeDefined();
       expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Logout failed' });
     });
   });
 

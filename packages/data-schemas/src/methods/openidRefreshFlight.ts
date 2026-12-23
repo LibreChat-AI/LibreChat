@@ -101,6 +101,24 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             { status: 'failed' },
             { expiresAt: { $lte: now } },
             { status: 'pending', lockExpiresAt: { $lte: now } },
+            /**
+             * Delivery claims keep a completed record alive past the life of its result, and no
+             * caller may reuse a spent result, so it would otherwise block the next flight. It
+             * stays while a response is delivering it or a logout is fencing it. The owner check
+             * ignores a time left behind by a replica that reclaimed the record without clearing
+             * it.
+             */
+            {
+              status: 'completed',
+              'usable.until': { $lte: now },
+              $expr: { $eq: ['$usable.ownerId', '$ownerId'] },
+              revocationRequestedAt: { $exists: false },
+              $or: [
+                { deliveryId: { $exists: false } },
+                { deliveryExpiresAt: { $exists: false } },
+                { deliveryExpiresAt: { $lte: now } },
+              ],
+            },
           ],
         },
         {
@@ -114,13 +132,14 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
           },
           $unset: {
             encryptedResult: '',
+            usable: '',
             errorMessage: '',
             deliveryId: '',
             deliveryExpiresAt: '',
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
 
       if (reclaimed) {
@@ -158,6 +177,9 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             status: 'completed',
             encryptedResult: data.encryptedResult,
             expiresAt: data.expiresAt,
+            ...(data.usableUntil
+              ? { usable: { ownerId: data.ownerId, until: data.usableUntil } }
+              : {}),
             updatedAt: new Date(),
           },
           $unset: {
@@ -167,7 +189,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
     } catch (error) {
       logger.debug('[completeOpenIDRefreshFlight] Error completing flight:', error);
@@ -194,7 +216,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             updatedAt: new Date(),
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
     } catch (error) {
       logger.debug('[renewOpenIDRefreshFlight] Error renewing flight:', error);
@@ -223,12 +245,13 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
           },
           $unset: {
             encryptedResult: '',
+            usable: '',
             deliveryId: '',
             deliveryExpiresAt: '',
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
     } catch (error) {
       logger.debug('[failOpenIDRefreshFlight] Error failing flight:', error);
@@ -289,7 +312,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
                 }
               : {}),
           },
-          { new: true, upsert: Boolean(data.createdAt) },
+          { returnDocument: 'after', upsert: Boolean(data.createdAt) },
         ).lean<IOpenIDRefreshFlight>();
       } catch (error) {
         if (isDuplicateKeyError(error)) return null;
@@ -327,7 +350,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
       if (revoked) return revoked;
 
@@ -348,7 +371,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
           $set: { updatedAt: new Date() },
           $unset: { deliveryId: '', deliveryExpiresAt: '' },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
       if (completed) return completed;
 
@@ -367,7 +390,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
             revocationRequestedAt: '',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<IOpenIDRefreshFlight>();
     } catch (error) {
       logger.debug('[releaseOpenIDRefreshFlightDelivery] Error releasing delivery:', error);
@@ -407,7 +430,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
               revocationRequestedAt: '',
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean<IOpenIDRefreshFlight>();
         if (revoked) return revoked;
 
@@ -425,7 +448,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
               updatedAt: new Date(),
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean<IOpenIDRefreshFlight>();
         if (delivering) {
           await delay(DELIVERY_RELEASE_POLL_MS);

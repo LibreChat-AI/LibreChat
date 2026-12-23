@@ -1,4 +1,3 @@
-import { RefObject } from 'react';
 import { isEphemeralAgentId } from 'librechat-data-provider';
 import type {
   TOptions,
@@ -7,6 +6,7 @@ import type {
   PaneOptionSettings,
   MessageAudioProps,
   NewConversationParams,
+  NewConversationOptions,
 } from '@librechat/chat/react';
 import type { UseMutationResult } from '@tanstack/react-query';
 import type { MessageIconData } from '@librechat/chat/react';
@@ -26,20 +26,8 @@ export interface ConfigFieldDetail {
   description: string;
   /** Whether the field holds a secret and should be masked (defaults to masked when omitted). */
   sensitive?: boolean;
-}
-
-export type CodeBarProps = {
-  lang: string;
-  error?: boolean;
-  plugin?: boolean;
-  blockIndex?: number;
-  allowExecution?: boolean;
-  codeRef: RefObject<HTMLElement>;
-};
-
-export enum PromptsEditorMode {
-  SIMPLE = 'simple',
-  ADVANCED = 'advanced',
+  /** Whether the server also works while this is unset. */
+  optional?: boolean;
 }
 
 export enum STTEndpoints {
@@ -52,13 +40,6 @@ export enum TTSEndpoints {
   external = 'external',
 }
 
-export type AssistantListItem = {
-  id: string;
-  name: string;
-  metadata: t.Assistant['metadata'];
-  model: string;
-};
-
 export type GenericSetter<T> = (value: T | ((currentValue: T) => T)) => void;
 
 export type LastSelectedModels = Record<t.EModelEndpoint, string>;
@@ -70,7 +51,7 @@ export type LocalizeFunction = (
 
 export type ChatFormValues = { text: string };
 
-export { mainTextareaId } from '@librechat/chat';
+export { mainTextareaId, composerTextareaId } from '@librechat/chat';
 export const globalAudioId = 'global-audio';
 
 export type NavLink = {
@@ -79,6 +60,13 @@ export type NavLink = {
   icon: LucideIcon | React.FC;
   Component?: React.ComponentType;
   onClick?: (e?: React.MouseEvent) => void;
+  /** The action leaves the page it is on, so an editor with unsaved edits is asked first. */
+  navigates?: boolean;
+  /** Whether the section's workspace page draws the header bar its search and actions sit in.
+   *  A section with neither passes `false`, so the page has no empty strip above it, and
+   *  anything it does put in those slots renders in place. A phone keeps the bar regardless,
+   *  because the sidebar toggle lives there. */
+  bar?: boolean;
   variant?: 'default' | 'ghost';
   disabled?: boolean;
   id: string;
@@ -113,24 +101,6 @@ export type ActionAuthForm = {
   token_exchange_method: t.TokenExchangeMethodEnum;
 };
 
-export type ActionWithNullableMetadata = Omit<t.Action, 'metadata'> & {
-  metadata: t.ActionMetadata | null;
-};
-
-export type AssistantPanelProps = {
-  index?: number;
-  action?: ActionWithNullableMetadata;
-  actions?: t.Action[];
-  assistant_id?: string;
-  activePanel?: string;
-  endpoint: t.AssistantsEndpoint;
-  version: number | string;
-  documentsMap: Map<string, t.AssistantDocument> | null;
-  setAction: React.Dispatch<React.SetStateAction<t.Action | undefined>>;
-  setCurrentAssistantId: React.Dispatch<React.SetStateAction<string | undefined>>;
-  setActivePanel: React.Dispatch<React.SetStateAction<Panel>>;
-};
-
 export type AgentPanelProps = {
   index?: number;
   agent_id?: string;
@@ -150,6 +120,7 @@ export type AgentPanelProps = {
 
 export interface MCPServerInfo {
   serverName: string;
+  dbId?: string;
   tools: t.AgentToolType[];
   isConfigured: boolean;
   isConnected: boolean;
@@ -158,6 +129,8 @@ export interface MCPServerInfo {
   /** True when tools can only be discovered with live chat request fields. */
   requestScoped?: boolean;
   consumeOnly?: boolean;
+  support_contact?: t.SupportContact;
+  owner_contact?: t.MCPServerOwnerContact;
   metadata: t.TPlugin;
 }
 
@@ -242,6 +215,7 @@ export type TSettingsProps = TBaseSettingsProps & {
 
 export type TModels = {
   models: string[];
+  modelLabels?: Record<string, string>;
   showAbove?: boolean;
   popover?: boolean;
 };
@@ -306,12 +280,6 @@ export type TDisplayProps = TText &
     showCursor?: boolean;
   };
 
-export type TConfigProps = {
-  userKey: string;
-  setUserKey: React.Dispatch<React.SetStateAction<string>>;
-  endpoint: t.EModelEndpoint | string;
-};
-
 export type TDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -333,7 +301,7 @@ export type TAuthContext = {
   isAuthenticated: boolean;
   isAuthReady: boolean;
   error: string | undefined;
-  login: (data: t.TLoginUser) => void;
+  login: (data: t.TLoginUser) => void | Promise<void>;
   logout: (redirect?: string) => void;
   completeAuthentication: (token: string, user: t.TUser) => void;
   setError: React.Dispatch<React.SetStateAction<string | undefined>>;
@@ -353,21 +321,7 @@ export type TAuthConfig = {
   optional?: boolean;
 };
 
-export type IconProps = Pick<t.TMessage, 'isCreatedByUser' | 'model'> &
-  Pick<t.TConversation, 'chatGptLabel' | 'modelLabel'> & {
-    size?: number;
-    button?: boolean;
-    iconURL?: string;
-    message?: boolean;
-    className?: string;
-    iconClassName?: string;
-    endpoint?: t.EModelEndpoint | string | null;
-    endpointType?: t.EModelEndpoint | null;
-    endpointsConfig?: t.TEndpointsConfig | null;
-    assistantName?: string;
-    agentName?: string;
-    error?: boolean;
-  };
+export type { IconProps } from '@librechat/chat/components';
 
 export type Option = Record<string, unknown> & {
   label?: string;
@@ -388,6 +342,7 @@ export type DropdownValueSetter = (value: string | Option | OptionWithIcon) => v
 export type MentionOption = OptionWithIcon & {
   type: string;
   value: string;
+  endpoint?: string;
   description?: string;
 };
 export type PromptOption = MentionOption & {
@@ -408,7 +363,7 @@ export type TLoginLayoutContext = {
   setHeaderText: React.Dispatch<React.SetStateAction<string>>;
 };
 
-export type ConvoGenerator = (params: NewConversationParams) => void | t.TConversation;
+export type ConvoGenerator = (params: NewConversationOptions) => void | t.TConversation;
 
 export type { TResData, TBaseResData, TFinalResData } from '@librechat/chat';
 
@@ -427,6 +382,16 @@ declare global {
       /** The deployment's `interface.landingFooter`, so the welcome screen does
        *  not paint a footer the config is about to remove or move. */
       landingFooter?: boolean | 'composer';
+      /** The deployment's enforced `interface.sidebarPresentation`, so the
+       *  first frame matches the configured layout before `/api/config` answers. */
+      sidebarPresentation?: 'panel' | 'workspace';
+      /** The deployment's enforced `interface.sidebarLabels`, so the rail width
+       *  matches the configured layout before `/api/config` answers. */
+      sidebarLabels?: boolean;
+      /** The deployment's `interface.logo.url` and `darkUrl`, so a cold-loaded
+       *  sign-in page paints the configured logo, not the bundled one. */
+      logoUrl?: string;
+      logoDarkUrl?: string;
     };
   }
 }

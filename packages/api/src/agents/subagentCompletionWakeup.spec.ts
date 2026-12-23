@@ -4,14 +4,15 @@ import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
 import type { SubagentTaskWakeupRegistration } from './subagentThreads';
 import type { EnqueueAgentTrigger } from './subagentCompletionWakeup';
 import {
+  createSubagentCompletionWakeupHandler,
+  createSubagentCompletionWakeupResolver,
+  subagentCompletionLane,
+} from './subagentCompletionWakeup';
+import {
   createAgentTriggerEnvelope,
   getAgentTriggerIdempotencyKey,
   parseAgentTriggerEnvelope,
 } from './triggers/envelope';
-import {
-  createSubagentCompletionWakeupHandler,
-  createSubagentCompletionWakeupResolver,
-} from './subagentCompletionWakeup';
 
 const NOW = 1_775_000_000_000;
 
@@ -87,9 +88,26 @@ describe('createSubagentCompletionWakeupHandler', () => {
     });
     expect(envelope.input).toContain('waiting to complete');
     expect(options).toEqual({
-      orderingKey: 'subagent-completion:conversation-1',
+      orderingKey: 'subagent-completion:conversation-1:task-1',
       availableAt: new Date(NOW + 250),
     });
+  });
+
+  it('gives each child task its own lane, bounded for the queue', async () => {
+    const enqueue = enqueueMock();
+    const notify = createSubagentCompletionWakeupHandler(enqueue);
+    const long = 't'.repeat(256);
+
+    await notify(registration({ taskId: 'task-2' }));
+    await notify(registration({ taskId: long }));
+    await notify(registration({ taskId: long, parentConversationId: 'conversation-2' }));
+
+    const [sibling, bounded, other] = enqueue.mock.calls.map(([, options]) => options?.orderingKey);
+    expect(sibling).toBe('subagent-completion:conversation-1:task-2');
+    expect(bounded).toMatch(/^subagent-completion:[0-9a-f]{64}$/);
+    expect(other).toMatch(/^subagent-completion:[0-9a-f]{64}$/);
+    expect(other).not.toBe(bounded);
+    expect(subagentCompletionLane('conversation-1', long)).toBe(bounded);
   });
 
   it('keeps one idempotency identity across duplicate registration callbacks', async () => {
@@ -271,6 +289,33 @@ function orchestrationSnapshot(
 }
 
 describe('createSubagentCompletionWakeupResolver', () => {
+  it('leaves the result unclaimed when the target would create a persisted fork', async () => {
+    const { methods } = resolverMethods();
+    const read = methods.getMessages.getMockImplementation()!;
+    methods.getMessages.mockImplementation(async (filter) =>
+      filter.conversationId === 'conversation-1'
+        ? [
+            ...(await read(filter)).filter((row) => 'createdAt' in row && 'parentMessageId' in row),
+            {
+              messageId: 'user-only',
+              parentMessageId: 'wakeup-response',
+              isCreatedByUser: true,
+              createdAt: new Date(NOW),
+            },
+          ]
+        : read(filter),
+    );
+    const resolve = createSubagentCompletionWakeupResolver({
+      methods: methods as never,
+      getGenerationJob: async () => null,
+      getGenerationEpoch: async () => 123,
+    });
+    await expect(resolve(wakeupEnvelope(), { idempotencyKey: 'delivery-1' })).resolves.toEqual({
+      status: 'settled',
+    });
+    expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'inherits parent approval mode %s rather than child or event permissions',
     async (mode) => {
@@ -1674,31 +1719,30 @@ describe('createSubagentCompletionWakeupResolver', () => {
   });
 });
 
-it('refuses a queued legacy scheduled wakeup after enrollment before claiming its result', async () => {
+it('refuses a queued scheduled wakeup once its schedule is gone, before claiming its result', async () => {
   const { methods } = resolverMethods();
-  const lookup = jest.fn(async () => ({
-    identity: {
-      scheduleId: 'schedule',
-      ownerId: 'user-1',
-      tenantId: 'tenant-1',
-      agentId: 'agent_parent_1',
-      invocationMode: 'delegated' as const,
-    },
-    enrolled: true,
-  }));
+  const identity = {
+    scheduleId: 'schedule',
+    ownerId: 'user-1',
+    tenantId: 'tenant-1',
+    agentId: 'agent_parent_1',
+    invocationMode: 'delegated' as const,
+  };
+  // Deleted, erased, or moved to another agent: there is nothing left for the turn to act for.
+  const lookup = jest.fn(async () => null);
   const prepare = createSubagentCompletionWakeupResolver({
     methods: methods as never,
     getGenerationJob: async () => null,
     getScheduleMCPCompletionState: lookup,
   });
   await expect(
-    prepare(wakeupEnvelope((await lookup()).identity), {
+    prepare(wakeupEnvelope(identity), {
       idempotencyKey: 'wakeup',
       attempt: 1,
       maxAttempts: 3,
     }),
   ).rejects.toMatchObject({ failure: { reason: 'binding_mismatch' } });
-  expect(lookup).toHaveBeenCalledWith((await lookup()).identity);
+  expect(lookup).toHaveBeenCalledWith(identity);
   expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
 });
 
@@ -1716,4 +1760,42 @@ it('does not attach a historical schedule to an ordinary later subagent completi
   expect(prepared).toMatchObject({ status: 'ready' });
   expect(prepared).not.toHaveProperty('scheduleMCPIdentity');
   expect(lookup).not.toHaveBeenCalled();
+});
+
+describe('the trigger a task kept of the run that started it', () => {
+  const trigger = {
+    subject: { kind: 'key' as const, id: 'key-1' },
+    origin: {
+      agentId: 'agent_root',
+      delivery: {
+        key: 'trigger_abc',
+        event: { id: 'event-1', type: 'review.submitted', occurredAt: 1_000 },
+      },
+    },
+  };
+
+  it('is stored in the wake-up the task registers, and left out where the task kept none', async () => {
+    const enqueue = enqueueMock();
+    const notify = createSubagentCompletionWakeupHandler(enqueue);
+
+    await notify(registration({ trigger }));
+    await notify(registration({ taskId: 'task-2' }));
+
+    const payloads = enqueue.mock.calls.map(
+      ([envelope]) => parseAgentTriggerEnvelope(envelope).event.payload,
+    );
+    expect(payloads[0]).toEqual({
+      scheduleMCPIdentity: null,
+      trigger,
+      taskId: 'task-1',
+      threadId: 'thread-1',
+      subagentType: 'researcher',
+    });
+    expect(payloads[1]).toEqual({
+      scheduleMCPIdentity: null,
+      taskId: 'task-2',
+      threadId: 'thread-1',
+      subagentType: 'researcher',
+    });
+  });
 });

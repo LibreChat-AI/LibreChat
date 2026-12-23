@@ -1,11 +1,14 @@
+import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { resolveMCPAppsPolicy, resolveMCPAppOperationLimits } from 'librechat-data-provider';
 import type { MCPAppCspLimits, TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { PluginAuthMethods, TokenMethods } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
 import type { MCPAppAllowlists, MCPAppsProxyManager, AuthenticatedMCPAppUser } from '../apps';
 import type { UpstreamTokenProvider } from '../oauth/obo';
+import type { SafeErrorMetadata } from '~/utils/errors';
 import type { FlowStateManager } from '~/flow/manager';
 import type { MCPAppOperationBudget } from './budget';
+import type { UsageWriter } from '~/insights/record';
 import type { MCPOAuthTokens } from '../oauth';
 import type * as t from '../types';
 import {
@@ -20,6 +23,8 @@ import {
   resolveAppValidationContext,
   resolveEffectiveAppServerConfig,
 } from '../apps';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { createTurnUsage } from '~/insights/record';
 import { assertMCPAppResultFits } from './budget';
 import { buildSandboxResponse } from '../sandbox';
 
@@ -33,6 +38,7 @@ interface MCPAppsBody {
 }
 
 interface MCPAppsConfig {
+  interfaceConfig?: { usageStats?: boolean; usageStatsRetentionDays?: number };
   mcpAppSandbox?: { operationLimits?: Partial<TMCPAppOperationLimits> };
   mcpSettings?: {
     apps?: boolean;
@@ -52,6 +58,8 @@ interface Logger {
 }
 
 export interface MCPAppsControllerDependencies {
+  recordItemUsage?: UsageWriter;
+  usageKey?: string;
   logger: Logger;
   sandboxPath: string;
   sandboxFrameAncestors?: string;
@@ -148,6 +156,12 @@ function attachCancellation(
   };
 }
 
+/** The message comes from the MCP server, and may repeat arguments or results. */
+function describeError(error: unknown): SafeErrorMetadata & { code?: number } {
+  const metadata = getSafeErrorMetadata(error);
+  return error instanceof McpError ? { ...metadata, code: error.code } : metadata;
+}
+
 function canWriteResponse(response: Response): boolean {
   return !response.headersSent && !response.writableEnded && !response.destroyed;
 }
@@ -167,7 +181,7 @@ function getAdmittedMCPAllowlists(request: MCPAppsRequest): MCPAppAllowlists {
   return {
     allowedDomains,
     allowedAddresses,
-    useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+    useSSRFProtection: true,
   };
 }
 
@@ -192,7 +206,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
     options: Omit<AppProxyOptions, 'proxy'>,
   ) => {
     if (options.logExpectedErrors || !isDeniedAppRequest(error)) {
-      dependencies.logger.error(`[${options.label}] Error:`, error);
+      dependencies.logger.error(`[${options.label}] Error:`, describeError(error));
     }
     if (!canWriteResponse(response)) {
       return;
@@ -248,7 +262,17 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
             signal.throwIfAborted();
             const result = await options.proxy(
               dependencies.getManager(),
-              { ...context, operationLimits: limits },
+              {
+                ...context,
+                operationLimits: limits,
+                turnUsage: createTurnUsage({
+                  enabled: request.config?.interfaceConfig?.usageStats,
+                  retentionDays: request.config?.interfaceConfig?.usageStatsRetentionDays,
+                  user,
+                  write: dependencies.recordItemUsage,
+                  secret: dependencies.usageKey,
+                }),
+              },
               body,
             );
             signal.throwIfAborted();
@@ -256,6 +280,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
             return result;
           },
           limits,
+          user,
         );
         if (canWriteResponse(response)) {
           response.json(result);
@@ -314,6 +339,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
           return result;
         },
         limits,
+        user,
       );
       if (canWriteResponse(response)) {
         response.json(result);

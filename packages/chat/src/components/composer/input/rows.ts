@@ -16,6 +16,13 @@ export default function useVisualRowCount(
   const measured = useRef(1);
 
   useEffect(() => {
+    if (value === '') {
+      if (measured.current !== 1) {
+        measured.current = 1;
+        setRowCount(1);
+      }
+      return;
+    }
     const textarea = textAreaRef.current;
     if (!textarea) {
       return;

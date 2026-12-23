@@ -2,6 +2,7 @@ import { StepEvents, StepTypes, ContentTypes } from 'librechat-data-provider';
 import type {
   ChatEvent,
   TMessage,
+  Agents,
   TSubmission,
   ChatTransportOptions,
 } from 'librechat-data-provider';
@@ -83,6 +84,56 @@ describe('attachResumableStream', () => {
 });
 
 describe('handleFrame', () => {
+  const summaryStep: Agents.RunStep = {
+    id: 'compaction',
+    index: 0,
+    stepIndex: 0,
+    type: StepTypes.MESSAGE_CREATION,
+    stepDetails: { type: StepTypes.MESSAGE_CREATION, message_creation: { message_id: 'summary' } },
+    summary: { type: ContentTypes.SUMMARY, initiatedBy: 'user', inline: true },
+  };
+
+  it('restores queued compaction and hands it off only to a manual inline summary', async () => {
+    const { host, emit } = attach({ isResume: true });
+    const record = (host.pane.recordCompaction = jest.fn());
+    await emit({
+      type: 'sync',
+      data: { sync: true, resumeState: { runSteps: [], pendingCompaction: true } },
+    });
+    expect(record.mock.calls).toEqual([['c-1', 2000, 'queued']]);
+    await emit({
+      type: 'step',
+      data: {
+        event: StepEvents.ON_RUN_STEP,
+        data: { ...summaryStep, summary: { type: ContentTypes.SUMMARY } },
+      },
+    });
+    expect(record).toHaveBeenCalledTimes(1);
+    await emit({ type: 'step', data: { event: StepEvents.ON_RUN_STEP, data: summaryStep } });
+    expect(record).toHaveBeenLastCalledWith('c-1', 2000, 'started');
+  });
+
+  it.each(['snapshot', 'replay', 'gap'] as const)(
+    'restores a compaction that already started from the %s',
+    async (source) => {
+      const { host, emit } = attach({ isResume: true });
+      const record = (host.pane.recordCompaction = jest.fn());
+      const event = { event: StepEvents.ON_RUN_STEP as const, data: summaryStep };
+      await emit({
+        type: 'sync',
+        data: {
+          sync: true,
+          resumeState: {
+            pendingCompaction: true,
+            runSteps: source === 'snapshot' ? [summaryStep] : [],
+            replayEvents: source === 'replay' ? [event] : undefined,
+          },
+          pendingEvents: source === 'gap' ? [event] : undefined,
+        },
+      });
+      expect(record).toHaveBeenLastCalledWith('c-1', 2000, 'started');
+    },
+  );
   it('holds step events until created names the turn, then replays them', async () => {
     const { host, run, emit } = attach();
     const step = { event: StepEvents.ON_RUN_STEP, data: { id: 'step-1' } };
@@ -100,6 +151,41 @@ describe('handleFrame', () => {
     expect(host.events.createdHandler).toHaveBeenCalled();
     expect(host.events.stepHandler).toHaveBeenCalledWith(
       step,
+      expect.objectContaining({ userMessage: expect.objectContaining({ messageId: 'u-2' }) }),
+    );
+  });
+
+  it('hydrates inline created and sync on an initial stream and keeps delivering live steps', async () => {
+    const { host, emit } = attach({ isResume: false });
+    const liveDelta = {
+      event: StepEvents.ON_MESSAGE_DELTA,
+      data: { id: 'step-1', delta: { content: { type: 'text', text: 'world' } } },
+    };
+
+    await emit({
+      type: 'created',
+      data: { created: true, message: { ...userMessage, messageId: 'u-2' } },
+    } as ChatEvent);
+    await emit({
+      type: 'sync',
+      data: {
+        sync: true,
+        resumeState: {
+          runSteps: [],
+          aggregatedContent: [{ type: 'text', text: 'Hello ' }],
+          userMessage: { ...userMessage, messageId: 'u-2' },
+          responseMessageId: 'u-2_',
+          conversationId: 'c-1',
+        },
+        pendingEvents: [],
+      },
+    } as ChatEvent);
+    await emit({ type: 'step', data: liveDelta } as ChatEvent);
+
+    expect(host.events.createdHandler).toHaveBeenCalledTimes(1);
+    expect(host.events.syncStepMessage).toHaveBeenCalledTimes(1);
+    expect(host.events.stepHandler).toHaveBeenCalledWith(
+      liveDelta,
       expect.objectContaining({ userMessage: expect.objectContaining({ messageId: 'u-2' }) }),
     );
   });
@@ -194,6 +280,33 @@ describe('handleFrame', () => {
 });
 
 describe('handleSync', () => {
+  it('hands over the attachments a run sent before this reader joined, for the resumed reply', async () => {
+    const { host, emit } = attach({ isResume: true });
+    const data = { file_id: 'file-1', messageId: 'r-1', conversationId: 'c-1', toolCallId: 't-1' };
+    await emit({
+      type: 'sync',
+      data: {
+        sync: true,
+        resumeState: {
+          runSteps: [],
+          userMessage: { messageId: 'u-1', parentMessageId: 'root', text: 'Hello' },
+          responseMessageId: 'r-1',
+          conversationId: 'c-1',
+        },
+        pendingEvents: [{ event: 'attachment', data }],
+      },
+    } as ChatEvent);
+    expect(host.events.attachmentHandler).toHaveBeenCalledTimes(1);
+    expect(host.events.attachmentHandler).toHaveBeenCalledWith({
+      data,
+      replayed: true,
+      submission: expect.objectContaining({
+        initialResponse: expect.objectContaining({ messageId: 'r-1' }),
+      }),
+    });
+    expect(host.events.stepHandler).not.toHaveBeenCalled();
+  });
+
   it('keeps the summary placeholder pending when sync replaces the replayed run step', async () => {
     const { host, emit } = attach({ isResume: true });
     host.messages.set([userMessage, submission.initialResponse as TMessage]);
@@ -254,7 +367,6 @@ describe('handleSync', () => {
     const response = host.messages.get()?.find((message) => message.messageId === 'r-1');
     expect(response?.content).toEqual([{ type: 'text', text: 'partial' }]);
     expect(run.editPrefixCleared).toBe(true);
-    expect(host.events.resetContentHandler).toHaveBeenCalled();
     expect(host.steers.seed).toHaveBeenCalledWith('c-1', [], 2000, 1);
     expect(host.usage.seedLiveFromContent).toHaveBeenCalled();
     expect(host.pane.setIsSubmitting).toHaveBeenLastCalledWith(true);

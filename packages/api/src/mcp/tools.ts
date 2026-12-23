@@ -11,10 +11,11 @@ import {
 } from 'librechat-data-provider';
 import type { JsonSchemaType, SubagentExecutionContext } from '@librechat/agents';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { ToolFilter } from 'librechat-data-provider';
 import type { LCAvailableTools, LCFunctionTool, ParsedServerConfig } from './types';
 import type { MCPClientCapabilityProfile } from './capabilities';
+import { canUseAppConnection, isToolAllowed, requiresEphemeralUserConnection } from './utils';
 import { assertToolApprovalExecution, withToolApprovalTransport } from '~/tools/approval';
-import { canUseAppConnection, requiresEphemeralUserConnection } from './utils';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from './zod';
 import { STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { getMCPToolCatalogGeneration } from './toolsChanged';
@@ -148,14 +149,21 @@ export interface MCPToolCacheService {
 }
 
 /** Converts an MCP tools/list response into LibreChat's server-qualified catalog format. */
-export function formatMCPServerTools(serverName: string, tools: MCPToolInput[]): LCAvailableTools {
+export function formatMCPServerTools(
+  serverName: string,
+  tools: MCPToolInput[],
+  toolFilter?: ToolFilter,
+): LCAvailableTools {
   const serverTools: LCAvailableTools = {};
+  const allowedTools = toolFilter
+    ? tools.filter((tool) => isToolAllowed(tool.name, toolFilter))
+    : tools;
   const keyServerName = normalizeServerName(serverName);
   const keyToolNames = stripServerNamePrefixes(
-    tools.map((tool) => tool.name),
+    allowedTools.map((tool) => tool.name),
     keyServerName,
   );
-  for (const tool of tools) {
+  for (const tool of allowedTools) {
     if (isToolHiddenFromModel(tool)) {
       continue;
     }
@@ -324,10 +332,9 @@ export function createMCPToolCacheService(deps: MCPToolCacheDeps): MCPToolCacheS
         logger.debug('[MCP Cache] No tools to update');
         return {};
       }
-      /** Cache keys are model-facing and must match runtime tool instance names. */
-      const serverTools = formatMCPServerTools(serverName, tools);
-
       const resolvedConfig = await resolveCacheConfig(userId, serverName, serverConfig);
+      /** Cache keys are model-facing and must match runtime tool instance names. */
+      const serverTools = formatMCPServerTools(serverName, tools, resolvedConfig?.toolFilter);
       const configGeneration = resolvedConfig
         ? getMCPToolCatalogGeneration(resolvedConfig, capabilityProfile)
         : undefined;

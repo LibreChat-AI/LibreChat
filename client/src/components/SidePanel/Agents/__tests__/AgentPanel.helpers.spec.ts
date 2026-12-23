@@ -280,6 +280,17 @@ describe('composeAgentUpdatePayload', () => {
     expect(payload.git_identity).toBeUndefined();
   });
 
+  it.each([true, false])('sends the text-only switch as %s', (textOnly) => {
+    const form = createForm();
+    form.text_only = textOnly;
+
+    const { payload } = composeAgentUpdatePayload(form, 'agent_123', undefined, {
+      instructionsPromptChanged: false,
+    });
+
+    expect(payload.text_only).toBe(textOnly);
+  });
+
   it('persists standalone skill authoring separately from catalog access', () => {
     const form = createForm();
     form.skills = [];
@@ -634,6 +645,23 @@ describe('persistAvatarChanges', () => {
     const callArgs = uploadAvatar.mock.calls[0][0];
     expect(callArgs.agent_id).toBe('agent_123');
     expect(callArgs.formData).toBeInstanceOf(FormData);
+  });
+
+  it('URI-encodes avatar filenames containing % for multer decoding', async () => {
+    const uploadAvatar = jest.fn().mockResolvedValue({} as Agent);
+    const file = new File(['avatar'], '50% logo.png', { type: 'image/png' });
+
+    const result = await persistAvatarChanges({
+      agentId: 'agent_123',
+      avatarActionState: 'upload',
+      avatarFile: file,
+      uploadAvatar,
+    });
+
+    expect(result).toBe(true);
+    const uploaded = uploadAvatar.mock.calls[0][0].formData.get('file') as File;
+    expect(uploaded.name).toBe(encodeURIComponent('50% logo.png'));
+    expect(decodeURIComponent(uploaded.name)).toBe('50% logo.png');
   });
 });
 

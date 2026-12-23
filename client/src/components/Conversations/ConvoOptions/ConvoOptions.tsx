@@ -1,10 +1,11 @@
 import { useState, useId, useRef, memo, useMemo, useCallback } from 'react';
+import { useAtomValue } from 'jotai';
 import * as Ariakit from '@ariakit/react';
 import { DropdownPopup, Spinner } from '@librechat/client';
-import { Ellipsis, Archive, ArchiveRestore, Mail, Pen, Pin, Trash } from 'lucide-react';
+import { sideChatAvailableAtom } from '@librechat/chat/react';
+import { Ellipsis, Archive, ArchiveRestore, Mail, PanelRight, Pen, Pin, Trash } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { ConvoMenuHandlers, ConvoMenuLoading } from './Controller';
-import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { cn, rowActionClasses } from '~/utils';
 import ConvoMenuController from './Controller';
 import DeleteButton from './DeleteButton';
@@ -31,13 +32,14 @@ function ConvoOptions({
   isArchived = false,
   isUnseen = false,
   retainView,
+  toggleNav,
   renameHandler,
   canRename = true,
   isPopoverActive,
   setIsPopoverActive,
   isActiveConvo,
   isShiftHeld = false,
-  isGenerating = false,
+  isGenerating: _isGenerating = false,
   contextMenuPosition,
 }: {
   conversationId: string | null;
@@ -47,6 +49,12 @@ function ConvoOptions({
   isArchived?: boolean;
   isUnseen?: boolean;
   retainView: () => void;
+  /**
+   * Leaves the sidebar the way selecting a conversation does: on a small screen it closes the
+   * drawer and runs `afterSlide` once it is out of the way, on a wide one it runs it at once.
+   * An action that shows something in the chat's place goes through it.
+   */
+  toggleNav?: (afterSlide?: () => void) => void;
   renameHandler: (e: MouseEvent) => void;
   canRename?: boolean;
   isPopoverActive: boolean;
@@ -57,7 +65,6 @@ function ConvoOptions({
   contextMenuPosition?: { x: number; y: number };
 }) {
   const localize = useLocalize();
-  const isSmallScreen = useDrawerViewport();
 
   const menuId = useId();
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -87,6 +94,8 @@ function ConvoOptions({
   );
   const handleArchiveClick = useCallback((e?: MouseEvent) => handlersRef.current?.archive(e), []);
   const handlePinClick = useCallback(() => handlersRef.current?.pin(), []);
+  const handleOpenBesideClick = useCallback(() => handlersRef.current?.openBeside(), []);
+  const canOpenBeside = useAtomValue(sideChatAvailableAtom);
   const handleMarkUnreadClick = useCallback(() => handlersRef.current?.markUnread(), []);
   const controller = armed ? (
     <ConvoMenuController
@@ -94,6 +103,7 @@ function ConvoOptions({
       isPinned={isPinned}
       isArchived={isArchived}
       retainView={retainView}
+      toggleNav={toggleNav}
       setIsPopoverActive={setIsPopoverActive}
       handlersRef={handlersRef}
       onLoadingChange={setLoading}
@@ -119,6 +129,13 @@ function ConvoOptions({
            clear the flag the moment it is set. */
         show: !isActiveConvo && !isUnseen,
         icon: <Mail className="icon-sm text-text-primary me-2" aria-hidden="true" />,
+      },
+      {
+        label: localize('com_ui_side_chat_open_beside'),
+        onClick: handleOpenBesideClick,
+        /* Beside the chat on screen, so not that chat itself, and only where there is one. */
+        show: canOpenBeside && !isActiveConvo && !isArchived,
+        icon: <PanelRight className="icon-sm text-text-primary me-2" aria-hidden="true" />,
       },
       {
         label: localize('com_ui_rename'),
@@ -158,12 +175,21 @@ function ConvoOptions({
       handlePinClick,
       handleMarkUnreadClick,
       handleArchiveClick,
+      handleOpenBesideClick,
+      canOpenBeside,
     ],
   );
 
-  const buttonClassName = rowActionClasses({
-    visible: isActiveConvo === true || isPopoverActive || isSmallScreen || isGenerating,
-  });
+  /* The owning row slot controls hover/focus/open visibility in one layer; keep the
+     trigger itself opaque and non-transitioning so lazy mounting never double-fades or
+     flickers against the row slot. */
+  const buttonClassName = cn(
+    rowActionClasses({
+      open: isPopoverActive,
+      visible: true,
+    }),
+    'transition-none',
+  );
 
   if (showQuickActions) {
     /* The controller sits first in a fragment in both branches, so letting go of shift keeps
@@ -201,6 +227,7 @@ function ConvoOptions({
     <>
       {controller}
       <DropdownPopup
+        data-icon-motion="off"
         /**
          * Must portal: the row sits inside the nav's `overflow-hidden` and a
          * virtualized list, and on mobile inside a transformed drawer that

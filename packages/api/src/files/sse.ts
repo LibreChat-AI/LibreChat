@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { SpreadsheetLimitError } from './documents/workbook';
 import { SpreadsheetBusyError } from './upload/errors';
+import { sanitizeAzureFile } from '~/cdn/response';
 import { isEnabled } from '~/utils';
 
 const HEARTBEAT_INTERVAL_MS = 1000;
@@ -145,10 +146,13 @@ export function sendUploadSuccess<T extends object>(
   sseStream: UploadSseStream | null | undefined,
   message: string,
   result: T,
+  warning?: string,
 ): void {
+  const file = sanitizeAzureFile(result);
+  const payload = warning ? { message, ...file, warning } : { message, ...file };
   if (sseStream) {
-    sseStream.sendData({ message, ...result });
+    sseStream.sendData(payload);
     return;
   }
-  res.status(200).json({ message, ...result });
+  res.status(200).json(payload);
 }

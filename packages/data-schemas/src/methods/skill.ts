@@ -7,9 +7,10 @@ import {
   SKILL_DISPLAY_TITLE_MAX_LENGTH,
   SKILL_BODY_MAX_LENGTH,
   SKILL_NAME_PATTERN as SKILL_NAME_PATTERN_SHARED,
+  skillLearningModes,
 } from 'librechat-data-provider';
-import type { CodeEnvRef } from 'librechat-data-provider';
-import type { Model, Types, FilterQuery } from 'mongoose';
+import type { CodeEnvRef, SkillLearningMode } from 'librechat-data-provider';
+import type { Model, Types, QueryFilter } from 'mongoose';
 import type {
   ISkill,
   ISkillDocument,
@@ -21,9 +22,13 @@ import type { ISkillUploadIntentDocument } from '~/types/skillDeletion';
 import type { IAgent } from '~/types/agent';
 import { createSkillLifecycleMethods } from './skillLifecycle';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { createSkillRevisionMethods } from './skillRevision';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { stripYamlTrailingComment } from '~/utils/yaml';
+import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
+import { untrackInstalls } from './installs';
+import { purgeUsage } from './usageScope';
 import logger from '~/config/winston';
 
 /** ---------- Validation helpers (pure) ---------- */
@@ -50,7 +55,9 @@ export type DeleteSkillCleanupStep =
   | 'agent_allowlists'
   | 'skill_files'
   | 'permissions'
-  | 'upload_intents';
+  | 'skill_revisions'
+  | 'upload_intents'
+  | 'marketplace_listing';
 
 export type DeleteSkillResult = {
   /** Whether this call removed the Skill row. */
@@ -61,6 +68,20 @@ export type DeleteSkillResult = {
   cleanupComplete: boolean;
   failedCleanupSteps: DeleteSkillCleanupStep[];
 };
+
+/** A skill as far as the learning gate reads it. */
+export type SkillLearningTargetRow = Pick<
+  ISkill,
+  'author' | 'learning' | 'source' | 'alwaysApply'
+> & { _id: Types.ObjectId };
+
+const SKILL_LEARNING_TARGET_PROJECTION = {
+  _id: 1,
+  author: 1,
+  learning: 1,
+  source: 1,
+  alwaysApply: 1,
+} as const;
 
 type SkillFileUpsertResult = {
   value: (ISkillFile & { _id: Types.ObjectId }) | null;
@@ -247,6 +268,26 @@ export function validateAlwaysApply(alwaysApply: unknown): ValidationIssue[] {
         field: 'alwaysApply',
         code: 'INVALID_TYPE',
         message: 'alwaysApply must be a boolean',
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * Validate the `learning` column input. Only the three modes persist: `null` and unknown
+ * strings are rejected, so a value that reaches `$set` is always one the runtime recognizes.
+ */
+export function validateSkillLearning(learning: unknown): ValidationIssue[] {
+  if (learning === undefined) {
+    return [];
+  }
+  if (!skillLearningModes.includes(learning as SkillLearningMode)) {
+    return [
+      {
+        field: 'learning',
+        code: 'INVALID_VALUE',
+        message: `learning must be one of ${skillLearningModes.join(', ')}`,
       },
     ];
   }
@@ -597,10 +638,14 @@ export interface SkillDeps {
   /** Returns resource IDs solely owned by the given user. From createAclEntryMethods. */
   getSoleOwnedResourceIds: (
     userObjectId: Types.ObjectId,
-    resourceTypes: string | string[],
+    resourceTypes: ResourceType | ResourceType[],
   ) => Promise<Types.ObjectId[]>;
 }
 
+/**
+ * There is no `learning` input: a new skill, whether created, imported, synced or copied from
+ * another, starts with the admin default and only its author's PATCH changes that.
+ */
 export type CreateSkillInput = {
   name: string;
   displayTitle?: string;
@@ -611,8 +656,11 @@ export type CreateSkillInput = {
   /** A 24-hex string is accepted and converted to an ObjectId here. */
   author: Types.ObjectId | string;
   authorName: string;
-  source?: 'inline' | 'github' | 'notion';
+  source?: 'inline' | 'github' | 'notion' | 'marketplace';
   sourceMetadata?: Record<string, unknown>;
+  /** A pre-allocated id, so a retried create is the same skill. */
+  _id?: Types.ObjectId | string;
+  marketplace?: { listingId: Types.ObjectId | string };
   /**
    * When `true`, the skill is auto-primed into every turn. Callers pass this
    * through alongside `frontmatter` so the boolean lands on both the indexed
@@ -630,7 +678,14 @@ export type UpdateSkillInput = {
   frontmatter?: Record<string, unknown>;
   category?: string;
   alwaysApply?: boolean;
-  source?: 'inline' | 'github' | 'notion';
+  /**
+   * How agent edits to this skill are handled. Written only from this input, never derived from
+   * `frontmatter` or `body`. The caller must have checked that the requester is the skill's author.
+   */
+  learning?: SkillLearningMode;
+  /** The revision attempt recording this write (`withSkillRevision`), stored with it. */
+  revisionAttempt?: string;
+  source?: 'inline' | 'github' | 'notion' | 'marketplace';
   sourceMetadata?: Record<string, unknown>;
 };
 
@@ -815,9 +870,12 @@ export type ListAlwaysApplySkillsResult = {
     name: string;
     body: string;
     author: Types.ObjectId;
+    source: ISkill['source'];
     frontmatter?: Record<string, unknown>;
     allowedTools?: string[];
+    learning?: SkillLearningMode;
     version: number;
+    fileCount: number;
   }>;
   /** `true` when another page exists beyond this one. */
   has_more: boolean;
@@ -996,6 +1054,7 @@ export async function filterExistingSkillIds(
   mongoose: typeof import('mongoose'),
   skillIds: string[],
   isExternalSkillId?: (id: string) => boolean,
+  readPrimary = false,
 ): Promise<string[]> {
   const candidates = [
     ...new Set(skillIds.filter(isValidObjectIdString).map((id) => id.toLowerCase())),
@@ -1004,13 +1063,17 @@ export async function filterExistingSkillIds(
     return [];
   }
   const Skill = mongoose.models.Skill as Model<ISkillDocument>;
-  const docs = await Skill.find(
+  const query = Skill.find(
     {
       _id: { $in: candidates.map((id) => new mongoose.Types.ObjectId(id)) },
       deletingAt: { $exists: false },
     },
     { _id: 1 },
-  ).lean<Array<{ _id: Types.ObjectId }>>();
+  );
+  if (readPrimary) {
+    query.read('primary');
+  }
+  const docs = await query.lean<Array<{ _id: Types.ObjectId }>>();
   const existing = new Set(docs.map((doc) => doc._id.toString()));
   return candidates.filter((id) => existing.has(id) || isExternalSkillId?.(id) === true);
 }
@@ -1020,7 +1083,15 @@ export function createSkillMethods(
   deps: SkillDeps,
 ): {
   createSkill: (data: CreateSkillInput) => Promise<CreateSkillResult>;
-  getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
+  getSkillById: (
+    id: string | Types.ObjectId,
+    readPrimary?: boolean,
+  ) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
+  /** The ids among `ids` of skills that are not being deleted, in one query. */
+  getExistingSkillIds: (ids: string[], readPrimary?: boolean) => Promise<string[]>;
+  listSkillLearningTargets: (name: string) => Promise<SkillLearningTargetRow[]>;
+  /** The same fields for skills by id, for the skills a conversation already used. */
+  getSkillLearningTargets: (ids: string[]) => Promise<SkillLearningTargetRow[]>;
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
@@ -1107,8 +1178,8 @@ export function createSkillMethods(
       ListSkillsByAccessParams,
       'accessibleIds' | 'category' | 'search' | 'manageTenantId'
     >,
-  ): FilterQuery<ISkillDocument> {
-    const filter: FilterQuery<ISkillDocument> = params.manageTenantId
+  ): QueryFilter<ISkillDocument> {
+    const filter: QueryFilter<ISkillDocument> = params.manageTenantId
       ? { tenantId: params.manageTenantId, deletingAt: { $exists: false } }
       : { _id: { $in: params.accessibleIds }, deletingAt: { $exists: false } };
     if (params.category && params.category.length > 0) {
@@ -1233,6 +1304,8 @@ export function createSkillMethods(
 
     const derived = deriveStructuredFrontmatterFields(frontmatter);
     const doc = await Skill.create({
+      ...(data._id ? { _id: data._id } : {}),
+      ...(data.marketplace ? { marketplace: data.marketplace } : {}),
       name: data.name,
       displayTitle: data.displayTitle,
       description: data.description,
@@ -1263,13 +1336,58 @@ export function createSkillMethods(
 
   async function getSkillById(
     id: string | Types.ObjectId,
+    readPrimary = false,
   ): Promise<(ISkill & { _id: Types.ObjectId }) | null> {
     if (typeof id === 'string' && !isValidObjectIdString(id)) {
       return null;
     }
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
-    const doc = await Skill.findOne({ _id: id, deletingAt: { $exists: false } }).lean();
+    const query = Skill.findOne({ _id: id, deletingAt: { $exists: false } });
+    /** A create, reuse or sync decision must not read a lagging secondary. */
+    const doc = await (readPrimary ? query.read('primary') : query).lean();
     return (doc as unknown as (ISkill & { _id: Types.ObjectId }) | null) ?? null;
+  }
+
+  /**
+   * Every live skill with this name in the current tenant, projected to what the learning gate
+   * reads. Names are unique per author only, so more than one row can match; the caller filters
+   * by permission. Uses the `{ name, author, tenantId }` index prefix.
+   */
+  async function listSkillLearningTargets(name: string): Promise<SkillLearningTargetRow[]> {
+    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+    const docs = await Skill.find(
+      { name, deletingAt: { $exists: false }, 'marketplace.disabled': { $ne: true } },
+      SKILL_LEARNING_TARGET_PROJECTION,
+    ).lean();
+    return docs as unknown as SkillLearningTargetRow[];
+  }
+
+  async function getSkillLearningTargets(ids: string[]): Promise<SkillLearningTargetRow[]> {
+    const valid = ids.filter(isValidObjectIdString);
+    if (valid.length === 0) {
+      return [];
+    }
+    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+    const docs = await Skill.find(
+      {
+        _id: { $in: valid },
+        deletingAt: { $exists: false },
+        'marketplace.disabled': { $ne: true },
+      },
+      SKILL_LEARNING_TARGET_PROJECTION,
+    ).lean();
+    return docs as unknown as SkillLearningTargetRow[];
+  }
+
+  async function getExistingSkillIds(ids: string[], readPrimary = false): Promise<string[]> {
+    const valid = ids.filter(isValidObjectIdString);
+    if (valid.length === 0) {
+      return [];
+    }
+    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+    const query = Skill.find({ _id: { $in: valid }, deletingAt: { $exists: false } }, { _id: 1 });
+    const found = await (readPrimary ? query.read('primary') : query).lean();
+    return found.map((skill) => skill._id.toString());
   }
 
   async function getSkillByName(
@@ -1310,6 +1428,7 @@ export function createSkillMethods(
         name,
         _id: { $in: accessibleIds },
         deletingAt: { $exists: false },
+        'marketplace.disabled': { $ne: true },
       })
         .sort({ updatedAt: -1 })
         .lean();
@@ -1324,6 +1443,7 @@ export function createSkillMethods(
       name,
       _id: { $in: accessibleIds },
       deletingAt: { $exists: false },
+      'marketplace.disabled': { $ne: true },
     })
       .sort({ updatedAt: -1 })
       .lean()) as unknown as Array<ISkill & { _id: Types.ObjectId }>;
@@ -1371,9 +1491,9 @@ export function createSkillMethods(
     const baseFilter = buildSkillFilter(params);
     const cursor = decodeCursor(params.cursor);
 
-    let filter: FilterQuery<ISkillDocument> = baseFilter;
+    let filter: QueryFilter<ISkillDocument> = baseFilter;
     if (cursor) {
-      const cursorCondition: FilterQuery<ISkillDocument> = {
+      const cursorCondition: QueryFilter<ISkillDocument> = {
         $or: [
           { updatedAt: { $lt: cursor.updatedAt } },
           { updatedAt: cursor.updatedAt, _id: { $gt: cursor._id } },
@@ -1395,7 +1515,7 @@ export function createSkillMethods(
          still called below as defensive code; it short-circuits when
          `frontmatter` is undefined. */
       .select(
-        'name displayTitle description category author authorName version source sourceMetadata fileCount alwaysApply tenantId disableModelInvocation userInvocable allowedTools createdAt updatedAt',
+        'name displayTitle description category author authorName version source sourceMetadata fileCount alwaysApply learning tenantId disableModelInvocation userInvocable allowedTools marketplace createdAt updatedAt',
       )
       .lean();
 
@@ -1434,16 +1554,17 @@ export function createSkillMethods(
     }
     const limit = Math.min(Math.max(1, params.limit || 20), 100);
 
-    const baseFilter: FilterQuery<ISkillDocument> = {
+    const baseFilter: QueryFilter<ISkillDocument> = {
       _id: { $in: params.accessibleIds },
       alwaysApply: true,
       deletingAt: { $exists: false },
+      'marketplace.disabled': { $ne: true },
     };
     const cursor = decodeCursor(params.cursor);
 
-    let filter: FilterQuery<ISkillDocument> = baseFilter;
+    let filter: QueryFilter<ISkillDocument> = baseFilter;
     if (cursor) {
-      const cursorCondition: FilterQuery<ISkillDocument> = {
+      const cursorCondition: QueryFilter<ISkillDocument> = {
         $or: [
           { updatedAt: { $lt: cursor.updatedAt } },
           { updatedAt: cursor.updatedAt, _id: { $gt: cursor._id } },
@@ -1455,7 +1576,9 @@ export function createSkillMethods(
     const rows = await Skill.find(filter)
       .sort({ updatedAt: -1, _id: 1 })
       .limit(limit + 1)
-      .select('name body author frontmatter updatedAt allowedTools version')
+      .select(
+        'name body author source learning frontmatter updatedAt allowedTools version fileCount',
+      )
       .lean();
 
     const has_more = rows.length > limit;
@@ -1484,11 +1607,16 @@ export function createSkillMethods(
         name: row.name,
         body: row.body ?? '',
         author: row.author as Types.ObjectId,
+        source: row.source ?? 'inline',
         version: row.version,
+        fileCount: row.fileCount ?? 0,
         frontmatter: row.frontmatter,
       };
       if (row.allowedTools !== undefined) {
         result.allowedTools = row.allowedTools;
+      }
+      if (row.learning !== undefined) {
+        result.learning = row.learning;
       }
       return result;
     });
@@ -1531,6 +1659,7 @@ export function createSkillMethods(
       issues.push(...validateSkillDisplayTitle(update.displayTitle));
     if (update.frontmatter !== undefined) issues.push(...validateSkillFrontmatter(frontmatter));
     if (update.alwaysApply !== undefined) issues.push(...validateAlwaysApply(update.alwaysApply));
+    issues.push(...validateSkillLearning(update.learning));
     /* Body-level `always-apply:` only needs to be well-formed when a
        higher-precedence source won't override it (see
        `resolveAlwaysApplyFromInput` for precedence). Rejecting a typo
@@ -1564,6 +1693,10 @@ export function createSkillMethods(
     if (update.displayTitle !== undefined) setPayload.displayTitle = update.displayTitle;
     if (update.description !== undefined) setPayload.description = update.description;
     if (update.body !== undefined) setPayload.body = update.body;
+    /* `learning` is only ever taken from the caller's input: no frontmatter or body edit below
+       reads or writes it. */
+    if (update.learning !== undefined) setPayload.learning = update.learning;
+    if (update.revisionAttempt !== undefined) setPayload.revisionAttempt = update.revisionAttempt;
     if (update.source !== undefined) setPayload.source = update.source;
     if (update.sourceMetadata !== undefined) setPayload.sourceMetadata = update.sourceMetadata;
     if (update.frontmatter !== undefined) {
@@ -1651,7 +1784,7 @@ export function createSkillMethods(
     const result = await Skill.findOneAndUpdate(
       { _id: new ObjectId(id), version: expectedVersion, deletingAt: { $exists: false } },
       updateOps,
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
 
     if (result) {
@@ -1768,7 +1901,7 @@ export function createSkillMethods(
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
     const SkillFile = mongoose.models.SkillFile as Model<ISkillFileDocument>;
     const objectId = new ObjectId(id);
-    const skill = await Skill.findById(objectId).select('_id deletingAt').lean();
+    const skill = await Skill.findById(objectId).select('_id deletingAt tenantId').lean();
     if (skill && !skill.deletingAt) {
       return {
         deleted: false,
@@ -1795,6 +1928,23 @@ export function createSkillMethods(
       failedCleanupSteps.push('permissions');
       logger.error(`[finalizeSkillDeletion] Error removing permissions for ${id}`);
     }
+    try {
+      await createSkillRevisionMethods(mongoose).deleteSkillRevisionsBySkill(id);
+    } catch {
+      failedCleanupSteps.push('skill_revisions');
+      logger.error(`[finalizeSkillDeletion] Error removing revisions for ${id}`);
+    }
+    /** A listing keeps its versions when its source goes; a failed detach is retried with the deletion. */
+    try {
+      await createListingMethods(mongoose).detachListingSource({
+        type: ResourceType.SKILL,
+        id: objectId,
+      });
+      await untrackInstalls(mongoose, ResourceType.SKILL, [objectId]);
+    } catch (error) {
+      failedCleanupSteps.push('marketplace_listing');
+      logger.error(`[finalizeSkillDeletion] Could not detach marketplace listing for ${id}`, error);
+    }
     if (failedCleanupSteps.length > 0) {
       return {
         deleted: false,
@@ -1804,6 +1954,10 @@ export function createSkillMethods(
       };
     }
     const result = await Skill.deleteOne({ _id: objectId, deletingAt: { $exists: true } });
+    // A retry can reach finalization after the parent has already gone.
+    // The durable journal retains its tenant even under a system sweep.
+    const source = skill ?? (await createSkillLifecycleMethods(mongoose).getSkillDeletion(id));
+    if (source) await purgeUsage(mongoose, 'skill', [objectId], source.tenantId ?? null);
     return {
       deleted: result.deletedCount === 1,
       skillAbsent: true,
@@ -1848,7 +2002,7 @@ export function createSkillMethods(
     tenantId?: string;
   }): Promise<(ISkill & { _id: Types.ObjectId }) | null> {
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
-    const tenantFilter: FilterQuery<ISkillDocument> = params.tenantId
+    const tenantFilter: QueryFilter<ISkillDocument> = params.tenantId
       ? { tenantId: params.tenantId }
       : { $or: [{ tenantId: { $exists: false } }, { tenantId: null }] };
     const doc = await Skill.findOne({
@@ -1969,7 +2123,7 @@ export function createSkillMethods(
         const intentFilter = row.cleanupHoldOwner
           ? {
               fileId: previous.file_id,
-              state: 'committed',
+              state: 'committed' as const,
               cleanedAt: { $exists: false },
               claimOwner: { $exists: false },
               $or: [
@@ -2055,7 +2209,7 @@ export function createSkillMethods(
         $set: fields,
         $unset: { content: '', isBinary: '', codeEnvRef: '', codeEnvRefs: '' },
       },
-      { new: true, upsert: row.expectedFileId == null, includeResultMetadata: true },
+      { returnDocument: 'after', upsert: row.expectedFileId == null, includeResultMetadata: true },
     ).lean()) as unknown as SkillFileUpsertResult;
     const current = result.value;
     if (!current && row.expectedFileId != null) {
@@ -2167,7 +2321,10 @@ export function createSkillMethods(
   return {
     createSkill,
     getSkillById,
+    getExistingSkillIds,
     getSkillByName,
+    listSkillLearningTargets,
+    getSkillLearningTargets,
     getAuthorSkillByName,
     listSkillsByAccess,
     listAlwaysApplySkills,

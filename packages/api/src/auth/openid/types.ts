@@ -23,6 +23,7 @@ export interface OpenIDClaims {
   sub: string;
   oid?: string;
   email?: string;
+  email_verified?: boolean;
   iss?: string;
 }
 
@@ -110,6 +111,7 @@ export interface OpenIDRefreshResolution {
   user?: OpenIDUser | null;
   error?: string | null;
   migration?: boolean;
+  needsEmailBinding?: boolean;
 }
 
 export interface OpenIDLogger {
@@ -141,6 +143,7 @@ export interface RefreshFlightRecord {
   encryptedResult?: string;
   errorMessage?: string;
   expiresAt?: Date | string;
+  usable?: { ownerId?: string; until?: Date | string };
 }
 
 export interface RefreshTokenBridgeInput {

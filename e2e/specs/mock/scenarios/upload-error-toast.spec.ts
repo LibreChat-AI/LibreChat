@@ -60,6 +60,42 @@ test('an upload error toast stays open past five seconds until it is dismissed @
   await expect(toast).toBeHidden();
 });
 
+test('a long upload error stays readable and dismissible on a narrow viewport @scenario:a-long-upload-error-stays-dismissible', async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  await page.setViewportSize({ width: 320, height: 568 });
+  const names = Array.from(
+    { length: 30 },
+    (_, i) => `quarterly financial review and consolidated operations report appendix ${i + 1}.pdf`,
+  );
+  names.push(`${'a'.repeat(200)}.pdf`);
+  const message = `Files must be smaller than 5 MB: ${names.join(', ')}`;
+  await page.route('**/api/files', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({ status: 400, json: { message } });
+  });
+
+  await openComposer(page);
+  await attachFile(page, { name: 'report.md', mimeType: 'text/markdown', content: '# report' });
+
+  const toast = page.locator('.toast-root[data-state="open"]');
+  const close = toast.getByRole('button', { name: 'Close' });
+  await expect(close).toBeInViewport({ ratio: 1 });
+
+  const text = toast.getByText(message, { exact: true });
+  await text.focus();
+  await expect(text).toBeFocused();
+  await page.keyboard.press('End');
+  await expect.poll(() => text.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(close).toBeInViewport({ ratio: 1 });
+  await close.click();
+  await expect(toast).toBeHidden();
+});
+
 test('a delayed upload notice does not replace an open upload error toast @scenario:a-delayed-upload-notice-does-not-replace-an-open-upload-error-toast', async ({
   page,
 }) => {
@@ -80,6 +116,11 @@ test('a delayed upload notice does not replace an open upload error toast @scena
   try {
     await openComposer(page);
     const toast = page.locator('.toast-root[data-state="open"]');
+    const error = toast.filter({ hasText: EMPTY_FILE_REASON });
+    const notice = toast.filter({ hasText: UPLOAD_DELAY_NOTICE });
+
+    await attachFile(page, emptyFile);
+    await expect(error).toBeVisible();
 
     /** A file that is still uploading arms the "taking more time than anticipated" notice. */
     const uploadStarted = page.waitForRequest(
@@ -92,14 +133,14 @@ test('a delayed upload notice does not replace an open upload error toast @scena
     });
     await uploadStarted;
 
-    await attachFile(page, emptyFile);
-    await expect(toast).toContainText(EMPTY_FILE_REASON);
-
-    /** Past the notice's delay, which fires while the error toast is open. */
+    /** The notice joins the open error, then runs out and leaves it in place. */
     await page.clock.runFor(6_000);
-    await page.waitForTimeout(500);
-    await expect(toast).toContainText(EMPTY_FILE_REASON);
-    await expect(page.getByText(UPLOAD_DELAY_NOTICE)).toHaveCount(0);
+    await expect(notice).toBeVisible();
+    await expect(error).toBeVisible();
+    await page.clock.runFor(11_000);
+    await expect(notice).toHaveCount(0);
+    await expect(error).toBeVisible();
+    await expect(error).toHaveAttribute('data-front', 'true');
   } finally {
     releaseUpload();
   }

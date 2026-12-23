@@ -1,4 +1,3 @@
-import { parentPort } from 'node:worker_threads';
 import type { HostEditResult, HostEditWorkLimits } from './matching';
 import type { TextEdit } from '../edits';
 import { applyTextEdits, HostEditError } from './matching';
@@ -11,7 +10,7 @@ export interface HostEditJob {
 
 export type HostEditReply = { ok: true; result: HostEditResult } | { ok: false; message: string };
 
-parentPort?.on('message', (job: HostEditJob) => {
+process.on('message', (job: HostEditJob) => {
   let reply: HostEditReply;
   try {
     reply = { ok: true, result: applyTextEdits(job.content, job.edits, job.limits) };
@@ -24,5 +23,5 @@ parentPort?.on('message', (job: HostEditJob) => {
           : 'File edit processing failed. Nothing was written.',
     };
   }
-  parentPort?.postMessage(reply);
+  process.send?.(reply);
 });

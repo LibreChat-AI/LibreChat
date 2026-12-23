@@ -208,7 +208,7 @@ describe('createToolExecuteHandler — background tasks at shutdown', () => {
       persistBackgroundCodeResult: () => new Promise(() => undefined),
     });
 
-    await runBatch(handler, {
+    const [dispatch] = await runBatch(handler, {
       toolCalls: [
         {
           id: 'call-code-harvest',
@@ -224,13 +224,21 @@ describe('createToolExecuteHandler — background tasks at shutdown', () => {
     await flushMicrotasks();
     await flushMicrotasks();
     expect(adapter.persistResult).not.toHaveBeenCalled();
+    const taskId = JSON.parse(dispatch.content).background_task_id;
+    const task = registry.get('shutdown_user', 'shutdown_convo', taskId);
+    if (task?.settledAt == null) throw new Error('Expected the code task to have settled');
+    const settledAt = new Date(task.settledAt);
 
     const summary = await registry.drainForShutdown(drainOptions());
 
     expect(summary).toEqual({ tracked: 1, interrupted: 0, flushed: 1, unsettled: 0 });
     expect(adapter.persistResult).toHaveBeenCalledTimes(1);
     expect(adapter.persistResult).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'completed', output: expect.stringContaining('hello') }),
+      expect.objectContaining({
+        status: 'completed',
+        output: expect.stringContaining('hello'),
+        settledAt,
+      }),
     );
   });
 
@@ -352,102 +360,70 @@ describe('createToolExecuteHandler — background tasks at shutdown', () => {
     });
   });
 
-  it('projects an interrupted result for an uncooperative legacy completion without a receipt', async () => {
-    const { createToolExecuteHandler, registry } = loadModules();
-    const persist = jest.fn(async () => true);
-    const controlled = controlledTool({ honorAbort: false });
-    const handler = createToolExecuteHandler({
-      loadTools: async () => ({ loadedTools: [controlled.tool] }),
-      backgroundToolCompletion: {
-        preregister: jest.fn(async () => ({ renew: async () => true, retire: async () => true })),
-        persist,
-        claim: jest.fn(async () => ({ status: 'acquired' as const, results: [] })),
-      },
-    });
-
-    await runBatch(handler, {
-      toolCalls: [
-        {
-          id: 'call-legacy-stubborn',
-          name: controlled.tool.name,
-          args: { q: 'stubborn', run_in_background: true },
-          stepId: 'step-legacy-stubborn',
+  it.each([true, false])(
+    'projects an interrupted legacy result and reports whether it was confirmed (%s)',
+    async (confirmed) => {
+      const { createToolExecuteHandler, registry } = loadModules();
+      const persist = jest.fn(async () => confirmed);
+      const controlled = controlledTool({ honorAbort: false });
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({ loadedTools: [controlled.tool] }),
+        backgroundToolCompletion: {
+          preregister: jest.fn(async () => ({ renew: async () => true, retire: async () => true })),
+          persist,
+          claim: jest.fn(async () => ({ status: 'acquired' as const, results: [] })),
         },
-      ],
-      configurable: buildConfig([controlled.tool.name]),
-      metadata: { thread_id: 'shutdown_convo', run_id: 'response-legacy-stubborn' },
-    });
+      });
 
-    expect(
-      await registry.drainForShutdown({
-        ...drainOptions(),
-        deadlineAt: Date.now() + 280,
-        interruptGraceMs: 90,
-        flushReserveMs: 70,
-      }),
-    ).toEqual({
-      tracked: 1,
-      interrupted: 1,
-      flushed: 1,
-      unsettled: 0,
-    });
-    expect(persist).toHaveBeenCalledWith(
-      expect.objectContaining({
-        output: interruptedOutput,
-        backgroundTask: expect.objectContaining({ status: 'error' }),
-      }),
-    );
+      await runBatch(handler, {
+        toolCalls: [
+          {
+            id: 'call-legacy-stubborn',
+            name: controlled.tool.name,
+            args: { q: 'stubborn', run_in_background: true },
+            stepId: 'step-legacy-stubborn',
+          },
+        ],
+        configurable: buildConfig([controlled.tool.name]),
+        metadata: { thread_id: 'shutdown_convo', run_id: 'response-legacy-stubborn' },
+      });
 
-    controlled.resolve('late success');
-    await flushMicrotasks();
-    await flushMicrotasks();
-    expect(persist).toHaveBeenCalledTimes(1);
-  });
+      jest.useFakeTimers();
+      try {
+        const deadlineMs = 280;
+        const flushReserveMs = 70;
+        const draining = registry.drainForShutdown({
+          ...drainOptions(),
+          deadlineAt: Date.now() + deadlineMs,
+          interruptGraceMs: 90,
+          flushReserveMs,
+        });
+        await jest.advanceTimersByTimeAsync(deadlineMs - flushReserveMs - 1);
+        expect(persist).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(persist).toHaveBeenCalledWith(
+          expect.objectContaining({
+            output: interruptedOutput,
+            backgroundTask: expect.objectContaining({ status: 'error' }),
+          }),
+        );
+        await jest.advanceTimersByTimeAsync(flushReserveMs);
+        await expect(draining).resolves.toEqual({
+          tracked: 1,
+          interrupted: 1,
+          flushed: 1,
+          unsettled: confirmed ? 0 : 1,
+        });
+      } finally {
+        jest.useRealTimers();
+      }
 
-  it('reports a failed legacy interruption projection as unconfirmed', async () => {
-    const { createToolExecuteHandler, registry } = loadModules();
-    const persist = jest.fn(async () => false);
-    const controlled = controlledTool({ honorAbort: false });
-    const handler = createToolExecuteHandler({
-      loadTools: async () => ({ loadedTools: [controlled.tool] }),
-      backgroundToolCompletion: {
-        preregister: jest.fn(async () => ({ renew: async () => true, retire: async () => true })),
-        persist,
-        claim: jest.fn(async () => ({ status: 'acquired' as const, results: [] })),
-      },
-    });
-
-    await runBatch(handler, {
-      toolCalls: [
-        {
-          id: 'call-legacy-interruption-failed',
-          name: controlled.tool.name,
-          args: { q: 'stubborn', run_in_background: true },
-          stepId: 'step-legacy-interruption-failed',
-        },
-      ],
-      configurable: buildConfig([controlled.tool.name]),
-      metadata: { thread_id: 'shutdown_convo', run_id: 'response-legacy-interruption-failed' },
-    });
-
-    expect(
-      await registry.drainForShutdown({
-        ...drainOptions(),
-        deadlineAt: Date.now() + 280,
-        interruptGraceMs: 90,
-        flushReserveMs: 70,
-      }),
-    ).toEqual({
-      tracked: 1,
-      interrupted: 1,
-      flushed: 1,
-      unsettled: 1,
-    });
-    expect(persist).toHaveBeenCalledTimes(1);
-    controlled.resolve('late success');
-    await flushMicrotasks();
-    await flushMicrotasks();
-  });
+      controlled.resolve('late success');
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(persist).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('waits for the projected result when an independent receipt write returns false', async () => {
     const { createToolExecuteHandler, registry } = loadModules();

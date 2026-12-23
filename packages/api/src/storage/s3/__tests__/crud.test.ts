@@ -1,3 +1,8 @@
+jest.mock('undici', () => ({
+  ...jest.requireActual('undici'),
+  fetch: (...args: Parameters<typeof fetch>) => global.fetch(...args),
+}));
+
 import fs from 'fs';
 import { Readable } from 'stream';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -6,6 +11,7 @@ import { FileSources } from 'librechat-data-provider';
 import {
   S3Client,
   UploadPartCommand,
+  CopyObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   CreateMultipartUploadCommand,
@@ -1233,6 +1239,140 @@ describe('S3 CRUD', () => {
     });
   });
 
+  describe('stored content type', () => {
+    const mockReq = { user: { id: 'user123' } } as ServerRequest;
+
+    const mockFetch = (type: string | null, body?: ReadableStream<Uint8Array>) => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        headers: {
+          get: (name: string) =>
+            ({ 'content-length': '8', 'content-type': type })[name.toLowerCase()] ?? null,
+        },
+        body,
+        arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(8)),
+      }) as unknown as typeof fetch;
+    };
+
+    const uploadFile = async (originalname: string, mimetype: string) => {
+      (fs.promises.stat as jest.Mock).mockResolvedValue({ size: 1024 });
+      (fs.createReadStream as jest.Mock).mockReturnValue(new Readable());
+      const { uploadFileToS3 } = await import('../crud');
+      await uploadFileToS3({
+        req: mockReq,
+        file: { path: '/tmp/upload', originalname, mimetype } as Express.Multer.File,
+        file_id: 'file123',
+        basePath: 'images',
+      });
+      return s3Mock.commandCalls(PutObjectCommand)[0].args[0].input.ContentType;
+    };
+
+    it('stores uploaded raster images with their reported type', async () => {
+      expect(await uploadFile('photo.png', 'image/png')).toBe('image/png');
+    });
+
+    it('falls back to the extension when the reported type is generic', async () => {
+      expect(await uploadFile('photo.JPG', 'application/octet-stream')).toBe('image/jpeg');
+    });
+
+    it.each([
+      ['page.html', 'text/html'],
+      ['icon.svg', 'image/svg+xml'],
+      ['notes.txt', 'text/plain'],
+      ['page.html', 'image/svg+xml'],
+    ])('leaves %s reported as %s without a stored type', async (name, type) => {
+      expect(await uploadFile(name, type)).toBeUndefined();
+    });
+
+    it('stores resized buffers with the type of their target extension', async () => {
+      const { saveBufferToS3 } = await import('../crud');
+      await saveBufferToS3({
+        userId: 'user123',
+        buffer: Buffer.from('test'),
+        fileName: 'file123__photo.webp',
+        basePath: 'images',
+      });
+      expect(s3Mock.commandCalls(PutObjectCommand)[0].args[0].input.ContentType).toBe('image/webp');
+    });
+
+    it('does not store a type for non-image buffers', async () => {
+      const { saveBufferToS3 } = await import('../crud');
+      await saveBufferToS3({
+        userId: 'user123',
+        buffer: Buffer.from('<svg/>'),
+        fileName: 'drawing.svg',
+        basePath: 'images',
+      });
+      expect(s3Mock.commandCalls(PutObjectCommand)[0].args[0].input.ContentType).toBeUndefined();
+    });
+
+    it('stores buffered URL saves with the raster type the remote reported', async () => {
+      mockFetch('image/png; charset=binary');
+      const { saveURLToS3 } = await import('../crud');
+      await saveURLToS3({ userId: 'user123', URL: 'https://example.com/a', fileName: 'a.jpg' });
+      expect(s3Mock.commandCalls(PutObjectCommand)[0].args[0].input.ContentType).toBe('image/png');
+    });
+
+    it('does not store an active remote type for URL saves', async () => {
+      mockFetch('text/html');
+      const { saveURLToS3 } = await import('../crud');
+      await saveURLToS3({ userId: 'user123', URL: 'https://example.com/a', fileName: 'a.html' });
+      expect(s3Mock.commandCalls(PutObjectCommand)[0].args[0].input.ContentType).toBeUndefined();
+    });
+
+    it('stores streamed URL saves with their type', async () => {
+      mockFetch(
+        'image/gif',
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(Buffer.from('streamed'));
+            controller.close();
+          },
+        }),
+      );
+      const { saveURLToS3 } = await import('../crud');
+      await saveURLToS3({ userId: 'user123', URL: 'https://example.com/a', fileName: 'a.gif' });
+      expect(s3Mock.commandCalls(PutObjectCommand)[0].args[0].input.ContentType).toBe('image/gif');
+    });
+
+    it('starts multipart URL saves with their type', async () => {
+      const part = Buffer.alloc(5 * 1024 * 1024 + 1, 'a');
+      mockFetch(
+        null,
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(part);
+            controller.close();
+          },
+        }),
+      );
+      const { saveURLToS3 } = await import('../crud');
+      await saveURLToS3({ userId: 'user123', URL: 'https://example.com/a', fileName: 'a.png' });
+      const calls = s3Mock.commandCalls(CreateMultipartUploadCommand);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].args[0].input.ContentType).toBe('image/png');
+    });
+
+    it('signs image URLs with the type of their extension for objects stored without one', async () => {
+      const { getS3URL } = await import('../crud');
+      await getS3URL({ userId: 'user123', fileName: 'file123__photo.png' });
+      expect(getSignedUrl).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          input: expect.objectContaining({ ResponseContentType: 'image/png' }),
+        }),
+        expect.anything(),
+      );
+    });
+
+    it('does not override the response type of non-image URLs', async () => {
+      const { getS3URL } = await import('../crud');
+      await getS3URL({ userId: 'user123', fileName: 'file123__page.html' });
+      const input = (getSignedUrl as jest.Mock).mock.lastCall[1].input;
+      expect(input.ResponseContentType).toBeUndefined();
+    });
+  });
+
   describe('getS3FileStream', () => {
     it('returns a readable stream for a file', async () => {
       const { getS3FileStream } = await import('../crud');
@@ -1256,6 +1396,17 @@ describe('S3 CRUD', () => {
       expect(call.args[0].input.Key).toBe(
         'images/user123/\u0414\u043e\u0433\u043e\u0432\u043e\u0440.pdf',
       );
+    });
+
+    it('leaves the query string of a stored URL out of the key', async () => {
+      const { getS3FileStream } = await import('../crud');
+      await getS3FileStream(
+        {} as ServerRequest,
+        'https://test-bucket.s3.amazonaws.com/images/user123/file.pdf?X-Amz-Signature=abc',
+      );
+
+      const [call] = s3Mock.commandCalls(GetObjectCommand);
+      expect(call.args[0].input.Key).toBe('images/user123/file.pdf');
     });
 
     it('streams by the recorded key even when the stored URL no longer parses', async () => {
@@ -1589,6 +1740,117 @@ describe('S3 CRUD', () => {
 
       expect(result).toBe(fileObj.filepath);
       expect(logger.error).toHaveBeenCalled();
+    });
+  });
+
+  describe('refreshAgentS3AvatarUrl', () => {
+    it('refreshes the scoped avatar even when an editor uploaded it', async () => {
+      const { refreshAgentS3AvatarUrl } = await import('../crud');
+
+      const result = await refreshAgentS3AvatarUrl(
+        {
+          source: FileSources.s3,
+          filepath:
+            'https://bucket.s3.amazonaws.com/t/tenant-1/avatars/editor/agent-agent-1-avatar-123.png?X-Amz-Signature=abc',
+        },
+        60,
+        'agent-1',
+        'tenant-1',
+      );
+
+      expect(result).toContain('signed=true');
+      expect(getSignedUrl).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          input: expect.objectContaining({
+            Key: 't/tenant-1/avatars/editor/agent-agent-1-avatar-123.png',
+          }),
+        }),
+        expect.anything(),
+      );
+    });
+
+    it.each([
+      't/tenant-1/images/editor/agent-agent-1-avatar-123.png',
+      't/tenant-2/avatars/editor/agent-agent-1-avatar-123.png',
+      't/tenant-1/avatars/editor/agent-agent-2-avatar-123.png',
+      't/tenant-1/avatars/editor/agent-agent-1-avatar-nested/123.png',
+    ])('does not sign an unrelated key (%s)', async (key) => {
+      const { refreshAgentS3AvatarUrl } = await import('../crud');
+
+      await expect(
+        refreshAgentS3AvatarUrl(
+          {
+            source: FileSources.s3,
+            filepath: `https://bucket.s3.amazonaws.com/${key}?X-Amz-Signature=abc`,
+          },
+          60,
+          'agent-1',
+          'tenant-1',
+        ),
+      ).resolves.toBeUndefined();
+      expect(getSignedUrl).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('persistAgentWithCopiedS3Avatar', () => {
+    const input = {
+      avatar: {
+        source: FileSources.s3,
+        filepath:
+          'https://bucket.s3.amazonaws.com/t/tenant-1/avatars/editor/agent-original-avatar-123.png',
+      },
+      sourceAgentId: 'original',
+      agentId: 'copy',
+      userId: 'new-owner',
+      tenantId: 'tenant-1',
+    };
+
+    it('persists the signed URL for the new agent key', async () => {
+      const { persistAgentWithCopiedS3Avatar } = await import('../crud');
+      s3Mock.on(CopyObjectCommand).resolves({});
+      const persist = jest.fn(async (avatar) => avatar);
+
+      await expect(persistAgentWithCopiedS3Avatar(input, persist)).resolves.toEqual(
+        expect.objectContaining({ filepath: expect.stringContaining('signed=true') }),
+      );
+      expect(s3Mock.commandCalls(CopyObjectCommand)[0]?.args[0].input).toEqual({
+        Bucket: 'test-bucket',
+        CopySource: 'test-bucket/t/tenant-1/avatars/editor/agent-original-avatar-123.png',
+        Key: 't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
+      });
+      expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(0);
+    });
+
+    it.each(['copy', 'persistence'])(
+      'cleans up after a %s failure and propagates the error',
+      async (stage) => {
+        const { persistAgentWithCopiedS3Avatar } = await import('../crud');
+        const error = new Error('fixture failure');
+        const persist = jest.fn(async () => {
+          throw error;
+        });
+        if (stage === 'copy') s3Mock.on(CopyObjectCommand).rejects(error);
+        else s3Mock.on(CopyObjectCommand).resolves({});
+
+        await expect(persistAgentWithCopiedS3Avatar(input, persist)).rejects.toBe(error);
+
+        expect(persist).toHaveBeenCalledTimes(stage === 'copy' ? 0 : 1);
+        expect(s3Mock.commandCalls(DeleteObjectCommand)[0]?.args[0].input.Key).toBe(
+          't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
+        );
+      },
+    );
+
+    it('never copies an avatar from an unrelated agent', async () => {
+      const { persistAgentWithCopiedS3Avatar } = await import('../crud');
+      const persist = jest.fn(async (avatar) => avatar);
+
+      await expect(
+        persistAgentWithCopiedS3Avatar({ ...input, sourceAgentId: 'unrelated' }, persist),
+      ).resolves.toEqual(input.avatar);
+      expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+      expect(getSignedUrl).not.toHaveBeenCalled();
     });
   });
 

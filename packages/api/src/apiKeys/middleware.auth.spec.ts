@@ -76,6 +76,8 @@ describe('remote Agent API key authentication', () => {
       expect(authorize).toHaveBeenCalledWith({ keyId: String(keyId), binding, user, request: req });
       expect(req.user?.id).toBe(String(userId));
       expect(req.apiKeyId).toBe(String(keyId));
+      // Marked, so nothing downstream takes it for the owner's personal key.
+      expect(req.apiKeyBound).toBe(true);
       expect(next).toHaveBeenCalledTimes(1);
       expect(status).not.toHaveBeenCalled();
     });
@@ -113,13 +115,15 @@ describe('remote Agent API key authentication', () => {
       const authorize = jest.fn().mockResolvedValue(false);
       const { deps, userId, keyId } = fixture(authorize);
       deps.validateAgentApiKey = jest.fn().mockResolvedValue({ userId, keyId });
+      const req = createRequest();
       const { res } = createResponse();
       const next = jest.fn();
 
-      await createRequireApiKeyAuth(deps)(createRequest(), res, next);
+      await createRequireApiKeyAuth(deps)(req, res, next);
 
       expect(authorize).not.toHaveBeenCalled();
       expect(next).toHaveBeenCalledTimes(1);
+      expect(req.apiKeyBound).toBeUndefined();
     });
 
     it('maps a grant lookup outage to a sanitized server error without authenticating', async () => {
@@ -192,7 +196,42 @@ describe('remote Agent API key authentication', () => {
     await middleware(req, res, next);
 
     expect(req.user?.id).toBe(userId.toString());
+    expect(req.apiKeyMCPStrict).toBeUndefined();
     expect(next).toHaveBeenCalledWith();
+  });
+
+  it.each([
+    ['none', {}, null],
+    ['one', { idOnTheSource: 'directory-id' }, 'directory-id'],
+  ])('settles the external id of an owner who has %s', async (_name, stored, expected) => {
+    const userId = new Types.ObjectId();
+    const middleware = createRequireApiKeyAuth({
+      validateAgentApiKey: jest.fn().mockResolvedValue({ userId, keyId: new Types.ObjectId() }),
+      findUser: jest.fn().mockResolvedValue({ _id: userId, ...stored }),
+      isPrincipalActive: jest.fn().mockResolvedValue(true),
+    });
+    const req = createRequest();
+
+    await middleware(req, createResponse().res, jest.fn());
+
+    expect(req.user?.idOnTheSource).toBe(expected);
+  });
+
+  it("carries the key's MCP strictness onto the request", async () => {
+    const userId = new Types.ObjectId();
+    const middleware = createRequireApiKeyAuth({
+      validateAgentApiKey: jest.fn().mockResolvedValue({
+        userId,
+        keyId: new Types.ObjectId(),
+        mcpStrict: true,
+      }),
+      findUser: jest.fn().mockResolvedValue({ _id: userId }),
+      isPrincipalActive: jest.fn().mockResolvedValue(true),
+    });
+    const req = createRequest();
+    const { res } = createResponse();
+    await middleware(req, res, jest.fn() as NextFunction);
+    expect(req.apiKeyMCPStrict).toBe(true);
   });
 
   describe('under required two-factor enforcement', () => {

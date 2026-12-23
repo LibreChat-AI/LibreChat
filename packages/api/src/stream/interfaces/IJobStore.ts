@@ -1,27 +1,40 @@
 import type {
-  IAgentEventActorContextMeta,
-  ICompactionSemanticIndexProjection,
-} from '@librechat/data-schemas';
-import type {
   Agents,
   TFile,
   TPendingSteer,
+  ChatCreatedTurn,
+  TMessageTrigger,
+  ChannelRunActivity,
+  ChannelRunLiveTask,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
+import type {
+  IAgentEventActorContextMeta,
+  AgentQueuedTurnEphemeralRun,
+  ICompactionSemanticIndexProjection,
+} from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
   ScheduleMCPOutcome,
   ScheduledMCPIdentity,
 } from 'librechat-data-provider';
 import type { RunStep, StandardGraph } from '@librechat/agents';
+import type { ResolvedAskUserQuestion, ResolvedToolApproval } from '~/agents/hitl/resume';
 import type { AgentEventDetachedTerminalEvidence } from '~/agents/triggers/types';
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
-import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
+import type { ErrorTurnSnapshot } from '~/conversations/announce';
+import type { RedisFinalizationRecovery } from '../redisOutage';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
+import type { ProviderLease } from '../internal/providerLease';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { RunTrigger } from '~/agents/authority/trigger';
+import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
+import type { WrittenArgs } from '../internal/args';
+import type { StreamEvent } from '~/types/events';
 
 /**
  * Detached Event Actor execution guarantee advertised by a generation store.
@@ -91,10 +104,17 @@ export function toWireRunSteps(steps: readonly RunStep[]): Agents.RunStep[] {
  */
 export const PAUSE_PERSISTENCE_TIMEOUT_MS = 30_000;
 export const PAUSE_PERSISTENCE_TIMEOUT_ERROR = 'Paused response persistence timed out';
+export const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
+export const REAPED_JOB_ERROR = 'Generation timed out';
+export const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 /** Maximum time a terminal provider owner may remain undrained before its
  * process is treated as lost. Terminal host settlement retains the last
  * durable evidence through this grace period, then releases the lane from a
- * crashed owner instead of refreshing its fence forever. */
+ * crashed owner instead of refreshing its fence forever. A replacement
+ * generation gives a terminal predecessor's drain the same period, counted
+ * from the predecessor's `completedAt` when its receipt carries one and from
+ * the start of the handoff otherwise, then starts. Neither applies to a
+ * schedule-owned generation, which waits for a confirmed owner termination. */
 export const PROVIDER_DRAIN_TIMEOUT_MS = 30_000;
 
 /**
@@ -117,12 +137,21 @@ export type GenerationSettlementState = Pick<
 >;
 
 /** Serializable job data without object references, suitable for external storage. */
+export type QueuedCompactionState = 'open' | 'queued' | 'claimed' | 'closed';
+export type QueuedCompactionAction = 'enable' | 'queue' | 'claim' | 'close';
+
 export interface SerializableJobData {
+  queuedCompaction?: QueuedCompactionState;
+  /** An older resume owner rotates providerExecutionId without inheriting this assertion. */
+  queuedCompactionExecutionId?: string;
   streamId: string;
   userId: string;
   tenantId?: string;
   status: JobStatus;
   createdAt: number;
+  sessionBudgetExecutionId?: string;
+  sessionMessageCapable?: true;
+  sessionMessage?: true;
   generationProtocolVersion?: GenerationProtocolVersion;
   /** Saver-level checkpoint scope for this exact generation. New jobs use a
    * globally unique opaque identity; LangGraph still sees an empty root
@@ -130,6 +159,11 @@ export interface SerializableJobData {
    * Legacy paused jobs omit it and use the historical unscoped storage. */
   checkpointNamespace?: string;
   responseCheckpointConfigJSON?: string;
+  /** See `GenerationJobMetadata.preview`. */
+  preview?: string;
+  previewLength?: number;
+  previewActivity?: ChannelRunActivity;
+  previewTasks?: ChannelRunLiveTask[];
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -171,6 +205,9 @@ export interface SerializableJobData {
     /** Uploaded files for the turn, carried so a HITL resume sources them from the job
      *  rather than a user DB row whose save can still be racing the approval prompt. */
     files?: unknown[];
+    /** What started the turn, when no person sent it: the row a resumed stream rebuilds
+     *  is recognized by it, as the stored row is. */
+    trigger?: TMessageTrigger;
   };
 
   /** Response message ID for reconnection */
@@ -183,6 +220,12 @@ export interface SerializableJobData {
   compact?: boolean;
   /** Exact normalized MCP placeholder identity for this turn. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  /** A model-only run's settings and tool toggles, which a turn queued or
+   * promoted behind it replays. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
+  /** The code approval mode the run was started or last resumed under. */
+  codeApprovalMode?: CodeApprovalMode;
+  eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
   /** Exact request-only message fields embedded at caller-authored paths. */
@@ -213,12 +256,25 @@ export interface SerializableJobData {
   discoveredTools?: string[];
   /** Skill identities authored by this generation, reauthorized on resume. */
   authoredSkills?: AuthoredSkillBinding[];
+  /**
+   * Skills the paused turn's branch had invoked before it, by name, captured with a HITL
+   * pause so the resume primes their files again without reading the conversation.
+   */
+  invokedSkills?: string[];
   /** Bounded collector state for continuing a phase across HITL resume. */
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
+  /** The paused turn's context anchor, captured atomically with a HITL pause. */
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** This generation requires an assistant output policy even after reattachment. */
+  assistantProtected?: true;
+  /** Partial output from this generation is display-only. */
+  assistantBatch?: true;
+  /** Digest of the policy that approved this generation’s streamed prefixes. */
+  assistantPolicyDigest?: string;
   /**
    * Whether the replica that OWNS this generation can seal mid-stream
    * (`PreemptBoundary` wiring). Recorded at createJob because the steer route
@@ -263,9 +319,16 @@ export interface SerializableJobData {
   /** False while the identified provider segment can still mutate user data;
    * true before provider startup and after the owner has fully unwound. */
   providerDrained?: boolean;
+  providerWritesFenced?: true;
+  providerWriteEpoch?: number;
+  providerLeasePolicy?: Pick<ProviderLease, 'ttlMs' | 'graceMs'>;
+  /** Exact segment certified by the host-loss recovery CAS, not by ordinary drain. */
+  providerOwnerLossExecutionId?: string;
 
   /** Whether the user-message created event has been emitted */
   createdEventEmitted?: boolean;
+  /** The turn's shape as that event stated it, for a reader the event is rebuilt for. */
+  createdTurn?: ChatCreatedTurn;
 
   /** Sender name for UI display */
   sender?: string;
@@ -273,9 +336,13 @@ export interface SerializableJobData {
   /** Whether sync has been sent to a client */
   syncSent: boolean;
 
+  /** The trigger that started the run. See `GenerationJobMetadata.trigger`. */
+  trigger?: RunTrigger;
   /** Trusted schedule identity copied atomically into the generation job. */
   scheduleId?: string;
   scheduledFor?: string;
+  /** Server-only authority for this occurrence’s fixed destination. */
+  fixedScheduleToken?: string;
   scheduleConfigRevision?: number;
   scheduleManual?: boolean;
   /** Original schedule root for a legacy completion, never occurrence bookkeeping. */
@@ -357,6 +424,8 @@ export interface SerializableJobData {
   isNewConversation?: boolean;
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
+  messageHistoryRevision?: string;
+  conversationCreatedAt?: string;
   agentEventDeliveryKey?: string;
   /** Original actor invocation when an internal completion delivery owns this generation. */
   agentEventInvocationKey?: string;
@@ -377,6 +446,8 @@ export interface SerializableJobData {
   agentEventSuspension?: import('~/agents/triggers/types').AgentEventSuspensionProjection;
   /** Exact durable legacy-turn fence carried across a HITL pause/resume. */
   agentEventLegacyTurnToken?: string;
+  /** Server-only marker for observation, never resume/admission authority. */
+  handoffReceiptId?: string;
 
   /**
    * Set when status is `requires_action`. Describes the human review the
@@ -389,6 +460,10 @@ export interface SerializableJobData {
    * retaining the accepted answer here lets that terminal owner stamp it onto
    * the persisted partial response instead of losing it with the request. */
   resolvedAskUserQuestions?: ResolvedAskUserQuestion[];
+
+  /** Accepted tool approvals. The shared log has no event for a decision, so a server that
+   * rebuilds the content from it takes the `approval` records from here. */
+  resolvedToolApprovals?: ResolvedToolApproval[];
 
   /**
    * Flat mirror of `pendingAction.actionId`, kept as a top-level field so an
@@ -421,16 +496,19 @@ export type ActiveJobFilter = (job: SerializableJobData) => boolean;
 /** Exact active hash replaced by one atomic job creation. Built-in stores keep
  * this as non-enumerable transaction metadata; Redis also retains a private
  * receipt in the replacement hash so a committed create with a lost reply can
- * reconstruct it without exposing it through normal job serialization. */
+ * reconstruct it without exposing it through normal job serialization.
+ * `completedAt` is absent for a predecessor that was not terminal and on
+ * receipts written before the field existed. */
 export type ReplacedGeneration = Pick<
   SerializableJobData,
   | 'createdAt'
   | 'status'
+  | 'completedAt'
   | 'conversationId'
   | 'providerAbortReady'
   | 'providerExecutionId'
   | 'providerDrained'
->;
+> & { providerLeaseExpired?: true };
 
 /** Latest generation epoch checked by a conditional create. A retained epoch
  * can outlive its job hash, so inactive mismatches intentionally omit job-only
@@ -475,7 +553,11 @@ export class JobCreationSupersededError extends Error {
 export class JobPredecessorMismatchError extends Error {
   readonly code = 'GENERATION_PREDECESSOR_MISMATCH';
 
-  constructor(readonly currentJob: GenerationPredecessorState) {
+  constructor(
+    readonly currentJob: GenerationPredecessorState,
+    /** The store observed a refusal with no possibly applied create for this attempt. */
+    readonly definiteRefusal = false,
+  ) {
     super('Generation predecessor changed before creation');
     this.name = 'JobPredecessorMismatchError';
   }
@@ -510,6 +592,9 @@ export type JobMetadataPatch = Partial<
     | 'isRegenerate'
     | 'compact'
     | 'mcpRequestBody'
+    | 'ephemeralRun'
+    | 'codeApprovalMode'
+    | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
     | 'sender'
@@ -523,7 +608,13 @@ export type JobMetadataPatch = Partial<
     | 'isTemporary'
     | 'isNewConversation'
     | 'retentionExpiresAt'
+    | 'messageHistoryRevision'
+    | 'conversationCreatedAt'
     | 'responseCheckpointConfigJSON'
+    | 'preview'
+    | 'previewLength'
+    | 'previewActivity'
+    | 'previewTasks'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'
@@ -535,8 +626,10 @@ export type JobMetadataPatch = Partial<
     | 'agentEventExpectedAction'
     | 'agentEventSuspension'
     | 'agentEventLegacyTurnToken'
+    | 'trigger'
     | 'scheduleId'
     | 'scheduledFor'
+    | 'fixedScheduleToken'
     | 'scheduleConfigRevision'
     | 'scheduleManual'
     | 'scheduleMCPCompletion'
@@ -547,16 +640,25 @@ export type JobMetadataPatch = Partial<
     | 'promptTokens'
     | 'discoveredTools'
     | 'authoredSkills'
+    | 'invokedSkills'
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
+    | 'turnContextPin'
     | 'contextMeta'
+    | 'assistantProtected'
+    | 'assistantBatch'
+    | 'assistantPolicyDigest'
     | 'preemptCapable'
     | 'steerQuotesCapable'
     | 'steerQuotesExecutionId'
     | 'providerExecutionId'
     | 'providerDrained'
+    | 'providerWriteEpoch'
+    | 'sessionBudgetExecutionId'
+    | 'sessionMessageCapable'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
+    | 'resolvedToolApprovals'
   >
 >;
 
@@ -586,6 +688,7 @@ export function isPendingActionStale(job: Pick<SerializableJobData, 'pendingActi
  * PostToolBatch hook at the next tool-batch boundary.
  */
 export interface SteerQueueItem {
+  sessionExecutionId?: string;
   steerId: string;
   /** Client-generated correlation id. It lets a terminal event that beats the
    *  202 ACK match the server item to its optimistic local chip. */
@@ -732,6 +835,16 @@ export const STEER_ENQUEUE_QUEUE_FULL = -2;
 export const STEER_ENQUEUE_RECEIPT_FULL = -3;
 
 /** The store rejected a status CAS because its atomic deadline had elapsed. */
+export class JobCreationDeadlineError extends Error {
+  readonly code = 'GENERATION_ADMISSION_EXPIRED';
+  readonly statusCode = 409;
+
+  constructor() {
+    super('The delivery is too old to safely start a generation.');
+    this.name = 'JobCreationDeadlineError';
+  }
+}
+
 export class JobStatusTransitionDeadlineError extends Error {
   readonly notAfterMs: number;
 
@@ -745,6 +858,11 @@ export class JobStatusTransitionDeadlineError extends Error {
 /**
  * Arguments for an atomic {@link IJobStore.transitionStatus} compare-and-set.
  */
+export interface FixedResumeOutcome {
+  status: 'success' | 'interrupted' | 'error';
+  error?: string;
+}
+
 export interface JobStatusTransition {
   /** Only fire the transition if the job is currently in this status. */
   from: JobStatus;
@@ -768,6 +886,10 @@ export interface JobStatusTransition {
   expectCreatedAt?: number;
   /** Fence an old provider segment after the same generation has resumed. */
   expectProviderExecutionId?: string;
+  /** Require a running reservation whose provider-start CAS has not won. */
+  requireUnstartedProvider?: true;
+  /** Allow the Redis store to resume this exact persistence-owning terminal CAS. */
+  redisRecovery?: RedisFinalizationRecovery;
   /**
    * Additional guard: reject the transition when the store's clock has reached
    * this absolute deadline. The comparison is part of the same atomic operation
@@ -1013,14 +1135,49 @@ export interface ScheduleCleanupScope {
   userId?: string;
 }
 
+/** The last appended delta a content snapshot holds, as an emission count per emitter. */
+export type ChunkFrontier = ReadonlyMap<string, number>;
+
 export interface IJobStore {
+  revokeExpiredPausedLease?(
+    streamId: string,
+    createdAt: number,
+    provider: string,
+  ): Promise<boolean>;
+
+  renewProviderLease?(
+    streamId: string,
+    createdAt: number,
+    providerExecutionId: string,
+    lease: ProviderLease,
+  ): Promise<boolean>;
+
+  /** The latest observed epoch, or zero when no generation evidence exists. */
+  getGenerationEpoch?(streamId: string): Promise<number>;
+
+  /** Only an active exact generation can enable, accept, or claim this one-shot request. */
+  updateQueuedCompaction?(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+    providerExecutionId: string,
+  ): Promise<boolean>;
   readonly detachedAgentEventActionStoreMode?: DetachedAgentEventActionStoreMode;
   /** Receipt evidence survives loss of the generation worker; absent is volatile. */
   readonly durableScheduleReceipts?: boolean;
 
+  setCompactionRetirement?(handler?: (job: SerializableJobData) => Promise<void>): void;
+
   /** Synchronous exact-epoch notification after a retained stale transition.
    * Cancellation is not drain acknowledgement; provider owners still record drain. */
   setStaleGenerationHandler?(handler?: (streamId: string, createdAt: number) => void): void;
+
+  /** Notified after this store's stale reap wins, with the job it reaped. The
+   * steers it parked can then be promoted; the reap itself never waits. */
+  setStaleReapHandler?(handler?: (job: SerializableJobData) => void): void;
+
+  /** Plain read of the parked payload, without the claim's owner gate or lease. */
+  readParkedSteers?(streamId: string): Promise<string | undefined>;
 
   initialize(): Promise<void>;
 
@@ -1031,6 +1188,12 @@ export interface IJobStore {
     tenantId?: string,
     initialMetadata?: JobMetadataPatch,
   ): Promise<SerializableJobData>;
+
+  getTerminalOutcome?(
+    streamId: string,
+    userId: string,
+    tenantId?: string,
+  ): Promise<Agents.TerminalOutcome | undefined>;
 
   getJob(streamId: string): Promise<SerializableJobData | null>;
   updateJob(
@@ -1110,6 +1273,15 @@ export interface IJobStore {
     contentParts: Agents.MessageContentComplex[],
     expectedCreatedAt?: number,
   ): void;
+  /**
+   * A synchronous copy of the content array `setContentParts` registered on this replica, or
+   * null when this replica does not host the run. A store that only ever returns copies from
+   * `getContentParts` has no need for it.
+   */
+  copyHostContent?(
+    streamId: string,
+    expectedCreatedAt?: number,
+  ): Agents.MessageContentComplex[] | null;
   getContentParts(
     streamId: string,
     expectedCreatedAt?: number,
@@ -1118,9 +1290,19 @@ export interface IJobStore {
     content: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
+    /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
+    frontier?: ChunkFrontier;
+    /** The attachments the run has sent, in order, when `content` was rebuilt from a durable log. */
+    attachments?: StreamEvent[];
+    /** What unfinished tool calls have written, which `content` leaves out, from the same log. */
+    writtenArgs?: WrittenArgs;
   } | null>;
 
-  getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]>;
+  getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]>;
 
   /** Legacy stores returned `void`; v2 stores return whether the epoch-fenced
    * append committed. Accept both here so existing implementations remain
@@ -1189,6 +1371,7 @@ export interface IJobStoreV2 extends IJobStore {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
+    notAfterMs?: number,
   ): Promise<CreatedJobData>;
 
   /** Remove transaction-time predecessor receipts after their handoff was
@@ -1213,12 +1396,13 @@ export interface IJobStoreV2 extends IJobStore {
     expectedCreatedAt?: number,
   ): Promise<void>;
 
-  /** Atomically marks only the exact provider segment as fully unwound. */
+  /** Atomically marks only the exact provider segment drained, with its fixed-resume outcome. */
   markProviderExecutionDrained(
     streamId: string,
     expectedCreatedAt: number,
     providerExecutionId: string,
     terminalPersistencePending?: true,
+    outcome?: FixedResumeOutcome,
   ): Promise<boolean>;
 
   /** Activates the provider only while its exact generation is still running. */
@@ -1227,6 +1411,7 @@ export interface IJobStoreV2 extends IJobStore {
     expectedCreatedAt: number,
     providerExecutionId: string,
     ownerId?: string,
+    lease?: ProviderLease,
   ): Promise<boolean>;
 
   /** Includes terminal jobs whose provider still owns user-data writes. */
@@ -1239,6 +1424,8 @@ export interface IJobStoreV2 extends IJobStore {
     streamId: string,
     expectedCreatedAt: number,
     finalEvent: string,
+    /** Redis may replay the result only for this exact persistence attempt. */
+    attemptId?: string,
   ): Promise<boolean>;
 
   /**
@@ -1454,6 +1641,12 @@ export interface IJobStoreV2 extends IJobStore {
     content: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
+    /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
+    frontier?: ChunkFrontier;
+    /** The attachments the run has sent, in order, when `content` was rebuilt from a durable log. */
+    attachments?: StreamEvent[];
+    /** What unfinished tool calls have written, which `content` leaves out, from the same log. */
+    writtenArgs?: WrittenArgs;
   } | null>;
 
   /** Atomically records the only recovery outcome for one overflow identity. */
@@ -1510,7 +1703,11 @@ export interface IJobStoreV2 extends IJobStore {
    * @param streamId - The stream identifier
    * @returns Run steps or empty array
    */
-  getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]>;
+  getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]>;
 
   /**
    * Append a streaming chunk for later reconstruction.
@@ -1825,7 +2022,7 @@ export interface IEventTransport {
       /** `generationId` identifies the immutable generation that emitted the done event. */
       onDone?: (event: unknown, generationId?: number) => void;
       /** `generationId` identifies the immutable generation that emitted the error. */
-      onError?: (error: string, generationId?: number) => void;
+      onError?: (error: string, generationId?: number, conversation?: ErrorTurnSnapshot) => void;
     },
     options?: {
       /** Hold sequenced events until syncReorderBuffer establishes the replay frontier. */
@@ -1835,6 +2032,9 @@ export interface IEventTransport {
       /** After opening a fresh Pub/Sub channel, atomically capture its sequence frontier
        * and fence delivery so synchronization cannot lose an attachment-time frame. */
       captureSequenceFrontier?: boolean;
+      /** The first sequence a resuming subscriber still needs: everything below it was
+       * published before the subscription and belongs to the resume snapshot. */
+      startSequence?: number;
     },
   ): {
     unsubscribe: () => void;
@@ -1874,7 +2074,12 @@ export interface IEventTransport {
    * Publish an error event - returns Promise in Redis mode for ordered delivery.
    * `generationId` is optional for compatibility with legacy, untagged publishers.
    */
-  emitError(streamId: string, error: string, generationId?: number): void | Promise<void>;
+  emitError(
+    streamId: string,
+    error: string,
+    generationId?: number,
+    conversation?: ErrorTurnSnapshot,
+  ): void | Promise<void>;
 
   /** Optional live-view demand marker used by observational streams that do not replay. */
   renewDemand?(streamId: string, ttlMs: number): void | Promise<void>;
@@ -1903,6 +2108,7 @@ export interface IEventTransport {
     streamId: string,
     generationId: number,
     providerExecutionId: string,
+    redisRecovery?: RedisFinalizationRecovery,
   ): Promise<boolean>;
   hasProviderDrain?(
     streamId: string,
@@ -1962,6 +2168,9 @@ export interface IEventTransport {
 
   /** Listen for all subscribers leaving */
   onAllSubscribersLeft(streamId: string, callback: () => void): void;
+
+  /** The next sequence the stream will publish. Optional - only implemented in Redis transport. */
+  readSequence?(streamId: string): Promise<number>;
 
   /**
    * Advance subscriber reorder buffer to match publisher sequence (cross-replica safe).

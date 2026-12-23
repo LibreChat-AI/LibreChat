@@ -1,28 +1,28 @@
-import { memo } from 'react';
-import { Trash2 } from 'lucide-react';
-import {
-  Button,
-  OGDialog,
-  TooltipAnchor,
-  OGDialogTrigger,
-  OGDialogTemplate,
-  useToastContext,
-} from '@librechat/client';
+import { OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
+import type { RefObject } from 'react';
 import { useDeleteSkillMutation } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
-// Memoed because it renders inside `SkillForm`'s header, which re-renders on
-// every keystroke via react-hook-form state updates. Props (`skillId`,
-// `skillName`) are stable strings, so the memo skips all of those re-renders.
-
 interface DeleteSkillProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** The menu item that opened the dialog, so focus has somewhere to return to. */
+  triggerRef?: RefObject<HTMLElement | null>;
   skillId: string;
   skillName: string;
-  disabled?: boolean;
   onDelete?: () => void;
 }
 
-function DeleteSkill({ skillId, skillName, disabled, onDelete }: DeleteSkillProps) {
+/** Asks before a skill is deleted for good. Opened from the page's menu, which owns the
+ *  trigger, so this renders the dialog alone. */
+export default function DeleteSkill({
+  open,
+  onOpenChange,
+  triggerRef,
+  skillId,
+  skillName,
+  onDelete,
+}: DeleteSkillProps) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const deleteSkill = useDeleteSkillMutation({
@@ -39,41 +39,8 @@ function DeleteSkill({ skillId, skillName, disabled, onDelete }: DeleteSkillProp
     },
   });
 
-  /**
-   * No `useCallback` here — `deleteSkill` is a new object on every render
-   * (React Query mutation results are unstable references), so the dependency
-   * array would invalidate every render and the memoized callback would be
-   * recreated anyway, adding overhead for no benefit.
-   */
-  const handleDelete = () => {
-    if (deleteSkill.isLoading) {
-      return;
-    }
-    deleteSkill.mutate({ id: skillId });
-  };
-
-  const triggerDisabled = disabled || deleteSkill.isLoading;
-
   return (
-    <OGDialog>
-      <OGDialogTrigger asChild>
-        <TooltipAnchor
-          description={localize('com_ui_delete')}
-          side="bottom"
-          render={
-            <Button
-              variant="destructive-soft"
-              size="icon"
-              className="size-9"
-              aria-label={localize('com_ui_delete')}
-              disabled={triggerDisabled}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <Trash2 className="size-5" aria-hidden="true" />
-            </Button>
-          }
-        />
-      </OGDialogTrigger>
+    <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogTemplate
         showCloseButton={false}
         title={localize('com_ui_delete')}
@@ -84,7 +51,11 @@ function DeleteSkill({ skillId, skillName, disabled, onDelete }: DeleteSkillProp
           </p>
         }
         selection={{
-          selectHandler: handleDelete,
+          selectHandler: () => {
+            if (!deleteSkill.isLoading) {
+              deleteSkill.mutate({ id: skillId });
+            }
+          },
           selectClasses:
             'bg-surface-destructive hover:bg-surface-destructive-hover transition-colors duration-200 text-text-on-status',
           selectText: localize('com_ui_delete'),
@@ -93,5 +64,3 @@ function DeleteSkill({ skillId, skillName, disabled, onDelete }: DeleteSkillProp
     </OGDialog>
   );
 }
-
-export default memo(DeleteSkill);

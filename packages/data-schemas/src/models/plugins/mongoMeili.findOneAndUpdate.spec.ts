@@ -15,6 +15,7 @@
 import mongoose from 'mongoose';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import type { Document, Filter, FindOneAndUpdateOptions, UpdateFilter } from 'mongodb';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 
 const MEILI_ENV_KEYS = ['SEARCH', 'MEILI_HOST', 'MEILI_MASTER_KEY'] as const;
@@ -78,6 +79,27 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
     await conversationModel.init();
   });
 
+  it('unindexes only the selected message when deleting one turn', async () => {
+    const { createModels } = await import('~/models');
+    const { createMessageMethods } = await import('~/methods/message');
+    createModels(mongoose);
+    const Message = mongoose.models.Message;
+    const scope = { user: 'search-owner', conversationId: 'search-chat' };
+    await Message.collection.insertMany([
+      { ...scope, messageId: 'selected-search', text: 'remove from search' },
+      {
+        ...scope,
+        messageId: 'kept-search',
+        parentMessageId: 'selected-search',
+        text: 'keep indexed',
+      },
+    ]);
+    mockDeleteDocument.mockClear();
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'selected-search' });
+    expect(mockDeleteDocument.mock.calls).toEqual([['selected-search']]);
+    expect(await Message.exists({ ...scope, messageId: 'kept-search' })).toBeTruthy();
+  });
+
   afterAll(async () => {
     await mongoose.disconnect();
     await mongoServer?.stop();
@@ -107,7 +129,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
       await conversationModel.findOneAndUpdate(
         { conversationId: 'transactional', user: 'owner' },
         { $set: { title: 'Private until commit', endpoint: EModelEndpoint.agents } },
-        { new: true, upsert: true, includeResultMetadata: true, session },
+        { returnDocument: 'after', upsert: true, includeResultMetadata: true, session },
       );
       await wait(20);
       expect(mockAddDocuments).not.toHaveBeenCalled();
@@ -121,7 +143,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
       await conversationModel.findOneAndUpdate(
         { conversationId: 'transactional', user: 'owner' },
         { $set: { title: 'Aborted candidate' } },
-        { new: true, includeResultMetadata: true, session },
+        { returnDocument: 'after', includeResultMetadata: true, session },
       );
       await session.abortTransaction();
       await wait(20);
@@ -138,7 +160,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
     conversationModel.findOneAndUpdate(
       { conversationId, user },
       { $set: { title } },
-      { new: true, upsert: true, includeResultMetadata: true },
+      { returnDocument: 'after', upsert: true, includeResultMetadata: true },
     );
 
   const waitForIndexAcknowledgment = async (
@@ -173,7 +195,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
       conversationModel.findOneAndUpdate(
         { conversationId, user },
         { $inc: { codeEnvironmentRevision: 1 } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ),
     )
       .select('conversationId codeWorkspaces')
@@ -223,7 +245,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
     await conversationModel.findOneAndUpdate(
       { conversationId, user },
       { $set: { title: 'Fresh Conversation', endpoint: EModelEndpoint.openAI } },
-      { new: true, upsert: true, includeResultMetadata: true },
+      { returnDocument: 'after', upsert: true, includeResultMetadata: true },
     );
 
     await waitForMock(mockAddDocuments);
@@ -351,5 +373,55 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
     await wait(50);
     expect(mockAddDocuments).not.toHaveBeenCalled();
     expect(mockUpdateDocuments).not.toHaveBeenCalled();
+  });
+
+  test('keeps _id-only Message.findOneAndUpdate projections pure inclusion when injecting private excludeFromIndexPath', async () => {
+    const { createModels } = await import('~/models');
+    createModels(mongoose);
+    const Message = mongoose.models.Message;
+    const scope = { user: 'docdb-meili-owner', conversationId: 'docdb-meili-chat' };
+    const created = await Message.create({
+      ...scope,
+      messageId: 'docdb-meili-msg',
+      text: 'before',
+      isCreatedByUser: false,
+      subagentTask: { attemptKey: 'attempt-1', status: 'running' },
+    });
+
+    const projections: Array<Record<string, unknown> | undefined> = [];
+    const original = Message.collection.findOneAndUpdate.bind(Message.collection);
+    const spy = jest.spyOn(Message.collection, 'findOneAndUpdate').mockImplementation(((
+      filter: Filter<Document>,
+      update: UpdateFilter<Document> | Document[],
+      options?: FindOneAndUpdateOptions,
+    ) => {
+      projections.push(options?.projection as Record<string, unknown> | undefined);
+      return options ? original(filter, update, options) : original(filter, update);
+    }) as typeof Message.collection.findOneAndUpdate);
+
+    try {
+      const viaSelect = await Message.findOneAndUpdate(
+        { _id: created._id },
+        { $set: { text: 'after-select' } },
+        { returnDocument: 'after' },
+      )
+        .select('_id')
+        .lean();
+      const viaOption = await Message.findOneAndUpdate(
+        { _id: created._id },
+        { $set: { text: 'after-option' } },
+        { returnDocument: 'after', projection: { _id: 1 } },
+      ).lean();
+
+      expect(viaSelect).toEqual({ _id: created._id });
+      expect(viaOption).toEqual({ _id: created._id });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(projections).toEqual([
+      { _id: 1, subagentTask: 1 },
+      { _id: 1, subagentTask: 1 },
+    ]);
   });
 });

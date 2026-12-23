@@ -27,12 +27,18 @@ describe('useExpandCollapse', () => {
     window.matchMedia = original;
   });
 
-  test('animates the disclosure by default', () => {
+  test('tightens the disclosure transition to 200ms ease-out by default', () => {
     stubReducedMotion(false);
 
     const { result } = renderHook(() => useExpandCollapse(true));
 
     expect(result.current.style.transition).toBe(EXPAND_TRANSITION);
+    expect(result.current.style.transition).toContain(
+      'grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1)',
+    );
+    expect(result.current.style.transition).toContain(
+      'opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1)',
+    );
     expect(result.current.style.gridTemplateRows).toBe('1fr');
     expect(result.current.style.opacity).toBe(1);
   });

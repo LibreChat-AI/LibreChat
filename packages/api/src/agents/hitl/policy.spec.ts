@@ -19,9 +19,25 @@ import {
   applyResumeModelParameters,
   exemptAskUserQuestionFromApproval,
   isToolApprovalPauseCapable,
+  keepOnlyDenials,
   isToolDeniedByApprovalPolicy,
   isToolBlockedByApprovalPolicy,
 } from './policy';
+
+describe('keepOnlyDenials', () => {
+  it('asks for nothing and still denies what the policy denies', () => {
+    const policy = keepOnlyDenials({
+      enabled: true,
+      ask: ['*'],
+      allow: ['read_*'],
+      deny: ['sign_in_mcp_Vault'],
+    });
+    expect(isToolApprovalPauseCapable(policy)).toBe(false);
+    expect(isToolDeniedByApprovalPolicy(policy, 'sign_in_mcp_Vault')).toBe(true);
+    expect(isToolBlockedByApprovalPolicy(policy, 'sign_in_mcp_Notes')).toBe(false);
+    expect(keepOnlyDenials(undefined)).toBeUndefined();
+  });
+});
 
 describe('isToolApprovalPauseCapable', () => {
   it('recognizes the default ask fallback and explicit ask rules', () => {
@@ -90,6 +106,79 @@ describe('resolveToolApprovalPolicy', () => {
       enabled: true,
       mode: 'bypass',
     });
+  });
+
+  describe('asks', () => {
+    const decide = async (policy: TToolApprovalPolicy | undefined, toolName: string) => {
+      const hook = createToolPolicyHook(mapToolApprovalPolicy(policy, toolName) ?? {});
+      const result = await hook(
+        {
+          hook_event_name: 'PreToolUse',
+          runId: 'run',
+          toolName,
+          toolInput: {},
+          toolUseId: 'call',
+        } as Parameters<typeof hook>[0],
+        new AbortController().signal,
+      );
+      return result.decision;
+    };
+
+    test('turn approval on in bypass mode, asking only about the named tools', async () => {
+      const policy = resolveToolApprovalPolicy({
+        endpoint: { ask: ['search'], deny: ['rm'] },
+        asks: ['create_agent'],
+      });
+
+      expect(policy).toEqual({ enabled: true, mode: 'bypass', ask: ['create_agent'] });
+      expect(await decide(policy, 'create_agent')).toBe('ask');
+      expect(await decide(policy, 'search')).toBe('allow');
+    });
+
+    test('join an enabled policy, where a bypass mode or an allow entry no longer skips them', async () => {
+      const policy = resolveToolApprovalPolicy({
+        endpoint: { enabled: true, mode: 'bypass', allow: ['*'], ask: ['search'] },
+        asks: ['create_agent'],
+      });
+
+      expect(policy?.ask).toEqual(['search', 'create_agent']);
+      expect(await decide(policy, 'create_agent')).toBe('ask');
+    });
+
+    test('leave a deny rule in charge', async () => {
+      const policy = resolveToolApprovalPolicy({
+        endpoint: { enabled: true, deny: ['create_*'] },
+        asks: ['create_agent'],
+      });
+
+      expect(await decide(policy, 'create_agent')).toBe('deny');
+    });
+
+    test('keep the endpoint kill switch and an empty list as they are', () => {
+      const off: TToolApprovalPolicy = { enabled: false };
+      expect(resolveToolApprovalPolicy({ endpoint: off, asks: ['create_agent'] })).toBe(off);
+      expect(resolveToolApprovalPolicy({ asks: [] })).toBeUndefined();
+    });
+  });
+
+  test('lets a grant whose owner approves tools call by call pause a run on its own', () => {
+    expect(resolveToolApprovalPolicy({ ownerApproval: true })).toEqual({
+      enabled: true,
+      mode: 'bypass',
+    });
+    expect(resolveToolApprovalPolicy({ endpoint: { deny: ['rm'] }, ownerApproval: true })).toEqual({
+      enabled: true,
+      mode: 'bypass',
+      deny: ['rm'],
+    });
+    expect(resolveToolApprovalPolicy({ ownerApproval: false })).toBeUndefined();
+  });
+
+  test('keeps the administrator in charge of a run whose owner approves tools', () => {
+    const off: TToolApprovalPolicy = { enabled: false };
+    expect(resolveToolApprovalPolicy({ endpoint: off, ownerApproval: true })).toBe(off);
+    const on: TToolApprovalPolicy = { enabled: true, mode: 'default' };
+    expect(resolveToolApprovalPolicy({ endpoint: on, ownerApproval: true })).toBe(on);
   });
 
   test.each(['default', 'dontAsk', 'bypass'] as const)(
@@ -519,6 +608,7 @@ describe('toClientPendingAction', () => {
       requestFingerprintV2: 'fp-v2-hash',
       resumeContext: {
         endpoint: 'agents',
+        agent_id: 'agent-1',
         model_parameters: { temperature: 0.5 },
       },
       codeExecutionBinding: {
@@ -526,16 +616,20 @@ describe('toClientPendingAction', () => {
         targets: [{ agentId: 'agent-1', targetHash: 'a'.repeat(64) }],
       },
       toolApprovalAliases: [{ name: 'shell', aliasName: 'legacy_shell' }],
+      heldCredits: 1500,
     });
 
     const clientSafe = toClientPendingAction(full);
     expect(clientSafe).toBeDefined();
     expect(clientSafe?.resumeContext).toBeUndefined();
+    expect(clientSafe?.resumeAgentId).toBe('agent-1');
     expect(clientSafe?.requestFingerprint).toBeUndefined();
     expect(clientSafe?.requestFingerprintV2).toBeUndefined();
     expect(clientSafe?.codeExecutionBinding).toBeUndefined();
     expect(clientSafe?.toolApprovalAliases).toBeUndefined();
     expect(clientSafe?.projectContextKey).toBeUndefined();
+    expect(clientSafe).not.toHaveProperty('heldCredits');
+    expect(full.heldCredits).toBe(1500);
     expect(clientSafe?.actionId).toBe(full.actionId);
     expect(clientSafe?.streamId).toBe('stream-1');
     expect(clientSafe?.payload).toBe(full.payload);

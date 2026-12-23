@@ -2,7 +2,7 @@ import { useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
-import { QueryKeys, getSpeechText, getClientLimit } from 'librechat-data-provider';
+import { QueryKeys, getSpeechText, getClientLimit, apiBaseUrl } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import {
   useCustomAudioRef,
@@ -94,7 +94,7 @@ export default function StreamAudio({ index = 0 }) {
         const abortTimer = setTimeout(() => controller.abort(), getClientLimit('ttsMs'));
         let response: Response;
         try {
-          response = await fetch('/api/files/speech/tts', {
+          response = await fetch(`${apiBaseUrl()}/api/files/speech/tts`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
             body: JSON.stringify({

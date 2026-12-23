@@ -2,19 +2,19 @@ import { memo, useRef, useMemo, useState, useEffect } from 'react';
 import { Eye, Search } from 'lucide-react';
 import { getPreviewKind } from '@librechat/chat';
 import { apiBaseUrl } from 'librechat-data-provider';
-import { Button, IconButton, Spinner, useToastContext } from '@librechat/client';
 import { FilePreview, getFileType, DialogImage } from '@librechat/chat/components';
-import type { TFile } from 'librechat-data-provider';
+import { EmptyState, Button, IconButton, Spinner, useToastContext } from '@librechat/client';
+import type { TFile, FileCatalogView } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import FilePreviewDialog, {
   formatBytes,
   getDisplayType,
 } from '~/components/Chat/Messages/Content/FilePreviewDialog';
-import { useGetFiles, useFilePreviewBlob } from '~/data-provider';
+import { useFileCatalog, useFilePreviewBlob } from '~/data-provider';
 import { useLocalize, useOnline, useAuthContext } from '~/hooks';
 import { toAbsoluteFilePath, triggerDownload } from '~/utils';
 
-export type FileView = 'all' | 'images' | 'documents';
+export type FileView = FileCatalogView;
 
 export const FILE_VIEWS: Array<{ value: FileView; labelKey: TranslationKeys }> = [
   { value: 'all', labelKey: 'com_ui_all_proper' },
@@ -136,7 +136,7 @@ const FileCard = memo(function FileCard({ file, onAttach, onPreview, disabled }:
 
 /** What the grid shows in place of cards: still loading, the list failed to
  *  load, or nothing matches the search and view. */
-function EmptyState({
+function FileStatus({
   loading,
   failed,
   onRetry,
@@ -172,11 +172,8 @@ function EmptyState({
     );
   }
   return (
-    <div role="status" className="flex flex-col items-center justify-center py-16 text-center">
-      <Search className="text-text-tertiary size-8 opacity-40" aria-hidden="true" />
-      <p className="text-text-secondary mt-3 text-sm">
-        {text ?? localize('com_ui_composer_no_results')}
-      </p>
+    <div role="status">
+      <EmptyState icon={Search} title={text ?? localize('com_ui_composer_no_results')} />
     </div>
   );
 }
@@ -210,8 +207,29 @@ export default function FileGrid({
   emptyText,
 }: FileGridProps) {
   const localize = useLocalize();
-  const library = useGetFiles<TFile[]>({ enabled: source == null });
-  const files = source?.files ?? library.data ?? NO_FILES;
+  const library = useFileCatalog({ search: query, view }, source == null);
+  const files = useMemo(
+    () => source?.files ?? library.data?.pages.flatMap((page) => page.files) ?? NO_FILES,
+    [source?.files, library.data],
+  );
+  const more = useRef<HTMLButtonElement>(null);
+  const { hasNextPage, fetchNextPage, isFetching, isError: libraryError } = library;
+  useEffect(() => {
+    if (
+      source ||
+      !hasNextPage ||
+      isFetching ||
+      libraryError ||
+      !more.current ||
+      typeof IntersectionObserver === 'undefined'
+    )
+      return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) void fetchNextPage({ cancelRefetch: false });
+    });
+    observer.observe(more.current);
+    return () => observer.disconnect();
+  }, [source, hasNextPage, isFetching, libraryError, fetchNextPage]);
   const isLoading = source?.isLoading ?? library.isLoading;
   const isError = source?.isError ?? library.isError;
   const refetch = source?.refetch ?? library.refetch;
@@ -225,19 +243,21 @@ export default function FileGrid({
 
   const visible = useMemo(
     () =>
-      files.filter((file) => {
-        if (query !== '' && file.filename?.toLowerCase().includes(query) !== true) {
-          return false;
-        }
-        if (view === 'images') {
-          return isImage(file);
-        }
-        if (view === 'documents') {
-          return isDocument(file);
-        }
-        return true;
-      }),
-    [files, query, view],
+      source == null
+        ? files
+        : files.filter((file) => {
+            if (query !== '' && file.filename?.toLowerCase().includes(query) !== true) {
+              return false;
+            }
+            if (view === 'images') {
+              return isImage(file);
+            }
+            if (view === 'documents') {
+              return isDocument(file);
+            }
+            return true;
+          }),
+    [source, files, query, view],
   );
 
   const previewKind = previewing != null ? previewOf(previewing) : null;
@@ -306,7 +326,7 @@ export default function FileGrid({
   return (
     <>
       {visible.length === 0 ? (
-        <EmptyState
+        <FileStatus
           loading={isLoading}
           failed={isError && files.length === 0}
           onRetry={() => void refetch()}
@@ -324,7 +344,7 @@ export default function FileGrid({
             aria-label={localize('com_ui_composer_files')}
           >
             {visible.map((file) => (
-              <li key={file.file_id}>
+              <li key={file._id ?? file.file_id}>
                 <FileCard
                   file={file}
                   onAttach={onAttach}
@@ -334,6 +354,16 @@ export default function FileGrid({
               </li>
             ))}
           </ul>
+          {source == null && hasNextPage && (
+            <Button
+              ref={more}
+              variant="outline"
+              disabled={isFetching}
+              onClick={() => void fetchNextPage({ cancelRefetch: false })}
+            >
+              {localize(libraryError ? 'com_ui_retry' : 'com_ui_load_more')}
+            </Button>
+          )}
         </>
       )}
       <DialogImage

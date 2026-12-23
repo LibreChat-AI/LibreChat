@@ -127,6 +127,17 @@ describe('Keys Routes', () => {
       });
     });
 
+    it.each([
+      ['a name that is not a string', { name: 1, value: 'sk-1' }],
+      ['no value', { name: 'openAI' }],
+      ['an expiry that is not a date', { name: 'openAI', value: 'sk-1', expiresAt: 'soon' }],
+    ])('returns 400 for %s', async (_label, body) => {
+      const response = await request(app).put('/api/keys').send(body);
+
+      expect(response.status).toBe(400);
+      expect(updateUserKey).not.toHaveBeenCalled();
+    });
+
     it('should return 400 when request body is null', async () => {
       const response = await request(app)
         .put('/api/keys')

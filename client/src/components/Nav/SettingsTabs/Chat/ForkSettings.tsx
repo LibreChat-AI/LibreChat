@@ -1,6 +1,7 @@
 import { useRecoilState } from 'recoil';
+import { Dropdown, Switch } from '@librechat/client';
 import { ForkOptions } from 'librechat-data-provider';
-import { Dropdown, Switch, InfoHoverCard, ESide } from '@librechat/client';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -18,60 +19,50 @@ export const ForkSettings = () => {
 
   return (
     <>
-      <div className="pb-3">
-        <div className="flex items-center justify-between">
-          <div id="remember-default-fork-label"> {localize('com_ui_fork_default')} </div>
-          <Switch
-            id="rememberDefaultFork"
-            checked={remember}
-            onCheckedChange={setRemember}
-            className="ms-4"
-            data-testid="rememberDefaultFork"
-            aria-labelledby="remember-default-fork-label"
-          />
-        </div>
-      </div>
+      <Row
+        id="remember-default-fork-label"
+        htmlFor="rememberDefaultFork"
+        label={localize('com_ui_fork_default')}
+      >
+        <Switch
+          id="rememberDefaultFork"
+          checked={remember}
+          onCheckedChange={setRemember}
+          data-testid="rememberDefaultFork"
+          aria-labelledby="remember-default-fork-label"
+        />
+      </Row>
       {remember && (
-        <div className="pb-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-2">
-              <div id="fork-change-default-label">{localize('com_ui_fork_change_default')}</div>
-              <InfoHoverCard
-                side={ESide.Bottom}
-                text={localize('com_nav_info_fork_change_default')}
-              />
-            </div>
-            <Dropdown
-              value={forkSetting}
-              onChange={setForkSetting}
-              options={forkOptions}
-              sizeClasses="w-[min(12.5rem,90vw)]"
-              testId="fork-setting-dropdown"
-              className="z-[50]"
-              aria-labelledby="fork-change-default-label"
-            />
-          </div>
-        </div>
-      )}
-      <div className="pb-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <div id="split-at-target-label">{localize('com_ui_fork_split_target_setting')}</div>
-            <InfoHoverCard
-              side={ESide.Bottom}
-              text={localize('com_nav_info_fork_split_target_setting')}
-            />
-          </div>
-          <Switch
-            id="splitAtTarget"
-            checked={splitAtTarget}
-            onCheckedChange={setSplitAtTarget}
-            className="ms-4"
-            data-testid="splitAtTarget"
-            aria-labelledby="split-at-target-label"
+        <Row
+          id="fork-change-default-label"
+          label={localize('com_ui_fork_change_default')}
+          info={localize('com_nav_info_fork_change_default')}
+        >
+          <Dropdown
+            value={forkSetting}
+            onChange={setForkSetting}
+            options={forkOptions}
+            sizeClasses="w-[min(12.5rem,90vw)]"
+            testId="fork-setting-dropdown"
+            className="z-[50]"
+            aria-labelledby="fork-change-default-label"
           />
-        </div>
-      </div>
+        </Row>
+      )}
+      <Row
+        id="split-at-target-label"
+        htmlFor="splitAtTarget"
+        label={localize('com_ui_fork_split_target_setting')}
+        info={localize('com_nav_info_fork_split_target_setting')}
+      >
+        <Switch
+          id="splitAtTarget"
+          checked={splitAtTarget}
+          onCheckedChange={setSplitAtTarget}
+          data-testid="splitAtTarget"
+          aria-labelledby="split-at-target-label"
+        />
+      </Row>
     </>
   );
 };

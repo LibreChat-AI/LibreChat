@@ -1,16 +1,18 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useAtom, useSetAtom } from 'jotai';
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
 import type { ChatContract } from './contract';
 import { isSubmittingFamily, submissionByIndex, useIsSubmitting } from '../submission';
 import { useBranchTailGetter, useBranchTailId, useBranchTailSelect } from '../latest';
-import { presetFamily, filesFamily, optionSettingsFamily } from '../pane';
+import { presetFamily, filesFamily, optionSettingsFamily, useFiles } from '../pane';
 import { siblingIdxFamily, siblingKey } from '../thread';
 import { useLiveAttachments } from '../stream/atoms';
 import { abortScrollFamily } from '../generation';
 import { getMappingOptions } from '../../core';
 import { getMessageCacheIds } from './cache';
+import { useTurnHandlers } from './handlers';
 import { useStopGenerating } from './stop';
 import { useChatHost } from './host';
 import { useTurns } from './turns';
@@ -26,13 +28,16 @@ const pickTailPlace = (tail: TMessage | null): Pick<TMessage, 'depth' | 'parentM
  */
 export default function useChatHelpers(index = 0, paramId?: string): ChatContract {
   const host = useChatHost();
-  const [files, setFiles] = useAtom(filesFamily(index));
+  const files = useFiles(index);
+  const setFiles = useSetAtom(filesFamily(index));
   const [filesLoading, setFilesLoading] = useState(false);
 
   const cache = host.useMessageCache();
   const newConversation = host.useNewConversation(index);
   const { conversation, setConversation } = host.usePaneConversation(index);
   const conversationId = conversation?.conversationId;
+  const readOnly =
+    isRetiredEndpoint(conversation?.endpoint) || isRetiredEndpoint(conversation?.endpointType);
 
   /** Use paramId (from URL) as primary source for query key - this must match what ChatView uses
   Falling back to conversationId (Recoil) only if paramId is not available */
@@ -52,10 +57,6 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
   const latestMessageDepth = tailPlace?.depth;
 
   const setSiblingIdx = useSetAtom(siblingIdxFamily(siblingKey(tailPlace?.parentMessageId)));
-  /** The setter is rebound whenever the tail's parent changes (every turn); the
-   *  ref keeps `handleContinue` referentially stable so rows do not re-render. */
-  const setSiblingIdxRef = useRef(setSiblingIdx);
-  setSiblingIdxRef.current = setSiblingIdx;
 
   const setMessages = useCallback(
     (messages: TMessage[]) => {
@@ -97,48 +98,13 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
     host.useTurnServices(turnsParams),
   );
 
-  const askRef = useRef(_ask);
-  askRef.current = _ask;
-  const ask: typeof _ask = useCallback((...args) => askRef.current(...args), []);
-
-  const regenerateRef = useRef(_regenerate);
-  regenerateRef.current = _regenerate;
-  const regenerate: typeof _regenerate = useCallback(
-    (...args) => regenerateRef.current(...args),
-    [],
-  );
-
-  const continueGeneration = useCallback(() => {
-    const currentLatest = getLatestMessage();
-    if (!currentLatest) {
-      console.error('Failed to regenerate the message: latestMessage not found.');
-      return;
-    }
-
-    const messages = getMessages();
-
-    const parentMessage = messages?.find(
-      (element) => element.messageId == currentLatest.parentMessageId,
-    );
-
-    if (parentMessage && parentMessage.isCreatedByUser) {
-      ask(
-        { ...parentMessage },
-        {
-          isContinued: true,
-          isRegenerate: true,
-          isEdited: true,
-          overrideManualSkills: parentMessage.manualSkills,
-          overrideQuotes: parentMessage.quotes,
-          overrideReasoning: parentMessage.reasoningOverride ?? null,
-        },
-      );
-    } else {
-      console.error(
-        'Failed to regenerate the message: parentMessage not found, or not created by user.',
-      );
-    }
-  }, [getLatestMessage, getMessages, ask]);
+  const { ask, regenerate, handleRegenerate, handleContinue } = useTurnHandlers({
+    ask: _ask,
+    regenerate: _regenerate,
+    getMessages,
+    getLatestMessage,
+    setSiblingIdx,
+  });
 
   const stopGenerating = useStopGenerating(index, conversation);
 
@@ -148,28 +114,6 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
       stopGenerating();
     },
     [stopGenerating],
-  );
-
-  const handleRegenerate = useCallback(
-    (e: MouseEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      const parentMessageId = getLatestMessage()?.parentMessageId ?? '';
-      if (!parentMessageId) {
-        console.error('Failed to regenerate the message: parentMessageId not found.');
-        return;
-      }
-      regenerate({ parentMessageId });
-    },
-    [getLatestMessage, regenerate],
-  );
-
-  const handleContinue = useCallback(
-    (e: MouseEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      continueGeneration();
-      setSiblingIdxRef.current(0);
-    },
-    [continueGeneration],
   );
 
   const [preset, setPreset] = useAtom(presetFamily(index));
@@ -184,6 +128,7 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
     (): ChatContract => ({
       newConversation,
       conversation,
+      readOnly,
       setConversation,
       isSubmitting,
       setIsSubmitting,
@@ -219,6 +164,7 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
     [
       newConversation,
       conversation,
+      readOnly,
       setConversation,
       isSubmitting,
       setIsSubmitting,

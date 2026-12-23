@@ -2,7 +2,12 @@ const undici = require('undici');
 const fetch = require('node-fetch');
 const jwtDecode = require('jsonwebtoken/decode');
 const { ErrorTypes, FileSources } = require('librechat-data-provider');
-const { findUser, updateUser, findRolesByNames, createUserIfAbsent } = require('~/models');
+const {
+  findUser,
+  updateProviderUser: updateUser,
+  findRolesByNames,
+  createUserIfAbsent,
+} = require('~/models');
 const {
   getOpenIdProxyDispatcher,
   resolveAppConfigForUser,
@@ -99,7 +104,7 @@ jest.mock('@librechat/api', () => {
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUserIfAbsent: jest.fn(),
-  updateUser: jest.fn(),
+  updateProviderUser: jest.fn(),
   findRolesByNames: jest.fn(),
   findBalanceByUser: jest.fn(),
   recordAuditEntry: jest.fn(),
@@ -251,6 +256,7 @@ describe('setupOpenId', () => {
     delete process.env.OPENID_NAME_CLAIM;
     delete process.env.OPENID_EMAIL_CLAIM;
     delete process.env.OPENID_AUDIENCE;
+    delete process.env.OPENID_ROLE_TOKEN_AUDIENCE;
     delete process.env.OPENID_AVATAR_AUTHORIZED_ORIGINS;
     delete process.env.PROXY;
     delete process.env.OPENID_USE_PKCE;
@@ -266,6 +272,7 @@ describe('setupOpenId', () => {
 
     // Default jwtDecode mock returns a token that includes the required role.
     jwtDecode.mockReturnValue({
+      aud: 'fake_client_id',
       roles: ['requiredRole'],
       permissions: ['admin'],
     });
@@ -547,6 +554,7 @@ describe('setupOpenId', () => {
         username: userinfo.preferred_username,
         name: `${userinfo.given_name} ${userinfo.family_name}`,
       }),
+      { role: null },
     );
   });
 
@@ -635,6 +643,7 @@ describe('setupOpenId', () => {
       expect(updateUser).toHaveBeenCalledWith(
         'winnerUserId',
         expect.objectContaining({ openidId: tokenset.claims().sub }),
+        { role: null },
       );
       expect(user).toEqual(
         expect.objectContaining({ _id: 'winnerUserId', email: tokenset.claims().email }),
@@ -663,6 +672,7 @@ describe('setupOpenId', () => {
           username: tokenset.claims().preferred_username,
           name: `${tokenset.claims().given_name} ${tokenset.claims().family_name}`,
         }),
+        { role: null },
       );
     });
 
@@ -916,7 +926,10 @@ describe('setupOpenId', () => {
     );
 
     it.each([
-      ['token kind is not id', { kind: 'access', path: 'groups', decoded: { hasgroups: true } }],
+      [
+        'token kind is not id',
+        { kind: 'access', path: 'groups', decoded: { aud: 'fake_client_id', hasgroups: true } },
+      ],
       ['parameter path is not groups', { kind: 'id', path: 'roles', decoded: { hasgroups: true } }],
       ['decoded token is falsy', { kind: 'id', path: 'groups', decoded: null }],
       [
@@ -1581,6 +1594,19 @@ describe('setupOpenId', () => {
     // Depending on your implementation, user.avatar may be undefined or an empty string.
   });
 
+  it('rejects login when the required-role access token targets another audience', async () => {
+    process.env.OPENID_REQUIRED_ROLE = 'app-user';
+    process.env.OPENID_REQUIRED_ROLE_TOKEN_KIND = 'access';
+    process.env.OPENID_REQUIRED_ROLE_PARAMETER_PATH = 'roles';
+    process.env.OPENID_ROLE_TOKEN_AUDIENCE = 'librechat';
+    jwtDecode.mockReturnValue({ aud: 'some-other-resource', roles: ['app-user'] });
+
+    const { user, details } = await validate(tokenset);
+
+    expect(user).toBe(false);
+    expect(details.message).toContain('role to log in');
+  });
+
   it('should support comma-separated multiple roles', async () => {
     // Arrange
     process.env.OPENID_REQUIRED_ROLE = 'someRole,anotherRole,admin';
@@ -1751,6 +1777,7 @@ describe('setupOpenId', () => {
       expect(updateUser).toHaveBeenCalledWith(
         'newUserId',
         expect.objectContaining({ role: 'STANDARD-USER' }),
+        { role: 'USER' },
       );
     });
 
@@ -1835,6 +1862,7 @@ describe('setupOpenId', () => {
       expect(updateUser).toHaveBeenCalledWith(
         'newUserId',
         expect.objectContaining({ role: 'USER' }),
+        { role: 'USER' },
       );
     });
 
@@ -1852,6 +1880,7 @@ describe('setupOpenId', () => {
       expect(updateUser).toHaveBeenCalledWith(
         'newUserId',
         expect.objectContaining({ role: 'USER' }),
+        { role: 'USER' },
       );
     });
 
@@ -1868,6 +1897,28 @@ describe('setupOpenId', () => {
 
       await expect(validate(tokenset)).rejects.toThrow(
         'OpenID role sync configured roles do not exist: STANDARD-USER',
+      );
+    });
+
+    it('rejects login and puts the role back when the synced role is deleted during the login', async () => {
+      /** The configured roles exist when sync validates them; the role is gone once written. */
+      findRolesByNames
+        .mockImplementationOnce(async (roleNames) =>
+          roleNames.map((roleName) => ({ name: roleName })),
+        )
+        .mockResolvedValueOnce([]);
+      jwtDecode.mockReturnValue({
+        roles: ['requiredRole', 'STANDARD-USER'],
+        permissions: ['not-admin'],
+      });
+
+      await expect(validate(tokenset)).rejects.toThrow(
+        'OpenID role sync configured roles do not exist: STANDARD-USER',
+      );
+      expect(updateUser).toHaveBeenLastCalledWith(
+        'newUserId',
+        { role: 'USER', roleToken: expect.any(String) },
+        { role: 'STANDARD-USER', roleToken: expect.any(String) },
       );
     });
 
@@ -1899,6 +1950,7 @@ describe('setupOpenId', () => {
       expect(updateUser).toHaveBeenCalledWith(
         existingAdminUser._id,
         expect.objectContaining({ role: 'STANDARD-USER' }),
+        { role: 'ADMIN' },
       );
     });
 
@@ -2094,10 +2146,50 @@ describe('setupOpenId', () => {
       expect.objectContaining({
         role: 'USER',
       }),
+      { role: 'ADMIN' },
     );
     expect(logger.info).toHaveBeenCalledWith(
       expect.stringContaining('demoted from admin - role no longer present in token'),
     );
+  });
+
+  it('does not audit a demotion a concurrent login already wrote', async () => {
+    const { recordAuditEntry } = require('~/models');
+    const existingAdminUser = {
+      _id: 'existingAdminId',
+      provider: 'openid',
+      email: tokenset.claims().email,
+      openidId: tokenset.claims().sub,
+      username: 'adminuser',
+      name: 'Admin User',
+      role: 'ADMIN',
+    };
+    /** The other login demoted the account after this one read it. */
+    const stored = { ...existingAdminUser, role: 'USER' };
+    findUser.mockImplementation(async (query) => {
+      if (query._id === existingAdminUser._id) {
+        return stored;
+      }
+      if (query.openidId === tokenset.claims().sub || query.email === tokenset.claims().email) {
+        return existingAdminUser;
+      }
+      return null;
+    });
+    updateUser.mockImplementation(async (id, userData, expectedState) =>
+      expectedState.role === stored.role ? { ...stored, ...userData } : null,
+    );
+    jwtDecode.mockReturnValue({ roles: ['requiredRole'], permissions: ['not-admin'] });
+
+    const { user } = await validate(tokenset);
+
+    expect(user.role).toBe('USER');
+    expect(updateUser).toHaveBeenCalledTimes(2);
+    expect(updateUser).toHaveBeenLastCalledWith(
+      existingAdminUser._id,
+      expect.objectContaining({ role: 'USER' }),
+      { role: 'USER' },
+    );
+    expect(recordAuditEntry).not.toHaveBeenCalled();
   });
 
   it('should NOT demote admin user when admin role env vars are not configured', async () => {
@@ -2141,6 +2233,7 @@ describe('setupOpenId', () => {
       expect.objectContaining({
         role: 'ADMIN',
       }),
+      { role: 'ADMIN' },
     );
   });
 
@@ -2243,6 +2336,7 @@ describe('setupOpenId', () => {
       jwtDecode.mockImplementation((token) => {
         if (token === 'fake_access_token') {
           return {
+            aud: 'fake_client_id',
             realm_access: {
               roles: ['admin', 'user'],
             },
@@ -2723,10 +2817,13 @@ describe('setupOpenId', () => {
         );
         expect(getAppConfig).toHaveBeenCalledWith(roleConfigRead('USER'));
         expect(getAppConfig).toHaveBeenCalledWith(roleConfigRead('BASIC-USER'));
-        expect(findRolesByNames).toHaveBeenCalledTimes(1);
+        /** Once to validate the configured roles, once to read back the role the write assigned. */
+        expect(findRolesByNames).toHaveBeenCalledTimes(2);
+        expect(findRolesByNames).toHaveBeenLastCalledWith(['BASIC-USER'], 'name');
         expect(updateUser).toHaveBeenCalledWith(
           'newUserId',
           expect.objectContaining({ role: 'BASIC-USER' }),
+          { role: 'USER' },
         );
         expect(recordAuditEntry).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -2761,6 +2858,7 @@ describe('setupOpenId', () => {
         expect(updateUser).toHaveBeenCalledWith(
           'winnerAdminId',
           expect.objectContaining({ role: 'ADMIN' }),
+          { role: 'ADMIN' },
         );
       });
     });
@@ -2913,13 +3011,14 @@ describe('getRoleSource', () => {
   const { getRoleSource } = require('./openidStrategy');
   const { logger } = require('@librechat/data-schemas');
 
-  const accessClaims = { roles: ['from-access'] };
+  const accessClaims = { aud: 'fake_client_id', roles: ['from-access'] };
   const idClaims = { roles: ['from-id'] };
   const userinfo = { roles: ['from-userinfo'] };
   const tokenset = { access_token: 'access.jwt', id_token: 'id.jwt' };
 
   beforeEach(() => {
     jest.clearAllMocks();
+    delete process.env.OPENID_ROLE_TOKEN_AUDIENCE;
     jwtDecode.mockImplementation((token) => {
       if (token === 'access.jwt') return accessClaims;
       if (token === 'id.jwt') return idClaims;
@@ -2933,6 +3032,21 @@ describe('getRoleSource', () => {
     ['userinfo', userinfo],
   ])('returns the expected source object for kind=%s', (kind, expected) => {
     expect(getRoleSource(kind, 'required role', tokenset, userinfo)).toEqual(expected);
+  });
+
+  it('ignores access-token roles with mismatched audience and warns without exposing claims', () => {
+    process.env.OPENID_ROLE_TOKEN_AUDIENCE = 'role-resource';
+    jwtDecode.mockReturnValue({ aud: 'other-resource', azp: 'role-resource', roles: ['admin'] });
+    expect(getRoleSource('access', 'admin role', tokenset, userinfo)).toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('audience mismatch'));
+  });
+
+  it('accepts an access token with a matching audience in a list', () => {
+    process.env.OPENID_ROLE_TOKEN_AUDIENCE = 'role-resource, other-resource';
+    jwtDecode.mockReturnValue({ aud: ['third-resource', 'role-resource'], roles: ['admin'] });
+    expect(getRoleSource('access', 'required role', tokenset, userinfo)).toMatchObject({
+      roles: ['admin'],
+    });
   });
 
   it.each([

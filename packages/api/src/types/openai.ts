@@ -10,8 +10,31 @@ export type OpenAIParameters = z.infer<typeof openAISchema>;
 export type OpenAIModelOptions = Partial<OpenAIParameters>;
 
 /**
+ * `prompt_cache_retention`. Omit to use the provider's default.
+ * `24h` requests up to 24 hours of retention on supported models
+ * without an additional cache-write charge.
+ */
+export type OpenAIPromptCacheRetention = 'in-memory' | '24h';
+
+/**
+ * Partition a synthesized `prompt_cache_key` carries. `user` keeps each user's
+ * cache accounting separate, as the `user` field already does; `shared` lets
+ * one cached prefix serve every user running the same agent.
+ */
+export type OpenAIPromptCacheScope = 'user' | 'shared';
+
+/**
  * Configuration options for the getLLMConfig function
  */
+/**
+ * What one discovered tool definition looked like before this conversation's `tool_search`
+ * results reshaped it.
+ */
+export type PromptCacheConfiguredToolState = Record<
+  string,
+  { appended?: true; deferLoading?: boolean }
+>;
+
 export interface OpenAIConfigOptions {
   /** Server-authenticated principal. Omitted only for request-free policy discovery. */
   requestIdentity?: { userId?: string; tenantId?: string };
@@ -25,6 +48,11 @@ export interface OpenAIConfigOptions {
   directEndpoint?: boolean;
   reverseProxyUrl?: string | null;
   baseURLIsUserProvided?: boolean;
+  /**
+   * The endpoint's name when a stored config document decides `reverseProxyUrl`: every connection
+   * is checked, behind the proxy too, and what is refused is reported under this name.
+   */
+  storedEndpoint?: string;
   allowedAddresses?: string[] | null;
   defaultQuery?: Record<string, string | undefined>;
   headers?: Record<string, string>;
@@ -33,6 +61,14 @@ export interface OpenAIConfigOptions {
   streaming?: boolean;
   addParams?: Record<string, unknown>;
   dropParams?: string[];
+  /** Endpoint-level prompt-cache levers, resolved from `librechat.yaml`. */
+  promptCacheKeyEnabled?: boolean;
+  promptCacheScope?: OpenAIPromptCacheScope;
+  promptCacheRetention?: OpenAIPromptCacheRetention;
+  /** The efforts an Azure deployment declares it accepts (its group's `reasoningEfforts`). */
+  reasoningEfforts?: readonly string[];
+  /** Suppress operational routing logs during policy discovery probes. */
+  silent?: boolean;
   customParams?: Partial<TConfig['customParams']>;
 }
 
@@ -44,6 +80,34 @@ export type OAIClientOptions = Omit<OpenAIClientOptions, 'verbosity'> & {
   includeReasoningContent?: boolean;
   promptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';
+  /**
+   * Endpoint policy allows a deterministic `prompt_cache_key` on this request.
+   */
+  promptCacheKeyEnabled?: boolean;
+  /** Resolved before the run knows whether it can build a stable prefix. */
+  promptCacheBreakpointAllowed?: boolean;
+  /**
+   * Partition the synthesized key carries. Read by `createRun` alongside the
+   * flag above and, like it, removed before the request is sent.
+   */
+  promptCacheScope?: OpenAIPromptCacheScope;
+  /**
+   * Partition identity, stamped by `createRun` from the authenticated user of the run. Not
+   * resolved with the policy above and never read back off the request.
+   */
+  promptCacheScopeId?: string;
+  /** Tenant of the run, hashed into the key so a shared scope never spans tenants. Never sent. */
+  promptCacheTenantId?: string;
+  /**
+   * Stable instruction sources the host folds into the dynamic system tail, an isolated
+   * child's always-apply skill bodies.
+   */
+  promptCacheStableInstructions?: string;
+  /**
+   * What each tool definition this conversation discovered looked like before discovery
+   * reshaped it.
+   */
+  promptCacheConfiguredToolState?: PromptCacheConfiguredToolState;
   /**
    * Declares that this client talks to a first-party OpenAI or Azure surface, which is
    * what gates the agents SDK's model-specific request constraints (GPT-6

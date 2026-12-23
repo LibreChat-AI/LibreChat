@@ -3,8 +3,14 @@ import { GoogleAuth } from 'google-auth-library';
 import { AuthKeys } from 'librechat-data-provider';
 import { AnthropicVertex } from '@anthropic-ai/vertex-sdk';
 import type { ClientOptions } from '@anthropic-ai/sdk';
-import type { AnthropicCredentials, VertexAIClientOptions } from '~/types/anthropic';
+import type { AnthropicVertexCredentials, VertexAIClientOptions } from '~/types/anthropic';
 import { loadServiceKey } from '~/utils/key';
+import { isEnabled } from '~/utils/common';
+
+/** Whether Anthropic is reached through Vertex AI: librechat.yaml decides before the environment. */
+export function usesVertexAI(config?: { enabled?: boolean }): boolean {
+  return (config && config.enabled !== false) || isEnabled(process.env.ANTHROPIC_USE_VERTEX);
+}
 
 /**
  * Options for loading Vertex AI credentials
@@ -38,7 +44,7 @@ export interface VertexAIConfigInput {
  */
 export async function loadAnthropicVertexCredentials(
   options?: VertexCredentialOptions,
-): Promise<AnthropicCredentials> {
+): Promise<AnthropicVertexCredentials> {
   /** Path priority: options > env var > default location */
   const serviceKeyPath =
     options?.serviceKeyFile ||
@@ -68,13 +74,6 @@ export function getVertexCredentialOptions(config?: VertexAIConfigInput): Vertex
     projectId: config?.projectId,
     region: config?.region,
   };
-}
-
-/**
- * Checks if credentials are for Vertex AI (has service account key but no API key)
- */
-export function isAnthropicVertexCredentials(credentials: AnthropicCredentials): boolean {
-  return !!credentials[AuthKeys.GOOGLE_SERVICE_KEY] && !credentials[AuthKeys.ANTHROPIC_API_KEY];
 }
 
 /**
@@ -136,7 +135,7 @@ export { getVertexDeploymentName } from 'librechat-data-provider';
  * @param vertexOptions - Vertex AI specific options (region, projectId) from YAML config
  */
 export function createAnthropicVertexClient(
-  credentials: AnthropicCredentials,
+  credentials: AnthropicVertexCredentials,
   options?: ClientOptions,
   vertexOptions?: VertexAIClientOptions,
 ): AnthropicVertex {

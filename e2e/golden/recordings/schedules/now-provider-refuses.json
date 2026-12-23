@@ -1,0 +1,183 @@
+{
+  "caller": {
+    "created": {
+      "body": {
+        "agent_id": "<agent main>",
+        "cadence": {
+          "frequency": "daily",
+          "hour": 8,
+          "minute": 0
+        },
+        "configRevision": 0,
+        "createdAt": "<time>",
+        "enabled": true,
+        "failureCount": 0,
+        "id": "<id:2>",
+        "name": "Golden schedule",
+        "nextRunAt": "<time>",
+        "prompt": "What is new?",
+        "runCount": 0,
+        "target": "new",
+        "timezone": "America/New_York",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      "status": 201,
+      "type": "application/json"
+    },
+    "schedule": {
+      "body": {
+        "agent_id": "<agent main>",
+        "cadence": {
+          "frequency": "daily",
+          "hour": 8,
+          "minute": 0
+        },
+        "configRevision": 0,
+        "createdAt": "<time>",
+        "enabled": true,
+        "failureCount": 1,
+        "id": "<id:2>",
+        "lastRun": {
+          "conversationId": "<id:3>",
+          "error": "Scheduled run ended with an error response",
+          "firedAt": "<time>",
+          "mcp": [
+            {
+              "server": "bound",
+              "status": "ready"
+            },
+            {
+              "server": "parented",
+              "status": "ready"
+            }
+          ],
+          "scheduledFor": "<time>",
+          "status": "error"
+        },
+        "name": "Golden schedule",
+        "nextRunAt": "<time>",
+        "prompt": "What is new?",
+        "runCount": 0,
+        "target": "new",
+        "timezone": "America/New_York",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "started": {
+      "body": {
+        "conversationId": "<id:3>",
+        "scheduleId": "<id:2>",
+        "status": "started"
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "What is new?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "refused",
+      "stream": true,
+      "tools": ["echo_mcp_bound", "echo_mcp_parented"]
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:4>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "resendFiles": true,
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [],
+    "messages": [
+      {
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:5>",
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "What is new?",
+        "tokenCount": "<estimate>",
+        "trigger": {
+          "event": {
+            "occurredAt": "<time>",
+            "type": "schedule.occurrence"
+          },
+          "subject": {
+            "id": "<id:2>",
+            "kind": "schedule"
+          }
+        },
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "error": "The model provider could not complete this request.\n{\"type\":\"upstream_model_error\",\"status\":400,\"message\":\"400 The provider said no\"}",
+            "type": "error"
+          }
+        ],
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": true,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": false,
+        "messageId": "<id:4>",
+        "model": "<agent main>",
+        "parentMessageId": "<id:5>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 4,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": []
+  }
+}

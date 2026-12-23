@@ -29,7 +29,7 @@ const {
   requireTermsAcceptanceOnRead,
 } = require('./requireJwtAuth');
 const configMiddleware = require('./config/app');
-const { strictConfigMiddleware, loadStreamKeepaliveMs } = require('./config/app');
+const { strictConfigMiddleware, loadStreamKeepaliveMs, loadReplayConfig } = require('./config/app');
 const validateModel = require('./validateModel');
 const moderateText = require('./moderateText');
 const logHeaders = require('./logHeaders');
@@ -69,6 +69,7 @@ module.exports = {
   configMiddleware,
   strictConfigMiddleware,
   loadStreamKeepaliveMs,
+  loadReplayConfig,
   checkDomainAllowed,
   validateMessageReq,
   canReadActiveJobConversation,

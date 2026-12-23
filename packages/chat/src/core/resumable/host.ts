@@ -7,21 +7,18 @@ import type {
   TPromotedSteer,
   TAttachment,
   ChatTransport,
+  CodeApprovalMode,
   ChatTransportRequest,
   ChatTitleFrame,
   ChatFinalFrame,
   EventSubmission,
   ChatCreatedFrame,
-  ChatContentFrame,
   TTokenUsageEvent,
   TContextUsageEvent,
   TSteerUpdatedEvent,
-  TSteerAppliedEvent,
-  TActivityLabelEvent,
-  TReasoningLabelEvent,
 } from 'librechat-data-provider';
 import type { GenerationProtocolVersion } from '../protocol';
-import type { RunEnd } from '../steer/types';
+import type { DetachedRun, RunEnd } from '../steer/types';
 import type { StepEvent } from '../reducer';
 import type { ResumableRun } from './run';
 
@@ -53,6 +50,7 @@ export interface StreamStatusResponse {
   /** Exact protocol selected by the job. Missing/1 is always legacy. */
   generationProtocolVersion?: number;
   active: boolean;
+  terminalOutcome?: Agents.TerminalOutcome;
   /** Client-local cache marker used to force useResumeOnLoad to replace a
    * stale generation attachment with the newer epoch occupying this stream. */
   generationHandoff?: boolean;
@@ -64,6 +62,12 @@ export interface StreamStatusResponse {
    *  can rebuild a clock-local elapsed baseline free of cross-machine skew. */
   elapsedMs?: number;
   resumeState?: Agents.ResumeState;
+  /** The code approval mode the active run's next gated call is decided under, which the
+   *  conversation's stored mode does not say. Absent from an older server. */
+  codeApprovalMode?: CodeApprovalMode;
+  /** When this client asked, on its own clock. Set by the host as it sends the request: the
+   *  response can be older than something the reader did before it arrived. */
+  askedAt?: number;
   /** The run's temporary state as the server recorded it at admission, so a rebuilt
    *  submission keeps a hidden chat out of history and titling after a reload. */
   isTemporary?: boolean;
@@ -185,8 +189,14 @@ export interface ResumableCache {
   invalidateStreamStatus: (conversationId: string) => void;
   addActiveJob: (streamId: string) => void;
   removeActiveJob: (streamId: string) => void;
-  /** Reads the conversation's saved record; rejects with the HTTP failure, a 404 included. */
-  fetchConversation: (conversationId: string) => Promise<TConversation | undefined>;
+  /** Reads the saved record or rejects with the HTTP failure. A settled draft's pick binds
+   * before the read and is discarded only on a confirmed 404. */
+  fetchConversation: (
+    conversationId: string,
+    settledDraft?: TSubmission,
+  ) => Promise<TConversation | undefined>;
+  /** Reapplies the local field after the saved conversations are refreshed. */
+  refreshDraftApproval?: (conversationId: string) => void;
   setConversation: (conversationId: string, conversation: TConversation) => void;
   /** Places the conversation's snapshot into every conversation list. */
   upsertConversation: (conversation: TConversation) => void;
@@ -195,13 +205,20 @@ export interface ResumableCache {
   getConversation: (conversationId: string) => TConversation | undefined;
   /** Drops the conversation's own record and messages from the cache. */
   removeConversationQueries: (conversationId: string) => void;
-  /** Polls for the title the server generates for a new conversation. */
-  queueTitleGeneration: (conversationId: string) => void;
+  /** Waits for the title the server generates for a new conversation. `restored` marks one
+   *  re-attached after a reload, which waits only if the server still reports a title pending. */
+  queueTitleGeneration: (conversationId: string, options?: { restored?: boolean }) => void;
   /**
    * Gives a new chat its conversation record and messages under the id the server assigned,
    * before any stream event names it; returns the submission rewritten onto that id.
    */
   addOptimisticConversation: (conversationId: string, submission: TSubmission) => TSubmission;
+  /**
+   * Called once the stream of a new chat's first turn is closed because the pane left it
+   * mid-reply. Its frames wrote the new chat's messages too, so the host takes the turn out of
+   * them unless the pane still shows it; the turn keeps its own messages under its id.
+   */
+  releaseNewConversation: (conversationId: string) => void;
 }
 
 /** The run markers the queue drain reads for a conversation this pane may leave mid-run. */
@@ -214,11 +231,17 @@ export interface ResumableQueue {
   ) => void;
   /** Whether the user stopped this generation. */
   isStopped: (conversationId: string, generationCreatedAt: number) => boolean;
-  /** Records a run the pane left while it was still generating. */
-  rememberDetachedRun: (
-    conversationId: string,
-    run: { userMessageId: string; responseMessageId?: string; generationCreatedAt: number },
+  /** Removes this first turn's rows from the shared composer, even before its id arrives. */
+  detachFirstQueue?: (submission: TSubmission, conversationId?: string) => boolean;
+  /** Adopts a pending start's rows, or restores them for manual send on a definite refusal. */
+  settleFirstQueue?: (
+    submission: TSubmission,
+    conversationId: string | null,
+    generationCreatedAt?: number,
+    responseMessageId?: string,
   ) => void;
+  /** Records a run the pane left while it was still generating. */
+  rememberDetachedRun: (conversationId: string, run: DetachedRun) => void;
 }
 
 /** The pane's controls and run bookkeeping a resumable run drives. */
@@ -236,6 +259,11 @@ export interface ResumablePane {
     generationProtocolVersion?: GenerationProtocolVersion,
   ) => boolean;
   setPendingAction: (conversationId: string, action: Agents.PendingAction | null) => void;
+  recordCompaction?: (
+    conversationId: string,
+    generationCreatedAt: number,
+    phase: 'queued' | 'started',
+  ) => void;
   /** Drops the composer drafts the finished run consumed. */
   clearComposerDrafts: (
     conversationId: string | null | undefined,
@@ -255,6 +283,8 @@ export interface ResumablePane {
     earlyAbort: boolean;
     startedAsNewConvo: boolean;
   }) => { conversationId: string; startedAsNewConvo: boolean };
+  /** Reads whether the pane still owns this submission, before a navigation re-renders. */
+  ownsSubmission?: (submission: TSubmission) => boolean;
   /** Sets the pane's conversation, whatever response the pane adds. */
   setConversation?: (update: (current: TConversation | null) => TConversation | null) => void;
   /** Resets the pane to a fresh new chat. */
@@ -270,6 +300,7 @@ export interface ResumablePane {
   resolveDetachedEnd: (
     conversationId: string,
     messages: TMessage[] | undefined,
+    terminal?: Agents.TerminalOutcome,
   ) => { resolvable: boolean; end: RunEnd | null };
 }
 
@@ -278,14 +309,17 @@ export interface ResumableEvents {
   stepHandler: (event: StepEvent, submission: EventSubmission) => void;
   finalHandler: (data: ChatFinalFrame, submission: EventSubmission) => void;
   createdHandler: (data: ChatCreatedFrame, submission: EventSubmission) => void;
-  attachmentHandler: (params: { data: TAttachment; submission: EventSubmission }) => void;
+  /** `replayed` marks an attachment the run sent before this connection, which may be held already. */
+  attachmentHandler: (params: {
+    data: TAttachment;
+    submission: EventSubmission;
+    replayed?: boolean;
+  }) => void;
   titleHandler: (data: ChatTitleFrame) => void;
-  contentHandler: (params: { data: ChatContentFrame; submission: EventSubmission }) => void;
   /** Legacy streams' cumulative text. */
   messageHandler: (text: string | undefined, submission: EventSubmission) => void;
   /** Marks programmatic tool calls a resume cannot rebuild as interrupted. */
   prunePtcTraces: () => void;
-  resetContentHandler: () => void;
   /** Replaces the step handler's copy of a message the run patched outside it. */
   syncStepMessage: (message: TMessage) => void;
   clearStepMaps: () => void;
@@ -300,12 +334,18 @@ export interface ResumableEvents {
     reason?: 'recovery_held',
   ) => void;
   /** Writes the failed turn's error card from the text (or raw error value) the server sent. */
-  showError: (text: string | boolean | { message?: string }, submission: TSubmission) => void;
+  showError: (
+    text: string | boolean | { message?: string },
+    submission: TSubmission,
+    conversation?: Partial<TConversation>,
+  ) => void;
 }
 
 /** The run's token usage: the live estimate while it streams and the totals it settles to. */
 export interface ResumableUsage {
   bindResponse: (submission: TSubmission) => void;
+  /** A run step named the id the turn's reply row takes; see `nameStepResponse`. */
+  nameResponse?: (responseId: string, submission: TSubmission) => void;
   contextHandler: (data: TContextUsageEvent, submission: TSubmission) => void;
   usageHandler: (data: TTokenUsageEvent, submission: TSubmission) => void;
   tapStream: (data: { delta?: { content?: unknown } }, submission: TSubmission) => void;
@@ -314,39 +354,17 @@ export interface ResumableUsage {
   backfillUsage: (entries: TTokenUsageEvent[], submission: TSubmission) => void;
   /** Seeds the live estimate with the output a resume snapshot already holds. */
   seedLiveFromContent: (content: unknown[] | undefined, submission: TSubmission) => void;
+  /**
+   * Forgets what was counted for a reply that ended with no final frame to settle it. Called by
+   * what follows a core `Chat`; main chat's session does the same through its events.
+   */
+  resetLive?: (submission: TSubmission) => void;
 }
 
 /** The pane's message list. */
 export interface ResumableMessages {
   get: () => TMessage[] | undefined;
   set: (messages: TMessage[]) => void;
-}
-
-/**
- * How the app places the parts a run reports beside its deltas onto a response message, and
- * finds the response each one targets among the pane's messages.
- */
-export interface ResumableParts {
-  applySteer: (message: TMessage, event: TSteerAppliedEvent) => TMessage;
-  findSteerTarget: (
-    messages: TMessage[],
-    event: TSteerAppliedEvent,
-    fallbackMessageIds?: readonly (string | null | undefined)[],
-  ) => number;
-  applyActivityLabel: (message: TMessage, event: TActivityLabelEvent) => TMessage;
-  findActivityLabelTarget: (
-    messages: TMessage[],
-    event: TActivityLabelEvent,
-    fallbackMessageIds?: readonly (string | null | undefined)[],
-  ) => number;
-  /** Shifts a phase label's end boundary past an edit's retained prefix. */
-  offsetActivityPhaseBoundary: (
-    endIndex: number,
-    prefixLength: number,
-    foldedFirstPart: boolean,
-  ) => number;
-  applyReasoningLabel: (message: TMessage, event: TReasoningLabelEvent) => TMessage;
-  findReasoningLabelTarget: (messages: TMessage[], event: TReasoningLabelEvent) => number;
 }
 
 /** Everything a resumable run needs from the app it runs in. */
@@ -357,7 +375,6 @@ export interface ResumableHost extends SubscriptionHost {
   steers: ResumableSteers;
   events: ResumableEvents;
   messages: ResumableMessages;
-  parts: ResumableParts;
   usage: ResumableUsage;
   /** The stream side of the app's transport, bound to the signed-in user. */
   stream: ChatTransport;

@@ -11,9 +11,10 @@ import type {
 } from './envelope';
 import type { AgentTriggerEnqueueOptions } from './delivery';
 import type { AgentTriggerService } from './service';
+import { AgentTriggerServiceUnavailableError, publicReceiptStatus } from './service';
 import { AgentTriggerEnvelopeError, createAgentTriggerEnvelope } from './envelope';
-import { AgentTriggerServiceUnavailableError } from './service';
 import { AgentTriggerDeliveryError } from './delivery';
+import { hasResolvedEventBinding } from './bindings';
 
 const IDEMPOTENCY_HEADER = 'idempotency-key';
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
@@ -30,7 +31,6 @@ interface AgentTriggerIngressRequest extends Request {
   apiKeyId?: { toString(): string } | string;
   requestId?: string;
   user?: AgentTriggerIngressUser;
-  _agentEventBindingResolved?: boolean;
 }
 
 interface AgentTriggerIngressBody {
@@ -156,9 +156,10 @@ function toPublicDelivery(delivery: Awaited<ReturnType<AgentTriggerService['getD
   if (delivery == null) {
     return null;
   }
+  const run = delivery.run;
   return {
     id: delivery.deliveryKey,
-    status: delivery.status,
+    status: publicReceiptStatus(delivery.status),
     attempts: delivery.attempts,
     availableAt: delivery.availableAt.toISOString(),
     createdAt: delivery.createdAt.toISOString(),
@@ -181,6 +182,18 @@ function toPublicDelivery(delivery: Awaited<ReturnType<AgentTriggerService['getD
         ...(delivery.handling.settledAt != null && {
           settledAt: delivery.handling.settledAt.toISOString(),
         }),
+      },
+    }),
+    // How the run the delivery started went. Absent until a run starts, and for a delivery
+    // admitted before runs were recorded.
+    ...(run != null && {
+      run: {
+        status: run.status,
+        ...(run.reason != null && { reason: run.reason }),
+        startedAt: run.startedAt.toISOString(),
+        ...(run.endedAt != null && { endedAt: run.endedAt.toISOString() }),
+        // The MCP servers the run went without, or was refused for, as a remote run reports them.
+        ...(run.mcp != null && run.mcp.length > 0 && { mcp: run.mcp }),
       },
     }),
   };
@@ -244,7 +257,7 @@ export function createAgentTriggerIngressHandlers(deps: AgentTriggerIngressDepen
         input: body.input as string,
         ...(body.expectedAction != null && { expectedAction: body.expectedAction }),
       };
-      if (body.mode === 'continue' && req._agentEventBindingResolved !== true) {
+      if (body.mode === 'continue' && !hasResolvedEventBinding(req)) {
         throw new AgentTriggerIngressError(
           'Continue events require an authenticated agent-event binding',
         );

@@ -1,3 +1,4 @@
+import type { TArtifactKind } from './exhibits';
 import type { TFile } from './files';
 import { inputTokensIncludesCache } from '../schemas';
 
@@ -51,6 +52,7 @@ export enum StepEvents {
   ON_SUBAGENT_UPDATE = 'on_subagent_update',
   ON_SANDBOX_STARTING = 'on_sandbox_starting',
   ON_PTC_TOOL_CALL = 'on_ptc_tool_call',
+  ON_ARTIFACT_VERSION = 'on_artifact_version',
 }
 
 /** Payload for {@link StepEvents.ON_SANDBOX_STARTING} — the stateful code
@@ -84,6 +86,24 @@ export type PtcToolCallEvent = {
   /** Wall-clock time the inner call took. Settle events only. */
   durationMs?: number;
   runId?: string;
+};
+
+/**
+ * Payload for {@link StepEvents.ON_ARTIFACT_VERSION}: a call of the run has saved this version and
+ * waits a moment to learn how it displays. A client that does not display it says so at once.
+ */
+export type ArtifactVersionEvent = {
+  artifactId: string;
+  version: number;
+  kind: TArtifactKind;
+  title: string;
+  /** Names this one question, for the client that declines. */
+  ask: string;
+  tool_call_id?: string;
+  /** The reply that the call is part of, as some providers repeat the ids of calls. */
+  message_id?: string;
+  /** The version is not new: the client answers for what it displays, and opens nothing. */
+  inspect?: boolean;
 };
 
 /** Token-tracking event names streamed to the client (separate from StepEvents dispatch). */
@@ -331,6 +351,9 @@ export type TTokenUsageEvent = {
   input_tokens?: number;
   output_tokens?: number;
   total_tokens?: number;
+  /** Initial prompt size for continued responses; context tracking only.
+   * Aggregate input/total tokens remain authoritative for billing and output repair. */
+  context_input_tokens?: number;
   input_token_details?: {
     cache_creation?: number;
     /** Subset of `cache_creation` written to Anthropic's 1-hour cache */
@@ -370,16 +393,13 @@ const finiteNonNegativeInteger = (value: unknown): number | undefined => {
 };
 
 /**
- * Full prompt token count for one completed model call — the EXACT context the
- * model saw, provider-aware: additive providers (Bedrock) report `input_tokens`
- * excluding cache, so cache reads/writes are added back; subset providers
- * (Anthropic, OpenAI, …) already fold cache into `input_tokens`. When the
- * provider is absent (custom/OpenAI-compatible payloads), fall back to the same
- * magnitude heuristic `normalizeUsageUnits` uses — cache ≤ input means it's
- * already included — so cached events aren't re-inflated. The ground truth the
- * gauge reconciles its calibrated estimate to.
+ * Aggregate prompt tokens for billing and output repair. Additive providers
+ * (Bedrock) report `input_tokens` excluding cache, so cache reads/writes are
+ * added back; subset providers (Anthropic, OpenAI, …) already fold cache into
+ * `input_tokens`. Without a provider, use the same magnitude heuristic as
+ * `normalizeUsageUnits` so cached events aren't re-inflated.
  */
-export const promptTokensFromUsage = (event: TTokenUsageEvent): number => {
+const aggregatePromptTokensFromUsage = (event: TTokenUsageEvent): number => {
   const input = finiteNonNegativeInteger(event.input_tokens) ?? 0;
   const details = event.input_token_details ?? {};
   const cacheRead = finiteNonNegativeInteger(details.cache_read) ?? 0;
@@ -392,6 +412,16 @@ export const promptTokensFromUsage = (event: TTokenUsageEvent): number => {
     ? input
     : Math.min(Number.MAX_SAFE_INTEGER, input + cacheRead + cacheCreation);
 };
+
+const finitePositiveInteger = (value: unknown): number | undefined => {
+  const normalized = finiteNonNegativeInteger(value);
+  return normalized != null && normalized > 0 ? normalized : undefined;
+};
+
+/** Exact conversation context for one completed call. A continued response
+ * re-prefills every segment, so its initial prompt overrides aggregate usage. */
+export const promptTokensFromUsage = (event: TTokenUsageEvent): number =>
+  finitePositiveInteger(event.context_input_tokens) ?? aggregatePromptTokensFromUsage(event);
 
 /**
  * Scales per-tool result-message counts while bounding both malformed input and
@@ -526,7 +556,7 @@ export const reconcileContextUsage = (
 export const outputTokensFromUsage = (event: TTokenUsageEvent): number => {
   const output = finiteNonNegativeInteger(event.output_tokens) ?? 0;
   const total = finiteNonNegativeInteger(event.total_tokens) ?? 0;
-  return Math.max(output, total - promptTokensFromUsage(event));
+  return Math.max(output, total - aggregatePromptTokensFromUsage(event));
 };
 
 /** Reconcile and retain the primary call details on live, saved, and resumable snapshots. */

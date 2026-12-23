@@ -9,7 +9,11 @@ import {
   OboTokenResolutionError,
   ReauthenticationRequiredError,
 } from '~/mcp/oauth';
-import { MCPAuthenticationRejectedError, ScheduledMCPBearerError } from '~/mcp/errors';
+import {
+  MCPAuthenticationRejectedError,
+  ScheduledMCPBearerError,
+  MCPOAuthDeferredError,
+} from '~/mcp/errors';
 import { PENDING_STALE_MS, FlowStateNotFoundError } from '~/flow/manager';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { getMCPServerGeneration } from '~/mcp/oauth/cleanup';
@@ -162,20 +166,26 @@ describe('MCPConnectionFactory', () => {
         release: jest.fn().mockResolvedValue(undefined),
       }),
       initFlow: jest.fn().mockResolvedValue(undefined),
+      initFlowIfCurrent: jest.fn().mockResolvedValue(true),
+      deleteFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       createFlow: jest.fn(),
       createFlowWithHandler: jest.fn(),
       getFlowState: jest.fn(),
       completeFlow: jest.fn().mockResolvedValue(true),
       deleteFlow: jest.fn().mockResolvedValue(true),
     } as unknown as jest.Mocked<FlowStateManager<MCPOAuthTokens | null>>;
-    mockFlowManager.initFlow.mockImplementation(async (_flowId, type, metadata = {}) => {
+    mockFlowManager.initFlowIfCurrent.mockImplementation(async (_flowId, type, metadata) => {
       mockFlowManager.getFlowState.mockResolvedValueOnce({
         type,
         status: 'PENDING',
         metadata,
         createdAt: Date.now(),
       });
+      return true;
     });
+    mockMCPOAuthHandler.initializeAttempt.mockImplementation(
+      jest.requireActual('~/mcp/oauth').MCPOAuthHandler.initializeAttempt,
+    );
 
     mockConnectionInstance = {
       connect: jest.fn(),
@@ -226,6 +236,7 @@ describe('MCPConnectionFactory', () => {
      * neither the flow nor the config opts out.
      */
     mockMCPOAuthHandler.matchesResourceParameterDecision.mockReturnValue(true);
+    mockMCPOAuthHandler.matchesPromptParameterDecision.mockReturnValue(true);
     mockMCPTokenStorage.isCurrentAccessToken.mockResolvedValue(true);
     mockMCPTokenStorage.getClientInfoAndMetadata.mockResolvedValue({
       clientInfo: { client_id: 'persisted-client' },
@@ -1320,6 +1331,88 @@ describe('MCPConnectionFactory', () => {
       );
     });
 
+    it('replaces a recent PENDING OAuth flow whose prompt-parameter decision changed', async () => {
+      const currentConfig = {
+        type: 'sse' as const,
+        url: 'https://server-a.example.com/mcp',
+        initTimeout: 5000,
+        oauth: { skip_offline_access_consent_prompt: true },
+      } as t.SSEOptions;
+      const staleMetadata = {
+        serverName: 'test-server',
+        userId: 'user123',
+        serverUrl: 'https://server-a.example.com/mcp',
+        state: 'stale-state',
+        authorizationUrl: 'https://auth.example.com/old-authorize?prompt=consent',
+        clientInfo: { client_id: 'dynamic-client' },
+        clientSource: 'dynamic' as const,
+        metadata: {
+          authorization_endpoint: 'https://auth.example.com/authorize',
+          token_endpoint: 'https://auth.example.com/token',
+        },
+      };
+      const freshTokens: MCPOAuthTokens = {
+        access_token: 'fresh-access-token',
+        token_type: 'Bearer',
+        obtained_at: Date.now(),
+      };
+      const oauthStart = jest.fn();
+
+      mockProcessMCPEnv.mockReturnValue(currentConfig);
+      mockMCPOAuthHandler.generateFlowId.mockReturnValue('flow123');
+      mockMCPOAuthHandler.matchesPromptParameterDecision.mockReturnValue(false);
+      mockFlowManager.getFlowState.mockResolvedValue({
+        status: 'PENDING',
+        type: 'mcp_oauth',
+        metadata: staleMetadata,
+        createdAt: Date.now(),
+      });
+      mockMCPOAuthHandler.initiateOAuthFlow.mockResolvedValue({
+        authorizationUrl: 'https://auth.example.com/fresh-authorize',
+        flowId: 'fresh-flow',
+        flowMetadata: {
+          ...staleMetadata,
+          state: 'fresh-state',
+          authorizationUrl: 'https://auth.example.com/fresh-authorize',
+          skipOfflineAccessConsentPrompt: true,
+        },
+      });
+      mockFlowManager.createFlow.mockResolvedValue(freshTokens);
+
+      const factory = new InspectableMCPConnectionFactory(
+        { serverName: 'test-server', serverConfig: currentConfig },
+        {
+          useOAuth: true,
+          user: mockUser,
+          flowManager: mockFlowManager,
+          oauthStart,
+          tokenMethods: {
+            findToken: jest.fn(),
+            createToken: jest.fn(),
+            replaceTokenIfCurrent: jest.fn(),
+            updateToken: jest.fn(),
+            deleteTokens: jest.fn(),
+          },
+        },
+      );
+
+      const result = await factory.handleOAuthRequiredForTest();
+
+      expect(mockMCPOAuthHandler.matchesPromptParameterDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ state: 'stale-state' }),
+        currentConfig.oauth,
+      );
+      expect(result?.tokens).toEqual(freshTokens);
+      expect(oauthStart).toHaveBeenCalledWith('https://auth.example.com/fresh-authorize', {
+        expiresAt: expect.any(Number),
+        onPublished: expect.any(Function),
+      });
+      expect(oauthStart).not.toHaveBeenCalledWith(
+        expect.stringContaining('prompt=consent'),
+        expect.anything(),
+      );
+    });
+
     it.each(['PENDING', 'COMPLETED'] as const)(
       'replaces a recent %s OAuth flow bound to another server URL',
       async (status) => {
@@ -1406,7 +1499,9 @@ describe('MCPConnectionFactory', () => {
 
         expect(result?.tokens).toEqual(freshTokens);
         expect(result?.tokens).not.toEqual(staleTokens);
-        expect(mockFlowManager.deleteFlow).toHaveBeenCalledWith('flow123', 'mcp_oauth');
+        expect(mockFlowManager.initFlowIfCurrent.mock.calls[0]?.[3]).toMatchObject({
+          metadata: { state: 'stale-state' },
+        });
         expect(mockMCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
           'stale-state',
           mockFlowManager,
@@ -1505,7 +1600,7 @@ describe('MCPConnectionFactory', () => {
             clientInfo: { client_id: 'client123' },
           },
         });
-        mockFlowManager.initFlow.mockImplementation(async (_flowId, type, metadata = {}) => {
+        mockFlowManager.initFlowIfCurrent.mockImplementation(async (_flowId, type, metadata) => {
           if (state === 'cancelled') controller.abort();
           mockFlowManager.getFlowState.mockResolvedValueOnce(
             state === 'missing'
@@ -1523,6 +1618,7 @@ describe('MCPConnectionFactory', () => {
                   },
                 },
           );
+          return true;
         });
         mockFlowManager.createFlow.mockResolvedValue(null);
         const factory = new InspectableMCPConnectionFactory(
@@ -1556,13 +1652,14 @@ describe('MCPConnectionFactory', () => {
 
     it('should handle oauthRequired event for returnOnOAuth scenario', async () => {
       const persistedCreatedAt = Date.now() - 30_000;
-      mockFlowManager.initFlow.mockImplementation(async (_flowId, type, metadata = {}) => {
+      mockFlowManager.initFlowIfCurrent.mockImplementation(async (_flowId, type, metadata) => {
         mockFlowManager.getFlowState.mockResolvedValueOnce({
           type,
           status: 'PENDING',
           metadata,
           createdAt: persistedCreatedAt,
         });
+        return true;
       });
       const basicOptions = {
         serverName: 'test-server',
@@ -1638,12 +1735,13 @@ describe('MCPConnectionFactory', () => {
       );
 
       // initFlow must be awaited BEFORE the redirect to guarantee state is stored
-      expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
+      expect(mockFlowManager.initFlowIfCurrent).toHaveBeenCalledWith(
         'flow123',
         'mcp_oauth',
         expect.objectContaining({ ...mockFlowData.flowMetadata, tenantId: 'test-tenant' }),
+        null,
       );
-      const initCallOrder = mockFlowManager.initFlow.mock.invocationCallOrder[0];
+      const initCallOrder = mockFlowManager.initFlowIfCurrent.mock.invocationCallOrder[0];
       const oauthStartCallOrder = (oauthOptions.oauthStart as jest.Mock).mock
         .invocationCallOrder[0];
       expect(initCallOrder).toBeLessThan(oauthStartCallOrder);
@@ -1657,6 +1755,10 @@ describe('MCPConnectionFactory', () => {
         expect.objectContaining({
           message: 'OAuth flow initiated - return early',
         }),
+      );
+      expect(mockConnectionInstance.emit).toHaveBeenCalledWith(
+        'oauthFailed',
+        expect.any(MCPOAuthDeferredError),
       );
     });
 
@@ -1786,6 +1888,10 @@ describe('MCPConnectionFactory', () => {
         'oauthFailed',
         expect.objectContaining({ message: 'Pending OAuth flow reused - return early' }),
       );
+      expect(mockConnectionInstance.emit).toHaveBeenCalledWith(
+        'oauthFailed',
+        expect.any(MCPOAuthDeferredError),
+      );
     });
 
     it('should emit oauthFailed when a PENDING flow expires before replay (returnOnOAuth)', async () => {
@@ -1883,7 +1989,7 @@ describe('MCPConnectionFactory', () => {
       };
 
       mockMCPOAuthHandler.initiateOAuthFlow.mockResolvedValue(mockFlowData);
-      mockFlowManager.initFlow.mockRejectedValue(new Error('Store write failed'));
+      mockFlowManager.initFlowIfCurrent.mockRejectedValue(new Error('Store write failed'));
       mockConnectionInstance.isConnected.mockResolvedValue(false);
 
       let oauthRequiredHandler: (data: Record<string, unknown>) => Promise<void>;
@@ -1973,7 +2079,7 @@ describe('MCPConnectionFactory', () => {
       await Promise.resolve();
 
       // initFlow should have succeeded and redirect should have happened
-      expect(mockFlowManager.initFlow).toHaveBeenCalled();
+      expect(mockFlowManager.initFlowIfCurrent).toHaveBeenCalled();
       expect(oauthOptions.oauthStart).toHaveBeenCalledWith('https://auth.example.com', {
         expiresAt: expect.any(Number),
         onPublished: expect.any(Function),
@@ -2062,12 +2168,13 @@ describe('MCPConnectionFactory', () => {
       await oauthRequiredHandler!({ serverUrl: 'https://api.example.com' });
 
       // initFlow must be called BEFORE oauthStart and createFlow
-      expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
+      expect(mockFlowManager.initFlowIfCurrent).toHaveBeenCalledWith(
         'flow123',
         'mcp_oauth',
         expect.objectContaining({ ...mockFlowData.flowMetadata, tenantId: 'test-tenant' }),
+        null,
       );
-      const initCallOrder = mockFlowManager.initFlow.mock.invocationCallOrder[0];
+      const initCallOrder = mockFlowManager.initFlowIfCurrent.mock.invocationCallOrder[0];
       const oauthStartCallOrder = (oauthOptions.oauthStart as jest.Mock).mock
         .invocationCallOrder[0];
       const createCallOrder = mockFlowManager.createFlow.mock.invocationCallOrder[0];
@@ -2145,21 +2252,18 @@ describe('MCPConnectionFactory', () => {
 
       await oauthRequiredHandler!({ serverUrl: 'https://api.example.com' });
 
-      expect(mockFlowManager.deleteFlow).toHaveBeenCalledWith('user123:test-server', 'mcp_oauth');
-
-      // initFlow must be called after deleteFlow and before createFlow
-      const deleteCallOrder = mockFlowManager.deleteFlow.mock.invocationCallOrder[0];
-      const initCallOrder = mockFlowManager.initFlow.mock.invocationCallOrder[0];
+      // Replacing the observed attempt is atomic and precedes its waiter.
+      const initCallOrder = mockFlowManager.initFlowIfCurrent.mock.invocationCallOrder[0];
       const createCallOrder = mockFlowManager.createFlow.mock.invocationCallOrder[0];
-      expect(deleteCallOrder).toBeLessThan(initCallOrder);
       expect(initCallOrder).toBeLessThan(createCallOrder);
 
-      expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
+      expect(mockFlowManager.initFlowIfCurrent).toHaveBeenCalledWith(
         'user123:test-server',
         'mcp_oauth',
         expect.objectContaining({
           codeVerifier: 'new-code-verifier-xyz',
         }),
+        expect.objectContaining({ status: 'COMPLETED' }),
       );
 
       // createFlow finds the existing PENDING state written by initFlow,
@@ -3717,7 +3821,7 @@ describe('MCPConnectionFactory', () => {
       });
 
       expect(mockMCPOAuthHandler.initiateOAuthFlow).not.toHaveBeenCalled();
-      expect(mockFlowManager.initFlow).not.toHaveBeenCalled();
+      expect(mockFlowManager.initFlowIfCurrent).not.toHaveBeenCalled();
       expect(mockFlowManager.createFlow).not.toHaveBeenCalled();
       expect(oauthStart).not.toHaveBeenCalled();
       expect(oauthEnd).not.toHaveBeenCalled();
@@ -4005,7 +4109,12 @@ describe('MCPConnectionFactory', () => {
       await oauthRequiredHandler!({ serverUrl: 'https://api.example.com' });
 
       // Completed `mcp_oauth` flow was deleted before the interactive path ran.
-      expect(mockFlowManager.deleteFlow).toHaveBeenCalledWith('flow123', 'mcp_oauth');
+      expect(mockFlowManager.deleteFlowIfCurrent).toHaveBeenCalledWith(
+        'flow123',
+        'mcp_oauth',
+        expect.any(Number),
+        'old-csrf-state',
+      );
       // And the old CSRF state mapping was cleaned up alongside it.
       expect(mockMCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
         'old-csrf-state',
@@ -4094,10 +4203,11 @@ describe('MCPConnectionFactory', () => {
         'tenant-b-state',
         mockFlowManager,
       );
-      expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
+      expect(mockFlowManager.initFlowIfCurrent).toHaveBeenCalledWith(
         'flow123',
         'mcp_oauth',
         expect.objectContaining({ tenantId: 'tenant-a' }),
+        null,
       );
     });
 
@@ -4168,10 +4278,11 @@ describe('MCPConnectionFactory', () => {
         'user123:test-server',
         'mcp_oauth',
       );
-      expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
+      expect(mockFlowManager.initFlowIfCurrent).toHaveBeenCalledWith(
         tenantFlowId,
         'mcp_oauth',
         expect.objectContaining({ tenantId: 'tenant-a' }),
+        null,
       );
     });
 
@@ -4425,7 +4536,7 @@ describe('MCPConnectionFactory', () => {
     });
 
     it('should invalidate mcp_get_tokens cache after interactive OAuth stores fresh tokens', async () => {
-      mockFlowManager.initFlow.mockResolvedValue(undefined);
+      mockFlowManager.initFlowIfCurrent.mockResolvedValue(true);
       // Regression for the Codex finding "Invalidate token cache after
       // interactive fallback": when silent refresh fails but interactive OAuth
       // succeeds, the old `mcp_get_tokens` flow cache could otherwise re-serve
@@ -4847,7 +4958,7 @@ describe('MCPConnectionFactory', () => {
     });
 
     it('should complete PENDING token waiters with the persisted interactive credential generation', async () => {
-      mockFlowManager.initFlow.mockResolvedValue(undefined);
+      mockFlowManager.initFlowIfCurrent.mockResolvedValue(true);
       const sseConfig = {
         ...mockServerConfig,
         url: 'https://api.example.com',

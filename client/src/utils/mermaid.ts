@@ -452,16 +452,20 @@ const MAX_SCALE = 10;
 const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ content }) => {
   const mermaidRef = useRef<HTMLDivElement>(null);
   const transformRef = useRef<ReactZoomPanPinchRef>(null);
+  const renderIdRef = useRef(0);
   const [isRendered, setIsRendered] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(100);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+
     mermaid.initialize({
       startOnLoad: false,
       theme: "${mermaidTheme}",
       ${themeVariables ? `themeVariables: ${JSON.stringify(themeVariables)},` : ''}
       securityLevel: "strict",
+      suppressErrorRendering: true,
       flowchart: ${JSON.stringify(artifactFlowchartConfig, null, 8)},
     });
 
@@ -469,8 +473,12 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ content }) => {
       if (!mermaidRef.current) {
         return;
       }
+      const diagramId = "mermaid-diagram-" + (++renderIdRef.current);
       try {
-        const { svg } = await mermaid.render("mermaid-diagram", content);
+        const { svg } = await mermaid.render(diagramId, content);
+        if (cancelled || !mermaidRef.current) {
+          return;
+        }
         mermaidRef.current.innerHTML = svg;
 
         const svgElement = mermaidRef.current.querySelector("svg");
@@ -480,14 +488,22 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ content }) => {
         }
         setIsRendered(true);
       } catch (error) {
+        if (cancelled) {
+          return;
+        }
         console.error("Mermaid rendering error:", error);
         if (mermaidRef.current) {
           mermaidRef.current.innerHTML = '<p class="mermaid-error">Error rendering diagram</p>';
         }
+      } finally {
+        document.getElementById("d" + diagramId)?.remove();
       }
     };
 
     renderDiagram();
+    return () => {
+      cancelled = true;
+    };
   }, [content]);
 
   const centerAndFitDiagram = useCallback(() => {
@@ -674,19 +690,22 @@ root.render(<App />);
 };
 
 /** Sanitize mermaid SVG and serialize as XML, preserving foreignObject HTML (cure53/DOMPurify#1002). */
-export const sanitizeMermaidSvg = (svg: string): string =>
-  new XMLSerializer().serializeToString(
-    DOMPurify().sanitize(svg, {
-      USE_PROFILES: { svg: true, svgFilters: true, html: true },
-      ADD_TAGS: ['foreignObject', 'use', 'switch'],
-      ADD_ATTR: [
-        'dominant-baseline',
-        'text-anchor',
-        'requiredFeatures',
-        'systemLanguage',
-        'xmlns:xlink',
-      ],
-      HTML_INTEGRATION_POINTS: { foreignobject: true },
-      RETURN_DOM_FRAGMENT: true,
-    }),
-  );
+export const sanitizeMermaidSvg = (svg: string): string => {
+  const fragment = DOMPurify().sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true, html: true },
+    ADD_TAGS: ['foreignObject', 'use', 'switch'],
+    ADD_ATTR: [
+      'dominant-baseline',
+      'text-anchor',
+      'requiredFeatures',
+      'systemLanguage',
+      'xmlns:xlink',
+    ],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+    RETURN_DOM_FRAGMENT: true,
+  });
+  if (!fragment) {
+    throw new Error('Mermaid SVG could not be sanitized');
+  }
+  return new XMLSerializer().serializeToString(fragment);
+};

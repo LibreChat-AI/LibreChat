@@ -10,12 +10,17 @@ const {
   genAzureEndpoint,
   getSafeErrorMetadata,
   configuredRequestBudget,
-  applyAxiosProxyConfig,
   resolveConfigSecret,
-  applySSRFSafeAgentIfDirect,
+  getValidatedLanguageCode,
+  prepareOpenAISTTRequest,
+  getSpeechTransport,
+  applySpeechTransport,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
   getBlockedUninspectableFileField,
+  getBlockedUninspectableSTTErrorField,
+  handleSTTServiceError,
+  removeStagedUpload,
 } = require('@librechat/api');
 const {
   STTProviders,
@@ -50,34 +55,6 @@ const MIME_TO_EXTENSION_MAP = {
   'audio/flac': 'flac',
   'audio/x-flac': 'flac',
 };
-
-/**
- * Validates and extracts ISO-639-1 language code from a locale string.
- * @param {string} language - The language/locale string (e.g., "en-US", "en", "zh-CN")
- * @returns {string|null} The ISO-639-1 language code (e.g., "en") or null if invalid
- */
-function getValidatedLanguageCode(language) {
-  try {
-    if (!language) {
-      return null;
-    }
-
-    const normalizedLanguage = language.toLowerCase();
-    const isValidLocaleCode = /^[a-z]{2}(-[a-z]{2})?$/.test(normalizedLanguage);
-
-    if (isValidLocaleCode) {
-      return normalizedLanguage.split('-')[0];
-    }
-
-    logger.warn(
-      '[STT] Invalid language format. Expected ISO-639-1 locale code like "en-US" or "en". Skipping language parameter.',
-    );
-    return null;
-  } catch (error) {
-    logger.error('[STT] Error validating language code:', getSafeErrorMetadata(error));
-    return null;
-  }
-}
 
 /**
  * Gets the file extension from the MIME type.
@@ -150,7 +127,7 @@ class STTService {
   /**
    * Retrieves the configured STT provider and its schema.
    * @param {ServerRequest} req - The request object.
-   * @returns {Promise<[string, Object, (string[]|undefined)]>} A promise that resolves to the provider name, its schema, and the section-level allowedAddresses exemption list.
+   * @returns {Promise<[string, Object, SpeechTransport]>} A promise that resolves to the provider name, its schema, and how its requests are routed.
    * @throws {Error} If no STT schema is set, multiple providers are set, or no provider is set.
    */
   async getProviderSchema(req) {
@@ -179,7 +156,7 @@ class STTService {
     }
 
     const [provider, schema] = providers[0];
-    return [provider, schema, sttSchema.allowedAddresses];
+    return [provider, schema, getSpeechTransport(appConfig, 'stt', provider)];
   }
 
   /**
@@ -202,33 +179,15 @@ class STTService {
 
   /**
    * Prepares the request for the OpenAI STT provider.
-   * @param {Object} sttSchema - The STT schema for OpenAI.
+   * @param {Object} sttSchema - The STT schema for OpenAI (includes optional language, extraParams, and headers).
    * @param {Stream} audioReadStream - The audio data to be transcribed.
    * @param {Object} audioFile - The audio file object (unused in OpenAI provider).
    * @param {string} language - The language code for the transcription.
+   * @param {IUser} [user] - The requesting user, for resolving config header placeholders.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    */
-  openAIProvider(sttSchema, audioReadStream, audioFile, language) {
-    const url = sttSchema?.url || 'https://api.openai.com/v1/audio/transcriptions';
-    const apiKey = resolveConfigSecret(sttSchema.apiKey) || '';
-
-    const data = {
-      file: audioReadStream,
-      model: sttSchema.model,
-    };
-
-    const validLanguage = getValidatedLanguageCode(language);
-    if (validLanguage) {
-      data.language = validLanguage;
-    }
-
-    const headers = {
-      'Content-Type': 'multipart/form-data',
-      ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
-    };
-    [headers].forEach(this.removeUndefined);
-
-    return [url, data, headers];
+  openAIProvider(sttSchema, audioReadStream, audioFile, language, user) {
+    return prepareOpenAISTTRequest(sttSchema, audioReadStream, language, user);
   }
 
   /**
@@ -293,7 +252,8 @@ class STTService {
    * @param {Buffer} requestData.audioBuffer - The audio data to be transcribed.
    * @param {Object} requestData.audioFile - The audio file object containing originalname, mimetype, and size.
    * @param {string} requestData.language - The language code for the transcription.
-   * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
+   * @param {IUser} [requestData.user] - The requesting user, for resolving config header placeholders.
+   * @param {SpeechTransport} [transport] - How the request is routed, from `getSpeechTransport`.
    * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<string>} A promise that resolves to the transcribed text.
    * @throws {Error} If the provider is invalid, the response status is not 200, or the response data is missing.
@@ -301,8 +261,8 @@ class STTService {
   async sttRequest(
     provider,
     sttSchema,
-    { audioBuffer, audioFile, language },
-    allowedAddresses,
+    { audioBuffer, audioFile, language, user },
+    transport,
     requestOptions,
   ) {
     const strategy = this.providerStrategies[provider];
@@ -321,12 +281,12 @@ class STTService {
       audioReadStream,
       audioFile,
       language,
+      user,
     );
 
     const options = { headers, ...requestOptions };
 
-    applyAxiosProxyConfig(options, url);
-    applySSRFSafeAgentIfDirect(options, url, allowedAddresses);
+    applySpeechTransport(options, url, transport);
 
     try {
       const response = await axios.post(url, data, options);
@@ -384,19 +344,17 @@ class STTService {
           mimetype: req.file.mimetype,
           size: req.file.size,
         };
-        const [provider, sttSchema, allowedAddresses] = await this.getProviderSchema(req);
+        const [provider, sttSchema, transport] = await this.getProviderSchema(req);
         const language = req.body?.language || '';
         text = await this.sttRequest(
           provider,
           sttSchema,
-          { audioBuffer, audioFile, language },
-          allowedAddresses,
+          { audioBuffer, audioFile, language, user: req.user },
+          transport,
           configuredRequestBudget(req.config, 'speechMs'),
         );
       } catch (error) {
-        const uninspectableField = getBlockedUninspectableFileField(req.config?.filters, [
-          'transcript',
-        ]);
+        const uninspectableField = getBlockedUninspectableSTTErrorField(error, req.config?.filters);
         if (uninspectableField != null) {
           res.status(400).json(contentFilterUninspectableResponse(uninspectableField));
           return;
@@ -421,14 +379,10 @@ class STTService {
       }
       res.json({ text });
     } catch (error) {
-      logger.error(
-        '[STT] An error occurred while processing the audio:',
-        getSafeErrorMetadata(error),
-      );
-      res.sendStatus(500);
+      handleSTTServiceError(error, res);
     } finally {
       try {
-        await fs.unlink(req.file.path);
+        await removeStagedUpload(req.file.path);
         logger.debug('[/speech/stt] Temp. audio upload file deleted');
       } catch {
         logger.debug('[/speech/stt] Temp. audio upload file already deleted');

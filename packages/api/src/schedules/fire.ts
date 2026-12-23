@@ -11,8 +11,11 @@ import {
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
 import { computeNextRunAt, cadenceIntervalMinutes } from './cadence';
+import { PreflightError } from '~/agents/authority/preflight';
+import { skipUnready } from '~/agents/authority/readiness';
+import { renderSchedulePrompt } from './placeholders';
 import { resolveScheduleProjectId } from './types';
-import { ScheduleMCPError } from './mcp';
+import { skippedMCPServers } from './trigger';
 
 /** Consecutive balance skips (pre-fire or mid-generation) before auto-disable. */
 export const BALANCE_SKIP_DISABLE_THRESHOLD: number = 5;
@@ -54,6 +57,9 @@ function buildScheduleTriggerEnvelope(
   conversationId: string,
   manual: boolean,
   chatProjectId?: string,
+  /** MCP servers that were not ready, which the run is started without, among those checked. */
+  skipped: ReturnType<typeof skippedMCPServers> = { skip: [], servers: [], signIn: [] },
+  anchor?: string,
 ): AgentTriggerEnvelope {
   const occurrenceId = buildFireClientRequestId(schedule.id, scheduledFor);
   const triggerFiles: JsonValue[] = files.map((file) => {
@@ -83,7 +89,12 @@ function buildScheduleTriggerEnvelope(
       occurredAt: scheduledFor.getTime(),
       source: { id: schedule.id, type: 'schedule' },
     },
-    input: schedule.prompt,
+    // Filled for this occurrence, in the schedule's own timezone.
+    input: renderSchedulePrompt(schedule.prompt, {
+      at: scheduledFor,
+      timezone: schedule.timezone,
+      name: schedule.name,
+    }),
     run: {
       conversationId,
       timezone: schedule.timezone,
@@ -91,9 +102,13 @@ function buildScheduleTriggerEnvelope(
       ...(triggerFiles.length > 0 && { files: triggerFiles }),
       metadata: {
         manual,
+        ...(anchor && { fixedDispatch: { version: 1, anchor } }),
+        ...(schedule.codeWorkspaces != null && { workspaceDefaults: true }),
         ...(typeof schedule.configRevision === 'number' && {
           configRevision: schedule.configRevision,
         }),
+        ...(skipped.skip.length > 0 && { skip: skipped.skip, servers: skipped.servers }),
+        ...(skipped.signIn.length > 0 && { signIn: skipped.signIn }),
       },
     },
   });
@@ -150,6 +165,7 @@ export async function fireSchedule(
   // worker (lease expired + re-claimed, or the schedule edited/re-enabled/deleted
   // — all of which rotate the token) cannot clobber the newer authoritative state.
   const claimToken = schedule.claimToken;
+  const requiresEnabled = !options?.manual || schedule.codeWorkspaces != null;
 
   /**
    * Rolls back the `started` row this fire reserved. Fenced on the conversation id it
@@ -233,6 +249,11 @@ export async function fireSchedule(
     return { fired: false, skipped: 'superseded' as const };
   };
 
+  if (options?.manual && !schedule.enabled && schedule.codeWorkspaces != null) {
+    await releaseManualLease();
+    return { fired: false, skipped: 'workspace_enable_required' };
+  }
+
   if (nextRunAt == null) {
     await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
     await advance();
@@ -264,6 +285,20 @@ export async function fireSchedule(
       return { fired: false, skipped: 'disabled' as const };
     }
 
+    const fixed = schedule.target === 'fixed';
+    const target = fixed ? schedule.targetConversationId : undefined;
+    if (
+      fixed &&
+      (!target ||
+        ownerLimits.fixed !== true ||
+        ownerLimits.fixedDispatch !== true ||
+        deploymentLimits.fixedDispatch !== true ||
+        !deploymentLimits.enabled)
+    ) {
+      await advance();
+      return { fired: false, error: 'Fixed schedule dispatch is unavailable' };
+    }
+
     // Enforce a raised interval floor at fire time: create/update reject too-frequent
     // cadences, but an admin raising the floor later must also stop an already-enabled
     // schedule that now runs more often than policy allows.
@@ -290,6 +325,7 @@ export async function fireSchedule(
     // Re-check the owner's live schedule permission: a role that lost
     // SCHEDULES access after the schedule was created must stop firing.
     if (!(await deps.hasScheduleAccess(user))) {
+      await deps.onAccessLost?.(user);
       await methods.disableSchedule(schedule.id, 'permission_revoked', claimToken);
       await advance();
       return { fired: false, skipped: 'permission_revoked' as const };
@@ -309,6 +345,19 @@ export async function fireSchedule(
       );
       await advance();
       return { fired: false, skipped: 'terms_not_accepted' as const };
+    }
+
+    // The owner's stored sign-in is missing or ended. Only they can renew it, so the schedule is
+    // turned off and says why. A store or provider outage throws, and the occurrence is retried.
+    if (await deps.isSignInRequired?.(user)) {
+      if (options?.manual) {
+        // The owner is looking at the answer, so there is nothing to turn off.
+        await releaseManualLease();
+        return { fired: false, skipped: 'sign_in_required' as const };
+      }
+      await methods.disableSchedule(schedule.id, 'sign_in_required', claimToken);
+      await advance();
+      return { fired: false, skipped: 'sign_in_required' as const };
     }
 
     // The owner-config generation this occurrence was CLAIMED under, stamped onto every
@@ -364,6 +413,10 @@ export async function fireSchedule(
     // re-validation (notably the resume boundary) check a project the conversation was
     // never filed under. Best-effort: the envelope already carries the right
     // destination, so a failed write costs accuracy on a later recheck, never this run.
+    if (fixed && chatProjectId !== (schedule.chatProjectId ?? undefined)) {
+      await advance();
+      return { fired: false, error: 'Fixed schedule project changed' };
+    }
     if (chatProjectId !== (schedule.chatProjectId ?? undefined)) {
       await methods
         .persistResolvedProject(schedule.id, chatProjectId, claimToken)
@@ -382,7 +435,7 @@ export async function fireSchedule(
       // branch that returns before ever reaching it.
       if (
         claimToken != null &&
-        !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+        !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
       ) {
         return stepAsideSuperseded();
       }
@@ -437,7 +490,7 @@ export async function fireSchedule(
     // here, so a superseded fire simply steps aside.
     if (
       claimToken != null &&
-      !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+      !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
     ) {
       return stepAsideSuperseded();
     }
@@ -457,7 +510,7 @@ export async function fireSchedule(
     // durable started row or a global generation slot so a slow MCP endpoint cannot
     // consume the capacity healthy ready schedules need to dispatch.
     let mcp: Awaited<ReturnType<ScheduleEngineDeps['preflightMCP']>> = [];
-    let mcpFailure: { error: ScheduleMCPError | null; message: string } | null = null;
+    let mcpFailure: { error: PreflightError | null; message: string } | null = null;
     try {
       const leaseDeadline = schedule.leaseUntil?.getTime() ?? Number.POSITIVE_INFINITY;
       const preflightDeadline =
@@ -479,26 +532,41 @@ export async function fireSchedule(
       }
       if (
         claimToken != null &&
-        !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+        !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
       ) {
         return stepAsideSuperseded();
       }
-      const failure = error instanceof ScheduleMCPError ? error : null;
-      mcpFailure = { error: failure, message: failure?.message ?? 'MCP preflight unavailable' };
+      const failure = error instanceof PreflightError ? error : null;
+      // Unless its owner asked for every server to be ready, a schedule runs without the
+      // ones that are not: each is marked as skipped, which records why without failing the
+      // run or suspending the schedule. With no outcome there is no server to leave out, and
+      // a check that could not be made at all says nothing about any of them.
+      if (failure && schedule.mcpStrict !== true && failure.outcomes.length > 0) {
+        mcp = failure.outcomes.map(skipUnready);
+      } else {
+        mcpFailure = { error: failure, message: failure?.message ?? 'MCP preflight unavailable' };
+      }
     }
 
     if (options?.signal?.aborted) {
       return stepAsideSuperseded();
     }
 
-    // Pre-generate the conversation id and reserve the run row up front. The
-    // loopback POST reuses it (streamId === conversationId), so reconciliation can
-    // ALWAYS locate this occurrence's job — even if the post-accept detail write
-    // fails — instead of mislabeling an accepted (or preserved) run as an orphan.
-    // reserveStartedRun is the atomic overlap guard: the single-active partial index
-    // rejects a second `started` run for the schedule, so a concurrent occurrence
-    // surfaces as 'overlap' with no read-then-insert race.
-    const conversationId = randomUUID();
+    // Reserve the destination up front. New chats use their generated conversation ID;
+    // fixed deliveries carry a committed anchor and bind their own private job later.
+    const conversationId = (!mcpFailure && target) || randomUUID();
+    const anchor =
+      target && mcpFailure == null
+        ? await methods.getFixedScheduleAnchor({
+            userId: user.id,
+            tenantId: user.tenantId,
+            conversationId,
+          })
+        : null;
+    if (target && mcpFailure == null && !anchor) {
+      await advance();
+      return { fired: false, error: 'Fixed schedule append anchor is unavailable' };
+    }
     // Build the durable trigger envelope NOW so the deterministic deliveryKey can be
     // stored on the reservation below — before enqueue. That way schedule reconciliation
     // can read the delivery state (live vs dead) even when the enqueue commits ambiguously,
@@ -515,6 +583,8 @@ export async function fireSchedule(
         conversationId,
         options?.manual === true,
         chatProjectId,
+        skippedMCPServers(mcp),
+        anchor ?? undefined,
       );
     } catch (envelopeError) {
       logger.error(`[schedules] trigger envelope build failed for ${schedule.id}:`, envelopeError);
@@ -541,14 +611,18 @@ export async function fireSchedule(
         conversationId,
         firedAt: new Date(),
         ...(capacitySlot != null ? { capacitySlot } : {}),
+        // The readiness outcomes are on the row before the run can start: a resumed run reads
+        // from it the servers this occurrence goes without, and the write that follows the
+        // enqueue is allowed to fail.
         ...(admissionFailure
           ? {
               admissionOnly: true,
               error: admissionFailure.error,
               ...(admissionFailure.mcp ? { mcp: admissionFailure.mcp } : {}),
             }
-          : {}),
+          : { ...(mcp.length > 0 ? { mcp } : {}) }),
         deliveryKey,
+        ...(anchor && { fixedScheduleTarget: conversationId }),
         // The destination THIS occurrence used. The schedule-level value can move on
         // (a pin redirects later fires, and a paused run does not block them), so a
         // resume must re-validate what its own conversation was filed under.
@@ -699,7 +773,7 @@ export async function fireSchedule(
     // user explicitly triggered it.
     if (
       claimToken != null &&
-      !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+      !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
     ) {
       await rollbackReservation(conversationId);
       return stepAsideSuperseded();
@@ -744,6 +818,20 @@ export async function fireSchedule(
       }
       // Definite enqueue rejection: no durable delivery exists and nothing started.
       logger.error(`[schedules] trigger enqueue rejected for ${schedule.id}:`, error);
+      if (
+        anchor &&
+        !(await methods.cancelFixedScheduleRun({
+          scheduleId: schedule.id,
+          scheduledFor,
+          userId: user.id,
+          tenantId: user.tenantId,
+          conversationId,
+          deliveryKey,
+        }))
+      ) {
+        await advance();
+        return { fired: false, error: message };
+      }
       await methods.recordRunOutcome({
         scheduleId: schedule.id,
         scheduledFor,

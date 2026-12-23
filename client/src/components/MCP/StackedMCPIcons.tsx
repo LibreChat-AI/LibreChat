@@ -1,8 +1,7 @@
 import { useMemo } from 'react';
-import { MCPIcon } from '@librechat/client';
+import { CustomIcon, SectionIcons } from '@librechat/client';
 import type { MCPServerDefinition } from '~/hooks/MCP/useMCPServerManager';
 import { getSelectedServerIcons } from './mcpServerUtils';
-import CustomIcon from '~/components/ui/CustomIcon';
 import { cn } from '~/utils';
 
 interface StackedMCPIconsProps {
@@ -48,12 +47,7 @@ export default function StackedMCPIcons({
   );
 
   if (icons.length === 0) {
-    return (
-      <MCPIcon
-        aria-hidden="true"
-        className={cn('text-text-primary shrink-0', sizeConfig.md.icon)}
-      />
-    );
+    return <SectionIcons.mcp aria-hidden="true" className="text-text-primary h-5 w-5 shrink-0" />;
   }
 
   const sizes = sizeConfig[iconSize];
@@ -81,7 +75,9 @@ export default function StackedMCPIcons({
               className={cn('rounded-full object-cover', sizes.icon)}
             />
           ) : (
-            <MCPIcon className={sizes.icon} />
+            <SectionIcons.mcp
+              className={iconSize === 'sm' ? 'h-[1.125rem] w-[1.125rem]' : 'h-5 w-5'}
+            />
           )}
         </div>
       ))}

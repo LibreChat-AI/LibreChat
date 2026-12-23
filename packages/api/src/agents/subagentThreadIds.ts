@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
+import { SUBAGENT_THREAD_ID_PATTERN } from '@librechat/data-schemas';
 
 /** RFC 9562 v8 UUIDs with a fixed `b` variant nibble form the host-reserved namespace. */
-const RESERVED_SUBAGENT_THREAD_ID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-b[0-9a-f]{3}-[0-9a-f]{12}$/i;
+const RESERVED_SUBAGENT_THREAD_ID = SUBAGENT_THREAD_ID_PATTERN;
 
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');

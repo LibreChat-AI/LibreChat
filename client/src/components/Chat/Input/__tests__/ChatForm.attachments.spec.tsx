@@ -1,7 +1,6 @@
 import React, { Profiler, useMemo, useState } from 'react';
 import { filesFamily, isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
 import '@testing-library/jest-dom';
-import axios from 'axios';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
 import { getDefaultStore, useAtom } from 'jotai';
@@ -11,15 +10,21 @@ import { HTML5Backend } from 'react-dnd-html5-backend';
 import { BrowserRouter as Router } from 'react-router-dom';
 import { FileContainer } from '@librechat/chat/components';
 import { pendingQuotesByConvoId } from '@librechat/chat/react';
-import { QueryKeys, FileSources, EModelEndpoint } from 'librechat-data-provider';
-import { render, screen, within, waitFor, fireEvent } from '@testing-library/react';
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { act, render, screen, within, waitFor, fireEvent } from '@testing-library/react';
+import { QueryKeys, FileSources, MutationKeys, EModelEndpoint } from 'librechat-data-provider';
+import {
+  QueryClient,
+  MutationObserver,
+  QueryClientProvider,
+  useQueryClient,
+} from '@tanstack/react-query';
 import type { TMessage, TFile, TFileUpload, TConversation } from 'librechat-data-provider';
 import type { ChatFormValues, TAskFunction } from '~/common';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { createMessageCache } from '~/Providers/ChatHostContext';
 import { getDraft, getPendingDraftId, setDraft } from '~/utils';
 import { ChatContext, ChatFormProvider } from '~/Providers';
+import { startupConfig, stubRequests } from 'test/requests';
 import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
@@ -27,21 +32,7 @@ import { startupConfigKey } from '~/data-provider';
 import ChatForm from '../ChatForm';
 import store from '~/store';
 
-const startupConfig = { interface: { contextUsage: true }, modelSpecs: { list: [] } };
-const originalAdapter = axios.defaults.adapter;
-
-beforeEach(() => {
-  axios.defaults.adapter = async (config) => {
-    if (config.url === '/api/config') {
-      return { data: startupConfig, status: 200, statusText: 'OK', headers: {}, config };
-    }
-    throw new Error('Composer fixture blocks external API requests');
-  };
-});
-
-afterEach(() => {
-  axios.defaults.adapter = originalAdapter;
-});
+stubRequests();
 
 const mockUpload = jest.fn();
 const mockAsk = jest.fn();
@@ -179,7 +170,14 @@ function Harness() {
     <ChatFormProvider {...methods}>
       <ChatContext.Provider value={chatHelpers}>
         <TargetContext.Provider
-          value={{ ready: true, pending: false, failed: false, retry: () => {} }}
+          value={{
+            ready: true,
+            pending: false,
+            failed: false,
+            denied: false,
+            missing: false,
+            retry: () => {},
+          }}
         >
           <Profiler id="composer" onRender={() => (commits += 1)}>
             <ChatForm
@@ -216,7 +214,7 @@ function renderComposer({
   queryClient.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.openAI]: { order: 0 } });
 
   getDefaultStore().set(pendingQuotesByConvoId(conversation.conversationId ?? ''), quotes);
-  return render(
+  const rendered = render(
     <QueryClientProvider client={queryClient}>
       <RecoilRoot
         initializeState={({ set }) => {
@@ -238,6 +236,7 @@ function renderComposer({
       </RecoilRoot>
     </QueryClientProvider>,
   );
+  return { ...rendered, queryClient };
 }
 
 const sendButton = () => screen.getByTestId('send-button');
@@ -267,6 +266,11 @@ describe('ChatForm attachments', () => {
   });
 
   test('keeps the mic disabled until speech settings hydrate', async () => {
+    /** The mic is also disabled in a browser with no recognizer, which jsdom is. */
+    Object.defineProperty(window, 'webkitSpeechRecognition', {
+      configurable: true,
+      value: function Recognition() {},
+    });
     const pending = renderComposer({ speechSettingsInitialized: false });
     const micName = 'Use microphone';
 
@@ -276,6 +280,7 @@ describe('ChatForm attachments', () => {
     renderComposer({ speechSettingsInitialized: true });
 
     expect(await screen.findByRole('button', { name: micName })).toBeEnabled();
+    delete (window as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
   }, 20000);
 
   test('re-enables send once an attachment finishes uploading', async () => {
@@ -470,6 +475,47 @@ describe('ChatForm attachments', () => {
 
     expect(focus).toHaveBeenCalledTimes(1);
     expect(textarea).toHaveFocus();
+  }, 20000);
+
+  test('holds a send while a file switched off in the session rail is still being saved', async () => {
+    const { queryClient } = renderComposer();
+    const textarea = await screen.findByTestId('text-input');
+    await userEvent.type(textarea, 'next question');
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+
+    type Saved = { excludedFiles: string[] };
+    type Change = { conversationId: string; fileIds: string[]; excluded: boolean };
+    const deferred = () => {
+      let resolve!: (value: Saved) => void;
+      const promise = new Promise<Saved>((settle) => {
+        resolve = settle;
+      });
+      return { promise, resolve };
+    };
+    const saves = [deferred(), deferred()];
+    let started = 0;
+    const write = new MutationObserver<Saved, unknown, Change>(queryClient, {
+      mutationKey: [MutationKeys.setFileExclusion],
+      mutationFn: () => saves[started++].promise,
+    });
+    const change = (conversationId: string): Change => ({
+      conversationId,
+      fileIds: ['f'],
+      excluded: true,
+    });
+
+    /** Another conversation's save is not this one's to wait for. */
+    act(() => void write.mutate(change('some-other-conversation')));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(1));
+    expect(sendButton()).toBeEnabled();
+    await act(async () => saves[0].resolve({ excludedFiles: ['f'] }));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    act(() => void write.mutate(change(conversation.conversationId ?? '')));
+    await waitFor(() => expect(sendButton()).toBeDisabled());
+
+    await act(async () => saves[1].resolve({ excludedFiles: ['f'] }));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
   }, 20000);
 
   test('enables send for an attachment with no composer text', async () => {

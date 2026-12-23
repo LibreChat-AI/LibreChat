@@ -3,6 +3,8 @@ import * as Ariakit from '@ariakit/react';
 import type { RefObject } from 'react';
 import type React from 'react';
 import { useRowPullRequestQuery } from '~/data-provider/PullRequest';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import useDocumentDirection from '~/hooks/useDocumentDirection';
 import { TONE_DOT_CLASS, presentPullRequest } from './status';
 import { summarizePullRequest } from './summary';
 import useRowHover from './useRowHover';
@@ -15,6 +17,8 @@ import CiDot from './CiDot';
 /** The row's own surface at each state, so the dot's ring blends into it. */
 const RING_SELECTED = 'ring-surface-nav-selected';
 const RING_IDLE = 'ring-surface-sidebar group-hover:ring-surface-nav-hover';
+const RING_WORKSPACE_SELECTED = 'ring-surface-hover';
+const RING_WORKSPACE_IDLE = 'ring-surface-primary-alt group-hover:ring-surface-hover';
 
 /**
  * The pull request a conversation opened, as a mark in its sidebar row: the state icon with the
@@ -40,8 +44,16 @@ function PullRequestRowMark({
   rowRef?: RefObject<HTMLElement | null>;
 }) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
+  const rtl = useDocumentDirection() === 'rtl';
+  let placement: Ariakit.HovercardStoreProps['placement'] = rtl ? 'left-start' : 'right-start';
+  let flip = rtl ? 'right-start bottom-start top-start' : 'left-start bottom-end top-end';
+  if (workspace) {
+    placement = rtl ? 'right-start' : 'left-start';
+    flip = rtl ? 'bottom-start top-start left-start' : 'bottom-end top-end right-start';
+  }
   const store = Ariakit.useHovercardStore({
-    placement: 'right-start',
+    placement,
     showTimeout: 100,
     hideTimeout: 150,
   });
@@ -60,8 +72,11 @@ function PullRequestRowMark({
 
   useEffect(() => {
     onDescribed?.(described);
+    if (!described) {
+      store.hide();
+    }
     return () => onDescribed?.(false);
-  }, [described, onDescribed]);
+  }, [described, onDescribed, store]);
 
   /* Discovery is automatic: only a known pull request can have a refresh warning. */
   if (pullRequest == null) return null;
@@ -69,6 +84,10 @@ function PullRequestRowMark({
   const view = presentPullRequest(pullRequest);
   const dotClass = view.dotTone == null ? null : TONE_DOT_CLASS[view.dotTone];
   const summary = summarizePullRequest(pullRequest, localize);
+  let ringClassName = selected ? RING_SELECTED : RING_IDLE;
+  if (workspace) {
+    ringClassName = selected ? RING_WORKSPACE_SELECTED : RING_WORKSPACE_IDLE;
+  }
 
   return (
     <Ariakit.HovercardProvider store={store}>
@@ -97,9 +116,7 @@ function PullRequestRowMark({
         )}
       >
         <PullRequestIcon icon={view.icon} tone={view.iconTone} className="size-4 shrink-0" />
-        {dotClass != null && (
-          <CiDot dotClass={dotClass} ringClassName={selected ? RING_SELECTED : RING_IDLE} />
-        )}
+        {dotClass != null && <CiDot dotClass={dotClass} ringClassName={ringClassName} />}
       </Ariakit.HovercardAnchor>
       <span id={labelId} className="sr-only">
         {summary}
@@ -110,6 +127,10 @@ function PullRequestRowMark({
         refreshFailed={isError}
         onRetry={() => void refetch()}
         finalFocus={finalFocus}
+        flip={flip}
+        getAnchorRect={
+          workspace ? () => markRef.current?.getBoundingClientRect() ?? null : undefined
+        }
       />
     </Ariakit.HovercardProvider>
   );

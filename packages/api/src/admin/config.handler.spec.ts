@@ -105,7 +105,9 @@ function createHandlers(overrides = {}) {
       async (principalType: string, principalId: string, draft: ConfigDraft, expected: string) =>
         writtenDocument(principalType, principalId, draft, expected),
     ),
-    unsetConfigField: jest.fn().mockResolvedValue({ _id: 'c1', overrides: {} }),
+    unsetConfigFieldTracked: jest
+      .fn()
+      .mockResolvedValue({ config: { _id: 'c1', overrides: {} }, changed: true }),
     deleteConfig: jest.fn().mockResolvedValue({ _id: 'c1' }),
     toggleConfigActiveTracked: jest
       .fn()
@@ -524,6 +526,56 @@ describe('createAdminConfigHandlers', () => {
       expect(deps.writeConfigDocument).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['nested tts headers', { speech: { tts: { openai: { headers: { 'X-Key': 'secret' } } } } }],
+      ['nested stt headers', { speech: { stt: { openai: { headers: { 'X-Key': 'secret' } } } } }],
+      ['nested dotted header key', { speech: { tts: { openai: { 'headers.X-Key': 'secret' } } } }],
+      ['root dotted tts path', { 'speech.tts.openai.headers': { 'X-Key': 'secret' } }],
+      ['root dotted stt header path', { 'speech.stt.openai.headers.X-Key': 'secret' }],
+    ])('rejects OpenAI speech headers supplied as a %s', async (_label, overrides) => {
+      const { handlers, deps } = createHandlers();
+      const res = mockRes();
+
+      await handlers.upsertConfigOverrides(
+        mockReq({ params: { principalType: 'user', principalId: 'u1' }, body: { overrides } }),
+        res,
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toEqual({
+        error: 'Speech request headers can only be configured in librechat.yaml',
+        code: 'SPEECH_HEADERS_CONFIG',
+      });
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+
+    it('rejects speech OpenAI headers via ancestor field patch while allowing non-header fields', async () => {
+      const { handlers, deps } = createHandlers();
+      const res = mockRes();
+
+      await handlers.patchConfigField(
+        mockReq({
+          params: { principalType: 'user', principalId: 'u1' },
+          body: {
+            entries: [
+              {
+                fieldPath: 'speech.tts.openai',
+                value: { model: 'tts-1', headers: { 'X-Key': 'secret' } },
+              },
+            ],
+          },
+        }),
+        res,
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toEqual({
+        error: 'Speech request headers can only be configured in librechat.yaml',
+        code: 'SPEECH_HEADERS_CONFIG',
+      });
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+
     it('rejects process-backed MCP servers supplied through the runtime config alias', async () => {
       const { handlers, deps } = createHandlers();
       const req = mockReq({
@@ -857,11 +909,10 @@ describe('createAdminConfigHandlers', () => {
 
       await handlers.deleteConfigField(req, res);
 
-      expect(deps.unsetConfigField).toHaveBeenCalledWith(
+      expect(deps.unsetConfigFieldTracked).toHaveBeenCalledWith(
         'role',
         'admin',
         [{ segments: ['interface', 'modelSelect'] }],
-        undefined,
         {
           expectedRevision: undefined,
         },
@@ -879,11 +930,10 @@ describe('createAdminConfigHandlers', () => {
       await handlers.deleteConfigField(req, res);
 
       expect(res.statusCode).toBe(200);
-      expect(deps.unsetConfigField).toHaveBeenCalledWith(
+      expect(deps.unsetConfigFieldTracked).toHaveBeenCalledWith(
         'role',
         'admin',
         [{ segments: ['interface', 'mcpServers', 'placeholder'] }],
-        undefined,
         {
           expectedRevision: undefined,
         },
@@ -902,7 +952,7 @@ describe('createAdminConfigHandlers', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body!.message).toBeDefined();
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
     });
 
     it('blocks deleting peoplePicker permission sub-key paths', async () => {
@@ -917,7 +967,7 @@ describe('createAdminConfigHandlers', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body!.message).toBeDefined();
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
     });
 
     it('returns 200 no-op for interface permission field path', async () => {
@@ -932,7 +982,7 @@ describe('createAdminConfigHandlers', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body!.message).toBeDefined();
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
     });
 
     it('allows deleting skillSync field paths', async () => {
@@ -946,11 +996,10 @@ describe('createAdminConfigHandlers', () => {
       await handlers.deleteConfigField(req, res);
 
       expect(res.statusCode).toBe(200);
-      expect(deps.unsetConfigField).toHaveBeenCalledWith(
+      expect(deps.unsetConfigFieldTracked).toHaveBeenCalledWith(
         'role',
         'admin',
         [{ segments: ['skillSync', 'github', 'enabled'] }],
-        undefined,
         {
           expectedRevision: undefined,
         },
@@ -968,11 +1017,10 @@ describe('createAdminConfigHandlers', () => {
       await handlers.deleteConfigField(req, res);
 
       expect(res.statusCode).toBe(200);
-      expect(deps.unsetConfigField).toHaveBeenCalledWith(
+      expect(deps.unsetConfigFieldTracked).toHaveBeenCalledWith(
         'role',
         'admin',
         [{ segments: ['interface', 'modelSelect'] }],
-        undefined,
         {
           expectedRevision: undefined,
         },
@@ -1003,7 +1051,7 @@ describe('createAdminConfigHandlers', () => {
           },
         ],
       });
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
     });
 
     it('rejects deletes of the displayed secret key', async () => {
@@ -1017,7 +1065,7 @@ describe('createAdminConfigHandlers', () => {
       await handlers.deleteConfigField(req, res);
 
       expect(res.statusCode).toBe(400);
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
     });
 
     it('returns 400 when fieldPath query param is missing', async () => {
@@ -1081,6 +1129,9 @@ describe('createAdminConfigHandlers', () => {
         overrides: {},
         tombstones: ['mcpServers.github'],
         isActive: true,
+        platformSections: {
+          mcpServers: expect.stringMatching(/^1:[a-f0-9]{64}$/),
+        },
       });
     });
 
@@ -1102,6 +1153,9 @@ describe('createAdminConfigHandlers', () => {
         overrides: {},
         tombstones: ['memory', 'mcpServers.github'],
         isActive: false,
+        platformSections: {
+          mcpServers: expect.stringMatching(/^4:[a-f0-9]{64}$/),
+        },
       });
 
       const requested = createHandlers({
@@ -1682,6 +1736,8 @@ describe('createAdminConfigHandlers', () => {
         { fieldPath: 'mcpServers.probe', value: keyless(GOOD) },
         { fieldPath: 'webSearch.firecrawlApiKey', value: DECOY },
         { fieldPath: 'webSearch', value: { firecrawlApiUrl: 'https://fc-good.example.com' } },
+        /** A change beside them, so the document is written and its secrets can be read back. */
+        { fieldPath: 'interface.customWelcome', value: 'Welcome' },
       ]);
 
       expect(res.statusCode).toBe(200);
@@ -1706,6 +1762,91 @@ describe('createAdminConfigHandlers', () => {
       expect(writtenField(deps, 'mcpServers.probe.apiKey.keyPreview')).toBe('...0000');
       expect(writtenField(deps, 'mcpServers.probe.url')).toBe(EVIL);
     });
+  });
+
+  describe('section-scoped environment references', () => {
+    it('refuses names from another section', async () => {
+      const { handlers, deps } = createHandlers({
+        hasConfigCapability: jest.fn(async (_user, section) => section === 'mcpServers'),
+        getAppConfig: jest.fn().mockResolvedValue({
+          config: { endpoints: { custom: [{ name: 'Gateway', apiKey: '${GATEWAY_KEY}' }] } },
+        }),
+      });
+      const req = mockReq({
+        params: { principalType: 'role', principalId: 'admin' },
+        body: {
+          entries: [
+            { fieldPath: 'mcpServers.remote.headers.Authorization', value: '${GATEWAY_KEY}' },
+          ],
+        },
+      });
+      const res = mockRes();
+
+      await handlers.patchConfigField(req, res);
+
+      expect(res.statusCode).toBe(400);
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('private endpoint addresses', () => {
+    const yaml = {
+      config: { endpoints: { allowedAddresses: ['localhost:11434'] } },
+    };
+    const endpoint = (baseURL: string) => ({
+      name: 'Local',
+      apiKey: 'k',
+      baseURL,
+      models: { default: ['m'] },
+    });
+    const refusal = {
+      code: 'CONFIG_OVERRIDE_INVALID',
+      issues: [
+        {
+          path: 'endpoints.custom.0.baseURL',
+          segments: ['endpoints', 'custom', '0', 'baseURL'],
+          code: 'custom',
+          params: { reason: 'private_address', address: '10.0.0.5:11434' },
+        },
+      ],
+    };
+    const write = async (
+      name: 'patchConfigField' | 'upsertConfigOverrides',
+      baseURL: string,
+      stored: ConfigRecord | null = null,
+    ) => {
+      const custom = [endpoint(baseURL)];
+      const { handlers, deps } = createHandlers({
+        getAppConfig: jest.fn().mockResolvedValue(yaml),
+        findConfigByPrincipal: jest.fn().mockResolvedValue(stored),
+      });
+      const res = mockRes();
+      await handlers[name](
+        mockReq({
+          params: { principalType: 'role', principalId: 'admin' },
+          body:
+            name === 'patchConfigField'
+              ? { entries: [{ fieldPath: 'endpoints.custom', value: custom }] }
+              : { overrides: { endpoints: { custom } } },
+        }),
+        res,
+      );
+      return { res, deps };
+    };
+
+    it.each(['patchConfigField', 'upsertConfigOverrides'] as const)(
+      '%s refuses one on its field, and saves an exempted one',
+      async (name) => {
+        const { res, deps } = await write(name, 'http://10.0.0.5:11434/v1');
+        expect(res.statusCode).toBe(400);
+        expect(res.body).toMatchObject(refusal);
+        expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+
+        const exempted = await write(name, 'http://localhost:11434/v1');
+        expect(exempted.res.statusCode).toBeLessThan(300);
+        expect(exempted.deps.writeConfigDocument).toHaveBeenCalled();
+      },
+    );
   });
 
   describe('patchConfigField: section-scoped priority preservation', () => {
@@ -2070,7 +2211,10 @@ describe('createAdminConfigHandlers', () => {
       });
       const { handlers, deps } = createHandlers({
         hasConfigCapability: jest.fn().mockResolvedValue(false),
-        hasCapability: jest.fn().mockResolvedValue(true),
+        hasCapability: jest.fn(
+          async (_user, capability, options) =>
+            capability === 'assign:configs:role' && options?.platformOnly !== true,
+        ),
         findConfigByPrincipal,
       });
       const req = mockReq({
@@ -2359,7 +2503,7 @@ describe('createAdminConfigHandlers', () => {
       await handlers.deleteConfigField(req, res);
 
       expect(res.statusCode).toBe(403);
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
     });
 
     it('patch against __base__ succeeds for a broad-manage caller', async () => {
@@ -2550,7 +2694,7 @@ describe('createAdminConfigHandlers', () => {
         listAllConfigs: jest.fn().mockResolvedValue([]),
         findConfigByPrincipal: jest.fn().mockResolvedValue(null),
         writeConfigDocument: jest.fn(),
-        unsetConfigField: jest.fn(),
+        unsetConfigFieldTracked: jest.fn(),
         deleteConfig: jest.fn().mockResolvedValue({ _id: 'c1' }),
         /** The document as it was before the write. */
         toggleConfigActiveTracked: jest
@@ -3148,12 +3292,15 @@ describe('createAdminConfigHandlers', () => {
       expect(fieldRes.statusCode).toBe(200);
       expect(removals.map((res) => res.statusCode)).toEqual([200, 200]);
       expect(deps.writeConfigDocument).toHaveBeenCalledTimes(1);
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
     });
 
     it('refuses a Turnstile tombstone under its AppConfig name and removes a stored one', async () => {
       const { handlers, deps } = createHandlers({
-        unsetConfigField: jest.fn().mockResolvedValue({ _id: 'c1', overrides: {}, tombstones: [] }),
+        unsetConfigFieldTracked: jest.fn().mockResolvedValue({
+          config: { _id: 'c1', overrides: {}, tombstones: [] },
+          changed: true,
+        }),
       });
       const params = { principalType: 'role', principalId: '__base__' };
       const tombstoneRes = mockRes();
@@ -3175,11 +3322,10 @@ describe('createAdminConfigHandlers', () => {
       });
       expect(deps.writeConfigDocument).not.toHaveBeenCalled();
       expect(deleteRes.statusCode).toBe(200);
-      expect(deps.unsetConfigField).toHaveBeenCalledWith(
+      expect(deps.unsetConfigFieldTracked).toHaveBeenCalledWith(
         'role',
         '__base__',
         [{ segments: ['turnstileConfig', 'siteKey'] }],
-        undefined,
         { expectedRevision: undefined },
       );
     });
@@ -3234,12 +3380,11 @@ describe('createAdminConfigHandlers', () => {
       await handlers.deleteConfigField(req, res);
 
       expect(res.statusCode).toBe(200);
-      expect(deps.unsetConfigField).toHaveBeenCalledTimes(1);
-      expect(deps.unsetConfigField).toHaveBeenCalledWith(
+      expect(deps.unsetConfigFieldTracked).toHaveBeenCalledTimes(1);
+      expect(deps.unsetConfigFieldTracked).toHaveBeenCalledWith(
         'role',
         'editor',
         [{ segments: ['ocr', 'apiKey'] }, { segments: ['ocr', 'apiKeyPreview'] }],
-        undefined,
         { expectedRevision: undefined },
       );
       expect(invalidateConfigCaches).toHaveBeenCalledTimes(1);
@@ -3259,7 +3404,7 @@ describe('createAdminConfigHandlers', () => {
       const { handlers } = createHandlers({
         recordAuditEntry,
         invalidateConfigCaches,
-        unsetConfigField: jest.fn().mockRejectedValue(new Error('write failed')),
+        unsetConfigFieldTracked: jest.fn().mockRejectedValue(new Error('write failed')),
       });
       const res = mockRes();
 
@@ -3300,7 +3445,9 @@ describe('createAdminConfigHandlers', () => {
       const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
       const { handlers } = createHandlers({
         recordAuditEntry,
-        findConfigByPrincipal: jest.fn().mockResolvedValue({ _id: 'c1', overrides: {} }),
+        findConfigByPrincipal: jest
+          .fn()
+          .mockResolvedValue({ _id: 'c1', priority: 10, overrides: {}, tombstones: [] }),
       });
       const req = mockReq({
         params,
@@ -3562,18 +3709,20 @@ describe('createAdminConfigHandlers', () => {
 
     it('lets a broad manager remove a value stored under an unknown section', async () => {
       const { handlers, deps } = createHandlers({
-        unsetConfigField: jest.fn().mockResolvedValue({ _id: 'c1', overrides: {}, tombstones: [] }),
+        unsetConfigFieldTracked: jest.fn().mockResolvedValue({
+          config: { _id: 'c1', overrides: {}, tombstones: [] },
+          changed: true,
+        }),
       });
       const res = mockRes();
 
       await handlers.deleteConfigField(mockReq({ params, query: { fieldPath: 'paths' } }), res);
 
       expect(res.statusCode).toBe(200);
-      expect(deps.unsetConfigField).toHaveBeenCalledWith(
+      expect(deps.unsetConfigFieldTracked).toHaveBeenCalledWith(
         'role',
         'admin',
         [{ segments: ['paths'] }],
-        undefined,
         {
           expectedRevision: undefined,
         },
@@ -3592,7 +3741,7 @@ describe('createAdminConfigHandlers', () => {
       );
 
       expect(res.statusCode).toBe(403);
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
     });
   });
 
@@ -3846,7 +3995,7 @@ describe('createAdminConfigHandlers', () => {
       ],
       [
         'field delete',
-        'unsetConfigField',
+        'unsetConfigFieldTracked',
         (h: ReturnType<typeof createHandlers>['handlers'], res: Response) =>
           h.deleteConfigField(mockReq({ params, query: { fieldPath: 'endpoints.bedrock' } }), res),
       ],
@@ -3873,7 +4022,9 @@ describe('createAdminConfigHandlers', () => {
           hasConfigCapability: scopedCapability(['manage:endpoints']),
           getReadableConfigSections: jest.fn().mockRejectedValue(new Error('grant lookup down')),
           writeConfigDocument: jest.fn().mockResolvedValue(writtenDoc()),
-          unsetConfigField: jest.fn().mockResolvedValue(writtenDoc()),
+          unsetConfigFieldTracked: jest
+            .fn()
+            .mockResolvedValue({ config: writtenDoc(), changed: true }),
           recordAuditEntry,
           invalidateConfigCaches,
         });
@@ -3955,7 +4106,7 @@ describe('createAdminConfigHandlers', () => {
       );
 
       expect(res.statusCode).toBe(200);
-      expect(deps.unsetConfigField).not.toHaveBeenCalled();
+      expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
       expect(deps.writeConfigDocument).toHaveBeenCalledTimes(1);
       expect(deps.writeConfigDocument.mock.calls[0][3]).toBe('c1:1');
       expect(writtenDraft(deps).overrides.webSearch).not.toHaveProperty('jinaApiUrl');
@@ -4217,7 +4368,7 @@ describe('createAdminConfigHandlers', () => {
 
       const options = { expectedRevision: storedRevision };
       expect(deps.writeConfigDocument.mock.calls[0][3]).toBe(storedRevision);
-      expect(deps.unsetConfigField.mock.calls[0][4]).toEqual(options);
+      expect(deps.unsetConfigFieldTracked.mock.calls[0][3]).toEqual(options);
       expect(deps.deleteConfig.mock.calls[0][3]).toEqual({ expectEmpty: false, ...options });
       expect(deps.toggleConfigActiveTracked.mock.calls[0][3]).toEqual({
         expectEmpty: false,
@@ -4227,7 +4378,7 @@ describe('createAdminConfigHandlers', () => {
 
     it.each([
       ['tombstoneConfigField', { body: { fieldPath: 'memory' } }, 'writeConfigDocument'],
-      ['deleteConfigField', { query: { fieldPath: 'memory' } }, 'unsetConfigField'],
+      ['deleteConfigField', { query: { fieldPath: 'memory' } }, 'unsetConfigFieldTracked'],
       ['deleteConfigOverrides', {}, 'deleteConfig'],
       ['toggleConfig', { body: { isActive: true } }, 'toggleConfigActiveTracked'],
     ] as const)('%s maps a store conflict to 409', async (name, overrides, method) => {
@@ -4322,7 +4473,7 @@ describe('createAdminConfigHandlers', () => {
           for (const deps of [exists.deps, missing.deps]) {
             expect(deps.writeConfigDocument).not.toHaveBeenCalled();
             expect(deps.writeConfigDocument).not.toHaveBeenCalled();
-            expect(deps.unsetConfigField).not.toHaveBeenCalled();
+            expect(deps.unsetConfigFieldTracked).not.toHaveBeenCalled();
           }
         },
       );
@@ -4771,6 +4922,86 @@ describe('createAdminConfigHandlers', () => {
       expect(res.statusCode).toBe(500);
       expect(res.body).toEqual({ error: 'Failed to reload config' });
       expect(recordAuditEntry).not.toHaveBeenCalled();
+    });
+
+    it('applies interface permissions after the file loaded, before answering', async () => {
+      const order: string[] = [];
+      const reloadConfigCaches = jest.fn(async () => {
+        order.push('reload');
+        return { cleared: true, loaded: { ok: true }, broadcast: 'sent' } as ConfigReloadReport;
+      });
+      const syncInterfacePermissions = jest.fn(async () => {
+        order.push('sync');
+      });
+      const { handlers } = createHandlers({ reloadConfigCaches, syncInterfacePermissions });
+      const res = mockRes();
+
+      await handlers.reloadConfig(mockReq({ user: admin }), res);
+
+      expect(order).toEqual(['reload', 'sync']);
+      expect(res.statusCode).toBe(200);
+    });
+
+    it('applies interface permissions on this instance when only the broadcast failed', async () => {
+      const syncInterfacePermissions = jest.fn().mockResolvedValue(undefined);
+      const { handlers } = createHandlers({
+        reloadConfigCaches: jest
+          .fn()
+          .mockResolvedValue({ cleared: true, loaded: { ok: true }, broadcast: 'failed' }),
+        syncInterfacePermissions,
+      });
+      const res = mockRes();
+
+      await handlers.reloadConfig(mockReq(), res);
+
+      expect(syncInterfacePermissions).toHaveBeenCalledTimes(1);
+      expect(res.statusCode).toBe(503);
+    });
+
+    it('leaves the roles alone when librechat.yaml did not load', async () => {
+      const syncInterfacePermissions = jest.fn().mockResolvedValue(undefined);
+      const { handlers } = createHandlers({
+        reloadConfigCaches: jest.fn().mockResolvedValue({
+          cleared: true,
+          loaded: { ok: false, error: { code: 'CONFIG_INVALID', issues: [] } },
+          broadcast: 'skipped',
+        }),
+        syncInterfacePermissions,
+      });
+      const res = mockRes();
+
+      await handlers.reloadConfig(mockReq(), res);
+
+      expect(res.statusCode).toBe(422);
+      expect(syncInterfacePermissions).not.toHaveBeenCalled();
+    });
+
+    it('answers 500 CONFIG_RELOAD_FAILED without echoing the failure when applying permissions fails', async () => {
+      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+      const { handlers } = createHandlers({
+        reloadConfigCaches: jest
+          .fn()
+          .mockResolvedValue({ cleared: true, loaded: { ok: true }, broadcast: 'sent' }),
+        syncInterfacePermissions: jest
+          .fn()
+          .mockRejectedValue(new Error('mongodb://user:secret@host refused')),
+        recordAuditEntry,
+      });
+      const res = mockRes();
+
+      await handlers.reloadConfig(mockReq(), res);
+
+      expect(res.statusCode).toBe(500);
+      expect(res.body).toEqual({ error: 'Failed to reload config', code: 'CONFIG_RELOAD_FAILED' });
+      expect(JSON.stringify(res.body)).not.toContain('secret');
+      expect(recordAuditEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'config.reloaded',
+          outcome: 'failure',
+          target,
+          metadata: { code: 'CONFIG_RELOAD_FAILED', broadcast: 'sent' },
+        }),
+      );
     });
   });
 

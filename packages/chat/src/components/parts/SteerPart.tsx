@@ -3,12 +3,14 @@ import { cn, useLocalize } from '@librechat/client';
 import type { TMessage } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
 import type { SteerReceiptState } from '../composer/steering/Receipt';
+import { renderMarkdown as defaultRenderMarkdown } from '../renderers';
 import MessageTimestamp from '../messages/MessageTimestamp';
 import SteerReceipt from '../composer/steering/Receipt';
 import { useMessagePartsHost } from '../../react/host';
 import CollapsibleText from '../CollapsibleText';
 import MessageFiles from '../messages/Files';
 import MessageQuotes from './MessageQuotes';
+import { NAV_CLEARANCE } from './rows';
 
 export interface SteerPartProps {
   steer: string;
@@ -50,8 +52,13 @@ const SteerPart: NamedExoticComponent<SteerPartProps> = memo(function SteerPart(
   onExpand,
 }: SteerPartProps) {
   const localize = useLocalize();
-  const { useUser, useShare, renderMarkdown, useUserTextPreferences, useLiveAppliedSteer } =
-    useMessagePartsHost();
+  const {
+    useUser,
+    useShare,
+    useLiveAppliedSteer,
+    useUserTextPreferences,
+    renderMarkdown = defaultRenderMarkdown,
+  } = useMessagePartsHost();
   const user = useUser();
   const { isSharedConvo } = useShare();
   const { usernameDisplay, enableUserMsgMarkdown, collapseLongUserMessages } =
@@ -114,7 +121,7 @@ const SteerPart: NamedExoticComponent<SteerPartProps> = memo(function SteerPart(
         {(files?.length ?? 0) > 0 && (
           <div
             data-testid="message-attachments"
-            className="flex max-w-full flex-col items-end gap-3 pb-2"
+            className={cn('flex max-w-full flex-col items-end gap-3 pb-2', NAV_CLEARANCE.pad)}
           >
             <MessageFiles files={files} />
           </div>

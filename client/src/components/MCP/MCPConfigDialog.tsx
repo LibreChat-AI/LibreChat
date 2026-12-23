@@ -8,9 +8,12 @@ import {
   OGDialogContent,
 } from '@librechat/client';
 import type { MCPServerStatus } from 'librechat-data-provider';
+import type { MCPConnectionView } from '~/hooks/MCP/connection';
 import type { ConfigFieldDetail } from '~/common';
 import ServerInitializationSection from './ServerInitializationSection';
 import CustomUserVarsSection from './CustomUserVarsSection';
+import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
+import { getMCPDisplayStatus } from './mcpServerUtils';
 import { useLocalize } from '~/hooks';
 
 interface MCPConfigDialogProps {
@@ -18,11 +21,12 @@ interface MCPConfigDialogProps {
   onOpenChange: (isOpen: boolean) => void;
   fieldsSchema: Record<string, ConfigFieldDetail>;
   initialValues: Record<string, string>;
-  onSave: (updatedValues: Record<string, string>) => void;
+  onSave: (updatedValues: Record<string, string | null>) => void;
   isSubmitting?: boolean;
   onRevoke?: () => void;
   serverName: string;
   serverStatus?: MCPServerStatus;
+  view?: MCPConnectionView;
   conversationId?: string | null;
   storageContextKey?: string;
 }
@@ -36,25 +40,31 @@ export default function MCPConfigDialog({
   onRevoke,
   serverName,
   serverStatus,
+  view,
   conversationId,
   storageContextKey,
 }: MCPConfigDialogProps) {
   const localize = useLocalize();
+  const displayStatus = getMCPDisplayStatus(serverStatus, view);
+  const title = useMCPTitleMap().get(serverName) ?? serverName;
 
   const hasFields = Object.keys(fieldsSchema).length > 0;
   const dialogTitle = hasFields
-    ? localize('com_ui_configure_mcp_variables_for', { 0: serverName })
-    : `${serverName} MCP Server`;
+    ? localize('com_ui_configure_mcp_variables_for', { 0: title })
+    : `${title} MCP Server`;
+  /** A bare key reads better capitalized; a title is shown as it was written. */
+  const heading =
+    title === serverName ? dialogTitle.charAt(0).toUpperCase() + dialogTitle.slice(1) : dialogTitle;
 
   const fullTitle = useMemo(() => {
-    if (!serverStatus) {
+    if (!displayStatus) {
       return localize('com_ui_mcp_dialog_title', {
-        serverName,
+        serverName: title,
         status: '',
       });
     }
 
-    const { connectionState, requiresOAuth } = serverStatus;
+    const { connectionState, requiresOAuth } = displayStatus;
     let statusText = '';
 
     if (connectionState === 'connecting') {
@@ -68,10 +78,10 @@ export default function MCPConfigDialog({
     }
 
     return localize('com_ui_mcp_dialog_title', {
-      serverName,
+      serverName: title,
       status: statusText,
     });
-  }, [serverStatus, serverName, localize]);
+  }, [displayStatus, title, localize]);
 
   /**
    * Render status badge with unified color system:
@@ -82,11 +92,11 @@ export default function MCPConfigDialog({
    * - Red: Error
    */
   const renderStatusBadge = () => {
-    if (!serverStatus) {
+    if (!displayStatus) {
       return null;
     }
 
-    const { connectionState, requiresOAuth } = serverStatus;
+    const { connectionState, requiresOAuth } = displayStatus;
 
     // Connecting: blue (in progress)
     if (connectionState === 'connecting') {
@@ -149,9 +159,7 @@ export default function MCPConfigDialog({
       >
         <OGDialogHeader>
           <div className="flex items-center gap-3">
-            <OGDialogTitle className="text-xl">
-              {dialogTitle.charAt(0).toUpperCase() + dialogTitle.slice(1)}
-            </OGDialogTitle>
+            <OGDialogTitle className="text-xl">{heading}</OGDialogTitle>
             {renderStatusBadge()}
           </div>
         </OGDialogHeader>

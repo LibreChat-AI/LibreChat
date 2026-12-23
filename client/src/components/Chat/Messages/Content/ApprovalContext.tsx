@@ -1,11 +1,13 @@
 import { useContext, useMemo, useRef } from 'react';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import { Constants } from 'librechat-data-provider';
-import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useResumeSubmit as resumeWithHost } from '@librechat/chat/components';
+import { activeGenerationCreatedAtByConvoId, liveApprovalModeFamily } from '@librechat/chat/react';
 import type { ApprovalResumeHost } from '@librechat/chat/react';
 import { useSubmitAskAnswerMutation, useSubmitToolApprovalMutation } from '~/data-provider';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { readPendingApproval } from '~/utils/draftApproval';
 import { ChatContext } from '~/Providers/ChatContext';
 
 export {
@@ -25,6 +27,8 @@ export type { ResumeSubmitTransport, ToolApprovalDecisionDraft } from '@librecha
  */
 export function useChatApprovalHost(): ApprovalResumeHost {
   const chatContext = useContext(ChatContext);
+  const queryClient = useQueryClient();
+  const jotai = useStore();
   const { getEphemeralAgent } = useChatSettings();
   const approvalMutation = useSubmitToolApprovalMutation();
   const askMutation = useSubmitAskAnswerMutation();
@@ -56,8 +60,19 @@ export function useChatApprovalHost(): ApprovalResumeHost {
         if (!id || id === Constants.NEW_CONVO) {
           return null;
         }
+        // The picker and both resume actions must agree on whether a newer run
+        // snapshot superseded the local choice. A fresh pick replaces that snapshot.
+        const resumeCodeApprovalMode =
+          jotai.get(liveApprovalModeFamily(id)) == null
+            ? readPendingApproval(
+                queryClient,
+                id,
+                jotai.get(activeGenerationCreatedAtByConvoId(id)),
+              )
+            : undefined;
         return {
           conversationId: id,
+          ...(resumeCodeApprovalMode != null && { resumeCodeApprovalMode }),
           ...(current.activeGenerationCreatedAt != null && {
             generationCreatedAt: current.activeGenerationCreatedAt,
           }),
@@ -87,7 +102,7 @@ export function useChatApprovalHost(): ApprovalResumeHost {
         return { messages, setMessages: chat.setMessages };
       },
     }),
-    [],
+    [jotai, queryClient],
   );
 }
 

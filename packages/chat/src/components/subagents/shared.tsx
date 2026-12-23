@@ -10,6 +10,7 @@ import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ActiveSubagentPanel } from '../../react/subagents/state';
 import {
+  callerAuthor,
   messageAuthor,
   findAgentLaneId,
   resolveSubagentAuthor,
@@ -50,17 +51,22 @@ export default function SharedSubagentActivityDialog({
   const parentAuthor = useMemo(() => {
     const message =
       parentMessageId === '' ? undefined : findAgentAuthorMessage(messages, parentMessageId);
-    return messageAuthor(
-      message,
+    return callerAuthor(
+      selection?.caller,
+      messageAuthor(
+        message,
+        agentsMap,
+        parentFallback,
+        findAgentLaneId(message, selection?.toolCallId, selection?.partIndex),
+      ),
       agentsMap,
-      parentFallback,
-      findAgentLaneId(message, selection?.toolCallId, selection?.partIndex),
     );
   }, [
     agentsMap,
     messages,
     parentFallback,
     parentMessageId,
+    selection?.caller,
     selection?.toolCallId,
     selection?.partIndex,
   ]);
@@ -126,11 +132,11 @@ export default function SharedSubagentActivityDialog({
   return (
     <OGDialog open={selection != null} onOpenChange={(open) => !open && resetSelection()}>
       <OGDialogContent
-        className="flex h-[min(90vh,48rem)] w-11/12 max-w-3xl flex-col gap-0 overflow-hidden p-0"
+        className="flex h-[min(90vh,48rem)] w-11/12 max-w-3xl flex-col gap-0 overflow-hidden"
         onCloseAutoFocus={restoreTriggerFocus}
       >
         <div className="border-border-light shrink-0 border-b">
-          <OGDialogHeader className="px-5 py-4 pe-14">
+          <OGDialogHeader className="pe-8 pb-4">
             <div className="flex min-w-0 items-center gap-2">
               <span
                 aria-hidden="true"

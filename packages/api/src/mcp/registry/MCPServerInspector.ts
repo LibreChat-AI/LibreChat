@@ -10,15 +10,29 @@ import {
   hasRuntimeUrlPlaceholders,
   toCatalogConnectionConfig,
   isUserSourced,
+  isToolAllowed,
 } from '~/mcp/utils';
-import { isMCPDomainAllowed, extractMCPServerDomain } from '~/auth/domain';
+import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/domain';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
+import { warnOnIneffectiveOptional } from '~/mcp/optional';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
 import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
 import { isEnabled } from '~/utils';
+
+/**
+ * Whether a declared user variable, or a LibreChat placeholder this server may use, is part of its
+ * host. Such a name exists only once the value is filled in, and the connection checks the address
+ * it then has.
+ */
+function hasVariableHost(config: t.MCPOptions, origin: string): boolean {
+  if (hasRuntimeUrlPlaceholders(config) && origin.includes('{{librechat_')) return true;
+  return Object.keys(config.customUserVars ?? {}).some((name) =>
+    origin.includes(`{{${name.toLowerCase()}}}`),
+  );
+}
 
 /**
  * Inspects MCP servers to discover their metadata, capabilities, and tools.
@@ -51,14 +65,25 @@ export class MCPServerInspector {
     allowedDomains?: string[] | null,
     allowedAddresses?: string[] | null,
   ): Promise<t.ParsedServerConfig> {
+    warnOnIneffectiveOptional(serverName, rawConfig);
     // Validate domain against allowlist BEFORE attempting connection
-    const isDomainAllowed = await isMCPDomainAllowed(rawConfig, allowedDomains, allowedAddresses);
-    if (!isDomainAllowed) {
-      const domain = extractMCPServerDomain(rawConfig);
-      throw new MCPDomainNotAllowedError(domain ?? 'unknown');
+    const server: t.ParsedServerConfig = rawConfig;
+    const refusal = await findMCPRefusal(rawConfig, allowedDomains, allowedAddresses);
+    const domain = extractMCPServerDomain(rawConfig) ?? 'unknown';
+    const pending = hasVariableHost(rawConfig, domain);
+    if (refusal === 'domain' && !pending) {
+      throw new MCPDomainNotAllowedError(domain);
+    }
+    /** A user gets one answer for both; an operator's server keeps its retry after a failed lookup. */
+    const unknown = refusal === 'unresolved' && isUserSourced(server) && !pending;
+    if (refusal === 'blocked' || unknown) {
+      const reason =
+        refusal === 'blocked' ? 'it has a private address' : 'its host could not be looked up';
+      logger.warn(`[MCP][${serverName}] ${domain} was refused because ${reason}`);
+      throw new MCPDomainNotAllowedError(domain, getAddressRule('mcpSettings.allowedAddresses'));
     }
 
-    const useSSRFProtection = !Array.isArray(allowedDomains) || allowedDomains.length === 0;
+    const useSSRFProtection = true;
     const start = Date.now();
     const inspector = new MCPServerInspector(
       serverName,
@@ -146,11 +171,12 @@ export class MCPServerInspector {
       return;
     }
 
-    // API key auth (admin- or user-provided) is API-key, not OAuth. A credential-less
-    // probe of a bearer server returns the same 401 challenge as an OAuth server, so
-    // detection would misclassify it; trust the configured auth method. An explicit
-    // `oauth` block still wins if both are somehow set.
-    if (this.config.apiKey != null && this.config.oauth == null) {
+    // API key auth (admin- or user-provided) is API-key, not OAuth, and OBO exchanges the
+    // signed-in user's token at connect time. A credential-less probe of a bearer server
+    // returns the same 401 challenge as an OAuth server, so detection would misclassify
+    // it; trust the configured auth method. An explicit `oauth` block still wins if both
+    // are somehow set.
+    if ((this.config.apiKey != null || this.config.obo != null) && this.config.oauth == null) {
       this.config.requiresOAuth = false;
       return;
     }
@@ -174,33 +200,47 @@ export class MCPServerInspector {
     const capabilities = this.connection!.client.getServerCapabilities();
     this.config.capabilities = JSON.stringify(capabilities);
     const tools = await this.connection!.fetchTools();
-    this.config.tools = tools.map((tool) => tool.name).join(', ');
+    this.config.tools = tools
+      .filter((tool) => isToolAllowed(tool.name, this.config.toolFilter))
+      .map((tool) => tool.name)
+      .join(', ');
   }
 
   private async fetchToolFunctions(): Promise<void> {
     this.config.toolFunctions = (
-      await MCPServerInspector.getToolCatalog(this.serverName, this.connection!)
+      await MCPServerInspector.getToolCatalog(
+        this.serverName,
+        this.connection!,
+        undefined,
+        undefined,
+        this.config.toolFilter,
+      )
     ).tools;
   }
 
   /**
    * Converts server tools to LibreChat-compatible tool functions format, keeping the ordering
    * reserved before the `tools/list` that produced them. App-level publishers need that
-   * revision — a catalog write that cannot be ordered against concurrent replicas is dropped.
+   * revision - a catalog write that cannot be ordered against concurrent replicas is dropped.
    * @param serverName - The name of the server
    * @param connection - The MCP connection
+   * @param deadlineMs - Optional absolute deadline for tools/list pagination
+   * @param signal - Optional abort signal for tools/list requests
+   * @param toolFilter - Optional include/exclude filter applied to the server's tools
    */
   public static async getToolCatalog(
     serverName: string,
     connection: MCPConnection,
     deadlineMs?: number,
     signal?: AbortSignal,
+    toolFilter?: t.MCPOptions['toolFilter'],
   ): Promise<{ tools: t.LCAvailableTools; publicationRevision?: string }> {
     const snapshot = await connection.fetchOrderedToolsSnapshot(deadlineMs, signal);
     if (!snapshot.complete) {
       throw new Error(`Incomplete tools/list snapshot for MCP server ${serverName}`);
     }
-    const { tools } = snapshot;
+    const effectiveFilter = toolFilter ?? connection.toolFilter;
+    const tools = snapshot.tools.filter((tool) => isToolAllowed(tool.name, effectiveFilter));
 
     const toolFunctions: t.LCAvailableTools = {};
     /** Model-facing key: must match the runtime instance name, which embeds

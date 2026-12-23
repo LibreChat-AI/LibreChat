@@ -1,6 +1,7 @@
 import { TooltipAnchor, Button, Sidebar } from '@librechat/client';
 import type { MouseEvent } from 'react';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { useLocalize } from '~/hooks';
 
@@ -49,6 +50,7 @@ export default function OpenSidebar({
           size="icon"
           variant="header-action"
           data-testid={testId}
+          data-icon-motion-scope="sidebar"
           aria-label={localize('com_nav_open_sidebar')}
           aria-expanded={false}
           aria-controls="chat-history-nav"
@@ -56,7 +58,11 @@ export default function OpenSidebar({
           className={className}
           onClick={handleClick}
         >
-          <Sidebar className="icon-md rtl:-scale-x-100" aria-hidden="true" />
+          <SidebarIcon
+            icon={Sidebar}
+            animation="panel-left-open"
+            className="icon-md rtl:-scale-x-100"
+          />
         </Button>
       }
     />

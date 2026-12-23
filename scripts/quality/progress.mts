@@ -7,6 +7,8 @@ import type { MutantResult, StrykerOptions } from '@stryker-mutator/api/core';
 
 import type { mutationSelection } from './risk.mts';
 
+import { plannedKey, readAssignment } from './checker.mts';
+
 type Target = ReturnType<typeof mutationSelection>[number];
 type FunctionProgress = Target['functions'][number] & { file: string; ids: string[] };
 
@@ -36,6 +38,9 @@ export class FunctionProgressReporter implements Reporter {
   private readonly addedModuleOwners = new Set<FunctionProgress>();
   private readonly planned = new Map<string, { owner: FunctionProgress; static: boolean }>();
   private readonly results = new Map<string, Readonly<MutantResult>>();
+  /** Mutants another shard tests (see checker.mts): neither planned nor reported here. */
+  private readonly assigned: ReturnType<typeof readAssignment>;
+  private readonly foreign = new Set<string>();
   private readonly started = Date.now();
   private readonly timer: ReturnType<typeof setInterval>;
   private lastResult?: number;
@@ -70,6 +75,7 @@ export class FunctionProgressReporter implements Reporter {
       ]),
     );
     this.functions = [...this.owners];
+    this.assigned = readAssignment(this.output);
     writeFileSync(`${this.output}/progress.jsonl`, '');
     this.render();
     this.timer = setInterval(() => this.render(), 30000);
@@ -83,6 +89,10 @@ export class FunctionProgressReporter implements Reporter {
 
   onMutationTestingPlanReady({ mutantPlans }: MutationTestingPlanReadyEvent) {
     for (const { mutant } of mutantPlans) {
+      if (this.assigned?.foreign.has(plannedKey(this.assigned.root, mutant))) {
+        this.foreign.add(mutant.id);
+        continue;
+      }
       // Stryker plans use zero-based positions; completed results use one-based positions.
       const start = {
         line: mutant.location.start.line + 1,
@@ -125,7 +135,7 @@ export class FunctionProgressReporter implements Reporter {
   }
 
   onMutantTested(result: Readonly<MutantResult>) {
-    if (this.results.has(result.id)) return;
+    if (this.results.has(result.id) || this.foreign.has(result.id)) return;
     const plan = this.planned.get(result.id);
     if (!plan) throw new Error(`No mutation plan for result ${result.id}`);
     const finished = Date.now();

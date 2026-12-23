@@ -11,7 +11,8 @@ import {
 /**
  * A floating label breaks its field's top border, so it paints over the border
  * with the colour behind it. When a page moves to another surface, a label still
- * painting the old one shows as a patch across the border.
+ * painting the old one shows as a patch across the border. A label set above its
+ * field paints nothing and cannot show one.
  */
 async function paintsItsBackdrop(notch: Locator): Promise<{ notch: string; backdrop: string }> {
   return notch.evaluate((element) => {
@@ -44,7 +45,9 @@ test.describe('page surfaces', () => {
     const nameLabel = page.locator('label[for="skill-name"]');
     await expect(nameLabel).toBeVisible({ timeout: 20_000 });
     const skill = await paintsItsBackdrop(nameLabel);
-    expect(skill.notch).toBe(skill.backdrop);
+    /** The skill page labels its fields above them, with no border to break, so the label
+     *  paints nothing; one that does paint must paint the page, not a patch of another surface. */
+    expect(skill.notch === 'rgba(0, 0, 0, 0)' || skill.notch === skill.backdrop).toBe(true);
   });
 
   test('a reply with a wide table stays inside the chat column @scenario:chat-column-fits-beside-sidebar', async ({

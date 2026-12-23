@@ -19,8 +19,14 @@ const mockEditArtifact = jest.fn(
   (vars: unknown) =>
     new Promise((resolve, reject) => {
       inFlight = {
-        resolve: () =>
-          resolve({ ...(vars as object), content: '', text: '', conversationId: null }),
+        resolve: (response) =>
+          resolve({
+            ...(vars as object),
+            content: '',
+            text: '',
+            conversationId: null,
+            ...(response as object),
+          }),
         reject,
       };
     }),
@@ -33,6 +39,14 @@ jest.mock('@monaco-editor/react', () => ({
     return null;
   },
 }));
+
+const mockShowToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockShowToast }),
+}));
+
+jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
 
 jest.mock('~/Providers', () => ({
   useArtifactsContext: () => ({ isSubmitting: false }),
@@ -81,6 +95,8 @@ const createModel = (initial: string) => {
   const ed = {
     getModel: () => model,
     revealLine: jest.fn(),
+    saveViewState: () => null,
+    restoreViewState: jest.fn(),
   } as unknown as editor.IStandaloneCodeEditor;
   return { ed, read: () => value };
 };
@@ -181,6 +197,7 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     mockEditArtifact.mockClear();
+    mockShowToast.mockClear();
     inFlight = null;
     editorProps.onChange = undefined;
   });
@@ -675,6 +692,104 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
   /* Two saves land before the registry shows either. Once it shows the first
    * one, the value before it is history: the registry going back there later
    * is a change made elsewhere, not lag. */
+  it('keeps the newest draft through a conflict and retries only after typing @scenario:retry', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 1 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('FIRST');
+    settleDebounce();
+    await flush();
+    type('MY NEWEST DRAFT');
+    settleDebounce();
+    await flush();
+    await act(async () => inFlight?.reject({ status: 409 }));
+    await flush();
+    view.select({ ...artifactA, revision: 2, content: 'THEIR EDIT' });
+    expect(session.buffer.code).toBe('MY NEWEST DRAFT');
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+    type('MY REVISED DRAFT');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        original: 'THEIR EDIT',
+        updated: 'MY REVISED DRAFT',
+      }),
+    );
+    await act(async () => inFlight?.resolve({ artifactRevisions: { 0: 3 } }));
+    await flush();
+    expect(session.buffer.code).toBe('MY REVISED DRAFT');
+  });
+
+  it('does not block a reopened editor when the previous session receives a conflict', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 1 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('OLD SESSION');
+    settleDebounce();
+    await flush();
+    act(() => session.endCodeSession());
+    view.closePane();
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE' });
+    view.reopenPane();
+    type('NEW SESSION');
+    settleDebounce();
+    await flush();
+    await act(async () => inFlight?.reject({ status: 409 }));
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        original: 'REMOTE',
+        updated: 'NEW SESSION',
+      }),
+    );
+  });
+
+  it('keeps the original revision if a refetch lands during the debounce', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 1 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('MY DRAFT');
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE' });
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 1,
+        original: 'CONTENT-A',
+        updated: 'MY DRAFT',
+      }),
+    );
+  });
+
+  it('recognizes a restore before the registry displayed our save @scenario:restore', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 0 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('B');
+    settleDebounce();
+    await flush();
+    await act(async () => inFlight?.resolve({ artifactRevisions: { 0: 1 } }));
+    await flush();
+    view.select({ ...artifactA, revision: 2 });
+    type('C');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        original: 'CONTENT-A',
+        updated: 'C',
+      }),
+    );
+  });
+
   it('retires lag values the registry has already passed', async () => {
     const monacoRef = { current: createModel('CONTENT-A').ed } as React.MutableRefObject<any>;
     const view = renderEditor(artifactA, monacoRef);
@@ -714,5 +829,84 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
     expect(mockEditArtifact).toHaveBeenLastCalledWith(
       expect.objectContaining({ original: 'CHANGED-ELSEWHERE', updated: 'SAVED' }),
     );
+  });
+
+  it('shows a change made elsewhere and builds the next edit on it @scenario:follow', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor({ ...artifactA, revision: 0 }, { current: model.ed });
+
+    view.select({ ...artifactA, revision: 1, content: 'REMOTE' });
+    expect(model.read()).toBe('REMOTE');
+
+    act(() => model.ed.getModel()?.setValue('REMOTE and mine'));
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ revision: 1, original: 'REMOTE', updated: 'REMOTE and mine' }),
+    );
+    await act(async () => inFlight?.resolve({ artifactRevisions: { 0: 2 } }));
+    await flush();
+
+    /* This tab's own save comes back normalized: nothing changed elsewhere, so
+     * the text under the cursor stays. */
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE and' });
+    expect(model.read()).toBe('REMOTE and mine');
+
+    view.select({ ...artifactA, revision: 3, content: 'REMOTE AGAIN' });
+    expect(model.read()).toBe('REMOTE AGAIN');
+    expect(session.buffer.code).toBeUndefined();
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+  });
+
+  it('brings a draft back after a reply changed the artifact and reports the conflict @scenario:stream', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor({ ...artifactA, revision: 0 }, { current: model.ed });
+
+    type('MY DRAFT');
+    view.setReadOnly(true);
+    settleDebounce();
+    view.select({ ...artifactA, revision: 0, content: 'STREAMED' });
+    expect(model.read()).toBe('STREAMED');
+
+    view.setReadOnly(false);
+    await flush();
+    expect(model.read()).toBe('MY DRAFT');
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'CONTENT-A', updated: 'MY DRAFT' }),
+    );
+
+    /* The reply does not move the revision, so the server refuses the text it
+     * replaces instead of the revision. It is the same conflict. */
+    await act(async () => inFlight?.reject({ status: 400 }));
+    await flush();
+    expect(mockShowToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'com_ui_artifact_save_conflict' }),
+    );
+    type('MY DRAFT AGAIN');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'STREAMED', updated: 'MY DRAFT AGAIN' }),
+    );
+  });
+
+  it('never saves the text of one artifact into the next one selected @scenario:switch', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor(artifactA, { current: model.ed });
+
+    type('EDIT-A');
+    settleDebounce();
+    await flush();
+    view.closePane();
+    view.reopenPane();
+    view.select(artifactB);
+    await act(async () => inFlight?.resolve(undefined));
+    await flush();
+
+    expect(model.read()).toBe('CONTENT-B');
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
   });
 });

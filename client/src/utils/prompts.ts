@@ -1,10 +1,11 @@
-import { specialVariables } from 'librechat-data-provider';
+import { specialVariables, isLibreChatUserVar } from 'librechat-data-provider';
 import type { TPromptGroup } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { getResponseErrorCode } from './errors';
 
 /**
- * Detects the presence of variables in the given text, excluding those found in `specialVariables`.
+ * Detects the presence of variables in the given text, excluding those found in `specialVariables`
+ * and allowlisted `LIBRECHAT_USER_*` placeholders.
  */
 export const detectVariables = (text: string): boolean => {
   // Extract all variables with a simple regex
@@ -14,7 +15,7 @@ export const detectVariables = (text: string): boolean => {
   );
 
   // Check if any non-special variables exist
-  return matches.some((variable) => !specialVariables[variable]);
+  return matches.some((variable) => !specialVariables[variable] && !isLibreChatUserVar(variable));
 };
 
 export const wrapVariable = (variable: string) => `{{${variable}}}`;

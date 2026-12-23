@@ -10,8 +10,8 @@ import type { ParsedServerConfig, RequestScopedMCPConnectionStore } from '~/mcp/
 import type { FlowStateManager } from '~/flow/manager';
 import type { MCPRequestContext } from '~/mcp/request';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
+import { executionFixture, allowOffered } from '~/agents/authority/execution.helper';
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
-import { executionFixture } from '~/schedules/authorization/execution.helper';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { getFreePort } from '~/mcp/__tests__/helpers/oauthTestServer';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
@@ -278,7 +278,7 @@ describe('request-scoped MCP lifecycle integration', () => {
     const catalog = await connection.fetchToolsSnapshot();
     const f = await executionFixture('resume', catalog.tools[0], server.url);
     const protectedConnection = await manager.getConnection({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: config,
       requestScopedConnections: context,
@@ -286,7 +286,7 @@ describe('request-scoped MCP lifecycle integration', () => {
     });
     const invoke = (agentId: string) =>
       manager.callTool({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: config,
         toolName: 'echo',
@@ -333,7 +333,7 @@ describe('request-scoped MCP lifecycle integration', () => {
         server.url,
       );
       const active = await manager.getConnection({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: config,
         requestScopedConnections: context,
@@ -344,7 +344,7 @@ describe('request-scoped MCP lifecycle integration', () => {
       else jest.spyOn(f.service.authority, 'authorize').mockRejectedValue(internal);
       const call = (agentId: string) =>
         manager.callTool({
-          user: f.user,
+          user: f.caller,
           serverName: 'warehouse',
           serverConfig: config,
           toolName: 'echo',
@@ -384,7 +384,7 @@ describe('request-scoped MCP lifecycle integration', () => {
     f.snapshot.enabled = false;
     const manual = (await f.factory.resolve(f.identity, 'resume', { manual: true }))!;
     const protectedConnection = await manager.getConnection({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: config,
       requestScopedConnections: context,
@@ -392,7 +392,7 @@ describe('request-scoped MCP lifecycle integration', () => {
     });
     const call = (guard: ReturnType<typeof manual.bind>) =>
       manager.callTool({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: config,
         toolName: 'echo',
@@ -420,6 +420,66 @@ describe('request-scoped MCP lifecycle integration', () => {
     }
   });
 
+  it("calls a tenant's granted tool for the user the run carries, and under no other principal", async () => {
+    const context = createContext();
+    const config: ParsedServerConfig = { type: 'streamable-http', url: server.url };
+    const connection = await manager.getConnection({
+      user,
+      serverName: 'warehouse',
+      serverConfig: config,
+      requestScopedConnections: context,
+      flowManager,
+    });
+    const catalog = await connection.fetchToolsSnapshot();
+    const echo = catalog.tools.find(({ name }) => name === 'echo')!;
+    const f = await executionFixture('invoke', echo, server.url);
+    // A tenant's grant, and the user a run's config carries for its owner: no tenant on it.
+    expect(f.identity.tenantId).toBe('tenant');
+    expect(f.caller).toMatchObject({ id: f.identity.ownerId });
+    expect(f.caller).not.toHaveProperty('tenantId');
+    const active = await manager.getConnection({
+      user: f.caller,
+      serverName: 'warehouse',
+      serverConfig: config,
+      requestScopedConnections: context,
+      flowManager,
+    });
+    /** One call of the tool in a run placed for `principal`. */
+    const call = async (principal: typeof f.principal) =>
+      manager.callTool({
+        user: f.caller,
+        serverName: 'warehouse',
+        serverConfig: config,
+        toolName: 'echo',
+        toolArguments: { value: 'read' },
+        provider: 'openai',
+        requestScopedConnections: context,
+        flowManager,
+        scheduledMCPInvocation: (await f.factory.resolve(f.identity, 'invoke', {
+          principal,
+        }))!.bind('root', 'echo'),
+      });
+    try {
+      const before = server.toolCallCount();
+      await call(f.principal);
+      expect(server.toolCallCount()).toBe(before + 1);
+      for (const principal of [
+        { userId: f.identity.ownerId, tenantId: 'other' },
+        { userId: f.identity.ownerId },
+        { userId: 'other', tenantId: 'tenant' },
+        undefined,
+      ])
+        await expect(call(principal)).rejects.toMatchObject({
+          failure: { reason: 'binding_mismatch' },
+        });
+      // A refused call never reaches the server.
+      expect(server.toolCallCount()).toBe(before + 1);
+    } finally {
+      await Promise.all([connection.disconnect(), active.disconnect()]);
+      MCPConnection.clearCooldown('warehouse');
+    }
+  });
+
   it('fences a cached legacy MCP write immediately after narrower enrollment', async () => {
     const context = createContext();
     const config: ParsedServerConfig = { type: 'streamable-http', url: server.url };
@@ -437,7 +497,7 @@ describe('request-scoped MCP lifecycle integration', () => {
     const legacy = (await f.factory.resolve(f.identity, 'invoke'))!;
     const cachedWrite = legacy.bind('root', 'write');
     const active = await manager.getConnection({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: config,
       requestScopedConnections: context,
@@ -445,7 +505,7 @@ describe('request-scoped MCP lifecycle integration', () => {
     });
     const call = () =>
       manager.callTool({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: config,
         toolName: 'write',
@@ -463,6 +523,7 @@ describe('request-scoped MCP lifecycle integration', () => {
         offerDigest: offer.offer!.digest,
         expectedRevision: null,
         lifetimeHours: 1,
+        allow: allowOffered(offer.targets),
       });
       await expect(call()).rejects.toMatchObject({ failure: { reason: 'binding_mismatch' } });
       expect(server.toolCallCount()).toBe(1);

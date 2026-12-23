@@ -1,12 +1,29 @@
 import { EModelEndpoint, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig, TConfig, TModelSpec } from 'librechat-data-provider';
+import type { TConversation } from 'librechat-data-provider';
 import {
   getAvailableEndpoints,
+  getConvoSwitchLogic,
   getEndpointsFilter,
+  getModelLabel,
   getSpecAgentAvatarURL,
   mapEndpoints,
   normalizeModelSpecs,
+  switchesInPlace,
 } from './endpoints';
+
+describe('getModelLabel', () => {
+  it('trims labels and treats whitespace-only labels as absent', () => {
+    const labels = { labelled: ' Friendly Model ', blank: '   ' };
+
+    expect(getModelLabel(labels, 'labelled')).toBe('Friendly Model');
+    expect(getModelLabel(labels, 'blank')).toBeUndefined();
+  });
+
+  it('does not read inherited object properties as labels', () => {
+    expect(getModelLabel({ labelled: 'Friendly Model' }, 'constructor')).toBeUndefined();
+  });
+});
 
 const mockEndpointsConfig: TEndpointsConfig = {
   [EModelEndpoint.openAI]: { type: undefined, iconURL: 'openAI_icon.png', order: 0 },
@@ -116,6 +133,14 @@ describe('normalizeModelSpecs', () => {
     expect(result[0]).toBe(valid);
     expect(result[1]).not.toBe(invalid);
   });
+
+  it('preserves localized label records untouched so client and server sender identity stay aligned', () => {
+    const localized = spec({ name: 'multi', label: { en: 'Smart', de: 'Schlau' } });
+    const emptyRecord = spec({ name: 'empty-obj', label: {} });
+    const emptyVals = spec({ name: 'empty-vals', label: { en: '' } });
+    const specs = [localized, emptyRecord, emptyVals];
+    expect(normalizeModelSpecs(specs)).toBe(specs);
+  });
 });
 
 describe('getSpecAgentAvatarURL', () => {
@@ -146,5 +171,39 @@ describe('getSpecAgentAvatarURL', () => {
   it('returns undefined for an unknown or absent agent', () => {
     expect(getSpecAgentAvatarURL(agentSpec('missing'), agentsMap)).toBeUndefined();
     expect(getSpecAgentAvatarURL(agentSpec(undefined), agentsMap)).toBeUndefined();
+  });
+});
+
+describe('switchesInPlace', () => {
+  const open = (endpoint: string, conversationId = 'c-1') =>
+    ({ conversationId, endpoint }) as TConversation;
+  const decide = (
+    conversation: TConversation | null,
+    newEndpoint: string,
+    modularChat = true,
+  ): boolean =>
+    switchesInPlace(
+      getConvoSwitchLogic({
+        newEndpoint,
+        modularChat,
+        conversation,
+        endpointsConfig: mockEndpointsConfig,
+      }),
+    );
+
+  it('changes an open conversation between endpoints that share a conversation', () => {
+    expect(decide(open(EModelEndpoint.openAI), EModelEndpoint.google)).toBe(true);
+    expect(decide(open(EModelEndpoint.openAI), 'Mistral')).toBe(true);
+    expect(decide(open('Mistral'), EModelEndpoint.agents)).toBe(true);
+  });
+
+  it('changes only within the same endpoint when modular chat is off', () => {
+    expect(decide(open(EModelEndpoint.openAI), EModelEndpoint.openAI, false)).toBe(true);
+    expect(decide(open(EModelEndpoint.openAI), EModelEndpoint.google, false)).toBe(false);
+  });
+
+  it('has nothing to change before a conversation is saved', () => {
+    expect(decide(null, EModelEndpoint.openAI)).toBe(false);
+    expect(decide(open(EModelEndpoint.openAI, 'new'), EModelEndpoint.openAI)).toBe(false);
   });
 });

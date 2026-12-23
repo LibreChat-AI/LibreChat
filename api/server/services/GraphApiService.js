@@ -1,9 +1,12 @@
 const client = require('openid-client');
 const {
   isEnabled,
+  getDirectoryValues,
+  createGraphClientOptions,
   createDirectoryTokenRunner,
   runDirectoryOperation,
   getTokenCacheTtlMs,
+  getOpenIdProxyDispatcher,
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
@@ -50,13 +53,7 @@ const createGraphClient = async (accessToken, sub, signal) => {
       signal,
     );
 
-    const graphClient = Client.init({
-      authProvider: (done) => {
-        done(null, exchangedToken);
-      },
-    });
-
-    return graphClient;
+    return Client.init(createGraphClientOptions(exchangedToken, getOpenIdProxyDispatcher()));
   } catch (error) {
     logger.error('[createGraphClient] Error creating Graph client:', error);
     throw error;
@@ -174,21 +171,16 @@ const searchEntraIdPrincipals = async (accessToken, sub, query, type = 'all', li
  * Uses /me/getMemberGroups endpoint to get transitive groups the user is a member of
  * @param {string} accessToken - OpenID Connect access token
  * @param {string} sub - Subject identifier
- * @returns {Promise<Array<string>>} Array of group ID strings (GUIDs)
+ * @returns {Promise<Array<string>>} Array of group ID strings (GUIDs), empty only when Graph reports none
+ * @throws When the lookup fails or the reply has no `value` list
  */
 const getUserEntraGroups = async (accessToken, sub) => {
-  try {
-    const graphClient = await createGraphClient(accessToken, sub);
-    const response = await graphClient
-      .api('/me/getMemberGroups')
-      .post({ securityEnabledOnly: false });
+  const graphClient = await createGraphClient(accessToken, sub);
+  const response = await graphClient
+    .api('/me/getMemberGroups')
+    .post({ securityEnabledOnly: false });
 
-    const groupIds = Array.isArray(response?.value) ? response.value : [];
-    return [...new Set(groupIds.map((groupId) => String(groupId)))];
-  } catch (error) {
-    logger.error('[getUserEntraGroups] Error fetching user groups:', error);
-    return [];
-  }
+  return [...new Set(getDirectoryValues(response).map((groupId) => String(groupId)))];
 };
 
 /**
@@ -196,31 +188,25 @@ const getUserEntraGroups = async (accessToken, sub) => {
  * Uses /me/ownedObjects/microsoft.graph.group endpoint to get groups the user owns
  * @param {string} accessToken - OpenID Connect access token
  * @param {string} sub - Subject identifier
- * @returns {Promise<Array<string>>} Array of group ID strings (GUIDs)
+ * @returns {Promise<Array<string>>} Array of group ID strings (GUIDs), empty only when Graph reports none
+ * @throws When any page fails or has no `value` list
  */
 const getUserOwnedEntraGroups = async (accessToken, sub) => {
-  try {
-    const graphClient = await createGraphClient(accessToken, sub);
-    const allGroupIds = [];
-    let nextLink = '/me/ownedObjects/microsoft.graph.group';
+  const graphClient = await createGraphClient(accessToken, sub);
+  const allGroupIds = [];
+  let nextLink = '/me/ownedObjects/microsoft.graph.group';
 
-    while (nextLink) {
-      const response = await graphClient.api(nextLink).select('id').top(999).get();
-      const groups = response?.value || [];
-      allGroupIds.push(...groups.map((group) => group.id));
+  while (nextLink) {
+    const response = await graphClient.api(nextLink).select('id').top(999).get();
+    allGroupIds.push(...getDirectoryValues(response).map((group) => group.id));
 
-      nextLink = response['@odata.nextLink']
-        ? response['@odata.nextLink']
-            .replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/, '')
-            .trim() || null
-        : null;
-    }
-
-    return allGroupIds;
-  } catch (error) {
-    logger.error('[getUserOwnedEntraGroups] Error fetching user owned groups:', error);
-    return [];
+    nextLink = response['@odata.nextLink']
+      ? response['@odata.nextLink'].replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/, '').trim() ||
+        null
+      : null;
   }
+
+  return allGroupIds;
 };
 
 /**

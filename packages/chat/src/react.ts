@@ -4,32 +4,62 @@ export * from './react/stream';
 export * from './react/subagents';
 export * from './react/usage';
 export * from './react/thread';
+export * from './react/recall';
 export * from './react/latest';
+export { useShared } from './react/shared';
 export * from './react/approval';
-export { MessageContext, MessagePartIndex, useMessageContext } from './react/message';
+export {
+  ArtifactRevisionsContext,
+  MessageContext,
+  MessagePartIndex,
+  useMessageContext,
+} from './react/message';
 export {
   useMessagePartsHost,
+  createMessagePartsHost,
   MessagePartsHostProvider,
   setDefaultMessagePartsHost,
 } from './react/host';
+export { parseDraft } from './core/parts/exhibit';
+export type {
+  ArtifactDraft,
+  SavedArtifacts,
+  ArtifactWriting,
+  LibraryArtifact,
+} from './core/parts/exhibit';
 export type {
   MessagePartsHost,
   MessagePartsUser,
   MessagePartsToast,
   MessagePartsShare,
+  LoadedSkill,
+  SkillUndo,
+  SkillUndoResult,
   ContentPartsSlotProps,
   MessagePartMessage,
   MessagePartsMarkdownProps,
   MessagePartsImageProps,
+  MessagePartsFileLinkProps,
   MessagePartsFilePreviewProps,
+  MarkdownCodeBlockProps,
+  MarkdownMermaidProps,
+  MarkdownExtensions,
   MessagePartsUserTextPreferences,
+  ExhibitPanel,
   ToolCallChrome,
   ToolCallLocalize,
-  ToolCallProgressProps,
-  ToolCallInfoProps,
-  ToolCallIconProps,
+  SetKeyDialogProps,
+  ErrorActionsProps,
+  AgentBuilderAccess,
+  MessagePartsBalanceDisplay,
 } from './react/host';
 export { emptyToolCallChrome } from './react/host';
+export {
+  useOnline,
+  useErrorEndpoint,
+  useBalanceDisplay,
+  useAgentBuilderAccess,
+} from './react/errors';
 export {
   resetSteerFamilies,
   escalatingSteerFamily,
@@ -44,10 +74,17 @@ export {
   activeGenerationProtocolVersionByConvoId,
 } from './react/steer/atoms';
 export type { RevealedQueuedTurn } from './react/steer/atoms';
+export { useCompactionPhase, recordCompactionAtom } from './react/stream/compaction';
 export {
   runEndByIndex,
   resetQueueFamilies,
+  detachFirstQueue,
+  settleFirstQueue,
+  requestDetachedResume,
   isDetachedRunManual,
+  parkDetachedRunEnd,
+  settleDetachedRun,
+  clearSupersededRunMarkers,
   detachedRunByConvoId,
   drainAfterAbortByIndex,
   pendingRunEndByConvoId,
@@ -126,6 +163,29 @@ export {
   buildRevealedMessage,
 } from './react/steering/useQueuedTurnReveal';
 export { useCoreChat } from './react/core';
+export { useFollowChat } from './react/follow';
+export type {
+  FollowedChat,
+  FollowedRunEnd,
+  FollowChatOptions,
+  FollowedGeneration,
+} from './react/follow';
+export { useFollowedContract } from './react/chat/followed';
+export type { FollowedContractOptions } from './react/chat/followed';
+export { useDrivenContract } from './react/chat/driven';
+export type { DrivenContractOptions } from './react/chat/driven';
+export {
+  sideChatAtom,
+  sideChatDraftTakenAtom,
+  SIDE_CHAT_PANE,
+  sideChatBesideAtom,
+  sideChatRequestAtom,
+  sideChatAvailableAtom,
+} from './react/side/state';
+export type { SideChatBeside } from './react/side/state';
+export type { SideChat } from './react/side/state';
+export { useSideChatHost, SideChatHostProvider } from './react/side/host';
+export type { SideChatHost, SideChatOptions, SideChatSurfaceProps } from './react/side/host';
 export { useSnapshot } from './react/snapshot';
 export { ReactQueryChatState } from './react/state';
 export type { Subscribe, SnapshotOptions } from './react/snapshot';
@@ -145,8 +205,12 @@ export {
 } from './react/messages/messageLayout';
 export {
   useMessagesHost,
+  createMessagesHost,
   MessagesHostProvider,
+  PlaygroundGapProvider,
+  PlaygroundEditingContext,
   setDefaultMessagesHost,
+  setDefaultMessageIcon,
   MessageIconSlot,
 } from './react/messages/host';
 export type {
@@ -167,12 +231,16 @@ export type {
   MessageIconData,
   MessageIconProps,
   MessageAudioProps,
+  MessageUsageProps,
   MessageAudioButtonProps,
   MessageSlotProps,
   WakeupSlotProps,
+  EventSubscriptionSlotProps,
   MessageBodySlotProps,
 } from './react/messages/host';
 export { default as useStreamedAttachments } from './react/messages/useStreamedAttachments';
+export { default as useClipboardCopy } from './react/messages/clipboard';
+export type { ClipboardFormat } from './react/messages/clipboard';
 export { default as useMessageProcess } from './react/messages/useMessageProcess';
 export type { MessageProcess } from './react/messages/useMessageProcess';
 export { default as useContentMetadata } from './react/messages/useContentMetadata';
@@ -209,6 +277,7 @@ export {
   useOptionalMessagesOperations,
   useOptionalMessagesConversation,
 } from './react/messages/view';
+export { PartsPreviewContext, useIsPartsPreview } from './react/parts/preview';
 export type {
   MessagesEditing,
   MessagesOperations,
@@ -243,6 +312,33 @@ export type {
 } from './react/parts/disclosure';
 export { boundIntentLabel, getToolCallIntent, useToolCallIntent } from './react/parts/intent';
 export { default as useFollowScroll } from './react/parts/useFollowScroll';
+export {
+  needsRehype,
+  toRehypePlugins,
+  PROMPT_HIGHLIGHT,
+  DETECT_HIGHLIGHT,
+  useRehypeModules,
+  MESSAGE_HIGHLIGHT,
+  loadRehypeModules,
+  getLoadedRehypeModules,
+} from './react/parts/rehype';
+export type { RehypeModules, RehypePlugins, HighlightOptions } from './react/parts/rehype';
+export { LazyImportProvider, useLazyImport } from './react/lazy';
+export { CodeBlockContext, CodeBlockProvider, useCodeBlockContext } from './react/parts/codeIndex';
+export type { CodeBlockIndex } from './react/parts/codeIndex';
+export { ArtifactContext, ArtifactProvider, useArtifactContext } from './react/parts/artifactIndex';
+export type { ArtifactIndex } from './react/parts/artifactIndex';
+export {
+  MediaContext,
+  useMediaContext,
+  ConversationFilesContext,
+  ConversationFilesProvider,
+} from './react/parts/media';
+export { SearchContext, useSearchContext } from './react/parts/search';
+export { AppSuppressionContext } from './react/parts/apps';
+export type { SearchResults } from './react/parts/search';
+export type { MediaSources } from './react/parts/media';
+export type { LazyImport } from './react/lazy';
 export { default as useRowHandoff } from './react/parts/handoff';
 export {
   askAnswerTextAtom,
@@ -274,7 +370,7 @@ export type {
   AttachmentDownloadTarget,
 } from './react/files';
 export { default as useReducedMotion } from './react/motion';
-export { default as useElementSize } from './react/size';
+export { default as useElementSize, useElementSizeSelect } from './react/size';
 export { default as useAudioLevels, frameLevel } from './react/levels';
 export { default as useInitPopoverInput } from './react/popover';
 export { useComposerHost, ComposerHostProvider } from './react/input';
@@ -289,6 +385,7 @@ export type {
   PaletteSection,
   PaletteModeView,
   PaletteEntryView,
+  PalettePinView,
   PaletteAttachView,
   PaletteListProps,
   PaletteListHandle,
@@ -299,12 +396,12 @@ export type {
 } from './react/palette';
 export {
   RowMountProvider,
-  useRowMountWindow,
   useProgressiveRowMount,
+  finishProgressiveRowMounts,
   completeProgressiveRowMounts,
 } from './react/messages/useProgressiveRowMount';
 export type { RowMountWindow } from './react/messages/useProgressiveRowMount';
-export { revealOffscreenRows } from './react/messages/offscreen';
+export { reachRow, revealOffscreenRows } from './react/messages/offscreen';
 export {
   default as useScrollbarGutter,
   useScrollbarGutterSeed,

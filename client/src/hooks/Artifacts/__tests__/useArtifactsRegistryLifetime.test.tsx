@@ -5,7 +5,11 @@ import { RecoilRoot, useRecoilCallback } from 'recoil';
 import type { TConversation } from 'librechat-data-provider';
 import type { MutableSnapshot } from 'recoil';
 import type { Artifact } from '~/common';
-import { artifactsActiveTab, artifactsOpenedArtifactId } from '~/components/Artifacts/state';
+import {
+  artifactsActiveTab,
+  newestToolArtifactsAtom,
+  artifactsOpenedArtifactId,
+} from '~/components/Artifacts/state';
 import useArtifactsRegistryLifetime from '../useArtifactsRegistryLifetime';
 import store from '~/store';
 
@@ -119,6 +123,9 @@ describe('useArtifactsRegistryLifetime', () => {
     const jotaiStore = getDefaultStore();
     jotaiStore.set(artifactsActiveTab, 'code');
     jotaiStore.set(artifactsOpenedArtifactId, 'leftover-from-A');
+    jotaiStore.set(newestToolArtifactsAtom, {
+      'tool-artifact-diagram-a': buildArtifact('tool-artifact-diagram-a'),
+    });
     const handle = renderHarness({
       conversationId: 'shared-A',
       artifacts: { 'leftover-from-A': buildArtifact('leftover-from-A') },
@@ -131,6 +138,7 @@ describe('useArtifactsRegistryLifetime', () => {
     expect(handle.readCurrentId()).toBeNull();
     expect(handle.readActiveTab()).toBe('preview');
     expect(handle.readOpenedArtifactId()).toBeNull();
+    expect(jotaiStore.get(newestToolArtifactsAtom)).toEqual({});
   });
 
   it('keeps the registry through an absent id while shared data is loading', () => {

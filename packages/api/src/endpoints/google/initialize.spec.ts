@@ -1,5 +1,6 @@
-import { Providers } from '@librechat/agents';
-import { AuthKeys, EModelEndpoint } from 'librechat-data-provider';
+import { Providers, initializeModel } from '@librechat/agents';
+import { AuthKeys, EModelEndpoint, ErrorTypes } from 'librechat-data-provider';
+import type { GoogleClientOptions } from '@librechat/agents';
 import type { EndpointDbMethods, ServerRequest } from '~/types';
 
 const mockGetGoogleConfig = jest.fn(
@@ -25,7 +26,7 @@ jest.mock('~/utils', () => ({
     mockCheckUserKeyExpiry(expiresAt, endpoint),
 }));
 
-import { initializeGoogle } from './initialize';
+import { initializeGoogle, resolveGoogleBaseURL, getGoogleReverseProxyUrl } from './initialize';
 import { resolveConfigHeaders } from '~/utils/headers';
 
 function createDb(): EndpointDbMethods {
@@ -249,7 +250,86 @@ describe('initializeGoogle', () => {
     expect(mockCheckUserKeyExpiry).not.toHaveBeenCalled();
 
     const [credentials] = getGoogleConfigCall();
-    expect(credentials).toBe('user-google-key');
+    expect(credentials).toEqual({ [AuthKeys.GOOGLE_API_KEY]: 'user-google-key' });
+  });
+
+  it('rejects unsupported stored Google credential types at use time', async () => {
+    process.env.GOOGLE_KEY = 'user_provided';
+    const db = createDb();
+    jest.mocked(db.getUserKey).mockResolvedValue(
+      JSON.stringify({
+        [AuthKeys.GOOGLE_SERVICE_KEY]: JSON.stringify({ type: 'authorized_user' }),
+      }),
+    );
+    await expect(
+      initializeGoogle({
+        req: createReq(),
+        endpoint: EModelEndpoint.google,
+        model_parameters: { model: 'gemini-2.5-flash' },
+        db,
+      }),
+    ).rejects.toThrow(ErrorTypes.INVALID_USER_KEY);
+    expect(mockGetGoogleConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'service_account'])(
+    'uses only safe service-account fields for a stored Google key with type %s',
+    async (type) => {
+      process.env.GOOGLE_KEY = 'user_provided';
+      const db = createDb();
+      jest.mocked(db.getUserKey).mockResolvedValue(
+        JSON.stringify({
+          [AuthKeys.GOOGLE_SERVICE_KEY]: JSON.stringify({
+            type,
+            project_id: 'project',
+            client_email: 'account@example.test',
+            private_key: 'key',
+            token_uri: 'https://custom.example.test',
+            extra: 'ignored',
+          }),
+        }),
+      );
+      await initializeGoogle({
+        req: createReq(),
+        endpoint: EModelEndpoint.google,
+        model_parameters: { model: 'gemini-2.5-flash' },
+        db,
+      });
+      const [credentials] = getGoogleConfigCall();
+      expect(credentials[AuthKeys.GOOGLE_SERVICE_KEY]).toEqual({
+        type: 'service_account',
+        project_id: 'project',
+        client_email: 'account@example.test',
+        private_key: 'key',
+      });
+    },
+  );
+
+  it('preserves API-key precedence when a stored Google key also has a service account', async () => {
+    process.env.GOOGLE_KEY = 'user_provided';
+    const db = createDb();
+    jest.mocked(db.getUserKey).mockResolvedValue(
+      JSON.stringify({
+        [AuthKeys.GOOGLE_API_KEY]: 'saved-api-key',
+        [AuthKeys.GOOGLE_SERVICE_KEY]: JSON.stringify({
+          type: 'service_account',
+          project_id: 'project',
+          client_email: 'account@example.test',
+          private_key: 'key',
+        }),
+      }),
+    );
+    mockGetGoogleConfig.mockImplementationOnce((credentials, options) =>
+      jest.requireActual('./llm').getGoogleConfig(credentials, options),
+    );
+    const result = await initializeGoogle({
+      req: createReq(),
+      endpoint: EModelEndpoint.google,
+      model_parameters: { model: 'gemini-2.5-flash' },
+      db,
+    });
+    expect(result.provider).toBe(Providers.GOOGLE);
+    expect(result.llmConfig).toHaveProperty('apiKey', 'saved-api-key');
   });
 
   it('resolves configured headers at init (merged over endpoints.all) before getGoogleConfig', async () => {
@@ -286,6 +366,154 @@ describe('initializeGoogle', () => {
       'X-Conversation-Id': 'convo-9',
       'X-User-Id': 'user-1',
     });
+  });
+
+  it('passes endpoints.google.baseURL into llmConfig.baseUrl and the built Google client', async () => {
+    process.env.GOOGLE_KEY = 'test-api-key';
+    mockGetGoogleConfig.mockImplementationOnce((credentials, options) =>
+      jest.requireActual('./llm').getGoogleConfig(credentials, options),
+    );
+    const req = createReq();
+    if (!req.config) throw new Error('Expected initialized test config');
+    req.config.endpoints = {
+      [EModelEndpoint.google]: {
+        baseURL: 'https://custom-google-proxy.example.test',
+      },
+    };
+
+    const result = await initializeGoogle({
+      req,
+      endpoint: EModelEndpoint.google,
+      model_parameters: { model: 'gemini-2.5-flash' },
+      db: createDb(),
+    });
+
+    expect(result.llmConfig).toHaveProperty('baseUrl', 'https://custom-google-proxy.example.test');
+    const client = initializeModel({
+      provider: Providers.GOOGLE,
+      clientOptions: result.llmConfig as GoogleClientOptions,
+    }) as { transport?: { options?: { baseUrl?: string } } };
+    expect(client.transport?.options?.baseUrl).toBe('https://custom-google-proxy.example.test');
+  });
+
+  it('prefers endpoints.google.baseURL over GOOGLE_REVERSE_PROXY and falls back when unset or blank', async () => {
+    process.env.GOOGLE_KEY = 'test-api-key';
+    process.env.GOOGLE_REVERSE_PROXY = 'https://env-google-proxy.example.test';
+    mockGetGoogleConfig.mockImplementation((credentials, options) =>
+      jest.requireActual('./llm').getGoogleConfig(credentials, options),
+    );
+
+    const withYaml = createReq();
+    if (!withYaml.config) throw new Error('Expected initialized test config');
+    withYaml.config.endpoints = {
+      [EModelEndpoint.google]: { baseURL: '  https://yaml-google-proxy.example.test  ' },
+    };
+    const yamlResult = await initializeGoogle({
+      req: withYaml,
+      endpoint: EModelEndpoint.google,
+      model_parameters: { model: 'gemini-2.5-flash' },
+      db: createDb(),
+    });
+    expect(yamlResult.llmConfig).toHaveProperty(
+      'baseUrl',
+      'https://yaml-google-proxy.example.test',
+    );
+
+    const withBlankYaml = createReq();
+    if (!withBlankYaml.config) throw new Error('Expected initialized test config');
+    withBlankYaml.config.endpoints = {
+      [EModelEndpoint.google]: { baseURL: '   ' },
+    };
+    const fallbackResult = await initializeGoogle({
+      req: withBlankYaml,
+      endpoint: EModelEndpoint.google,
+      model_parameters: { model: 'gemini-2.5-flash' },
+      db: createDb(),
+    });
+    expect(fallbackResult.llmConfig).toHaveProperty(
+      'baseUrl',
+      'https://env-google-proxy.example.test',
+    );
+  });
+
+  it('expands env placeholders in endpoints.google.baseURL and fails closed when unresolved', async () => {
+    process.env.GOOGLE_KEY = 'test-api-key';
+    process.env.CUSTOM_GOOGLE_GATEWAY = 'https://expanded-gateway.example.test';
+    process.env.CUSTOM_GOOGLE_PATH = 'v1/gemini';
+    process.env.CREDS_KEY = '0123456789abcdef0123456789abcdef';
+    mockGetGoogleConfig.mockImplementation((credentials, options) =>
+      jest.requireActual('./llm').getGoogleConfig(credentials, options),
+    );
+
+    const expandedReq = createReq();
+    if (!expandedReq.config) throw new Error('Expected initialized test config');
+    expandedReq.config.endpoints = {
+      [EModelEndpoint.google]: { baseURL: '${CUSTOM_GOOGLE_GATEWAY}' },
+    };
+    const expanded = await initializeGoogle({
+      req: expandedReq,
+      endpoint: EModelEndpoint.google,
+      model_parameters: { model: 'gemini-2.5-flash' },
+      db: createDb(),
+    });
+    expect(expanded.llmConfig).toHaveProperty('baseUrl', 'https://expanded-gateway.example.test');
+
+    const compositeReq = createReq();
+    if (!compositeReq.config) throw new Error('Expected initialized test config');
+    compositeReq.config.endpoints = {
+      [EModelEndpoint.google]: { baseURL: '${CUSTOM_GOOGLE_GATEWAY}/${CUSTOM_GOOGLE_PATH}' },
+    };
+    const composite = await initializeGoogle({
+      req: compositeReq,
+      endpoint: EModelEndpoint.google,
+      model_parameters: { model: 'gemini-2.5-flash' },
+      db: createDb(),
+    });
+    expect(composite.llmConfig).toHaveProperty(
+      'baseUrl',
+      'https://expanded-gateway.example.test/v1/gemini',
+    );
+
+    for (const unresolved of [
+      '${UNSET_GOOGLE_GATEWAY}',
+      '${CUSTOM_GOOGLE_GATEWAY}/${UNSET_GOOGLE_PATH}',
+      '${CREDS_KEY}',
+    ]) {
+      const badReq = createReq();
+      if (!badReq.config) throw new Error('Expected initialized test config');
+      badReq.config.endpoints = {
+        [EModelEndpoint.google]: { baseURL: unresolved },
+      };
+      await expect(
+        initializeGoogle({
+          req: badReq,
+          endpoint: EModelEndpoint.google,
+          model_parameters: { model: 'gemini-2.5-flash' },
+          db: createDb(),
+        }),
+      ).rejects.toThrow('Missing Base URL for google.');
+    }
+  });
+
+  it('resolves Google base URLs against an injected env without reading process.env', () => {
+    process.env.CUSTOM_GOOGLE_GATEWAY = 'https://global-env.example.test';
+    process.env.GOOGLE_REVERSE_PROXY = 'https://global-reverse.example.test';
+
+    const injectedEnv = {
+      CUSTOM_GOOGLE_GATEWAY: 'https://injected-gw.example.test',
+      CUSTOM_GOOGLE_PATH: 'gemini-proxy',
+      GOOGLE_REVERSE_PROXY: 'https://injected-reverse.example.test',
+    };
+
+    expect(
+      resolveGoogleBaseURL('${CUSTOM_GOOGLE_GATEWAY}/${CUSTOM_GOOGLE_PATH}', injectedEnv),
+    ).toBe('https://injected-gw.example.test/gemini-proxy');
+    expect(getGoogleReverseProxyUrl(undefined, injectedEnv)).toBe(
+      'https://injected-reverse.example.test',
+    );
+    expect(getGoogleReverseProxyUrl('${CUSTOM_GOOGLE_GATEWAY}', {})).toBe(
+      '${CUSTOM_GOOGLE_GATEWAY}',
+    );
   });
 });
 

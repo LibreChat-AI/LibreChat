@@ -56,13 +56,16 @@ beforeAll(async () => {
     listAllConfigs: methods.listAllConfigs,
     findConfigByPrincipal: methods.findConfigByPrincipal,
     writeConfigDocument: methods.writeConfigDocument,
-    unsetConfigField: methods.unsetConfigField,
+    unsetConfigFieldTracked: methods.unsetConfigFieldTracked,
     deleteConfig: methods.deleteConfig,
     toggleConfigActiveTracked: methods.toggleConfigActiveTracked,
     hasConfigCapability: async () => true,
     hasAnyConfigReadAccess: async () => true,
-    hasCapability: async () => true,
-    getAppConfig: async () => ({ config: {} }) as AppConfig,
+    hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
+    getAppConfig: async () =>
+      ({
+        config: { envDestinations: { AZURE_API_KEY: ['https://east.openai.azure.com'] } },
+      }) as unknown as AppConfig,
   });
 
   const route = (handler: Handler) => async (req: Request, res: Response) => {

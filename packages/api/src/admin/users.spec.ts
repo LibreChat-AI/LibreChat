@@ -452,6 +452,26 @@ describe('createAdminUsersHandlers', () => {
       expect(deps.countUsers).toHaveBeenCalledWith({ role: SystemRoles.ADMIN });
     });
 
+    it('refuses to delete a user who still owns a Discord application', async () => {
+      const targetId = new Types.ObjectId().toString();
+      const deps = createDeps({
+        findUsers: jest.fn().mockResolvedValue([mockUser({ tenantId: 'acme' })]),
+        ownsDiscordApplication: jest.fn().mockResolvedValue(true),
+      });
+      const handlers = createAdminUsersHandlers(deps);
+      const { req, res, status, json } = createReqRes({ params: { id: targetId } });
+
+      await handlers.deleteUser(req, res);
+
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'discord_application_owner' }),
+      );
+      expect(deps.ownsDiscordApplication).toHaveBeenCalledWith(targetId, 'acme');
+      expect(deps.beginAgentTriggerUserDeletion).not.toHaveBeenCalled();
+      expect(deps.deleteUserById).not.toHaveBeenCalled();
+    });
+
     it('allows deleting an admin when other admins exist', async () => {
       const targetId = new Types.ObjectId().toString();
       const deps = createDeps({
@@ -545,9 +565,12 @@ describe('createAdminUsersHandlers', () => {
     it('runs the shared erasure cascade for the target before removing the user', async () => {
       const checkpointer = { ttl: 60 };
       const erasureDeps = { marker: true };
+      const fileConfig = { retainedFileCleanup: true };
       const deps = createDeps({
         findUsers: jest.fn().mockResolvedValue([mockUser({ role: 'USER', tenantId: 'tenant-1' })]),
-        resolveErasure: jest.fn().mockResolvedValue({ deps: erasureDeps, checkpointer }),
+        resolveErasure: jest
+          .fn()
+          .mockResolvedValue({ deps: erasureDeps, checkpointer, fileConfig, ragEnabled: true }),
       });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status } = createReqRes({ params: { id: validUserId } });
@@ -569,6 +592,8 @@ describe('createAdminUsersHandlers', () => {
           userId: validUserId,
           tenantId: 'tenant-1',
           checkpointer,
+          fileConfig,
+          ragEnabled: true,
           deletionAttemptId: expect.any(String),
         },
         erasureDeps,

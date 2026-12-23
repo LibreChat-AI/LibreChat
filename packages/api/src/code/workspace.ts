@@ -2,20 +2,30 @@ import { trace } from '@opentelemetry/api';
 import { logger } from '@librechat/data-schemas';
 import {
   codeEnvironmentAdmissionSchema,
+  WORKSPACE_INTERRUPTED,
+  WORKSPACE_QUARANTINED,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
   CODE_ENVIRONMENT_COMMAND_TIMEOUT_DEFAULT_MS,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
   CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES,
-  CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+  resolveCommandAdmissionMs,
   CODE_ENVIRONMENT_QUEUE_WAIT_DEFAULT_MS,
   CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS,
 } from 'librechat-data-provider';
 import type { CodeEnvironmentUserConfigSchema } from 'librechat-data-provider';
 import type { WorkspaceEditMatch, WorkspaceEditMatching } from './edits';
+import type { WorkspaceCommandResources } from './resources';
+import type { WorkspaceCommandFailure } from './failure';
 import type { CodeBridgeFetch } from './bridge';
 import { executeDurableWorkspaceRequest, WorkspaceResponseTransportError } from './requests';
+import { COMMAND_RESULT_FEATURE_HEADERS, isCommandResources } from './resources';
+import { canDispatchWorkspaceRequest } from '~/stream/internal/providerLease';
+import { describeCommandFailure, readCommandFailure } from './failure';
 import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from './limits';
 import { WORKSPACE_EDIT_MATCH_STRATEGIES } from './edits';
+import { recordPayload } from '~/telemetry/memory';
 
 const WORKSPACE_TOOL_TIMEOUT_MS = 30_000;
 const MAX_PATH_LENGTH = 4096;
@@ -48,17 +58,18 @@ const WORKSPACE_COMMAND_SETTLEMENT_GRACE_MS = 5_000;
  * Longest command timeout a total HTTP budget can carry: the budget minus settlement and delivery
  * grace and a minimum admission allowance. A command whose reserve reaches the budget is refused
  * before dispatch, so a larger ceiling would only advertise timeouts that can never start.
+ * Omitting the allowance reserves the budget-derived default from resolveCommandAdmissionMs.
  */
 export function fitWorkspaceCommandTimeoutToBudget(
   maxRequestTimeoutMs: number,
-  minCommandAdmissionMs: number = CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+  minCommandAdmissionMs?: number,
 ): number {
   return Math.max(
     1,
     maxRequestTimeoutMs -
       WORKSPACE_COMMAND_SETTLEMENT_GRACE_MS -
       WORKSPACE_COMMAND_TRANSPORT_GRACE_MS -
-      minCommandAdmissionMs,
+      resolveCommandAdmissionMs(maxRequestTimeoutMs, minCommandAdmissionMs),
   );
 }
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -102,6 +113,7 @@ const COMMAND_RESULT_KEYS = new Set([
   'truncated',
   'timedOut',
   'laneGit',
+  'resources',
 ]);
 const LANE_GIT_KEYS = new Set(['branch', 'head']);
 const WRITE_RESULT_KEYS = new Set([
@@ -190,6 +202,9 @@ export interface WorkspaceExecuteCommandRequest {
   timeoutMs?: number;
   maxOutputBytes?: number;
   environmentAction?: { name: string; fingerprint: string };
+  /** Runs without holding its worktree. Sent only to a worker that advertises the `detached`
+   *  command feature, because older workers reject the field; never with `environmentAction`. */
+  detached?: true;
 }
 
 export interface WorkspaceWriteRequest {
@@ -252,6 +267,14 @@ export interface WorkspacePreviewEditRequest {
   matching?: WorkspaceEditMatching;
 }
 
+/** Lifecycle requests carry their scheduling target explicitly. */
+export type WorkspaceLifecycleRequest = {
+  protocolVersion: 1;
+  workspaceId: string;
+  workspaceInstanceId?: never;
+  worktree: string;
+} & ({ operation: 'create_worktree'; commit: string } | { operation: 'remove_worktree' });
+
 export type WorkspaceToolRequest =
   | WorkspaceReadRequest
   | WorkspaceSearchRequest
@@ -260,7 +283,8 @@ export type WorkspaceToolRequest =
   | WorkspacePreviewEditRequest
   | WorkspaceEditRequest
   | WorkspaceExecuteCommandRequest
-  | WorkspaceImportRequest;
+  | WorkspaceImportRequest
+  | WorkspaceLifecycleRequest;
 
 export interface WorkspaceReadResult {
   protocolVersion: 1;
@@ -304,6 +328,8 @@ export interface WorkspaceExecuteCommandResult {
   /** Branch and head of the lane the command ran in. Absent means unknown, null means the lane
    *  has no branch (detached) or no commit yet. */
   laneGit?: WorkspaceLaneGit;
+  /** Present when the worker measured the command and Code API was asked for it. */
+  resources?: WorkspaceCommandResources;
 }
 
 export interface WorkspaceLaneGit {
@@ -363,7 +389,93 @@ export type WorkspaceToolResult =
   | WorkspacePreviewEditResult
   | WorkspaceEditResult
   | WorkspaceExecuteCommandResult
-  | WorkspaceImportResult;
+  | WorkspaceImportResult
+  | WorkspaceLifecycleRequest;
+
+/** Host-authored text for a state the model must not retry through; upstream text is dropped. */
+function workspaceNotice(status?: number, code?: string): string | undefined {
+  if (status === 409 && code === WORKSPACE_QUARANTINED) return WORKSPACE_QUARANTINED_NOTICE;
+  if (status === 422 && code === WORKSPACE_INTERRUPTED) return WORKSPACE_INTERRUPTED_NOTICE;
+  return undefined;
+}
+
+/**
+ * Worker reasons LibreChat recognizes, each with the sentence the model sees in its place. A worker
+ * is outside LibreChat's trust boundary, so its text is never relayed: a reason is matched exactly,
+ * and anything unrecognized is dropped. An empty sentence keeps the reason for classification only
+ * (see `paths.ts`).
+ */
+const WORKER_REASONS: Readonly<Record<string, string>> = {
+  'Workspace path does not exist': '',
+  'Invalid workspace path': '',
+  'Unknown workspace':
+    'The code environment does not know this workspace. Pass the ID of an attached workspace as `workspace`.',
+  'Workspace does not allow linked worktree lanes':
+    'This workspace does not open `.worktrees/<name>` paths as linked worktrees.',
+  'Workspace file is not UTF-8 text':
+    'The file is not UTF-8 text, so it cannot be handled as text.',
+  'Invalid workspace search': 'The search query or its options are invalid.',
+  'Detached commands are unavailable in this command sandbox':
+    'This workspace cannot run commands in the background. Run the command in the foreground.',
+  'Worktree lifecycle is unavailable for this workspace':
+    'This workspace cannot create or remove linked worktrees.',
+  'Worktree or checkout is busy; retry removal when it is idle':
+    'The worktree or its checkout is busy. Retry once its other work has finished.',
+  'Worktree or checkout is busy; retry the lifecycle operation after it settles':
+    'The worktree or its checkout is busy. Retry once its other work has finished.',
+  'Worktree has changes or untracked files, including ignored files':
+    'The worktree has changes or untracked files, including ignored files, so it was not removed.',
+  'Worktree HEAD is not reachable from a shared branch or tag':
+    "The worktree's HEAD is not on a shared branch or tag, so removing it would lose commits. It was not removed.",
+  'Worktree has an in-progress Git operation':
+    'The worktree has a Git operation in progress, such as a merge or rebase, so it was not removed.',
+};
+
+const MISSING_LANE = [
+  /^No linked worktree named ([^\s/]+) in \.worktrees$/,
+  /^\.worktrees\/([^\s/]+) is not a linked worktree of this project$/,
+];
+
+/** The linked worktree a worker reports missing, when its reason says so in a known form. */
+function missingLane(reason?: string): string | undefined {
+  if (reason == null) return undefined;
+  for (const pattern of MISSING_LANE) {
+    const name = reason.match(pattern)?.[1];
+    if (isLinkedWorktreeName(name)) return name;
+  }
+  return undefined;
+}
+
+/** The worker's reason if LibreChat recognizes it; nothing else of its text is ever kept. */
+function knownWorkerReason(reason?: string): string | undefined {
+  if (reason == null) return undefined;
+  return Object.prototype.hasOwnProperty.call(WORKER_REASONS, reason) || missingLane(reason)
+    ? reason
+    : undefined;
+}
+
+const REFUSED_REQUEST =
+  'The code environment refused this request. Check its arguments, such as `workspace`, the path and `cwd`, before retrying: an unchanged call is likely to be refused again.';
+
+/**
+ * What the model is told about a refused request, in LibreChat's words. A missing lane is
+ * described by the caller, which knows which lane and workspace the request targeted.
+ */
+function describeRefusal(code?: string, reason?: string): string | undefined {
+  if (reason != null && Object.prototype.hasOwnProperty.call(WORKER_REASONS, reason)) {
+    return WORKER_REASONS[reason] || undefined;
+  }
+  if (code !== 'INVALID_REQUEST' || missingLane(reason) != null) return undefined;
+  return REFUSED_REQUEST;
+}
+
+/**
+ * A request for `.worktrees/<name>` that reached a workspace without that worktree, which is what
+ * a lane path sent without `workspace` does when the worktree belongs to another workspace.
+ */
+function describeMissingLane(worktree: string, workspaceId: string): string {
+  return `".worktrees/${worktree}" is not a linked worktree of workspace "${workspaceId}". A call without \`workspace\` runs in the default workspace: pass the \`workspace\` that owns this worktree (or create the worktree first) instead of repeating this call.`;
+}
 
 export class WorkspaceToolHttpError extends Error {
   /**
@@ -373,9 +485,19 @@ export class WorkspaceToolHttpError extends Error {
   public readonly editConflict?: string;
   /** The `code` of a complete JSON error body, such as `EDIT_CONFLICT` or `WORKSPACE_QUARANTINED`. */
   public readonly upstreamCode?: string;
+  /** The worker's reason, kept only when it is one LibreChat recognizes (`WORKER_REASONS`). */
+  public readonly workerReason?: string;
+  /** Why the worker could not run a command, kept only as the classifications LibreChat words. */
+  public readonly commandFailure?: WorkspaceCommandFailure;
 
   constructor(
-    public readonly reason: 'rejected' | 'invalid' | 'timeout' | 'failed' | 'insufficient_time',
+    public readonly reason:
+      | 'rejected'
+      | 'invalid'
+      | 'timeout'
+      | 'failed'
+      | 'insufficient_time'
+      | 'generation_lease_unavailable',
     public readonly upstreamStatus?: number,
     public readonly upstreamBody?: string,
     public readonly upstreamBodyTruncated = false,
@@ -398,13 +520,27 @@ export class WorkspaceToolHttpError extends Error {
       message =
         'Workspace execution cannot fit within the remaining HTTP budget. The operation was not started.';
     }
+    if (reason === 'generation_lease_unavailable') {
+      message = 'Workspace submission paused because generation ownership could not be verified.';
+    }
+    const notice =
+      reason === 'rejected' ? workspaceNotice(upstreamStatus, parsed?.code) : undefined;
+    const workerReason = reason === 'rejected' ? knownWorkerReason(parsed?.error) : undefined;
+    const refusal = reason === 'rejected' ? describeRefusal(parsed?.code, workerReason) : undefined;
+    const commandFailure = reason === 'rejected' ? parsed?.commandFailure : undefined;
     super(
-      message +
-        (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
-        (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`),
+      notice ??
+        message +
+          (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
+          (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`) +
+          (refusal == null ? '' : `. ${refusal}`) +
+          (commandFailure == null ? '' : `. ${describeCommandFailure(commandFailure)}`),
     );
+    if (notice != null) this.upstreamBody = JSON.stringify({ code: parsed?.code });
     this.name = 'WorkspaceToolHttpError';
     this.upstreamCode = parsed?.code;
+    this.workerReason = notice == null ? workerReason : undefined;
+    this.commandFailure = notice == null ? commandFailure : undefined;
     this.editConflict =
       reason === 'rejected' && upstreamStatus === 409 && parsed?.code === 'EDIT_CONFLICT'
         ? parsed.error
@@ -425,6 +561,7 @@ const DURABLE_ERROR_STATUS: Readonly<Record<string, number>> = {
   WORKER_MISMATCH: 409,
   WORKER_QUARANTINED: 409,
   WORKSPACE_QUARANTINED: 409,
+  WORKSPACE_INTERRUPTED: 422,
   ASSIGNMENT_FENCED: 409,
   ASSIGNMENT_NOT_FOUND: 409,
   REQUEST_CONFLICT: 409,
@@ -449,31 +586,50 @@ const DURABLE_ERROR_STATUS: Readonly<Record<string, number>> = {
   WORKSPACE_TOOL_REJECTED: 422,
 };
 
-function durableWorkspaceFailure(code?: string): WorkspaceToolHttpError {
+/**
+ * Rebuilds a durable failure from its code, keeping the worker's reason and its command failure
+ * only as far as each is known.
+ */
+function durableWorkspaceFailure(
+  code?: string,
+  message?: string,
+  commandFailure?: unknown,
+): WorkspaceToolHttpError {
   const approved =
     code !== undefined && Object.prototype.hasOwnProperty.call(DURABLE_ERROR_STATUS, code)
       ? code
       : 'WORKSPACE_TOOL_REJECTED';
+  const reason = approved === code ? knownWorkerReason(message) : undefined;
+  const failure = approved === code ? readCommandFailure(commandFailure) : undefined;
   return new WorkspaceToolHttpError(
     'rejected',
     DURABLE_ERROR_STATUS[approved] ?? 422,
-    JSON.stringify({ code: approved }),
+    JSON.stringify({
+      code: approved,
+      ...(reason == null ? {} : { error: reason }),
+      ...(failure == null ? {} : { commandFailure: failure }),
+    }),
   );
 }
 
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
-function parseErrorBody(body?: string): { code?: string; error?: string } | undefined {
+function parseErrorBody(
+  body?: string,
+): { code?: string; error?: string; commandFailure?: WorkspaceCommandFailure } | undefined {
   if (!body) {
     return undefined;
   }
   try {
-    const parsed: { code?: unknown; error?: unknown } | null = JSON.parse(body);
+    const parsed: { code?: unknown; error?: unknown; commandFailure?: unknown } | null =
+      JSON.parse(body);
+    const commandFailure = readCommandFailure(parsed?.commandFailure);
     return {
       ...(typeof parsed?.code === 'string' && ERROR_CODE.test(parsed.code)
         ? { code: parsed.code }
         : {}),
       ...(typeof parsed?.error === 'string' ? { error: parsed.error } : {}),
+      ...(commandFailure == null ? {} : { commandFailure }),
     };
   } catch {
     return undefined;
@@ -513,6 +669,49 @@ function getWorkspaceAdmissionRejection(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * `ToolExecuteResult.errorKind` in `@librechat/agents` (added after 4.2.28). Declared locally so
+ * this package typechecks against older SDKs, which ignore the field.
+ */
+export type ToolErrorKind = 'environment';
+
+/** Codes that report a failure of the code environment, never of the call that met it. */
+const ENVIRONMENT_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'WORKSPACE_QUEUE_TIMEOUT',
+  'WORKSPACE_QUARANTINED',
+  'WORKSPACE_INTERRUPTED',
+  'ASSIGNMENT_EXPIRED',
+  'RESULT_INVALID',
+]);
+
+/**
+ * `environment` when a workspace call failed because of its environment (no capacity, a worker
+ * that is offline, busy or quarantined, an unavailable service, an interrupted or expired run, a
+ * transport failure), so the model is not told the call was its mistake. A refusal of the call
+ * itself, such as `INVALID_REQUEST` or `EDIT_CONFLICT`, has no kind.
+ */
+export function workspaceErrorKind(error: unknown): ToolErrorKind | undefined {
+  if (!(error instanceof WorkspaceToolHttpError)) return undefined;
+  if (error.reason !== 'rejected') return 'environment';
+  if (
+    getWorkspaceAdmissionRejection(
+      error.upstreamStatus,
+      error.upstreamBody,
+      error.upstreamBodyTruncated,
+    )
+  )
+    return 'environment';
+  const code = error.upstreamCode;
+  if (code == null) {
+    return error.upstreamStatus != null && error.upstreamStatus >= 500 ? 'environment' : undefined;
+  }
+  return ENVIRONMENT_FAILURE_CODES.has(code) ||
+    code.startsWith('WORKER_') ||
+    code.endsWith('_UNAVAILABLE')
+    ? 'environment'
+    : undefined;
 }
 
 function waitForWorkspaceAdmission(delayMs: number, signal?: AbortSignal): Promise<void> {
@@ -590,11 +789,13 @@ function workspaceAdmissionRetryDelay(
 async function readErrorBody(
   response: Response,
   signal: AbortSignal,
+  onBytes: (bytes: number) => void,
 ): Promise<{
   body: string;
   truncated: boolean;
 }> {
   if (!response.body) return { body: '', truncated: false };
+  const started = performance.now();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let body = '';
@@ -627,6 +828,9 @@ async function readErrorBody(
     signal.removeEventListener('abort', cancel);
     cancel();
     reader.releaseLock();
+    // Count the received chunk even if only a prefix was decoded.
+    onBytes(bytes);
+    recordPayload('workspace_response', bytes, performance.now() - started);
   }
   return { body, truncated: !complete || signal.aborted };
 }
@@ -774,6 +978,7 @@ async function readBoundedJson(
   response: Response,
   signal?: AbortSignal,
   recoverTransport = false,
+  onBytes?: (bytes: number) => void,
 ): Promise<unknown> {
   const declaredLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredLength) && declaredLength > MAX_RESPONSE_BYTES) {
@@ -784,6 +989,7 @@ async function readBoundedJson(
   if (!response.body) {
     throw new WorkspaceToolHttpError('invalid');
   }
+  const started = performance.now();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let byteLength = 0;
@@ -823,6 +1029,8 @@ async function readBoundedJson(
     throw new WorkspaceToolHttpError('invalid');
   } finally {
     reader.releaseLock();
+    onBytes?.(byteLength);
+    recordPayload('workspace_response', byteLength, performance.now() - started);
   }
 }
 
@@ -834,6 +1042,14 @@ function isValidRequest(request: WorkspaceToolRequest): boolean {
       !/^[a-f0-9]{64}$/.test(request.workspaceInstanceId))
   ) {
     return false;
+  }
+  if (request.operation === 'create_worktree' || request.operation === 'remove_worktree') {
+    return (
+      isLinkedWorktreeName(request.worktree) &&
+      request.workspaceInstanceId === undefined &&
+      (request.operation === 'remove_worktree' ||
+        /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(request.commit))
+    );
   }
   if (request.operation === 'read_file') {
     if (request.instructionSha256 !== undefined) {
@@ -869,7 +1085,9 @@ function isValidRequest(request: WorkspaceToolRequest): boolean {
       (request.timeoutMs == null ||
         isPositiveInteger(request.timeoutMs, WORKSPACE_COMMAND_MAX_TIMEOUT_MS)) &&
       (request.maxOutputBytes == null ||
-        isPositiveInteger(request.maxOutputBytes, MAX_COMMAND_OUTPUT_BYTES))
+        isPositiveInteger(request.maxOutputBytes, MAX_COMMAND_OUTPUT_BYTES)) &&
+      (request.detached === undefined ||
+        (request.detached === true && request.environmentAction == null))
     );
   }
   if (request.operation === 'write_file') {
@@ -936,6 +1154,15 @@ function isValidResult(
     value.workspaceId !== request.workspaceId
   ) {
     return false;
+  }
+  if (request.operation === 'create_worktree' || request.operation === 'remove_worktree') {
+    const keys = new Set(['protocolVersion', 'workspaceId', 'operation', 'worktree']);
+    if (request.operation === 'create_worktree') keys.add('commit');
+    return (
+      hasOnlyKeys(value, keys) &&
+      value.worktree === request.worktree &&
+      (request.operation === 'remove_worktree' || value.commit === request.commit)
+    );
   }
   if (request.operation === 'read_file') {
     if (request.instructionSha256 !== undefined) {
@@ -1014,6 +1241,7 @@ function isValidResult(
     return (
       hasOnlyKeys(value, COMMAND_RESULT_KEYS) &&
       (!('laneGit' in value) || isLaneGit(value.laneGit)) &&
+      (!('resources' in value) || isCommandResources(value.resources)) &&
       typeof value.truncated === 'boolean' &&
       stdout != null &&
       stderr != null &&
@@ -1160,6 +1388,14 @@ const LINKED_WORKTREE_DIRECTORY = '.worktrees/';
 /** Mirrors Code API's single-segment worktree name rule. */
 const LINKED_WORKTREE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+export function isLinkedWorktreeName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    LINKED_WORKTREE_NAME_PATTERN.test(value) &&
+    !value.endsWith('.lock')
+  );
+}
+
 export type LinkedWorktreeRequest = WorkspaceToolRequest & { worktree: string };
 
 interface LinkedWorktreePath {
@@ -1173,7 +1409,7 @@ function splitLinkedWorktreePath(path: string | undefined): LinkedWorktreePath |
   const remainder = path.slice(LINKED_WORKTREE_DIRECTORY.length);
   const slash = remainder.indexOf('/');
   const worktree = slash === -1 ? remainder : remainder.slice(0, slash);
-  if (!LINKED_WORKTREE_NAME_PATTERN.test(worktree) || worktree.endsWith('.lock')) {
+  if (!isLinkedWorktreeName(worktree)) {
     return undefined;
   }
   return { worktree, rest: slash === -1 ? '' : remainder.slice(slash + 1) };
@@ -1243,6 +1479,8 @@ export function toLinkedWorktreeRequest(
       };
     }
     case 'import_file':
+    case 'create_worktree':
+    case 'remove_worktree':
       return undefined;
     case 'execute_command': {
       if (request.environmentAction != null) return undefined;
@@ -1290,6 +1528,8 @@ export function fromLinkedWorktreeResult(
           : { nextAfterPath: prefixed(worktree, result.nextAfterPath) }),
       };
     case 'execute_command':
+    case 'create_worktree':
+    case 'remove_worktree':
       return result;
   }
 }
@@ -1305,6 +1545,12 @@ export function resolveAttachedWorkspaceReadFileLines(
     configured <= MAX_READ_LINES
     ? configured
     : CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES;
+}
+
+function assertWorkspaceDispatchLease(): void {
+  if (!canDispatchWorkspaceRequest()) {
+    throw new WorkspaceToolHttpError('generation_lease_unavailable');
+  }
 }
 
 export async function executeWorkspaceTool({
@@ -1348,11 +1594,14 @@ export async function executeWorkspaceTool({
   /** The worker runs each `.worktrees/<name>` in its own lane; route matching requests there. */
   linkedWorktrees?: boolean;
 } & WorkspaceAdmissionOptions): Promise<WorkspaceToolResult> {
+  const lifecycle =
+    request.operation === 'create_worktree' || request.operation === 'remove_worktree';
   const parsedPolicy = codeEnvironmentAdmissionSchema.safeParse(
     admission ?? DEFAULT_ADMISSION_POLICY,
   );
   if (
     !parsedPolicy.success ||
+    (lifecycle && parsedPolicy.data.durableRequests !== true) ||
     (resumeRequestId !== undefined &&
       (requestId !== undefined || parsedPolicy.data.durableRequests !== true)) ||
     !isValidRequest(request) ||
@@ -1388,6 +1637,8 @@ export async function executeWorkspaceTool({
   const policy = parsedPolicy.data;
   const lane = linkedWorktrees === true ? toLinkedWorktreeRequest(request) : undefined;
   let wireRequest: WorkspaceToolRequest = lane?.request ?? request;
+  const resultFeatureHeaders =
+    wireRequest.operation === 'execute_command' ? COMMAND_RESULT_FEATURE_HEADERS : {};
   let executionBudgetMs = getWorkspaceExecutionBudgetMs(wireRequest);
   let completionReserveMs = executionBudgetMs + WORKSPACE_COMMAND_TRANSPORT_GRACE_MS;
   const perAttemptTimeoutMs = maxRequestTimeoutMs ?? getWorkspaceToolTimeoutMs(wireRequest);
@@ -1412,6 +1663,12 @@ export async function executeWorkspaceTool({
   let transport = policy.durableRequests === true ? 'durable' : 'synchronous';
   let httpRequests = 0;
   let durableReads = 0;
+  let responseBytes = 0;
+  let largestResponseBytes = 0;
+  const onBytes = (bytes: number): void => {
+    responseBytes += bytes;
+    largestResponseBytes = Math.max(largestResponseBytes, bytes);
+  };
   const span = trace.getTracer('librechat.workspace').startSpan('workspace.tool', {
     attributes: {
       'workspace.operation': wireRequest.operation,
@@ -1440,10 +1697,12 @@ export async function executeWorkspaceTool({
         resumeRequestId,
         fetchImpl,
         signal,
-        authHeaders: async (requestSignal) =>
-          typeof authHeaders === 'function'
+        authHeaders: async (requestSignal) => ({
+          ...(typeof authHeaders === 'function'
             ? await getWorkspaceAuthHeaders(authHeaders, requestSignal)
-            : authHeaders,
+            : authHeaders),
+          ...resultFeatureHeaders,
+        }),
         deadlineAtMs: durableDeadlineAt,
         completionReserveMs,
         transportTimeoutMs: Math.min(perAttemptTimeoutMs, policy.transportTimeoutMs ?? 10000),
@@ -1452,11 +1711,15 @@ export async function executeWorkspaceTool({
           policy.queueWaitMs ?? Math.max(maxQueueWaitMs, WORKSPACE_QUEUE_TIMEOUT_MS),
         ),
         pollIntervalMs: policy.pollIntervalMs ?? 500,
+        ...(policy.resubmissionWindowMs === undefined
+          ? {}
+          : { resubmissionWindowMs: policy.resubmissionWindowMs }),
         rateLimitWaitMs: codeApiMaxRetryWaitMs,
-        readJson: (response, requestSignal) => readBoundedJson(response, requestSignal, true),
+        readJson: (response, requestSignal) =>
+          readBoundedJson(response, requestSignal, true, onBytes),
         validateResult: isValidResult,
         rejected: async (response, requestSignal, attempt) => {
-          const error = await readErrorBody(response, requestSignal);
+          const error = await readErrorBody(response, requestSignal, onBytes);
           return {
             error: new WorkspaceToolHttpError(
               'rejected',
@@ -1492,6 +1755,7 @@ export async function executeWorkspaceTool({
           rateLimitWaitedMs += waitMs;
           retryWaitMs += waitMs;
         },
+        beforeSubmit: assertWorkspaceDispatchLease,
         onRequest: (method) => {
           httpRequests++;
           if (method === 'POST') attempts++;
@@ -1503,6 +1767,8 @@ export async function executeWorkspaceTool({
         outcome = 'completed';
         return lane ? fromLinkedWorktreeResult(durable.result, lane.worktree) : durable.result;
       }
+      if (lifecycle) throw new WorkspaceToolHttpError('invalid');
+
       transport = 'synchronous';
       fallback = synchronousCommandFallback;
     }
@@ -1545,8 +1811,7 @@ export async function executeWorkspaceTool({
         callerDeadlineAt - Date.now(),
       );
       if (fallback != null && wireRequest.operation === 'execute_command') {
-        const minAdmissionMs =
-          fallback.minAdmissionMs ?? CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS;
+        const minAdmissionMs = resolveCommandAdmissionMs(remainingMs, fallback.minAdmissionMs);
         const timeoutMs = Math.min(
           fallback.timeoutMs,
           wireRequest.timeoutMs ?? WORKSPACE_COMMAND_DEFAULT_TIMEOUT_MS,
@@ -1570,6 +1835,7 @@ export async function executeWorkspaceTool({
       if (queueAllowanceMs < 1) {
         throw lastAdmissionRejection ?? new WorkspaceToolHttpError('insufficient_time');
       }
+      assertWorkspaceDispatchLease();
       attempts++;
       httpRequests++;
       const response = await fetchImpl(
@@ -1578,6 +1844,7 @@ export async function executeWorkspaceTool({
           method: 'POST',
           headers: {
             ...attemptHeaders,
+            ...resultFeatureHeaders,
             'Content-Type': 'application/json',
             [WORKSPACE_QUEUE_WAIT_HEADER]: String(queueAllowanceMs),
           },
@@ -1587,7 +1854,7 @@ export async function executeWorkspaceTool({
         },
       );
       if (!response.ok) {
-        const { body, truncated } = await readErrorBody(response, requestSignal);
+        const { body, truncated } = await readErrorBody(response, requestSignal, onBytes);
         signal?.throwIfAborted();
         const rejection = new WorkspaceToolHttpError('rejected', response.status, body, truncated);
         const admission = getWorkspaceAdmissionRejection(response.status, body, truncated);
@@ -1638,7 +1905,7 @@ export async function executeWorkspaceTool({
         }
         continue;
       }
-      const result = await readBoundedJson(response, requestSignal);
+      const result = await readBoundedJson(response, requestSignal, false, onBytes);
       if (!isValidResult(wireRequest, result)) {
         throw new WorkspaceToolHttpError('invalid');
       }
@@ -1652,7 +1919,22 @@ export async function executeWorkspaceTool({
       (transport === 'durable' && isRecord(error) && error.name === 'AbortError')
     )
       outcome = 'cancelled';
-    if (error instanceof WorkspaceToolHttpError) throw error;
+    if (error instanceof WorkspaceToolHttpError) {
+      const worktree =
+        lane?.worktree ??
+        (request.operation === 'create_worktree' || request.operation === 'remove_worktree'
+          ? request.worktree
+          : undefined);
+      const missing = missingLane(error.workerReason);
+      if (missing != null) {
+        error.message += `. ${
+          missing === worktree
+            ? describeMissingLane(worktree, wireRequest.workspaceId)
+            : REFUSED_REQUEST
+        }`;
+      }
+      throw error;
+    }
     if (
       (signal?.aborted === true &&
         (error === signal.reason || (isRecord(error) && error.name === 'AbortError'))) ||
@@ -1691,6 +1973,8 @@ export async function executeWorkspaceTool({
       'workspace.rate_limit_rejections': rateLimitRejections,
       'workspace.client_retry_wait_ms': retryWaitMs,
       'workspace.rate_limit_wait_ms': rateLimitWaitedMs,
+      'workspace.response_bytes_total': responseBytes,
+      'workspace.response_bytes_max': largestResponseBytes,
     });
     span.end();
     logger.debug('[WorkspaceAdmission] outcome', diagnostics);

@@ -86,6 +86,23 @@ describe('MCP tools-changed dispatch', () => {
     ).not.toBe(generation);
   });
 
+  it.each([
+    ['headers', undefined],
+    ['requestHeaders', undefined],
+    ['headers', { source: 'admin', authorization_type: 'bearer', key: 'shared' }],
+  ])('sees an edit to %s that use an optional user variable, with key %j', (field, apiKey) => {
+    const generation = (scheme: string) =>
+      getMCPAppToolsPublicationGeneration({
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        apiKey,
+        [field]: { Authorization: `${scheme} {{TOKEN}}` },
+        customUserVars: { TOKEN: { title: 'Token', description: '', optional: true } },
+      } as ParsedServerConfig);
+
+    expect(generation('Token')).not.toBe(generation('Bearer'));
+  });
+
   it('rotates the declared identity when a chat override of the catalog API key changes', () => {
     const config: ParsedServerConfig = {
       type: 'streamable-http',
@@ -195,6 +212,28 @@ describe('MCP tools-changed dispatch', () => {
       serverName: 'dynamic',
       configGeneration: getMCPToolCatalogGeneration(serverConfig),
     });
+  });
+
+  it('changes publication generation when toolFilter is added or updated', () => {
+    const unfiltered: ParsedServerConfig = {
+      type: 'streamable-http',
+      url: 'https://mcp.example.com/mcp',
+    };
+    const filtered: ParsedServerConfig = {
+      ...unfiltered,
+      toolFilter: { include: ['search'] },
+    };
+    const updatedFilter: ParsedServerConfig = {
+      ...unfiltered,
+      toolFilter: { include: ['search'], exclude: ['delete'] },
+    };
+
+    expect(getMCPAppToolsPublicationGeneration(unfiltered)).not.toBe(
+      getMCPAppToolsPublicationGeneration(filtered),
+    );
+    expect(getMCPAppToolsPublicationGeneration(filtered)).not.toBe(
+      getMCPAppToolsPublicationGeneration(updatedFilter),
+    );
   });
 
   it('passes a complete server snapshot and user scope to the handler', async () => {

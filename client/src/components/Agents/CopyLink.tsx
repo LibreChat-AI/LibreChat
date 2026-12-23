@@ -6,7 +6,7 @@ import { cn } from '~/utils';
 
 const RESET_MS = 3000;
 const LABEL_CLASSES =
-  'col-start-1 row-start-1 overflow-hidden transition-all duration-300 ease-out motion-reduce:transition-none';
+  'transition-slide col-start-1 row-start-1 overflow-hidden duration-300 ease-out motion-reduce:transition-none';
 
 interface CopyLinkProps {
   url: string;
@@ -90,7 +90,7 @@ export default function CopyLink({ url, disabled = false }: CopyLinkProps) {
         <span
           aria-hidden="true"
           style={width == null ? undefined : { width }}
-          className="grid max-w-full overflow-hidden text-start transition-all duration-300 ease-out motion-reduce:transition-none"
+          className="transition-width grid max-w-full overflow-hidden text-start duration-300 ease-out motion-reduce:transition-none"
         >
           <span
             className={cn(

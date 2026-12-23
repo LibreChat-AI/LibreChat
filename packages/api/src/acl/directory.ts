@@ -1,4 +1,40 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Dispatcher } from 'undici';
+
+export interface GraphClientInitOptions {
+  authProvider: (done: (error: unknown, accessToken: string | null) => void) => void;
+  fetchOptions?: RequestInit & {
+    dispatcher: Dispatcher;
+  };
+}
+
+/**
+ * Build Microsoft Graph client init options for an exchanged token, attaching
+ * the caller-supplied proxy dispatcher via `fetchOptions` when present.
+ */
+export function createGraphClientOptions(
+  accessToken: string,
+  dispatcher?: Dispatcher,
+): GraphClientInitOptions {
+  const authProvider: GraphClientInitOptions['authProvider'] = (done) => {
+    done(null, accessToken);
+  };
+  if (!dispatcher) {
+    return { authProvider };
+  }
+  return {
+    authProvider,
+    fetchOptions: { dispatcher },
+  };
+}
+
+/** Reads the `value` list of a Graph reply; a reply without one is a failed lookup, not an empty list. */
+export function getDirectoryValues<T>(reply?: { value?: T[] } | null): T[] {
+  if (!Array.isArray(reply?.value)) {
+    throw new Error('Directory reply has no value list');
+  }
+  return reply.value;
+}
 
 /** Settles even when an injected dependency ignores abort; late results cannot restart the caller. */
 export async function runDirectoryOperation<T>(

@@ -1,5 +1,6 @@
 import {
   Constants,
+  resolveSubagents,
   HITL_MESSAGE_FILTER_FIELDS,
   MAX_SUBAGENT_GRAPH_NODES,
   STORED_MESSAGE_FILTER_FIELDS,
@@ -8,7 +9,10 @@ import {
 } from 'librechat-data-provider';
 import type { Agent, FiltersConfig, UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
-import type { StoredMessageContentInput } from '~/protection/adapters/submissions';
+import type {
+  FileContentInput,
+  StoredMessageContentInput,
+} from '~/protection/adapters/submissions';
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { ExternalChatMessage } from '~/protection/adapters/messages';
 import {
@@ -18,9 +22,10 @@ import {
   type CanonicalFileInspectionFile,
 } from '~/protection/files';
 import { ContentTraversalLimitError } from '~/protection/adapters/nested';
+import { createEdgeCollector, resolveReachableGraph } from '../edges';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { collectReachableAgents } from '../traversal';
-import { getEdgeParticipants } from '../edges';
 
 type ResumeMessage = StoredMessageContentInput & {
   id?: string;
@@ -60,7 +65,7 @@ interface ResumeAgentSnapshotInput {
   primaryAgent: Agent;
   additionalRoots?: readonly Agent[];
   primaryModelParameters?: Readonly<Record<string, unknown>>;
-  subagentsEnabled: boolean;
+  capabilities: readonly string[];
   getAgent: (filter: { id: string }) => Promise<Agent | null>;
   canAccessAgent?: (agent: Agent) => Promise<boolean>;
   appConfig?: Pick<AppConfig, 'concurrency'>;
@@ -96,53 +101,77 @@ export interface ResumeContentInspection {
   originalStoredMessages: ResumeMessage[];
   hydratedFiles: ResumeFile[];
   hydratedFilters?: FiltersConfig;
+  historyLoaded: boolean;
+}
+
+function getDynamicToolContext(agent?: DynamicToolContextAgent | null): string {
+  const map = agent?.dynamicToolContextMap;
+  if (map == null) return '';
+  const parts: string[] = [];
+  for (const key of Object.keys(map)) {
+    if (key === AGENT_TEMPORAL_INSTRUCTIONS_KEY) continue;
+    const value = map[key];
+    if (typeof value === 'string' && value !== '') parts.push(value);
+  }
+  return parts.join('\n').trim();
 }
 
 export function getDynamicToolContexts(agents: readonly DynamicToolContextAgent[]): string[] {
   const contexts: string[] = [];
   for (const agent of agents) {
-    const context = Object.values(agent.dynamicToolContextMap ?? {})
-      .filter((value): value is string => typeof value === 'string' && value !== '')
-      .join('\n')
-      .trim();
-    if (context) {
-      contexts.push(context);
-    }
+    const context = getDynamicToolContext(agent);
+    if (context !== '') contexts.push(context);
   }
   return contexts;
 }
 
+const attachmentKeys = ['attachments', 'requestAttachments', 'agentContextAttachments'] as const;
+type AgentFiles = DynamicToolContextAgent &
+  Partial<
+    Record<(typeof attachmentKeys)[number], readonly (FileContentInput | null | undefined)[]>
+  >;
+
+/** File-derived content exposed by the API routes, in agent order. */
+export function collectModelBoundAgentFiles(
+  agents: readonly (AgentFiles | null | undefined)[],
+): FileContentInput[] {
+  const files: FileContentInput[] = [];
+  const seen = new Set<FileContentInput>();
+  for (const agent of agents) {
+    if (agent == null) continue;
+    for (const key of attachmentKeys) {
+      for (const file of agent[key] ?? []) {
+        if (file == null || seen.has(file)) continue;
+        seen.add(file);
+        files.push(file);
+      }
+    }
+    const content = getDynamicToolContext(agent);
+    if (content !== '') files.push({ content });
+  }
+  return files;
+}
+
 function getReferencedAgentIds(
   agent: Agent,
-  subagentsEnabled: boolean,
-  includeLegacyChain: boolean,
-): string[] {
-  const ids = new Set<string>();
-  const add = (id: unknown) => {
-    if (typeof id === 'string' && id && id !== agent.id) {
-      ids.add(id);
-    }
+  capabilities: readonly string[],
+): Array<{ id: string; terminal: boolean; required: boolean }> {
+  const references = new Map<string, { id: string; terminal: boolean; required: boolean }>();
+  const add = (id: string, terminal = false, required = false) => {
+    if (!id || id === agent.id) return;
+    const existing = references.get(id);
+    references.set(id, {
+      id,
+      terminal: terminal && existing?.terminal !== false,
+      required: required || existing?.required === true,
+    });
   };
-
-  for (const edge of agent.edges ?? []) {
-    for (const id of getEdgeParticipants(edge)) {
-      add(id);
-    }
+  const subagents = resolveSubagents(agent.subagents, capabilities);
+  for (const id of subagents?.agent_ids ?? []) add(id);
+  for (const graph of subagents?.graphs ?? []) {
+    for (const id of graph.agent_ids) add(id, true, true);
   }
-  if (includeLegacyChain) {
-    for (const id of agent.agent_ids ?? []) {
-      add(id);
-    }
-  }
-  if (subagentsEnabled && agent.subagents?.enabled === true) {
-    for (const id of agent.subagents.agent_ids ?? []) {
-      add(id);
-    }
-    for (const graph of agent.subagents.graphs ?? []) {
-      for (const id of graph.agent_ids) add(id);
-    }
-  }
-  return [...ids];
+  return [...references.values()];
 }
 
 /**
@@ -154,7 +183,7 @@ export async function getResumeAgentSnapshot({
   primaryAgent,
   additionalRoots = [],
   primaryModelParameters,
-  subagentsEnabled,
+  capabilities,
   getAgent,
   canAccessAgent,
   appConfig,
@@ -168,7 +197,7 @@ export async function getResumeAgentSnapshot({
     subagentAgentConfigs: [],
   };
   const resumeLoadConcurrency = getLookupConcurrency(appConfig, 'resumeAgentLoads');
-  const roots: ResumeSnapshotAgent[] = [primary];
+  let roots: ResumeSnapshotAgent[] = [primary];
   const byId = new Map<string, ResumeSnapshotAgent>([[primary.id, primary]]);
 
   for (const root of additionalRoots) {
@@ -180,54 +209,108 @@ export async function getResumeAgentSnapshot({
     roots.push(snapshot);
   }
 
-  for (let rootIndex = 0; rootIndex < roots.length; rootIndex++) {
-    const pending: Array<{ agent: ResumeSnapshotAgent; includeLegacyChain: boolean }> = [
-      { agent: roots[rootIndex], includeLegacyChain: rootIndex === 0 },
-    ];
-    for (let index = 0; index < pending.length; index++) {
-      const { agent, includeLegacyChain } = pending[index];
-      const children: ResumeSnapshotAgent[] = [];
-      const referencedIds = getReferencedAgentIds(agent, subagentsEnabled, includeLegacyChain);
-      /** Fetch one small chunk of unseen references together, then fold it in reference
-       *  order, so the node limit and de-duplication match a serial walk, a failed lookup
-       *  rejects at once, and an over-budget graph stops fetching after at most one chunk. */
-      for (let start = 0; start < referencedIds.length; start += resumeLoadConcurrency) {
-        const chunk = referencedIds.slice(start, start + resumeLoadConcurrency);
-        const unseenIds = [...new Set(chunk)].filter((id) => !byId.has(id));
-        const fetched = new Map<string, Agent | null>();
-        await Promise.all(
-          unseenIds.map(async (id) => {
-            let loaded: Agent | null;
-            try {
-              loaded = await getAgent({ id });
-            } catch {
-              throw new ContentTraversalLimitError();
-            }
-            if (loaded && canAccessAgent && !(await canAccessAgent(loaded))) {
-              loaded = null;
-            }
-            fetched.set(id, loaded);
-          }),
-        );
-        for (const id of chunk) {
-          let child = byId.get(id);
-          if (!child) {
-            const loaded = fetched.get(id);
-            if (!loaded) {
-              continue;
-            }
-            if (byId.size >= MAX_SUBAGENT_GRAPH_NODES) {
-              throw new ContentTraversalLimitError();
-            }
-            child = { ...loaded, subagentAgentConfigs: [] };
-            byId.set(id, child);
-            pending.push({ agent: child, includeLegacyChain: false });
-          }
-          children.push(child);
-        }
-      }
-      agent.subagentAgentConfigs = children;
+  const unavailable = new Set<string>();
+  const read = async (id: string): Promise<ResumeSnapshotAgent | null> => {
+    const existing = byId.get(id);
+    if (existing) return existing;
+    if (unavailable.has(id)) return null;
+    let loaded: Agent | null;
+    try {
+      loaded = await getAgent({ id });
+      if (loaded && canAccessAgent && !(await canAccessAgent(loaded))) loaded = null;
+    } catch {
+      throw new ContentTraversalLimitError();
     }
+    if (!loaded) {
+      unavailable.add(id);
+      return null;
+    }
+    const snapshot: ResumeSnapshotAgent = { ...loaded, subagentAgentConfigs: [] };
+    byId.set(id, snapshot);
+    return snapshot;
+  };
+  const readRoots = async (ids: readonly string[]): Promise<Array<ResumeSnapshotAgent | null>> => {
+    const loaded: Array<ResumeSnapshotAgent | null> = [];
+    for (let start = 0; start < ids.length; start += resumeLoadConcurrency) {
+      loaded.push(
+        ...(await Promise.all(ids.slice(start, start + resumeLoadConcurrency).map(read))),
+      );
+    }
+    return loaded;
+  };
+
+  const rootSeeds = new Set([...byId.keys(), ...(primary.agent_ids ?? [])]);
+  const { agentsToProcess, collectEdges, edgeMap } = createEdgeCollector(
+    (id) => byId.has(id),
+    unavailable,
+  );
+  for (const root of roots) collectEdges(root.edges);
+  /** Handoff roots and isolated members have separate bounded owner-scoped read budgets. */
+  let rootReads = 0;
+  while (agentsToProcess.size > 0) {
+    const batch = [...agentsToProcess];
+    agentsToProcess.clear();
+    if (rootReads + batch.length > MAX_SUBAGENT_GRAPH_NODES) throw new ContentTraversalLimitError();
+    rootReads += batch.length;
+    const loaded = await readRoots(batch);
+    for (const root of loaded) {
+      if (!root) continue;
+      roots.push(root);
+      collectEdges(root.edges);
+    }
+  }
+  const legacyIds = [...new Set(primary.agent_ids ?? [])].filter(
+    (id) => id && !byId.has(id) && !unavailable.has(id),
+  );
+  if (rootReads + legacyIds.length > MAX_SUBAGENT_GRAPH_NODES)
+    throw new ContentTraversalLimitError();
+  for (const root of await readRoots(legacyIds)) {
+    if (root) roots.push(root);
+  }
+  const { reachable } = resolveReachableGraph(
+    rootSeeds,
+    byId.keys(),
+    [...edgeMap.values()],
+    unavailable,
+  );
+  roots = roots.filter((root) => reachable.has(root.id));
+  const rootIds = new Set(roots.map((root) => root.id));
+
+  const pending = [...roots];
+  const expanded = new Set<string>();
+  const members = new Set<string>();
+  for (let index = 0; index < pending.length; index++) {
+    const agent = pending[index];
+    if (expanded.has(agent.id)) continue;
+    expanded.add(agent.id);
+    const references = getReferencedAgentIds(agent, capabilities);
+    // Saved configurations already cap unique targets, independently of successful admissions.
+    if (references.length > MAX_SUBAGENT_GRAPH_NODES) throw new ContentTraversalLimitError();
+    const connected: ResumeSnapshotAgent[] = [];
+    // Fold each bounded chunk before fetching more, and reject failures without awaiting siblings.
+    for (let start = 0; start < references.length; start += resumeLoadConcurrency) {
+      const chunk = references.slice(start, start + resumeLoadConcurrency);
+      const children = await Promise.all(
+        chunk.map(async ({ id, required }) => {
+          const child = await read(id);
+          if (!child && required) throw new ContentTraversalLimitError();
+          return child;
+        }),
+      );
+      for (let childIndex = 0; childIndex < chunk.length; childIndex++) {
+        const { id, terminal } = chunk[childIndex];
+        const child = children[childIndex];
+        if (!child) continue;
+        const countsAsMember = !rootIds.has(id) || (!terminal && id !== primary.id);
+        if (countsAsMember && !members.has(id)) {
+          if (members.size >= MAX_SUBAGENT_GRAPH_NODES) throw new ContentTraversalLimitError();
+          members.add(id);
+        }
+        if (!terminal && !expanded.has(id)) pending.push(child);
+        connected.push(child);
+      }
+    }
+    agent.subagentAgentConfigs = connected;
   }
 
   return collectReachableAgents(roots);
@@ -299,13 +382,13 @@ async function getResumeStoredBranch({
   | 'supplementalMessages'
   | 'isTemporary'
   | 'getMessages'
->): Promise<ResumeMessage[]> {
+>): Promise<{ storedMessages: ResumeMessage[]; historyLoaded: boolean }> {
   if (!hasResumeHistoryPolicy(appConfig)) {
-    return supplementalMessages;
+    return { storedMessages: supplementalMessages, historyLoaded: false };
   }
   if (!user?.id) {
     if (isTemporary) {
-      return supplementalMessages;
+      return { storedMessages: supplementalMessages, historyLoaded: false };
     }
     throw new ContentTraversalLimitError();
   }
@@ -374,13 +457,13 @@ async function getResumeStoredBranch({
     branch.push(message);
     branchIds.add(messageId);
   }
-  return branch;
+  return { storedMessages: branch, historyLoaded: true };
 }
 
 async function getResumeFileInspection(
   input: ResumeContentInspectionInput,
   storedMessages: ResumeMessage[],
-): Promise<ResumeContentInspection> {
+): Promise<Omit<ResumeContentInspection, 'historyLoaded'>> {
   const filters = input.appConfig?.filters;
   if (!hasActiveFilePolicy(filters)) {
     return {
@@ -424,6 +507,9 @@ async function getResumeFileInspection(
 export async function getResumeContentInspection(
   input: ResumeContentInspectionInput,
 ): Promise<ResumeContentInspection> {
-  const storedMessages = await getResumeStoredBranch(input);
-  return getResumeFileInspection(input, storedMessages);
+  const { storedMessages, historyLoaded } = await getResumeStoredBranch(input);
+  return {
+    ...(await getResumeFileInspection(input, storedMessages)),
+    historyLoaded,
+  };
 }

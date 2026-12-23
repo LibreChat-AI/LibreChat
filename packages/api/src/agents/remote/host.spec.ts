@@ -57,9 +57,140 @@ describe('executeAgentRun', () => {
       }),
     ).resolves.toBe('done');
 
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-1' }));
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: 'run-1' }),
+      expect.objectContaining({ admitBalance: expect.any(Function) }),
+    );
     expect(manager.completeJob).toHaveBeenCalledWith('run-1', undefined, 10);
     expect(manager.markProviderExecutionDrained).toHaveBeenCalledWith('run-1', 10, 'provider-1');
+  });
+
+  it('holds a balance admission until the run has settled, then releases it', async () => {
+    const order: string[] = [];
+    const release = jest.fn(async () => {
+      order.push('release');
+    });
+    const admit = jest.fn(async () => ({ reservationId: 'hold', release }));
+    manager.completeJob.mockImplementation(async () => {
+      order.push('settle');
+      return true;
+    });
+    const admission = {
+      user: 'user-1',
+      agent: { model: 'gpt-4o-mini' },
+      prompt: 'hello',
+    };
+
+    await executeAgentRun({
+      envelope: createEnvelope(),
+      runId: 'run-1',
+      conversationId: 'conversation-1',
+      isPrincipalActive: async () => true,
+      balance: { admit },
+      execute: async (_execution, scope) => {
+        await scope.admitBalance(admission);
+        order.push('execute');
+        return 'done';
+      },
+    });
+
+    expect(admit).toHaveBeenCalledWith(admission);
+    expect(order).toEqual(['execute', 'settle', 'release']);
+  });
+
+  it('settles a run whose balance admission is refused, holding nothing', async () => {
+    const refusal = new Error('insufficient');
+    const handleExecutionError = jest.fn(async () => 'refused');
+
+    await expect(
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        balance: { admit: async () => Promise.reject(refusal) },
+        execute: async (_execution, scope) => {
+          await scope.admitBalance({ user: 'user-1', agent: {}, prompt: '' });
+          return 'done';
+        },
+        handleExecutionError,
+      }),
+    ).resolves.toBe('refused');
+    expect(handleExecutionError).toHaveBeenCalledWith(refusal, expect.any(AbortSignal));
+    expect(manager.completeJob).toHaveBeenCalledWith('run-1', 'Remote agent execution failed', 10);
+  });
+
+  it.each([
+    ['goes through', async () => 'done'],
+    ['fails before it asks for admission', async () => Promise.reject(new Error('no tools'))],
+  ])('takes over what its decision holds, and releases it when the run %s', async (_case, end) => {
+    const release = jest.fn(async () => undefined);
+    const admit = jest.fn(async () => undefined);
+    const result = executeAgentRun<string>({
+      envelope: createEnvelope(),
+      runId: 'run-1',
+      conversationId: 'conversation-1',
+      isPrincipalActive: async () => true,
+      balance: { admit, takeDecision: async () => ({ release }) },
+      execute: async (_execution, scope) => {
+        expect(release).not.toHaveBeenCalled();
+        const ended = await end();
+        await scope.admitBalance({ user: 'user-1', agent: {}, prompt: '' });
+        return ended;
+      },
+      handleExecutionError: async () => 'failed',
+    });
+
+    await expect(result).resolves.toMatch(/done|failed/);
+    expect(admit).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves what a decision holds to the delivery that started the provider', async () => {
+    const takeDecision = jest.fn(async () => undefined);
+    manager.beginProviderExecution.mockResolvedValueOnce(false);
+
+    await expect(
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        balance: { admit: jest.fn(), takeDecision },
+        execute: async () => 'done',
+      }),
+    ).rejects.toThrow();
+
+    expect(takeDecision).not.toHaveBeenCalled();
+  });
+
+  it('asks for admission itself when nothing was held for it', async () => {
+    const admit = jest.fn(async () => undefined);
+    await executeAgentRun({
+      envelope: createEnvelope(),
+      runId: 'run-1',
+      conversationId: 'conversation-1',
+      isPrincipalActive: async () => true,
+      balance: { admit, takeDecision: async () => undefined },
+      execute: async (_execution, scope) =>
+        scope.admitBalance({ user: 'user-1', agent: {}, prompt: '' }),
+    });
+    expect(admit).toHaveBeenCalledTimes(1);
+  });
+
+  it('admits nothing for a run given no balance', async () => {
+    await expect(
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        execute: async (_execution, scope) => {
+          await scope.admitBalance({ user: 'user-1', agent: {}, prompt: '' });
+          return 'done';
+        },
+      }),
+    ).resolves.toBe('done');
   });
 
   it('aborts the enrolled run when the transport closes', async () => {
@@ -209,6 +340,56 @@ describe('executeAgentRun', () => {
       },
     });
     expect(order).toEqual(['journal', 'provider', 'execute', 'drain', 'publish']);
+  });
+
+  describe('release', () => {
+    const failure = new Error('failed');
+    const fail = async () => {
+      throw failure;
+    };
+
+    it.each([
+      ['finishes', {}],
+      ['fails', { execute: fail }],
+      ['cannot be published', { onEnrolled: fail }],
+      ['cannot be settled', { afterSettle: fail }],
+    ])('runs once, after settlement, when the run %s', async (_outcome, overrides) => {
+      const release = jest.fn(async () => undefined);
+      const run = executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        execute: async () => undefined,
+        release,
+        ...overrides,
+      });
+
+      await run.catch((error) => expect(error).toBe(failure));
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release.mock.invocationCallOrder[0]).toBeGreaterThan(
+        manager.completeJob.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('runs once for a run that another server started first', async () => {
+      manager.beginProviderExecution.mockResolvedValue(false);
+      const release = jest.fn(async () => undefined);
+
+      await expect(
+        executeAgentRun({
+          envelope: createEnvelope(),
+          runId: 'run-1',
+          conversationId: 'conversation-1',
+          isPrincipalActive: async () => true,
+          execute: async () => undefined,
+          release,
+        }),
+      ).rejects.toMatchObject({ code: 'RUN_REPLACED' });
+
+      expect(release).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('does not start provider work if durable enrollment publication fails', async () => {

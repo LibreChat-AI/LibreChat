@@ -1,10 +1,10 @@
-# v0.8.9-rc1
+# v0.8.9
 
 # Base node image
-FROM docker.io/library/node:24.22.3-alpine AS node
+FROM docker.io/library/node:24.24.0-alpine AS node
 
 RUN apk upgrade --no-cache
-RUN apk add --no-cache bash jemalloc
+RUN apk add --no-cache bash jemalloc fontconfig font-dejavu
 RUN apk add --no-cache python3 py3-pip uv
 
 # Set environment variable to use jemalloc

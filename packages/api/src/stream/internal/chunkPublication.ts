@@ -1,4 +1,4 @@
-import type { IEventTransport } from '../interfaces/IJobStore';
+import type { ChunkFrontier, IEventTransport } from '../interfaces/IJobStore';
 
 /**
  * Internal publication result used to fence same-replica replay against Redis Pub/Sub.
@@ -17,6 +17,68 @@ export type ChunkPublicationReceipt = number | false | void;
  */
 export interface ChunkPublicationOptions {
   coalesce?: boolean;
+}
+
+/**
+ * Who emitted a chunk and where it sits in that emitter's order: a manager's id and its
+ * emission count. A resuming subscriber compares it with the count its snapshot reaches for that
+ * emitter, so it can tell a delta the snapshot already holds from a later one.
+ */
+export type ChunkEmission = readonly [emitter: string, ordinal: number];
+
+/**
+ * Beside the event rather than inside it: the event is the client's payload, and the
+ * publication call shapes are part of the transport contract.
+ */
+const chunkEmissions = new WeakMap<object, ChunkEmission>();
+
+export function stampChunkEmission(event: unknown, emission: ChunkEmission): void {
+  if (event != null && typeof event === 'object') {
+    chunkEmissions.set(event, emission);
+  }
+}
+
+export function readChunkEmission(event: unknown): ChunkEmission | undefined {
+  return event != null && typeof event === 'object' ? chunkEmissions.get(event) : undefined;
+}
+
+/** A stamp read off the wire, where an older or foreign publisher may have sent anything. */
+export function parseChunkEmission(value: unknown): ChunkEmission | undefined {
+  if (
+    Array.isArray(value) &&
+    value.length === 2 &&
+    typeof value[0] === 'string' &&
+    Number.isSafeInteger(value[1])
+  ) {
+    return [value[0], value[1]];
+  }
+  return undefined;
+}
+
+/** Serializes a durable log entry with its stamp beside `event` and `data`, where replay ignores it. */
+export function encodeLoggedChunk(chunk: unknown): string {
+  const emission = readChunkEmission(chunk);
+  return JSON.stringify(
+    emission == null || typeof chunk !== 'object' ? chunk : { ...chunk, emission },
+  );
+}
+
+/** How far a replayed chunk log reaches per emitter; undefined when no entry is stamped. */
+export function readChunkFrontier(chunks: readonly unknown[]): ChunkFrontier | undefined {
+  let frontier: Map<string, number> | undefined;
+  for (const chunk of chunks) {
+    if (chunk == null || typeof chunk !== 'object' || !('emission' in chunk)) {
+      continue;
+    }
+    const emission = parseChunkEmission(chunk.emission);
+    if (emission == null) {
+      continue;
+    }
+    const [emitter, ordinal] = emission;
+    frontier ??= new Map();
+    frontier.set(emitter, Math.max(frontier.get(emitter) ?? 0, ordinal));
+  }
+  return frontier;
 }
 
 type ChunkPublicationCapability = (

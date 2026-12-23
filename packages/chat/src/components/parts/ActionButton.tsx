@@ -6,6 +6,8 @@ import type { IconInput } from '@librechat/client';
 interface ActionButtonProps {
   icon: IconInput;
   isActive: boolean;
+  /** Makes the button a toggle that holds this state. */
+  pressed?: boolean;
   label: string;
   activeLabel: string;
   iconOnly?: boolean;
@@ -25,6 +27,7 @@ const ActionButton: React.ForwardRefExoticComponent<
     {
       icon,
       isActive,
+      pressed,
       label,
       activeLabel,
       iconOnly = false,
@@ -47,9 +50,11 @@ const ActionButton: React.ForwardRefExoticComponent<
         disabled={disabled}
         tabIndex={tabIndex}
         aria-label={currentLabel}
+        aria-pressed={pressed}
         className={cn(
-          'text-text-secondary inline-flex items-center justify-center transition-all duration-200 ease-out select-none',
+          'text-text-secondary duration-theme-fast inline-flex items-center justify-center transition-colors ease-out select-none motion-reduce:transition-none',
           'hover:bg-surface-hover hover:text-text-primary',
+          'aria-pressed:bg-surface-hover aria-pressed:text-text-primary',
           'disabled:pointer-events-none',
           disabledInkClasses,
           'focus-visible:outline-focus-subtle focus-visible:outline focus-visible:outline-2',
@@ -71,7 +76,7 @@ const ActionButton: React.ForwardRefExoticComponent<
           <span className="relative overflow-hidden">
             <span
               className={cn(
-                'block transition-all duration-300 ease-out',
+                'duration-theme-normal transition-slide block ease-out motion-reduce:transition-none',
                 isActive ? '-translate-y-full opacity-0' : 'translate-y-0 opacity-100',
               )}
             >
@@ -79,7 +84,7 @@ const ActionButton: React.ForwardRefExoticComponent<
             </span>
             <span
               className={cn(
-                'absolute inset-0 transition-all duration-300 ease-out',
+                'duration-theme-normal transition-slide absolute inset-0 ease-out motion-reduce:transition-none',
                 isActive ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0',
               )}
             >

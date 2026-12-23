@@ -1,10 +1,14 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, getKeyId, tenantStorage } from '@librechat/data-schemas';
 import {
+  Providers,
   ContentTypes,
+  FetchTokenConfig,
+  normalizeEndpointName,
   inputTokensIncludesCache,
   reconcileContextUsageFromEvent,
 } from 'librechat-data-provider';
 import type {
+  TEndpoint,
   TCustomConfig,
   TResponseUsage,
   TTokenUsageEvent,
@@ -13,6 +17,7 @@ import type {
   TMessageContentParts,
 } from 'librechat-data-provider';
 import type { SubagentUsageEvent as AgentsSubagentUsageEvent } from '@librechat/agents';
+import type { AppConfig } from '@librechat/data-schemas';
 import type {
   StructuredTokenUsage,
   BulkWriteDeps,
@@ -21,17 +26,26 @@ import type {
   TokenUsage,
   PricingFns,
 } from './transactions';
+import type { CollectedMetadataEntry } from './activityLabels/host';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { EndpointTokenConfig } from '~/types/tokens';
+import {
+  getTokenConfigKey,
+  toBillingTokenConfig,
+  toFreeTokenConfig,
+} from '~/endpoints/custom/initialize';
 import {
   prepareStructuredTokenSpend,
   bulkWriteTransactions,
   prepareTokenSpend,
 } from './transactions';
 import { collectDetachedSubagentUsage } from './subagentTaskContext';
+import { mapCollectedMetadataToUsage } from './activityLabels/host';
 import Tokenizer, { type EncodingName } from '~/utils/tokenizer';
+import { getProviderConfig } from '~/endpoints/config/providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { countRetainedToolTokens } from './client';
+import { getWithheldCredential } from './withheld';
 
 type SpendTokensFn = (txData: TxMetadata, tokenUsage: TokenUsage) => Promise<unknown>;
 type SpendStructuredTokensFn = (
@@ -73,6 +87,11 @@ interface RawProviderUsage {
   input_tokens_details?: {
     cache_write_tokens_details?: { ttl_12h_tokens?: unknown } | null;
   } | null;
+  /** OpenAI Chat Completions and compatible endpoints */
+  prompt_tokens_details?: { cache_write_tokens?: unknown; cached_tokens?: unknown } | null;
+  total_tokens?: unknown;
+  /** DeepSeek, and hosts that relay only its own count of prompt tokens served from the cache */
+  prompt_cache_hit_tokens?: unknown;
   /** Bedrock Converse */
   cacheDetails?: ReadonlyArray<{ ttl?: string; inputTokens?: unknown } | null> | null;
 }
@@ -80,6 +99,8 @@ interface RawProviderUsage {
 interface ModelEndOutput {
   usage_metadata?: UsageMetadata;
   response_metadata?: {
+    model_provider?: string;
+    initial_prompt_token_count?: number;
     usage?: RawProviderUsage | null;
     /** Bedrock's streamed `metadata` event */
     metadata?: { usage?: RawProviderUsage | null } | null;
@@ -103,6 +124,75 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
   return total;
 }
 
+/** Initial prompt size for context tracking after a multi-segment response.
+ * Aggregate usage remains untouched for billing and output reconciliation. */
+export function getModelEndContextInputTokens(output?: ModelEndOutput | null): number | undefined {
+  const input = output?.response_metadata?.initial_prompt_token_count;
+  if (typeof input !== 'number' || !Number.isFinite(input)) {
+    return undefined;
+  }
+  const normalized = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(input));
+  return normalized > 0 ? normalized : undefined;
+}
+
+export interface ModelEndUsageEvent extends Omit<TTokenUsageEvent, 'usage_type'> {
+  usage_type?: UsageMetadata['usage_type'];
+  agentId?: string;
+}
+
+/**
+ * Builds the per-call usage payload emitted on `on_chat_model_end`. Normalizes
+ * Anthropic/Bedrock top-level and OpenAI GPT-5.6 `cache_write_tokens` fields
+ * into `input_token_details` so emitted and persisted cost matches billing,
+ * and attaches `context_input_tokens` from `initial_prompt_token_count` for
+ * continued responses without altering aggregate counts.
+ */
+export function buildModelEndUsageEvent({
+  usage,
+  output,
+  runId,
+  seq,
+}: {
+  usage: UsageMetadata;
+  output?: ModelEndOutput | null;
+  runId?: string;
+  seq: number;
+}): ModelEndUsageEvent {
+  const cache_creation =
+    usage.input_token_details?.cache_creation ??
+    usage.input_token_details?.cache_write_tokens ??
+    usage.cache_creation_input_tokens ??
+    usage.cache_write_tokens;
+  const cache_read = usage.input_token_details?.cache_read ?? usage.cache_read_input_tokens;
+  const context_input_tokens = getModelEndContextInputTokens(output);
+
+  return {
+    input_tokens: usage.input_tokens,
+    output_tokens: usage.output_tokens,
+    total_tokens: usage.total_tokens,
+    ...(context_input_tokens != null && { context_input_tokens }),
+    input_token_details:
+      cache_creation != null || cache_read != null
+        ? {
+            cache_creation,
+            cache_creation_1h: usage.input_token_details?.cache_creation_1h,
+            cache_creation_12h: usage.input_token_details?.cache_creation_12h,
+            cache_read,
+          }
+        : undefined,
+    model: usage.model,
+    provider: usage.provider,
+    usage_type: usage.usage_type,
+    /** Producing agent for per-endpoint pricing; consumed by the emit
+     *  cost resolver and not included in the emitted/persisted payload. */
+    agentId: usage.agentId,
+    runId,
+    /** Per-run sequence so identical payloads from distinct calls
+     *  stay distinguishable during resume dedupe */
+    seq,
+  };
+}
+
 /**
  * Usage of one finished model call. Providers split cache writes by TTL only in
  * their raw usage (Anthropic's `cache_creation.ephemeral_1h_input_tokens`, Bedrock's
@@ -110,6 +200,15 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
  * of `usage_metadata`. OpenAI Responses keeps its 12-hour share in
  * `input_tokens_details.cache_write_tokens_details.ttl_12h_tokens`. These shares
  * are subsets of aggregate writes, not additional tokens.
+ *
+ * Chat Completions streams normalized by `@langchain/openai` before 1.5.9 lose
+ * `prompt_tokens_details.cache_write_tokens` the same way, so when the SDK
+ * reported no writes the aggregate is read back from the raw usage. DeepSeek hosts
+ * that send only `prompt_cache_hit_tokens` lose their reads the same way, and
+ * the miss share is what remains of `input_tokens`. xAI streams raw usage on its
+ * finish chunk, which the SDK merges into `usage_metadata` a second time: reads are
+ * recovered from `prompt_tokens_details.cached_tokens` when absent, and the doubled
+ * `total_tokens` is reset to the provider's own total.
  */
 export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata | undefined {
   const usage = output?.usage_metadata;
@@ -122,18 +221,70 @@ export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata 
   const twelveHour = Number(
     metadata?.usage?.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens,
   );
-  if (!(oneHour > 0) && !(twelveHour > 0)) {
+  const reported = getCacheCreationTokens(usage);
+  const raw = Number(metadata?.usage?.prompt_tokens_details?.cache_write_tokens);
+  const recovered = reported === 0 && raw > 0 ? raw : 0;
+  const hits = metadata?.usage?.prompt_cache_hit_tokens;
+  const cached = metadata?.usage?.prompt_tokens_details?.cached_tokens;
+  const rawReads = isCount(hits) ? hits : cached;
+  const reads =
+    usage.input_token_details?.cache_read == null && isCount(rawReads)
+      ? Number(rawReads)
+      : undefined;
+  const rawTotal = metadata?.usage?.total_tokens;
+  const sum = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0);
+  const doubled = isCount(rawTotal) && rawTotal === sum && Number(usage.total_tokens) > sum;
+  if (!(oneHour > 0) && !(twelveHour > 0) && recovered === 0 && reads === undefined && !doubled) {
     return usage;
   }
-  const writes = getCacheCreationTokens(usage);
+  const writes = reported + recovered;
   return {
     ...usage,
+    ...(doubled && { total_tokens: sum }),
     input_token_details: {
       ...usage.input_token_details,
+      ...(reads !== undefined && { cache_read: reads }),
+      ...(recovered > 0 && { cache_creation: recovered }),
       ...(oneHour > 0 && { cache_creation_1h: Math.min(oneHour, writes) }),
       ...(twelveHour > 0 && { cache_creation_12h: Math.min(twelveHour, writes) }),
     },
   };
+}
+
+interface CollectorMessage extends ModelEndOutput {
+  response_metadata?: ModelEndOutput['response_metadata'] & CollectedMetadataEntry;
+}
+
+interface CollectorOutput {
+  generations?: ReadonlyArray<
+    ReadonlyArray<{ text?: string; message?: CollectorMessage } | undefined> | undefined
+  >;
+}
+
+/**
+ * Collects the usage of each model call a side run makes (title generation), normalized
+ * like a response's model-end usage so cache counts are kept. A provider that reports no
+ * `usage_metadata` falls back to its raw response metadata. `provider` is stamped on every
+ * entry because splitting cache from input tokens depends on it.
+ */
+export function createUsageCollector(provider?: string): {
+  collected: UsageMetadata[];
+  handleLLMEnd: (output: CollectorOutput) => void;
+} {
+  const collected: UsageMetadata[] = [];
+  const handleLLMEnd = (output: CollectorOutput): void => {
+    const generations = output.generations ?? [];
+    const message = generations[generations.length - 1]?.[0]?.message;
+    const usage =
+      getModelEndUsage(message) ??
+      (message?.response_metadata != null
+        ? mapCollectedMetadataToUsage([message.response_metadata], provider)[0]
+        : undefined);
+    if (usage != null) {
+      collected.push(provider != null ? { ...usage, provider } : usage);
+    }
+  };
+  return { collected, handleLLMEnd };
 }
 
 /**
@@ -182,6 +333,11 @@ function resolveCompletionTokens(usage: UsageMetadata): number {
   return output;
 }
 
+/** Gemini leaves `cachedContentTokenCount` out on a miss, so its usage reports zero reads by omission. */
+const OMITS_CACHE_MISS: ReadonlySet<string> = new Set([Providers.GOOGLE, Providers.VERTEXAI]);
+
+const isCount = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value);
+
 interface SplitUsage {
   /** Non-cached input portion — what gets billed at the standard input rate */
   inputOnly: number;
@@ -191,6 +347,8 @@ interface SplitUsage {
   /** Subset of `cacheCreation` written to the 12-hour cache */
   cacheCreation12h: number;
   cacheRead: number;
+  /** The provider reported cache counts, zero included; an absent field is unknown, not a miss */
+  cacheReported: boolean;
   /** Total prompt tokens including cached portion */
   totalInput: number;
   /** Output tokens for billing (includes reasoning when omitted from `output_tokens`) */
@@ -222,6 +380,19 @@ function splitUsage(usage: UsageMetadata): SplitUsage {
     Number(usage.input_token_details?.cache_read) || Number(usage.cache_read_input_tokens) || 0;
   const rawInput = Number(usage.input_tokens) || 0;
   const completion = resolveCompletionTokens(usage);
+  const details = usage.input_token_details;
+  const cacheReported =
+    cacheCreation > 0 ||
+    cacheRead > 0 ||
+    OMITS_CACHE_MISS.has(usage.provider ?? '') ||
+    [
+      details?.cache_read,
+      details?.cache_creation,
+      details?.cache_write_tokens,
+      usage.cache_read_input_tokens,
+      usage.cache_creation_input_tokens,
+      usage.cache_write_tokens,
+    ].some(isCount);
   if (inputTokensIncludesCache(usage.provider)) {
     return {
       inputOnly: Math.max(0, rawInput - cacheCreation - cacheRead),
@@ -229,6 +400,7 @@ function splitUsage(usage: UsageMetadata): SplitUsage {
       cacheCreation1h,
       cacheCreation12h,
       cacheRead,
+      cacheReported,
       totalInput: rawInput,
       completion,
     };
@@ -239,6 +411,7 @@ function splitUsage(usage: UsageMetadata): SplitUsage {
     cacheCreation1h,
     cacheCreation12h,
     cacheRead,
+    cacheReported,
     totalInput: rawInput + cacheCreation + cacheRead,
     completion,
   };
@@ -316,8 +489,15 @@ export function computeUsageCostUSD(
   pricing: PricingFns,
   endpointTokenConfig?: EndpointTokenConfig,
 ): number {
-  const { inputOnly, cacheCreation, cacheCreation1h, cacheCreation12h, cacheRead, completion } =
-    splitUsage(usage);
+  const {
+    inputOnly,
+    cacheCreation,
+    cacheCreation1h,
+    cacheCreation12h,
+    cacheRead,
+    cacheReported,
+    completion,
+  } = splitUsage(usage);
   /** user/context/conversationId only populate the transaction doc, which is
    *  discarded here — only `tokenValue` (credits) is summed */
   const txData: TxMetadata = {
@@ -327,27 +507,22 @@ export function computeUsageCostUSD(
     model: usage.model,
     endpointTokenConfig,
   };
-  const entries =
-    cacheCreation > 0 || cacheRead > 0
-      ? prepareStructuredTokenSpend(
-          txData,
-          {
-            promptTokens: {
-              input: inputOnly,
-              write: cacheCreation,
-              ...(cacheCreation1h > 0 && { write1h: cacheCreation1h }),
-              ...(cacheCreation12h > 0 && { write12h: cacheCreation12h }),
-              read: cacheRead,
-            },
-            completionTokens: completion,
+  const entries = cacheReported
+    ? prepareStructuredTokenSpend(
+        txData,
+        {
+          promptTokens: {
+            input: inputOnly,
+            write: cacheCreation,
+            ...(cacheCreation1h > 0 && { write1h: cacheCreation1h }),
+            ...(cacheCreation12h > 0 && { write12h: cacheCreation12h }),
+            read: cacheRead,
           },
-          pricing,
-        )
-      : prepareTokenSpend(
-          txData,
-          { promptTokens: inputOnly, completionTokens: completion },
-          pricing,
-        );
+          completionTokens: completion,
+        },
+        pricing,
+      )
+    : prepareTokenSpend(txData, { promptTokens: inputOnly, completionTokens: completion }, pricing);
   const credits = entries.reduce((sum, entry) => sum + Math.abs(entry.tokenValue), 0);
   return credits / 1e6;
 }
@@ -744,27 +919,316 @@ export function buildAbortedResponseMetadata(
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
+export interface AgentTokenContextLike {
+  endpoint?: string;
+  endpointTokenConfig?: EndpointTokenConfig;
+  fileEncodingAgent?: {
+    provider?: string;
+  };
+}
+
+export interface ResolvedSummarizationTokenConfig {
+  /** Normalized canonical endpoint name (matches `getProviderConfig` alias resolution). */
+  endpoint: string;
+  /** Normalized SDK provider name (`openAI`, `anthropic`, etc.) used by `run.ts` to decide client reuse. */
+  sdkProvider: string;
+  /** Whether `summarization.provider` resolved to a custom endpoint configuration. */
+  isCustom: boolean;
+  /** Whether `summarization.parameters` overrides `baseURL`, preventing client reuse on a custom agent. */
+  hasBaseURLOverride: boolean;
+  /** Resolved billing token config (`undefined` means built-in pricing). */
+  endpointTokenConfig?: EndpointTokenConfig;
+}
+
+function hasSummarizationBaseURLOverride(parameters: unknown): boolean {
+  if (parameters == null || typeof parameters !== 'object' || Array.isArray(parameters)) {
+    return false;
+  }
+  const params = parameters as Record<string, unknown>;
+  if (typeof params.baseURL === 'string' && params.baseURL.trim().length > 0) {
+    return true;
+  }
+  const config = params.configuration;
+  return (
+    config != null &&
+    typeof config === 'object' &&
+    !Array.isArray(config) &&
+    'baseURL' in (config as Record<string, unknown>)
+  );
+}
+
+function resolveCanonicalEndpoint(
+  rawEndpoint: string | null | undefined,
+  appConfig?: AppConfig,
+):
+  | { canonical: string; sdkProvider: string; customEndpointConfig?: Partial<TEndpoint> }
+  | undefined {
+  if (typeof rawEndpoint !== 'string' || rawEndpoint.trim() === '') {
+    return undefined;
+  }
+  try {
+    const { overrideProvider, customEndpointConfig } = getProviderConfig({
+      provider: rawEndpoint,
+      appConfig,
+    });
+    if (customEndpointConfig) {
+      return {
+        canonical: normalizeEndpointName(customEndpointConfig.name || rawEndpoint),
+        sdkProvider: overrideProvider,
+        customEndpointConfig,
+      };
+    }
+    return {
+      canonical: normalizeEndpointName(overrideProvider),
+      sdkProvider: overrideProvider,
+    };
+  } catch {
+    return {
+      canonical: normalizeEndpointName(rawEndpoint),
+      sdkProvider: rawEndpoint,
+    };
+  }
+}
+
+function resolveCustomBillingConfigSync(
+  customConfig: Partial<TEndpoint>,
+  cachedConfig?: EndpointTokenConfig,
+): EndpointTokenConfig | undefined {
+  const baseConfig =
+    customConfig.tokenConfig != null
+      ? toBillingTokenConfig(customConfig.tokenConfig as Record<string, Record<string, number>>)
+      : cachedConfig;
+  if (customConfig.freeOfCharge === true) {
+    return toFreeTokenConfig(baseConfig);
+  }
+  return baseConfig;
+}
+
+export interface TokenConfigStore {
+  get: (key: string) => Promise<unknown>;
+}
+
+/**
+ * Resolves the billing token config for `appConfig.summarization.provider`
+ * using the same alias resolution as execution (`getProviderConfig`) and the
+ * same scoped cache lookup (`getTokenConfigKey`) used by `initializeCustom`
+ * when the endpoint relies on fetched pricing.
+ */
+export async function resolveSummarizationEndpointTokenConfig({
+  appConfig,
+  userId,
+  tenantId,
+  tokenConfigStore,
+}: {
+  appConfig?: AppConfig;
+  userId?: string;
+  tenantId?: string | null;
+  tokenConfigStore?: TokenConfigStore;
+}): Promise<ResolvedSummarizationTokenConfig | undefined> {
+  const rawProvider = appConfig?.summarization?.provider;
+  const resolved = resolveCanonicalEndpoint(rawProvider, appConfig);
+  if (!resolved) {
+    return undefined;
+  }
+  const { canonical, sdkProvider, customEndpointConfig } = resolved;
+  const hasBaseURLOverride = hasSummarizationBaseURLOverride(appConfig?.summarization?.parameters);
+  if (!customEndpointConfig) {
+    return {
+      endpoint: canonical,
+      sdkProvider,
+      isCustom: false,
+      hasBaseURLOverride,
+      endpointTokenConfig: undefined,
+    };
+  }
+  let cachedConfig: EndpointTokenConfig | undefined;
+  const endpointName = customEndpointConfig.name || rawProvider!;
+  if (
+    customEndpointConfig.tokenConfig == null &&
+    tokenConfigStore != null &&
+    FetchTokenConfig[endpointName.toLowerCase() as keyof typeof FetchTokenConfig]
+  ) {
+    const normalizedName = normalizeEndpointName(endpointName);
+    const tokenKey = getTokenConfigKey(
+      customEndpointConfig,
+      normalizedName,
+      userId ?? '',
+      tenantId,
+    );
+    cachedConfig = ((await tokenConfigStore.get(tokenKey)) as EndpointTokenConfig) || undefined;
+    if (!cachedConfig && rawProvider != null) {
+      const aliasName = normalizeEndpointName(rawProvider);
+      if (aliasName !== normalizedName) {
+        const aliasKey = getTokenConfigKey(customEndpointConfig, aliasName, userId ?? '', tenantId);
+        cachedConfig = ((await tokenConfigStore.get(aliasKey)) as EndpointTokenConfig) || undefined;
+      }
+    }
+  }
+  return {
+    endpoint: canonical,
+    sdkProvider,
+    isCustom: true,
+    hasBaseURLOverride,
+    endpointTokenConfig: resolveCustomBillingConfigSync(customEndpointConfig, cachedConfig),
+  };
+}
+
+/**
+ * Prepares per-request token-config resolution in TypeScript so CJS controllers
+ * remain wiring-only. Resolves any cross-provider summarization endpoint pricing
+ * (including cached fetched rates) once per request and returns a synchronous
+ * resolver that reads live `byAgentId` / `agentToolContexts` entries.
+ */
+export async function createAgentTokenConfigResolver({
+  agentToolContexts,
+  byAgentId,
+  fallback,
+  appConfig,
+  primaryEndpoint,
+  userId,
+  tenantId,
+  tokenConfigStore,
+}: {
+  agentToolContexts?: Map<string, AgentTokenContextLike | undefined>;
+  byAgentId?: Map<string, EndpointTokenConfig | undefined>;
+  fallback?: EndpointTokenConfig;
+  appConfig?: AppConfig;
+  primaryEndpoint?: string | null;
+  userId?: string;
+  tenantId?: string | null;
+  tokenConfigStore?: TokenConfigStore;
+}): Promise<{
+  resolveEndpointTokenConfig: (
+    usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null,
+  ) => EndpointTokenConfig | undefined;
+}> {
+  const summarizationTokenConfig = await resolveSummarizationEndpointTokenConfig({
+    appConfig,
+    userId,
+    tenantId,
+    tokenConfigStore,
+  });
+  return {
+    resolveEndpointTokenConfig: (usage) =>
+      resolveAgentTokenConfig({
+        agentId: usage?.agentId,
+        byAgentId,
+        agentToolContexts,
+        fallback,
+        usageType: usage?.usage_type,
+        appConfig,
+        primaryEndpoint,
+        summarizationTokenConfig,
+      }),
+  };
+}
+
 /**
  * Resolves the endpoint token config for a usage item by its producing agent.
  * Multi-endpoint graphs tag each call with `agentId`; that agent's resolved
- * config is authoritative — including `undefined`, which means "no configured
+ * config is authoritative, including `undefined`, which means "no configured
  * rates, use built-in pricing" (e.g. a non-custom agent in a custom-primary
  * graph). Only an untagged or unknown agent falls back to `fallback` (the
- * primary config), so single-endpoint graphs are unchanged. `byAgentId` must
- * hold an entry for every known agent (value may be `undefined`) so `has`
+ * primary config), so single-endpoint graphs are unchanged. `byAgentId` or
+ * `agentToolContexts` holds an entry for every known agent so `has`
  * distinguishes "known, no rates" from "unknown".
+ *
+ * When `usageType === 'summarization'` and `appConfig.summarization.provider`
+ * targets a different endpoint than the producing agent, resolves that
+ * summarization provider's own token config instead of inheriting the agent's
+ * (so a `freeOfCharge: true` agent with a paid summarization provider bills
+ * summarization at the summarization provider's rates, and vice versa).
  */
 export function resolveAgentTokenConfig({
   agentId,
   byAgentId,
+  agentToolContexts,
   fallback,
+  usageType,
+  appConfig,
+  primaryEndpoint,
+  summarizationTokenConfig,
+  resolver,
+  usage,
 }: {
   agentId?: string | null;
   byAgentId?: Map<string, EndpointTokenConfig | undefined>;
+  agentToolContexts?: Map<string, AgentTokenContextLike | undefined>;
   fallback?: EndpointTokenConfig;
+  usageType?: string | null;
+  appConfig?: AppConfig;
+  primaryEndpoint?: string | null;
+  summarizationTokenConfig?: ResolvedSummarizationTokenConfig;
+  resolver?: (
+    usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null,
+  ) => EndpointTokenConfig | undefined;
+  usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null;
 }): EndpointTokenConfig | undefined {
+  if (resolver) {
+    return resolver(usage);
+  }
+  if (usageType === 'summarization') {
+    const hasBaseURLOverride =
+      summarizationTokenConfig?.hasBaseURLOverride ??
+      hasSummarizationBaseURLOverride(appConfig?.summarization?.parameters);
+    /** Any explicit `summarization.parameters.baseURL` redirects transport away
+     *  from configured custom endpoints (same- or cross-endpoint), so never
+     *  apply a custom endpoint's pricing to the redirected call. */
+    if (hasBaseURLOverride) {
+      return undefined;
+    }
+    const summarizationResolved =
+      summarizationTokenConfig != null
+        ? summarizationTokenConfig
+        : (() => {
+            const parsed = resolveCanonicalEndpoint(appConfig?.summarization?.provider, appConfig);
+            if (!parsed) {
+              return undefined;
+            }
+            return {
+              endpoint: parsed.canonical,
+              sdkProvider: parsed.sdkProvider,
+              isCustom: parsed.customEndpointConfig != null,
+              hasBaseURLOverride: false,
+              endpointTokenConfig: parsed.customEndpointConfig
+                ? resolveCustomBillingConfigSync(parsed.customEndpointConfig)
+                : undefined,
+            };
+          })();
+    if (summarizationResolved) {
+      const agentContext =
+        agentId != null && agentToolContexts?.has(agentId)
+          ? agentToolContexts.get(agentId)
+          : undefined;
+      const rawAgentEndpoint = agentContext?.endpoint ?? primaryEndpoint;
+      const agentResolved = resolveCanonicalEndpoint(rawAgentEndpoint, appConfig);
+      const agentSdkProvider =
+        agentContext?.fileEncodingAgent?.provider ?? agentResolved?.sdkProvider;
+      /** Mirrors `run.ts` (`resolveBuiltInClientOverrides`) and the SDK's
+       *  `buildSummarizationClientConfig`: when a built-in summarization
+       *  provider matches a custom agent's normalized SDK provider (e.g.
+       *  `openAI` for an OpenAI-compatible custom endpoint) without a baseURL
+       *  override, execution reuses the agent's custom client. */
+      const reusesCustomAgentClient =
+        !summarizationResolved.isCustom &&
+        agentResolved?.customEndpointConfig != null &&
+        agentSdkProvider === summarizationResolved.sdkProvider &&
+        getWithheldCredential({
+          appConfig,
+          isNamed: false,
+          endpoint: rawAgentEndpoint ?? '',
+          parameters: appConfig?.summarization?.parameters,
+        }) == null;
+      if (agentResolved?.canonical !== summarizationResolved.endpoint && !reusesCustomAgentClient) {
+        return summarizationResolved.endpointTokenConfig;
+      }
+    }
+  }
   if (agentId != null && byAgentId?.has(agentId)) {
     return byAgentId.get(agentId);
+  }
+  if (agentId != null && agentToolContexts?.has(agentId)) {
+    return agentToolContexts.get(agentId)?.endpointTokenConfig;
   }
   return fallback;
 }
@@ -1005,8 +1469,15 @@ export async function recordCollectedUsage(
         continue;
       }
 
-      const { inputOnly, cacheCreation, cacheCreation1h, cacheCreation12h, cacheRead, completion } =
-        splitUsage(usage);
+      const {
+        inputOnly,
+        cacheCreation,
+        cacheCreation1h,
+        cacheCreation12h,
+        cacheRead,
+        cacheReported,
+        completion,
+      } = splitUsage(usage);
 
       if (options?.excludeFromOutputTotal !== true) {
         total_output_tokens += completion;
@@ -1029,35 +1500,34 @@ export async function recordCollectedUsage(
       };
 
       if (useBulk) {
-        const entries =
-          cacheCreation > 0 || cacheRead > 0
-            ? prepareStructuredTokenSpend(
-                txMetadata,
-                {
-                  promptTokens: {
-                    input: inputOnly,
-                    write: cacheCreation,
-                    ...(cacheCreation1h > 0 && { write1h: cacheCreation1h }),
-                    ...(cacheCreation12h > 0 && { write12h: cacheCreation12h }),
-                    read: cacheRead,
-                  },
-                  completionTokens: completion,
+        const entries = cacheReported
+          ? prepareStructuredTokenSpend(
+              txMetadata,
+              {
+                promptTokens: {
+                  input: inputOnly,
+                  write: cacheCreation,
+                  ...(cacheCreation1h > 0 && { write1h: cacheCreation1h }),
+                  ...(cacheCreation12h > 0 && { write12h: cacheCreation12h }),
+                  read: cacheRead,
                 },
-                pricing,
-              )
-            : prepareTokenSpend(
-                txMetadata,
-                {
-                  promptTokens: inputOnly,
-                  completionTokens: completion,
-                },
-                pricing,
-              );
+                completionTokens: completion,
+              },
+              pricing,
+            )
+          : prepareTokenSpend(
+              txMetadata,
+              {
+                promptTokens: inputOnly,
+                completionTokens: completion,
+              },
+              pricing,
+            );
         docs.push(...entries);
         continue;
       }
 
-      if (cacheCreation > 0 || cacheRead > 0) {
+      if (cacheReported) {
         deps
           .spendStructuredTokens(txMetadata, {
             promptTokens: {
@@ -1134,28 +1604,37 @@ export function createDetachedSubagentUsageRecorder(
         ? undefined
         : new Map(params.endpointTokenConfigByAgentId),
   };
+  /** The API key the run acts for. A detached child bills after the run's request ended, from
+   * a context that carries only its owner, so its spend is attributed to the key here. */
+  const keyId = getKeyId();
+  const attributed = <T>(write: () => Promise<T>): Promise<T> =>
+    keyId == null || getKeyId() === keyId
+      ? write()
+      : tenantStorage.run({ ...tenantStorage.getStore(), keyId }, write);
   return async (usage) => {
     try {
       if (deps.isPrincipalActive != null && !(await deps.isPrincipalActive(billing.user))) {
         return;
       }
-      await recordCollectedUsage(deps, {
-        user: billing.user,
-        conversationId: billing.conversationId,
-        collectedUsage: [usage],
-        model: billing.model,
-        context: 'subagent',
-        messageId: billing.messageId,
-        balance: billing.balance,
-        transactions: billing.transactions,
-        endpointTokenConfig: billing.endpointTokenConfig,
-        resolveEndpointTokenConfig: (entry) =>
-          resolveAgentTokenConfig({
-            agentId: entry.agentId,
-            byAgentId: billing.endpointTokenConfigByAgentId,
-            fallback: billing.endpointTokenConfig,
-          }),
-      });
+      await attributed(() =>
+        recordCollectedUsage(deps, {
+          user: billing.user,
+          conversationId: billing.conversationId,
+          collectedUsage: [usage],
+          model: billing.model,
+          context: 'subagent',
+          messageId: billing.messageId,
+          balance: billing.balance,
+          transactions: billing.transactions,
+          endpointTokenConfig: billing.endpointTokenConfig,
+          resolveEndpointTokenConfig: (entry) =>
+            resolveAgentTokenConfig({
+              agentId: entry.agentId,
+              byAgentId: billing.endpointTokenConfigByAgentId,
+              fallback: billing.endpointTokenConfig,
+            }),
+        }),
+      );
     } catch (error) {
       logger.error('[agents/usage] Failed to record detached subagent usage', error);
     }

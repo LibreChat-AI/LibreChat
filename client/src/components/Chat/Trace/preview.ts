@@ -1,11 +1,11 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, isFailurePart } from 'librechat-data-provider';
 import {
   hasParallelLanes,
   getActivityLabelPart,
   getActivityLabelText,
   isPhaseActivityLabel,
 } from '@librechat/chat';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { TraceModel } from './model';
 import { isModelCall, isToolWork } from './model';
 
@@ -124,7 +124,7 @@ function runStepOf(call: ToolCallPart | undefined): string | undefined {
  * another run step (consecutive tool-only calls). Parallel calls share a step.
  */
 export function buildMessagePreview(message: TMessage | undefined): MessagePreview {
-  const parts: TMessageContentParts[] = message?.content ?? [];
+  const parts: StoredContentPart[] = message?.content ?? [];
   const steps: StepPreview[] = [];
   let current: StepPreview | null = null;
   let afterToolCall = false;
@@ -141,7 +141,7 @@ export function buildMessagePreview(message: TMessage | undefined): MessagePrevi
     return current;
   };
   /** A handoff: output from another agent is that agent's own model call. */
-  const handoff = (part: TMessageContentParts): boolean => {
+  const handoff = (part: StoredContentPart): boolean => {
     const agentId = part.agentId;
     const changed = agentId != null && roundAgent != null && agentId !== roundAgent;
     roundAgent = agentId ?? roundAgent;
@@ -201,9 +201,7 @@ export function buildMessagePreview(message: TMessage | undefined): MessagePrevi
   }
   /** A run that failed or never finished kept its early text, not a final answer. */
   const endedEarly =
-    message?.error === true ||
-    message?.unfinished === true ||
-    parts.some((part) => part?.type === ContentTypes.ERROR);
+    message?.error === true || message?.unfinished === true || parts.some(isFailurePart);
   /** A failed turn's row stores the failure as its text; the model never wrote it. */
   if (steps.length === 0 && message?.text && !endedEarly) {
     return {

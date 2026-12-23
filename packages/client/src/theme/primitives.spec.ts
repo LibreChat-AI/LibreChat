@@ -1,13 +1,14 @@
 import { join } from 'path';
+import { parse } from 'postcss';
 import { readFileSync } from 'fs';
 
 /**
- * The ten named primitives, read the strict way: a primitive is theme-driven only when its files
+ * The named primitives, read the strict way: a primitive is theme-driven only when its files
  * paint color, radius, border, shadow and size from theme roles alone. Each file is checked for
  * raw palette utilities, hex/rgb/hsl literals, arbitrary corners and shadows, fixed size
  * utilities (`h-4`, `size-10`, `min-w-[8rem]`; a fraction such as `w-11/12`, a viewport unit or a
  * value read from the component library is relative, and a `0` is a reset, not a size), literal
- * corners and shadows in its stylesheet, and design-rule suppressions. All ten are theme-driven,
+ * corners and shadows in its stylesheet, and design-rule suppressions. These are theme-driven,
  * so a new literal in any of them fails by name.
  */
 
@@ -16,6 +17,7 @@ const repoRoot = join(__dirname, '../../../..');
 
 const primitives: Record<string, string[]> = {
   Button: ['Button.tsx'],
+  IconButton: ['IconButton.tsx'],
   Input: ['Input.tsx', 'Field.ts'],
   Select: ['Dropdown.tsx', 'Dropdown.css'],
   Dialog: ['OriginalDialog.tsx', 'OGDialogTemplate.tsx'],
@@ -94,6 +96,44 @@ function withoutVarFallbacks(css: string): string {
   return result + css.slice(index);
 }
 
+/** Include the selector and media query so another rule cannot reuse an exception. */
+const fixedLimits = [
+  // Preserve the desktop tooltip's existing line length.
+  'Tooltip.css .tooltip max-width: 320px',
+  // Narrow screens use the shorter tooltip line length.
+  'Tooltip.css @media (max-width: 640px) .tooltip max-width: 200px',
+  // The action popover caps its legacy fallback and its available height at 1700px.
+  'Dropdown.css .popover-ui max-height: min(var(--popover-available-height, 1700px), 1700px)',
+];
+
+function fixedSizes(file: string, css: string): string[] {
+  const allowed = new Set(fixedLimits);
+  const hits: string[] = [];
+  parse(css).walkDecls(/^max-(width|height)$/, (decl) => {
+    // A viewport dimension with a gutter is relative to the available space.
+    const value = withoutVarFallbacks(decl.value).replace(
+      /calc\(\s*100(?:d?v[wh]|%)\s*-\s*[\d.]+(?:rem|px)\s*\)/g,
+      '',
+    );
+    if (!/(?:^|[^\w.-])(?:\d*\.)?\d+(?:px|rem|em|cm|mm|in|pt|pc|q)\b/i.test(value)) {
+      return;
+    }
+    const context: string[] = [];
+    for (let parent = decl.parent; parent; parent = parent.parent) {
+      if (parent.type === 'rule') {
+        context.unshift(parent.selector);
+      } else if (parent.type === 'atrule') {
+        context.unshift(`@${parent.name} ${parent.params}`);
+      }
+    }
+    const entry = [file, ...context, `${decl.prop}: ${decl.value}`].join(' ');
+    if (!allowed.delete(entry)) {
+      hits.push(entry);
+    }
+  });
+  return hits;
+}
+
 function hardCoded(file: string): string[] {
   const source = readFileSync(join(components, file), 'utf8');
   const code = source.split('\n').filter((line) => !isComment(line));
@@ -101,6 +141,7 @@ function hardCoded(file: string): string[] {
   if (file.endsWith('.css')) {
     /** A role's `var()` fallback restates the default for a host without the stock stylesheet;
      *  it is not a value the rule paints while the role is set, so it is set aside first. */
+    fixedSizes(file, source).forEach((hit) => found.add(hit));
     const rules = withoutVarFallbacks(source.replace(/\/\*[\s\S]*?\*\//g, ''));
     for (const match of rules.matchAll(/(border-radius|box-shadow):\s*[0-9][^;]*/g)) {
       found.add(`${file}: literal ${match[0]}`);
@@ -141,9 +182,16 @@ const values = Object.fromEntries(
   Object.entries(primitives).map(([name, files]) => [name, files.flatMap(hardCoded).sort()]),
 );
 
-describe('the ten named primitives', () => {
+describe('the named primitives', () => {
   it.each(Object.keys(primitives))('draws %s from theme roles alone', (name) => {
     expect(values[name]).toEqual([]);
+  });
+
+  it('rejects new fixed limits in functions and other selectors @scenario:primitive-audit-limits', () => {
+    expect(fixedSizes('Tooltip.css', '.tooltip {max-width: 320px}')).toEqual([]);
+    expect(
+      fixedSizes('Tooltip.css', '.other {max-width: 320px; max-height: min(10rem, 100vh)}'),
+    ).toHaveLength(2);
   });
 
   it('reads any raw palette hue under any color utility', () => {

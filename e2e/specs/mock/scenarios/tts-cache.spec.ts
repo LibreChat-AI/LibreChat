@@ -41,11 +41,18 @@ const SILENT_MP3 = Buffer.concat(Array.from({ length: 12 }, () => SILENT_MP3_FRA
 /** Stands in for a configured external TTS provider: the e2e config has none. */
 async function routeExternalSpeech(
   target: Page | BrowserContext,
+  cacheMaxEntries?: number,
 ): Promise<{ requests: () => number }> {
   let ttsRequests = 0;
   await target.route('**/api/files/speech/config/get', (route) =>
     route.fulfill({
-      json: { textToSpeech: true, engineTTS: 'external', cacheTTS: true, ttsExternal: true },
+      json: {
+        textToSpeech: true,
+        engineTTS: 'external',
+        cacheTTS: true,
+        ttsExternal: true,
+        cacheMaxEntries,
+      },
     }),
   );
   await target.route('**/api/files/speech/tts/voices', (route) =>
@@ -96,6 +103,20 @@ test.describe('read-aloud audio cache', () => {
     /** Give a second request time to start, if one were going to. */
     await page.waitForTimeout(1500);
     expect(speech.requests()).toBe(1);
+  });
+
+  test('a zero entry limit fetches audio again on replay @scenario:tts-zero-retention', async ({
+    page,
+  }) => {
+    await useExternalEngine(page);
+    const speech = await routeExternalSpeech(page, 0);
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    const readAloud = await replyToReadAloud(page, 'no-retention');
+    await readAloud.click();
+    await expect.poll(() => speech.requests()).toBe(1);
+    await expect(readAloud).toHaveAccessibleName('Read aloud');
+    await readAloud.click();
+    await expect.poll(() => speech.requests()).toBe(2);
   });
 
   test('read-aloud audio is never written to Cache Storage @scenario:tts-audio-never-persisted', async ({

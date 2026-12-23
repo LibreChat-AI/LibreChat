@@ -28,8 +28,10 @@ import {
 import { createEnvReferencePolicy, neutralizeEnvReferences } from '~/app/allowlist';
 import { resolveTenantCredentials } from '~/langfuse/utils';
 import { resolveConfigOverrides } from '~/app/overrides';
+import { prepareOpenAITTSRequest } from '~/files/speech';
 import { uploadMistralOCR } from '~/files/mistral/crud';
 import { getCustomEndpointConfig } from '~/app/config';
+import { prepareOpenAISTTRequest } from '~/files/stt';
 import { loadWebSearchAuth } from '~/web';
 
 /** Encryption reads `CREDS_KEY` when data-schemas loads, before any spec code runs. */
@@ -309,11 +311,30 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
       resolveTenantCredentials({ publicKey: 'pk-lf-runtime', secretKey: stored })?.secretKey,
   },
   'ocr.apiKey': { module: 'packages/api/src/files/mistral/crud.ts', probe: sendOCRUpload },
-  'speech.tts.openai.apiKey': TTS_SERVICE,
+  'speech.tts.openai.apiKey': {
+    module: 'packages/api/src/files/speech.ts',
+    probe: async (stored) => {
+      const [, , headers] = prepareOpenAITTSRequest(
+        { apiKey: stored, model: 'tts-1', voices: ['alloy'] },
+        'hello',
+        'alloy',
+      );
+      return headers.Authorization?.replace(/^Bearer /, '');
+    },
+  },
   'speech.tts.azureOpenAI.apiKey': TTS_SERVICE,
   'speech.tts.elevenlabs.apiKey': TTS_SERVICE,
   'speech.tts.localai.apiKey': TTS_SERVICE,
-  'speech.stt.openai.apiKey': STT_SERVICE,
+  'speech.stt.openai.apiKey': {
+    module: 'packages/api/src/files/stt.ts',
+    probe: async (stored) => {
+      const [, , headers] = prepareOpenAISTTRequest(
+        { apiKey: stored, model: 'whisper-1' },
+        Buffer.from('audio'),
+      );
+      return headers.Authorization?.replace(/^Bearer /, '');
+    },
+  },
   'speech.stt.azureOpenAI.apiKey': STT_SERVICE,
   'webSearch.serperApiKey': webSearchReader('serperApiKey', {
     searchProvider: SearchProviders.SERPER,
@@ -363,10 +384,9 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
  * an admin UI can present it as working.
  */
 const UNREAD_SECRET_FIELDS: Readonly<Record<string, string>> = {
-  'endpoints.assistants.apiKey':
-    'Assistants initialize from ASSISTANTS_API_KEY; the endpoint config apiKey is never read.',
+  'endpoints.assistants.apiKey': 'Redaction only: protects historical configuration documents.',
   'endpoints.azureAssistants.apiKey':
-    'Azure Assistants initialize from AZURE_ASSISTANTS_API_KEY or azureOpenAI groups; the endpoint config apiKey is never read.',
+    'Redaction only: protects historical configuration documents.',
 };
 
 describe('config secret registry runtime readers', () => {

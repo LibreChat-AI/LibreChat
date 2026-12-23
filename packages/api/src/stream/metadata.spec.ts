@@ -1,4 +1,4 @@
-import { sanitizeJobMetadata } from './metadata';
+import { sanitizeJobMetadata, ownsGeneration } from './metadata';
 
 const failure = {
   server: '',
@@ -53,3 +53,69 @@ it.each([null, {}, 'malformed', { ...completion, invocationMode: 'autonomous' }]
     );
   },
 );
+
+const trigger = {
+  subject: { kind: 'key' as const, id: 'key-1' },
+  delivery: {
+    key: 'trigger_abc',
+    event: { id: 'event-1', type: 'review.submitted', occurredAt: 1_000 },
+  },
+};
+it('saves the subject and delivery of the trigger that started a run, and nothing else of it', () => {
+  const source = { type: 'trigger' as const, ...trigger, manual: false, resumed: false };
+  expect(sanitizeJobMetadata({ trigger: source })).toEqual({ trigger });
+  expect(sanitizeJobMetadata({ trigger: { delivery: trigger.delivery } })).toEqual({
+    trigger: { delivery: trigger.delivery },
+  });
+  expect(sanitizeJobMetadata({})).not.toHaveProperty('trigger');
+  expect(sanitizeJobMetadata({ trigger: undefined })).not.toHaveProperty('trigger');
+  // A source no trigger started, such as a remote API run's, saves none.
+  expect(
+    sanitizeJobMetadata({ trigger: { type: 'remote_api', keyId: 'key-1' } } as never),
+  ).not.toHaveProperty('trigger');
+});
+it.each([null, 'key-1', { subject: { kind: 'user', id: 'owner' } }, { delivery: {} }])(
+  'never saves a trigger it cannot read as an ordinary job: %j',
+  (value) => {
+    expect(() => sanitizeJobMetadata({ trigger: value } as never)).toThrow('run_trigger_invalid');
+  },
+);
+
+it('keeps the exact prompt anchor on the job', () => {
+  const conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+  expect(sanitizeJobMetadata({ conversationCreatedAt })).toEqual({ conversationCreatedAt });
+});
+
+it('carries the answer so far through a metadata patch', () => {
+  const preview = {
+    preview: 'Partial',
+    previewLength: 20,
+    previewActivity: 'writing' as const,
+    previewTasks: [{ id: 'tc-1', name: 'search_web', status: 'in_progress' as const }],
+  };
+  expect(sanitizeJobMetadata(preview)).toMatchObject(preview);
+  expect(sanitizeJobMetadata({})).not.toHaveProperty('preview');
+});
+
+describe('ownsGeneration', () => {
+  const job = { createdAt: 100, metadata: { userId: 'user', tenantId: 'tenant' } };
+  it('matches only the same generation, owner and tenant', () => {
+    expect(ownsGeneration(job, { userId: 'user', tenantId: 'tenant', createdAt: 100 })).toBe(true);
+    expect(ownsGeneration(job, { userId: 'user', tenantId: 'tenant', createdAt: 101 })).toBe(false);
+    expect(ownsGeneration(job, { userId: 'other', tenantId: 'tenant', createdAt: 100 })).toBe(
+      false,
+    );
+    expect(ownsGeneration(job, { userId: 'user', tenantId: 'other', createdAt: 100 })).toBe(false);
+    expect(ownsGeneration(job, { userId: 'user', createdAt: 100 })).toBe(false);
+  });
+  it('treats an empty tenant as none', () => {
+    const untenanted = { createdAt: 100, metadata: { userId: 'user', tenantId: '' } };
+    expect(ownsGeneration(untenanted, { userId: 'user', createdAt: 100 })).toBe(true);
+    expect(ownsGeneration(untenanted, { userId: 'user', tenantId: null, createdAt: 100 })).toBe(
+      true,
+    );
+    expect(ownsGeneration(untenanted, { userId: 'user', tenantId: 'tenant', createdAt: 100 })).toBe(
+      false,
+    );
+  });
+});

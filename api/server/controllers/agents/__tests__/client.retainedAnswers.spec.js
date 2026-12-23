@@ -27,6 +27,8 @@ jest.mock('@librechat/api', () => ({
       countTokens: (text) => mockCountFormattedMessageTokens({ role: 'user', content: text }),
     }),
   createRun: (...args) => mockCreateRun(...args),
+  createRunLoop: (graph) =>
+    jest.requireActual('@librechat/api').createRunLoop(graph, { createRun: mockCreateRun }),
   countFormattedMessageTokens: (...args) => mockCountFormattedMessageTokens(...args),
   countTokens: jest.fn((text) => Math.ceil(String(text ?? '').length / 4)),
   createCachedTokenCounter: jest.fn(async () => mockCountFormattedMessageTokens),

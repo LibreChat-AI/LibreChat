@@ -2,13 +2,22 @@ import React from 'react';
 import { KeyRound, PlugZap, X } from 'lucide-react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
 import type { MCPServerStatus } from 'librechat-data-provider';
+import type { MCPConnectionView } from '~/hooks/MCP/connection';
+import {
+  getMCPControlState,
+  getMCPDisplayStatus,
+  getMCPServerAction,
+  getMCPStatusColor,
+} from './mcpServerUtils';
+import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 let localize: ReturnType<typeof useLocalize>;
 
 interface StatusIconProps {
-  serverName: string;
+  /** The name a label says: the configured title, or the server key without one. */
+  title: string;
   onConfigClick: (e: React.MouseEvent) => void;
 }
 
@@ -20,6 +29,7 @@ interface InitializingStatusProps extends StatusIconProps {
 export interface MCPServerStatusIconProps {
   serverName: string;
   serverStatus?: MCPServerStatus;
+  view?: MCPConnectionView;
   onConfigClick: (e: React.MouseEvent) => void;
   isInitializing: boolean;
   canCancel: boolean;
@@ -38,75 +48,49 @@ export interface MCPServerStatusIconProps {
  * - Spinner: Loading state (during connection)
  * - X: Cancel (during OAuth flow, shown on hover over spinner)
  */
-export default function MCPServerStatusIcon({
-  serverName,
-  serverStatus,
-  onConfigClick,
-  isInitializing,
-  canCancel,
-  onCancel,
-  hasCustomUserVars = false,
-  compact = false,
-}: MCPServerStatusIconProps) {
+export default function MCPServerStatusIcon(props: MCPServerStatusIconProps) {
+  const {
+    serverName,
+    serverStatus,
+    view,
+    onConfigClick,
+    isInitializing,
+    canCancel,
+    onCancel,
+    compact = false,
+  } = props;
   localize = useLocalize();
+  const title = useMCPTitleMap().get(serverName) ?? serverName;
 
-  // Compact mode: render as a small status dot
   if (compact) {
-    return <CompactStatusDot serverStatus={serverStatus} isInitializing={isInitializing} />;
+    return (
+      <CompactStatusDot
+        serverStatus={getMCPDisplayStatus(serverStatus, view)}
+        isInitializing={isInitializing}
+      />
+    );
   }
 
-  // Loading state: show spinner (with cancel option if available)
-  if (isInitializing) {
+  const action = getMCPServerAction(props);
+  if (isInitializing || action === 'cancel') {
     return (
       <LoadingStatusIcon
-        serverName={serverName}
+        title={title}
         onConfigClick={onConfigClick}
         onCancel={onCancel}
         canCancel={canCancel}
       />
     );
   }
-
-  if (!serverStatus) {
-    return null;
+  if (getMCPControlState(serverStatus, view) === 'connecting') {
+    return <ConnectingSpinner title={title} />;
   }
-
-  const { connectionState, requestScoped } = serverStatus;
-
-  // Connecting: show spinner, with cancel when an OAuth flow is pending.
-  if (connectionState === 'connecting') {
-    if (canCancel) {
-      return (
-        <LoadingStatusIcon
-          serverName={serverName}
-          onConfigClick={onConfigClick}
-          onCancel={onCancel}
-          canCancel={canCancel}
-        />
-      );
-    }
-
-    return <ConnectingSpinner serverName={serverName} />;
+  if (action === 'configure') {
+    return <ConfigureButton title={title} onConfigClick={onConfigClick} />;
   }
-
-  // Request-scoped servers can only be connected while serving an MCP request.
-  if ((connectionState === 'disconnected' || connectionState === 'error') && requestScoped) {
-    return hasCustomUserVars ? (
-      <ConfigureButton serverName={serverName} onConfigClick={onConfigClick} />
-    ) : null;
+  if (action === 'connect') {
+    return <ConnectButton title={title} onConfigClick={onConfigClick} />;
   }
-
-  // Disconnected or Error: show connect button (PlugZap icon)
-  if (connectionState === 'disconnected' || connectionState === 'error') {
-    return <ConnectButton serverName={serverName} onConfigClick={onConfigClick} />;
-  }
-
-  // Connected: only show config button if there are custom vars to configure
-  if (connectionState === 'connected' && hasCustomUserVars) {
-    return <ConfigureButton serverName={serverName} onConfigClick={onConfigClick} />;
-  }
-
-  // Connected without custom vars: no action needed, status shown via dot
   return null;
 }
 
@@ -115,45 +99,29 @@ interface CompactStatusDotProps {
   isInitializing: boolean;
 }
 
-function CompactStatusDot({ serverStatus, isInitializing }: CompactStatusDotProps) {
+export function CompactStatusDot({ serverStatus, isInitializing }: CompactStatusDotProps) {
   if (isInitializing) {
     return (
       /** `status-info` rather than `-strong`: the strong slot is a neutral grey
        *  in both standard palettes, so using it turned this blue dot grey. The
        *  pulse takes the on-status ink so it inverts with the fill. */
-      <div className="border-surface-secondary bg-status-info flex size-3.5 items-center justify-center rounded-full border-2">
-        <div className="bg-text-on-status size-1.5 animate-pulse rounded-full" />
-      </div>
+      <span className="border-surface-secondary bg-status-info flex size-3.5 items-center justify-center rounded-full border-2">
+        <span className="bg-text-on-status size-1.5 animate-pulse rounded-full" />
+      </span>
     );
-  }
-
-  if (!serverStatus) {
-    return (
-      <div className="border-surface-secondary bg-status-neutral size-3 rounded-full border-2" />
-    );
-  }
-
-  const { connectionState, requiresOAuth } = serverStatus;
-
-  let colorClass = 'bg-status-neutral';
-  if (connectionState === 'connecting') {
-    colorClass = 'bg-status-info';
-  } else if (serverStatus.requestScoped) {
-    colorClass = 'bg-status-info';
-  } else if (connectionState === 'connected') {
-    colorClass = 'bg-status-success';
-  } else if (connectionState === 'error') {
-    colorClass = 'bg-status-error';
-  } else if (connectionState === 'disconnected' && requiresOAuth) {
-    colorClass = 'bg-status-warning';
   }
 
   return (
-    <div className={cn('border-surface-secondary size-3 rounded-full border-2', colorClass)} />
+    <span
+      className={cn(
+        'border-surface-secondary size-3 rounded-full border-2',
+        getMCPStatusColor(serverStatus),
+      )}
+    />
   );
 }
 
-function LoadingStatusIcon({ serverName, onCancel, canCancel }: InitializingStatusProps) {
+function LoadingStatusIcon({ title, onCancel, canCancel }: InitializingStatusProps) {
   if (canCancel) {
     return (
       <TooltipAnchor
@@ -181,48 +149,48 @@ function LoadingStatusIcon({ serverName, onCancel, canCancel }: InitializingStat
       <Spinner
         tone="primary"
         className="size-4"
-        aria-label={localize('com_nav_mcp_status_connecting', { 0: serverName })}
+        aria-label={localize('com_nav_mcp_status_connecting', { 0: title })}
       />
     </div>
   );
 }
 
-function ConnectingSpinner({ serverName }: { serverName: string }) {
+function ConnectingSpinner({ title }: { title: string }) {
   return (
     <div className="flex size-6 items-center justify-center rounded p-1">
       <Spinner
         tone="primary"
         className="size-4"
-        aria-label={localize('com_nav_mcp_status_connecting', { 0: serverName })}
+        aria-label={localize('com_nav_mcp_status_connecting', { 0: title })}
       />
     </div>
   );
 }
 
-/** Connect button - shown for disconnected/error states. Uses PlugZap icon. */
-function ConnectButton({ serverName, onConfigClick }: StatusIconProps) {
+/** Connect button - shown for disconnected/error states without custom vars. Uses PlugZap icon. */
+function ConnectButton({ title, onConfigClick }: StatusIconProps) {
   return (
     <Button
       variant="ghost"
       size="icon"
       onClick={onConfigClick}
       className="hover:bg-surface-secondary size-6 rounded p-1"
-      aria-label={localize('com_nav_mcp_connect_server', { 0: serverName })}
+      aria-label={localize('com_nav_mcp_connect_server', { 0: title })}
     >
       <PlugZap className="text-text-secondary size-4" aria-hidden="true" />
     </Button>
   );
 }
 
-/** Configure button - shown for connected servers with custom vars. Uses KeyRound icon. */
-function ConfigureButton({ serverName, onConfigClick }: StatusIconProps) {
+/** Configure button - shown for settled servers with custom vars. Uses KeyRound icon. */
+function ConfigureButton({ title, onConfigClick }: StatusIconProps) {
   return (
     <Button
       variant="ghost"
       size="icon"
       onClick={onConfigClick}
       className="hover:bg-surface-secondary size-6 rounded p-1"
-      aria-label={localize('com_nav_mcp_configure_server', { 0: serverName })}
+      aria-label={localize('com_nav_mcp_configure_server', { 0: title })}
     >
       <KeyRound className="text-text-secondary size-4" aria-hidden="true" />
     </Button>

@@ -344,6 +344,53 @@ describe('systemGrant methods', () => {
       expect(grant).toBeNull();
     });
 
+    it('revokes every legacy duplicate without touching another tenant or capability', async () => {
+      const keys = { principalType: 1, principalId: 1, capability: 1, tenantId: 1 } as const;
+      await SystemGrant.collection.dropIndex(
+        'principalType_1_principalId_1_capability_1_tenantId_1',
+      );
+      try {
+        const principalId = new Types.ObjectId();
+        const base = {
+          principalType: PrincipalType.USER,
+          principalId,
+          capability: SystemCapabilities.READ_USERS,
+        };
+        await SystemGrant.collection.insertMany([
+          { ...base },
+          { ...base },
+          { ...base, tenantId: 'a' },
+          { ...base, tenantId: 'a' },
+          { ...base, tenantId: 'b' },
+          { ...base, capability: SystemCapabilities.READ_USAGE },
+        ]);
+        expect(
+          await methods.revokeCapability({
+            ...base,
+            principalId: principalId.toString(),
+            tenantId: 'a',
+          }),
+        ).toEqual({ deletedCount: 2 });
+        expect(await methods.revokeCapability(base)).toEqual({ deletedCount: 2 });
+        expect(
+          await methods.hasCapabilityForPrincipals({
+            principals: [{ principalType: PrincipalType.USER, principalId }],
+            capability: base.capability,
+            tenantId: 'a',
+          }),
+        ).toBe(false);
+        const remaining = await SystemGrant.find({ principalId }).lean();
+        expect(remaining).toHaveLength(2);
+        expect(remaining.some((grant) => grant.tenantId === 'b')).toBe(true);
+        expect(remaining.some((grant) => grant.capability === SystemCapabilities.READ_USAGE)).toBe(
+          true,
+        );
+      } finally {
+        await SystemGrant.deleteMany({});
+        await SystemGrant.collection.createIndex(keys, { unique: true });
+      }
+    });
+
     it('is a no-op when the grant does not exist', async () => {
       await expect(
         methods.revokeCapability({
@@ -1160,6 +1207,7 @@ describe('systemGrant methods', () => {
           principalType: PrincipalType.USER,
           principalId: new Types.ObjectId(),
           capability: SystemCapabilities.READ_USERS,
+          // @ts-expect-error Verify that the schema rejects a null tenant.
           tenantId: null,
         }),
       ).rejects.toThrow(/tenantId/);
@@ -1179,6 +1227,7 @@ describe('systemGrant methods', () => {
     it('rejects invalid principalType values', async () => {
       await expect(
         SystemGrant.create({
+          // @ts-expect-error Verify that the schema rejects an unknown principal type.
           principalType: 'INVALID_TYPE',
           principalId: new Types.ObjectId(),
           capability: SystemCapabilities.READ_USERS,
@@ -1218,6 +1267,7 @@ describe('systemGrant methods', () => {
         SystemGrant.create({
           principalType: PrincipalType.USER,
           principalId: new Types.ObjectId(),
+          // @ts-expect-error Verify that the schema rejects an unknown capability.
           capability: 'god:mode',
         }),
       ).rejects.toThrow(/Invalid capability string/);

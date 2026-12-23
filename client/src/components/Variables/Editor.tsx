@@ -118,7 +118,7 @@ export default function VariableEditor({
               id={`${id}-variables-menu-button`}
               aria-label={localize('com_ui_variables')}
               title={localize('com_ui_variables')}
-              className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+              className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary popup-open:bg-surface-secondary popup-open:text-text-primary focus-visible:ring-ring-primary inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
             >
               <PlusCircle className="h-4 w-4" strokeWidth={1.75} aria-hidden={true} />
             </Menu.MenuButton>
@@ -172,7 +172,7 @@ export default function VariableEditor({
 
       <OGDialog open={isDialogOpen} onOpenChange={setIsDialogOpen} triggerRef={expandRef}>
         <OGDialogContent
-          className="flex h-[85vh] max-h-[85vh] w-11/12 max-w-6xl flex-col gap-4 p-6"
+          className="flex h-[85vh] max-h-[85vh] w-11/12 max-w-6xl flex-col gap-4"
           showCloseButton={false}
         >
           <OGDialogHeader className="mb-2 pe-14">
@@ -201,7 +201,11 @@ export default function VariableEditor({
                     id={`${id}-variables-menu-button-dialog`}
                     render={
                       <Button type="button" variant="outline" className="gap-1.5">
-                        <PlusCircle className="h-4 w-4" strokeWidth={1.75} aria-hidden={true} />
+                        <PlusCircle
+                          className="size-theme-icon"
+                          strokeWidth={1.75}
+                          aria-hidden={true}
+                        />
                         {localize('com_ui_variables')}
                       </Button>
                     }
