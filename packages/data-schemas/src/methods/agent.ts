@@ -2127,7 +2127,9 @@ export function createAgentMethods(
     const agent = await updateAgent(
       { id: agent_id, _id: current._id },
       { $addToSet: { tools: tool_resource, [fileIdsPath]: file_id } },
-      { updatingUserId },
+      /** A full snapshot per file grows the document with the square of the file count,
+       *  toward MongoDB's 16 MB limit. */
+      { updatingUserId, skipVersioning: true },
     );
     if (!agent) {
       throw new Error('Agent not found for adding resource file');

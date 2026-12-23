@@ -3324,8 +3324,7 @@ describe('Agent Methods', () => {
       });
 
       /** Atomic-operator updates snapshot the pre-update state as the new version, so the
-       *  document and `versions[versions.length - 1]` legitimately diverge. This is the
-       *  same shape `addAgentResourceFile` produces when it attaches a file. */
+       *  document and `versions[versions.length - 1]` legitimately diverge. */
       await updateAgent({ id: agentId }, { $addToSet: { tools: 'file_search' } });
 
       const afterAdd = await getAgent({ id: agentId }, {});
@@ -3345,7 +3344,41 @@ describe('Agent Methods', () => {
       expect(reloaded!.versions).toHaveLength(2);
     });
 
-    test('should persist a resource file attached to an agent carrying actions', async () => {
+    const addFileId = (id: string, file_id: string) =>
+      updateAgent(
+        { id },
+        {
+          $addToSet: { tools: 'file_search', 'tool_resources.file_search.file_ids': file_id },
+        },
+      );
+
+    test('should not record a version when a resource file is attached', async () => {
+      const agentId = `agent_${uuidv4()}`;
+
+      await createAgent({
+        id: agentId,
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+        tools: [],
+      });
+
+      for (const file_id of ['f1', 'f2', 'f3']) {
+        await addAgentResourceFile({ agent_id: agentId, tool_resource: 'file_search', file_id });
+      }
+
+      const attached = await getAgent({ id: agentId }, {});
+      expect(attached!.tools).toEqual(['file_search']);
+      expect(attached!.tool_resources?.file_search?.file_ids).toEqual(['f1', 'f2', 'f3']);
+      expect(attached!.versions).toHaveLength(1);
+
+      /** The next saved edit still records the files the agent holds. */
+      const saved = await updateAgent({ id: agentId }, { name: 'Saved' });
+      expect(saved!.versions).toHaveLength(2);
+      expect((saved!.versions![1] as VersionEntry).tool_resources).toEqual(saved!.tool_resources);
+    });
+
+    test('should persist a resource file added to an agent carrying actions', async () => {
       const agentId = `agent_${uuidv4()}`;
       const fileIdsOf = (agent: IAgent | null) =>
         (agent?.tool_resources as Record<string, { file_ids?: string[] }> | undefined)?.file_search
@@ -3361,31 +3394,19 @@ describe('Agent Methods', () => {
       });
 
       /** `isDuplicateVersion` only skips operator-only updates while `actionsHash` is
-       *  falsy, so an agent with actions reaches the comparison on every file attach. */
+       *  falsy, so an agent with actions reaches the comparison on every operator update. */
       await updateAgent({ id: agentId }, { name: 'With actions' });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
+      await addFileId(agentId, 'f1');
 
-      /** The re-attach snapshots the current state, so the document now equals the newest
-       *  version and the next attach is judged a duplicate. */
+      /** The re-add snapshots the current state, so the document now equals the newest
+       *  version and the next add is judged a duplicate. */
       const settled = await getAgent({ id: agentId }, {});
       const newestVersion = settled!.versions![settled!.versions!.length - 1] as VersionEntry;
       expect(fileIdsOf(settled)).toEqual(['f1']);
       expect(newestVersion.tool_resources).toEqual(settled!.tool_resources);
 
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f2',
-      });
+      await addFileId(agentId, 'f2');
 
       expect(fileIdsOf(await getAgent({ id: agentId }))).toEqual(['f1', 'f2']);
     });
@@ -3403,29 +3424,17 @@ describe('Agent Methods', () => {
       });
 
       await updateAgent({ id: agentId }, { name: 'With actions' });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
+      await addFileId(agentId, 'f1');
 
       /** The document now equals its newest version, so the snapshot is a duplicate and
        *  only the operator can justify recording an entry. */
       const settled = await getAgent({ id: agentId }, {});
       const versionCount = settled!.versions!.length;
 
-      /** Re-attaching an id the agent already holds makes `$addToSet` a Mongo no-op. An
+      /** Re-adding an id the agent already holds makes `$addToSet` a Mongo no-op. An
        *  entry here would record a change the document never took. */
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
 
       const after = await getAgent({ id: agentId }, {});
       expect(after!.versions).toHaveLength(versionCount);
@@ -3448,16 +3457,8 @@ describe('Agent Methods', () => {
       });
 
       await updateAgent({ id: agentId }, { name: 'With actions' });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
+      await addFileId(agentId, 'f1');
 
       const settled = await getAgent({ id: agentId }, {});
       const versionCount = settled!.versions!.length;
@@ -3469,11 +3470,7 @@ describe('Agent Methods', () => {
       const Agent = mongoose.models.Agent as Model<IAgent>;
       const spy = jest.spyOn(Agent, 'findOneAndUpdate');
 
-      await addAgentResourceFile({
-        agent_id: agentId,
-        tool_resource: 'file_search',
-        file_id: 'f1',
-      });
+      await addFileId(agentId, 'f1');
 
       const suppressedUpdate = spy.mock.calls[spy.mock.calls.length - 1][1] as UpdateQuery<IAgent>;
       spy.mockRestore();
