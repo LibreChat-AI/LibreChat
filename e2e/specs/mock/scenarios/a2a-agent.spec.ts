@@ -178,7 +178,12 @@ async function withAgent(page: Page, run: (id: string, token: string) => Promise
 /** An agent of ours, answered by the mock model, that has the remote agent as its subagent. */
 async function withParent(
   page: Page,
-  run: (childId: string, name: string, parentId: string, token: string) => Promise<void>,
+  run: (
+    childId: string,
+    name: string,
+    parent: { id: string; name: string },
+    token: string,
+  ) => Promise<void>,
 ) {
   await page.goto(NEW_CHAT_PATH);
   const token = await getAccessToken(page);
@@ -203,7 +208,7 @@ async function withParent(
   });
   try {
     await page.goto(`${NEW_CHAT_PATH}?agent_id=${parent.id}`);
-    await run(child.id, child.name, parent.id, token);
+    await run(child.id, child.name, parent, token);
   } finally {
     await cleanupAgent(page, parent.id);
     await cleanupAgent(page, child.id);
@@ -732,6 +737,32 @@ test('works for one of our agents, and gets only its task @scenario:a2a-subagent
   });
 });
 
+test('is marked in the list of subagents as one that runs elsewhere @scenario:a2a-subagent', async ({
+  page,
+}, info) => {
+  await withParent(page, async (_childId, name, parent) => {
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.evaluate((theme) => localStorage.setItem('color-theme', theme), scheme);
+      await page.goto(`${NEW_CHAT_PATH}?agent_id=${parent.id}`);
+      const builder = await openAgentBuilder(page);
+      await builder.getByRole('combobox', { name: 'Agent', exact: true }).click();
+      await page.getByRole('option', { name: parent.name }).click();
+      const item = builder
+        .getByRole('listitem')
+        .filter({ has: page.getByText('Subagents', { exact: true }) });
+      await item.hover();
+      await item.getByRole('button', { name: 'Configure', exact: true }).click();
+      const list = page.getByRole('dialog').getByRole('region', { name: 'Subagents', exact: true });
+      await expect(list.getByText(name)).toBeVisible();
+      await expect(
+        list.getByText('Runs outside LibreChat and receives what this agent writes to it.'),
+      ).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`a2a-subagent-builder-${scheme}.png`) });
+      await page.keyboard.press('Escape');
+    }
+  });
+});
+
 test('asks the user while it works for one of our agents @scenario:a2a-subagent', async ({
   page,
 }, info) => {
@@ -773,7 +804,7 @@ test('works for one of our agents over the API, which cannot wait for an answer 
   page,
   request,
 }) => {
-  await withParent(page, async (childId, _name, model, token) => {
+  await withParent(page, async (childId, _name, { id: model }, token) => {
     const headers = { Authorization: `Bearer ${token}` };
     const created = await request.post('/api/api-keys', { headers, data: { name: model } });
     expect(created.status(), await created.text()).toBe(201);
