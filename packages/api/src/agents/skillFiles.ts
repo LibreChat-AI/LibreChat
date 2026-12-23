@@ -14,6 +14,15 @@ import type { SkillInstructionLocation } from './skills';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import {
+  createCodeApiRateLimitBudget,
+  disposeCodeApiUploadSource,
+  getCodeApiUploadOptions,
+  getSafeErrorMetadata,
+  isAbortError,
+  type CodeApiRateLimitBudget,
+  withCodeApiUploadRecovery,
+} from '~/utils';
+import {
   extractFileContent,
   extractSkillContent,
   hasActiveFileFieldPolicy,
@@ -21,14 +30,6 @@ import {
   inspectContent,
   UninspectableFileError,
 } from '~/protection';
-import {
-  createCodeApiRateLimitBudget,
-  getCodeApiUploadOptions,
-  getSafeErrorMetadata,
-  isAbortError,
-  type CodeApiRateLimitBudget,
-  withCodeApiUploadRecovery,
-} from '~/utils';
 import {
   formatSkillInstructions,
   resolveSkillInstructionLocation,
@@ -185,19 +186,6 @@ function isCurrentSkillRef(
   return ref?.kind === 'skill' && ref.version === skillVersion;
 }
 
-function destroySkillUploadStream(stream: NodeJS.ReadableStream): void {
-  try {
-    if (
-      'destroy' in stream &&
-      typeof (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy === 'function'
-    ) {
-      (stream as NodeJS.ReadableStream & { destroy: () => void }).destroy();
-    }
-  } catch {
-    /* Preserve the run cancellation even if a provider stream rejects cleanup. */
-  }
-}
-
 /** Opens SKILL.md and bundled-file streams for one upload attempt. Called
  *  per attempt — a failed upload consumes the streams, so a retry must
  *  re-acquire them. */
@@ -235,8 +223,11 @@ async function collectSkillUploadFiles(
         return null;
       }
       const stream = await strategy.getDownloadStream(req, resolveDownloadPath(file), { signal });
+      /* Nothing reads this until every sibling has opened, and a stream that fails before
+       * then with no listener ends the process. */
+      stream.on('error', () => undefined);
       if (signal?.aborted) {
-        destroySkillUploadStream(stream);
+        disposeCodeApiUploadSource(stream);
         signal.throwIfAborted();
       }
       return { stream, filename: `${SKILL_FILE_PREFIX}${skill.name}/${file.relativePath}` };
@@ -246,21 +237,26 @@ async function collectSkillUploadFiles(
    * member. A partial skill upload can look successful while leaving required
    * files unavailable to the sandbox. */
   if (signal?.aborted) {
-    for (const file of filesToUpload) {
-      destroySkillUploadStream(file.stream);
-    }
+    disposeCodeApiUploadSource(filesToUpload);
     for (const result of streamResults) {
-      if (result.status === 'fulfilled' && result.value) {
-        destroySkillUploadStream(result.value.stream);
+      if (result.status === 'fulfilled') {
+        disposeCodeApiUploadSource(result.value);
       }
     }
     signal.throwIfAborted();
   }
   let complete = true;
   for (const [index, result] of streamResults.entries()) {
-    if (result.status === 'fulfilled' && result.value) {
-      filesToUpload.push(result.value);
-    } else if (result.status === 'rejected') {
+    /* An upload handed a stream that has already failed would wait for an end that never comes. */
+    const failure =
+      result.status === 'rejected'
+        ? result.reason
+        : (result.value?.stream as Partial<Readable> | undefined)?.errored;
+    if (result.status === 'fulfilled' && !failure) {
+      if (result.value) {
+        filesToUpload.push(result.value);
+      }
+    } else {
       /* A deployment skill's files are registered at boot, so one removed since is skipped. */
       if (!isDeploymentSkillFileSource(skillFiles[index].source)) {
         complete = false;
@@ -268,16 +264,14 @@ async function collectSkillUploadFiles(
       /* The path belongs in the message: the default console format drops metadata. */
       logger.error(
         `[primeSkillFiles] Failed to get stream for "${skillFiles[index].relativePath}":`,
-        getSafeErrorMetadata(result.reason),
+        getSafeErrorMetadata(failure),
       );
     }
   }
 
   /* A file that fails to open leaves nothing to upload, so the skill counts as not loaded. */
   if (!complete) {
-    for (const file of filesToUpload) {
-      destroySkillUploadStream(file.stream);
-    }
+    disposeCodeApiUploadSource(filesToUpload);
     return [];
   }
 
