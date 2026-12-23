@@ -107,8 +107,15 @@ function ChatViewScreen({
   configuredFooter,
   submission,
 }: ChatViewScreenProps) {
-  const { messages, isLoading } = useChatSessionMessages(conversationId, index);
-  useBranchRecall({ conversationId, messages, fileMap, memory: branchMemory });
+  const { messages, isLoading, isFetching } = useChatSessionMessages(conversationId, index);
+  useBranchRecall({
+    conversationId,
+    messages,
+    fileMap,
+    isFetching,
+    isSubmitting,
+    memory: branchMemory,
+  });
   return (
     <ChatScreen
       index={index}
