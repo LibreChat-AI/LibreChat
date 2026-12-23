@@ -1390,8 +1390,7 @@ endpoints:
   #       enabled: true
   #       maxPerUser: 25
   #     # An environment saved in the admin panel is used only when this list has one with the
-  #     # same baseURL (CODEAPI_JWT_ENABLED=true), or else when its address is public or listed
-  #     # in endpoints.allowedAddresses.
+  #     # same baseURL.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
   #     # `remote-bridge` backend leases work to an outbound @librechat/code worker.
   #     environments:
