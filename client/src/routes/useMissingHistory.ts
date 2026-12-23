@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { useAtomValue } from 'jotai';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { getDefaultStore, useAtomValue } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { getGenerationProtocolVersion } from '@librechat/chat';
 import { QueryKeys, dataService } from 'librechat-data-provider';
@@ -7,6 +7,7 @@ import { queuedMessagesByConvoId, useSteerConvert } from '@librechat/chat/react'
 import type { StreamStatusResponse } from '@librechat/chat';
 import { fetchStreamStatus, streamStatusQueryKey } from '~/data-provider/SSE/queries';
 import { fetchConversationMessages } from '~/data-provider/Messages/queries';
+import { navigationGenerationAtom } from '~/store/navigation';
 import { isNotFoundError } from '~/utils';
 
 const VERIFY_DELAY_MS = 1_000;
@@ -50,6 +51,12 @@ export default function useMissingHistory(conversationId: string, enabled: boole
   const error = useSyncExternalStore(subscribe, readError, readError);
   const [verified, setVerified] = useState<{ id: string; error: unknown }>();
   const [retryingId, setRetryingId] = useState<string>();
+  /** The navigation that opened this chat. A newer one means the reader has picked another chat,
+   *  whose record may still be loading while the route names this one. */
+  const arrival = useRef(0);
+  useEffect(() => {
+    arrival.current = getDefaultStore().get(navigationGenerationAtom);
+  }, [conversationId]);
   const queueSteers = useSteerConvert();
   /** Words waiting to be sent here: the pane shows them, and must not move off without them. */
   const holdsQueue =
@@ -108,6 +115,7 @@ export default function useMissingHistory(conversationId: string, enabled: boole
     return (
       error != null &&
       !holdsQueue &&
+      getDefaultStore().get(navigationGenerationAtom) === arrival.current &&
       readError() === error &&
       verified?.id === conversationId &&
       verified.error === error &&
@@ -116,6 +124,7 @@ export default function useMissingHistory(conversationId: string, enabled: boole
   };
 
   const retry = () => {
+    arrival.current = getDefaultStore().get(navigationGenerationAtom);
     setRetryingId(conversationId);
     setVerified(undefined);
     void client.refetchQueries({ queryKey: messagesKey, exact: true }).finally(() => {

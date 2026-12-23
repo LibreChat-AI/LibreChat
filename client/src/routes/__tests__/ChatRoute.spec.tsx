@@ -21,6 +21,7 @@ import type { TConversation, TPreset, TSubmission } from 'librechat-data-provide
 import type { TAuthContext } from '~/common';
 import { adoptDraftApproval, mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 import { useRunningConversationsQuery } from '~/data-provider/queries';
+import { navigationGenerationAtom } from '~/store/navigation';
 import { SteerHostTestProvider } from 'test/steerHost';
 import { AuthContext } from '~/hooks/AuthContext';
 import { useGetRole } from '~/data-provider';
@@ -353,6 +354,32 @@ describe('missing history on an already selected route', () => {
     expect(mockRefetchEndpoints).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledTimes(2);
   });
+
+  it.each(['before the history failed', 'during the check'])(
+    'does not replace the route when another chat was picked %s',
+    async (moment) => {
+      const { client } = setup();
+      /** Picking a chat whose record is not loaded yet leaves the route here until it arrives. */
+      const pick = () => getDefaultStore().set(navigationGenerationAtom, (count) => count + 1);
+      if (moment === 'before the history failed') pick();
+      else
+        mockFetchStreamStatus.mockImplementationOnce(async () => {
+          pick();
+          return { active: false };
+        });
+      await failHistory(client);
+      await verifyHistory();
+      expect(mockFetchStreamStatus).toHaveBeenCalledTimes(1);
+      expect(mockNewConversation).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      });
+      await failHistory(client, { status: 404 });
+      await verifyHistory();
+      expect(mockNewConversation).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('waits for the project before replacing a verified missing route', async () => {
     const projectId = '507f1f77bcf86cd799439011';
