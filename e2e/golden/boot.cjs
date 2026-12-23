@@ -11,7 +11,8 @@ if (process.env.GOLDEN_CLIENT !== 'true') {
 }
 /* Images are saved below `publicPath` and read from `imageOutput`, so the two move together. */
 const exhibit = path.join(process.env.GOLDEN_HOME, 'exhibit');
-fs.symlinkSync(path.join(paths.publicPath, 'exhibit'), exhibit);
+// Windows lets every user make a junction, but not a symbolic link. Other systems ignore the type.
+fs.symlinkSync(path.join(paths.publicPath, 'exhibit'), exhibit, 'junction');
 paths.publicPath = process.env.GOLDEN_HOME;
 paths.imageOutput = path.join(process.env.GOLDEN_HOME, 'images');
 paths.uploads = path.join(process.env.GOLDEN_HOME, 'uploads');
