@@ -534,6 +534,26 @@ it('retains a valid private visible-token seed and rejects fractional, negative 
     expect((await storage.read(owner, 'resp_one'))?.review?.visibleOutputTokens).toBe(13);
   }));
 
+it('lists only undecided pauses past their deadline, through the status index', async () => {
+  await scoped(pause);
+  const list = (before: number) =>
+    runAsSystem(() => storage.listExpiredReviews(undefined, 10, before));
+  expect((await list(review.expiresAt - 1)).responses).toEqual([]);
+  expect((await list(review.expiresAt)).responses).toEqual([{ ...owner, responseId: 'resp_one' }]);
+  await expect(scoped(() => storage.listExpiredReviews(undefined, 10, 1000))).rejects.toThrow(
+    'system context',
+  );
+  const plan = await mongoose.models.StoredResponse.collection
+    .find({ status: 'requires_action', 'review.expiresAt': { $lte: 1000 } })
+    .sort({ _id: 1 })
+    .explain('queryPlanner');
+  expect(JSON.stringify(plan)).toContain('status_1__id_1');
+  // A decision that was saved in time belongs to the queue.
+  const saved = await scoped(() => storage.reserveResume(owner, 'resp_one', resume(), 100));
+  expect(saved.ok).toBe(true);
+  expect((await list(review.expiresAt)).responses).toEqual([]);
+});
+
 it('persists one immutable resume decision under concurrent equivalent retries', () =>
   scoped(async () => {
     await pause();
