@@ -1,6 +1,11 @@
 import { logger } from '@librechat/data-schemas';
-import { UsageEvents } from 'librechat-data-provider';
-import type { TCustomConfig, TTokenUsageEvent, TTransactionsConfig } from 'librechat-data-provider';
+import { ContentTypes, UsageEvents } from 'librechat-data-provider';
+import type {
+  TCustomConfig,
+  TTokenUsageEvent,
+  TTransactionsConfig,
+  TMessageContentParts,
+} from 'librechat-data-provider';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type {
   RecordUsageDeps,
@@ -10,10 +15,18 @@ import type {
 } from '../usage';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import type { sendEvent } from '~/utils/events';
 import type { TurnScope } from '../scope';
-import { computeUsageCostUSD, resolveAgentTokenConfig, recordFallbackTokenUsage } from '../usage';
+import {
+  computeUsageCostUSD,
+  hasRecordedPrimaryUsage,
+  resolveAgentTokenConfig,
+  hasRecordedProviderUsage,
+  recordFallbackTokenUsage,
+} from '../usage';
+import { countFormattedMessageTokens } from '../client';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { readChatTurnState } from './state';
 
@@ -90,8 +103,15 @@ export function payer({ user, caller }: Pick<TurnUsage, 'user' | 'caller'>): str
   return user ?? caller.user.id;
 }
 
+/** The database methods and rates that one charge needs. */
+export type ChargeMethods = Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'> &
+  PricingFns & {
+    bulkInsertTransactions: BulkWriteDeps['insertMany'];
+    updateBalance: BulkWriteDeps['updateBalance'];
+  };
+
 /** What `recordCollectedUsage` writes with. */
-export function usageDeps(methods: UsageMethods): RecordUsageDeps {
+export function usageDeps(methods: ChargeMethods): RecordUsageDeps {
   return {
     spendTokens: methods.spendTokens,
     spendStructuredTokens: methods.spendStructuredTokens,
@@ -325,4 +345,89 @@ export function recordTurnFallbackUsage(
       },
     },
   );
+}
+
+type ContentParts = ReadonlyArray<TMessageContentParts | null | undefined>;
+
+/** How many parts from before a pause are left after the content was filtered, which keeps its order. */
+export function countSeededParts(
+  before: ContentParts,
+  after: ContentParts,
+  seeded: number,
+): number {
+  const parts = new Set(before.slice(0, seeded));
+  return after.filter((part) => parts.has(part)).length;
+}
+
+/** What a resumed run wrote after the pause. */
+function writtenParts(parts: ContentParts, seeded: number): TMessageContentParts[] {
+  return parts.slice(seeded).filter((part) => part != null);
+}
+
+interface ResumedClient {
+  contentParts?: ContentParts;
+  /** How many of the parts were there before the pause. */
+  seededParts?: number;
+  collectedUsage?: Parameters<typeof hasRecordedPrimaryUsage>[0];
+  getStreamUsage?: () => Parameters<typeof hasRecordedProviderUsage>[0];
+  getTokenCountForResponse?: (message: { content: ContentParts }) => number;
+}
+
+/**
+ * The token count to save with a resumed message: counted from its whole content when the provider
+ * reported no usage for what the resumed run wrote. Otherwise empty, so the save keeps the stored
+ * count, as it does for a run that failed or wrote nothing.
+ */
+export function resumedTokenCount(
+  client: ResumedClient | null | undefined,
+  content: ContentParts,
+): { tokenCount?: number } {
+  const written = writtenParts(client?.contentParts ?? [], client?.seededParts ?? 0);
+  if (
+    !client?.getTokenCountForResponse ||
+    written.length === 0 ||
+    written.some((part) => part.type === ContentTypes.ERROR) ||
+    hasRecordedPrimaryUsage(client.collectedUsage) ||
+    hasRecordedProviderUsage(client.getStreamUsage?.())
+  ) {
+    return {};
+  }
+  return { tokenCount: client.getTokenCountForResponse({ content }) };
+}
+
+export type ResumedCharge = Omit<
+  FallbackCharge,
+  'model' | 'contentParts' | 'promptTokens' | 'completionTokens' | 'maxContextTokens'
+> & {
+  /** The whole response, with the parts from before the pause first. */
+  contentParts: ContentParts;
+  /** How many of those parts were there before the pause. */
+  seeded: number;
+  encoding: Parameters<typeof countFormattedMessageTokens>[1];
+  /** True for a turn that another service bills. */
+  unbilled?: boolean;
+};
+
+/**
+ * Charges what a resumed run wrote, by counted text, when the provider reported no usage for it.
+ * The paused run was already charged for its prompt and its own text, so neither counts again.
+ */
+export async function recordResumedFallbackUsage(
+  methods: Pick<UsageMethods, 'spendTokens'>,
+  turn: TurnUsage,
+  { seeded, encoding, unbilled, contentParts, ...charge }: ResumedCharge,
+): Promise<void> {
+  const written = writtenParts(contentParts, seeded);
+  if (unbilled || written.length === 0) {
+    return;
+  }
+  await recordTurnFallbackUsage(methods, turn, {
+    ...charge,
+    model: turn.model,
+    contentParts: written,
+    completionTokens: countFormattedMessageTokens(
+      { role: 'assistant', content: written },
+      encoding,
+    ),
+  });
 }

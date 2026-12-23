@@ -16,10 +16,10 @@ import type { SlackWorkspace } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from '../useSlackWorkspaces';
-import LinkAccount from '../links/LinkAccount';
 import { useLocalize } from '~/hooks';
 import Workspace from './Workspace';
 import Loading from '../Loading';
+import Hint from '../links/Hint';
 import App from './App';
 import Add from './Add';
 
@@ -46,6 +46,11 @@ export function notice(
   if (!configured) return 'com_ui_slack_unavailable';
   if (workspace.missingScopes?.length) return 'com_ui_slack_needs_attention';
   return undefined;
+}
+
+/** A workspace with a notice cannot answer a mention, so it does not count as connected. */
+export function connected(workspaces: SlackWorkspace[], configured: boolean): boolean {
+  return workspaces.some((workspace) => !notice(workspace, configured));
 }
 
 function Mark() {
@@ -76,7 +81,7 @@ export default function Manage({
   onOpenChange: (open: boolean) => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
   principalKey: string;
-  /** Show the account link row; Integrations renders it separately. */
+  /** Show the line on linking an account; Integrations renders its own control. */
   showLink: boolean;
   /** A Slack connection is in progress; actions that start another wait. */
   busy: boolean;
@@ -96,6 +101,9 @@ export default function Manage({
   const locked = busy || saving;
   const first = status.data?.pages[0];
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
+  const linkable = first != null && connected(workspaces, first.configured);
+  const addable = first?.canManage === true && first.configured;
+  const empty = addable && workspaces.length === 0 && !status.hasNextPage;
   const current =
     view.kind === 'workspace' || (view.kind === 'app' && view.id)
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
@@ -201,7 +209,6 @@ export default function Manage({
           )}
           {(view.kind === 'list' || (view.kind !== 'add' && view.id != null && !current)) && (
             <div className="flex flex-col gap-3">
-              {showLink && first?.configured && <LinkAccount provider="slack" />}
               {status.isLoading && <Loading />}
               {status.isError && (
                 <ErrorCard
@@ -211,12 +218,14 @@ export default function Manage({
               )}
               {first && (
                 <section className="flex flex-col gap-1">
-                  <h3 className={labelVariants({ variant: 'section' })}>
-                    {localize('com_ui_slack_workspaces_list')}
-                  </h3>
+                  {!empty && (
+                    <h3 className={labelVariants({ variant: 'section' })}>
+                      {localize('com_ui_slack_workspaces_list')}
+                    </h3>
+                  )}
                   <ul
                     aria-label={localize('com_ui_slack_workspaces_list')}
-                    className="flex flex-col"
+                    className="flex flex-col empty:hidden"
                   >
                     {workspaces.map((workspace) => {
                       /* Two apps can join one Slack team; the app name tells their rows apart. */
@@ -276,12 +285,13 @@ export default function Manage({
                     disabled={status.isError}
                     onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
                   />
-                  {first.canManage && first.configured && (
+                  {showLink && linkable && <Hint provider="slack" />}
+                  {addable && (
                     <Button
                       type="button"
-                      variant="ghost"
-                      size="compact"
-                      className="self-start"
+                      variant={empty ? 'default' : 'ghost'}
+                      size={empty ? 'default' : 'compact'}
+                      className={empty ? 'self-center' : 'self-start'}
                       disabled={locked}
                       onClick={() => go({ kind: 'add' })}
                     >

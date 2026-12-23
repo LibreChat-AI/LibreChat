@@ -25,6 +25,12 @@ import {
   filterUserApiKeyHeaders,
   isGeneratedUserApiKeyVariable,
 } from '~/mcp/headers';
+import {
+  isUserVarSet,
+  replacesAdminKey,
+  referencesUserVar,
+  getOptionalUserVars,
+} from '~/mcp/optional';
 
 /**
  * Provenance marker for MCP servers contributed by an Agent Plugins package.
@@ -520,7 +526,7 @@ export function processMCPEnv(params: {
   /** Derive dbSourced from explicit param OR from dbId on the options (failsafe for callers that forget the flag) */
   const dbSourced = params.dbSourced === true || !!options.dbId || options.source === 'user';
 
-  const customUserVars =
+  const savedUserVars =
     dbSourced && params.customUserVars
       ? Object.fromEntries(
           Object.entries(params.customUserVars).filter(
@@ -530,6 +536,16 @@ export function processMCPEnv(params: {
           ),
         )
       : params.customUserVars;
+  const optional = getOptionalUserVars(options);
+  const unset = optional.filter((name) => !isUserVarSet(savedUserVars?.[name]));
+  /**
+   * A header or `env` entry that uses an unset optional variable is left out whole: the rest of it
+   * is no use alone, and an empty one would read as a deliberate value. Elsewhere it reads as empty.
+   */
+  const customUserVars =
+    unset.length > 0
+      ? { ...savedUserVars, ...Object.fromEntries(unset.map((name) => [name, ''])) }
+      : savedUserVars;
 
   const newObj: MCPOptions = structuredClone(options);
   const variable = dbSourced ? getBoundUserApiKeyVariable(options) : undefined;
@@ -559,8 +575,8 @@ export function processMCPEnv(params: {
   }
 
   const adminHeader = getAdminApiKeyHeader(newObj.apiKey);
-  if (adminHeader) {
-    const objWithHeaders = newObj as { headers?: Record<string, string> };
+  const objWithHeaders = newObj as { headers?: Record<string, string> };
+  if (adminHeader && !replacesAdminKey(newObj, savedUserVars, dbSourced)) {
     objWithHeaders.headers = {
       ...objWithHeaders.headers,
       [adminHeader.name]: adminHeader.value,
@@ -570,6 +586,7 @@ export function processMCPEnv(params: {
   if ('env' in newObj && newObj.env) {
     const processedEnv: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.env)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
       processedEnv[key] = processSingleValue({
         agent,
         user,
@@ -606,6 +623,7 @@ export function processMCPEnv(params: {
   if ('headers' in newObj && newObj.headers) {
     const processedHeaders: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.headers)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
       if (
         boundHeader &&
         key.toLowerCase() === boundHeader.name &&
@@ -632,6 +650,7 @@ export function processMCPEnv(params: {
   if ('oauth_headers' in newObj && newObj.oauth_headers) {
     const processedOAuthHeaders: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.oauth_headers)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
       processedOAuthHeaders[key] = processSingleValue({
         agent,
         user,

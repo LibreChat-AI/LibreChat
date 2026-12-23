@@ -489,6 +489,7 @@ describe('createActionTool OAuth flow cancellation', () => {
       },
       streamId: 'action-oauth-stream',
       jobCreatedAt: 1234,
+      operatorDomains: ['auth.example.com'],
     });
 
     const signal = new AbortController().signal;
@@ -506,11 +507,13 @@ describe('createActionTool OAuth flow cancellation', () => {
       },
     );
 
-    const [sharedFlowId, sharedType, , sharedSignal] =
+    const [sharedFlowId, sharedType, sharedMetadata, sharedSignal] =
       mockActionFlowManager.createFlow.mock.calls[0];
     expect(sharedFlowId).toBe('action-user:action-1');
     expect(sharedType).toBe('oauth');
     expect(sharedSignal).toBeUndefined();
+    /** The browser callback exchanges the code with what the flow holds. */
+    expect(sharedMetadata.operatorDomains).toEqual(['auth.example.com']);
 
     const loginCall = mockActionFlowManager.createFlowWithHandler.mock.calls.find(
       ([, type]) => type === 'oauth_login',

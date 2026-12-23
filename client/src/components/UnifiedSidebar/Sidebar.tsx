@@ -4,6 +4,7 @@ import type { NavLink } from '~/common';
 import { isRtlElement } from '~/hooks/Nav/useDirection';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import ExpandedPanel from './ExpandedPanel';
+import { useLocalize } from '~/hooks';
 
 function Sidebar({
   links,
@@ -42,6 +43,7 @@ function Sidebar({
   onResizeStart: (e: PointerEvent<HTMLElement>) => void;
   onResizeKeyboard: (direction: 'shrink' | 'grow' | 'reset') => void;
 }) {
+  const localize = useLocalize();
   return (
     <>
       <div className="flex h-full w-full">
@@ -74,7 +76,7 @@ function Sidebar({
           ref={separatorRef}
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize sidebar"
+          aria-label={localize('com_nav_resize_sidebar')}
           aria-valuenow={Math.round(width)}
           aria-valuemin={Math.round(minWidth)}
           aria-valuemax={Math.round(maxWidth)}

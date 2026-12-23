@@ -531,6 +531,21 @@ describe('fetchModels', () => {
     );
   });
 
+  it('stops waiting when the caller signal aborts', async () => {
+    mockedAxios.get.mockReturnValueOnce(new Promise(() => undefined));
+    const controller = new AbortController();
+    const fetching = fetchModels({
+      apiKey: 'testApiKey',
+      baseURL: 'https://slow.test.com',
+      name: 'TestAPI',
+      signal: controller.signal,
+    });
+
+    controller.abort();
+
+    await expect(fetching).rejects.toBe(controller.signal.reason);
+  });
+
   it('uses custom timeout when timeout option is provided', async () => {
     const models = await fetchModels({
       user: 'user123',
@@ -1526,6 +1541,84 @@ describe('getAnthropicModels', () => {
         headers: expect.objectContaining({ 'cf-aig-token': 'tok' }),
       }),
     );
+  });
+
+  it('uses Authorization: Bearer without x-api-key for custom Anthropic endpoints with bearerAuth and separates cache keys', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: { data: [{ id: 'claude-sonnet-4-5' }] },
+    });
+
+    await fetchModels({
+      apiKey: 'user-bearer-key',
+      baseURL: 'https://gateway.example.com',
+      name: 'Claude-Gateway',
+      provider: EModelEndpoint.anthropic,
+      bearerAuth: true,
+      headers: {
+        Authorization: 'Bearer static-ignored',
+        'X-Api-Key': 'static-ignored',
+        'X-Tenant': 'acme',
+      },
+    });
+
+    expect(mockedAxios.get).toHaveBeenLastCalledWith(
+      'https://gateway.example.com/v1/models',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer user-bearer-key',
+          'X-Tenant': 'acme',
+          'anthropic-version': expect.any(String),
+        }),
+      }),
+    );
+    const bearerCallHeaders = mockedAxios.get.mock.calls[mockedAxios.get.mock.calls.length - 1]?.[1]
+      ?.headers as Record<string, string>;
+    expect(bearerCallHeaders['x-api-key']).toBeUndefined();
+    expect(bearerCallHeaders['X-Api-Key']).toBeUndefined();
+
+    const bearerCacheKey = mockCacheSet.mock.calls[mockCacheSet.mock.calls.length - 1]?.[0];
+
+    await fetchModels({
+      apiKey: 'user-bearer-key',
+      baseURL: 'https://gateway.example.com',
+      name: 'Claude-Gateway',
+      provider: EModelEndpoint.anthropic,
+      bearerAuth: false,
+    });
+
+    const apiKeyCacheKey = mockCacheSet.mock.calls[mockCacheSet.mock.calls.length - 1]?.[0];
+    expect(bearerCacheKey).toBeDefined();
+    expect(apiKeyCacheKey).toBeDefined();
+    expect(bearerCacheKey).not.toBe(apiKeyCacheKey);
+  });
+
+  it('does not cache a 401 failure or fall back to x-api-key when retrying a bearerAuth custom Anthropic discovery', async () => {
+    mockedAxios.get
+      .mockRejectedValueOnce(new Error('401 Unauthorized'))
+      .mockResolvedValueOnce({ data: { data: [{ id: 'claude-sonnet-4-5' }] } });
+
+    const first = await fetchModels({
+      apiKey: 'bad-bearer-key',
+      baseURL: 'https://gateway.example.com',
+      name: 'Claude-Gateway',
+      provider: EModelEndpoint.anthropic,
+      bearerAuth: true,
+    });
+    expect(first).toEqual([]);
+    expect(mockCacheSet).not.toHaveBeenCalled();
+
+    const retry = await fetchModels({
+      apiKey: 'good-bearer-key',
+      baseURL: 'https://gateway.example.com',
+      name: 'Claude-Gateway',
+      provider: EModelEndpoint.anthropic,
+      bearerAuth: true,
+    });
+    expect(retry).toEqual(['claude-sonnet-4-5']);
+    const retryHeaders = mockedAxios.get.mock.calls[mockedAxios.get.mock.calls.length - 1]?.[1]
+      ?.headers as Record<string, string>;
+    expect(retryHeaders.Authorization).toBe('Bearer good-bearer-key');
+    expect(retryHeaders['x-api-key']).toBeUndefined();
   });
 });
 

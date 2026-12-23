@@ -4,6 +4,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import type { GetAppConfigOptions } from '~/app/service';
+import { MAX_KEY_NAME_LENGTH, isValidExpiry } from './request';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { resolveRemoteIntegrations } from './grants';
 
@@ -91,6 +92,14 @@ export function createApiKeyHandlers(deps: ApiKeyHandlerDependencies): {
         return res.status(400).json({
           error: 'API key name is required',
         });
+      }
+      if (name.trim().length > MAX_KEY_NAME_LENGTH) {
+        return res.status(400).json({
+          error: `API key name must be at most ${MAX_KEY_NAME_LENGTH} characters`,
+        });
+      }
+      if (!isValidExpiry(expiresAt)) {
+        return res.status(400).json({ error: 'expiresAt must be a valid date' });
       }
       if (mcpStrict != null && typeof mcpStrict !== 'boolean') {
         return res.status(400).json({ error: 'mcpStrict must be a boolean' });

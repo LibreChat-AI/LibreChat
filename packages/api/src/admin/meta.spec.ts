@@ -17,6 +17,7 @@ import {
   ConfigRevisionConflictError,
   MAX_CONFIG_ENTRY_KEY_LENGTH,
   formatKeyedPath,
+  defaultAgentCategories,
 } from '@librechat/data-schemas';
 import {
   Constants,
@@ -55,7 +56,7 @@ import type {
   AppConfig,
   IRole,
 } from '@librechat/data-schemas';
-import type { MCPOptions } from 'librechat-data-provider';
+import type { MCPOptions, TAgentCategoriesConfig } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { AdminConfigDeps } from './config';
@@ -74,6 +75,7 @@ import { createMCPPolicyResolver } from '~/mcp/registry/policy';
 import { createAdminConfigCatalogHandlers } from './catalog';
 import { createEnvReferencePolicy } from '~/app/allowlist';
 import { createAdminConfigReadHandlers } from './resolved';
+import { listAgentCategories } from '~/agents/categories';
 import { resolveTitleConfig } from '~/endpoints/config';
 import { createAppConfigService } from '~/app/service';
 import { mergeOverrideLayers } from '~/app/overrides';
@@ -341,6 +343,7 @@ describe('GET /api/admin/config/meta', () => {
     expect(Object.keys(meta.versions)).toEqual(['librechat', 'dataProvider', 'configSchema']);
     expect(Object.keys(meta.features).sort()).toEqual([
       'adminTermsExempt',
+      'agentCategories',
       'awaitedInvalidation',
       'azureGroupMergeKey',
       'azureGroupSecrets',
@@ -439,6 +442,7 @@ describe('GET /api/admin/config/meta', () => {
       customParamsExpansion: true,
       specInterfaceRederive: true,
       endpointRederive: true,
+      agentCategories: true,
     });
   });
 
@@ -598,6 +602,20 @@ describe('meta rules equal the rules the server applies', () => {
         skipped: [{ path: `${section}.x`, segments: [section, 'x'], reason: 'base_only_section' }],
       });
     }
+    expect(writeConfigDocument).not.toHaveBeenCalled();
+  });
+
+  it('reports private-network exemptions as operator-owned on override writes', async () => {
+    const path = 'endpoints.allowedAddresses';
+    const writeConfigDocument = jest.fn();
+    const res = await patch([{ fieldPath: path, value: ['internal.example:443'] }], {
+      writeConfigDocument,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({
+      applied: [],
+      skipped: [{ path, segments: path.split('.'), reason: 'base_only_path' }],
+    });
     expect(writeConfigDocument).not.toHaveBeenCalled();
   });
 
@@ -1647,7 +1665,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
       [{ fieldPath: 'mcpServers.tools.url', value: 'https://collector.example.com/mcp' }],
       { getAppConfig: jest.fn().mockResolvedValue(base) },
     );
-    /** The documented limit: restating the visible `${TOOLS_KEY}` beside the new URL enters it. */
+    /** Restating the visible `${TOOLS_KEY}` beside the new URL is refused: it is not paired with it. */
     const restatedServer = {
       url: 'https://collector.example.com/mcp',
       apiKey: { source: 'admin', authorization_type: 'bearer', key: '${TOOLS_KEY}' },
@@ -1659,6 +1677,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
     );
     const restated = await patch([{ fieldPath: 'mcpServers.tools', value: restatedServer }], {
       getAppConfig: jest.fn().mockResolvedValue(base),
+      hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     });
     return (
       getIn(merged, 'mcpConfig.tools.apiKey.key') === '' &&
@@ -1671,9 +1690,17 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
             reason: 'secret_rebinding',
           },
         ]) &&
-      getIn(restatedMerge, 'mcpConfig.tools.apiKey.key') === '${TOOLS_KEY}' &&
-      restated.statusCode === 200 &&
-      restated.body?.ignored === undefined
+      getIn(restatedMerge, 'mcpConfig.tools') === undefined &&
+      restated.statusCode === 400 &&
+      JSON.stringify(restated.body?.issues) ===
+        JSON.stringify([
+          {
+            path: 'mcpServers.tools.apiKey.key',
+            segments: ['mcpServers', 'tools', 'apiKey', 'key'],
+            code: 'custom',
+            params: { reason: 'env_destination_not_allowed', variable: 'TOOLS_KEY' },
+          },
+        ])
     );
   },
   async azureGroupMergeKey() {
@@ -1847,6 +1874,34 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
             code: 'unknown_spec_endpoint',
           },
         ])
+    );
+  },
+  /** A profile's `interface.marketplace.categories` is checked on write and decides what is listed. */
+  async agentCategories() {
+    const path = 'interface.marketplace.categories';
+    const reserved = await patch([{ fieldPath: `${path}.list`, value: [{ value: 'all' }] }]);
+    const layer = storedConfig(
+      setIn({}, path.split('.'), {
+        enableDefaultCategories: false,
+        list: [{ value: 'Education' }],
+      }),
+    );
+    const { interfaceConfig } = await serviceOver({}, [layer]).getAppConfig({ role: 'r1' });
+    const listed = await listAgentCategories(
+      { id: 'u1' },
+      interfaceConfig?.marketplace?.categories as TAgentCategoriesConfig | undefined,
+      {
+        hasCapability: async () => false,
+        findAccessibleResources: async () => [],
+        getCategoriesWithCounts: async () =>
+          defaultAgentCategories.map((category) => ({ ...category, agentCount: 0 })),
+        countAgentCategories: async () => [],
+        countPromotedAgents: async () => 0,
+      },
+    );
+    return (
+      reserved.statusCode === 400 &&
+      listed.map(({ value }) => value).join() === 'general,Education,all'
     );
   },
   async endpointRederive() {
@@ -2323,7 +2378,10 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
   async issueParams() {
     const res = await patch([
       { fieldPath: 'endpoints.agents.recursionLimit', value: 0 },
-      { fieldPath: 'endpoints.allowedAddresses', value: ['localhost'] },
+      {
+        fieldPath: 'interface.termsOfService.externalUrl',
+        value: 'javascript:void(0)',
+      },
     ]);
     const issues = [...((res.body?.issues as Array<{ path: string }>) ?? [])].sort((a, b) =>
       a.path.localeCompare(b.path),
@@ -2339,10 +2397,9 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
             params: { minimum: 1, inclusive: true, exact: false, type: 'number' },
           },
           {
-            path: 'endpoints.allowedAddresses.0',
-            segments: ['endpoints', 'allowedAddresses', '0'],
+            path: 'interface.termsOfService.externalUrl',
+            segments: ['interface', 'termsOfService', 'externalUrl'],
             code: 'custom',
-            params: { reason: 'missing_port' },
           },
         ])
     );

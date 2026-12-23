@@ -25,11 +25,11 @@ export function getAzureModelConfig(
   appConfig: AppConfig | undefined,
   endpoint: string,
   model?: string,
-): { group?: TAzureGroupMap[string]; config?: TAzureModelConfig } {
+): { name?: string; group?: TAzureGroupMap[string]; config?: TAzureModelConfig } {
   const azure =
     endpoint === EModelEndpoint.azureOpenAI ? appConfig?.endpoints?.azureOpenAI : undefined;
   const groupName = model ? azure?.modelGroupMap[model]?.group : undefined;
   const group = groupName ? azure?.groupMap[groupName] : undefined;
   const config = model ? group?.models?.[model] : undefined;
-  return { group, config };
+  return { name: groupName, group, config };
 }

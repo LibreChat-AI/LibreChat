@@ -2,10 +2,10 @@ const axios = require('axios');
 const {
   genAzureEndpoint,
   logAxiosError,
-  applyAxiosProxyConfig,
   resolveConfigSecret,
   prepareOpenAITTSRequest,
-  applySSRFSafeAgentIfDirect,
+  getSpeechTransport,
+  applySpeechTransport,
   abortOnClose,
   pipeToResponse,
   streamSpeech,
@@ -170,7 +170,7 @@ class TTSService {
    */
   elevenLabsProvider(ttsSchema, input, voice, stream) {
     let url =
-      ttsSchema?.url ||
+      extractEnvVariable(ttsSchema?.url || '') ||
       `https://api.elevenlabs.io/v1/text-to-speech/${voice}${stream ? '/stream' : ''}`;
 
     if (!ttsSchema?.voices.includes(voice) && !ttsSchema?.voices.includes('ALL')) {
@@ -208,7 +208,7 @@ class TTSService {
    * @throws {Error} If the selected voice is not available.
    */
   localAIProvider(ttsSchema, input, voice) {
-    const url = ttsSchema?.url;
+    const url = extractEnvVariable(ttsSchema?.url);
 
     if (
       ttsSchema?.voices &&
@@ -244,7 +244,7 @@ class TTSService {
    * @param {string} options.voice - The voice to use.
    * @param {boolean} [options.stream=true] - Whether to use streaming.
    * @param {IUser} [options.user] - The requesting user, for resolving config header placeholders.
-   * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
+   * @param {SpeechTransport} [transport] - How the request is routed, from `getSpeechTransport`.
    * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<Object>} The axios response object.
    * @throws {Error} If the provider is invalid or the request fails.
@@ -253,7 +253,7 @@ class TTSService {
     provider,
     ttsSchema,
     { input, voice, stream = true, user },
-    allowedAddresses,
+    transport,
     requestOptions,
   ) {
     const strategy = this.providerStrategies[provider];
@@ -267,8 +267,7 @@ class TTSService {
 
     const options = { headers, responseType: stream ? 'stream' : 'arraybuffer', ...requestOptions };
 
-    applyAxiosProxyConfig(options, url);
-    applySSRFSafeAgentIfDirect(options, url, allowedAddresses);
+    applySpeechTransport(options, url, transport);
 
     try {
       return await axios.post(url, data, options);
@@ -303,7 +302,7 @@ class TTSService {
       res.setHeader('Content-Type', 'audio/mpeg');
       const provider = this.getProvider(appConfig);
       const ttsSchema = appConfig?.speech?.tts?.[provider];
-      const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
+      const transport = getSpeechTransport(appConfig, 'tts', provider);
       const voice = await this.getVoice(ttsSchema, requestVoice);
       const signal = abortOnClose(res);
       const nextBudget = createSpeechBudget(appConfig, signal);
@@ -313,7 +312,7 @@ class TTSService {
           provider,
           ttsSchema,
           { input: text, voice, user: req.user },
-          allowedAddresses,
+          transport,
           nextBudget(),
         );
         pipeToResponse(response.data, res, (error) =>
@@ -335,7 +334,7 @@ class TTSService {
             provider,
             ttsSchema,
             { voice, input: chunkText, stream: true, user: req.user },
-            allowedAddresses,
+            transport,
             nextBudget(chunkSignal),
           ).then((response) => response.data),
       });
@@ -362,7 +361,7 @@ class TTSService {
       }));
     const provider = this.getProvider(appConfig);
     const ttsSchema = appConfig?.speech?.tts?.[provider];
-    const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
+    const transport = getSpeechTransport(appConfig, 'tts', provider);
     const voice = await this.getVoice(ttsSchema, req.body.voice);
     const signal = abortOnClose(res);
     const nextBudget = createSpeechBudget(appConfig, signal);
@@ -381,7 +380,7 @@ class TTSService {
           provider,
           ttsSchema,
           { voice, input, stream: true, user: req.user },
-          allowedAddresses,
+          transport,
           nextBudget(),
         ).then((response) => response.data),
     });

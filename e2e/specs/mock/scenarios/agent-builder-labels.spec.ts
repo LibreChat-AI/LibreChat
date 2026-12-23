@@ -35,6 +35,12 @@ async function assertAgentFormLabels(
 
   const modelButton = form.getByRole('button', { name: /^Model\b/ });
   await expect(modelButton).toHaveAttribute('id', 'provider');
+  await expect(modelButton).toHaveAccessibleDescription('Required');
+
+  await expect(form.getByRole('textbox', { name: 'Agent name', exact: true })).toHaveAttribute(
+    'aria-required',
+    'true',
+  );
 
   const categoryTrigger = form.getByRole('combobox', { name: 'Category', exact: true });
   await expect(categoryTrigger).toHaveAttribute('id', 'category-selector');
@@ -77,7 +83,7 @@ test.describe('Agent Builder label associations and semantic section headings', 
     const chatModelTrigger = page.getByTestId('model-selector-button');
     if (await chatModelTrigger.isVisible()) {
       await chatModelTrigger.click();
-      const searchInput = page.getByLabel('Search models...', { exact: true });
+      const searchInput = page.getByRole('combobox', { name: 'Search models...', exact: true });
       await expect(searchInput).toBeVisible();
       const hasAssociatedLabel = await searchInput.evaluate(
         (el) => ((el as HTMLInputElement).labels?.length ?? 0) > 0,

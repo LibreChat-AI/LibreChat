@@ -1,4 +1,5 @@
-import { parseReport } from './report';
+import type { ArtifactReport } from '@librechat/data-schemas';
+import { parseReport, withoutWords } from './report';
 
 const report = {
   renderId: 'one',
@@ -51,5 +52,44 @@ describe('parseReport', () => {
       error: { code: 'report_too_large' },
     });
     expect(parseReport(body('a'.repeat(15 * 1024))).ok).toBe(true);
+  });
+});
+
+describe('withoutWords', () => {
+  const secret = 'balance-4711';
+
+  it('leaves nothing of a live page that it could have worded itself', () => {
+    const told: ArtifactReport = {
+      status: 'errors',
+      errors: [
+        { message: secret, path: secret, line: 7 },
+        { message: secret, path: 'app.js' },
+      ],
+      failedRequests: [
+        { url: secret, reason: secret },
+        { url: 'data.json', reason: secret },
+      ],
+      violations: [
+        { directive: secret, url: secret },
+        { directive: 'script-src-elem', url: 'inline' },
+      ],
+      signals: { textLength: 5, elements: 2, emptyCanvases: 0, overflows: false },
+    };
+    const found = withoutWords(told, [{ path: 'app.js' }, { path: 'data.json' }]);
+    expect(JSON.stringify(found)).not.toContain(secret);
+    const message = expect.any(String);
+    expect(found).toEqual({
+      status: 'errors',
+      errors: [
+        { message, line: 7 },
+        { message, path: 'app.js' },
+      ],
+      failedRequests: [{ url: 'data.json', reason: 'failed' }],
+      violations: [
+        { directive: 'unknown', url: '' },
+        { directive: 'script-src-elem', url: 'inline' },
+      ],
+      signals: told.signals,
+    });
   });
 });

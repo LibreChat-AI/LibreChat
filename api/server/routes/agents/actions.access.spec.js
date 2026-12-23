@@ -1,3 +1,4 @@
+const dns = require('node:dns');
 const express = require('express');
 const mongoose = require('mongoose');
 const request = require('supertest');
@@ -92,6 +93,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  /** Saving an Action looks up its host, and these names are not real. */
+  jest.spyOn(dns.promises, 'lookup').mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   for (const model of ['Agent', 'MCPServer', 'Action', 'AclEntry', 'User', 'Token']) {
     await mongoose.models[model].deleteMany({});
   }
@@ -336,6 +339,7 @@ describe('Action writes and agent-mediated MCP access', () => {
 
   it('does not publish new OAuth metadata when token invalidation fails', async () => {
     const action = await createOAuthAction();
+    const before = await db.getAgent({ id: agent.id });
     const remove = jest.spyOn(db, 'deleteTokens').mockRejectedValue(new Error('fixture failure'));
     try {
       const response = await updateOAuthAction(action.action_id, {
@@ -346,8 +350,34 @@ describe('Action writes and agent-mediated MCP access', () => {
       expect(response.body).toEqual({ message: 'Trouble updating the Agent Action' });
       expect(await mongoose.models.Token.countDocuments({ userId: actorId })).toBe(2);
       expect((await mongoose.models.Action.findById(action._id)).metadata).toEqual(action.metadata);
+      const stored = await db.getAgent({ id: agent.id });
+      expect(stored.tools).toEqual(before.tools);
+      expect(stored.actions).toEqual(before.actions);
     } finally {
       remove.mockRestore();
+    }
+  });
+
+  it('restores the agent when the write of an existing action fails', async () => {
+    const action = await createOAuthAction();
+    const before = await db.getAgent({ id: agent.id });
+    const write = jest
+      .spyOn(db, 'updateAction')
+      .mockRejectedValueOnce(new Error('fixture failure'));
+    try {
+      const response = await request(app)
+        .post(`/api/agents/actions/${agent.id}`)
+        .send({
+          action_id: action.action_id,
+          functions: [{ function: { name: 'other' } }],
+          metadata: oauthMetadata,
+        });
+      expect(response.status).toBe(500);
+      const stored = await db.getAgent({ id: agent.id });
+      expect(stored.tools).toEqual(before.tools);
+      expect(stored.actions).toEqual(before.actions);
+    } finally {
+      write.mockRestore();
     }
   });
 

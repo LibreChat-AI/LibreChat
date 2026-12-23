@@ -9,6 +9,7 @@ let mockConversation: Record<string, unknown> | null = null;
 let mockAgentsMap: Record<string, any> | undefined;
 let mockInterfaceConfig: Record<string, unknown> = {};
 let mockModelSpec: Record<string, unknown> | undefined;
+let mockUser: { name?: string } | undefined;
 /** The startup query's state when a test needs it before the config answers or after it fails. */
 let mockStartupQuery: { data?: Record<string, unknown>; isError?: boolean } | undefined;
 
@@ -47,7 +48,7 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: undefined }),
+  useAuthContext: () => ({ user: mockUser }),
   useGreeting: () => 'Welcome',
   useLocalize: () => (key: string) => {
     const translations: Record<string, string> = {
@@ -290,6 +291,19 @@ describe('Landing heading', () => {
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['es-AR', { en: 'Hello', es: 'Hola' }, 'Hola'],
+    ['en-US', { en: 'Hello', es: 'Hola' }, 'Hello'],
+    ['fr', { en: 'Hello', es: 'Hola' }, 'Hello'],
+    ['fr', {}, 'Welcome'],
+  ])('greets a %s interface from the welcome map %j', (lang, customWelcome, expected) => {
+    mockInterfaceConfig = { landingHeading: 'greeting', customWelcome };
+
+    renderLanding({ lang });
+
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
+
   it('reserves full width on the outer landing container while keeping the content box shrink-to-fit', () => {
     const { container } = renderLanding();
     const outer = container.firstElementChild as HTMLElement;
@@ -343,5 +357,47 @@ describe('Landing before the startup config answers', () => {
     renderLanding();
 
     expect(screen.getByText('Welcome')).toBeInTheDocument();
+  });
+});
+
+describe('Landing user name placeholder', () => {
+  beforeEach(() => {
+    mockInterfaceConfig = { customWelcome: 'Welcome, {{user.name}}!' };
+    mockModelSpec = undefined;
+    mockConversation = { endpoint: 'agents', agent_id: 'agent-1' };
+  });
+
+  afterEach(() => {
+    mockUser = undefined;
+  });
+
+  const describeAgent = (description: string) => {
+    mockAgentsMap = { 'agent-1': { id: 'agent-1', name: 'Data Analyst', description } };
+  };
+
+  it.each([
+    ['plain', '{{user.name}}, ask me anything'],
+    ['HTML', '<p>{{user.name}}, ask me anything</p>'],
+  ])('writes the name exactly as typed into a %s description', (_kind, description) => {
+    mockUser = { name: '<b>$& $1 {x}</b>' };
+    describeAgent(description);
+
+    const { container } = renderLanding();
+
+    expect(screen.getByText('<b>$& $1 {x}</b>, ask me anything')).toBeInTheDocument();
+    expect(container.querySelector('b')).not.toBeInTheDocument();
+  });
+
+  it('leaves no placeholder behind for a user without a name', () => {
+    mockInterfaceConfig = {
+      landingHeading: 'greeting',
+      customWelcome: 'Welcome, {{user.name}}!',
+    };
+    describeAgent('{{user.name}}, ask me anything');
+
+    renderLanding();
+
+    expect(screen.getByText('Welcome!')).toBeInTheDocument();
+    expect(screen.getByText('ask me anything')).toBeInTheDocument();
   });
 });

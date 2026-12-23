@@ -1,7 +1,9 @@
 import { Suspense } from 'react';
+import { useAtomValue } from 'jotai';
 import { Spinner } from '@librechat/client';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
+import { retainedPanelAtom } from '~/Providers/ActivePanelContext';
 import { useActivePanel, resolveActivePanel } from '~/Providers';
 import { PanelTransition } from '~/components/ui';
 import { useLocalize } from '~/hooks';
@@ -21,6 +23,7 @@ function PanelLoading() {
 export default function Nav({ links }: { links: NavLink[] }) {
   const { active } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
+  const retained = useAtomValue(retainedPanelAtom);
   return (
     <div
       className={cn(
@@ -33,18 +36,23 @@ export default function Nav({ links }: { links: NavLink[] }) {
       )}
     >
       <Suspense fallback={<PanelLoading />}>
-        {links.map((link) =>
-          link.id === effectiveActive && link.Component ? (
+        {links.map((link) => {
+          const shown = link.id === effectiveActive;
+          if (!link.Component || (!shown && link.id !== retained)) {
+            return null;
+          }
+          return (
             <PanelTransition
               key={link.id}
               id={link.id}
               instant
+              hidden={!shown}
               className="flex min-h-0 flex-1 flex-col"
             >
               <link.Component />
             </PanelTransition>
-          ) : null,
-        )}
+          );
+        })}
       </Suspense>
     </div>
   );

@@ -192,6 +192,15 @@ describe('useProgressiveRowMount', () => {
     expect(finishProgressiveRowMounts()).toBe(false);
   });
 
+  it('mounts every row before a print reads the document', () => {
+    const { result } = setup();
+    expect(result.current).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new Event('beforeprint'));
+    });
+    expect(result.current).toBeNull();
+  });
+
   it('tells a thread whose latest rows are still to come from one that has them', () => {
     /** Opened at its end: what is waiting is older than the rows already in. */
     const fromEnd = setup({ anchorBottom: true });

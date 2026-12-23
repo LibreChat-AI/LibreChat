@@ -166,7 +166,7 @@ const CONVOS = [CONVO_A, CONVO_B];
 
 /** Conversation row in the sidebar; `Convo` labels rows "<title> conversation". */
 function sidebarRow(page: Page, title: string) {
-  return page.getByRole('button', { name: `${title} conversation`, exact: true });
+  return page.getByRole('link', { name: `${title} conversation`, exact: true });
 }
 
 /** A heading only the given conversation renders, used to confirm its paint. */
@@ -183,7 +183,7 @@ function threadHeading(page: Page, label: string, turn: number) {
  * rather than through a locator also keeps the click out of Playwright's
  * element-stability wait, which never settles while the thread is mid-switch.
  *
- * The accessible name sits on the inner button `ConvoLink` renders, while the
+ * The accessible name sits on the inner link `ConvoLink` renders, while the
  * click handler sits on the `convo-item` container around it — so match on
  * whichever node inside a row carries the label and let the click bubble.
  */

@@ -3,6 +3,7 @@ export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
 export * from './acl/audit';
 export * from './acl/middleware';
+export * from './acl/owner';
 export * from './acl/principals';
 export * from './acl/directory';
 export * from './acl/search';
@@ -56,6 +57,7 @@ export * from './mcp/catalog/store';
 export * from './mcp/catalog/recovery';
 export * from './mcp/authorization';
 export * from './mcp/authorizationRetry';
+export * from './mcp/optional';
 export * from './mcp/request';
 export * from './mcp/admission';
 export * from './mcp/agent';
@@ -104,6 +106,7 @@ export type { SearchKey } from './search/replacement';
 export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
+export * from './import/file';
 export * from './import/importers';
 export * from './import/routes';
 /* Memory */

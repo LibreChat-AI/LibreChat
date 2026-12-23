@@ -35,7 +35,10 @@ const {
   sanitizeFilename,
   checkToolResourceUploadPermission,
   resolveDownloadPath,
+  removeStagedUpload,
+  pipeDownload,
   pipeToResponse,
+  getClientFileConfig,
 } = require('@librechat/api');
 const {
   isUUID,
@@ -158,7 +161,7 @@ router.get('/agent/:agent_id', async (req, res) => {
 router.get('/config', async (req, res) => {
   try {
     const appConfig = req.config;
-    res.status(200).json(appConfig.fileConfig);
+    res.status(200).json(getClientFileConfig(appConfig.fileConfig));
   } catch (error) {
     logger.error('[/files] Error getting fileConfig', error);
     res.status(400).json({ message: 'Error in request', error: error.message });
@@ -643,7 +646,8 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
 
     const fileStream = await getDownloadStream(req, resolveDownloadPath(file));
 
-    fileStream.on('error', (streamError) => {
+    setHeaders();
+    pipeDownload(fileStream, res, (streamError) => {
       logger.error('[DOWNLOAD ROUTE] Stream error:', streamError);
       if (res.headersSent) {
         if (!res.writableEnded) {
@@ -656,9 +660,6 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
       res.removeHeader('X-File-Metadata');
       res.status(500).send('Error downloading file');
     });
-
-    setHeaders();
-    fileStream.pipe(res);
   } catch (error) {
     logger.error('[DOWNLOAD ROUTE] Error downloading file:', getSafeErrorMetadata(error));
     res.status(500).send('Error downloading file');
@@ -780,7 +781,7 @@ const handleFileUpload = async (req, res) => {
     logger.error('[/files] Error processing file:', getSafeErrorMetadata(error));
 
     try {
-      await fs.unlink(req.file.path);
+      await removeStagedUpload(req.file.path);
       cleanup = false;
     } catch (cleanupError) {
       logger.error('[/files] Error deleting file:', getSafeErrorMetadata(cleanupError));
@@ -790,7 +791,7 @@ const handleFileUpload = async (req, res) => {
   } finally {
     if (cleanup) {
       try {
-        await fs.unlink(req.file.path);
+        await removeStagedUpload(req.file.path);
       } catch (error) {
         logger.error(
           '[/files] Error deleting file after file processing:',

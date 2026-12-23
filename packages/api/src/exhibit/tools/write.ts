@@ -18,6 +18,7 @@ import {
 } from './format';
 import { displayWaitOf, limitsOf, settingsOf } from '../service';
 import { awaitDisplay } from './display';
+import { artifactUrl } from './link';
 import { answer } from './run';
 
 const KB = 1024;
@@ -42,7 +43,8 @@ function awaitChange(
   { artifact: { artifactId, kind, title }, version: { number }, replayed }: ArtifactChange,
 ): ReturnType<typeof awaitDisplay> | undefined {
   const wait = displayWaitOf(caller);
-  return wait === 0
+  /** Without a client there is nothing to wait for, and the result says that nobody is there. */
+  return wait === 0 && channel
     ? undefined
     : awaitDisplay({
         wait,
@@ -70,6 +72,7 @@ async function formatWritten(
   const { artifact, version, replayed } = change;
   const found = await awaitChange(deps, run, change);
   const problems = countProblems(found);
+  const url = artifactUrl(deps.appUrl, artifact.artifactId, version.number);
   return JSON.stringify({
     artifact_id: artifact.artifactId,
     version: version.number,
@@ -77,6 +80,7 @@ async function formatWritten(
     title: artifact.title,
     /** Near the start, which is what the chat gets of a long result. It marks the card. */
     ...(problems !== undefined && { problems }),
+    ...(url && { url }),
     entry: version.entry,
     ...listFiles(describeFiles(version)),
     ...update,
@@ -335,7 +339,14 @@ export const updateArtifact = (
     };
     const draft = await check(
       checker,
-      { files, edits, sources: new Map(), fileSize, isBuilt: artifact.kind === 'react' },
+      {
+        files,
+        edits,
+        fileSize,
+        sources: new Map(),
+        isBuilt: artifact.kind === 'react',
+        isLive: base.live !== undefined,
+      },
       { startMs, signal, ...(edited.length && { loadSources }) },
     );
     if (!draft.ok) {

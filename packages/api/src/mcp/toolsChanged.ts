@@ -32,6 +32,23 @@ function sortConfigValue(value: StableConfigValue): StableConfigValue {
   return sorted;
 }
 
+/**
+ * The config as its operator declared it. Resolved without a user's values, an optional variable
+ * reads as unset and takes its header or `env` entry with it, which would hide an edit to that entry.
+ */
+function withoutOptional(config: ParsedServerConfig): ParsedServerConfig {
+  const fields = Object.entries(config.customUserVars ?? {});
+  if (!fields.some(([, field]) => field.optional === true)) {
+    return config;
+  }
+  return {
+    ...config,
+    customUserVars: Object.fromEntries(
+      fields.map(([name, field]) => [name, { ...field, optional: undefined }]),
+    ),
+  };
+}
+
 /** Returns a stable token for the connection-relevant portion of an MCP config. */
 export function getMCPAppToolsPublicationGeneration(config: ParsedServerConfig): string {
   /** App replicas can resolve the same stored config through different process environments during
@@ -39,18 +56,34 @@ export function getMCPAppToolsPublicationGeneration(config: ParsedServerConfig):
    * live connection cannot publish into the new replica's slice. DB-sourced configs deliberately
    * remain literal because processMCPEnv derives that rule from dbId. */
   /** Keep both header maps: a request override can hide a catalog-only change. */
-  let runtimeConfig = processMCPEnv({ options: config });
+  const declared = withoutOptional(config);
+  let runtimeConfig = processMCPEnv({ options: declared });
   if ('requestHeaders' in config && config.requestHeaders != null) {
     const requestConfig = processMCPEnv({
-      options: { ...config, apiKey: undefined, headers: config.requestHeaders },
+      options: {
+        ...config,
+        apiKey: undefined,
+        headers: config.requestHeaders,
+        customUserVars: declared.customUserVars,
+      },
     });
     if ('headers' in requestConfig && 'requestHeaders' in runtimeConfig) {
       runtimeConfig = { ...runtimeConfig, requestHeaders: requestConfig.headers };
     }
   }
+  let ownHeaders: Record<string, string> | undefined;
+  if (declared !== config) {
+    runtimeConfig = { ...runtimeConfig, customUserVars: config.customUserVars };
+    /** The operator's key covers a header that a user's own value can take over. */
+    const own = processMCPEnv({
+      options: { ...config, apiKey: undefined, customUserVars: declared.customUserVars },
+    });
+    ownHeaders = 'headers' in own ? own.headers : undefined;
+  }
   const parsedConfig = MCPOptionsSchema.parse(runtimeConfig) as StableConfigValue;
+  const identity = ownHeaders ? [parsedConfig, ownHeaders] : parsedConfig;
   return createHash('sha256')
-    .update(JSON.stringify(sortConfigValue(parsedConfig)))
+    .update(JSON.stringify(sortConfigValue(identity)))
     .digest('hex');
 }
 

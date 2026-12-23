@@ -38,6 +38,24 @@ export const contentTypeOf = (file: string): string =>
 /** What the frame around an artifact may do, and what the artifact itself gets. */
 export const FRAME_SANDBOX = 'allow-scripts allow-forms';
 
+/**
+ * Value of `Connection-Allowlist`: an artifact page connects to the origin that served it, and opens
+ * no peer connections. Browsers that do not know the header ignore it.
+ */
+export const CONNECTIONS = '(response-origin)';
+
+/**
+ * Stands on the first line of every script file of a live version: its page has no peer
+ * connections. The file cannot undo it: `this` is no name that it could declare itself. `with` makes a browser refuse the file as a module, where
+ * `this` would be missing.
+ */
+export const GUARD: string = [
+  'with({}){}',
+  ...['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection'].map(
+    (name) => `delete this.${name};`,
+  ),
+].join('');
+
 const serialize = (directives: Readonly<Record<string, string>>): string =>
   Object.entries(directives)
     .map(([name, value]) => `${name} ${value}`)
@@ -68,17 +86,21 @@ export const viewPolicy = (params: {
  * Policy of artifact files. The artifact reaches its own files and nothing else. Addresses are
  * spelled out because browsers have disagreed on what `'self'` means in a sandbox without an
  * origin. `sandbox` is repeated here so that it also holds outside of our frame.
+ *
+ * A live page runs only its script files, all of which begin with `GUARD`. A worker can still be
+ * made from text: it has no peer connections, and this policy holds in it as well.
  */
 export const filePolicy = (params: {
   scriptUrl: string;
   contentUrl: string;
   ancestors: readonly string[];
+  isLive: boolean;
 }): string => {
-  const { scriptUrl, contentUrl, ancestors } = params;
+  const { scriptUrl, contentUrl, ancestors, isLive } = params;
   return serialize({
     sandbox: FRAME_SANDBOX,
     'default-src': "'none'",
-    'script-src': `${contentUrl} ${scriptUrl} 'unsafe-inline' blob:`,
+    'script-src': `${contentUrl} ${scriptUrl}${isLive ? '' : " 'unsafe-inline' blob:"}`,
     'style-src': `${contentUrl} 'unsafe-inline'`,
     'img-src': `${contentUrl} data: blob:`,
     'font-src': `${contentUrl} data:`,

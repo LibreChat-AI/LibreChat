@@ -161,7 +161,7 @@ function Login() {
         brand
         title={localize('com_ui_redirecting_to_provider', { 0: startupConfig.openidLabel })}
       >
-        <Spinner className="size-5" />
+        <Spinner className="size-5" aria-label={localize('com_ui_loading')} />
         <div className="mt-6 flex w-full flex-col items-center gap-6">
           <SocialButton
             key="openid"

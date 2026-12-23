@@ -1980,7 +1980,7 @@ it(
     api.use(async (req, res, next) => {
       await authenticate(req as ApiKeyAuthRequest, res, next);
     });
-    api.post(/.*/, (_req, res) => {
+    api.all(/.*/, (_req, res) => {
       res.sendStatus(204);
     });
     const body = {
@@ -2011,6 +2011,10 @@ it(
     await call('/api/agents/v1/responses', orphan.key).send(body).expect(403);
     const ordinary = await db.createAgentApiKey({ userId: users[0].id, name: 'Ordinary key' });
     await call('/api/agents/v1/chat/completions', ordinary.key).send(body).expect(204);
+    const download = (bearer: string) =>
+      request(api).get('/api/agents/v1/files/generated/content').auth(bearer, { type: 'bearer' });
+    await download(ordinary.key).expect(204);
+    await download(key).expect(403);
     await storage.requestCancel(
       {
         tenantId,

@@ -2,8 +2,8 @@ import type { IntegrationProviderAccount } from 'librechat-data-provider';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { GitHubIntegration } from './settings';
 import { pullRequestGrants, oauthEndpoints } from '~/pulls/oauth';
+import { fetchWithSecret, isRecord } from '~/pulls/shared';
 import { gitHubApiBase } from '~/pulls/github';
-import { isRecord } from '~/pulls/shared';
 
 const USER_AGENT = 'LibreChat-Integrations';
 const MAX_TOKEN_LENGTH = 8_192;
@@ -54,7 +54,7 @@ export async function requestGitHubGrant(
     client_id: gh.clientId,
     client_secret: gh.clientSecret,
   });
-  const response = await fetchFn(oauthEndpoints('github', gh.host).token, {
+  const response = await fetchWithSecret(fetchFn, oauthEndpoints('github', gh.host).token, {
     method: 'POST',
     headers: {
       Accept: 'application/json',
@@ -123,7 +123,8 @@ export async function revokeGitHubGrant(
   accessToken: string,
 ): Promise<boolean> {
   const basic = Buffer.from(`${gh.clientId}:${gh.clientSecret}`).toString('base64');
-  const response = await fetchFn(
+  const response = await fetchWithSecret(
+    fetchFn,
     `${gitHubApiBase(gh.host)}/applications/${encodeURIComponent(gh.clientId)}/grant`,
     {
       method: 'DELETE',

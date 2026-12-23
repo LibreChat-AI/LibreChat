@@ -3,6 +3,7 @@ import { Run, Providers, GraphEvents } from '@librechat/agents';
 import { AIMessage, ToolMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   Tools,
+  ErrorTypes,
   MemoryScope,
   RetentionMode,
   EModelEndpoint,
@@ -24,6 +25,7 @@ import {
   createMemoryTool,
   getMemoryAgentId,
   getRequestMemories,
+  resolveMemoryAgent,
   buildInlineMemoryTool,
   createDeleteMemoryTool,
   invalidateRequestMemories,
@@ -1128,6 +1130,78 @@ describe('buildInlineMemoryTool stored keys', () => {
   });
 });
 
+describe('buildInlineMemoryTool token limit across tool rounds', () => {
+  const createStore = (entries: [string, number][]) => {
+    const counts = new Map(entries);
+    return {
+      counts,
+      setMemory: jest.fn(async ({ key, tokenCount }) => {
+        counts.set(key, tokenCount);
+        return { ok: true };
+      }),
+      deleteMemory: jest.fn(async ({ key }) => ({ ok: counts.delete(key) })),
+      getFormattedMemories: jest.fn(async () => ({
+        withKeys: '',
+        withoutKeys: '',
+        totalTokens: [...counts.values()].reduce((sum, count) => sum + count, 0),
+        tokenCountsByKey: new Map(counts),
+      })),
+    };
+  };
+  const createRequest = (tokenLimit: number) =>
+    ({
+      config: {
+        endpoints: { [EModelEndpoint.agents]: { capabilities: [AgentCapabilities.memory] } },
+        memory: { disabled: false, tokenLimit },
+      },
+      user: { id: 'user-1', personalization: { memories: true } },
+    }) as ServerRequest;
+  const build = (
+    toolName: string,
+    req: ServerRequest,
+    memoryMethods: ReturnType<typeof createStore>,
+  ) =>
+    buildInlineMemoryTool({
+      toolName,
+      req,
+      agent: { tools: [AgentCapabilities.memory] },
+      userId: 'user-1',
+      memoryMethods: memoryMethods as never,
+      getRoleByName: jest.fn(),
+    });
+
+  it('measures a save against the total left by a delete in the same batch', async () => {
+    const store = createStore([['preferences', 20]]);
+    const req = createRequest(20);
+    const [remove, save] = await Promise.all([
+      build('delete_memory', req, store),
+      build('set_memory', req, store),
+    ]);
+
+    await Promise.all([
+      remove?.func({ key: 'preferences' }),
+      save?.func({ key: 'interests', value: 'Likes chess' }),
+    ]);
+
+    expect([...store.counts.keys()]).toEqual(['interests']);
+  });
+
+  it('does not let saves from separate tool instances pass the limit together', async () => {
+    const store = createStore([]);
+    /** Room for one of the two values, not both. */
+    const req = createRequest(3);
+    const first = await build('set_memory', req, store);
+    const second = await build('set_memory', req, store);
+
+    await Promise.all([
+      first?.func({ key: 'interests', value: 'Likes chess' }),
+      second?.func({ key: 'hobbies', value: 'Likes chess' }),
+    ]);
+
+    expect([...store.counts.keys()]).toEqual(['interests']);
+  });
+});
+
 describe('buildInlineMemoryTool read failure', () => {
   it('refuses a limited write when current usage could not be read', async () => {
     const setMemory = jest.fn();
@@ -1395,7 +1469,7 @@ describe('buildInlineMemoryContext', () => {
 });
 
 describe('createMemoryProcessor read failure', () => {
-  it('skips extraction and reuses the failed snapshot within the request', async () => {
+  it('skips extraction and reads again later in the request', async () => {
     const req = {};
     const getFormattedMemories = jest.fn().mockResolvedValue({
       withKeys: undefined,
@@ -1420,8 +1494,36 @@ describe('createMemoryProcessor read failure', () => {
     await expect(
       getRequestMemories({ req, userId: 'user-1', getFormattedMemories }),
     ).resolves.toMatchObject({ readFailed: true, withKeys: undefined, withoutKeys: undefined });
-    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+    expect(getFormattedMemories).toHaveBeenCalledTimes(2);
     expect(Run.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveMemoryAgent', () => {
+  const memories = { withKeys: 'k', withoutKeys: 'tea: yes', totalTokens: 3 };
+  const refused = () =>
+    Promise.reject(new Error(JSON.stringify({ type: ErrorTypes.ENDPOINT_ADDRESS_BLOCKED })));
+
+  it('reads what is stored when the endpoint of the memory agent is refused', async () => {
+    const getFormattedMemories = jest.fn().mockResolvedValue(memories);
+    const params = { req: {}, userId: 'user-1', getFormattedMemories };
+
+    await expect(resolveMemoryAgent(Promise.resolve({ id: 'a' }), params)).resolves.toEqual({
+      agent: { id: 'a' },
+    });
+    expect(getFormattedMemories).not.toHaveBeenCalled();
+    await expect(resolveMemoryAgent(refused(), params)).resolves.toEqual({
+      memories: { withKeys: 'k', withoutKeys: 'tea: yes' },
+    });
+    await expect(resolveMemoryAgent(Promise.reject(new Error('other')), params)).rejects.toThrow(
+      'other',
+    );
+  });
+
+  it('leaves the turn without memories when they cannot be loaded', async () => {
+    const getFormattedMemories = jest.fn().mockRejectedValue(new Error('down'));
+    const params = { req: {}, userId: 'user-1', getFormattedMemories };
+    await expect(resolveMemoryAgent(refused(), params)).resolves.toEqual({ memories: undefined });
   });
 });
 
@@ -1466,6 +1568,23 @@ describe('getRequestMemories caching', () => {
     expect(getFormattedMemories).toHaveBeenCalledTimes(2);
     await getRequestMemories({ req, userId: 'user-1', agentId: 'agent_a', getFormattedMemories });
     expect(getFormattedMemories).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('getRequestMemories after a failed read', () => {
+  const stored = { withKeys: '', withoutKeys: '', totalTokens: 10 };
+
+  it.each([
+    ['rejected', () => Promise.reject(new Error('read failed'))],
+    ['reported as failed', () => Promise.resolve({ ...stored, readFailed: true })],
+  ])('reads again when the earlier read %s', async (_case, fail) => {
+    const getFormattedMemories = jest.fn().mockImplementationOnce(fail).mockResolvedValue(stored);
+    const req = {};
+    const read = () => getRequestMemories({ req, userId: 'user-1', getFormattedMemories });
+
+    await read().catch(() => undefined);
+
+    await expect(read()).resolves.toEqual(stored);
   });
 });
 

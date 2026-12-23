@@ -363,16 +363,17 @@ export const defaultOCRMimeTypes = [
   /^application\/pdf$/,
   /^application\/vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|presentationml\.presentation)$/,
   /^application\/vnd\.openxmlformats-officedocument\.presentationml\.template$/,
-  /^application\/vnd\.ms-(word|powerpoint)$/,
+  /^application\/(msword|vnd\.ms-(word|powerpoint))$/,
   /^application\/epub\+zip$/,
   /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet|presentation|graphics)$/,
 ];
 
-/** MIME types handled by the built-in document parser (pdf, docx, excel variants, ods/odt) */
+/** MIME types handled by the built-in document parser (pdf, docx, pptx, excel variants, ods/odt) */
 export const documentParserMimeTypes = [
   excelMimeTypes,
   /^application\/pdf$/,
   /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document$/,
+  /^application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation$/,
   /^application\/vnd\.oasis\.opendocument\.spreadsheet$/,
   /^application\/vnd\.oasis\.opendocument\.text$/,
 ];
@@ -868,6 +869,33 @@ export const imageWatermarkSchema = z.object({
 
 export type TImageWatermarkConfig = z.infer<typeof imageWatermarkSchema>;
 
+export const imageCredentialsSchema = z.object({
+  /** Sign generated images with C2PA Content Credentials. Needs a key and certificate from
+   * `IMAGE_SIGNING_KEY_PATH` and `IMAGE_SIGNING_CERT_PATH`. Off by default. */
+  enabled: z.boolean().optional(),
+  /** Also sign images returned by MCP tools. They are never stated to be made by AI. */
+  includeMcp: z.boolean().optional(),
+  /** RFC 3161 time stamp server, asked once per image. Read from librechat.yaml at startup only. */
+  timestampUrl: z
+    .string()
+    .url()
+    .refine((value) => {
+      try {
+        const { protocol, username, password } = new URL(value);
+        return (protocol === 'https:' || protocol === 'http:') && !username && !password;
+      } catch {
+        return false;
+      }
+    }, 'Provide an http or https address without credentials.')
+    .optional(),
+  /** Longest an image may wait for and take to be signed before it is saved unsigned. */
+  timeoutMs: z.number().int().min(1000).max(60_000).optional(),
+  /** Largest original, in MB, whose own Content Credentials are carried along. */
+  maxSizeMB: z.number().min(1).max(100).optional(),
+});
+
+export type TImageCredentialsConfig = z.infer<typeof imageCredentialsSchema>;
+
 export const imageGenerationConfigSchema = z
   .object({
     percentage: z.number().min(0).max(100).optional(),
@@ -880,6 +908,9 @@ export const imageGenerationConfigSchema = z
      * Cannot be combined with `keepOriginal: true`, because watermarking re-encodes the
      * image and drops signed provenance metadata (such as C2PA Content Credentials). */
     watermark: imageWatermarkSchema.optional(),
+    /** Sign the finished image as the last step before storage. Has no effect with
+     * `keepOriginal: true`, which stores the bytes untouched. */
+    contentCredentials: imageCredentialsSchema.optional(),
   })
   .superRefine((value, ctx) => {
     if (value.keepOriginal === true && value.watermark?.enabled === true) {

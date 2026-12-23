@@ -378,6 +378,24 @@ describe('truncated tool call cleanup', () => {
     expect(isOutputTruncationError(null)).toBe(false);
   });
 
+  it('keeps the steps of a remote agent from our models, and stored', () => {
+    const step = {
+      type: 'tool_call',
+      tool_call: { id: 'a1', name: 'a2a_step', args: '{}', output: 'REMOTE' },
+    };
+    const answer = { type: 'text', text: 'Done.' };
+    const message = { role: 'assistant', content: [step, answer] };
+
+    expect(stripUnresolvedToolCallParts([message])).toEqual([
+      { role: 'assistant', content: [answer] },
+    ]);
+    expect(message.content).toEqual([step, answer]);
+    const copy = { ...message };
+    expect(dropUnresolvedToolCallParts(copy)).toBe(true);
+    expect(copy.content).toEqual([answer]);
+    expect(message.content).toEqual([step, answer]);
+  });
+
   it('strips unresolved failed/cancelled tool calls before history replay without mutating inputs', () => {
     const completed = {
       type: 'tool_call',

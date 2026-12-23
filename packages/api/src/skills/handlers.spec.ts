@@ -1,6 +1,9 @@
 import os from 'os';
 import path from 'path';
+import express from 'express';
+import request from 'supertest';
 import { Types } from 'mongoose';
+import { Readable } from 'stream';
 import { promises as fs } from 'fs';
 import { SKILL_LEARNING_AUTHOR_ONLY } from 'librechat-data-provider';
 import type { ISkillFile } from '@librechat/data-schemas';
@@ -13,6 +16,7 @@ import {
   extractAzureBlobPath,
   extractFirebaseBlobPath,
 } from '~/storage/ownedBlobDelete';
+import { getContentDisposition } from '~/api/server/utils/files';
 import { createLocalFileDeleter } from '~/storage/local';
 import { createSkillsHandlers } from './handlers';
 
@@ -22,6 +26,36 @@ function mockResponse(): Response {
   res.json = jest.fn(() => res) as Response['json'];
   return res;
 }
+
+describe('skill file raw download', () => {
+  it.each([
+    ['отчёт.txt', 'text/plain', 'attachment'],
+    ['报告.pdf', 'application/pdf', 'attachment'],
+    ['схема.png', 'image/png', 'inline'],
+    ['é "quoted".txt', 'text/plain', 'attachment'],
+  ])('serves %s', async (filename, mimeType, disposition) => {
+    const handlers = createSkillsHandlers({
+      getContentDisposition,
+      getSkillFileByPath: async () => ({
+        filename,
+        mimeType,
+        source: 'local',
+        filepath: '/uploads/file',
+      }),
+      getStrategyFunctions: () => ({ getDownloadStream: async () => Readable.from(['body']) }),
+    } as unknown as SkillsHandlersDeps);
+    const app = express();
+    app.get('/skills/:id/files/:relativePath', async (req, res) => {
+      await handlers.downloadFile(req as ServerRequest, res);
+    });
+
+    const response = await request(app).get('/skills/id/files/file?raw=true').expect(200);
+
+    const header = response.headers['content-disposition'];
+    expect(header.startsWith(`${disposition}; filename="`)).toBe(true);
+    expect(decodeURIComponent(header.split("filename*=UTF-8''")[1])).toBe(filename);
+  });
+});
 
 describe('skill delete handler', () => {
   function deletionHarness() {

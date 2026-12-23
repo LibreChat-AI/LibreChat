@@ -151,6 +151,7 @@ import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from 
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, getTemporalAgentInstructions } from './contextUpdates';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
+import { getPromptTime, isDatedByConversation, isStableContextEnabled } from './promptCache';
 import { getGoogleInputTokenLimit, getGoogleOutputReserve } from '~/endpoints/google/llm';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
@@ -161,7 +162,6 @@ import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { workspaceLifecycleDefinitions } from '~/code/worktree-tools';
-import { getPromptTime, isStableContextEnabled } from './promptCache';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { registerMemoryTools, memoryToolUsageGuard } from './memory';
@@ -196,6 +196,7 @@ import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
+import { resolveA2ATools } from './a2a/context';
 import { getProviderConfig } from '~/endpoints';
 import { primeResources } from './resources';
 import { pinAgentModel } from './pin';
@@ -1189,11 +1190,11 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
     toolSet: Set<EToolResources>,
     ownerScope?: FileOwnerScope,
   ) => Promise<unknown[]>;
-  /** Get conversation file IDs */
-  getConvoFiles: (conversationId: string) => Promise<string[] | null>;
+  /** Get conversation file IDs; with `user`, only from a conversation of theirs */
+  getConvoFiles: (conversationId: string, user?: string) => Promise<string[] | null>;
   /** The file ids the conversation leaves out of later turns. Read only when the request did
    *  not already load the conversation. */
-  getConvoExcludedFiles?: (conversationId: string) => Promise<string[] | null>;
+  getConvoExcludedFiles?: (conversationId: string, user?: string) => Promise<string[] | null>;
   /** Get code-generated files by conversation ID and the file_ids
    *  referenced from messages in the current thread (collected via
    *  `messages.files[].file_id` during thread walk). */
@@ -1320,9 +1321,10 @@ export async function initializeAgent(
     inputAgent.tools == null
       ? inputAgent.tools
       : narrowGrantedTools(params.req, inputAgent.id, inputAgent.tools);
+  const a2aTools = resolveA2ATools(inputAgent, runtime.appConfig?.endpoints?.agents);
   const agent =
-    shouldUseChatProjectContext || grantedTools !== inputAgent.tools
-      ? { ...inputAgent, tools: grantedTools }
+    shouldUseChatProjectContext || grantedTools !== inputAgent.tools || a2aTools != null
+      ? { ...inputAgent, tools: a2aTools ?? grantedTools }
       : inputAgent;
   /**
    * Before anything appends to the instruction tail: the author's text is the
@@ -1522,6 +1524,7 @@ export async function initializeAgent(
   }
   if (
     isAgentsEndpoint(endpointOption?.endpoint) &&
+    a2aTools == null &&
     allowedProviders.size > 0 &&
     !allowedProviders.has(agent.provider)
   ) {
@@ -1716,17 +1719,22 @@ export async function initializeAgent(
   );
   const finalModelOptions = pinAgentModel(modelOptions, agent.model);
 
-  const options: InitializeResultBase = await getOptions({
-    runtime: {
-      appConfig,
-      user,
-      requestBody: runtime.requestBody,
-    },
-    endpoint: provider,
-    model_parameters: finalModelOptions,
-    inferenceParameters: inference.customParameters,
-    db,
-  });
+  /** A remote agent calls no model of ours, so a missing key for one must not stop it. */
+  const options: InitializeResultBase =
+    a2aTools != null
+      ? { llmConfig: { model: agent.model ?? undefined } }
+      : await getOptions({
+          runtime: {
+            appConfig,
+            user,
+            requestBody: runtime.requestBody,
+          },
+          endpoint: provider,
+          model_parameters: finalModelOptions,
+          inferenceParameters: inference.customParameters,
+          db,
+          signal: params.signal,
+        });
 
   const llmConfig = options.llmConfig as Record<string, unknown>;
   const webSearchDenied =
@@ -1834,7 +1842,7 @@ export async function initializeAgent(
   if (authorizedRunFiles === undefined && conversationId != null) {
     excludedFileIds =
       readResolvedExcludedFiles(runtime, conversationId) ??
-      (await db.getConvoExcludedFiles?.(conversationId)) ??
+      (await db.getConvoExcludedFiles?.(conversationId, requestFileOwnerId)) ??
       [];
   }
   const leftOut = new Set(excludedFileIds);
@@ -1924,9 +1932,12 @@ export async function initializeAgent(
       isRootTurn
         ? []
         : (readResolvedConversationFiles(runtime, conversationId) ??
-          db.getConvoFiles(conversationId)),
+          db.getConvoFiles(conversationId, requestFileOwnerId)),
       needsThreadWalk && getThreadMessages
-        ? getThreadMessages({ conversationId }, 'messageId parentMessageId files attachments')
+        ? getThreadMessages(
+            { conversationId, ...(requestFileOwnerId && { user: requestFileOwnerId }) },
+            'messageId parentMessageId files attachments',
+          )
         : null,
     ]);
     const included = (ids: string[]): string[] =>
@@ -2964,7 +2975,7 @@ export async function initializeAgent(
       });
       agent.instructions = undefined;
       recordConfiguredInstructions(agent, instructionTemplate);
-      if (isStableContextEnabled(appConfig)) {
+      if (isDatedByConversation(appConfig, runtime)) {
         if (
           hasActivePiiFields(appConfig?.filters?.agentInstructions?.pii, [
             'additional_instructions',

@@ -45,7 +45,7 @@ jest.mock('~/hooks', () => ({
     getServerStatusIconProps: () => ({ hasCustomUserVars: true }),
   }),
   useDebounce: (value: unknown) => value,
-  useDocumentTitle: jest.fn(),
+  usePageTitle: jest.fn(),
   useHasAccess: () => true,
   useAuthContext: () => ({ user: { id: 'me' } }),
   useResourcePermissions: () => ({ hasPermission: () => mockCanShare }),

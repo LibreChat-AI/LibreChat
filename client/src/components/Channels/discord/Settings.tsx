@@ -35,16 +35,16 @@ import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
-import LinkAccount from '../links/LinkAccount';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
+import Hint from '../links/Hint';
 import Connect from './Connect';
 import Reveal from './Reveal';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 
-export default function DiscordSettings({ showLink = true }: { showLink?: boolean }) {
+export default function DiscordSettings({ hint = 'dialog' }: { hint?: 'dialog' | 'row' }) {
   const { agentsConfig } = useGetAgentsConfig();
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
@@ -52,7 +52,7 @@ export default function DiscordSettings({ showLink = true }: { showLink?: boolea
   if (!available || (!discordEnabled && !mayHaveApplications)) return null;
   return (
     <Management
-      showLink={showLink}
+      hint={hint}
       key={principal}
       query={query}
       principal={principal}
@@ -159,12 +159,12 @@ type Opened<T> = { value: T; open: boolean };
 const shut = <T,>(item: Opened<T> | null) => (item ? { ...item, open: false } : null);
 
 function Management({
-  showLink,
+  hint,
   query,
   principal,
   enabled,
 }: {
-  showLink: boolean;
+  hint: 'dialog' | 'row';
   query: ReturnType<typeof useDiscordApplications>['query'];
   principal: string;
   enabled: boolean;
@@ -239,7 +239,8 @@ function Management({
     queries: applications.map((app) => ({
       queryKey: [QueryKeys.discordCommands, principal, app.applicationId, app.revision],
       queryFn: () => dataService.getDiscordCommands(app.applicationId, app.revision),
-      enabled: enabled && phase !== 'closed' && app.healthStatus !== 'token_invalid',
+      enabled:
+        enabled && (phase !== 'closed' || hint === 'row') && app.healthStatus !== 'token_invalid',
       retry: false,
       cacheTime: 0,
     })),
@@ -715,6 +716,11 @@ function Management({
     );
   }
 
+  /* Only a bot shown as ready answers /link: a usable token, its commands and a server. */
+  const connected = applications.some((app) => status(app)[1] === 'success');
+  /* With pages left to read, a later one may still hold an app. */
+  const empty = applications.length === 0 && !query.hasNextPage;
+
   let content: ReactNode = null;
   if (phase !== 'closed' && !query.isSuccess && !query.isError) content = <Loading />;
   else if (phase !== 'closed' && query.isSuccess) {
@@ -723,7 +729,7 @@ function Management({
     content = (
       <div className="flex flex-col gap-6">
         {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
-        {applications.length === 0 && !query.hasNextPage && (
+        {empty && (
           <EmptyState
             icon={MessageSquare}
             title={localize('com_ui_discord_empty')}
@@ -757,6 +763,7 @@ function Management({
             })}
           </ul>
         )}
+        {hint === 'dialog' && connected && <Hint provider="discord" />}
         {guildError(6)}
         {/* Servers left by a removed app have no bot view, so they stay here to be disconnected. */}
         {orphans.length > 0 && (
@@ -787,7 +794,7 @@ function Management({
             <Button
               id="discord-add-app"
               type="button"
-              variant="outline"
+              variant={empty ? 'default' : 'outline'}
               disabled={registering}
               onClick={() => setForm({ value: 'new', open: true })}
             >
@@ -799,61 +806,63 @@ function Management({
     );
   }
   return (
-    <section className="py-1" aria-label={localize('com_ui_discord_applications')}>
-      <SettingsRow
-        heading="h3"
-        icon={<ProviderIcon provider="discord" />}
-        label={localize('com_ui_discord_name')}
-        description={summary}
-      >
-        <Button
-          ref={manage}
-          type="button"
-          variant="outline"
-          aria-label={localize('com_ui_discord_manage_apps')}
-          onClick={() => close(true)}
+    <>
+      {hint === 'row' && connected && <Hint provider="discord" />}
+      <section className="py-1" aria-label={localize('com_ui_discord_applications')}>
+        <SettingsRow
+          heading="h3"
+          icon={<ProviderIcon provider="discord" />}
+          label={localize('com_ui_discord_name')}
+          description={summary}
         >
-          {localize('com_ui_manage')}
-        </Button>
-      </SettingsRow>
-      <OGDialog open={phase === 'open'} onOpenChange={close}>
-        <OGDialogTemplate
-          ref={list}
-          className="max-w-xl"
-          title={localize('com_ui_discord_name')}
-          showCloseButton={!busy}
-          showCancelButton={false}
-          headerClassName="text-start [overflow-wrap:anywhere]"
-          mainClassName="max-h-[65dvh] overflow-y-auto"
-          // Add Discord app ends the content, so it stays one row at every width.
-          footerClassName="hidden"
-          onOpenAutoFocus={(event) => {
-            if (focusTitle(list.current)) event.preventDefault();
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            setPhase((current) => (current === 'closing' ? 'closed' : current));
-            manage.current?.focus();
-          }}
-          onEscapeKeyDown={(event) => {
-            if (busy) event.preventDefault();
-          }}
-          onInteractOutside={(event) => {
-            if (busy) event.preventDefault();
-          }}
-          main={
-            <>
-              {showLink && top === 'list' && enabled && <LinkAccount provider="discord" />}
-              {top === 'list' && failure}
-              {content}
-              {botDialog}
-              {form?.value === 'new' && credentials}
-              {removing && !fromBot && confirmation}
-            </>
-          }
-        />
-      </OGDialog>
-    </section>
+          <Button
+            ref={manage}
+            type="button"
+            variant="outline"
+            aria-label={localize('com_ui_discord_manage_apps')}
+            onClick={() => close(true)}
+          >
+            {localize('com_ui_manage')}
+          </Button>
+        </SettingsRow>
+        <OGDialog open={phase === 'open'} onOpenChange={close}>
+          <OGDialogTemplate
+            ref={list}
+            className="max-w-xl"
+            title={localize('com_ui_discord_name')}
+            showCloseButton={!busy}
+            showCancelButton={false}
+            headerClassName="text-start [overflow-wrap:anywhere]"
+            mainClassName="max-h-[65dvh] overflow-y-auto"
+            // Add Discord app ends the content, so it stays one row at every width.
+            footerClassName="hidden"
+            onOpenAutoFocus={(event) => {
+              if (focusTitle(list.current)) event.preventDefault();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              setPhase((current) => (current === 'closing' ? 'closed' : current));
+              manage.current?.focus();
+            }}
+            onEscapeKeyDown={(event) => {
+              if (busy) event.preventDefault();
+            }}
+            onInteractOutside={(event) => {
+              if (busy) event.preventDefault();
+            }}
+            main={
+              <>
+                {top === 'list' && failure}
+                {content}
+                {botDialog}
+                {form?.value === 'new' && credentials}
+                {removing && !fromBot && confirmation}
+              </>
+            }
+          />
+        </OGDialog>
+      </section>
+    </>
   );
 }
 

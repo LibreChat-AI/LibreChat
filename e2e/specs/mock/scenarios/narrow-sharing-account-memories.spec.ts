@@ -213,7 +213,7 @@ test.describe('narrow sharing, account, and memories controls', () => {
       ),
     );
 
-    const emailNote = menu.getByRole('note');
+    const emailNote = menu.getByText(LONG_EMAIL);
     const menuBox = await menu.boundingBox();
     const emailBox = await emailNote.boundingBox();
     expect(menuBox).not.toBeNull();
@@ -248,7 +248,7 @@ test.describe('narrow sharing, account, and memories controls', () => {
     await fallbackTrigger.click();
     const fallbackMenu = page.getByRole('menu');
     await expect(fallbackMenu).toBeVisible();
-    await expect(fallbackMenu.getByRole('note')).toHaveText('USER');
+    await expect(fallbackMenu.getByRole('group', { name: 'USER' })).toBeVisible();
   });
 
   test('memories cards cap long agent badges and the usage row stays inside the tab over 100% @scenario:memories-card-and-usage-ring', async ({

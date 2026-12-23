@@ -336,6 +336,33 @@ describe('DropdownPopup', () => {
     });
   });
 
+  it.each([
+    { key: '{ArrowDown}', item: 'Rename' },
+    { key: '{ArrowUp}', item: 'Delete' },
+    { key: '{Enter}', item: 'Rename' },
+  ])('focuses $item when $key opens a menu that mounts by state', async ({ key, item }) => {
+    function Example() {
+      const [open, setOpen] = useState(false);
+      return (
+        <DropdownPopup
+          menuId="late-menu"
+          isOpen={open}
+          setIsOpen={setOpen}
+          mountByState={true}
+          trigger={<Ariakit.MenuButton>Options</Ariakit.MenuButton>}
+          items={[{ label: 'Rename' }, { label: 'Delete' }]}
+        />
+      );
+    }
+    const user = userEvent.setup();
+    render(<Example />);
+    act(() => screen.getByRole('button', { name: 'Options' }).focus());
+    await act(async () => {
+      await user.keyboard(key);
+    });
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: item })).toHaveFocus());
+  });
+
   it('focuses an externally opened menu', async () => {
     function Example() {
       const [open, setOpen] = useState(false);

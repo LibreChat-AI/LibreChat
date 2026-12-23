@@ -14,6 +14,7 @@ const {
   sanitizeInsightsPermissionPrincipals,
   validateInsightsPermissionUpdates,
   runPermissionUpdate,
+  refuseOwnerChange,
 } = require('@librechat/api');
 const {
   bulkUpdateResourcePermissions,
@@ -121,6 +122,10 @@ const updateResourcePermissions = async (req, res) => {
       authContext,
       req.config,
     );
+
+    if (refuseOwnerChange(res, req.fixedOwner, validatedPrincipals)) {
+      return;
+    }
 
     // Add removed principals
     if (removedList.length > 0) {

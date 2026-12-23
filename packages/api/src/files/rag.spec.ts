@@ -7,7 +7,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/crypto/jwt', () => ({
-  generateShortLivedToken: jest.fn().mockReturnValue('mock-jwt-token'),
+  generateRagToken: jest.fn().mockReturnValue('mock-jwt-token'),
 }));
 
 jest.mock('axios', () => ({
@@ -23,13 +23,11 @@ jest.mock('axios', () => ({
 import axios from 'axios';
 import { deleteRagFile, hasEntityEmbeddings, createVectorFileDeleter } from './rag';
 import { logger } from '@librechat/data-schemas';
-import { generateShortLivedToken } from '~/crypto/jwt';
+import { generateRagToken } from '~/crypto/jwt';
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 const mockedLogger = logger as jest.Mocked<typeof logger>;
-const mockedGenerateShortLivedToken = generateShortLivedToken as jest.MockedFunction<
-  typeof generateShortLivedToken
->;
+const mockedGenerateRagToken = generateRagToken as jest.MockedFunction<typeof generateRagToken>;
 
 describe('deleteRagFile', () => {
   const originalEnv = process.env;
@@ -102,7 +100,7 @@ describe('deleteRagFile', () => {
       });
 
       expect(result).toBe(true);
-      expect(mockedGenerateShortLivedToken).toHaveBeenCalledWith('user123');
+      expect(mockedGenerateRagToken).toHaveBeenCalledWith('user123', undefined);
       expect(mockedAxios.delete).toHaveBeenCalledWith('http://localhost:8000/documents', {
         headers: {
           Authorization: 'Bearer mock-jwt-token',
@@ -116,7 +114,7 @@ describe('deleteRagFile', () => {
       });
     });
 
-    it('confirms absence through inventory rather than trusting a 404', async () => {
+    it('confirms absence through inventory rather than trusting a bare 404', async () => {
       const file = {
         file_id: 'file-not-found',
         embedded: true,
@@ -175,7 +173,7 @@ describe('deleteRagFile', () => {
 
       expect(result).toBe(true);
       expect(mockedAxios.delete).not.toHaveBeenCalled();
-      expect(mockedGenerateShortLivedToken).not.toHaveBeenCalled();
+      expect(mockedGenerateRagToken).not.toHaveBeenCalled();
     });
 
     it('should skip RAG deletion when embedded is undefined', async () => {
@@ -282,6 +280,7 @@ describe('hasEntityEmbeddings', () => {
         },
       },
     );
+    expect(mockedGenerateRagToken.mock.calls).toEqual([['user1', 'agent1']]);
   });
 
   it("ignores chunks RAG returns because they are the requesting user's own", async () => {
@@ -344,6 +343,7 @@ describe('createVectorFileDeleter receipts', () => {
     embeddingOwnersTrackedAt: '2026-10-20T00:00:00.000Z',
   };
   const req = { user: { id: 'owner' } };
+  type RequestConfig = { headers: { Authorization: string }; params?: { entity_id: string } };
   const setup = (baseUrl: string | undefined = 'https://rag.example') => {
     const remove = createVectorFileDeleter({
       baseUrl,
@@ -467,21 +467,17 @@ describe('createVectorFileDeleter receipts', () => {
     async ({ entities, owners }) => {
       const copies = new Set(owners);
       const httpClient = {
-        delete: jest
-          .fn()
-          .mockImplementation(async (_url: string, config: { params?: { entity_id: string } }) => {
-            const owner = config.params?.entity_id ?? 'public';
-            if (!copies.delete(owner))
-              throw Object.assign(new Error('Document absent from scope'), {
-                response: { status: 404 },
-              });
-            return { status: 200 };
-          }),
-        get: jest
-          .fn()
-          .mockImplementation(async (_url: string, config: { params?: { entity_id: string } }) => ({
-            data: copies.has(config.params?.entity_id ?? 'public') ? [file.file_id] : [],
-          })),
+        delete: jest.fn().mockImplementation(async (_url: string, config: RequestConfig) => {
+          const owner = config.params?.entity_id ?? 'public';
+          if (!copies.delete(owner))
+            throw Object.assign(new Error('Document absent from scope'), {
+              response: { status: 404 },
+            });
+          return { status: 200 };
+        }),
+        get: jest.fn().mockImplementation(async (_url: string, config: RequestConfig) => ({
+          data: copies.has(config.params?.entity_id ?? 'public') ? [file.file_id] : [],
+        })),
       };
       const remove = createVectorFileDeleter({
         baseUrl: 'https://rag.example',
@@ -563,6 +559,118 @@ describe('createVectorFileDeleter receipts', () => {
     });
     await expect(erase(req, file)).resolves.toEqual({ deleted: true });
     expect(generateToken).toHaveBeenCalledTimes(2);
+  });
+
+  /** What the RAG API's delete route answers when the file has no vectors in the requested scope. */
+  const absentFromScope = () =>
+    Object.assign(new Error('Request failed with status code 404'), {
+      response: { status: 404, data: { detail: 'One or more IDs not found' } },
+    });
+
+  /**
+   * Models how the RAG API scopes a request: it may touch what the token's user owns, widened by
+   * `entity_id`, and the delete route looks the file up in that scope before removing anything.
+   */
+  const scopedRag = (owners: string[]) => {
+    const copies = new Set(owners);
+    const scopeOf = (config: RequestConfig) => [
+      req.user.id,
+      ...(config.params ? [config.params.entity_id] : []),
+    ];
+    const httpClient = {
+      delete: jest.fn().mockImplementation(async (_url: string, config: RequestConfig) => {
+        const held = scopeOf(config).filter((owner) => copies.has(owner));
+        if (held.length === 0) throw absentFromScope();
+        for (const owner of held) copies.delete(owner);
+        return { status: 200 };
+      }),
+      get: jest.fn().mockImplementation(async (_url: string, config: RequestConfig) => ({
+        data: scopeOf(config).some((owner) => copies.has(owner)) ? [file.file_id] : [],
+      })),
+    };
+    const remove = createVectorFileDeleter({
+      baseUrl: 'https://rag.example',
+      httpClient,
+      ownershipTrackingStart: '2026-10-19T00:00:00.000Z',
+      generateToken: () => 'token',
+    });
+    return { copies, httpClient, remove };
+  };
+
+  it('does not inventory the owner when the RAG API reports the file absent from a scope', async () => {
+    /** An agent's file is embedded under the agent alone, so the implicit scope holds nothing. */
+    const { copies, httpClient, remove } = scopedRag(['agent-a']);
+    const agentFile = { ...file, metadata: { embeddedEntities: ['agent-a'] } };
+
+    await expect(remove(req, agentFile)).resolves.toEqual({ deleted: true });
+
+    expect(copies.size).toBe(0);
+    expect(httpClient.delete).toHaveBeenCalledTimes(2);
+    expect(httpClient.get).not.toHaveBeenCalled();
+  });
+
+  it('converges on retry without an inventory once every scope reports the file absent', async () => {
+    const { copies, httpClient, remove } = scopedRag(['agent-a', 'agent-b']);
+    const agentFile = { ...file, metadata: { embeddedEntities: ['agent-a', 'agent-b'] } };
+    httpClient.delete.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('unavailable'), { response: { status: 503 } });
+    });
+
+    await expect(remove(req, agentFile)).rejects.toThrow('Vector deletion was not confirmed');
+    expect(copies.size).toBe(1);
+
+    await expect(remove(req, agentFile)).resolves.toEqual({ deleted: true });
+    expect(copies.size).toBe(0);
+    expect(httpClient.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    undefined,
+    'Not Found',
+    '<html><body>404 Not Found</body></html>',
+    { detail: 'Not Found' },
+    { detail: ['One or more IDs not found'] },
+    { message: 'One or more IDs not found' },
+  ])('requires an inventory for a 404 the RAG API delete route did not write: %j', async (data) => {
+    mockedAxios.delete.mockRejectedValueOnce({ response: { status: 404, data } });
+    mockedAxios.get.mockResolvedValueOnce({ data: [file.file_id] });
+
+    await expect(setup()(req, file)).rejects.toThrow('Vector deletion was not confirmed');
+    expect(mockedAxios.get).toHaveBeenCalledWith('https://rag.example/ids', expect.any(Object));
+  });
+
+  it('names in each token only the namespace that request deletes or lists', async () => {
+    const respond = (status: number) => async (_url: string, config: RequestConfig) => {
+      expect(config.headers.Authorization).toBe(
+        `Bearer owner for ${config.params?.entity_id ?? 'nobody'}`,
+      );
+      if (status === 404) throw Object.assign(new Error('absent'), { response: { status } });
+      return { data: [] };
+    };
+    const httpClient = {
+      delete: jest.fn().mockImplementation(respond(404)),
+      get: jest.fn().mockImplementation(respond(200)),
+    };
+    const erase = createVectorFileDeleter({
+      baseUrl: 'https://rag.example',
+      httpClient,
+      generateToken: (userId, entityId) => `${userId} for ${entityId ?? 'nobody'}`,
+      ownershipTrackingStart: '2026-10-19T00:00:00.000Z',
+    });
+    const scoped = { ...file, metadata: { embeddedEntities: ['agent-a', 'agent-b'] } };
+    await expect(erase(req, scoped)).resolves.toEqual({ deleted: true });
+    expect(httpClient.delete).toHaveBeenCalledTimes(3);
+    expect(httpClient.get).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([401, 403])('never counts HTTP %i as deleted, or as already absent', async (status) => {
+    mockedAxios.delete.mockResolvedValue({ status: 200 });
+    /** The status decides, even when the body carries the text of the delete route's own 404. */
+    const data = { detail: 'One or more IDs not found' };
+    mockedAxios.delete.mockRejectedValueOnce({ response: { status, data } });
+    const scoped = { ...file, metadata: { embeddedEntities: ['agent-a'] } };
+    await expect(setup()(req, scoped)).rejects.toThrow('Vector deletion was not confirmed');
+    expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 
   it('does not mistake a wrong-namespace 404 for erasure', async () => {

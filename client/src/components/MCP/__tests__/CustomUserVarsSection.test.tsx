@@ -8,6 +8,10 @@ jest.mock('~/data-provider/Tools/queries', () => ({
   useMCPAuthValuesQuery: () => ({ data: { authValueFlags: mockAuthValueFlags.current } }),
 }));
 
+jest.mock('~/hooks/MCP/useMCPIconMap', () => ({
+  useMCPTitleMap: () => new Map(),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values?.[0] != null ? `${key}:${values[0]}` : key,
@@ -37,6 +41,27 @@ describe('CustomUserVarsSection', () => {
     expect(input).toHaveAttribute('type', 'password');
     expect(input).toHaveAttribute('data-lpignore', 'true');
     expect(input).toHaveAttribute('data-1p-ignore', 'true');
+  });
+
+  it('marks optional variables in the label and leaves required ones unmarked', () => {
+    render(
+      <CustomUserVarsSection
+        serverName="test-server"
+        fields={{
+          api_key: { title: 'My API Key', description: 'Your API key' },
+          own_token: {
+            title: 'Own Token',
+            description: 'Overrides the shared account',
+            optional: true,
+          },
+        }}
+        onSave={jest.fn()}
+        onRevoke={jest.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Own Token').textContent).toContain('com_ui_optional');
+    expect(screen.getByText('My API Key').textContent).not.toContain('com_ui_optional');
   });
 
   it('renders non-sensitive fields as unmasked text while keeping secrets masked', () => {

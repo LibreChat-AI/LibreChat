@@ -19,7 +19,7 @@ import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { openInNewTab, policyUrls } from '~/utils';
-import { settingsOpenAtom } from './Settings';
+import { openSettingsAtom } from './Settings';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -106,7 +106,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const { user, logout } = useAuthContext();
   const { data: startupConfig } = useGetStartupConfig();
   const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(startupConfig);
-  const setShowSettings = useSetAtom(settingsOpenAtom);
+  const openSettings = useSetAtom(openSettingsAtom);
   const setShowFiles = useSetAtom(showFilesDialogAtom);
   const setFilesDialogTrigger = useSetAtom(filesDialogTriggerAtom);
   const setShowShortcutsDialog = useSetRecoilState(store.showShortcutsDialog);
@@ -166,55 +166,57 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           translate: collapsed ? `${railSide === 'right' ? 4 : -4}px 0` : '0 -4px',
         }}
       >
-        <TooltipAnchor
-          description={accountEmail}
-          side="top"
-          focusable={false}
-          render={
-            <div
-              dir={trimmedEmail ? 'ltr' : undefined}
-              className="text-text-secondary ms-3 me-2 min-w-0 cursor-default truncate py-2 text-sm rtl:text-right"
-              role="note"
-            >
-              {accountEmail}
-            </div>
-          }
-        />
-        <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
-        <HelpSubmenu
-          helpAndFaqURL={startupConfig?.helpAndFaqURL}
-          termsOfServiceURL={termsOfServiceUrl}
-          privacyPolicyURL={privacyPolicyUrl}
-          onShowShortcuts={() => setShowShortcutsDialog(true)}
-        />
+        {/* A menu may only hold items and groups of them, so the email names the group. */}
+        <Menu.MenuGroup className="flex min-w-0 shrink-0 flex-col">
+          <TooltipAnchor
+            description={accountEmail}
+            side="top"
+            focusable={false}
+            render={
+              <Menu.MenuGroupLabel
+                dir={trimmedEmail ? 'ltr' : undefined}
+                className="text-text-secondary ms-3 me-2 min-w-0 cursor-default truncate py-2 text-sm rtl:text-right"
+              >
+                {accountEmail}
+              </Menu.MenuGroupLabel>
+            }
+          />
+          <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
+          <HelpSubmenu
+            helpAndFaqURL={startupConfig?.helpAndFaqURL}
+            termsOfServiceURL={termsOfServiceUrl}
+            privacyPolicyURL={privacyPolicyUrl}
+            onShowShortcuts={() => setShowShortcutsDialog(true)}
+          />
 
-        <Menu.MenuItem
-          onClick={() => {
-            /** The menu is gone by the time the dialog captures focus, so the
-             *  account button has to be named here or focus returns to the
-             *  document body when the dialog closes. */
-            setFilesDialogTrigger(accountSettingsButtonRef);
-            setShowFiles(true);
-          }}
-          className="select-item text-sm"
-          data-testid="nav-files"
-        >
-          <Files className="icon-md" aria-hidden="true" />
-          {localize('com_nav_my_files')}
-        </Menu.MenuItem>
-        <Menu.MenuItem
-          onClick={() => setShowSettings(true)}
-          className="select-item text-sm"
-          data-testid="nav-settings"
-        >
-          <GearIcon className="icon-md" aria-hidden="true" />
-          {localize('com_nav_settings')}
-        </Menu.MenuItem>
-        <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
-        <Menu.MenuItem onClick={() => logout()} className="select-item text-sm">
-          <LogOut className="icon-md" aria-hidden="true" />
-          {localize('com_nav_log_out')}
-        </Menu.MenuItem>
+          <Menu.MenuItem
+            onClick={() => {
+              /** The menu is gone by the time the dialog captures focus, so the
+               *  account button has to be named here or focus returns to the
+               *  document body when the dialog closes. */
+              setFilesDialogTrigger(accountSettingsButtonRef);
+              setShowFiles(true);
+            }}
+            className="select-item text-sm"
+            data-testid="nav-files"
+          >
+            <Files className="icon-md" aria-hidden="true" />
+            {localize('com_nav_my_files')}
+          </Menu.MenuItem>
+          <Menu.MenuItem
+            onClick={() => openSettings({ trigger: accountSettingsButtonRef.current })}
+            className="select-item text-sm"
+            data-testid="nav-settings"
+          >
+            <GearIcon className="icon-md" aria-hidden="true" />
+            {localize('com_nav_settings')}
+          </Menu.MenuItem>
+          <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
+          <Menu.MenuItem onClick={() => logout()} className="select-item text-sm">
+            <LogOut className="icon-md" aria-hidden="true" />
+            {localize('com_nav_log_out')}
+          </Menu.MenuItem>
+        </Menu.MenuGroup>
       </Menu.Menu>
     </Menu.MenuProvider>
   );

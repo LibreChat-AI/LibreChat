@@ -2,16 +2,16 @@ import { createHash } from 'node:crypto';
 import { FileSources } from 'librechat-data-provider';
 import { Readable, addAbortSignal } from 'node:stream';
 import { HostFileAdmission, HostFileServiceError, createHostFileService } from '@librechat/agents';
+import type { RemoteSdkHostServices, SdkAgentIdentity } from '@librechat/agents/runtime';
 import type { Agent, TAgentsEndpoint, TFile } from 'librechat-data-provider';
 import type { HostFileDescriptor } from '@librechat/agents';
 import type { RunArtifactDescriptor } from '~/files/code/publication';
 import type { TFilterFilesByAgentAccess } from '~/agents/resources';
 import type { ServerRequest, StrategyFunctions } from '~/types';
 import type { RunFileSnapshot } from '~/agents/files/snapshots';
-import type { RemoteSdkHostServices } from './types';
-import type { SdkAgentIdentity } from './identity';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { createRunFileSnapshotStore } from '~/agents/files/snapshots';
+import { disposeCodeApiUploadSource } from '~/utils/code';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { resolveDownloadPath } from '~/storage/path';
 
@@ -153,7 +153,7 @@ export function createSdkFileHost(limits: Limits | undefined): SdkFileHost | und
           openings.set(source, opening);
           const stream = await opening;
           if (signal?.aborted) {
-            stream.destroy();
+            disposeCodeApiUploadSource(stream);
             signal.throwIfAborted();
           }
           if (signal) addAbortSignal(signal, stream);

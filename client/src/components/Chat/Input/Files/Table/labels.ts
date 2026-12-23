@@ -1,4 +1,10 @@
-import { FileContext, FileSources } from 'librechat-data-provider';
+import {
+  FileContext,
+  FileSources,
+  EToolResources,
+  hasToolResourceProvisioning,
+} from 'librechat-data-provider';
+import type { TFile } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 
 const contexts: Partial<Record<string, TranslationKeys>> = {
@@ -45,4 +51,15 @@ export function fileFilterValue(group: 'source' | 'context', value?: string | nu
     return value;
   }
   return group === 'context' ? FileContext.unknown : 'unknown';
+}
+
+/**
+ * Whether File Search already holds a copy of this file. A record with no `embedded` field
+ * was never indexed: the server omits the field on every upload it does not index, so its
+ * absence is not treated as unknown. "Not indexed" does not mean File Search can never read
+ * the file, since an agent can index it the first time it searches.
+ */
+export function indexState(file: TFile): { indexed: boolean; label: TranslationKeys } {
+  const indexed = hasToolResourceProvisioning(file, EToolResources.file_search);
+  return { indexed, label: indexed ? 'com_files_indexed' : 'com_files_not_indexed' };
 }

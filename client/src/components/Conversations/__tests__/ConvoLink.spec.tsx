@@ -40,6 +40,7 @@ const baseProps = {
   isSharedBadgeVisible: false,
   isUnseen: false,
   isGenerating: false,
+  href: '/c/convo-1',
   title: 'Example title',
   onRename: jest.fn(),
   isSmallScreen: false,
@@ -108,8 +109,8 @@ describe('ConvoLink', () => {
       </ConvoLink>,
     );
 
-    const button = screen.getByRole('button', { name: 'Untitled conversation' });
-    expect(button).toHaveTextContent('Untitled');
+    const link = screen.getByRole('link', { name: 'Untitled conversation' });
+    expect(link).toHaveTextContent('Untitled');
     expect(latestTooltipProps?.description).toBe('Untitled');
   });
 
@@ -239,5 +240,28 @@ describe('ConvoLink', () => {
     const titleText = screen.getByText('Double click me');
     fireEvent.doubleClick(titleText.parentElement as HTMLElement);
     expect(onRename).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a new-tab click to the browser and any other to the row, shift held or not', () => {
+    const onRowClick = jest.fn();
+    render(
+      <div onClick={onRowClick}>
+        <ConvoLink {...baseProps}>
+          <span />
+        </ConvoLink>
+      </div>,
+    );
+    const link = screen.getByRole('link', { name: 'Example title conversation' });
+
+    for (const modifier of ['ctrlKey', 'metaKey']) {
+      expect(fireEvent.click(link, { [modifier]: true })).toBe(true);
+    }
+    expect(onRowClick).not.toHaveBeenCalled();
+
+    for (const shiftKey of [false, true]) {
+      onRowClick.mockClear();
+      expect(fireEvent.click(link, { shiftKey })).toBe(false);
+      expect(onRowClick).toHaveBeenCalled();
+    }
   });
 });

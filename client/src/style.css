@@ -164,8 +164,8 @@ html.high-contrast * {
  * re-declaring the colour rather than resetting an opacity.
  *
  * Matched by the class the caller wrote, not by `*`: a control that names its own
- * ring colour means it, and `ring-current` on the toast close button is the ink
- * that contrasts with a status fill, where `--text-primary` would be black on
+ * ring colour means it, and `ring-current` on a control over a status fill is the
+ * ink that contrasts with it, where `--text-primary` would be black on
  * the light fills and white on the dark ones. The `:focus-visible` rule below
  * carries the mode's 3px perimeter for everything either way. */
 html.high-contrast [class*='ring-text-primary/'] {
@@ -547,59 +547,122 @@ html {
   visibility: hidden;
 }
 
+/* The toast stack. `Toast.tsx` measures the cards and sets their place through the `--toast-*`
+ * values; everything that moves is here. The animations name only the far end, so a card always
+ * starts from or settles into its current place, even when the stack moves underneath it. */
 .toast-root {
-  align-items: center;
-  display: flex;
-  flex-direction: column;
-  height: 0;
-  transition-property: transform, opacity;
-  transition-duration: 200ms;
-  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+  --toast-move: 400ms cubic-bezier(0.22, 1, 0.36, 1);
+  inset-inline: 0;
+  opacity: 1;
+  pointer-events: auto;
+  position: absolute;
+  top: 0;
+  transform: translateY(var(--toast-y)) scale(var(--toast-scale));
+  transform-origin: bottom;
+  transition:
+    transform var(--toast-move),
+    translate var(--toast-move),
+    opacity var(--toast-move),
+    visibility var(--toast-move);
+  z-index: calc(100 - var(--toast-index));
 }
-
-.toast-root[data-state='open'] {
-  animation: toast-open 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+/* Bridges the gap to the next card, so moving between them does not fold the stack. */
+.toast-root[data-fanned='true']::after {
+  content: '';
+  height: var(--toast-gap);
+  inset-inline: 0;
+  position: absolute;
+  top: 100%;
 }
-.toast-root[data-state='closed'] {
-  animation: toast-close 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
+.toast-root[data-hidden='true'] {
+  opacity: 0;
   pointer-events: none;
+  visibility: hidden;
 }
 .toast-root .alert-root {
   box-shadow:
     0 0 1px rgb(var(--toast-edge) / 0.3),
-    0 5px 8px -4px rgb(var(--toast-edge) / 0.3);
-  flex-shrink: 0;
-  pointer-events: all;
+    0 8px 20px -8px rgb(var(--toast-edge) / 0.35);
+  height: var(--toast-height);
+  transition: height var(--toast-move);
 }
-.toast-root[data-state='closed'] .alert-root {
+.toast-root [data-toast='content'] {
+  transition: opacity 200ms ease;
+}
+.toast-root[data-front='false'][data-fanned='false'] [data-toast='content'] {
+  opacity: 0;
+}
+.toast-root [data-toast='message'] {
+  max-height: 50dvh;
+}
+.toast-root[data-fanned='true'] [data-toast='message'] {
+  max-height: 24dvh;
+}
+.toast-root[data-front='true']:only-child [data-toast='message'] {
+  max-height: 50dvh;
+}
+.toast-root [data-toast='icon'] {
+  animation: toast-icon 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toast-root[data-state='open'] {
+  animation: toast-open 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.toast-root[data-state='closed'] {
+  animation: toast-fade 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
   pointer-events: none;
+}
+.toast-root[data-state='closed'][data-front='true'] {
+  animation-name: toast-close;
+}
+.toast-root[data-swipe='move'] {
+  transition: none;
+  translate: var(--radix-toast-swipe-move-x) 0;
+}
+.toast-root[data-state='closed'][data-swipe='end'] {
+  animation-name: toast-swipe;
 }
 
 @keyframes toast-open {
   0% {
     opacity: 0;
-    transform: translateY(-12px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(-100%) scale(0.96);
   }
 }
 @keyframes toast-close {
+  to {
+    opacity: 0;
+    transform: translateY(-100%) scale(0.96);
+  }
+}
+@keyframes toast-fade {
+  to {
+    opacity: 0;
+    transform: translateY(var(--toast-y)) scale(0.9);
+  }
+}
+@keyframes toast-swipe {
   0% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+    translate: var(--radix-toast-swipe-end-x) 0;
   }
   to {
     opacity: 0;
-    transform: translateY(-6px) scale(0.98);
+    translate: calc(var(--radix-toast-swipe-end-x) * 4) 0;
+  }
+}
+@keyframes toast-icon {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .toast-root,
-  .toast-root[data-state='open'],
-  .toast-root[data-state='closed'] {
+  .toast-root[data-state],
+  .toast-root .alert-root,
+  .toast-root [data-toast='content'],
+  .toast-root [data-toast='icon'] {
     animation: none;
     transition: none;
   }
@@ -952,4 +1015,63 @@ html[data-input-modality='keyboard'] .animate-popover-top-left {
   transition-property: translate, scale, color;
   transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
   transition-duration: var(--tw-duration, var(--default-transition-duration));
+}
+
+/* Printing (Ctrl/Cmd+P, "Save as PDF"). The thread sits inside fixed-height scroll boxes, which
+   reach paper as the one screenful they show, so on paper the page is the thread alone in normal
+   flow. `data-print-thread` marks it, and a page without one prints as it always has.
+
+   Hand-written because no utility reaches every ancestor of an element and everything beside them.
+   In the base layer because `!important` in an earlier layer outranks the utilities it undoes. */
+@layer base {
+  @media print {
+    /* The sidebar, the header, the composer, the side panels and any dialog. */
+    :has([data-print-thread]) > :not([data-print-thread], :has([data-print-thread])) {
+      display: none !important;
+    }
+
+    :has([data-print-thread]) {
+      position: static !important;
+      display: block !important;
+      width: auto !important;
+      max-width: none !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      overflow: visible !important;
+      transform: none !important;
+    }
+
+    /* A theme or a row changing as the print starts must not be caught part way. */
+    :has([data-print-thread]),
+    [data-print-thread] * {
+      animation-duration: 0s !important;
+      animation-delay: 0s !important;
+      transition: none !important;
+    }
+
+    [data-print-thread] {
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    [data-print-thread] pre {
+      max-height: none !important;
+      overflow: visible !important;
+    }
+
+    /* Anywhere, in cells too: a table wider than the page loses its last columns. */
+    [data-print-thread] :is(pre, pre code, th, td) {
+      white-space: pre-wrap !important;
+      overflow-wrap: anywhere !important;
+    }
+
+    [data-print-thread] img {
+      max-width: 100%;
+      object-fit: contain;
+      break-inside: avoid;
+    }
+  }
 }

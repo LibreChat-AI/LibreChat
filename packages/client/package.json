@@ -43,8 +43,8 @@
     "test:ci": "jest --ci"
   },
   "peerDependencies": {
-    "@ariakit/react": "^0.4.29",
-    "@ariakit/react-components": "^0.1.2",
+    "@ariakit/react": "^0.4.45",
+    "@ariakit/react-components": "^0.8.0",
     "@dicebear/collection": "^9.4.3",
     "@dicebear/core": "^9.4.3",
     "@headlessui/react": "^2.1.2",

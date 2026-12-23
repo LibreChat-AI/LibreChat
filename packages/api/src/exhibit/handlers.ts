@@ -32,6 +32,7 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   report_too_large: 413,
   version_conflict: 409,
   revision_conflict: 409,
+  live_disabled: 403,
   build_failed: 422,
   build_unavailable: 503,
   view_unavailable: 503,
@@ -247,10 +248,11 @@ export function createArtifactHandlers({
         return;
       }
       const { artifactId } = opened.value.artifact;
-      const version = opened.value.version.number;
+      const { number: version, live } = opened.value.version;
       const { id: userId, tenantId } = user;
       const credentials = credentialsOf(req.user ?? {});
-      const link = links({ userId, credentials, artifactId, version, tenantId }, config);
+      const grant = { userId, credentials, artifactId, version, tenantId };
+      const link = links({ ...grant, ...(live && { live: true }) }, config);
       if (!link) {
         sendFailure(res, { code: 'view_unavailable' });
         return;

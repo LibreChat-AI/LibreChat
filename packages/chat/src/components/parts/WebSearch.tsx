@@ -36,6 +36,7 @@ import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
 import { HeaderActionSlotContext } from './slot';
+import { toWebUrl } from '../../core/url';
 import SearchVerticals from './verticals';
 import { classes } from './classes';
 import ToolCall from './ToolCall';
@@ -417,7 +418,7 @@ export default function WebSearch({
                     return (
                       <a
                         key={source.link}
-                        href={source.link}
+                        href={toWebUrl(source.link)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className={classes(

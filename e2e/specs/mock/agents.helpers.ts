@@ -172,7 +172,7 @@ export async function selectMockModel(page: Page, clickBackToBuilder = false) {
 
   /** One selector lists each provider with its models, the one the chat header uses. */
   await form.locator('#provider').click();
-  await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
+  await page.getByRole('treeitem', { name: MOCK_ENDPOINTS[0].label }).click();
   /** A model kept from an earlier pick is announced as selected, so its name carries that. */
   await page
     .getByRole('option', { name: new RegExp(`^${MOCK_ENDPOINTS[0].model}(?: selected)?$`) })

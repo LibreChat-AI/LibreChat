@@ -364,6 +364,16 @@ describe('spreadsheet process lifecycle', () => {
     }
   });
 
+  it('starts with an empty environment', async () => {
+    process.env.SPREADSHEET_MARKER = 'marker';
+    try {
+      const names = await createSpreadsheetParser(fixture)('environment');
+      expect(names).not.toContain('SPREADSHEET_MARKER');
+    } finally {
+      delete process.env.SPREADSHEET_MARKER;
+    }
+  });
+
   it('sanitizes asynchronous startup failures and releases admission', async () => {
     const parser = createSpreadsheetParser(path.join(__dirname, 'missing-worker.cjs'));
     await expect(parser('normal')).rejects.toThrow(/^Spreadsheet processing failed\.$/);

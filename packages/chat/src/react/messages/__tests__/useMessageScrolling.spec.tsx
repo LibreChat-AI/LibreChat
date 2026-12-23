@@ -213,6 +213,48 @@ describe('useMessageScrolling resize reconciliation', () => {
     expect(scrollable.scrollTop).toBe(800);
   });
 
+  it('leaves the view where it is while a response grows with following off', () => {
+    renderScrolling({ contextOverrides: { followResponse: false }, messagesTree: [message] });
+
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 700;
+
+    act(() => {
+      MockResizeObserver.last()?.trigger();
+    });
+
+    expect(scrollable.scrollTop).toBe(700);
+  });
+
+  it('brings a sent message into view with following off, once it is drawn', () => {
+    const inputs = createContextValue({ followResponse: false });
+    const view = (sentMessageId: string | null) => (
+      <ScrollingInputsContext.Provider value={{ ...inputs, sentMessageId }}>
+        <ScrollingHarness messagesTree={[{ ...message }]} />
+      </ScrollingInputsContext.Provider>
+    );
+    const { rerender } = render(view(null));
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTo = jest.fn();
+    scrollable.scrollTop = 100;
+
+    rerender(view('sent-message'));
+    expect(scrollable.scrollTo).not.toHaveBeenCalled();
+
+    const row = document.createElement('div');
+    row.id = 'sent-message';
+    screen.getByTestId('content').appendChild(row);
+    rerender(view('sent-message'));
+    rerender(view('sent-message'));
+
+    expect(scrollable.scrollTo).toHaveBeenCalledTimes(1);
+    expect(scrollable.scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' });
+  });
+
   it('reconciles message layout after an explicit scroll to bottom', () => {
     renderScrolling();
 
@@ -394,6 +436,144 @@ describe('useMessageScrolling resize reconciliation', () => {
     });
 
     expect(scrollable.scrollTop).toBe(800);
+  });
+
+  describe('with a finger on the thread', () => {
+    /** A thread of 1000px in a 200px pane, standing at its end while a reply is written. */
+    function standAtEnd(setAbortScroll = jest.fn()) {
+      renderScrolling({ contextOverrides: { setAbortScroll } });
+      const scrollable = screen.getByTestId('scrollable');
+      Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+      grow(1000);
+      expect(scrollable.scrollTop).toBe(800);
+      return scrollable;
+    }
+
+    /** The reply grows the thread to `height`, and the browser reports it. */
+    function grow(height: number) {
+      Object.defineProperty(screen.getByTestId('scrollable'), 'scrollHeight', {
+        value: height,
+        configurable: true,
+      });
+      act(() => MockResizeObserver.last()?.trigger());
+    }
+
+    /** The finger goes down and moves `by` pixels each time, taking the thread with it. */
+    function drag(...by: number[]) {
+      const scrollable = screen.getByTestId('scrollable');
+      const content = screen.getByTestId('content');
+      let y = 300;
+      fireEvent.pointerDown(content, { pointerType: 'touch' });
+      fireEvent.touchStart(content, { touches: [{ clientY: y }] });
+      for (const move of by) {
+        y += move;
+        fireEvent.touchMove(content, { touches: [{ clientY: y }] });
+        scrollable.scrollTop -= move;
+        fireEvent.scroll(scrollable);
+      }
+      fireEvent.touchEnd(content, { touches: [] });
+    }
+
+    it.each([3, 20, 60, 110])('lets go of the reply on a drag of %ipx up', (distance) => {
+      const scrollable = standAtEnd();
+      drag(distance);
+      grow(1028);
+      grow(1056);
+      grow(1084);
+      expect(scrollable.scrollTop).toBe(800 - distance);
+    });
+
+    it('stays let go when the reader touches the thread again near its end', () => {
+      const scrollable = standAtEnd();
+      drag(40);
+      grow(1028);
+      fireEvent.pointerDown(screen.getByTestId('content'), { pointerType: 'touch' });
+      grow(1040);
+      grow(1068);
+      expect(scrollable.scrollTop).toBe(760);
+    });
+
+    it('stays let go when the finger settles back a little', () => {
+      const scrollable = standAtEnd();
+      drag(60, -10);
+      grow(1028);
+      grow(1056);
+      expect(scrollable.scrollTop).toBe(750);
+    });
+
+    it('lets go when the reply grows before the browser reports the drag', () => {
+      const scrollable = standAtEnd();
+      const content = screen.getByTestId('content');
+      fireEvent.touchStart(content, { touches: [{ clientY: 300 }] });
+      fireEvent.touchMove(content, { touches: [{ clientY: 312 }] });
+      scrollable.scrollTop = 788;
+      grow(1028);
+      expect(scrollable.scrollTop).toBe(788);
+    });
+
+    it('lets a drag up during the trip to a sent message win', () => {
+      const scrollable = standAtEnd();
+      scrollable.scrollTo = jest.fn();
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1300, configurable: true });
+      act(() => followBottom('smooth'));
+      scrollable.scrollTop = 1095;
+      fireEvent.scroll(scrollable);
+      drag(5);
+      fireEvent(scrollable, new Event('scrollend'));
+      grow(1328);
+      expect(scrollable.scrollTop).toBe(1090);
+    });
+
+    it('follows again once the finger brings the thread to its end', () => {
+      const setAbortScroll = jest.fn();
+      const scrollable = standAtEnd(setAbortScroll);
+      drag(80);
+      grow(1028);
+      expect(scrollable.scrollTop).toBe(720);
+
+      setAbortScroll.mockClear();
+      drag(-108);
+      expect(setAbortScroll).toHaveBeenCalledWith(false);
+      /** The touch itself is credited with one resize, as any press in the thread is. */
+      grow(1056);
+      grow(1084);
+      expect(scrollable.scrollTop).toBe(884);
+    });
+
+    it('counts reaching the end the reader could see, though the reply has grown since', () => {
+      const scrollable = standAtEnd();
+      drag(80);
+      grow(1028);
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1056, configurable: true });
+      drag(-108);
+      grow(1084);
+      grow(1112);
+      expect(scrollable.scrollTop).toBe(912);
+    });
+
+    it('keeps following through a tap and a touch that moves nothing', () => {
+      const scrollable = standAtEnd();
+      drag();
+      const content = screen.getByTestId('content');
+      fireEvent.touchStart(content, { touches: [{ clientY: 300 }] });
+      fireEvent.touchMove(content, { touches: [{ clientY: 304 }] });
+      fireEvent.touchEnd(content, { touches: [] });
+      grow(1028);
+      grow(1056);
+      expect(scrollable.scrollTop).toBe(856);
+    });
+
+    it('leaves the wheel its wider reach for the end after a touch', () => {
+      const scrollable = standAtEnd();
+      drag(300);
+      grow(1028);
+      fireEvent.wheel(scrollable, { deltaY: 200 });
+      scrollable.scrollTop = 700;
+      fireEvent.scroll(scrollable);
+      grow(1056);
+      grow(1084);
+      expect(scrollable.scrollTop).toBe(884);
+    });
   });
 
   /**

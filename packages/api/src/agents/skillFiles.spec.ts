@@ -94,6 +94,41 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     ]);
   });
 
+  describe('skills the turn already loaded', () => {
+    const loaded = { id: SKILL_ID.toString(), name: 'brand-guidelines', body: 'loaded body' };
+
+    it('uses the record without reading the skill again', async () => {
+      const resolvedSkills = [{ ...loaded, version: SKILL_VERSION, fileCount: 0 }];
+      const deps = makeDeps({ resolvedSkills });
+
+      const { skills, skillManifest } = await primeInvokedSkills(deps);
+
+      expect(deps.getSkillByName).not.toHaveBeenCalled();
+      expect(deps.listSkillFiles).not.toHaveBeenCalled();
+      expect(skills?.get('brand-guidelines')).toContain('loaded body');
+      expect(skillManifest).toMatchObject([{ id: loaded.id, version: SKILL_VERSION }]);
+    });
+
+    it('reads that exact skill when the record does not say how many files it has', async () => {
+      const other = new Types.ObjectId();
+      const deps = makeDeps({ resolvedSkills: [loaded], accessibleSkillIds: [other, SKILL_ID] });
+
+      await primeInvokedSkills(deps);
+
+      expect(deps.getSkillByName).toHaveBeenCalledWith('brand-guidelines', [SKILL_ID]);
+    });
+
+    it('ignores a record the caller has no access to', async () => {
+      const other = new Types.ObjectId();
+      const resolvedSkills = [{ ...loaded, version: SKILL_VERSION, fileCount: 1 }];
+      const deps = makeDeps({ resolvedSkills, accessibleSkillIds: [other] });
+
+      await primeInvokedSkills(deps);
+
+      expect(deps.getSkillByName).toHaveBeenCalledWith('brand-guidelines', [other]);
+    });
+  });
+
   it('ends a review skill the caller wrote with the learning footer, except for a trigger run', async () => {
     const skill = { _id: SKILL_ID, name: 'brand-guidelines', body: 'skill body', version: 1 };
     const learning = (extra: object = {}) =>
@@ -1107,6 +1142,54 @@ describe('primeSkillFiles — resource identity propagation', () => {
       '[primeSkillFiles] Failed to get stream for "masters/missing.dotx":',
       { type: 'Error' },
     );
+  });
+
+  it('reports a stored skill as not loaded when one of its files fails to open', async () => {
+    const deps = makeSkillFilesDeps({
+      skillFiles: ['missing', 'style'].map((name) => ({
+        relativePath: `references/${name}.md`,
+        filename: `${name}.md`,
+        filepath: `/storage/${name}.md`,
+        source: 's3',
+        bytes: 5,
+      })),
+      getStrategyFunctions: jest.fn().mockReturnValue({
+        getDownloadStream: jest.fn(async (_req: unknown, filepath: string) => {
+          if (filepath.endsWith('missing.md')) {
+            throw new Error('unavailable');
+          }
+          return Readable.from(Buffer.from('style'));
+        }),
+      }),
+    });
+
+    const result = await primeSkillFiles(deps);
+
+    expect(result).toBeNull();
+    expect(deps.batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+  });
+
+  it('loads the rest of a bundle when a file sits on storage without downloads', async () => {
+    const deps = makeSkillFilesDeps({
+      skillFiles: ['missing', 'style'].map((name) => ({
+        relativePath: `references/${name}.md`,
+        filename: `${name}.md`,
+        filepath: `/storage/${name}.md`,
+        source: name === 'missing' ? 'no_download' : 'local',
+        bytes: 5,
+      })),
+      getStrategyFunctions: jest.fn((source: string) =>
+        source === 'no_download'
+          ? {}
+          : { getDownloadStream: jest.fn(async () => Readable.from(Buffer.from('style'))) },
+      ),
+    });
+
+    const result = await primeSkillFiles(deps);
+
+    expect(result?.files.map((file) => file.name)).toEqual([
+      'skills/brand-guidelines/references/style.md',
+    ]);
   });
 
   it('fresh-upload path: emits resource_id=skill._id, kind=skill, version on each file', async () => {

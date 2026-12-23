@@ -163,7 +163,7 @@ test.describe('core chat loop', () => {
     await expect(codeBlock).toHaveClass(/language-javascript/);
   });
 
-  test('can switch back to the previous branch after regenerating an earlier response', async ({
+  test('can switch back to the previous branch after regenerating an earlier response, and a reload keeps it @scenario:viewed-branch-survives-reload', async ({
     page,
   }) => {
     test.setTimeout(90000);
@@ -198,6 +198,16 @@ test.describe('core chat loop', () => {
     await page.getByRole('button', { name: 'Previous sibling message' }).click();
     await expect(page.getByText('1 / 2')).toBeVisible();
     await expect(page.getByText(followUpMessage)).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByText('1 / 2')).toBeVisible();
+    await expect(page.getByText(followUpMessage)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Next sibling message' }).click();
+    await expect(page.getByText('2 / 2')).toBeVisible();
+    await page.reload();
+    await expect(page.getByText('2 / 2')).toBeVisible();
+    await expect(page.getByText(followUpMessage)).toBeHidden();
   });
 
   test('keeps the viewed branch when regenerating its latest response with an earlier branch present', async ({
@@ -601,7 +611,7 @@ test.describe('core chat loop', () => {
 
     await uploadProviderFile(page, imageFixture);
     await expect(
-      composer(page).getByRole('button', { name: 'View Preview image in full size' }),
+      composer(page).getByRole('button', { name: `View ${imageFixture.name} in full size` }),
     ).toBeVisible();
 
     await uploadProviderFile(page, textFixture);

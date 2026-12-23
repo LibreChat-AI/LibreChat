@@ -266,6 +266,7 @@ export {
   createMCPAuthorityCredentialRevision,
   createMCPAuthorityDatabaseSourceRevision,
   digestMCPAuthorityValue,
+  defaultAgentCategories,
 } from './methods';
 export { FAVORITE_ITEM_TYPES } from './types/favorite';
 export {
@@ -273,6 +274,7 @@ export {
   MAX_EXCLUDED_FILES,
   MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS,
   MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH,
+  MAX_A2A_ID_LENGTH,
   MAX_AGENT_EVENT_ACTOR_SKILLS,
   MAX_AGENT_EVENT_ACTOR_SUMMARY_LENGTH,
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
@@ -399,6 +401,14 @@ export type { SlackWorkspaceIdentityMigrationResult } from './migrations/slackWo
 export { SLACK_WORKSPACE_IDENTITY_INDEX } from './models/channelIdentity';
 
 export { repairAuthorizationDuplicates } from './migrations/authorization';
+export { CodeUploadRecoveryError, recoverStuckCodeUploads } from './migrations/codeUploads';
+export type {
+  CodeUploadClassification,
+  CodeUploadRecoveryOptions,
+  CodeUploadRecoveryResult,
+  CodeUploadRecoveryTenantSummary,
+  StuckCodeUploadRecord,
+} from './migrations/codeUploads';
 
 export type {
   ConversationMetadata,

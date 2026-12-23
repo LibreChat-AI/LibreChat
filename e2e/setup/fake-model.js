@@ -171,6 +171,12 @@ const PARAGRAPHS_REPLY_MARKER = 'E2E_PARAGRAPHS_REPLY';
 const MERMAID_ARTIFACT_REPLY_MARKER = 'E2E_MERMAID_ARTIFACT_REPLY';
 const LARGE_MERMAID_ARTIFACT_REPLY_MARKER = 'E2E_LARGE_MERMAID_ARTIFACT_REPLY';
 const HTML_ARTIFACT_REPLY_MARKER = 'E2E_HTML_ARTIFACT_REPLY';
+/** Replies with one artifact of the `type` and `body` in the JSON that follows, so that sending it
+ *  again with another body is an update of the same artifact. */
+const ARTIFACT_VERSION_MARKER = 'E2E_ARTIFACT_VERSION:';
+/** Slow enough that the pane opens Preview on the closing `:::` well before the text after it
+ *  completes the new version. */
+const ARTIFACT_VERSION_CHUNK_DELAY_MS = 400;
 const TWO_ARTIFACT_REPLY_MARKER = 'E2E_TWO_ARTIFACT_REPLY';
 const BACKGROUND_DISPATCH_MARKER = 'E2E_BACKGROUND_DISPATCH:';
 const BACKGROUND_COLLECT_MARKER = 'E2E_BACKGROUND_COLLECT:';
@@ -857,6 +863,24 @@ function replyResponses(text) {
     };
   }
 
+  if (text.includes(ARTIFACT_VERSION_MARKER)) {
+    const { type, body } = JSON.parse(text.split(ARTIFACT_VERSION_MARKER)[1]);
+    return {
+      sleep: ARTIFACT_VERSION_CHUNK_DELAY_MS,
+      responses: [
+        [
+          `:::artifact{identifier="e2e-version" type="${type}" title="E2E Versions"}`,
+          '```',
+          body,
+          '```',
+          ':::',
+          '',
+          'This version is ready.',
+        ].join('\n'),
+      ],
+    };
+  }
+
   if (text.includes(TWO_ARTIFACT_REPLY_MARKER)) {
     return {
       responses: [
@@ -1268,12 +1292,18 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
         let chunks;
         if (typeof toolCall.rawArgs === 'string') {
           chunks = ['', serializedArgs];
+        } else if (toolCall.hold) {
+          const cut = serializedArgs.indexOf(toolCall.hold.after) + toolCall.hold.after.length;
+          chunks = ['', serializedArgs.slice(0, cut), serializedArgs.slice(cut)];
         } else if (toolCall.streamArgs) {
           chunks = serializedArgs.match(/.{1,64}/gs) ?? [''];
         } else {
           chunks = [serializedArgs];
         }
         for (const [chunkIndex, args] of chunks.entries()) {
+          if (toolCall.hold && chunkIndex === chunks.length - 1) {
+            await toolCall.hold.released();
+          }
           const toolCallChunk = {
             name: chunkIndex === 0 ? toolCall.name : undefined,
             args,
@@ -1780,9 +1810,23 @@ async function untilFollowed(id, signal) {
   throw new Error('No browser follows the run of this artifact call');
 }
 
-/** Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. */
+/** Waits until a spec writes the release file it named, so that it decides when the run goes on. */
+async function untilReleased(name, signal) {
+  const release = path.resolve(__dirname, '../.generated', `${name}.release`);
+  const deadline = Date.now() + 90_000;
+  while (!fs.existsSync(release)) {
+    signal?.throwIfAborted();
+    if (Date.now() >= deadline) throw new Error(`Gate timed out: ${name}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/**
+ * Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. With
+ * `hold`, it writes the arguments up to the text `after` and goes on once `id` is released.
+ */
 function artifactCallResponses(text, toolNames, conversationId) {
-  const { name, args, repair } = JSON.parse(
+  const { name, args, repair, hold } = JSON.parse(
     text.slice(text.indexOf(ARTIFACT_CALL_MARKER) + ARTIFACT_CALL_MARKER.length),
   );
   if (!toolNames.has(name)) {
@@ -1809,7 +1853,9 @@ function artifactCallResponses(text, toolNames, conversationId) {
       const saved = heard(first);
       if (!saved) {
         await untilFollowed(conversationId, options?.signal);
-        return { response: '', toolCalls: [first] };
+        const released = () => untilReleased(`artifact-call-${hold.id}`, options?.signal);
+        const held = hold && { streamArgs: true, hold: { after: hold.after, released } };
+        return { response: '', toolCalls: [{ ...first, ...held }] };
       }
       const { artifact_id, version, render, error: refusal } = saved;
       if (refusal) {
@@ -4308,7 +4354,6 @@ function sessionResponses(text) {
   }
   const id = /^E2E_SESSION_TARGET:([a-f0-9-]{36})$/.exec(text)?.[1];
   if (!id) return;
-  const release = path.resolve(__dirname, '../.generated', `session-target-${id}.release`);
   let started = false;
   return {
     responses: [''],
@@ -4323,14 +4368,7 @@ function sessionResponses(text) {
           { id: `call_e2e_session_boundary_${id}`, name: 'calculator', args: { input: '2+2' } },
         ],
         // Keep the provider in flight until the browser has approved and replayed the decision.
-        beforeTools: async () => {
-          const deadline = Date.now() + 90_000;
-          while (!fs.existsSync(release)) {
-            options?.signal?.throwIfAborted();
-            if (Date.now() >= deadline) throw new Error('Session target gate timed out');
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-        },
+        beforeTools: () => untilReleased(`session-target-${id}`, options?.signal),
       };
     },
   };

@@ -13,7 +13,10 @@ import store from '~/store';
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: jest.requireActual('~/data-provider/Endpoints/queries').useGetStartupConfig,
 }));
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  usePageTitle: jest.fn(),
+}));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
 

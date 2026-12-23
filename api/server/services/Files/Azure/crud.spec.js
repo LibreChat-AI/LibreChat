@@ -85,6 +85,17 @@ describe('getAzureFileStream', () => {
     expect(mockGetBlockBlobClient).toHaveBeenCalledWith('uploads/user/report one.pdf');
   });
 
+  it('leaves the query string of a stored URL out of the blob name', async () => {
+    mockDownload.mockResolvedValue({ readableStreamBody: { pipe: jest.fn() } });
+
+    await getAzureFileStream(
+      {},
+      'https://account.blob.core.windows.net/private-files/uploads/user/report.pdf?sv=1&sig=x',
+    );
+
+    expect(mockGetBlockBlobClient).toHaveBeenCalledWith('uploads/user/report.pdf');
+  });
+
   it('resolves Azurite blobs relative to the configured account and container path', async () => {
     const stream = { pipe: jest.fn() };
     mockDownload.mockResolvedValue({ readableStreamBody: stream });

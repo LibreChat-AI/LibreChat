@@ -1,5 +1,6 @@
 export * from './ban';
 export * from './domain';
+export * from './expiry';
 export * from './authMethod';
 export * from './openid';
 export * from './saml';
@@ -27,6 +28,7 @@ export * from './emailChangeStore';
 export * from './passwordReset';
 export * from './reuse';
 export * from './openid/index';
+export * from './totp';
 export * from './twoFactor';
 export * from './user';
 export * from './localRefresh';

@@ -11,6 +11,7 @@ import { initializeCustom } from '../custom/initialize';
 import { initializeGoogle } from '../google/initialize';
 import { initializeOpenAI } from '../openai/initialize';
 import { getCustomEndpointConfig } from '~/app/config';
+import { resolveEndpointRuntime } from '~/types';
 
 /**
  * Type for initialize functions
@@ -35,7 +36,9 @@ export function isKnownCustomProvider(provider?: string): boolean {
 const initializeCustomWithReasoning: InitializeFn = (params) =>
   initializeCustom({
     ...params,
-    reasoningCapabilityDeps: params.reasoningCapabilityDeps ?? getReasoningCapabilityDeps(),
+    reasoningCapabilityDeps:
+      params.reasoningCapabilityDeps ??
+      getReasoningCapabilityDeps(resolveEndpointRuntime(params).appConfig),
   });
 
 /**

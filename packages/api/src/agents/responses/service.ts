@@ -7,7 +7,7 @@ import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
  * Handles input conversion, message formatting, and request validation.
  */
 import { createHash } from 'node:crypto';
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, ReasoningEffort } from 'librechat-data-provider';
 import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
@@ -30,6 +30,7 @@ import type {
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
 import type { TextContentFragment } from '~/protection/types';
+import { DEFAULT_RESPONSE_SETTINGS } from './settings';
 import {
   writeDone,
   writeEvent,
@@ -121,6 +122,9 @@ function accumulateResponseUsage(
  * REQUEST VALIDATION
  * ============================================================================= */
 
+/** The efforts a caller may name. Whether one is applied depends on the agent's model. */
+const EFFORTS: string[] = Object.values(ReasoningEffort).filter(Boolean);
+
 /**
  * Validate a request body
  */
@@ -186,6 +190,13 @@ export function validateResponseRequest(
     if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
       return { valid: false, error: 'temperature must be a number between 0 and 2' };
     }
+  }
+
+  const { reasoning } = request;
+  const effort =
+    reasoning != null && typeof reasoning === 'object' ? Reflect.get(reasoning, 'effort') : null;
+  if (effort != null && !EFFORTS.includes(effort)) {
+    return { valid: false, error: `reasoning.effort must be one of ${EFFORTS.join(', ')}` };
   }
 
   if (request.max_output_tokens != null) {
@@ -1515,12 +1526,8 @@ export function buildAggregatedResponse(
     truncation: 'disabled',
     parallel_tool_calls: true,
     text: { format: { type: 'text' } },
-    temperature: 1,
-    top_p: 1,
-    presence_penalty: 0,
-    frequency_penalty: 0,
+    ...(context.settings ?? DEFAULT_RESPONSE_SETTINGS),
     top_logprobs: 0,
-    reasoning: null,
     user: null,
     usage: usageOverride ?? {
       input_tokens: aggregator.usage.inputTokens,
@@ -1529,7 +1536,6 @@ export function buildAggregatedResponse(
       input_tokens_details: { cached_tokens: aggregator.usage.cachedTokens },
       output_tokens_details: { reasoning_tokens: aggregator.usage.reasoningTokens },
     },
-    max_output_tokens: null,
     max_tool_calls: null,
     store: context.stored === true,
     background: false,

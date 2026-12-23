@@ -183,7 +183,11 @@ function ResetPassword() {
         size="auth"
         className="mt-2 w-full"
       >
-        {isSubmitting ? <Spinner /> : localize('com_auth_update_password')}
+        {isSubmitting ? (
+          <Spinner aria-label={localize('com_ui_submitting')} />
+        ) : (
+          localize('com_auth_update_password')
+        )}
       </Button>
     </form>
   );

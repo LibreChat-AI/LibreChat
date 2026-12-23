@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
+import { expect, test } from '../fixtures';
 import { NEW_CHAT_PATH } from '../helpers';
 import { openSidebar } from './sidebar';
 

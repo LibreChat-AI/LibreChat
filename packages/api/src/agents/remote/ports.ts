@@ -42,6 +42,7 @@ import type { ChatRunFileBindings, createChatRunFileBindings } from '../files/bi
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
+import type { ResponseTitle, ResponseTitleParams } from '../responses/title';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
@@ -57,6 +58,7 @@ import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { resolveRemoteReasoning } from './reasoning';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { buildInlineMemoryContext } from '../memory';
 import type { PreparedTools, ToolBatch } from '../batch';
@@ -122,7 +124,10 @@ export interface RemoteToolEndOptions {
 /** What a run's conversation turned out to be, for every later step and for the helpers that
  *  read it from the request. A field that is given is recorded, even as `undefined`. */
 export type RemoteTurnFacts = Partial<
-  Pick<AgentExecutionContext, 'turnStartedAt' | 'resolvedConversation' | 'chatProjectContext'>
+  Pick<
+    AgentExecutionContext,
+    'turnStartedAt' | 'conversationCreatedAt' | 'resolvedConversation' | 'chatProjectContext'
+  >
 >;
 
 type SkillMethods = Required<
@@ -263,6 +268,9 @@ export interface RemoteAgentServices
   /** What the conversation writes of this turn read: the caller, retention and project. */
   readonly turn: ResponseStageInput['request'];
   publish(facts: RemoteTurnFacts): void;
+  /** The generated title of the conversation a Responses turn starts. Nothing when titles are off
+   *  or the host generates none: the conversation is then named after its agent. */
+  prepareTitle?(params: ResponseTitleParams): ResponseTitle | undefined;
 
   openRecord(run: Parameters<KeyRunRecorder['open']>[1]): ReturnType<KeyRunRecorder['open']>;
   readonly balance: {
@@ -277,14 +285,25 @@ export interface RemoteAgentServices
   checkMCPLoad(): ReturnType<typeof checkMCPLoad>;
   resolveToolRoleGrants(): Promise<ToolRoleGrants>;
   canCreateSkill(): Promise<boolean>;
-  /** Loads the skills that earlier turns used, as far as the caller may still see them. */
+  /** Loads the skills that this turn and earlier turns use, as far as the caller may still see
+   *  them, and puts their bundled files where code runs. */
   primeSkills(
     params: Pick<
       PrimeInvokedSkillsForProfilesDeps,
-      'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
+      | 'payload'
+      | 'signal'
+      | 'skillNames'
+      | 'resolvedSkills'
+      | 'accessibleSkillIds'
+      | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
   getEndpointModels: RemoteHandoffParams['getEndpointModels'];
+  /** The agent's model parameters with the effort its caller asks for; nothing when its model does
+   *  not take that effort. */
+  resolveReasoning(
+    params: Parameters<typeof resolveRemoteReasoning>[0],
+  ): ReturnType<typeof resolveRemoteReasoning>;
   getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
 
   loadToolDefinitions(

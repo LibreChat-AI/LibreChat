@@ -9,7 +9,7 @@ async function pickMockModel(page: Page) {
   await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
 
   await form.locator('#provider').click();
-  await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
+  await page.getByRole('treeitem', { name: MOCK_ENDPOINTS[0].label }).click();
 
   /** On mobile the pin button stays visible inside the option, so its accessible
    *  name is `"<model> Pin"`; match by prefix and click the model text itself. */

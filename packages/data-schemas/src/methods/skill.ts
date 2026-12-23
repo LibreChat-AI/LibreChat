@@ -875,6 +875,7 @@ export type ListAlwaysApplySkillsResult = {
     allowedTools?: string[];
     learning?: SkillLearningMode;
     version: number;
+    fileCount: number;
   }>;
   /** `true` when another page exists beyond this one. */
   has_more: boolean;
@@ -1575,7 +1576,9 @@ export function createSkillMethods(
     const rows = await Skill.find(filter)
       .sort({ updatedAt: -1, _id: 1 })
       .limit(limit + 1)
-      .select('name body author source learning frontmatter updatedAt allowedTools version')
+      .select(
+        'name body author source learning frontmatter updatedAt allowedTools version fileCount',
+      )
       .lean();
 
     const has_more = rows.length > limit;
@@ -1606,6 +1609,7 @@ export function createSkillMethods(
         author: row.author as Types.ObjectId,
         source: row.source ?? 'inline',
         version: row.version,
+        fileCount: row.fileCount ?? 0,
         frontmatter: row.frontmatter,
       };
       if (row.allowedTools !== undefined) {

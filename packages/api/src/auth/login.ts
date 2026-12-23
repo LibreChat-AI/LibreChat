@@ -112,7 +112,7 @@ export function createLoginController(deps: LoginDependencies) {
         });
       }
 
-      const { password: _p, totpSecret: _t, __v, ...user } = req.user;
+      const { password: _p, totpSecret: _t, totpLastStep: _s, __v, ...user } = req.user;
       user.id = user._id.toString();
 
       const loginUser = req.user;

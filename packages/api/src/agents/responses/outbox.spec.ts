@@ -108,6 +108,7 @@ function fixture() {
     create: { enqueue, deliveryKey: backgroundResponseDeliveryKey },
     authorize: async (record: StoredResponseRecord) => record.responseId !== 'denied',
     retire,
+    expire: retire,
     finish,
     onError,
     isReady: () => ready,
@@ -313,7 +314,7 @@ it('settles a consumed resume after another pause without enqueueing it again', 
     const review = {
       actionId: 'first',
       providerExecutionId: 'provider-one',
-      expiresAt: 1000,
+      expiresAt: Date.now() + 60_000,
       partialResponseJSON: '{}',
     };
     const paused = await storage.publishReview(

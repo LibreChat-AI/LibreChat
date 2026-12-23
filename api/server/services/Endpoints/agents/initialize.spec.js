@@ -281,6 +281,7 @@ describe('initializeClient — processAgent ACL gate', () => {
       expect(mockValidateAgentModel).toHaveBeenCalledWith({
         config: req.config,
         agent: expect.objectContaining({ id: PRIMARY_ID }),
+        role: 'USER',
         getEndpointModels: expect.any(Function),
         reportViolation,
       });

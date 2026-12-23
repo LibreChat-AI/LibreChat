@@ -6,6 +6,7 @@ import { hydrateFileDeliveryMetadata, usesImagePreview } from '../../core/files'
 import { renderImage as defaultRenderImage } from '../renderers';
 import { parseImageDimensions } from '../../core/dimensions';
 import FileContainer from '../composer/files/FileContainer';
+import { getCachedPreview } from '../../core/previewCache';
 import { useMessagePartsHost } from '../../react/host';
 
 type FilesProps = {
@@ -63,12 +64,17 @@ const MessageFiles: NamedExoticComponent<FilesProps> = memo(function MessageFile
       ))}
       {imageFiles.map((file) => {
         const dims = parseImageDimensions(file.width, file.height);
+        /** The picture the sender's own browser already holds. The server's address for the same
+         *  file arrives late and can change (a signed one is renewed), each time a new download. */
+        const local = file.file_id && !shareId ? getCachedPreview(file.file_id) : undefined;
+        const stored = file.preview ?? file.filepath ?? '';
         return (
           <Fragment key={file.file_id}>
             {renderImage({
               alignRight: true,
               className: 'border-surface-user-message mt-0 shadow-none',
-              imagePath: file.preview ?? file.filepath ?? '',
+              imagePath: local ?? stored,
+              fallbackPath: local && stored,
               height: dims?.height,
               width: dims?.width,
               altText: file.filename ?? localize('com_ui_attached_image'),

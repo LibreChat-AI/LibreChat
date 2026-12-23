@@ -1,6 +1,8 @@
+import { ContentTypes } from 'librechat-data-provider';
 import { getKeyId, tenantStorage } from '@librechat/data-schemas';
+import type { TMessageContentParts } from 'librechat-data-provider';
+import type { ResumedCharge, TurnUsage, UsageMethods } from './usage';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
-import type { TurnUsage, UsageMethods } from './usage';
 import type { RequestUser } from '~/types/http';
 import {
   payer,
@@ -10,10 +12,14 @@ import {
   detachedUsageParams,
   collectedUsageParams,
   recordTurnFallbackUsage,
+  recordResumedFallbackUsage,
+  resumedTokenCount,
   createSubagentUsageEmitter,
 } from './usage';
 import { createDetachedSubagentUsageRecorder, recordCollectedUsage } from '../usage';
+import { countFormattedMessageTokens } from '../client';
 import { updateChatTurnState } from './state';
+import Tokenizer from '~/utils/tokenizer';
 
 const requestUser: RequestUser = {
   _id: 'request-user',
@@ -204,5 +210,82 @@ describe('recordTurnFallbackUsage', () => {
       expect.objectContaining({ user: 'request-user', conversationId: 'conversation' }),
       expect.objectContaining({ completionTokens: 5 }),
     );
+  });
+});
+
+describe('recordResumedFallbackUsage', () => {
+  const before = { type: ContentTypes.TEXT, text: 'Written before the pause.' };
+  const after = { type: ContentTypes.TEXT, text: 'The deploy finished.' };
+  const failure = { type: ContentTypes.ERROR, error: 'The model failed.' };
+
+  beforeAll(() => Tokenizer.initEncoding('o200k_base'));
+
+  async function charge(overrides: Partial<ResumedCharge> = {}) {
+    const db = methods();
+    await recordResumedFallbackUsage(db, turn(), {
+      contentParts: [before, after] as TMessageContentParts[],
+      encoding: 'o200k_base',
+      collectedUsage: [],
+      seeded: 1,
+      ...overrides,
+    });
+    return db.spendTokens;
+  }
+
+  it('charges only the text written after the pause, and no prompt', async () => {
+    const spendTokens = await charge();
+    expect(spendTokens).toHaveBeenCalledTimes(1);
+    expect(spendTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'agent-model', messageId: 'response', context: 'message' }),
+      {
+        promptTokens: undefined,
+        completionTokens: countFormattedMessageTokens(
+          { role: 'assistant', content: [after] },
+          'o200k_base',
+        ),
+      },
+    );
+  });
+
+  it('labels a stopped run as stopped', async () => {
+    expect(await charge({ aborted: true })).toHaveBeenCalledWith(
+      expect.objectContaining({ context: 'abort' }),
+      expect.anything(),
+    );
+  });
+
+  it.each<[string, Partial<ResumedCharge>]>([
+    ['the provider reported usage', { collectedUsage: [usage] }],
+    ['the resumed run ended in an error', { contentParts: [before, after, failure] as never }],
+    ['another service bills the turn', { unbilled: true }],
+    ['nothing was written after the pause', { contentParts: [before] as never }],
+  ])('charges nothing when %s', async (_case, overrides) => {
+    expect(await charge(overrides)).not.toHaveBeenCalled();
+  });
+});
+
+describe('resumedTokenCount', () => {
+  const before = { type: ContentTypes.TEXT, text: 'before' } as TMessageContentParts;
+  const after = { type: ContentTypes.TEXT, text: 'after' } as TMessageContentParts;
+  const failed = { type: ContentTypes.ERROR, error: 'failed' } as TMessageContentParts;
+  const count = (contentParts: TMessageContentParts[], collectedUsage: UsageMetadata[] = []) =>
+    resumedTokenCount(
+      {
+        contentParts,
+        collectedUsage,
+        seededParts: 1,
+        getTokenCountForResponse: ({ content }) => content.length * 10,
+      },
+      contentParts,
+    );
+
+  it('counts the whole message when the provider reported nothing', () => {
+    expect(count([before, after])).toEqual({ tokenCount: 20 });
+  });
+
+  it('keeps the stored count when usage was reported, or the run failed or wrote nothing', () => {
+    expect(count([before, after], [{ input_tokens: 3, output_tokens: 2 }])).toEqual({});
+    expect(count([before, failed])).toEqual({});
+    expect(count([before])).toEqual({});
   });
 });

@@ -5,7 +5,7 @@ const mockGenerateTOTPSecret = jest.fn();
 const mockGenerateBackupCodes = jest.fn();
 const mockEncryptV3 = jest.fn();
 const mockGetTOTPSecret = jest.fn();
-const mockVerifyTOTP = jest.fn();
+const mockMatchTOTPStep = jest.fn();
 const mockDeleteAllUserSessions = jest.fn();
 const mockSetAuthTokens = jest.fn();
 const mockFindSession = jest.fn();
@@ -27,7 +27,8 @@ jest.mock('~/server/services/twoFactorService', () => ({
   generateTOTPSecret: (...args) => mockGenerateTOTPSecret(...args),
   verifyBackupCode: jest.fn(),
   getTOTPSecret: (...args) => mockGetTOTPSecret(...args),
-  verifyTOTP: (...args) => mockVerifyTOTP(...args),
+  verifyTOTP: jest.fn(),
+  matchTOTPStep: (...args) => mockMatchTOTPStep(...args),
 }));
 
 jest.mock('~/models', () => ({
@@ -66,7 +67,7 @@ beforeEach(() => {
   mockGenerateBackupCodes.mockResolvedValue({ plainCodes: PLAIN_CODES, codeObjects: CODE_OBJECTS });
   mockEncryptV3.mockReturnValue('encrypted-secret');
   mockGetTOTPSecret.mockResolvedValue('plain-secret');
-  mockVerifyTOTP.mockResolvedValue(true);
+  mockMatchTOTPStep.mockResolvedValue(100);
   mockDeleteAllUserSessions.mockResolvedValue({ deletedCount: 2 });
   mockSetAuthTokens.mockResolvedValue('rotated-token');
   mockFindSession.mockResolvedValue(CALLER_SESSION);

@@ -29,6 +29,7 @@ import { getContentFilterError } from '../../middleware/contentFilter';
 import { traceIdForMessage } from '../../langfuse/trace';
 import { isOutputTruncationError } from '../truncation';
 import { createModelErrorTracker } from './tracker';
+import { getA2AFailure } from '../a2a/errors';
 
 const UPSTREAM_MODEL_ERROR_CODE = 'UPSTREAM_MODEL_ERROR';
 const UPSTREAM_MODEL_ERROR_ORIGIN = 'model_provider';
@@ -190,6 +191,8 @@ export function createTerminalRunErrorObserver({
       const withheld =
         getOutputProtectionFailure(error) ?? getOutputProtectionFailure(upstreamModelError);
       if (withheld != null) return withheld;
+      const remote = getA2AFailure(error, upstreamModelError);
+      if (remote != null) return remote;
       if (isOutputTruncationError(error) || isOutputTruncationError(upstreamModelError)) {
         return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
       }
@@ -334,6 +337,8 @@ export function getUserFacingRequestError(
   }
   const withheld = getOutputProtectionFailure(error);
   if (withheld != null) return withheld;
+  const remote = getA2AFailure(error);
+  if (remote != null) return remote;
   if (isOutputTruncationError(error)) {
     return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
   }
@@ -378,6 +383,8 @@ export function getUserFacingGenerationError(
 ): string {
   const withheld = getOutputProtectionFailure(error);
   if (withheld != null) return withheld;
+  const remote = getA2AFailure(error);
+  if (remote != null) return remote;
   if (isOutputTruncationError(error)) {
     return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
   }

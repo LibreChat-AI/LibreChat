@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { isFailurePart } from 'librechat-data-provider';
 
 /** How a scheduled generation that reached its terminal response write ended. */
 export interface Completion {
@@ -45,7 +45,7 @@ export function completedOutcome({
       error: 'Scheduled run reached its tool call limit before completion',
     };
   }
-  if (content?.some((part) => part?.type === ContentTypes.ERROR)) {
+  if (content?.some(isFailurePart)) {
     return { status: 'error', error: 'Scheduled run ended with an error response' };
   }
   return { status: 'success' };

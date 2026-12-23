@@ -9,6 +9,7 @@ import {
 } from 'librechat-data-provider';
 import type * as t from '~/types';
 import { FINE_GRAINED_TOOL_STREAMING_BETA } from './helpers';
+import { resolveConfigHeaders } from '~/utils/headers';
 import { getLLMConfig } from './llm';
 
 jest.mock('https-proxy-agent', () => ({
@@ -1434,6 +1435,46 @@ describe('getLLMConfig', () => {
         expect(result.llmConfig.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
       });
 
+      describe.each(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5.6'])(
+        '%s',
+        (model) => {
+          it.each([false, { type: 'between_tools' }, { type: 'disabled' }])(
+            'sends adaptive thinking when the stored setting is %j',
+            (thinking) => {
+              const { llmConfig } = getLLMConfig('test-key', {
+                modelOptions: {
+                  model,
+                  thinking: thinking as unknown as boolean,
+                  effort: AnthropicEffort.max,
+                  temperature: 0.7,
+                  topP: 0.9,
+                  topK: 40,
+                },
+              });
+              const Anthropic = getChatModelClass(Providers.ANTHROPIC);
+              const payload = new Anthropic(llmConfig).invocationParams();
+
+              expect(payload.model).toBe(model);
+              expect(payload.max_tokens).toBe(128000);
+              expect(payload.thinking).toEqual({
+                type: 'adaptive',
+                display: 'summarized',
+                block_binding: { prefix_mismatch_behavior: 'drop_block' },
+              });
+              expect(payload.output_config).toEqual({ effort: AnthropicEffort.max });
+              expect(payload.temperature).toBeUndefined();
+              expect(payload.top_p).toBeUndefined();
+              expect(payload.top_k).toBeUndefined();
+            },
+          );
+
+          it('leaves effort to the provider default when none is chosen', () => {
+            const { llmConfig } = getLLMConfig('test-key', { modelOptions: { model } });
+            expect(llmConfig.outputConfig).toBeUndefined();
+          });
+        },
+      );
+
       describe('Sonnet 5.5', () => {
         const SONNET_55_IDS = ['claude-sonnet-5-5', 'claude-sonnet-5.5'];
 
@@ -2610,7 +2651,9 @@ describe('assistant prefill', () => {
   it.each([
     'claude-haiku-5-5',
     'claude-sonnet-5-5',
+    'claude-sonnet-5-6',
     'claude-opus-5-5',
+    'claude-opus-5-6',
     'claude-fable-5-1',
     'claude-fable-5-2',
     'claude-mythos-5-2',
@@ -2620,5 +2663,195 @@ describe('assistant prefill', () => {
 
   it('keeps the trailing assistant turn for claude-haiku-4-5', async () => {
     expect(await sendAndCaptureMessages('claude-haiku-4-5')).toEqual(['user', 'assistant']);
+  });
+});
+
+describe('bearerAuth transport', () => {
+  const sendAndCaptureRequest = async (
+    llmConfig: ReturnType<typeof getLLMConfig>['llmConfig'],
+  ): Promise<{ url: string; headers: Headers; init?: RequestInit }> => {
+    let captured: { url: string; headers: Headers; init?: RequestInit } | undefined;
+    const mockFetch = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      let url: string;
+      if (typeof input === 'string') {
+        url = input;
+      } else if (input instanceof URL) {
+        url = input.toString();
+      } else {
+        url = input.url;
+      }
+      captured = {
+        url,
+        headers: new Headers(init?.headers),
+        init,
+      };
+      return new Response(
+        JSON.stringify({
+          id: 'msg_bearer_test',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-5',
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    const AnthropicModel = getChatModelClass(Providers.ANTHROPIC);
+    const llm = new AnthropicModel({
+      ...llmConfig,
+      streaming: false,
+      maxTokens: 256,
+      clientOptions: { ...llmConfig.clientOptions, fetch: mockFetch },
+    });
+    await llm.invoke([new HumanMessage('Hello')]);
+    if (!captured) {
+      throw new Error('Expected Anthropic SDK to issue an HTTP request');
+    }
+    return captured;
+  };
+
+  afterEach(() => {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+  });
+
+  it('sends x-api-key and no Authorization header when bearerAuth is off', async () => {
+    const { llmConfig } = getLLMConfig('sk-default-key', {
+      modelOptions: { model: 'claude-sonnet-4-5', thinking: false },
+      reverseProxyUrl: 'https://gateway.example.com',
+    });
+
+    const request = await sendAndCaptureRequest(llmConfig);
+
+    expect(request.url).toBe('https://gateway.example.com/v1/messages');
+    expect(request.headers.get('x-api-key')).toBe('sk-default-key');
+    expect(request.headers.get('authorization')).toBeNull();
+  });
+
+  it('sends Authorization: Bearer and suppresses ambient env keys when bearerAuth is true', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ambient-env-key';
+    process.env.ANTHROPIC_AUTH_TOKEN = 'ambient-env-bearer';
+
+    const { llmConfig } = getLLMConfig('user-bearer-${LITERAL}', {
+      modelOptions: { model: 'claude-sonnet-4-5', thinking: false },
+      reverseProxyUrl: 'https://gateway.example.com',
+      bearerAuth: true,
+      headers: {
+        Authorization: 'Bearer static-should-be-dropped',
+        'X-Api-Key': 'static-api-key-should-be-dropped',
+        'X-Gateway-User': '{{LIBRECHAT_USER_EMAIL}}',
+      },
+      addParams: { apiKey: 'add-param-should-not-leak' },
+      dropParams: ['createClient'],
+    });
+
+    resolveConfigHeaders({
+      llmConfig,
+      user: { email: 'alice@example.com' },
+    });
+
+    const request = await sendAndCaptureRequest(llmConfig);
+
+    expect(request.url).toBe('https://gateway.example.com/v1/messages');
+    expect(request.headers.get('authorization')).toBe('Bearer user-bearer-${LITERAL}');
+    expect(request.headers.get('x-api-key')).toBeNull();
+    expect(request.headers.get('x-gateway-user')).toBe('alice@example.com');
+  });
+
+  it('keeps Bearer auth when dropParams drops clientOptions', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ambient-env-key';
+
+    const { llmConfig } = getLLMConfig('user-bearer-key', {
+      modelOptions: { model: 'claude-sonnet-4-5', thinking: false },
+      reverseProxyUrl: 'https://gateway.example.com',
+      bearerAuth: true,
+      dropParams: ['clientOptions'],
+    });
+
+    const request = await sendAndCaptureRequest(llmConfig);
+
+    expect(request.headers.get('authorization')).toBe('Bearer user-bearer-key');
+    expect(request.headers.get('x-api-key')).toBeNull();
+  });
+});
+
+describe('requests after an administrator drops thinking or client options', () => {
+  const MODELS = [
+    'claude-opus-5-5',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'claude-haiku-5-5',
+    'claude-fable-5-2',
+  ];
+
+  const sendAndCapture = async (model: string, dropParams?: string[]) => {
+    const { llmConfig } = getLLMConfig('test-key', {
+      modelOptions: { model },
+      reverseProxyUrl: 'https://proxy.test',
+      dropParams,
+    });
+    const sent: { body: Record<string, unknown>; beta: string }[] = [];
+    const fetch = jest.fn(async (_url: unknown, init?: RequestInit) => {
+      sent.push({
+        body: JSON.parse(String(init?.body)),
+        beta: new Headers(init?.headers).get('anthropic-beta') ?? '',
+      });
+      return new Response(
+        JSON.stringify({
+          id: 'msg_test',
+          type: 'message',
+          role: 'assistant',
+          model,
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    const Anthropic = getChatModelClass(Providers.ANTHROPIC);
+    const llm = new Anthropic({
+      ...llmConfig,
+      streaming: false,
+      maxTokens: 1024,
+      clientOptions: { ...llmConfig.clientOptions, fetch },
+    });
+    await llm.invoke([new HumanMessage('Hello')]);
+    expect(sent).toHaveLength(1);
+    return sent[0];
+  };
+
+  it.each(MODELS)('binds thinking for %s when nothing is dropped', async (model) => {
+    const { body, beta } = await sendAndCapture(model);
+
+    expect(body.thinking).toMatchObject({
+      type: 'adaptive',
+      block_binding: { prefix_mismatch_behavior: 'drop_block' },
+    });
+    expect(beta.split(',')).toContain(THINKING_BINDING_BETA);
+  });
+
+  it.each(MODELS)('sends no binding or beta header for %s without clientOptions', async (model) => {
+    const { body, beta } = await sendAndCapture(model, ['clientOptions']);
+
+    expect(body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(beta).toBe('');
+  });
+
+  it.each(MODELS)('sends no thinking field for %s without thinking', async (model) => {
+    const { body } = await sendAndCapture(model, ['thinking']);
+
+    expect(body).not.toHaveProperty('thinking');
+  });
+
+  it.each(MODELS)('sends neither for %s when both are dropped', async (model) => {
+    const { body, beta } = await sendAndCapture(model, ['clientOptions', 'thinking']);
+
+    expect(body).not.toHaveProperty('thinking');
+    expect(beta).toBe('');
   });
 });

@@ -127,6 +127,7 @@ function sanitizeUserForCache(user: Partial<IUser>): CachedAuthUser {
   delete sanitized.password;
   delete sanitized.refreshToken;
   delete sanitized.totpSecret;
+  delete sanitized.totpLastStep;
   delete sanitized.pendingTotpSecret;
   delete sanitized.backupCodes;
   delete sanitized.pendingBackupCodes;

@@ -77,7 +77,11 @@ export default function MCPServerDialog({
               aria-live="polite"
               aria-label={isDeleting ? localize('com_ui_deleting') : localize('com_ui_delete')}
             >
-              {isDeleting ? <Spinner /> : localize('com_ui_delete')}
+              {isDeleting ? (
+                <Spinner aria-label={localize('com_ui_deleting')} />
+              ) : (
+                localize('com_ui_delete')
+              )}
             </Button>
           }
         />
@@ -148,7 +152,7 @@ export default function MCPServerDialog({
               }
             >
               {isSubmitting ? (
-                <Spinner className="size-4" />
+                <Spinner className="size-4" aria-label={localize('com_ui_saving')} />
               ) : (
                 localize(isEditMode ? 'com_ui_update' : 'com_ui_create')
               )}

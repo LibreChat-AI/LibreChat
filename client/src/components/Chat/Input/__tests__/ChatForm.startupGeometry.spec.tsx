@@ -6,9 +6,9 @@ import { getDefaultStore, useAtom } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { BrowserRouter as Router } from 'react-router-dom';
-import { render, screen, waitFor } from '@testing-library/react';
 import { QueryKeys, EModelEndpoint } from 'librechat-data-provider';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import '@testing-library/jest-dom';
 import type { TFile, TMessage, TConversation } from 'librechat-data-provider';
@@ -22,6 +22,7 @@ import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
 import { startupConfigKey } from '~/data-provider';
+import { getDraft } from '~/utils/drafts';
 import ChatForm from '../ChatForm';
 
 jest.mock('react-i18next', () => {
@@ -192,6 +193,9 @@ function renderComposer(props: Partial<HarnessProps> & { submitting?: boolean } 
 }
 
 describe('ChatForm startup DraftField geometry', () => {
+  /** Composers share draft keys through storage, so one case's draft would be the next one's. */
+  beforeEach(() => localStorage.clear());
+
   it('reserves non-interactive draft geometry before endpoint resolution and swaps cleanly to DraftField once resolved', async () => {
     const user = userEvent.setup();
     const ask = jest.fn();
@@ -266,5 +270,32 @@ describe('ChatForm startup DraftField geometry', () => {
       targetPending: false,
     });
     await waitFor(() => expect(screen.getByTestId('send-button')).toBeEnabled());
+  });
+
+  it('restores the first words typed after a cold load of a new chat when it reloads at once', async () => {
+    const user = userEvent.setup();
+    const { rerenderWith, unmount } = renderComposer({ conversationId: 'new', endpoint: null });
+    rerenderWith({ endpoint: EModelEndpoint.openAI });
+    await user.type(await screen.findByTestId('text-input'), 'First words');
+    window.dispatchEvent(new Event('pagehide'));
+    expect(getDraft('new')).toBe('First words');
+    unmount();
+
+    renderComposer({ conversationId: 'new', endpoint: EModelEndpoint.openAI });
+    await waitFor(() => expect(screen.getByTestId('text-input')).toHaveValue('First words'));
+  });
+
+  it('keeps the draft when the composer closes before the last key is saved', async () => {
+    const { unmount } = renderComposer({
+      conversationId: 'existing-convo',
+      endpoint: EModelEndpoint.openAI,
+      targetReady: true,
+      targetPending: false,
+    });
+    fireEvent.input(await screen.findByTestId('text-input'), {
+      target: { value: 'Not sent yet' },
+    });
+    unmount();
+    expect(getDraft('existing-convo')).toBe('Not sent yet');
   });
 });

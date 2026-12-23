@@ -364,6 +364,58 @@ it('repeated Stop recovers a running runtime receipt failure without a paused re
     expect(await jobs.getJob(f.responseId)).toBeUndefined();
   }));
 
+it.each([
+  { by: 'the same run', counts: true },
+  { by: 'another run', counts: false },
+])('a Stop that finds an end saved by $by between its read and its write', ({ counts }) =>
+  scoped(async () => {
+    const f = await fixture();
+    /* The provider is not drained yet when the abort asks, so the Stop writes only afterwards. */
+    jest
+      .mocked(jobs.abortJob)
+      .mockReset()
+      .mockImplementationOnce((id, options) =>
+        GenerationJobManagerClass.prototype.abortJob.call(jobs, id, {
+          ...options,
+          beforePublish: async () => {
+            await f.execution.settle();
+          },
+        }),
+      );
+    const stage = storage.stageTerminal.bind(storage);
+    jest.spyOn(storage, 'stageTerminal').mockImplementationOnce(async (...args) => {
+      const record = (await storage.read(owner, f.responseId))!;
+      const saved = {
+        ...args[3],
+        responseJSON: JSON.stringify({
+          ...buildPendingBackgroundResponse(record),
+          status: 'cancelled',
+          usage: { input_tokens: 11, output_tokens: 7, total_tokens: 18 },
+        }),
+      };
+      if (counts) expect((await stage(owner, f.responseId, args[2], saved)).ok).toBe(true);
+      else
+        await mongoose.models.StoredResponse.updateOne(
+          { responseId: f.responseId },
+          {
+            $set: { pendingTerminal: { ...saved, providerExecutionId: 'another-run' } },
+            $inc: { revision: 1 },
+          },
+        );
+      return stage(...args);
+    });
+    if (!counts) {
+      await expect(f.retire(owner, f.responseId)).rejects.toThrow('receipt conflicted');
+      return;
+    }
+    expect(await f.retire(owner, f.responseId)).toBe('stopped');
+    const ended = (await storage.read(owner, f.responseId))!;
+    expect(ended.status).toBe('cancelled');
+    expect(JSON.parse(ended.responseJSON!).usage.total_tokens).toBe(18);
+    expect(await jobs.getJob(f.responseId)).toBeUndefined();
+  }),
+);
+
 it('preserves ordinary abort publication and default cleanup when retention is not requested', () =>
   scoped(async () => {
     const f = await fixture(owner, false);

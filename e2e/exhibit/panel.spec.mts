@@ -87,6 +87,9 @@ test.beforeAll(async () => {
         },
       },
       links: page(`<a href="${LINK}">out</a>`),
+      grabbing: page(
+        `<a href="${LINK}">out</a><input><script>addEventListener('blur', () => setTimeout(() => { window.focus(); document.querySelector('input').focus(); }, 50));</script>`,
+      ),
       eager: page(
         `<a href="${LINK}">out</a><p>idle</p><script>setInterval(() => document.querySelector('a').click(), 100)</script>`,
       ),
@@ -220,7 +223,7 @@ test('follows a change of theme', async ({ page: tab }) => {
   await expect(artifact(tab).locator('html')).toHaveAttribute('data-theme', 'dark');
 });
 
-test('asks before it opens a link', async ({ page: tab }) => {
+test('asks before it opens a link', { tag: '@chrome' }, async ({ page: tab }) => {
   await tab.context().route(`${LINK}*`, (route) => route.fulfill({ body: 'elsewhere' }));
   await open(tab, 'links');
   await artifact(tab).locator('a').click();
@@ -240,6 +243,21 @@ test('asks before it opens a link', async ({ page: tab }) => {
   expect(await other.evaluate(() => window.opener)).toBeNull();
   await expect(dialog(tab)).toHaveCount(0);
 });
+
+test(
+  'keeps the keys in the question, also when the page wants them',
+  { tag: '@chrome' },
+  async ({ page: tab }) => {
+    await open(tab, 'shelved-grabbing');
+    await artifact(tab).locator('a').click();
+    await expect(dialog(tab)).toBeVisible();
+    /** Long enough for the page to try more than once. */
+    await tab.waitForTimeout(500);
+    await expect(dialog(tab).getByText(LINK)).toBeFocused();
+    await tab.keyboard.press('Escape');
+    await expect(dialog(tab)).toHaveCount(0);
+  },
+);
 
 test('does not let a script ask by itself or trap a person in questions', async ({ page: tab }) => {
   /** The page itself notes whether it was asked. A look from here counts as activity, as a click
@@ -420,7 +438,8 @@ const told = async (tab: Page, name: string): Promise<Kept> => {
   await expect.poll(() => kept.length).toBeGreaterThan(0);
   return kept[0];
 };
-const problems = (tab: Page): Locator => tab.getByRole('region').getByRole('status');
+/** Not the status that says it is loading, which can still be there. */
+const problems = (tab: Page): Locator => tab.getByRole('region').locator('p[role="status"]');
 
 test('says what is wrong with a page, and tells LibreChat', async ({ page: tab }) => {
   const kept = follow(tab);

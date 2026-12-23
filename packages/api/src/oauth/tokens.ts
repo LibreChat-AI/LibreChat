@@ -10,26 +10,7 @@ import {
 import { getSafeErrorMetadata, outboundRequestBudget, DEFAULT_OUTBOUND_TIMEOUTS_MS } from '~/utils';
 import { validateActionOAuthEndpoint } from './validation';
 import { decryptSensitiveValue } from '~/actions/crypto';
-import { createSSRFSafeAgents } from '~/auth';
-
-const actionOAuthAgents = createSSRFSafeAgents();
-const actionOAuthAgentsByAddress = new Map<string, ReturnType<typeof createSSRFSafeAgents>>();
-
-function getActionOAuthAgents(allowedAddresses?: string[] | null) {
-  if (!Array.isArray(allowedAddresses) || allowedAddresses.length === 0) {
-    return actionOAuthAgents;
-  }
-
-  const cacheKey = allowedAddresses.join('\n');
-  const cachedAgents = actionOAuthAgentsByAddress.get(cacheKey);
-  if (cachedAgents) {
-    return cachedAgents;
-  }
-
-  const agents = createSSRFSafeAgents(allowedAddresses);
-  actionOAuthAgentsByAddress.set(cacheKey, agents);
-  return agents;
-}
+import { getActionTransport } from '~/actions/transport';
 
 export function createHandleOAuthToken({
   findToken,
@@ -168,6 +149,7 @@ export async function refreshAccessToken(
     encrypted_oauth_client_secret,
     allowedAddresses,
     allowedDomains,
+    operatorDomains,
     timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.actionsMs,
   }: {
     userId: string;
@@ -180,6 +162,8 @@ export async function refreshAccessToken(
     allowedAddresses?: string[] | null;
     /** `actions.allowedDomains`; the token endpoint must match it when it is set. */
     allowedDomains?: string[] | null;
+    /** librechat.yaml's own `actions.allowedDomains`, see `getActionTransport`. */
+    operatorDomains?: string[] | null;
     /** Milliseconds before the token request is abandoned. */
     timeout?: number;
   },
@@ -228,7 +212,7 @@ export async function refreshAccessToken(
       url: client_url,
       headers,
       maxRedirects: 0,
-      httpsAgent: getActionOAuthAgents(allowedAddresses).httpsAgent,
+      ...getActionTransport(client_url, allowedAddresses, operatorDomains),
       data: params.toString(),
       ...outboundRequestBudget(timeout, 'actionsMs'),
     });
@@ -277,6 +261,7 @@ export async function getAccessToken(
     encrypted_oauth_client_secret,
     allowedAddresses,
     allowedDomains,
+    operatorDomains,
     timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.actionsMs,
   }: {
     code: string;
@@ -290,6 +275,8 @@ export async function getAccessToken(
     allowedAddresses?: string[] | null;
     /** `actions.allowedDomains`; the token endpoint must match it when it is set. */
     allowedDomains?: string[] | null;
+    /** librechat.yaml's own `actions.allowedDomains`, see `getActionTransport`. */
+    operatorDomains?: string[] | null;
     /** Milliseconds before the token request is abandoned. */
     timeout?: number;
   },
@@ -339,7 +326,7 @@ export async function getAccessToken(
       url: client_url,
       headers,
       maxRedirects: 0,
-      httpsAgent: getActionOAuthAgents(allowedAddresses).httpsAgent,
+      ...getActionTransport(client_url, allowedAddresses, operatorDomains),
       data: params.toString(),
       ...outboundRequestBudget(timeout, 'actionsMs'),
     });

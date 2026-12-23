@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { isSvgMimeType } from 'librechat-data-provider';
-import { useLocalize, useToastContext } from '@librechat/client';
+import { Button, useLocalize, useToastContext } from '@librechat/client';
 import type { Dispatch, ReactNode, FC, SetStateAction } from 'react';
 import type { EToolResources } from 'librechat-data-provider';
 import type { ExtendedFile } from '../../../core/files';
@@ -38,6 +38,9 @@ export type FileRowProps = {
   onEditPastedText?: (file: ExtendedFile) => void;
   /** Returns a paste to the composer, offered from the chip's subtitle line. */
   onMovePastedTextInline?: (file: ExtendedFile) => void;
+  /** How many files show until the rest are asked for. The most recently added stay shown, so a
+   * new upload never lands out of sight. Uncapped when omitted. */
+  limit?: number;
 };
 
 export default function FileRow({
@@ -54,7 +57,10 @@ export default function FileRow({
   isPasteActionPending,
   onEditPastedText,
   onMovePastedTextInline,
+  limit,
 }: FileRowProps): React.JSX.Element | null {
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const files = Array.from(_files?.values() ?? []).filter((file) =>
@@ -74,96 +80,130 @@ export default function FileRow({
     return null;
   }
 
+  const { uniqueFiles } = files.reduce<{
+    map: Map<string, boolean>;
+    uniqueFiles: ExtendedFile[];
+  }>(
+    (acc, current) => {
+      if (!acc.map.has(current.file_id)) {
+        acc.map.set(current.file_id, true);
+        acc.uniqueFiles.push(current);
+      }
+      return acc;
+    },
+    { map: new Map<string, boolean>(), uniqueFiles: [] },
+  );
+  /** Folding away a single file would save no room over the control that reveals it. */
+  const foldable = limit != null && uniqueFiles.length > limit + 1;
+  const shownFiles = foldable && !expanded ? uniqueFiles.slice(-limit) : uniqueFiles;
+  const hiddenCount = uniqueFiles.length - shownFiles.length;
+
   const renderFiles = () => {
     return (
       /* `items-center` so a card and a thumbnail of different heights share
          one baseline instead of hanging from the top of the tallest row. */
-      <div className="flex w-full max-w-full flex-wrap items-center gap-1.5">
-        {files
-          .reduce<{ map: Map<string, boolean>; uniqueFiles: ExtendedFile[] }>(
-            (acc, current) => {
-              if (!acc.map.has(current.file_id)) {
-                acc.map.set(current.file_id, true);
-                acc.uniqueFiles.push(current);
-              }
-              return acc;
-            },
-            { map: new Map<string, boolean>(), uniqueFiles: [] },
-          )
-          .uniqueFiles.map((file: ExtendedFile, fileIndex: number) => {
-            const handleDelete = () => {
-              if (abortUpload && file.progress < 1) {
-                abortUpload(file.file_id);
-              }
-              if (file.progress >= 1 && !file.attached) {
-                showToast({
-                  message: localize('com_ui_deleting_file'),
-                  status: 'info',
-                });
-              }
-              deleteFile({ file, setFiles });
-            };
-            const isImage = (file.type?.startsWith('image') ?? false) && !isSvgMimeType(file.type);
-            const isPastedText = isPastedTextFile?.(file) === true;
-            const textPreview = isPastedText
-              ? (file.pastedText ?? file.textPreview ?? file.text)
-              : null;
-            const isEditablePaste =
-              onEditPastedText != null &&
-              isPastedText &&
-              (file.progress >= 1 || isInlineablePastedText(file) || file.file != null) &&
-              !isPasteActionPending?.(file);
+      <div id={listId} className="flex w-full max-w-full flex-wrap items-center gap-1.5">
+        {shownFiles.map((file: ExtendedFile, fileIndex: number) => {
+          const handleDelete = () => {
+            if (abortUpload && file.progress < 1) {
+              abortUpload(file.file_id);
+            }
+            if (file.progress >= 1 && !file.attached) {
+              showToast({
+                message: localize('com_ui_deleting_file'),
+                status: 'info',
+              });
+            }
+            deleteFile({ file, setFiles });
+          };
+          const isImage = (file.type?.startsWith('image') ?? false) && !isSvgMimeType(file.type);
+          const isPastedText = isPastedTextFile?.(file) === true;
+          const textPreview = isPastedText
+            ? (file.pastedText ?? file.textPreview ?? file.text)
+            : null;
+          const isEditablePaste =
+            onEditPastedText != null &&
+            isPastedText &&
+            (file.progress >= 1 || isInlineablePastedText(file) || file.file != null) &&
+            !isPasteActionPending?.(file);
 
-            return (
-              /* Sized by its content, not parked in a fixed 70px slot: a 56px
+          return (
+            /* Sized by its content, not parked in a fixed 70px slot: a 56px
                  thumbnail in a 70px slot left 14px of dead space beside it, so
                  the gap between two images read as far wider than the gap
                  beside a file card, which overflowed the same slot. */
-              /* `flex`, not the default block: `Image`'s root is inline-block,
+            /* `flex`, not the default block: `Image`'s root is inline-block,
                  which sits on a text baseline and adds descender space under
                  the thumbnail, floating it above the cards beside it. */
-              <div key={fileIndex} className="flex max-w-full shrink-0">
-                {isImage ? (
-                  <Image
-                    url={getPreviewUrl(file.file_id) ?? file.preview ?? file.filepath}
-                    onDelete={handleDelete}
-                    progress={file.progress}
-                    source={file.source}
-                  />
-                ) : (
-                  /* Ordinary cards match the image height; text previews grow to fit their snippet. */
-                  <FileContainer
-                    file={file}
-                    textPreview={textPreview}
-                    containerClassName="max-w-full"
-                    onDelete={handleDelete}
-                    buttonClassName={isPastedText ? undefined : 'h-[58px]'}
-                    onClick={isEditablePaste ? () => onEditPastedText(file) : undefined}
-                    ariaLabel={
-                      isEditablePaste
-                        ? localize('com_ui_pasted_text_edit_chip', { 0: file.filename ?? '' })
-                        : undefined
-                    }
-                    subtitleAction={
-                      isEditablePaste && onMovePastedTextInline != null
-                        ? {
-                            label: localize('com_ui_pasted_text_move_inline'),
-                            onClick: () => onMovePastedTextInline(file),
-                          }
-                        : undefined
-                    }
-                  />
-                )}
-              </div>
-            );
-          })}
+            /* Keyed by place in the whole list, so folding never hands a chip another file. */
+            <div key={hiddenCount + fileIndex} className="flex max-w-full shrink-0">
+              {isImage ? (
+                <Image
+                  alt={file.filename || undefined}
+                  url={getPreviewUrl(file.file_id) ?? file.preview ?? file.filepath}
+                  onDelete={handleDelete}
+                  progress={file.progress}
+                  source={file.source}
+                />
+              ) : (
+                /* Ordinary cards match the image height; text previews grow to fit their snippet. */
+                <FileContainer
+                  file={file}
+                  textPreview={textPreview}
+                  containerClassName="max-w-full"
+                  onDelete={handleDelete}
+                  buttonClassName={isPastedText ? undefined : 'h-[58px]'}
+                  onClick={isEditablePaste ? () => onEditPastedText(file) : undefined}
+                  ariaLabel={
+                    isEditablePaste
+                      ? localize('com_ui_pasted_text_edit_chip', { 0: file.filename ?? '' })
+                      : undefined
+                  }
+                  subtitleAction={
+                    isEditablePaste && onMovePastedTextInline != null
+                      ? {
+                          label: localize('com_ui_pasted_text_move_inline'),
+                          onClick: () => onMovePastedTextInline(file),
+                        }
+                      : undefined
+                  }
+                />
+              )}
+            </div>
+          );
+        })}
       </div>
     );
   };
 
+  /* The control leads the list so it stays put while the older files open beneath it. A capped
+     row keeps this shape when it stops folding, so removing a file never remounts the rest. */
+  const content =
+    limit == null ? (
+      renderFiles()
+    ) : (
+      <div className="flex w-full max-w-full flex-col items-start gap-1.5">
+        {foldable && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-controls={listId}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((previous) => !previous)}
+          >
+            {expanded
+              ? localize('com_ui_show_less')
+              : localize('com_ui_show_all_files', { count: uniqueFiles.length })}
+          </Button>
+        )}
+        {renderFiles()}
+      </div>
+    );
+
   if (Wrapper) {
-    return <Wrapper>{renderFiles()}</Wrapper>;
+    return <Wrapper>{content}</Wrapper>;
   }
 
-  return renderFiles();
+  return content;
 }

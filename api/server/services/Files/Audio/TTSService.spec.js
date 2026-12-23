@@ -7,8 +7,8 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   genAzureEndpoint: jest.fn(),
   logAxiosError: jest.fn(),
-  applyAxiosProxyConfig: jest.fn(),
-  applySSRFSafeAgentIfDirect: jest.fn(),
+  getSpeechTransport: jest.fn(),
+  applySpeechTransport: jest.fn(),
   resolveConfigSecret: jest.fn(),
   prepareOpenAITTSRequest: jest.requireActual('@librechat/api').prepareOpenAITTSRequest,
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,

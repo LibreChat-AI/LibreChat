@@ -9,6 +9,7 @@ function makeDeps() {
     ),
     withDeploymentSkillIds: jest.fn((ids: string[]) => [...ids, 'deployment-1']),
     canCreateSkill: jest.fn(async () => true),
+    canUseSkills: jest.fn(async () => true),
     getUserById: jest.fn(async () => ({ skillStates: { 'view-1': false } })),
   };
 }

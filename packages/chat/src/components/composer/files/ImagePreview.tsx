@@ -23,7 +23,7 @@ const ImagePreview = ({
   progress = 1,
   className = '',
   source,
-  alt = 'Preview image',
+  alt,
 }: {
   imageBase64?: string;
   url?: string;
@@ -33,6 +33,8 @@ const ImagePreview = ({
   alt?: string;
 }): React.JSX.Element | null => {
   const localize = useLocalize();
+  const description = alt ?? localize('com_ui_image_preview');
+  const uploading = progress < 1;
   const portals = usePortalContainer();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
@@ -117,7 +119,14 @@ const ImagePreview = ({
           'focus-visible:ring-text-primary focus-visible:ring-offset-surface-primary focus:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2',
           className,
         )}
-        aria-label={`View ${alt} in full size`}
+        aria-label={
+          uploading
+            ? localize('com_ui_view_image_uploading', {
+                0: description,
+                1: Math.round(progress * 100),
+              })
+            : localize('com_ui_view_image_full_size', { 0: description })
+        }
         aria-haspopup="dialog"
         onClick={(e) => {
           e.preventDefault();
@@ -142,12 +151,8 @@ const ImagePreview = ({
             className="absolute inset-0 size-full object-cover object-center"
           />
         )}
-        {progress < 1 ? (
-          <ProgressCircle
-            circumference={circumference}
-            offset={offset}
-            aria-label={`Loading progress: ${Math.round(progress * 100)}%`}
-          />
+        {uploading ? (
+          <ProgressCircle circumference={circumference} offset={offset} />
         ) : (
           <div
             className={cn(
@@ -164,7 +169,7 @@ const ImagePreview = ({
             />
           </div>
         )}
-        <SourceIcon source={source} aria-label={source ? `Source: ${source}` : undefined} />
+        <SourceIcon source={source} />
       </button>
 
       <Dialog open={isModalOpen} onOpenChange={handleOpenChange}>
@@ -192,7 +197,7 @@ const ImagePreview = ({
             onPointerDownOutside={(e) => e.preventDefault()}
             onClick={handleBackgroundClick}
           >
-            <DialogPrimitive.Title className="sr-only">{alt}</DialogPrimitive.Title>
+            <DialogPrimitive.Title className="sr-only">{description}</DialogPrimitive.Title>
             {/* Close button */}
             <Button
               ref={closeButtonRef}
@@ -210,19 +215,21 @@ const ImagePreview = ({
               {hasModalError ? (
                 <div
                   role="img"
-                  aria-label={`${alt} — ${unavailableText}`}
+                  aria-label={`${description} — ${unavailableText}`}
                   data-testid="image-preview-error"
                   className="border-border-light bg-surface-secondary text-text-secondary flex max-w-sm flex-col items-center gap-2 rounded-xl border px-6 py-5 text-center text-sm shadow-lg"
                 >
                   <ImageOff className="size-8" aria-hidden="true" />
-                  <span className="text-text-primary max-w-full truncate font-medium">{alt}</span>
+                  <span className="text-text-primary max-w-full truncate font-medium">
+                    {description}
+                  </span>
                   <span>{unavailableText}</span>
                 </div>
               ) : (
                 <img
                   ref={imageRef}
                   src={imageUrl}
-                  alt={alt}
+                  alt={description}
                   onLoad={handleModalLoad}
                   onError={handleModalError}
                   className="max-h-[85vh] max-w-[90vw] object-contain"
