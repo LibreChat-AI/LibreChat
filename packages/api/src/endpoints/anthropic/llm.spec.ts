@@ -20,6 +20,18 @@ describe('getLLMConfig', () => {
     jest.clearAllMocks();
   });
 
+  it('routes addParams.streamUsage to the client options, not the request body (#20965)', () => {
+    const result = getLLMConfig('test-api-key', {
+      modelOptions: {},
+      addParams: { streamUsage: true },
+      defaultParamsEndpoint: 'anthropic',
+    } as never);
+
+    // A client-level option, not a field for the provider request body.
+    expect(result.llmConfig).toHaveProperty('streamUsage', true);
+    expect(result.llmConfig.invocationKwargs?.streamUsage).toBeUndefined();
+  });
+
   it('keeps a structured-looking string as a literal API key', () => {
     const key = JSON.stringify({ [AuthKeys.GOOGLE_SERVICE_KEY]: { project_id: 'project' } });
     const result = getLLMConfig(key, { modelOptions: {} });
