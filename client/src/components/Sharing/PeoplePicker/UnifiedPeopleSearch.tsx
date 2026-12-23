@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
+import { PrincipalType } from 'librechat-data-provider';
 import { useSearchPrincipalsQuery } from 'librechat-data-provider/react-query';
-import type { TPrincipal, PrincipalType, PrincipalSearchParams } from 'librechat-data-provider';
+import type { TPrincipal, PrincipalSearchParams } from 'librechat-data-provider';
 import PeoplePickerSearchItem from './PeoplePickerSearchItem';
 import { SearchPicker } from './SearchPicker';
 import { useLocalize } from '~/hooks';
@@ -13,6 +14,10 @@ interface UnifiedPeopleSearchProps {
   typeFilter?: Array<PrincipalType.USER | PrincipalType.GROUP | PrincipalType.ROLE> | null;
   excludeIds?: (string | undefined)[];
 }
+
+/** What a group's row shows; groups that share it show their source instead of the address. */
+const groupLabel = ({ name, email }: Pick<TPrincipal, 'name' | 'email'>) =>
+  JSON.stringify([name, email].map((text) => text?.trim().toLowerCase() ?? ''));
 
 export default function UnifiedPeopleSearch({
   onAddPeople,
@@ -52,6 +57,18 @@ export default function UnifiedPeopleSearch({
     );
   }, [searchResponse?.results, excludeIds]);
 
+  /** Counted before the exclusion, so a group keeps its source once the other one is picked. */
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const result of searchResponse?.results ?? []) {
+      if (result.type === PrincipalType.GROUP) {
+        const label = groupLabel(result);
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [searchResponse?.results]);
+
   if (error) {
     console.error('Principal search error:', error);
   }
@@ -70,7 +87,12 @@ export default function UnifiedPeopleSearch({
           key: s.idOnTheSource || 'unknown' + 'picker_key',
           value: s.idOnTheSource || 'Unknown',
         }))}
-        renderOptions={(o) => <PeoplePickerSearchItem principal={o} />}
+        renderOptions={(o) => (
+          <PeoplePickerSearchItem
+            principal={o}
+            showSource={o.type === PrincipalType.GROUP && (groupCounts.get(groupLabel(o)) ?? 0) > 1}
+          />
+        )}
         placeholder={placeholder || localize('com_ui_search_default_placeholder')}
         query={searchQuery}
         onQueryChange={(query: string) => {
