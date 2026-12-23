@@ -86,6 +86,7 @@ jest.mock('../responses', () => require('express').Router());
 jest.mock('../management', () => require('express').Router());
 jest.mock('../conversations', () => require('express').Router());
 jest.mock('../skills', () => require('express').Router());
+jest.mock('../files', () => require('express').Router());
 jest.mock('../v1', () => ({ v1: require('express').Router() }));
 
 const jwtLogin = require('~/strategies/jwtStrategy');
