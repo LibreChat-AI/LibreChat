@@ -86,13 +86,17 @@ export function describeUserVars<T extends UserVar>(
   );
 }
 
-/** What the tools payload says about a server's variables, or undefined when it declares none. */
-export function getUserVarSetup(
-  config: UserVarConfig | null | undefined,
-): { authConfig: TPluginAuthConfig[]; required: boolean } | undefined {
+/**
+ * The fields a server's variables add to the tools payload. Only a required variable marks the
+ * server as needing setup; otherwise its sign-in state stays as the caller determined it.
+ */
+export function getUserVarSetup(config: UserVarConfig | null | undefined): {
+  authConfig?: TPluginAuthConfig[];
+  authenticated?: false;
+} {
   const names = Object.keys(config?.customUserVars ?? {});
   if (!config || names.length === 0) {
-    return;
+    return {};
   }
   const optional = new Set(getOptionalUserVars(config));
   return {
@@ -106,6 +110,6 @@ export function getUserVarSetup(
         ...(optional.has(name) && { optional: true }),
       };
     }),
-    required: names.some((name) => !optional.has(name)),
+    ...(names.some((name) => !optional.has(name)) && { authenticated: false as const }),
   };
 }

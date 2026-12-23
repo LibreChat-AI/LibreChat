@@ -1476,7 +1476,7 @@ describe('getMissingCustomUserVars', () => {
       };
 
       expect(getMissingCustomUserVars(config, {})).toEqual(required ? ['REGION'] : []);
-      expect(getUserVarSetup(config)?.required).toBe(required);
+      expect(getUserVarSetup(config).authenticated).toBe(required ? false : undefined);
       delete process.env.MCP_REGION_URL;
     });
 

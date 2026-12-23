@@ -236,14 +236,7 @@ const getMCPTools = async (req, res) => {
           tools: [],
         };
 
-        // Set authentication config once for the server
-        const setup = getUserVarSetup(serverConfig);
-        if (setup) {
-          server.authConfig = setup.authConfig;
-          if (setup.required) {
-            server.authenticated = false;
-          }
-        }
+        Object.assign(server, getUserVarSetup(serverConfig));
 
         // Process tools efficiently - no need for convertMCPToolToPlugin
         if (serverTools) {
