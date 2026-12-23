@@ -224,21 +224,27 @@ test.describe('revoking the ADMIN role from Admin Settings', () => {
   test('another role saves a switched-off feature without the confirmation @scenario:other-role-use-off-saves-directly', async ({
     page,
   }) => {
+    /** Marketplace is off for USER by default, and a save only sends switches that changed. */
+    await page.route('**/api/roles/USER', async (route) => {
+      const response = await route.fetch();
+      const role = await response.json();
+      role.permissions.MARKETPLACE = { ...role.permissions.MARKETPLACE, USE: true };
+      await route.fulfill({ response, json: role });
+    });
     const saves = await answerSaves(page, 'marketplace');
     const dialog = await openMarketplaceSettings(page);
     await pickRole(page, dialog, 'USER');
 
     const use = dialog.getByRole('switch', { name: 'Allow using Marketplace' });
-    if (await use.isChecked()) {
-      await use.click();
-    }
+    await expect(use).toBeChecked();
+    await use.click();
     await expect(use).not.toBeChecked();
     await expect(dialog.getByRole('alert')).toHaveCount(0);
 
     await dialog.getByRole('button', { name: 'Save' }).click();
     await expect.poll(() => saves.length).toBe(1);
     expect(new URL(saves[0].url).pathname).toBe('/api/roles/USER/marketplace');
-    expect(saves[0].body).toMatchObject({ USE: false });
+    expect(saves[0].body).toEqual({ USE: false });
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
     await expect(dialog).toBeHidden();
   });

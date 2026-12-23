@@ -37,7 +37,7 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 import { useLocalize, useAuthContext, useRoleSelector } from '~/hooks';
 import Collapse from './Collapse';
 
-type FormValues = Record<Permissions, boolean>;
+type FormValues = Partial<Record<Permissions, boolean>>;
 
 export interface PermissionConfig {
   permission: Permissions;
@@ -55,7 +55,7 @@ export interface AdminSettingsDialogProps {
   menuId: string;
   /** Mutation function and loading state from the permission update hook */
   mutation: {
-    mutate: (data: { roleName: string; updates: Record<Permissions, boolean> }) => void;
+    mutate: (data: { roleName: string; updates: FormValues }) => void;
     isLoading: boolean;
     /** When it flips true the dialog closes itself */
     isSuccess?: boolean;
@@ -72,6 +72,22 @@ export interface AdminSettingsDialogProps {
   /** Additional className for the dialog content */
   dialogContentClassName?: string;
 }
+
+/** Only the flags that differ from what the role has, so a save leaves the others as stored. */
+const getChanges = (values: FormValues, saved: FormValues): FormValues => {
+  const changes: FormValues = {};
+  for (const permission of Object.keys(saved) as Permissions[]) {
+    const value = values[permission] ?? false;
+    if (value !== saved[permission]) {
+      changes[permission] = value;
+    }
+  }
+  /** The server applies a SHARE sent alone to SHARE_GROUPS as well, so send the shown value too. */
+  if (changes[Permissions.SHARE] !== undefined) {
+    changes[Permissions.SHARE_GROUPS] = values[Permissions.SHARE_GROUPS] ?? false;
+  }
+  return changes;
+};
 
 type LabelControllerProps = {
   id: string;
@@ -225,17 +241,21 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   /** A role stored before SHARE_GROUPS existed inherits it from SHARE, so read scopes through
    *  the shared helper rather than the raw flags. */
   const defaultValues = useMemo(() => {
+    const values: FormValues = {};
+    for (const { permission } of permissions) {
+      values[permission] = roleValues[permission] === true;
+    }
     if (!hasSharing) {
-      return roleValues;
+      return values;
     }
     const scopes = getShareScopes(roleValues);
     return {
-      ...roleValues,
+      ...values,
       [Permissions.SHARE]: scopes[ShareScope.PEOPLE],
       [Permissions.SHARE_GROUPS]: scopes[ShareScope.GROUPS],
       [Permissions.SHARE_PUBLIC]: scopes[ShareScope.EVERYONE],
     };
-  }, [hasSharing, roleValues]);
+  }, [hasSharing, permissions, roleValues]);
 
   const {
     reset,
@@ -255,7 +275,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   const isRevokingAdminUse =
     hasUsePermission &&
     selectedRole === SystemRoles.ADMIN &&
-    defaultValues?.[Permissions.USE] === true &&
+    defaultValues[Permissions.USE] === true &&
     useValue === false;
 
   useEffect(() => {
@@ -287,12 +307,13 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   const sectionName = localize(sectionKey);
 
   const onSubmit = (data: FormValues) => {
+    const updates = getChanges(data, defaultValues);
     if (isRevokingAdminUse) {
       setLockoutConfirmText('');
-      setPendingLockout(data);
+      setPendingLockout(updates);
       return;
     }
-    mutate({ roleName: selectedRole, updates: data });
+    mutate({ roleName: selectedRole, updates });
   };
 
   const handleLockoutOpenChange = (open: boolean) => {

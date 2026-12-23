@@ -5,7 +5,7 @@ import {
   PermissionTypes,
   isSystemRoleName,
 } from 'librechat-data-provider';
-import type { TRole } from 'librechat-data-provider';
+import type { Permissions, TRole } from 'librechat-data-provider';
 import { useGetRole, useListRoles } from '~/data-provider';
 import { useAuthContext } from './AuthContext';
 
@@ -25,19 +25,21 @@ export function useRoleSelector(permissionType: PermissionTypes) {
     isError: isCustomRoleError,
   } = useGetRole(isSelectedCustomRole ? selectedRole : '_', { enabled: isSelectedCustomRole });
 
+  /**
+   * The flags the server applies: a role only holds what is stored on it, so a type with nothing
+   * stored has no flags. The defaults stand in for a built-in role only until it has loaded.
+   */
   const resolvePermissions = useCallback(
-    (role: string, customData: TRole | null, type: PermissionTypes = permissionType) => {
-      const isCustom = !isSystemRoleName(role);
-      if (isCustom && customData?.permissions?.[type]) {
-        return customData.permissions[type];
+    (
+      role: string,
+      customData: TRole | null,
+      type: PermissionTypes = permissionType,
+    ): Partial<Record<Permissions, boolean>> => {
+      if (!isSystemRoleName(role)) {
+        return customData?.permissions?.[type] ?? {};
       }
-      if (!isCustom && roles?.[role]?.permissions?.[type]) {
-        return roles[role]?.permissions[type];
-      }
-      const defaults = !isCustom
-        ? roleDefaults[role as SystemRoles]
-        : roleDefaults[SystemRoles.USER];
-      return defaults.permissions[type];
+      const stored = roles?.[role] ?? roleDefaults[role as SystemRoles];
+      return stored.permissions?.[type] ?? {};
     },
     [roles, permissionType],
   );

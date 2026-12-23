@@ -1,20 +1,24 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/extend-expect';
 import { Permissions, PermissionTypes, dataService } from 'librechat-data-provider';
+import type { TRole } from 'librechat-data-provider';
 import type { PermissionConfig } from '../AdminSettingsDialog';
 import AdminSettingsDialog from '../AdminSettingsDialog';
 import { AuthContext } from '~/hooks/AuthContext';
 
 /**
- * The dialog runs on the real role selector, role menu and translations. Only the roles list
- * request is answered here; each role's permissions come from the signed-in session, as in the app.
+ * The dialog runs on the real role selector, role menu and translations. Only the role requests
+ * are answered here; built-in roles' permissions come from the signed-in session, as in the app.
  */
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
-  return { ...actual, dataService: { ...actual.dataService, listRoles: jest.fn() } };
+  return {
+    ...actual,
+    dataService: { ...actual.dataService, listRoles: jest.fn(), getRole: jest.fn() },
+  };
 });
 
 const mockMutate = jest.fn();
@@ -59,7 +63,7 @@ const renderDialog = async () => {
 };
 
 /** Picks a role from the dialog's own menu, which starts on USER. */
-const pickRole = async (role: 'ADMIN' | 'USER') => {
+const pickRole = async (role: string) => {
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: /^Role / }));
   });
@@ -134,7 +138,7 @@ describe('AdminSettingsDialog admin lockout guard', () => {
 
     expect(mockMutate).toHaveBeenCalledWith({
       roleName: 'ADMIN',
-      updates: { USE: false, CREATE: false },
+      updates: { USE: false },
     });
   });
 
@@ -162,7 +166,7 @@ describe('AdminSettingsDialog admin lockout guard', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(mockMutate).toHaveBeenCalledWith({
       roleName: 'ADMIN',
-      updates: { USE: true, CREATE: true },
+      updates: { CREATE: true },
     });
   });
 
@@ -176,12 +180,17 @@ describe('AdminSettingsDialog admin lockout guard', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(mockMutate).toHaveBeenCalledWith({
       roleName: 'USER',
-      updates: { USE: false, CREATE: true },
+      updates: { USE: false },
     });
   });
 });
 
 describe('AdminSettingsDialog sharing section', () => {
+  const agentPermissions: PermissionConfig[] = [
+    { permission: Permissions.USE, labelKey: 'com_ui_agents_allow_use' },
+    { permission: Permissions.CREATE, labelKey: 'com_ui_agents_allow_create' },
+  ];
+
   const sharingRoles = (picker: Record<string, boolean>) => ({
     USER: {
       name: 'USER',
@@ -206,7 +215,7 @@ describe('AdminSettingsDialog sharing section', () => {
             <AdminSettingsDialog
               permissionType={PermissionTypes.AGENTS}
               sectionKey="com_ui_agents"
-              permissions={[{ permission: Permissions.USE, labelKey: 'com_ui_agents_allow_use' }]}
+              permissions={agentPermissions}
               menuId="agent-role-dropdown"
               sharing
               mutation={{ mutate: mockMutate, isLoading: false }}
@@ -238,6 +247,37 @@ describe('AdminSettingsDialog sharing section', () => {
     expect(mockMutate).toHaveBeenCalledWith({
       roleName: 'USER',
       updates: expect.objectContaining({ SHARE: false, SHARE_GROUPS: false, SHARE_PUBLIC: false }),
+    });
+  });
+
+  it('shows a custom role with nothing stored as off and saves only the changed switches', async () => {
+    jest.mocked(dataService.listRoles).mockResolvedValue({
+      roles: [{ name: 'USER' }, { name: 'ADMIN' }, { name: 'Editors' }],
+      total: 3,
+      limit: 50,
+    });
+    jest
+      .mocked(dataService.getRole)
+      .mockResolvedValue({ name: 'Editors', permissions: {} } as unknown as TRole);
+    await renderSharing({ VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true });
+    expect(screen.getByRole('switch', { name: 'Allow using Agents' })).toBeChecked();
+
+    await pickRole('Editors');
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: 'Allow using Agents' })).not.toBeChecked(),
+    );
+    expect(screen.getByRole('switch', { name: 'Allow creating Agents' })).not.toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Allow sharing' })).not.toBeChecked();
+
+    await toggle('Allow using Agents');
+    await save();
+    expect(mockMutate).toHaveBeenLastCalledWith({ roleName: 'Editors', updates: { USE: true } });
+
+    await toggle('Allow sharing');
+    await save();
+    expect(mockMutate).toHaveBeenLastCalledWith({
+      roleName: 'Editors',
+      updates: { USE: true, SHARE: true, SHARE_GROUPS: false },
     });
   });
 });
