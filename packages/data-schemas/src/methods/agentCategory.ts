@@ -1,12 +1,14 @@
 import type { Model } from 'mongoose';
 import type { AgentCategory, IAgentCategory } from '~/types';
+import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { currentTenantScope } from '~/tenant/policy';
 
 export type DefaultAgentCategory = Pick<AgentCategory, 'value' | 'label' | 'order'> & {
   description: string;
 };
 
-/** The built-in agent categories, seeded at startup. */
+/** The built-in agent categories, seeded at startup outside any tenant. */
 export const defaultAgentCategories: readonly DefaultAgentCategory[] = [
   {
     value: 'general',
@@ -54,9 +56,23 @@ export const defaultAgentCategories: readonly DefaultAgentCategory[] = [
 
 export type AgentCategoryCount = { value: string; count: number };
 
+/**
+ * A tenant is never seeded, so a built-in it holds no row for is added from the list above. Its
+ * own row, active or not, takes the built-in's place.
+ */
+function withBuiltInCategories(stored: AgentCategory[]): AgentCategory[] {
+  const values = new Set(stored.map(({ value }) => value));
+  return [
+    ...stored.filter(({ isActive }) => isActive),
+    ...defaultAgentCategories
+      .filter(({ value }) => !values.has(value))
+      .map((category) => ({ ...category, isActive: true, custom: false })),
+  ].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.label.localeCompare(b.label));
+}
+
 export function createAgentCategoryMethods(mongoose: typeof import('mongoose')): {
   getActiveCategories: () => Promise<IAgentCategory[]>;
-  getCategoriesWithCounts: () => Promise<(IAgentCategory & { agentCount: number })[]>;
+  getCategoriesWithCounts: () => Promise<(AgentCategory & { agentCount: number })[]>;
   countAgentCategories: (agentIds: string[] | null) => Promise<AgentCategoryCount[]>;
   createCategory: (categoryData: Partial<IAgentCategory>) => Promise<IAgentCategory>;
   getAllCategories: () => Promise<IAgentCategory[]>;
@@ -75,9 +91,9 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
 
   /**
    * Get categories with agent counts
-   * @returns Categories with agent counts
+   * @returns Categories with agent counts; in a tenant, the built-in ones are included
    */
-  async function getCategoriesWithCounts(): Promise<(IAgentCategory & { agentCount: number })[]> {
+  async function getCategoriesWithCounts(): Promise<(AgentCategory & { agentCount: number })[]> {
     const Agent = mongoose.models.Agent;
 
     const [categoryCounts, categories] = await Promise.all([
@@ -85,7 +101,9 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
         { $match: { category: { $exists: true, $ne: null } } },
         { $group: { _id: '$category', count: { $sum: 1 } } },
       ]),
-      getActiveCategories(),
+      currentTenantScope().kind === 'scoped'
+        ? getAllCategories().then(withBuiltInCategories)
+        : getActiveCategories(),
     ]);
 
     const countMap = new Map(categoryCounts.map((c) => [c._id, c.count]));
@@ -93,7 +111,7 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
     return categories.map((category) => ({
       ...category,
       agentCount: countMap.get(category.value) || (0 as number),
-    })) as (IAgentCategory & { agentCount: number })[];
+    }));
   }
 
   /**
@@ -134,13 +152,16 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
   }
 
   /**
-   * Ensure default categories exist and update them if they don't have localization keys
+   * Ensure default categories exist and update them if they don't have localization keys.
+   * Only the rows of the current partition are read or written, so seeding at startup leaves
+   * every tenant's categories as they are.
    * @returns Promise<boolean> - true if categories were created/updated, false if no changes
    */
   async function ensureDefaultCategories(): Promise<boolean> {
     const AgentCategory = mongoose.models.AgentCategory as Model<IAgentCategory>;
 
-    const existingCategories = await getAllCategories();
+    const partition = tenantPartitionFilter('ensureDefaultCategories');
+    const existingCategories = await AgentCategory.find(partition).lean<IAgentCategory[]>();
     const existingCategoryMap = new Map(existingCategories.map((cat) => [cat.value, cat]));
 
     const updates = [];
@@ -173,7 +194,7 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
     if (updates.length > 0) {
       const bulkOps = updates.map((update) => ({
         updateOne: {
-          filter: { value: update.value, custom: { $ne: true } },
+          filter: { value: update.value, custom: { $ne: true }, ...partition },
           update: {
             $set: {
               label: update.label,
