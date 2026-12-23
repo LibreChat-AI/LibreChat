@@ -15,14 +15,11 @@ const mongoSanitize = require('express-mongo-sanitize');
 const {
   logger,
   runAsSystem,
-  createRoleChangeSource,
   createSearchSourceStorage,
   createSearchOwnerReader,
   createSearchTitleReader,
   createPostgresDatabase,
 } = require('@librechat/data-schemas');
-const { CacheKeys } = require('librechat-data-provider');
-const getLogStores = require('~/cache/getLogStores');
 const {
   isEnabled,
   issueCsp,
@@ -46,15 +43,6 @@ const {
   startDiscordApiWorker,
   QUERY_DEVTOOLS_HEADER,
   agentStartupIngressMiddleware,
-  initializeFileStorage,
-  initializeDeploymentSkills,
-  initializeDeploymentPlugins,
-  getDeploymentPluginSkills,
-  getDeploymentPluginHookCapabilities,
-  registerDeploymentPluginHooks,
-  hasDeploymentPluginHooks,
-  hasDeploymentPluginToolApprovalHooks,
-  setPluginHookSource,
   loadConfiguredToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
@@ -68,11 +56,6 @@ const {
   requestContextMiddleware,
   registerShutdownTask,
   runFailureShutdown,
-  startRoleCacheInvalidation,
-  reportRoleCacheError,
-  reportRoleCacheInvalidation,
-  getRemainingShutdownMs,
-  registerBackgroundTaskShutdown,
   configureServerTimeouts,
   createReadinessHandler,
   createServerReadinessSettings,
@@ -85,18 +68,12 @@ const {
   updateInterfacePermissions,
   configureMessageFilterRegexValidator,
   configureFileConfigRegexEngine,
-  configureAgentEventRuntime,
-  createAgentEventTerminalHandler,
   createScheduleWriteGate,
   startCodeEnvironmentLifecycleReconciler,
   stopCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
   mountProtectedSearch,
   waitForKeyvRedisClient,
-  warnOnUnreachableDeliveryPaths,
-  createSdkModelHost,
-  createSdkFileHost,
-  createEntraGroupFilter,
   createRequestSanitizer,
   reportEndpointOverrides,
   getAgentCheckpointer,
@@ -104,7 +81,6 @@ const {
   publicPageHeaders,
   createAzureReplacer,
   installSocksProxySupport,
-  createApprovalExpiredHandler,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -147,22 +123,19 @@ const {
   initializeChannelCleanup,
   stopChannelCleanup,
 } = require('./services/Channels');
-const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
-const { promoteInterruptedRunSteers } = require('./controllers/agents/promotion');
 const subscriptionRuns = require('./services/Events/reconcile');
 const eventRuns = require('./services/Events/runs').reconciler;
 const redeliveries = require('./services/Events/redeliver');
 const renewals = require('./services/Events/renew');
 const tokenHooks = require('./services/Events/tokens').reconciler;
-const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./services/Schedules');
+const { configureGenerationStreams, startRuntime } = require('./services/runtime');
+const { initializeScheduleEngine } = require('./services/Schedules');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const initializeMCPs = require('./services/initializeMCPs');
 const { getAccessibleMCPServers } = require('./services/MCP');
-const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
-const { configureTitleStream } = require('./services/Endpoints/agents/titles');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
 const {
@@ -174,7 +147,6 @@ const {
 const staticCache = require('./utils/staticCache');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
-const configureGenerationStorage = require('./services/GenerationStorage');
 
 /** Route admin file-config MIME patterns through a linear-time engine (ReDoS-safe) on upload. */
 configureFileConfigRegexEngine();
@@ -203,46 +175,6 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
   getState: () => scheduleEngineState,
   retryAfterSeconds: CHAT_START_RETRY_AFTER_SECONDS,
 });
-
-const configureGenerationStreams = (appConfig) => {
-  configureGenerationStorage(appConfig);
-  GenerationJobManager.setApprovalExpiredHandler(
-    createApprovalExpiredHandler(agentEventMethods, recordExpiredScheduleApproval),
-  );
-  GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
-  GenerationJobManager.setTerminalHostActionHandler(
-    createAgentEventTerminalHandler(agentEventMethods, {
-      resumeDetachedAction: resumeAgentEventDetachedAction,
-    }),
-  );
-  GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
-  GenerationJobManager.initialize();
-  // Stop active generations and close their SSE streams while the HTTP server drains.
-  registerShutdownTask(
-    'generation job manager prepare',
-    () => GenerationJobManager.prepareForShutdown(),
-    {
-      phase: 'pre-drain',
-      priority: 100,
-    },
-  );
-  /** Spend the shutdown budget that is actually left waiting for detached generations to
-   *  record their own provider drains, holding back a reserve for the tasks after this one.
-   *  Abandoning an unrecorded drain fences the next generation permanently. */
-  const destroyGenerationJobManager = () => {
-    const remaining = getRemainingShutdownMs();
-    return GenerationJobManager.destroy(
-      remaining == null
-        ? undefined
-        : { settlementBudgetMs: Math.max(0, remaining - SHUTDOWN_TEARDOWN_RESERVE_MS) },
-    );
-  };
-  // Tear down stream resources before shared caches and telemetry exporters shut down.
-  registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
-};
-
-/** Reserved for the shutdown tasks that run after the generation job manager. */
-const SHUTDOWN_TEARDOWN_RESERVE_MS = 10_000;
 
 const startServer = async () => {
   await waitForKeyvRedisClient();
@@ -367,46 +299,7 @@ const startServer = async () => {
     { phase: 'pre-drain' },
   );
   startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });
-  registerShutdownTask(
-    'role cache invalidation',
-    await startRoleCacheInvalidation({
-      config: appConfig?.config?.roleCache,
-      cache: getLogStores(CacheKeys.ROLES),
-      open: createRoleChangeSource(mongoose),
-      onError: reportRoleCacheError,
-      onInvalidate: reportRoleCacheInvalidation,
-    }),
-    { priority: 50 },
-  );
-  app.locals.entraGroupFilter = createEntraGroupFilter(appConfig?.registration?.entraGroupIds);
-  app.locals.sdkFileHost = createSdkFileHost(appConfig?.endpoints?.agents?.sdkHostFiles);
-  app.locals.sdkModelHost = createSdkModelHost(appConfig?.endpoints?.agents?.sdkHostModels);
-  await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
-  configureTitleStream();
-  registerBackgroundTaskShutdown({
-    interruptGraceMs: appConfig?.endpoints?.agents?.backgroundTasks?.shutdownInterruptGraceMs,
-  });
-  configureAgentEventRuntime(appConfig?.endpoints?.agents?.eventDriven);
-  warnOnUnreachableDeliveryPaths(appConfig);
-  initializeFileStorage(appConfig);
-  const projectRoot = path.resolve(__dirname, '../..');
-  // Plugin hooks execute only when the operator opts in via DEPLOYMENT_PLUGIN_HOOKS;
-  // without it, declared hook documents load as parsed-but-inert with a warning.
-  await initializeDeploymentPlugins({
-    projectRoot,
-    hookCapabilities: getDeploymentPluginHookCapabilities(),
-  });
-  // Hand the run seam its plugin-hook source without a packages/api-internal
-  // agents -> plugins import (see agents/hooks/source.ts).
-  setPluginHookSource({
-    hasHooks: hasDeploymentPluginHooks,
-    hasToolApprovalHooks: hasDeploymentPluginToolApprovalHooks,
-    register: registerDeploymentPluginHooks,
-  });
-  await initializeDeploymentSkills({
-    projectRoot,
-    additionalSkills: getDeploymentPluginSkills(),
-  });
+  await startRuntime(app, appConfig);
   initializeGitHubSkillSync(appConfig);
   const skillDeletionSweep = startSkillDeletionSweep(appConfig.skillDeletion);
   registerShutdownTask('skill deletion sweep', skillDeletionSweep.stop, { phase: 'pre-drain' });

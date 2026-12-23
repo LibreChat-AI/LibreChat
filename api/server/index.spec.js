@@ -166,7 +166,11 @@ describe('Agent event ingress wiring', () => {
 });
 
 describe('Startup readiness wiring', () => {
-  const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+  /* The steps every process with agent runs shares, read at the place where they happen. */
+  const runtime = fs.readFileSync(path.join(__dirname, 'services/runtime.js'), 'utf8');
+  const source = fs
+    .readFileSync(path.join(__dirname, 'index.js'), 'utf8')
+    .replace('await startRuntime(app, appConfig);', () => runtime);
 
   it('starts code-environment lifecycle reconciliation only after Mongo connects', () => {
     const connectIndex = source.indexOf('await connectDb();');
