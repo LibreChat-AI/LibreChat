@@ -58,7 +58,7 @@ import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
-import type { resolveRemoteReasoning } from './reasoning';
+import type { resolveCallerParameters } from './parameters';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { buildInlineMemoryContext } from '../memory';
 import type { PreparedTools, ToolBatch } from '../batch';
@@ -299,11 +299,11 @@ export interface RemoteAgentServices
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
   getEndpointModels: RemoteHandoffParams['getEndpointModels'];
-  /** The agent's model parameters with the effort its caller asks for; nothing when its model does
-   *  not take that effort. */
-  resolveReasoning(
-    params: Parameters<typeof resolveRemoteReasoning>[0],
-  ): ReturnType<typeof resolveRemoteReasoning>;
+  /** The agent's model parameters with those its caller asks for and may change; nothing when all
+   *  of the agent's own stay. */
+  resolveParameters(
+    params: Parameters<typeof resolveCallerParameters>[0],
+  ): ReturnType<typeof resolveCallerParameters>;
   getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
 
   loadToolDefinitions(

@@ -1,3 +1,4 @@
+import { callerMay } from 'librechat-data-provider';
 import { formatAgentMessages as defaultFormatAgentMessages } from '@librechat/agents';
 import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider';
 import type { MemoryMethods } from '@librechat/data-schemas';
@@ -45,6 +46,7 @@ type FormatAgentMessagesPayload = Parameters<typeof defaultFormatAgentMessages>[
 
 export interface RemotePromptAgent extends SkillInstructionLocationAgent {
   id: string;
+  allow_caller_instructions?: boolean | null;
   endpoint?: string | null;
   provider?: string | null;
   model?: string | null;
@@ -154,6 +156,12 @@ export async function applyRemoteAgentContext(
   );
 }
 
+/** An agent that takes no instructions of a caller reads their system messages as messages of the
+ *  person, in the same place. */
+function readAsPerson<T extends { role: string }>(message: T): T {
+  return ['system', 'developer'].includes(message.role) ? { ...message, role: 'user' } : message;
+}
+
 /**
  * Prepares OpenAI-compatible chat-completion messages and binds post-context instruction folding.
  * Leading text system messages are removed before formatting, then appended after MCP context
@@ -170,7 +178,9 @@ export function prepareOpenAIRunPrompt(
     deps.stripUnresolvedToolCallParts ?? defaultStripUnresolvedToolCallParts;
 
   const handoffList = [...handoffAgents];
-  const convertedMessages = replayChatToolHistory(messages, convertMessages(messages));
+  const allowed = callerMay(primaryConfig, 'instructions');
+  const replayed = replayChatToolHistory(messages, convertMessages(messages));
+  const convertedMessages = allowed ? replayed : replayed.map(readAsPerson);
   const { messages: openaiMessages } = mergeLeadingSystemMessages(convertedMessages);
 
   const { formatted, indexTokenCountMap } = formatTranscript(
@@ -204,6 +214,9 @@ export function prepareOpenAIRunPrompt(
 
     const runTargets = new Set<RemotePromptAgent>([primaryConfig, ...handoffList]);
     for (const target of runTargets) {
+      if (!callerMay(target, 'instructions')) {
+        continue;
+      }
       target.instructions = mergeLeadingSystemMessages(
         convertedMessages,
         target.instructions,
@@ -287,7 +300,9 @@ export function prepareResponseRunPrompt(
     deps.reportLocatorTraversalFailure ?? defaultReportLocatorTraversalFailure;
 
   const handoffList = [...handoffAgents];
-  const rawMessages = [...previousMessages, ...submitted];
+  const allowed = callerMay(primaryConfig, 'instructions');
+  const turns = [...previousMessages, ...submitted];
+  const rawMessages = allowed ? turns : turns.map(readAsPerson);
   const { messages: allMessages } = mergeLeadingSystemMessages(rawMessages);
 
   const {
@@ -332,8 +347,11 @@ export function prepareResponseRunPrompt(
   });
 
   const runTargets = new Set<RemotePromptAgent>([primaryConfig, ...handoffList]);
-  const added = instructions ? [{ role: 'system', content: instructions }] : [];
+  const added = allowed && instructions ? [{ role: 'system', content: instructions }] : [];
   for (const target of runTargets) {
+    if (!callerMay(target, 'instructions')) {
+      continue;
+    }
     target.instructions = mergeLeadingSystemMessages(
       [...added, ...rawMessages],
       target.instructions,

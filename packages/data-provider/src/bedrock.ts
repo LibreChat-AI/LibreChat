@@ -919,7 +919,11 @@ function resolveThinkingMaxTokens(data: AnthropicInput): number {
   if (typeof explicit === 'number' && explicit > 0) {
     return explicit;
   }
-  const model = typeof data.model === 'string' ? data.model : '';
+  return getBedrockClaudeMaxOutput(typeof data.model === 'string' ? data.model : '');
+}
+
+/** The output limit that a Claude model on Bedrock gets when none is set. */
+export function getBedrockClaudeMaxOutput(model: string): number {
   if (isBedrockClaudeSonnet46(model)) {
     return BEDROCK_CLAUDE_SONNET_4_6_MAX_OUTPUT;
   }

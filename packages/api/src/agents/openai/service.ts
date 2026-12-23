@@ -15,6 +15,7 @@ import type { ServerToolResultFields } from './types';
 import type { DocumentBlock } from '~/types';
 import { requiresAssistantProtection } from '../../protection/assistant';
 import { describeInvalidCodeDecision } from '~/code/decision';
+import { describeInvalidParameter } from '../remote/ranges';
 import { readChatToolHistory } from './toolHistory';
 import { MAX_STORED_CHAT_INPUTS } from './limits';
 import { validateChatIncludes } from './results';
@@ -293,6 +294,12 @@ export function validateRequest(
       }
     }
   }
+
+  const parameterError = describeInvalidParameter(request, {
+    limits: ['max_completion_tokens', 'max_tokens'],
+    effort: { name: 'reasoning_effort', value: request.reasoning_effort },
+  });
+  if (parameterError) return { valid: false, error: parameterError };
 
   const history = readChatToolHistory(request.messages as ChatMessage[]);
   if (typeof history === 'string') return { valid: false, error: history };

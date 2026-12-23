@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { callerMay } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
@@ -492,10 +493,24 @@ export async function runRemoteResponse(
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
       const isResume = turn.hooks.resume != null;
 
-      const effort = request.reasoning?.effort;
-      // An effort that the model does not take leaves the agent's own, which the answer reports.
-      const modelParameters =
-        effort == null ? undefined : await services.resolveReasoning({ agent, effort });
+      if (!callerMay(agent, 'instructions')) {
+        context.instructions = undefined;
+      }
+
+      // What the caller may not change, or the model does not take, stays the agent's own, which
+      // the answer reports.
+      const { temperature, top_p, presence_penalty, frequency_penalty } = request;
+      const modelParameters = await services.resolveParameters({
+        agent,
+        caller: {
+          top_p,
+          temperature,
+          presence_penalty,
+          frequency_penalty,
+          max_tokens: request.max_output_tokens,
+          effort: request.reasoning?.effort,
+        },
+      });
 
       const previousMessages = request.previous_response_id
         ? await loadForegroundResponseHistory(
