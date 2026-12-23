@@ -41,7 +41,7 @@ export default function useArtifactDownload(artifact: Artifact): ArtifactDownloa
    * wrote it, so downloading another artifact must not export those edits; a
    * copy this artifact left behind when another displaced it is still its own
    * unsaved text and exports with it. */
-  const editedCode = useArtifactCode(artifact.id);
+  const editedCode = useArtifactCode(artifact);
   const { showToast } = useToastContext();
   const localize = useLocalize();
   const [isDownloaded, setIsDownloaded] = useState(false);
