@@ -358,6 +358,8 @@ export async function runRemoteResponse(
     return output.error(400, 'previous_response_id must be a string', 'invalid_request');
   }
   const agentId = request.model;
+  /** Whether a later turn sees the conversation of this one, and with it when that started. */
+  const keepsConversation = request.store === true || request.previous_response_id != null;
   const manualSkills = helpers.extractManualSkills(request);
   const legacyPii = getMessageFilterPii(appConfig);
   const filterConfig = { filters: appConfig?.filters, messageFilter: { pii: legacyPii } };
@@ -460,7 +462,7 @@ export async function runRemoteResponse(
             request.previous_response_id == null
               ? undefined
               : { conversationId, rejectSubagentThread: true },
-          startedAt: responseRuntime.acceptedAt ?? receivedAt,
+          startedAt: responseRuntime.acceptedAt ?? (keepsConversation ? receivedAt : undefined),
           logPrefix: LOG_PREFIX,
         },
         services,
@@ -574,8 +576,11 @@ export async function runRemoteResponse(
       });
 
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
+      // The stored messages end before this turn, so a resumed one adds those it called itself.
+      const { skillNames, resolvedSkills } = collectTurnSkills(primaryConfig);
       const primedSkills = await services.primeSkills({
-        ...collectTurnSkills(primaryConfig),
+        resolvedSkills,
+        skillNames: [...skillNames, ...responseRuntime.pausedSkills()],
         payload: previousMessages,
         signal: execution.signal,
         accessibleSkillIds,
@@ -775,6 +780,7 @@ export async function runRemoteResponse(
         runId: responseId,
         agent,
         setup,
+        runtime,
         execution,
         principal,
         executionContext,
@@ -810,6 +816,8 @@ export async function runRemoteResponse(
           services,
           deps,
         );
+        const toolHandler = helpers.createToolExecuteHandler(toolExecuteOptions);
+        responseRuntime.keepAuthoredSkills(toolHandler);
         const handlers = reasonState.wrapHandlers({
           on_message_delta: source.on_message_delta,
           on_reasoning_delta: source.on_reasoning_delta,
@@ -833,10 +841,7 @@ export async function runRemoteResponse(
           on_custom_event: ignored,
           /** The deferral answer is emitted as the call's `function_call_output`,
            *  so a caller can tell an answered call from one handed back to it. */
-          on_tool_execute: clientTools.wrapToolExecute(
-            helpers.createToolExecuteHandler(toolExecuteOptions),
-            onDeferral,
-          ),
+          on_tool_execute: clientTools.wrapToolExecute(toolHandler, onDeferral),
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });

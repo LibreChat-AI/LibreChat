@@ -40,6 +40,14 @@ jest.mock('@monaco-editor/react', () => ({
   },
 }));
 
+const mockShowToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockShowToast }),
+}));
+
+jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+
 jest.mock('~/Providers', () => ({
   useArtifactsContext: () => ({ isSubmitting: false }),
 }));
@@ -87,6 +95,8 @@ const createModel = (initial: string) => {
   const ed = {
     getModel: () => model,
     revealLine: jest.fn(),
+    saveViewState: () => null,
+    restoreViewState: jest.fn(),
   } as unknown as editor.IStandaloneCodeEditor;
   return { ed, read: () => value };
 };
@@ -187,6 +197,7 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     mockEditArtifact.mockClear();
+    mockShowToast.mockClear();
     inFlight = null;
     editorProps.onChange = undefined;
   });
@@ -818,5 +829,84 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
     expect(mockEditArtifact).toHaveBeenLastCalledWith(
       expect.objectContaining({ original: 'CHANGED-ELSEWHERE', updated: 'SAVED' }),
     );
+  });
+
+  it('shows a change made elsewhere and builds the next edit on it @scenario:follow', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor({ ...artifactA, revision: 0 }, { current: model.ed });
+
+    view.select({ ...artifactA, revision: 1, content: 'REMOTE' });
+    expect(model.read()).toBe('REMOTE');
+
+    act(() => model.ed.getModel()?.setValue('REMOTE and mine'));
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ revision: 1, original: 'REMOTE', updated: 'REMOTE and mine' }),
+    );
+    await act(async () => inFlight?.resolve({ artifactRevisions: { 0: 2 } }));
+    await flush();
+
+    /* This tab's own save comes back normalized: nothing changed elsewhere, so
+     * the text under the cursor stays. */
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE and' });
+    expect(model.read()).toBe('REMOTE and mine');
+
+    view.select({ ...artifactA, revision: 3, content: 'REMOTE AGAIN' });
+    expect(model.read()).toBe('REMOTE AGAIN');
+    expect(session.buffer.code).toBeUndefined();
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+  });
+
+  it('brings a draft back after a reply changed the artifact and reports the conflict @scenario:stream', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor({ ...artifactA, revision: 0 }, { current: model.ed });
+
+    type('MY DRAFT');
+    view.setReadOnly(true);
+    settleDebounce();
+    view.select({ ...artifactA, revision: 0, content: 'STREAMED' });
+    expect(model.read()).toBe('STREAMED');
+
+    view.setReadOnly(false);
+    await flush();
+    expect(model.read()).toBe('MY DRAFT');
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'CONTENT-A', updated: 'MY DRAFT' }),
+    );
+
+    /* The reply does not move the revision, so the server refuses the text it
+     * replaces instead of the revision. It is the same conflict. */
+    await act(async () => inFlight?.reject({ status: 400 }));
+    await flush();
+    expect(mockShowToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'com_ui_artifact_save_conflict' }),
+    );
+    type('MY DRAFT AGAIN');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'STREAMED', updated: 'MY DRAFT AGAIN' }),
+    );
+  });
+
+  it('never saves the text of one artifact into the next one selected @scenario:switch', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor(artifactA, { current: model.ed });
+
+    type('EDIT-A');
+    settleDebounce();
+    await flush();
+    view.closePane();
+    view.reopenPane();
+    view.select(artifactB);
+    await act(async () => inFlight?.resolve(undefined));
+    await flush();
+
+    expect(model.read()).toBe('CONTENT-B');
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
   });
 });

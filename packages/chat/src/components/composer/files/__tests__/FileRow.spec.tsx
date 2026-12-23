@@ -453,6 +453,46 @@ describe('FileRow', () => {
       );
     });
   });
+  describe('Long lists', () => {
+    const documents = (count: number) =>
+      new Map(
+        Array.from({ length: count }, (_, position) => {
+          const file = createMockFile({
+            file_id: `doc-${position + 1}`,
+            type: 'application/pdf',
+            filename: `doc-${position + 1}.pdf`,
+          });
+          return [file.file_id, file] as const;
+        }),
+      );
+    const names = () => screen.getAllByTestId('file-name').map((name) => name.textContent);
+
+    it('folds a capped row to its newest files until the rest are asked for', async () => {
+      const row = (count: number) => (
+        <FilesHostProvider host={host}>
+          <FileRow files={documents(count)} setFiles={mockSetFiles} limit={3} />
+        </FilesHostProvider>
+      );
+      const { rerender } = render(row(9));
+
+      expect(names()).toEqual(['doc-7.pdf', 'doc-8.pdf', 'doc-9.pdf']);
+
+      rerender(row(10));
+      expect(names()).toEqual(['doc-8.pdf', 'doc-9.pdf', 'doc-10.pdf']);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Show all 10 files' }));
+      expect(names()).toHaveLength(10);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Show less' }));
+      expect(names()).toHaveLength(3);
+
+      /** Folding a single file away would save no room, so the row stays whole. */
+      rerender(row(4));
+      expect(names()).toHaveLength(4);
+      expect(screen.queryByRole('button', { name: /Show/ })).not.toBeInTheDocument();
+    });
+  });
+
   describe('Pasted-text editing', () => {
     const pastedFile = (overrides: Partial<ExtendedFile> = {}) =>
       createMockFile({

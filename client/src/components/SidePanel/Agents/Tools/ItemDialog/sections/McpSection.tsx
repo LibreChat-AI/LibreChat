@@ -31,6 +31,7 @@ import {
 } from '~/hooks';
 import { matchesMcpServer, mcpAllToken, mcpServerToken } from '../../items/selectors';
 import MCPServerStatusIcon from '~/components/MCP/MCPServerStatusIcon';
+import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
 import MCPServerContact from '~/components/MCP/MCPServerContact';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
@@ -110,7 +111,9 @@ export default function McpSection({ item }: Props) {
     programmaticToolsEnabled,
     backgroundToolsEnabled,
     toolIntentsEnabled,
-  } = useAgentCapabilities(agentsConfig?.capabilities);
+    defaultDeferLoadingEnabled,
+  } = useAgentCapabilities(agentsConfig?.capabilities, agentsConfig?.defaultDeferLoading);
+  const applyDeferDefault = useDeferDefault(defaultDeferLoadingEnabled);
   const codeInterpreterSelected = useWatch({ control, name: AgentCapabilities.execute_code });
   const programmaticToolsAvailable =
     codeEnabled && programmaticToolsEnabled && codeInterpreterSelected === true;
@@ -133,7 +136,7 @@ export default function McpSection({ item }: Props) {
     toggleBackgroundAll,
     toggleIntentAll,
     setToolApprovalMode,
-  } = useMCPToolOptions();
+  } = useMCPToolOptions({ deferByDefault: defaultDeferLoadingEnabled });
 
   const serverName = item.server.serverName;
   const serverToken = mcpServerToken(serverName);
@@ -320,9 +323,22 @@ export default function McpSection({ item }: Props) {
     (next: string[]) => {
       const current = (getValues('tools') ?? []) as string[];
       const otherTools = current.filter((tool) => !isServerSelection(tool));
+      /** The wildcard already granted every tool, so converting it adds none. */
+      if (!current.includes(serverAllToken)) {
+        const attached = new Set(current.map(toCurrentToolId));
+        applyDeferDefault(next.filter((toolId) => !attached.has(toolId)));
+      }
       setValue('tools', [...otherTools, serverToken, ...next], { shouldDirty: true });
     },
-    [getValues, isServerSelection, serverToken, setValue],
+    [
+      getValues,
+      isServerSelection,
+      serverToken,
+      serverAllToken,
+      toCurrentToolId,
+      applyDeferDefault,
+      setValue,
+    ],
   );
 
   /** Servers without a visible per-tool catalog attach through the runtime wildcard.
@@ -508,7 +524,7 @@ export default function McpSection({ item }: Props) {
                   aria-hidden="true"
                 />
                 <span className="text-text-primary text-sm font-medium">
-                  {localize(statusDisplay.labelKey, { 0: serverName })}
+                  {localize(statusDisplay.labelKey, { 0: displayName })}
                 </span>
               </div>
             )}

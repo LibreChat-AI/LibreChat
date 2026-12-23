@@ -73,7 +73,9 @@ Changes to `origin` and `sweep` take effect after a restart.
   Agents do the same with `copy_of`. A copy counts towards `maxPerUser`. Public links and shared
   chats do not offer it.
 - The panel shows an artifact without access to the network, cookies or storage. Links ask before
-  they open.
+  they open. An artifact page opens no peer connections in browsers that support the
+  `Connection-Allowlist` header: Chrome from version 152 and current Edge. Firefox and Safari
+  ignore it.
 - After a change the agent waits up to three seconds to hear how the artifact displayed for the
   person, so that it can repair errors. If nobody has the artifact open, it is told that nothing is
   known. `exhibits.tools.displayWaitMs: 0` turns the wait off.

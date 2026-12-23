@@ -58,6 +58,8 @@ let runId = '';
 let saveFiles: () => ReturnType<typeof saveFile>[] = () => [];
 /** Whether the model runs one command before it answers. */
 let command = false;
+/** When the next request arrives, for the tests of what a prompt is dated by. */
+let now: number | undefined;
 /** The files each command was given, by name. */
 let commandFiles: string[][] = [];
 
@@ -115,8 +117,13 @@ beforeAll(async () => {
       body += chunk;
     });
     req.on('end', () => {
-      const { messages, model: name, stream, tools = [] } = JSON.parse(body);
-      asked.push({ messages, name, stream });
+      const { messages, model: name, stream, system, tools = [] } = JSON.parse(body);
+      asked.push({ messages, name, stream, ...(system && { system }) });
+      if (req.url?.endsWith('/messages')) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        const error = { type: 'invalid_request_error', message: 'Only the prompt matters' };
+        return res.end(JSON.stringify({ type: 'error', error }));
+      }
       if (name === TITLE_MODEL && naming === 'hang') return;
       if (name === TITLE_MODEL && naming === 'answer') {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -172,6 +179,8 @@ beforeAll(async () => {
   const { port } = model.address() as AddressInfo;
   process.env.OPENAI_API_KEY = 'test-key';
   process.env.OPENAI_REVERSE_PROXY = `http://127.0.0.1:${port}/v1`;
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  process.env.ANTHROPIC_REVERSE_PROXY = `http://127.0.0.1:${port}`;
 
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri(), { autoIndex: false });
@@ -207,7 +216,10 @@ beforeAll(async () => {
     balance: { admit: async () => undefined, takeDecision: async () => undefined },
     prepareGrant: async () => undefined,
     canCreateSkill: async () => false,
-    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    getEndpointModels: async () => ({
+      openAI: ['gpt-4o-mini'],
+      anthropic: ['claude-sonnet-4-5'],
+    }),
     getEffectivePermissions: async () => PermissionBits.VIEW,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => undefined,
@@ -270,6 +282,7 @@ beforeEach(() => {
   saveFiles = () => [];
   command = false;
   commandFiles = [];
+  now = undefined;
   GenerationJobManager.configure({
     jobStore: new InMemoryJobStore(),
     eventTransport: new InMemoryEventTransport(),
@@ -278,7 +291,7 @@ beforeEach(() => {
 
 afterEach(() => GenerationJobManager.destroy());
 
-const base = () => ({ requestId: 'request-1', receivedAt: Date.now(), principal: user });
+const base = () => ({ requestId: 'request-1', receivedAt: now ?? Date.now(), principal: user });
 
 /** What a caller inside the process may use: plain values, and no request behind any of them. */
 function createServices(): RemoteAgentServices {
@@ -404,6 +417,8 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       inputChain: (chain) => ({ ...chain, lastStoredId: chain.parentMessageId }),
       graphOptions: async () => ({}),
       graphMessages: (messages) => messages,
+      pausedSkills: () => [],
+      keepAuthoredSkills: () => undefined,
       seedAggregator: () => undefined,
       composeResponse: (value) => value,
       composeFiles: async (files) => files,
@@ -572,6 +587,89 @@ describe('a streamed Responses run that fails', () => {
         content: [expect.objectContaining({ type: 'output_text', text: 'Hello from ' })],
       }),
     ]);
+  });
+});
+
+describe('instructions that hold the time, with a stable context', () => {
+  const config = {
+    endpoints: { agents: { capabilities: [], promptCache: { stableContext: true } } },
+  } as unknown as AppConfig;
+  const days = ['2026-03-09', '2026-03-10'];
+  const at = (day: string, time = '10:00:00') => Date.parse(`${day}T${time}.000Z`);
+  type Prompt = { system?: object[]; messages: { role: string; content: string }[] };
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const agent = {
+        author: user.id,
+        tenantId: TENANT,
+        instructions: 'You keep a diary. It is {{iso_datetime}}.',
+      };
+      await mongoose.models.Agent.create({
+        ...agent,
+        id: 'agent_dated',
+        name: 'Dated',
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+      });
+      await mongoose.models.Agent.create({
+        ...agent,
+        id: 'agent_dated_cache',
+        name: 'Dated and cached',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+      });
+    }),
+  );
+
+  it.each([
+    ['/chat', (messages: object[]) => ({ messages })],
+    ['/responses', (messages: object[]) => ({ input: messages, store: false })],
+  ])('keeps the time behind a history that the caller sends (%s)', async (path, body) => {
+    const history = [
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: 'Second question' },
+    ];
+    for (const [time, messages] of [
+      ['10:00:00', history.slice(0, 1)],
+      ['10:05:00', history],
+    ] as const) {
+      now = at(days[0], time);
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_dated_cache', ...body([...messages]) });
+    }
+
+    const [first, second] = asked as Prompt[];
+    expect(second.system).toEqual(first.system);
+    const told = second.messages.map((message) => JSON.stringify(message));
+    expect(told[0]).toContain('First question');
+    expect(told.findIndex((text) => text.includes('T10:05:00.000Z'))).toBeGreaterThan(
+      told.findIndex((text) => text.includes('First answer')),
+    );
+  });
+
+  it.each([
+    ['tells the date once the day has changed', days[1], true],
+    ['tells no date on the same day', days[0], false],
+  ])('%s in a stored conversation', async (_label, day, told) => {
+    const ask = async (time: number, payload: object) => {
+      now = time;
+      const { body } = await request(createApp(config))
+        .post('/responses')
+        .send({ model: 'agent_dated', store: true, ...payload })
+        .expect(200);
+      return body.id;
+    };
+    const first = await ask(at(days[0]), { input: 'First question' });
+    await ask(at(day, '11:00:00'), { input: 'Second question', previous_response_id: first });
+
+    const [before, after] = (asked as Prompt[]).map(({ messages }) => messages[0].content);
+    expect(before).toContain(`It is ${days[0]}T10:00:00.000Z.`);
+    expect(after).toContain(`It is ${days[0]}T10:00:00.000Z.`);
+    expect(before).not.toContain('Current date for this run');
+    expect(after.includes(`Current date for this run: ${day}`)).toBe(told);
   });
 });
 
@@ -800,15 +898,18 @@ describe('the bundled files of the skills a run loads itself', () => {
     );
   });
 
-  it('are there for the first command of a subagent that always applies them', async () => {
+  it.each([
+    ['/chat', { messages: [{ role: 'user', content: 'Run it' }] }],
+    ['/responses', { input: 'Run it', store: false }],
+  ])('are there for the first command of a subagent on %s', async (path, input) => {
     visible = skillIds;
     command = true;
     const caller = user;
     user = { ...user, role: 'CODER' } as RemoteRequest['user'];
     try {
       await request(createApp(config))
-        .post('/chat')
-        .send({ model: 'agent_lead', messages: [{ role: 'user', content: 'Run it' }] })
+        .post(path)
+        .send({ model: 'agent_lead', ...input })
         .expect(200);
     } finally {
       user = caller;

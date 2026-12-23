@@ -1,13 +1,13 @@
 import { memo, useMemo, useRef } from 'react';
 import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { FileIcon, Checkbox, TooltipAnchor } from '@librechat/client';
 import { ImagePreview, getFileType } from '@librechat/chat/components';
+import { FileIcon, Checkbox, TooltipAnchor, Chip } from '@librechat/client';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
 import { formatFileSize, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
+import { fileLabel, indexState } from './labels';
 import { useLocalize } from '~/hooks';
-import { fileLabel } from './labels';
 
 const Filename = memo(function Filename({ file, detail }: { file: TFile; detail: string }) {
   const image = file.type?.startsWith('image/') ? file.preview || file.filepath : undefined;
@@ -160,6 +160,15 @@ export function useColumns(
         header: localize('com_ui_size'),
         size: 100,
         cell: ({ row }) => formatFileSize(row.original.bytes),
+      },
+      {
+        accessorKey: 'embedded',
+        header: localize('com_ui_tool_name_file_search'),
+        size: 120,
+        cell: ({ row }) => {
+          const { indexed, label } = indexState(row.original);
+          return <Chip tone={indexed ? 'success' : 'neutral'}>{localize(label)}</Chip>;
+        },
       },
       {
         id: 'actions',

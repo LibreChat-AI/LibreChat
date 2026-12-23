@@ -63,6 +63,18 @@ export function getPromptTime(
     : times?.turnStartedAt;
 }
 
+/**
+ * Whether dated text reads the same on every turn, so that it can stand in front of the history.
+ * Without a conversation to date from, as when an API caller sends the history itself, it changes
+ * on every request and would keep the provider from reusing its cache of that history.
+ */
+export function isDatedByConversation(
+  config: PromptCacheConfig | null | undefined,
+  times?: { conversationCreatedAt?: string } | null,
+): boolean {
+  return isStableContextEnabled(config) && times?.conversationCreatedAt != null;
+}
+
 /** Pin the exact timestamp used for generation, including before a new conversation is saved. */
 export function getPromptAnchorMetadata(
   config: PromptCacheConfig | undefined,

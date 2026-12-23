@@ -35,7 +35,6 @@ import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
-import LinkAccount from '../links/LinkAccount';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
@@ -715,6 +714,11 @@ function Management({
     );
   }
 
+  /* Only a bot shown as ready answers /link: a usable token, its commands and a server. */
+  const connected = applications.some((app) => status(app)[1] === 'success');
+  /* With pages left to read, a later one may still hold an app. */
+  const empty = applications.length === 0 && !query.hasNextPage;
+
   let content: ReactNode = null;
   if (phase !== 'closed' && !query.isSuccess && !query.isError) content = <Loading />;
   else if (phase !== 'closed' && query.isSuccess) {
@@ -723,7 +727,7 @@ function Management({
     content = (
       <div className="flex flex-col gap-6">
         {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
-        {applications.length === 0 && !query.hasNextPage && (
+        {empty && (
           <EmptyState
             icon={MessageSquare}
             title={localize('com_ui_discord_empty')}
@@ -757,6 +761,11 @@ function Management({
             })}
           </ul>
         )}
+        {showLink && connected && (
+          <p className="text-text-secondary text-sm">
+            {localize('com_ui_channel_link_hint_discord')}
+          </p>
+        )}
         {guildError(6)}
         {/* Servers left by a removed app have no bot view, so they stay here to be disconnected. */}
         {orphans.length > 0 && (
@@ -787,7 +796,7 @@ function Management({
             <Button
               id="discord-add-app"
               type="button"
-              variant="outline"
+              variant={empty ? 'default' : 'outline'}
               disabled={registering}
               onClick={() => setForm({ value: 'new', open: true })}
             >
@@ -843,7 +852,6 @@ function Management({
           }}
           main={
             <>
-              {showLink && top === 'list' && enabled && <LinkAccount provider="discord" />}
               {top === 'list' && failure}
               {content}
               {botDialog}

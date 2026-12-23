@@ -12,6 +12,7 @@ import {
 } from './format';
 import { contentTypeOf } from '../origin/policy';
 import { settingsOf } from '../service';
+import { artifactUrl } from './link';
 import { answer } from './run';
 
 const KB = 1024;
@@ -25,14 +26,14 @@ const NONE_HERE_HINT =
 /** An entry file up to this size comes with the details, which saves a second call. */
 const SMALL_ENTRY_BYTES = 32 * KB;
 
-type ReadDeps = Pick<ArtifactToolDeps, 'service' | 'logger'>;
+type ReadDeps = Pick<ArtifactToolDeps, 'service' | 'logger' | 'appUrl'>;
 
 /** For results without file text: titles and paths were written by somebody else, too. */
 const formatData = (data: Readonly<Record<string, unknown>>): string =>
   JSON.stringify({ ...data, trust: 'untrusted', notice: CONTENT_NOTICE });
 
 export const readArtifact = (
-  { service, logger }: ReadDeps,
+  { service, logger, appUrl }: ReadDeps,
   { caller, signal }: Omit<ArtifactToolRun, 'call'>,
   { artifact_id: id, version: number, path: requested, offset, limit }: ReadArtifactArgs,
 ): Promise<string> =>
@@ -45,12 +46,14 @@ export const readArtifact = (
     if (!version) {
       return formatError({ code: 'version_not_found', live_version: artifact.currentVersion });
     }
+    const url = artifactUrl(appUrl, artifact.artifactId, version.number);
     const details = {
       artifact_id: artifact.artifactId,
       version: version.number,
       live_version: artifact.currentVersion,
       kind: artifact.kind,
       title: artifact.title,
+      ...(url && { url }),
       ...(artifact.description && { description: artifact.description }),
       shared_with: audience,
       entry: version.entry,
