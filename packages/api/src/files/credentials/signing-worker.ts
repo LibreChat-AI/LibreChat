@@ -80,6 +80,17 @@ async function readRecordState(job: SignJob): Promise<RecordState> {
   }
 }
 
+/** The module states a time only for a stamp it could read and that covers this very signature. */
+async function hasStampTime(image: Uint8Array, type: string): Promise<boolean> {
+  const reader = await WasmReader.fromBlob(type, new SyncBlob(image, type), CONTEXT);
+  try {
+    const manifest: { signature_info?: { time?: string } } = reader.activeManifest();
+    return manifest.signature_info?.time != null;
+  } finally {
+    reader.free();
+  }
+}
+
 function createStampRequest(url: string, deadline: number): StampRequest | undefined {
   const remaining = deadline - performance.now();
   const reserve = Math.min(FINISH_MS, remaining / 2);
@@ -151,15 +162,18 @@ async function signJob(job: SignJob): Promise<{ image: Uint8Array; stamp?: boole
     };
     try {
       const signer = createCoseSigner({ alg, key, chain, stamp: request, onStamp });
-      return await signOnce(job, lineage, signer);
+      const image = await signOnce(job, lineage, signer);
+      if (!stamp || (await hasStampTime(image, job.type))) {
+        return image;
+      }
     } catch (error) {
       if (!stamp) {
         throw error;
       }
-      /* The server answered with a token the module rejects; the image is still worth signing. */
-      stamp = false;
-      return signOnce(job, lineage, createCoseSigner({ alg, key, chain }));
     }
+    /* The server answered with an unusable token; the image is still worth signing. */
+    stamp = false;
+    return signOnce(job, lineage, createCoseSigner({ alg, key, chain }));
   };
 
   if (record === 'absent' && job.source !== 'returned') {
