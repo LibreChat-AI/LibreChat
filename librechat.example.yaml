@@ -336,6 +336,14 @@ interface:
   # Allow conversation owners to insert user or assistant text without sending a model request.
   # Each conversation opens with playground mode off. Enabled by default; set false to disable.
   # playground: false
+
+  # Optional text triggers for chat pickers. Each must be a distinct ASCII punctuation character.
+  # Omitted actions use the defaults shown here. Quote the characters in YAML.
+  # composerTriggers:
+  #   modelSwitch: '@'
+  #   parallelResponse: '+'
+  #   prompts: '/'
+  #   skills: '$'
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # Or one message per language, picked by the user's UI language (exact locale, then base
   # language, then 'en', then the first entry):

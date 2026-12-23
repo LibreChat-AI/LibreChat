@@ -6,18 +6,19 @@ import { isInlineablePastedText } from '@librechat/chat';
 import { useNavigate, useParams } from 'react-router-dom';
 import { PastedTextDialog, composerHintId } from '@librechat/chat/components';
 import {
-  Constants,
-  Permissions,
-  PermissionTypes,
-  isAgentsEndpoint,
-  isRetiredEndpoint,
-} from 'librechat-data-provider';
-import {
   submitFromComposer,
   composerClearance,
   ComposerFrame,
   ComposerFieldPlaceholder,
 } from '@librechat/chat/components';
+import {
+  Constants,
+  Permissions,
+  PermissionTypes,
+  isAgentsEndpoint,
+  isRetiredEndpoint,
+  resolveComposerTriggers,
+} from 'librechat-data-provider';
 import {
   useSteering,
   SIDE_CHAT_PANE,
@@ -504,7 +505,10 @@ const ChatForm = memo(function ChatForm({
     [methods, steering],
   );
 
+  const configuredTriggers = startupConfig?.interface?.composerTriggers;
+  const triggers = useMemo(() => resolveComposerTriggers(configuredTriggers), [configuredTriggers]);
   const handleKeyUp = useHandleKeyUp({
+    triggers,
     index,
     textAreaRef,
   });
@@ -563,12 +567,20 @@ const ChatForm = memo(function ChatForm({
   });
   const idleActions = useMemo(
     () => ({
-      prompts: hasPromptsAccess && slashCommand,
+      prompts: hasPromptsAccess && slashCommand && triggers.prompts,
       /* A mention picks the conversation's model: main chat's, or one that is changed in place. */
-      mentions: atCommand && (routed || retargets),
+      mentions: atCommand && (routed || retargets) && triggers.modelSwitch,
       attach: attachTarget.canAttach,
     }),
-    [routed, retargets, hasPromptsAccess, atCommand, slashCommand, attachTarget.canAttach],
+    [
+      routed,
+      retargets,
+      hasPromptsAccess,
+      atCommand,
+      slashCommand,
+      attachTarget.canAttach,
+      triggers,
+    ],
   );
   const { submitText: submitAnswerText } = answerMode;
   const dictationAnswerModeActive = answerMode.composerAnswers;
@@ -845,7 +857,8 @@ const ChatForm = memo(function ChatForm({
                 popoverAtom={plusPopoverAtom}
                 newConversation={generateConversation}
                 textAreaRef={textAreaRef}
-                commandChar="+"
+                commandChar={triggers.parallelResponse}
+                mode="add-convo"
                 placeholder="com_ui_add_model_preset"
               />
             </Suspense>
@@ -855,6 +868,8 @@ const ChatForm = memo(function ChatForm({
               <Mention
                 index={index}
                 popoverAtom={mentionPopoverAtom}
+                commandChar={triggers.modelSwitch}
+                mode="mention"
                 newConversation={newConversation}
                 textAreaRef={textAreaRef}
                 inPlace={!routed}
@@ -862,7 +877,12 @@ const ChatForm = memo(function ChatForm({
             </Suspense>
           )}
           <Suspense fallback={null}>
-            <PromptsCommand index={index} textAreaRef={textAreaRef} submitPrompt={submitPrompt} />
+            <PromptsCommand
+              index={index}
+              textAreaRef={textAreaRef}
+              commandChar={triggers.prompts}
+              submitPrompt={submitPrompt}
+            />
           </Suspense>
           {index === 0 && (
             <Suspense fallback={null}>
@@ -881,6 +901,7 @@ const ChatForm = memo(function ChatForm({
               textAreaRef={textAreaRef}
               conversationId={conversationId}
               agentId={conversation?.agent_id}
+              commandChar={triggers.skills}
             />
           </Suspense>
         </>
