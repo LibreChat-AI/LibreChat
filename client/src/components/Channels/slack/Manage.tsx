@@ -17,9 +17,9 @@ import type { RefObject } from 'react';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from '../useSlackWorkspaces';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 import Workspace from './Workspace';
 import Loading from '../Loading';
+import { cn } from '~/utils';
 import App from './App';
 import Add from './Add';
 
