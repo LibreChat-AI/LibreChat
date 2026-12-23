@@ -80,7 +80,7 @@ const {
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
-const { filterFile } = require('~/server/services/Files/process');
+const { filterFile, cleanupAgentFiles } = require('~/server/services/Files/process');
 const { getCachedTools } = require('~/server/services/Config');
 const {
   createMCPPermissionContext,
@@ -951,7 +951,10 @@ const deleteAgentHandler = async (req, res) => {
     if (!agent) {
       return res.status(404).json({ error: 'Agent not found' });
     }
-    await db.deleteAgent({ id });
+    const deleted = await db.deleteAgent({ id });
+    if (deleted) {
+      await cleanupAgentFiles(req, deleted);
+    }
     return res.json({ message: 'Agent deleted' });
   } catch (error) {
     logger.error('[/Agents/:id] Error deleting Agent', error);

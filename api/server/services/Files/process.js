@@ -53,6 +53,7 @@ const {
   resolveAgentUploadBasePath,
   shouldConvertAgentUploadImage,
   startFileSweeps,
+  cleanupAgentFiles: cleanupAgentFilesWithDeps,
   resolveToolRoleGrants,
   resolveAgentUploadRouting,
   createCodeApiRateLimitBudget,
@@ -248,6 +249,17 @@ const processDeleteRequest = async ({ req, files }) => {
     },
   );
 };
+
+/** Destroys the files uploaded for a deleted agent. */
+const cleanupAgentFiles = (req, agent) =>
+  cleanupAgentFilesWithDeps(
+    { req, agent },
+    {
+      getFiles: (fileIds) => db.getFiles({ file_id: { $in: fileIds } }, null, { text: 0 }),
+      getSharedResourceFileIds: db.getSharedResourceFileIds,
+      deleteFiles: processDeleteRequest,
+    },
+  );
 
 /**
  * Deletes expired file storage before removing the corresponding File records.
@@ -1285,5 +1297,6 @@ module.exports = {
   sweepExpiredFiles,
   startExpiredFileSweep,
   processDeleteRequest,
+  cleanupAgentFiles,
   processAgentFileUpload,
 };

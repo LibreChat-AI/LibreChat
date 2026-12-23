@@ -1,14 +1,17 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  FileContext,
   PermissionBits,
   Permissions,
   PermissionTypes,
   ResourceType,
 } from 'librechat-data-provider';
-import type { IAgent, IRole, IUser, SystemCapability } from '@librechat/data-schemas';
+import type { AppConfig, IAgent, IRole, IUser, SystemCapability } from '@librechat/data-schemas';
+import type { AgentToolResources } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import type { AgentManagementProjectionSource } from './management';
+import type { FileDeletionOutcome } from '../files/deletion';
 import {
   mapAgentManagementError,
   toAgentManagementAccessCode,
@@ -16,8 +19,97 @@ import {
   agentManagementDeleteResponseSchema,
 } from './management';
 import { checkAccessWithRequestCache } from '../middleware/access';
+import { createExpiredFileSweepRequest } from '../files/sweep';
+import { getSafeErrorMetadata } from '../utils/errors';
+import { collectToolResourceFileIds } from './orphans';
 
 type AgentManagementRecord = AgentManagementProjectionSource & { _id: Types.ObjectId };
+
+/** The fields cleanup reads; the whole record goes on to the delete pass. */
+type AgentFile = {
+  file_id: string;
+  context?: string;
+  source?: string;
+  user?: { toString(): string } | string;
+  tenantId?: string;
+};
+
+export type AgentFileCleanupDeps<TFile extends AgentFile> = {
+  getFiles: (fileIds: string[]) => Promise<TFile[] | null | undefined>;
+  /** Which of these ids an agent still lists. */
+  getSharedResourceFileIds: (params: { file_ids: string[] }) => Promise<string[]>;
+  /** The full delete pass: storage, vectors and metadata. */
+  deleteFiles: (params: {
+    req: ReturnType<typeof createExpiredFileSweepRequest>;
+    files: TFile[];
+  }) => Promise<FileDeletionOutcome>;
+};
+
+/**
+ * Destroys the files uploaded for an agent that has just been deleted, unless another agent lists
+ * them. Anything else the agent listed, such as a chat attachment, is the user's own file and stays.
+ *
+ * Run it after the agent is gone, so a failed agent delete costs no files and two agents sharing a
+ * file cannot each keep it for the other. It never throws: what could not be deleted stays in its
+ * owner's files.
+ */
+export async function cleanupAgentFiles<TFile extends AgentFile>(
+  {
+    req,
+    agent,
+  }: {
+    req: Request & { config?: AppConfig };
+    agent: { tool_resources?: AgentToolResources | null };
+  },
+  deps: AgentFileCleanupDeps<TFile>,
+): Promise<void> {
+  const fileIds = collectToolResourceFileIds(agent.tool_resources);
+  if (fileIds.length === 0) {
+    return;
+  }
+
+  try {
+    const [files, sharedIds] = await Promise.all([
+      deps.getFiles(fileIds),
+      deps.getSharedResourceFileIds({ file_ids: fileIds }),
+    ]);
+    const shared = new Set(sharedIds);
+    /** Storage is deleted within its owner's namespace, so each uploader gets a pass of their own. */
+    const owners = new Map<string, TFile[]>();
+    for (const file of files ?? []) {
+      const owner = file.user?.toString();
+      if (!owner || file.context !== FileContext.agents || shared.has(file.file_id)) {
+        continue;
+      }
+      owners.set(owner, [...(owners.get(owner) ?? []), file]);
+    }
+
+    await Promise.all(
+      Array.from(owners, async ([userId, owned]) => {
+        try {
+          const request = createExpiredFileSweepRequest({
+            appConfig: req.config,
+            file: owned[0],
+            userId,
+          });
+          const { failedFileIds } = await deps.deleteFiles({ req: request, files: owned });
+          if (failedFileIds?.length) {
+            logger.warn('[cleanupAgentFiles] Some agent files could not be deleted', {
+              failedFileIds,
+            });
+          }
+        } catch (error) {
+          logger.error(
+            '[cleanupAgentFiles] Error deleting agent files',
+            getSafeErrorMetadata(error),
+          );
+        }
+      }),
+    );
+  } catch (error) {
+    logger.error('[cleanupAgentFiles] Error finding agent files', getSafeErrorMetadata(error));
+  }
+}
 
 export interface AgentManagementDeleteDeps {
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
@@ -34,6 +126,7 @@ export interface AgentManagementDeleteDeps {
   }) => Promise<boolean>;
   hasCapability: (user: IUser, capability: SystemCapability) => Promise<boolean>;
   deleteAgent: (search: { id: string; tenantId: string }) => Promise<IAgent | null>;
+  cleanupAgentFiles: (req: Request, agent: IAgent) => Promise<void>;
 }
 
 function sendError(res: Response, code: Parameters<typeof mapAgentManagementError>[0]) {
@@ -75,6 +168,7 @@ export function createAgentManagementDeleteHandler(
       if (!deleted) {
         return sendError(res, 'not_found');
       }
+      await deps.cleanupAgentFiles(req, deleted);
 
       return res.status(200).json(
         agentManagementDeleteResponseSchema.parse({

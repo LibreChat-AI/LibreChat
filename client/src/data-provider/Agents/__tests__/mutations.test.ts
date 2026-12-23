@@ -132,6 +132,25 @@ describe('useDeleteAgentMutation', () => {
     },
   );
 
+  it('refetches the file list after deletion, even with no file view mounted', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let stored = [{ file_id: 'agent-file' }];
+    await queryClient.prefetchQuery([QueryKeys.files], async () => stored);
+    jest.mocked(dataService.deleteAgent).mockImplementation(async () => {
+      stored = [];
+    });
+    const { result } = renderHook(() => useDeleteAgentMutation(), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    await act(async () => {
+      await result.current.mutateAsync({ agent_id: 'agent_with_files' });
+    });
+
+    await waitFor(() => expect(queryClient.getQueryData([QueryKeys.files])).toEqual([]));
+    queryClient.clear();
+  });
+
   it('refreshes only expanded agent caches with edges that reference the deleted agent', async () => {
     const queryClient = new QueryClient({
       defaultOptions: {

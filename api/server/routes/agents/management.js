@@ -33,6 +33,7 @@ const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { createMulterInstance } = require('~/server/routes/files/multer');
 const { handleFileUpload } = require('~/server/routes/files/files');
+const { cleanupAgentFiles } = require('~/server/services/Files/process');
 const { checkCapability, getEndpointsConfig } = require('~/server/services/Config');
 const v1 = require('~/server/controllers/agents/v1');
 const db = require('~/models');
@@ -64,6 +65,7 @@ const deleteHandler = createAgentManagementDeleteHandler({
   checkPermission,
   hasCapability,
   deleteAgent: db.deleteAgent,
+  cleanupAgentFiles,
 });
 const fileHandlers = createAgentManagementFileHandlers({
   getRoleByName: db.getRoleByName,
@@ -175,7 +177,7 @@ router.get('/:id/files', fileHandlers.list);
 router.delete('/:id/files/:fileId', fileHandlers.remove);
 router.get('/:id', readHandlers.get);
 router.patch('/:id', strictConfigMiddleware, updateHandler);
-router.delete('/:id', deleteHandler);
+router.delete('/:id', configMiddleware, deleteHandler);
 
 router.use((_req, res) => {
   const { status, body } = mapAgentManagementError('not_found');
