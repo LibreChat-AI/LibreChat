@@ -93,10 +93,8 @@ export const useAutoSave = ({
   filesRef.current = files;
   const preservedTextRef = useRef<{ id: string; text: string } | null>(null);
   const readTextToSave = useCallback(
-    (id: string) =>
-      preservedTextRef.current?.id === id
-        ? preservedTextRef.current.text
-        : (textAreaRef?.current?.value ?? ''),
+    (id: string, field = textAreaRef?.current) =>
+      preservedTextRef.current?.id === id ? preservedTextRef.current.text : (field?.value ?? ''),
     [textAreaRef],
   );
 
@@ -355,13 +353,17 @@ export const useAutoSave = ({
       return;
     }
 
+    const textArea = textAreaRef?.current;
+
     /** Saves the composer's value AT FLUSH TIME rather than the value captured
      * when the event fired. A during-run steer/queue consumes the text and
      * clears the composer programmatically, so a write still in flight would
      * otherwise land after the submit and restore the just-sent text. A temporary
      * chat's words are not kept, but emptying one still clears an earlier record. */
     const saveLatest = () => {
-      const value = readTextToSave(draftStorageId);
+      /** A composer going away has its ref detached before this flushes: the field it listened
+       * to still holds the words, and reading none would remove the draft. */
+      const value = readTextToSave(draftStorageId, textAreaRef?.current ?? textArea);
       if (temporary && value !== '') {
         return;
       }
@@ -394,7 +396,6 @@ export const useAutoSave = ({
       }
     };
 
-    const textArea = textAreaRef?.current;
     if (textArea) {
       textArea.addEventListener('input', eventListener);
     }
