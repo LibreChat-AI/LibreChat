@@ -249,6 +249,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { getWithheldCredential } from './withheld';
 import { frameDynamicInstructions } from './tail';
+import { getToolNameAliases } from '~/mcp/alias';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -4078,6 +4079,8 @@ export async function createRun({
       { provider, model: selfModel },
       { toolDefinitions, toolRegistry },
     );
+    /** The SDK translates these as the response arrives, so hooks see the full name. */
+    const toolNameAliases = getToolNameAliases(modelToolSurface.toolDefinitions);
     const agentInput: AgentInputs = {
       provider,
       endpoint: agent.endpoint ?? provider,
@@ -4123,6 +4126,7 @@ export async function createRun({
       codeSessionKey: agent.codeSessionKey,
       /** Only tools the turn context declared as deferred are reachable through the dispatcher. */
       ...(toolDispatch != null && { toolDispatch }),
+      ...(toolNameAliases != null && { toolNameAliases }),
     } as AgentInputs;
     if (runFilesActive && runFiles != null && (isSubagent || agent.subagents?.enabled === true)) {
       graphTools = [...(graphTools ?? []), ...createRunFileTools(runFiles, agent.id, signal)];
