@@ -477,6 +477,18 @@ describe('matching emails', () => {
       expect(await start(run)).toEqual(withToken);
     }));
 
+  it.each([
+    ['Asia/Tokyo', 'Asia/Tokyo'],
+    ['Nowhere/Town', undefined],
+    [null, undefined],
+  ])('reads the time zone %s as %s', (tz, timezone) =>
+    scope(async () => {
+      slackUser = { id: 'U2', team_id: 'T1', tz };
+      const read = createSlackProfileReader({ channels: db, decrypt: plain, fetch: slack });
+      expect((await read({ channelId: 'channel', revision: 'one' }, 'U2')).timezone).toBe(timezone);
+    }),
+  );
+
   it('accepts a member of an organization-wide workspace', () =>
     scope(async () => {
       requireEmailMatch = true;

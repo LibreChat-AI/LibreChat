@@ -378,6 +378,8 @@ export interface ResponseRequest {
   code_environment_mode?: import('librechat-data-provider').CodeEnvironmentMode;
   /** Explicit registered workspaces for attached agents (LibreChat extension). */
   code_workspaces?: import('librechat-data-provider').CodeWorkspaceSelection[];
+  /** The person's IANA time zone, for the dates the agent is told (LibreChat extension). */
+  timezone?: string;
   /** Model/agent ID to use */
   model: string;
 

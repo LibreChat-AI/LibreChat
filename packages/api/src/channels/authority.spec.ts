@@ -2002,6 +2002,11 @@ it(
     await call()
       .send({ ...body, input: 'Not the admitted Slack message' })
       .expect(403);
+    /** A field of a newer version: the gateway tries again on this code, and ends the run on others. */
+    const newer = await call()
+      .send({ ...body, timezone: 'Asia/Tokyo' })
+      .expect(403);
+    expect(newer.body.error.code).toBe('api_key_authority_changed');
     await call('/api/agents/v1/chat/completions').send(body).expect(403);
     const orphan = await db.createAgentApiKey({
       userId: users[0].id,

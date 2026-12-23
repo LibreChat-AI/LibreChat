@@ -42,6 +42,7 @@ import type { ResponseDecisionSubmission } from '~/agents/responses/decision';
 import type { createChannelArtifactService } from './artifacts';
 import type { ChannelInboundFileService } from './inboundFiles';
 import type { ChannelResponseProjection } from './responses';
+import type { SlackProfileReader } from './slackProfile';
 import type { ChannelServiceGuard } from './types';
 import { allowsEvent, allowsThreadText, retryEventId } from './threadText';
 import { BackgroundSignInRequiredError } from '~/auth/background/errors';
@@ -79,6 +80,8 @@ export interface ChannelRunDependencies {
     externalUserId: string,
     userId: string,
   ) => Promise<void>;
+  /** Reads the asking person's time zone. Never throws, and a run without one goes ahead. */
+  readSlackProfile?: SlackProfileReader;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
   advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
@@ -1229,6 +1232,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       const parsed = prepareResponseBody.safeParse(req.body);
       const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
       if (!binding || !parsed.success) return;
+      const { actor } = binding.run.admission;
+      const profile =
+        binding.run.execution || binding.run.cancellationRequested
+          ? undefined
+          : deps.readSlackProfile?.(channel, actor.externalUserId);
       let viewedChannelId: string | null | undefined;
       if (
         !binding.run.execution &&
@@ -1265,9 +1273,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       const threadContext = allowsThreadText(channel, parsed.data.ownThreadText)
         ? parsed.data.threadContext
         : undefined;
+      const timezone = (await profile)?.timezone;
       const executionContext =
-        threadContext || viewedChannelId !== undefined
+        threadContext || timezone || viewedChannelId !== undefined
           ? {
+              ...(timezone ? { timezone } : {}),
               ...(threadContext ? { threadContext } : {}),
               ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
             }
@@ -1382,6 +1392,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           ...(run.execution!.parentMessageId === '00000000-0000-0000-0000-000000000000'
             ? {}
             : { previous_response_id: run.execution!.parentMessageId }),
+          ...(run.execution!.timezone ? { timezone: run.execution!.timezone } : {}),
         },
       } satisfies ChannelResponsePreparation);
     }),
