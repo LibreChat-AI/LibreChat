@@ -1169,6 +1169,16 @@ describe('limits', () => {
     expect(server.most).toBe(2);
   });
 
+  it('leaves places for other servers when one is slow for everybody', async () => {
+    live = { enabled: true, mcp: { maxActivePerServer: 1 } };
+    const { server, viewer, page } = await setUp({
+      run_report: reads({ run: async () => (await wait(30), text('done')) }),
+    });
+    const answers = await Promise.all([run(viewer, page, many(3)), run(viewer, page, many(3))]);
+    expect(answers.flat()).toEqual(Array(6).fill('ok'));
+    expect(server.most).toBe(1);
+  });
+
   it('does not wait for a server that could not be reached before', async () => {
     const { viewer, page } = await setUp();
     adjust = (_name, config) => ({ ...config, inspectionFailed: true });

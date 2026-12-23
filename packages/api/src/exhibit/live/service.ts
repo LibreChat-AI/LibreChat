@@ -315,14 +315,18 @@ export function createLiveService({
     work: (signal: AbortSignal) => Promise<T>,
   ): Promise<{ ok: true; value: T } | Failed> {
     const both = AbortSignal.any([signal, timeout]);
+    const { mcp } = settings;
     const { maxActive, maxActivePerUser = Math.ceil(maxActive / 2) } = limitsOf(caller);
+    const { maxActivePerServer = Math.ceil(maxActive / 2) } = mcp;
     const person = ['user', caller.user.tenantId ?? '', caller.user.id];
     const needs: Need[] = [
       ['all', maxActive],
       [JSON.stringify(person), maxActivePerUser],
+      /** One server that is slow for everybody must not take the places of all others. */
+      [JSON.stringify(['server', caller.user.tenantId ?? '', server.id]), maxActivePerServer],
       [
         JSON.stringify([...person, artifact.artifactId, purpose, server.name]),
-        settings.mcp.parallelPerServer,
+        mcp.parallelPerServer,
       ],
     ];
     let hasPlace = false;

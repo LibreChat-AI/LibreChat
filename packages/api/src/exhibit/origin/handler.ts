@@ -6,6 +6,7 @@ import type { ReaderBundle } from './reader';
 import {
   contentTypeOf,
   readerPolicy,
+  checkPolicy,
   filePolicy,
   viewPolicy,
   FRAME_SANDBOX,
@@ -23,6 +24,7 @@ const CHECKED = 'private, no-cache';
 const CHECKED_PAGE = `${CHECKED}, no-transform`;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const READER_PREFIX = `${PREFIX}reader/`;
+const CHECK = /^\/exhibit\/check\/(open|closed)$/;
 const VIEW = /^\/exhibit\/[^/]+\/view$/;
 const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+))$/;
 
@@ -50,8 +52,8 @@ export interface ServedVersion<File extends ServedFile = ServedFile> {
 export interface OriginHandlerDeps<File extends ServedFile = ServedFile> {
   origin: ArtifactOrigin;
   tokens: ViewTokens;
-  /** Our own two scripts: one for the page around an artifact, one inside it. */
-  scripts: { view: string; shim: string };
+  /** Our own: for the page around an artifact, inside it, and for the check of the browser. */
+  scripts: { view: string; shim: string; check: string };
   reader: ReaderBundle;
   /** The version, if it still exists and the person or link of the grant still opens it. */
   loadVersion: (grant: ViewGrant) => Promise<ServedVersion<File> | null>;
@@ -173,7 +175,27 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
   const { origin, tokens, reader, loadVersion, loadContent, onError } = deps;
   const view = addressed('view', deps.scripts.view);
   const shim = addressed('shim', deps.scripts.shim);
-  const scripts = new Map([view, shim].map(({ name, body }) => [PREFIX + name, body]));
+  const check = addressed('check', deps.scripts.check);
+  const scripts = new Map([view, shim, check].map(({ name, body }) => [PREFIX + name, body]));
+
+  /**
+   * One of two pages that try the same request, with and without the header that a live page
+   * depends on. Neither has anything to do with an artifact or a person.
+   */
+  function serveCheck(isClosed: boolean, host: string, res: Response): void {
+    const scriptUrl = `${origin.isSecure ? 'https' : 'http'}://${host}${PREFIX}${check.name}`;
+    const { ancestors } = origin;
+    if (!isClosed) {
+      res.removeHeader('Connection-Allowlist');
+    }
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('Content-Security-Policy', checkPolicy({ scriptUrl, ancestors }));
+    res
+      .type('text/html; charset=utf-8')
+      .send(
+        `<!doctype html><script src="${escapeAttribute(scriptUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"></script>`,
+      );
+  }
 
   async function serve(path: string, host: string, res: Response): Promise<void> {
     const match = ROUTE.exec(path);
@@ -294,6 +316,8 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     const host = req.host;
     if (!origin.owns(host)) {
       if (req.path.startsWith(PREFIX)) {
+        /** The check of a browser asks here, from the artifact origin, and any answer will do. */
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         return notFound(res);
       }
       return next();
@@ -315,6 +339,11 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     if (script !== undefined) {
       res.setHeader('Cache-Control', IMMUTABLE);
       res.type('text/javascript').send(script);
+      return;
+    }
+    const checked = CHECK.exec(req.path);
+    if (checked) {
+      serveCheck(checked[1] === 'closed', host, res);
       return;
     }
     const serving = req.path.startsWith(READER_PREFIX)

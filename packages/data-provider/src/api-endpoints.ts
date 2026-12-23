@@ -911,6 +911,10 @@ export const artifactView = (id: string, version: TArtifactVersionRef) =>
   `${artifactVersion(id, version)}/view`;
 export const artifactReport = (id: string, number: number) =>
   `${artifactVersion(id, number)}/report`;
+export const artifactCalls = (id: string, number: number) => `${artifactVersion(id, number)}/calls`;
+export const artifactQuestion = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/consent`;
+export const artifactConsent = (id: string) => `${artifact(id)}/consent`;
 export const artifactFile = (id: string, number: number, path: string) =>
   `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 

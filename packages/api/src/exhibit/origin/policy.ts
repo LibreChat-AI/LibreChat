@@ -116,6 +116,20 @@ export const filePolicy = (params: {
 };
 
 /**
+ * Policy of our own page that finds out whether a browser keeps to `CONNECTIONS`. It asks LibreChat
+ * itself, so the policy lets it through and only that header can hold it back.
+ */
+export const checkPolicy = (params: { scriptUrl: string; ancestors: readonly string[] }): string =>
+  serialize({
+    'default-src': "'none'",
+    'script-src': params.scriptUrl,
+    'connect-src': params.ancestors.join(' '),
+    'base-uri': "'none'",
+    'form-action': "'none'",
+    'frame-ancestors': params.ancestors.join(' '),
+  });
+
+/**
  * Policy of the reader. Its scripts are ours alone: whatever a document or a diagram contains, no
  * inline script runs, and the only data in reach are the artifact's own files.
  */

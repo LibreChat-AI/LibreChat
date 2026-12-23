@@ -221,6 +221,20 @@ async function create(user: string, body: object = page(), tenant?: string) {
 }
 
 describe('what a signed-in client is told', () => {
+  it('has what the browser goes by for live data, only while that is on', () => {
+    const told = (live: object) =>
+      exhibitCapabilities({
+        ...config,
+        exhibits: exhibitsConfigSchema.parse({ enabled: true, live }),
+      }).exhibitsLive;
+    expect(told({ enabled: false, cacheSeconds: 5 })).toBeUndefined();
+    expect(told({ enabled: true })).toEqual({ cacheSeconds: 60, minRefreshSeconds: 60 });
+    expect(told({ enabled: true, cacheSeconds: 0, minRefreshSeconds: 30 })).toEqual({
+      cacheSeconds: 0,
+      minRefreshSeconds: 30,
+    });
+  });
+
   it('gives the largest file in bytes with the library, and nothing without it', () => {
     const on = (settings: object): AppConfig => ({
       ...config,
