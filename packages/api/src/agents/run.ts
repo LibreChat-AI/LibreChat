@@ -74,6 +74,7 @@ import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent
 import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
 import type { OverflowSignalCallback, ContextPressure } from './overflow';
+import type { ProductTrackingRequest, ProductChildRuns } from './product';
 import type { LearningAgent, SkillLearningRun } from '~/skills/learning';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
@@ -91,7 +92,6 @@ import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
-import type { ProductTrackingRequest } from './product';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
@@ -138,6 +138,14 @@ import {
   applyReasoningOnlyConstraints,
 } from '~/endpoints/openai/llm';
 import {
+  createProductModelCallback,
+  createProductEventHandlers,
+  createProductRemoteModelHandlers,
+  createProductAgentLifecycle,
+  observeProductRun,
+  observeProductRunSetup,
+} from './product';
+import {
   createAssistantModel,
   createAssistantProtection,
   gateAssistantRelease,
@@ -169,12 +177,6 @@ import {
   resolveSubagentMaxTurns,
   resolveRecursionLimit,
 } from '~/agents/config';
-import {
-  createProductModelCallback,
-  createProductRemoteModelHandlers,
-  observeProductRun,
-  observeProductRunSetup,
-} from './product';
 import {
   isSteeringSupported,
   isSteerPreemptSupported,
@@ -3380,6 +3382,8 @@ async function buildRun({
   const stableContext = isStableContextEnabled(appConfig);
   let runDate: string | undefined;
   const resolvedRunId = runId ?? randomUUID();
+  const productAgents = createProductAgentLifecycle(productTrackingRequest);
+  const productChildRuns: ProductChildRuns = new Map();
   const observeRun = (run: Run<IState>) =>
     observeProductRun(
       run,
@@ -3392,6 +3396,7 @@ async function buildRun({
         provider: agents[0]?.provider,
       },
       signal,
+      productAgents,
     );
   const registration = resolveSdkAgentBinding(
     agents,
@@ -3759,6 +3764,8 @@ async function buildRun({
       productTrackingRequest,
       productContext,
       signal,
+      isSubagent ? undefined : productAgents,
+      isSubagent ? productChildRuns : undefined,
     );
     const productSummaryCallback = createProductModelCallback(
       productTrackingRequest,
@@ -3767,6 +3774,8 @@ async function buildRun({
         usage_type: 'summarization',
       },
       signal,
+      isSubagent ? undefined : productAgents,
+      isSubagent ? productChildRuns : undefined,
     );
     const runtimeCallbacks = [
       ...(modelCallbacks ?? []),
@@ -4713,6 +4722,12 @@ async function buildRun({
     model: agents[0]?.model_parameters?.model ?? agents[0]?.model ?? undefined,
     provider: agents[0]?.provider,
   };
+  runHandlers = createProductEventHandlers(
+    runHandlers,
+    productTrackingRequest,
+    productHandlerContext,
+    productChildRuns,
+  );
   const runConfig = {
     claimQueuedCompaction,
     runId: resolvedRunId,
@@ -4724,6 +4739,7 @@ async function buildRun({
             runHandlers,
             productTrackingRequest,
             productHandlerContext,
+            productAgents,
           )
         : runHandlers,
     ...(protection != null && { providerTextProtection: protection }),
