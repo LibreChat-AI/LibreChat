@@ -35,7 +35,9 @@ function report(found: Partial<Record<'open' | 'closed', boolean>>, origin = ORI
     if (!source || isReached === undefined) {
       continue;
     }
-    source.postMessage = jest.fn((_data, _origin, [port]) => port.postMessage({ isReached }));
+    const answer = (_data: unknown, _origin: string, [port]: FakePort[]) =>
+      port.postMessage({ isReached });
+    Object.defineProperty(source, 'postMessage', { configurable: true, value: answer });
     window.dispatchEvent(
       new MessageEvent('message', { source, origin, data: { method: 'exhibit/hello' } }),
     );
