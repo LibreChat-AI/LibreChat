@@ -27,6 +27,7 @@ import {
   EDGE_CLEANUP_BATCH,
   EDGE_CLEANUP_MAX_SWEEPS,
   AgentRevisionConflictError,
+  AgentDocumentTooLargeError,
   type AgentMethods,
 } from './agent';
 import { withCodeEnvironmentReference, withCodeEnvironmentReferences } from './codeEnvironment';
@@ -2949,6 +2950,154 @@ describe('Agent Methods', () => {
   describe('Agent Version History', () => {
     beforeEach(async () => {
       await Agent.deleteMany({});
+    });
+
+    describe('restoring a version', () => {
+      const userId = new mongoose.Types.ObjectId();
+
+      const attach = (agentId: string, file_id: string) =>
+        addAgentResourceFile({ agent_id: agentId, tool_resource: 'file_search', file_id });
+
+      const fileIds = (state: unknown) =>
+        (state as IAgent | VersionEntry | null | undefined)?.tool_resources?.file_search?.file_ids;
+
+      const restore = (agentId: string, index: number) =>
+        revertAgentVersion({ id: agentId }, index, { updatingUserId: userId.toString() });
+
+      /** Version 1 holds file `one`; `two` and `three` are attached after it, so in no version. */
+      const createWithFiles = async () => {
+        const agentId = `agent_${uuidv4()}`;
+        await createAgent({
+          id: agentId,
+          provider: 'test',
+          model: 'test-model',
+          author: userId,
+          model_parameters: {},
+          tools: [],
+        });
+        await attach(agentId, 'one');
+        await updateAgent({ id: agentId }, { name: 'With one file' });
+        await attach(agentId, 'two');
+        await attach(agentId, 'three');
+        return agentId;
+      };
+
+      test('restores nothing when the actions of the state to save cannot be read', async () => {
+        const agentId = await createWithFiles();
+        await updateAgent(
+          { id: agentId },
+          { actions: ['example.com_action_abc'] },
+          { skipVersioning: true },
+        );
+        getActions.mockRejectedValueOnce(new Error('actions unavailable'));
+
+        await expect(restore(agentId, 1)).rejects.toThrow('actions unavailable');
+
+        expect(fileIds(await getAgent({ id: agentId }))).toEqual(['one', 'two', 'three']);
+        expect(await getAgentVersions({ id: agentId })).toHaveLength(2);
+      });
+
+      /** Holds the first two restores at their write until both have read the agent. */
+      const writeTogether = () => {
+        const Agent = mongoose.models.Agent as Model<IAgent>;
+        const write = Agent.findOneAndUpdate.bind(Agent);
+        let waiting = 0;
+        let release = () => {};
+        const both = new Promise<void>((resolve) => (release = resolve));
+        return jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+          ...args: Parameters<typeof write>
+        ) => ({
+          lean: async () => {
+            if (++waiting === 2) {
+              release();
+            }
+            await both;
+            return write(...args).lean();
+          },
+        })) as unknown as typeof Agent.findOneAndUpdate);
+      };
+
+      test('saves the replaced state first, so its files can be brought back', async () => {
+        const agentId = await createWithFiles();
+
+        const older = await restore(agentId, 1);
+
+        expect(fileIds(older)).toEqual(['one']);
+        expect(older.versions).toHaveLength(3);
+        const saved = older.versions![2] as VersionEntry;
+        expect(fileIds(saved)).toEqual(['one', 'two', 'three']);
+        expect(String(saved.updatedBy)).toBe(userId.toString());
+
+        const back = await restore(agentId, 2);
+
+        expect(fileIds(back)).toEqual(['one', 'two', 'three']);
+      });
+
+      test.each([0, 1])('adds one version when version %i is restored twice', async (index) => {
+        const agentId = await createWithFiles();
+
+        await restore(agentId, index);
+        const again = await restore(agentId, index);
+
+        expect(again.versions).toHaveLength(3);
+      });
+
+      test('adds no version when the newest one already holds the state', async () => {
+        const agentId = await createWithFiles();
+        await updateAgent({ id: agentId }, { name: 'With three files' });
+
+        const older = await restore(agentId, 1);
+
+        expect(older.versions).toHaveLength(3);
+      });
+
+      test('lets one of two simultaneous restores through and adds one version', async () => {
+        const agentId = await createWithFiles();
+        const spy = writeTogether();
+
+        const results = await Promise.allSettled([restore(agentId, 1), restore(agentId, 0)]);
+        spy.mockRestore();
+
+        const refused = results.filter((result) => result.status === 'rejected');
+        expect(refused).toHaveLength(1);
+        expect(refused[0]).toMatchObject({ reason: expect.any(AgentRevisionConflictError) });
+        expect((await getAgent({ id: agentId }, {}))!.versions).toHaveLength(3);
+      });
+
+      test('is refused when a file is attached while it runs, and keeps that file', async () => {
+        const agentId = await createWithFiles();
+        const Agent = mongoose.models.Agent as Model<IAgent>;
+        const write = Agent.findOneAndUpdate.bind(Agent);
+        const spy = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementationOnce(((
+          ...args: Parameters<typeof write>
+        ) => ({
+          lean: async () => {
+            await attach(agentId, 'four');
+            return write(...args).lean();
+          },
+        })) as unknown as typeof Agent.findOneAndUpdate);
+
+        await expect(restore(agentId, 1)).rejects.toThrow(AgentRevisionConflictError);
+        spy.mockRestore();
+
+        const agent = await getAgent({ id: agentId }, {});
+        expect(fileIds(agent)).toEqual(['one', 'two', 'three', 'four']);
+        expect(agent!.versions).toHaveLength(2);
+      });
+
+      test('changes nothing when the saved state does not fit in the document', async () => {
+        const agentId = `agent_${uuidv4()}`;
+        const large = (letter: string) => letter.repeat(7 * 1024 * 1024);
+        await createAgent({ id: agentId, provider: 'test', model: 'test-model', author: userId });
+        await updateAgent({ id: agentId }, { instructions: large('x') });
+        await updateAgent({ id: agentId }, { instructions: large('y') }, { skipVersioning: true });
+
+        await expect(restore(agentId, 1)).rejects.toThrow(AgentDocumentTooLargeError);
+
+        const agent = await getAgent({ id: agentId }, {});
+        expect(agent!.instructions).toBe(large('y'));
+        expect(agent!.versions).toHaveLength(2);
+      });
     });
 
     test('should create an agent with a single entry in versions array', async () => {

@@ -2050,6 +2050,7 @@
   "com_ui_agent_version_restore_description": "This will replace your current configuration with this version's saved state.",
   "com_ui_agent_version_restore_error": "Failed to restore version",
   "com_ui_agent_version_restore_success": "Version restored successfully",
+  "com_ui_agent_version_restore_too_large": "Nothing was restored: this agent's history is too large to save its current state first.",
   "com_ui_agent_version_title": "Version {{versionNumber}}",
   "com_ui_agent_version_unknown_date": "Unknown date",
   "com_ui_agents": "Agents",
