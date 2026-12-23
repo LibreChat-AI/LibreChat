@@ -71,6 +71,7 @@ describe('processMCPEnv — customUserVars placeholder resolution', () => {
 
     expect((result as t.StreamableHTTPOptions).url).toContain('{{MY_CUSTOM_KEY}}');
   });
+
   describe('optional vars the user has not set', () => {
     const withOptionalPat = () =>
       ({
@@ -115,22 +116,57 @@ describe('processMCPEnv — customUserVars placeholder resolution', () => {
       expect((result as t.StreamableHTTPOptions).headers).not.toHaveProperty('X-User-Github-Pat');
     });
 
-    it('clears the placeholder but keeps a header that carries other content', () => {
+    it('drops every header and env entry that uses it, and empties it in the URL and args', () => {
+      const customUserVars = {
+        GITHUB_PAT: { title: 'GitHub Token', description: 'own account', optional: true },
+      };
+      const http = processMCPEnv({
+        user: mockUser,
+        options: {
+          type: 'streamable-http',
+          url: 'https://my-mcp.server.com/mcp?pat={{GITHUB_PAT}}',
+          headers: { Authorization: 'Bearer {{GITHUB_PAT}}', 'X-Team': 'docs' },
+          oauth_headers: { 'X-Pat': 'pat={{GITHUB_PAT}}' },
+          customUserVars,
+        } as unknown as t.MCPOptions,
+      });
+      const stdio = processMCPEnv({
+        user: mockUser,
+        options: {
+          type: 'stdio',
+          command: 'node',
+          args: ['--pat={{GITHUB_PAT}}'],
+          env: { PAT: 'token {{GITHUB_PAT}}', TEAM: 'docs' },
+          customUserVars,
+        } as unknown as t.MCPOptions,
+      });
+
+      expect(http).toMatchObject({
+        url: 'https://my-mcp.server.com/mcp?pat=',
+        headers: { 'X-Team': 'docs' },
+        oauth_headers: {},
+      });
+      expect((http as t.StreamableHTTPOptions).headers).not.toHaveProperty('Authorization');
+      expect(stdio).toMatchObject({ args: ['--pat='] });
+      expect((stdio as t.StdioOptions).env).toEqual({ TEAM: 'docs' });
+    });
+
+    it.each([
+      ['a saved value', { OWN: 'own-token' }, { authorization: 'Bearer own-token' }],
+      ['no value', undefined, { Authorization: 'Bearer shared' }],
+      ['a blank value', { OWN: ' ' }, { Authorization: 'Bearer shared' }],
+    ])('sends one credential next to an admin key: %s', (_label, saved, headers) => {
       const options = {
         type: 'streamable-http',
-        url: 'https://my-mcp.server.com/mcp?pat={{GITHUB_PAT}}',
-        headers: { 'X-Combined': 'user={{LIBRECHAT_USER_EMAIL}};pat={{GITHUB_PAT}}' },
-        customUserVars: {
-          GITHUB_PAT: { title: 'GitHub Token', description: 'own account', optional: true },
-        },
+        url: 'https://my-mcp.server.com/mcp',
+        apiKey: { source: 'admin', authorization_type: 'bearer', key: 'shared' },
+        headers: { authorization: 'Bearer {{OWN}}' },
+        customUserVars: { OWN: { title: 'Own token', description: '', optional: true } },
       } as unknown as t.MCPOptions;
 
-      const result = processMCPEnv({ options, user: mockUser });
+      const result = processMCPEnv({ options, user: mockUser, customUserVars: saved });
 
-      expect((result as t.StreamableHTTPOptions).url).toBe('https://my-mcp.server.com/mcp?pat=');
-      expect((result as t.StreamableHTTPOptions).headers?.['X-Combined']).toBe(
-        'user=test@example.com;pat=',
-      );
+      expect((result as t.StreamableHTTPOptions).headers).toEqual(headers);
     });
 
     it('leaves a required var untouched, so its absence stays visible', () => {

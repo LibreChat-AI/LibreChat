@@ -94,6 +94,23 @@ describe('getMCPConnectFailureReason', () => {
     expect(reason(error)).toBe('credentials_rejected');
   });
 
+  it('blames optional values only when the user saved one', () => {
+    const optional = {
+      ...serverConfig,
+      customUserVars: { SAVED_KEY: { title: 'Key', description: '', optional: true } },
+    } as ParsedServerConfig;
+    const optionalReason = (customUserVars?: Record<string, string>) =>
+      getMCPConnectFailureReason({
+        error: refused,
+        oauthRequired: false,
+        serverConfig: optional,
+        customUserVars,
+      });
+
+    expect(optionalReason()).not.toBe('credentials_rejected');
+    expect(optionalReason({ SAVED_KEY: 'mine' })).toBe('credentials_rejected');
+  });
+
   it.each([
     ['a server that is down', new Error('connect ECONNREFUSED')],
     ['a timeout', new Error('Connection timeout after 30000ms')],

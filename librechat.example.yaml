@@ -1135,6 +1135,29 @@ actions:
 #       # Persisted agent that owns the executing tool, including a subagent's own tools.
 #       # Empty for plain chat or an ephemeral agent. Available on operator-defined servers.
 #       X-Agent-Id: "{{LIBRECHAT_AGENT_ID}}"
+#   shared-account:
+#     type: streamable-http
+#     url: https://mcp.example.com/mcp
+#     # Sent for everyone who saved no token of their own.
+#     apiKey:
+#       source: admin
+#       authorization_type: bearer
+#       key: "${SHARED_MCP_TOKEN}"
+#     headers:
+#       # A saved token replaces the shared key, because both use the same header.
+#       Authorization: "Bearer {{OWN_TOKEN}}"
+#     # Values each user fills in for themselves. A variable is required by default: the server's
+#     # tools stay hidden until it is set.
+#     customUserVars:
+#       OWN_TOKEN:
+#         title: "Your own token"
+#         description: "Used instead of the shared account."
+#         # Keeps the tools available while the variable is unset (default: false). Then a header,
+#         # `oauth_headers` or `env` entry that uses it is left out, and in `args` or the URL's path
+#         # and query it becomes empty. No effect on a variable used in the URL's host or in `oauth`:
+#         # it stays required, and a warning at startup says so. In `requestHeaders` an unset
+#         # variable does not fall back to `headers` or `apiKey`, so put it in `headers`.
+#         optional: true
 #   puppeteer:
 #     type: stdio
 #     command: npx

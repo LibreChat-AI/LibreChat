@@ -463,11 +463,9 @@ const BaseOptionsSchema = z.object({
          */
         sensitive: z.boolean().optional(),
         /**
-         * When true the variable is an override rather than a requirement: the server keeps
-         * exposing its tools while it is unset, using whatever default the deployment
-         * configured. Use it for "shared admin credential by default, user may substitute
-         * their own"; leave it off for values without which the server cannot work at all,
-         * so its tools stay hidden until they are supplied.
+         * When true the server keeps its tools while the variable is unset, for example to
+         * let a user replace a shared credential with their own. Defaults to required. Has no
+         * effect on a variable used in the URL's host or in `oauth`.
          */
         optional: z.boolean().optional(),
       }),

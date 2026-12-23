@@ -16,6 +16,7 @@ import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/d
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
+import { warnOnIneffectiveOptional } from '~/mcp/optional';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
 import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
@@ -96,6 +97,7 @@ export class MCPServerInspector {
 
   private async inspectServer(): Promise<void> {
     this.warnOnUnrestrictedRuntimeUrl();
+    warnOnIneffectiveOptional(this.serverName, this.config);
     await this.detectOAuth();
 
     /** Startup inspection is catalog work with no chat request, so the chat-only

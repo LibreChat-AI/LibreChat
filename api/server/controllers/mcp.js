@@ -11,6 +11,7 @@ const { logger, getTenantId, SystemCapabilities } = require('@librechat/data-sch
 const {
   checkAccess,
   isUserSourced,
+  getUserVarSetup,
   createAuthIdentityContext,
   MCPConnection,
   MCPCatalogCapacityError,
@@ -236,20 +237,11 @@ const getMCPTools = async (req, res) => {
         };
 
         // Set authentication config once for the server
-        if (serverConfig?.customUserVars) {
-          const customVars = Object.entries(serverConfig.customUserVars);
-          if (customVars.length > 0) {
-            server.authConfig = customVars.map(([key, value]) => ({
-              authField: key,
-              label: value.title || key,
-              description: value.description || '',
-              sensitive: value.sensitive,
-              optional: value.optional,
-            }));
-            /* Optional vars override a default the deployment provides, so a server that declares
-             * only those is already usable - marking it unauthenticated would show it as needing
-             * setup when nothing is missing. */
-            server.authenticated = !customVars.some(([, value]) => value?.optional !== true);
+        const setup = getUserVarSetup(serverConfig);
+        if (setup) {
+          server.authConfig = setup.authConfig;
+          if (setup.required) {
+            server.authenticated = false;
           }
         }
 

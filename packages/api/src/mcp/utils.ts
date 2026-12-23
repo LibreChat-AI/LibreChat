@@ -28,6 +28,7 @@ import {
   removeShadowedOpenIDAuthorization,
 } from '~/mcp/openid';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
+import { describeUserVars, getOptionalUserVars, isUserVarSet } from './optional';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
 import { hasUserCredentialPlaceholder } from '~/utils/oidc';
 import { isEnabled } from '~/utils/common';
@@ -261,7 +262,7 @@ type UserScopedConnectionConfig = Pick<
   obo?: { scopes?: string } | null;
   customUserVars?: Record<
     string,
-    { description?: string; title?: string; sensitive?: boolean } | undefined
+    { description?: string; title?: string; sensitive?: boolean; optional?: boolean } | undefined
   >;
   env?: Record<string, string | undefined>;
   headers?: Record<string, string | undefined>;
@@ -328,8 +329,8 @@ export function requiresOAuthMachinery(config: ParsedServerConfig): boolean {
   return isOAuthServer(config) || config.obo != null;
 }
 
-/** Required chat credentials, retaining explicit variables and any still-used generated key. */
-function requiredCustomUserVars(config: UserScopedConnectionConfig): string[] {
+/** Variables a chat uses: every explicit one, optional or not, and any still-used generated key. */
+function activeCustomUserVars(config: UserScopedConnectionConfig): string[] {
   const keys = Object.keys(config.customUserVars ?? {});
   if (
     config.apiKey?.source !== 'user' ||
@@ -349,7 +350,7 @@ function requiredCustomUserVars(config: UserScopedConnectionConfig): string[] {
 
 /** Checks the effective chat requirements, without weakening catalog-only credentials. */
 export function hasCustomUserVars(config: UserScopedConnectionConfig): boolean {
-  return requiredCustomUserVars(config).length > 0;
+  return activeCustomUserVars(config).length > 0;
 }
 
 function hasRuntimeContextPlaceholder(value: PlaceholderValue): boolean {
@@ -450,9 +451,13 @@ export function hasRuntimeContextPlaceholders(config: UserScopedConnectionConfig
 /**
  * Whether the values a user saved are the only credentials LibreChat knows a connection to carry.
  * A server that may sign the user in, or that also takes the operator's key or a token of the
- * user's own session, can refuse for that instead.
+ * user's own session, can refuse for that instead. So can one whose variables are all optional
+ * while the user saved none.
  */
-export function connectsWithSavedValues(config: ParsedServerConfig): boolean {
+export function connectsWithSavedValues(
+  config: ParsedServerConfig,
+  saved?: Record<string, string> | null,
+): boolean {
   if (config.requiresOAuth !== false || config.obo != null || config.apiKey?.source === 'admin') {
     return false;
   }
@@ -461,7 +466,13 @@ export function connectsWithSavedValues(config: ParsedServerConfig): boolean {
     placeholderBearingFields(config).some((value) =>
       hasPlaceholder(value, SESSION_TOKEN_PLACEHOLDER_PATTERN),
     );
-  return !carriesSession && hasCustomUserVars(config);
+  if (carriesSession) {
+    return false;
+  }
+  const optional = getOptionalUserVars(config);
+  return activeCustomUserVars(config).some(
+    (name) => !optional.includes(name) || isUserVarSet(saved?.[name]),
+  );
 }
 
 export function hasRuntimeUrlPlaceholders(config: UserScopedConnectionConfig): boolean {
@@ -535,7 +546,7 @@ export function applyRequestHeaders<T extends MCPOptions>(config: T): T {
     merged.apiKey = { ...carrier.apiKey, key: undefined };
   }
   if (carrier.customUserVars) {
-    const required = new Set(requiredCustomUserVars({ ...carrier, requestHeaders }));
+    const required = new Set(activeCustomUserVars({ ...carrier, requestHeaders }));
     merged.customUserVars = Object.fromEntries(
       Object.entries(carrier.customUserVars).filter(([key]) => required.has(key)),
     );
@@ -784,17 +795,15 @@ export function canBackfillSharedServerInstructions(config: UserScopedConnection
 }
 
 /**
- * Returns the names of *required* `customUserVars` declared on the server config for which
- * the user has not supplied a non-blank value (unset, empty, or whitespace-only values
- * count as missing, since they still fail auth). An empty array means every required
- * variable is satisfied (or the server declares none).
+ * Returns the names of the required `customUserVars` declared on the server config for which
+ * the user has not supplied a non-blank value (unset, empty, or whitespace-only
+ * values count as missing, since they still fail auth). An empty array means
+ * every required variable is satisfied (or the server declares none).
  *
- * Used to gate tool exposure: a server that requires user-provided credentials should not
- * surface its tools to the model until those values are set, otherwise every tool call
- * fails authentication. See issue #10969.
- *
- * Variables marked `optional` are excluded: they override a default the deployment already
- * provides, so leaving one unset must not take the server's tools away.
+ * Used to gate tool exposure: a server that requires user-provided credentials
+ * should not surface its tools to the model until those values are set,
+ * otherwise every tool call fails authentication. See issue #10969. A variable
+ * that may stay unset (`getOptionalUserVars`) never takes the tools away.
  */
 export function getMissingCustomUserVars(
   config: UserScopedConnectionConfig,
@@ -803,14 +812,10 @@ export function getMissingCustomUserVars(
   if (!hasCustomUserVars(config)) {
     return [];
   }
-  const declared = config.customUserVars ?? {};
-  return requiredCustomUserVars(config).filter((key) => {
-    if (declared[key]?.optional === true) {
-      return false;
-    }
-    const value = providedVars?.[key];
-    return value == null || (typeof value === 'string' && value.trim() === '');
-  });
+  const optional = getOptionalUserVars(config);
+  return activeCustomUserVars(config).filter(
+    (key) => !optional.includes(key) && !isUserVarSet(providedVars?.[key]),
+  );
 }
 
 /**
@@ -874,7 +879,7 @@ export function redactServerSecrets(
     source: config.source,
     consumeOnly: config.consumeOnly,
     inspectionFailed: config.inspectionFailed,
-    customUserVars: config.customUserVars,
+    customUserVars: describeUserVars(config),
     serverInstructions: config.serverInstructions,
     /** Safe derived metadata: it exposes no placeholder-bearing value, but lets
      *  clients attach tools that can only be discovered during a chat turn. */

@@ -31,6 +31,7 @@ import {
   waitUntilDeadline,
 } from '~/mcp/utils';
 import { usesDirectOpenIDBearerRecovery } from '~/mcp/openid';
+import { getUserVarSetup } from '~/mcp/optional';
 
 describe('normalizeServerName', () => {
   it('should not modify server names that already match the pattern', () => {
@@ -1458,6 +1459,25 @@ describe('getMissingCustomUserVars', () => {
       };
       expect(hasCustomUserVars(config)).toBe(true);
       expect(getMissingCustomUserVars(config, undefined)).toEqual([]);
+    });
+
+    it.each([
+      ['the host', { url: 'https://{{REGION}}.example.com/mcp' }, true],
+      ['the whole address', { url: '{{REGION}}/mcp' }, true],
+      ['an address from the environment', { url: '${MCP_REGION_URL}/mcp' }, true],
+      ['an OAuth field', { url: 'https://a.example', oauth: { scope: 'r:{{REGION}}' } }, true],
+      ['the path', { url: 'https://a.example/{{REGION}}/mcp' }, false],
+      ['the query', { url: 'https://a.example?r={{REGION}}' }, false],
+    ])('decides by where the variable is used: %s', (_label, fields, required) => {
+      process.env.MCP_REGION_URL = 'https://{{REGION}}.example.com';
+      const config = {
+        ...fields,
+        customUserVars: { REGION: { title: 'Region', description: '', optional: true } },
+      };
+
+      expect(getMissingCustomUserVars(config, {})).toEqual(required ? ['REGION'] : []);
+      expect(getUserVarSetup(config)?.required).toBe(required);
+      delete process.env.MCP_REGION_URL;
     });
 
     it('still gates when optional is explicitly false', () => {
