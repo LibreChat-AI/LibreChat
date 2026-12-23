@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { FileContext } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { TFile } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ResponderFile, ServeFile } from './serve';
 import { isGeneratedFileContext } from './upload/routing';
@@ -9,7 +9,9 @@ import { isActiveExpirationDate } from './retention';
 import { getBasePath } from '~/utils/path';
 
 type StoredFile = ResponderFile &
-  Pick<IMongoFile, 'user' | 'context' | 'metadata' | 'expiresAt' | 'expiredAt'>;
+  Pick<TFile, 'context' | 'metadata' | 'expiresAt' | 'expiredAt'> & {
+    user?: { toString(): string } | null;
+  };
 
 /** A request that passed remote agent authentication and then the shared file access check. */
 type AuthorizedRequest = Request & {
