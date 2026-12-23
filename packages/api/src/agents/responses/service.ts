@@ -1083,6 +1083,19 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   };
 
   /**
+   * End the calls that a run left without a result when it ended early. The response leaves them
+   * out, so a caller that was told of one has to hear that it is over. Their arguments may be cut
+   * off and are never announced as done.
+   */
+  const closeUnfinishedCalls = (): void => {
+    for (const [callId, { status }] of config.tracker.functionCalls) {
+      if (status !== 'in_progress') continue;
+      state.completedToolCalls.add(callId);
+      emitFunctionCallItemDone(config, callId, 'incomplete');
+    }
+  };
+
+  /**
    * Close any open content streams
    */
   const closeOpenStreams = (status?: ItemStatus): void => {
@@ -1338,6 +1351,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     for (const [callId, output] of pendingClientToolDeferrals ?? []) {
       deliverClientToolDeferral(callId, output);
     }
+    if (openItems === 'incomplete') closeUnfinishedCalls();
     // A later step can announce a sibling before its arguments or deferral
     // are settled. Only terminate handoffs after the run has completed.
     closeOpenClientToolCalls();

@@ -582,14 +582,18 @@ export function emitFunctionCallArgumentsDone(config: StreamHandlerConfig, callI
 /**
  * Emit response.output_item.done for a function call
  */
-export function emitFunctionCallItemDone(config: StreamHandlerConfig, callId: string): void {
+export function emitFunctionCallItemDone(
+  config: StreamHandlerConfig,
+  callId: string,
+  status: ItemStatus = 'completed',
+): void {
   const { res, tracker } = config;
   const item = tracker.functionCalls.get(callId);
   if (!item) {
     return;
   }
 
-  item.status = 'completed';
+  item.status = status;
   const outputIndex = tracker.items.indexOf(item);
 
   writeEvent(res, {

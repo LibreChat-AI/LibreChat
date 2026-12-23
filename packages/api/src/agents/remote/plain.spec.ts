@@ -960,9 +960,16 @@ describe('a run that ends early', () => {
   const respond = async (payload: object) => {
     const { body, text } = await read('/responses', { input: 'Run it', ...payload });
     await settled;
-    if (!('stream' in payload) || !payload.stream) return { body, types: [] };
+    if (!('stream' in payload) || !payload.stream) return { body, types: [], items: [] };
     const events = frames(text);
-    return { body: events[events.length - 1].response, types: events.map(({ type }) => type) };
+    return {
+      body: events[events.length - 1].response,
+      types: events.map(({ type }) => type),
+      /** The items a caller was told of, each with what it heard about it last. */
+      items: events
+        .filter(({ type }) => type === 'response.output_item.added')
+        .map(({ item }) => events.filter((event) => event.item?.id === item.id).pop()),
+    };
   };
   const complete = async (payload: object) => {
     const { body, text } = await read('/chat', {
@@ -1024,6 +1031,7 @@ describe('a run that ends early', () => {
         completed_at: null,
         incomplete_details: { reason: incomplete },
       });
+      expect(read.body.output).toEqual(body.output);
     });
   });
 
@@ -1046,7 +1054,13 @@ describe('a run that ends early', () => {
     it.each([false, true])(
       'keeps its work, and is charged once, on /responses (stream: %s)',
       async (stream) => {
-        const { body } = await respond({ model: 'agent_coder', store: true, stream });
+        const { body, items } = await respond({ model: 'agent_coder', store: true, stream });
+        for (const { type, item } of items) {
+          expect(type).toBe('response.output_item.done');
+          const kept = body.output.some(({ id }: { id: string }) => id === item.id);
+          expect(item.status).toBe(kept ? 'completed' : 'incomplete');
+        }
+        expect(items.length > body.output.length).toBe(stream);
         expect(body).toMatchObject({
           status: 'incomplete',
           incomplete_details: { reason: 'max_tool_calls' },

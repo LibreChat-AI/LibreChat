@@ -22,6 +22,8 @@ export interface StoredResponseOutputLayout {
   textParts?: number;
   citations?: CitationReceipt[];
   pendingClientTool?: boolean;
+  /** Set on the item that an answer was cut off in. Every other item is complete. */
+  status?: 'incomplete';
 }
 
 export function pendingResponseCalls(response: Response): Set<string> {

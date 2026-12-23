@@ -195,6 +195,21 @@
         },
         {
           "data": {
+            "item": {
+              "arguments": "{\"value\":\"two\"}",
+              "call_id": "call_golden_102_1",
+              "id": "<item:3>",
+              "name": "echo_mcp_plain",
+              "status": "incomplete",
+              "type": "function_call"
+            },
+            "output_index": 2,
+            "type": "response.output_item.done"
+          },
+          "event": "response.output_item.done"
+        },
+        {
+          "data": {
             "response": {
               "accounting": {
                 "calls": [

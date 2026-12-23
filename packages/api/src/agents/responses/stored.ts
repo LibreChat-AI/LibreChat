@@ -117,6 +117,7 @@ const receiptSchema = z.object({
         callId: z.string().optional(),
         textParts: count.optional(),
         citations: z.unknown().optional(),
+        status: z.literal('incomplete').optional().catch(undefined),
       }),
     )
     .optional(),
@@ -289,12 +290,13 @@ function restoreOutputIdentity(
   const output: OutputItem[] = [];
   let textIndex = 0;
   for (const entry of layout) {
+    const status = entry.status ?? 'completed';
     if (entry.type === 'reasoning') {
       if (entry.encryptedContent?.startsWith('lc_reason_1.') && !entry.privateReasoning)
         output.push({
           type: 'reasoning',
           id: entry.id,
-          status: 'completed',
+          status,
           summary: [],
           encrypted_content: entry.encryptedContent,
         });
@@ -312,14 +314,14 @@ function restoreOutputIdentity(
           type: 'message',
           id: entry.id,
           role: 'assistant',
-          status: 'completed',
+          status,
           content,
         });
       continue;
     }
     const item = tools.get(`${entry.type}:${entry.callId}`);
     if (item) {
-      output.push({ ...item, id: entry.id });
+      output.push({ ...item, id: entry.id, status });
       consumed.add(item.id);
       tools.delete(`${entry.type}:${entry.callId}`);
     }

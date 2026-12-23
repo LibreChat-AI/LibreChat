@@ -313,14 +313,18 @@ export function projectStoredResponseMessage(
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
         outputLayout: response.output
           .flatMap((item): StoredResponseOutputLayout[] => {
-            if (item.type === 'reasoning')
-              return item.encrypted_content?.startsWith('lc_reason_1.')
-                ? [{ type: 'reasoning', id: item.id, encryptedContent: item.encrypted_content }]
+            const cut = item.status === 'incomplete' && { status: item.status };
+            if (item.type === 'reasoning') {
+              const { id, encrypted_content: encryptedContent } = item;
+              return encryptedContent?.startsWith('lc_reason_1.')
+                ? [{ type: 'reasoning', id, encryptedContent, ...cut }]
                 : [];
+            }
             return [
               {
                 id: item.id,
                 type: item.type,
+                ...cut,
                 ...(item.type === 'message'
                   ? describeTextParts(item.content)
                   : {
