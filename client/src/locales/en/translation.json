@@ -1546,6 +1546,8 @@
   "com_files_load_error": "Your files could not be loaded.",
   "com_files_filters": "Filters",
   "com_files_empty_library": "You have no files yet.",
+  "com_files_indexed": "Indexed",
+  "com_files_not_indexed": "Not indexed",
   "com_files_largest_first": "Largest first",
   "com_files_smallest_first": "Smallest first",
   "com_files_action_for": "{{action}}: {{name}}",
