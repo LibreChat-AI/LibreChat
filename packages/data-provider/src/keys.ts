@@ -315,6 +315,7 @@ export enum MutationKeys {
   refreshToken = 'refreshToken',
   avatarUpload = 'avatarUpload',
   speechToText = 'speechToText',
+  realtimeTranscription = 'realtimeTranscription',
   textToSpeech = 'textToSpeech',
   agentAvatarUpload = 'agentAvatarUpload',
   updateAction = 'updateAction',

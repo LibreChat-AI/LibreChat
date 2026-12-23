@@ -97,6 +97,7 @@ describe('Bar tool chip order', () => {
     transcribing: false,
     elapsed: 0,
     unavailable: null,
+    connection: null,
     startDisabled: false,
     start: jest.fn(),
     stopToComposer: jest.fn(),

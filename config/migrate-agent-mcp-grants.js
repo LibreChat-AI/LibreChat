@@ -10,10 +10,12 @@ const { migrateAgentMCPGrants } = require('@librechat/data-schemas');
     const batchSize = arg ? Number(arg.slice('--batch-size='.length)) : undefined;
     const connect = require('./connect');
     await connect();
-    console.log(await migrateAgentMCPGrants(mongoose.connection, {
-      dryRun: process.argv.includes('--dry-run'),
-      batchSize,
-    }));
+    console.log(
+      await migrateAgentMCPGrants(mongoose.connection, {
+        dryRun: process.argv.includes('--dry-run'),
+        batchSize,
+      }),
+    );
   } catch (error) {
     console.error('Agent MCP grant migration failed:', error);
     process.exitCode = 1;

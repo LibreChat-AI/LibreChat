@@ -8,18 +8,25 @@ import store from '~/store';
 
 interface EngineSTTDropdownProps {
   external: boolean;
+  /** Whether the admin configured live transcription (`speech.stt.openai.realtime`). */
+  realtime?: boolean;
 }
 
-const EngineSTTDropdown: React.FC<EngineSTTDropdownProps> = ({ external }) => {
+const EngineSTTDropdown: React.FC<EngineSTTDropdownProps> = ({ external, realtime = false }) => {
   const localize = useLocalize();
   const [engineSTT, setEngineSTT] = useRecoilState<string>(store.engineSTT);
   const speechToText = useRecoilValue(store.speechToText);
 
   const blocked = useBrowserSTTBlock() != null;
-  const browser = { value: 'browser', label: localize('com_nav_browser'), disabled: blocked };
-  const endpointOptions = external
-    ? [browser, { value: 'external', label: localize('com_nav_external') }]
-    : [browser];
+  const endpointOptions: { value: string; label: string; disabled?: boolean }[] = [
+    { value: 'browser', label: localize('com_nav_browser'), disabled: blocked },
+  ];
+  if (external) {
+    endpointOptions.push({ value: 'external', label: localize('com_nav_external') });
+  }
+  if (external && realtime) {
+    endpointOptions.push({ value: 'realtime', label: localize('com_nav_live') });
+  }
 
   const handleSelect = (value: string) => {
     setEngineSTT(value);

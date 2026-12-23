@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useSpeechToTextMutation } from '~/data-provider';
+import { monitorSilence } from './silence';
 import useLocalize from '../useLocalize';
 import { logger } from '~/utils';
 import store from '~/store';
@@ -45,8 +46,8 @@ const useSpeechToTextExternal = (
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const audioStream = useRef<MediaStream | null>(null);
-  const animationFrameIdRef = useRef<number | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
+  /** Ends the Auto Transcribe silence monitor; set only while one is running. */
+  const stopSilenceRef = useRef<(() => void) | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 
   const audioChunksRef = useRef<Blob[]>([]);
@@ -107,16 +108,8 @@ const useSpeechToTextExternal = (
     audioStream.current?.getTracks().forEach((track) => track.stop());
     audioStream.current = null;
 
-    if (animationFrameIdRef.current !== null) {
-      window.cancelAnimationFrame(animationFrameIdRef.current);
-      animationFrameIdRef.current = null;
-    }
-
-    const context = audioContextRef.current;
-    audioContextRef.current = null;
-    if (context != null && context.state !== 'closed') {
-      void context.close().catch(() => undefined);
-    }
+    stopSilenceRef.current?.();
+    stopSilenceRef.current = null;
   }, []);
 
   const getMicrophonePermission = async () => {
@@ -197,43 +190,6 @@ const useSpeechToTextExternal = (
     }
   };
 
-  const monitorSilence = (stream: MediaStream, stopRecording: () => void) => {
-    /* Held so it can be closed again: without this the ref below is never
-       assigned, its guard is always true, and every take leaves another audio
-       context open until the browser refuses to grant one. */
-    const audioContext = new AudioContext();
-    audioContextRef.current = audioContext;
-    const audioStreamSource = audioContext.createMediaStreamSource(stream);
-    const analyser = audioContext.createAnalyser();
-    analyser.minDecibels = minDecibels;
-    audioStreamSource.connect(analyser);
-
-    const bufferLength = analyser.frequencyBinCount;
-    const domainData = new Uint8Array(bufferLength);
-    let lastSoundTime = Date.now();
-
-    const detectSound = () => {
-      analyser.getByteFrequencyData(domainData);
-      const isSoundDetected = domainData.some((value) => value > 0);
-
-      if (isSoundDetected) {
-        lastSoundTime = Date.now();
-      }
-
-      const timeSinceLastSound = Date.now() - lastSoundTime;
-      const isOverSilenceThreshold = timeSinceLastSound > 3000;
-
-      if (isOverSilenceThreshold) {
-        stopRecording();
-        return;
-      }
-
-      animationFrameIdRef.current = window.requestAnimationFrame(detectSound);
-    };
-
-    animationFrameIdRef.current = window.requestAnimationFrame(detectSound);
-  };
-
   const startRecording = async (takeId?: number) => {
     recordingTakeIdRef.current = takeId;
     if (isRequestBeingMade) {
@@ -292,8 +248,11 @@ const useSpeechToTextExternal = (
         });
         recorder.addEventListener('stop', () => handleStop(recorder));
         recorder.start(100);
-        if (!audioContextRef.current && autoTranscribeAudio && speechToText) {
-          monitorSilence(audioStream.current, stopRecording);
+        if (!stopSilenceRef.current && autoTranscribeAudio && speechToText) {
+          stopSilenceRef.current = monitorSilence(audioStream.current, {
+            minDecibels,
+            onSilence: stopRecording,
+          });
         }
         setIsListening(true);
       } catch (error) {
