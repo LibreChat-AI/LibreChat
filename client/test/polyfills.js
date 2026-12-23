@@ -19,3 +19,16 @@ if (typeof globalThis.Request === 'undefined') {
     }
   };
 }
+
+/* jsdom has no layout, so it lacks these; Ariakit calls them when a popup opens. */
+if (typeof window !== 'undefined') {
+  window.Element.prototype.scrollIntoView ??= () => undefined;
+  window.CSS ??= {};
+  window.CSS.supports ??= () => false;
+  const isShown = (element) =>
+    element == null ||
+    (window.getComputedStyle(element).display !== 'none' && isShown(element.parentElement));
+  window.Element.prototype.checkVisibility ??= function () {
+    return this.isConnected && isShown(this);
+  };
+}

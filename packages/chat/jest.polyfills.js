@@ -29,4 +29,14 @@ if (typeof window !== 'undefined') {
     removeEventListener() {},
     dispatchEvent: () => false,
   });
+  /* Ariakit calls these when a popup opens. */
+  window.Element.prototype.scrollIntoView ??= () => undefined;
+  window.CSS ??= {};
+  window.CSS.supports ??= () => false;
+  const isShown = (element) =>
+    element == null ||
+    (window.getComputedStyle(element).display !== 'none' && isShown(element.parentElement));
+  window.Element.prototype.checkVisibility ??= function () {
+    return this.isConnected && isShown(this);
+  };
 }

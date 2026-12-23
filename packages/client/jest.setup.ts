@@ -46,6 +46,17 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 });
 
+/* jsdom has no layout, so it lacks these; Ariakit calls them when a popup opens. */
+Element.prototype.scrollIntoView ??= () => undefined;
+window.CSS ??= {} as typeof CSS;
+window.CSS.supports ??= () => false;
+const isShown = (element: Element | null): boolean =>
+  element == null ||
+  (getComputedStyle(element).display !== 'none' && isShown(element.parentElement));
+Element.prototype.checkVisibility ??= function (this: Element) {
+  return this.isConnected && isShown(this);
+};
+
 // Mock ResizeObserver
 class MockResizeObserver {
   callback: ResizeObserverCallback;
