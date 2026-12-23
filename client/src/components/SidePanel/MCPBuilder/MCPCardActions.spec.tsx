@@ -4,6 +4,10 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import type { MCPServerStatus } from 'librechat-data-provider';
 import MCPCardActions from './MCPCardActions';
 
+jest.mock('~/hooks/MCP/useMCPIconMap', () => ({
+  useMCPTitleMap: () => new Map(),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));

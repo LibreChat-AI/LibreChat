@@ -7,7 +7,8 @@ import CustomUserVarsSection from '../CustomUserVarsSection';
 
 const mockRevoke = jest.fn();
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<string, string>) =>
+    key === 'com_ui_mcp_revoke_title' ? `${key}:${values?.[0]}` : key,
   useMCPServerManager: () => ({
     getOAuthUrl: () => undefined,
     isCancellable: () => false,
@@ -19,6 +20,9 @@ jest.mock('~/hooks', () => ({
   }),
 }));
 jest.mock('~/hooks/MCP/useMCPRefresh', () => ({ useMCPRefresh: jest.fn() }));
+jest.mock('~/hooks/MCP/useMCPIconMap', () => ({
+  useMCPTitleMap: () => new Map([['server', 'Team Calendar']]),
+}));
 jest.mock('~/data-provider/Tools/queries', () => ({
   useMCPAuthValuesQuery: () => ({ data: { authValueFlags: {} } }),
 }));
@@ -73,6 +77,7 @@ it.each(Object.entries(surfaces))(
     if (input) fireEvent.change(input, { target: { value: 'unsaved' } });
     fireEvent.click(trigger);
     const dialog = screen.getByRole('alertdialog');
+    within(dialog).getByText('com_ui_mcp_revoke_title:Team Calendar');
     const oauth = name === 'initialization' || name === 'card';
     within(dialog).getByText(oauth ? 'com_ui_mcp_revoke_oauth' : 'com_ui_mcp_revoke_credentials');
     expect(mockRevoke).not.toHaveBeenCalled();

@@ -11,6 +11,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@librechat/client';
+import { useMCPTitleMap } from '~/hooks/MCP/useMCPIconMap';
 import { useLocalize } from '~/hooks';
 
 export default function Revoke({
@@ -31,6 +32,7 @@ export default function Revoke({
   triggerRef?: React.RefObject<HTMLButtonElement>;
 }) {
   const localize = useLocalize();
+  const title = useMCPTitleMap().get(serverName) ?? serverName;
   return (
     <AlertDialog key={serverName} open={open} onOpenChange={onOpenChange}>
       {children && <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>}
@@ -44,9 +46,7 @@ export default function Revoke({
         }}
       >
         <AlertDialogHeader>
-          <AlertDialogTitle>
-            {localize('com_ui_mcp_revoke_title', { 0: serverName })}
-          </AlertDialogTitle>
+          <AlertDialogTitle>{localize('com_ui_mcp_revoke_title', { 0: title })}</AlertDialogTitle>
           <AlertDialogDescription>
             {localize(
               kind === 'oauth' ? 'com_ui_mcp_revoke_oauth' : 'com_ui_mcp_revoke_credentials',

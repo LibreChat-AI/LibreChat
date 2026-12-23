@@ -161,13 +161,13 @@ test.describe('MCP OAuth readiness', () => {
     await expectSelected(page, 'false');
     await expect(card.getByRole('button', { name: 'Cancel' })).toBeVisible();
     await expect(
-      page.getByText(`MCP server '${SERVER_NAME}' authenticated successfully`),
+      page.getByText(`MCP server '${SERVER_TITLE}' authenticated successfully`),
     ).toHaveCount(0);
 
     releaseReadiness();
 
     await expect(
-      page.getByText(`MCP server '${SERVER_NAME}' authenticated successfully`).first(),
+      page.getByText(`MCP server '${SERVER_TITLE}' authenticated successfully`).first(),
     ).toBeVisible();
     await expectSelected(page, 'true');
     expect(reinitializeCalls).toBe(2);
@@ -223,7 +223,7 @@ test.describe('MCP OAuth readiness', () => {
     const card = serverCard(page);
     await (await connectItem(card)).click();
 
-    await expect(page.getByText(`OAuth login timed out for ${SERVER_NAME}`).first()).toBeVisible({
+    await expect(page.getByText(`OAuth login timed out for ${SERVER_TITLE}`).first()).toBeVisible({
       timeout: 15000,
     });
     expect(flowStatusCalls).toBe(2);
@@ -296,9 +296,9 @@ test.describe('MCP OAuth readiness', () => {
     await (await connectItem(card)).click();
 
     await expect(
-      page.getByText(`MCP server '${SERVER_NAME}' authenticated successfully`).first(),
+      page.getByText(`MCP server '${SERVER_TITLE}' authenticated successfully`).first(),
     ).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText(`OAuth login timed out for ${SERVER_NAME}`)).toHaveCount(0);
+    await expect(page.getByText(`OAuth login timed out for ${SERVER_TITLE}`)).toHaveCount(0);
     await expectSelected(page, 'true');
     expect(flowStatusCalls).toBe(1);
     expect(reinitializeCalls).toBe(2);
@@ -356,7 +356,7 @@ test.describe('MCP OAuth readiness', () => {
     const card = serverCard(page);
     await (await connectItem(card)).click();
 
-    await expect(page.getByText(`OAuth login timed out for ${SERVER_NAME}`).first()).toBeVisible({
+    await expect(page.getByText(`OAuth login timed out for ${SERVER_TITLE}`).first()).toBeVisible({
       timeout: 15000,
     });
     expect(flowStatusCalls).toBe(1);
@@ -432,7 +432,7 @@ test.describe('MCP OAuth readiness', () => {
     });
     await expect(page.getByText('Failed to initialize MCP server')).toHaveCount(0);
     await expect(
-      page.getByText(`MCP server '${SERVER_NAME}' authenticated successfully`).first(),
+      page.getByText(`MCP server '${SERVER_TITLE}' authenticated successfully`).first(),
     ).toBeVisible({ timeout: 20000 });
     await expectSelected(page, 'true');
     expect(flowStatusCalls).toBeGreaterThanOrEqual(2);

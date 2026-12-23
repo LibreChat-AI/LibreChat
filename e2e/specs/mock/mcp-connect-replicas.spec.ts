@@ -50,7 +50,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     expect(await (await response).json()).toMatchObject({ success: true });
     await expect(card).toContainText(/\bConnected\b/);
     await expect(
-      page.getByText("MCP server 'e2e-status' initialized successfully", { exact: true }),
+      page.getByText("MCP server 'E2E Connection State' initialized successfully", { exact: true }),
     ).toBeVisible();
     evidence.push({ stage: 'connect-on-A', fixture: await state() });
     const agentName = uniqueAgentName('Replica MCP');

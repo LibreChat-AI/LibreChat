@@ -53,8 +53,11 @@ jest.mock('@librechat/client', () => ({
   useToastContext: () => ({ showToast: mockShowToast }),
 }));
 
+/** Set by a test that has to read what a message was interpolated with. */
+let mockEchoValues = false;
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<string, string>) =>
+    mockEchoValues && values ? `${key}:${values[0]}` : key,
   useAuthContext: () => ({ user: mockUser }),
   useHasAccess: () => true,
   useCatalogReady: () => true,
@@ -147,6 +150,53 @@ describe('useMCPServerManager initialization', () => {
       }
     },
   );
+
+  it('names a titled server by its title in toasts and by its key in requests', async () => {
+    mockReinitialize.mockReset();
+    mockShowToast.mockClear();
+    const original = mockServers;
+    mockServers = { 'test-server': { ...original['test-server'], title: 'Team Calendar' } };
+    mockEchoValues = true;
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <Provider>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </Provider>
+    );
+    const { result, unmount } = renderHook(() => useMCPServerManager(), { wrapper });
+    try {
+      mockReinitialize.mockResolvedValueOnce({
+        success: false,
+        serverName: 'test-server',
+        oauthRequired: false,
+        failureReason: 'credentials_rejected',
+      });
+      await act(async () => {
+        await result.current.initializeServer('test-server');
+      });
+      expect(mockShowToast).toHaveBeenLastCalledWith({
+        message: 'com_ui_mcp_credentials_rejected:Team Calendar',
+        status: 'error',
+      });
+
+      mockReinitialize.mockResolvedValueOnce({ success: true, serverName: 'test-server' });
+      await act(async () => {
+        await result.current.initializeServer('test-server');
+      });
+      expect(mockShowToast).toHaveBeenLastCalledWith({
+        message: 'com_ui_mcp_initialized_success:Team Calendar',
+        status: 'success',
+      });
+      expect(mockReinitialize).toHaveBeenLastCalledWith('test-server');
+    } finally {
+      mockServers = original;
+      mockEchoValues = false;
+      consoleError.mockRestore();
+      unmount();
+      queryClient.clear();
+    }
+  });
 
   it('keeps passive authorization observers opt-in for shared hook callers', () => {
     const queryClient = new QueryClient();
