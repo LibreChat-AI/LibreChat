@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { FileSources } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { Readable } from 'stream';
+import { disposeCodeApiUploadSource } from '../utils/code';
 import { buildShareFileEtag } from '../shared-links/http';
 import { resolveDownloadPath } from '../storage/path';
 
@@ -86,7 +87,7 @@ function send(stream: Readable, res: Response): Promise<void> {
     const onClose = () => {
       cleanup();
       if (!stream.destroyed) {
-        stream.destroy();
+        disposeCodeApiUploadSource(stream);
       }
       resolve();
     };

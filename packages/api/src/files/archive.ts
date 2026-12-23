@@ -17,6 +17,7 @@ import type { FileStorageDeletionObserver } from './dispatch';
 import { extractAzureBlobPath } from '~/storage/ownedBlobDelete';
 import { isEnabled, isUserProvided } from '~/utils/common';
 import { createSSRFSafeFetchOptions } from '~/auth/agent';
+import { disposeCodeApiUploadSource } from '~/utils/code';
 import { assertPathSegment } from '~/storage/validation';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { validateEndpointURL } from '~/auth/domain';
@@ -535,7 +536,7 @@ export function createArchiveDownloadHandler(deps: {
     try {
       stream = await deps.getStream(req, file);
       if (res.destroyed || res.writableEnded) {
-        stream?.destroy();
+        disposeCodeApiUploadSource(stream);
         return;
       }
       if (!stream) {
@@ -551,7 +552,7 @@ export function createArchiveDownloadHandler(deps: {
         deps.logger.error('[DOWNLOAD ROUTE] Archive stream failed:', getSafeErrorMetadata(error)),
       );
     } catch (error) {
-      stream?.destroy();
+      disposeCodeApiUploadSource(stream);
       if (res.destroyed || res.writableEnded) return;
       if (res.headersSent) {
         res.destroy();
