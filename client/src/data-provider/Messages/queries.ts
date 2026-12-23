@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
-import { useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
+import { isCancelledError, useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
 import type {
   Query,
   QueryClient,
@@ -198,6 +198,41 @@ const TRANSIENT_CLIENT_STATUSES = new Set([408, 429]);
 const prefetched = new Set<string>();
 
 /**
+ * React Query reverts to the snapshot before the first attempt, even if cancellation
+ * happens between attempts. Watch manual writes until the entire fetch settles.
+ */
+function preserveHistoryWrites(client: QueryClient, key: string[], signal: AbortSignal) {
+  const cache = client.getQueryCache();
+  const query = cache.find<t.TMessage[]>(key);
+  if (!query || query.state.fetchStatus === 'idle' || query.state.fetchFailureCount > 0) return;
+
+  let written: t.TMessage[] | undefined;
+  const unsubscribe = cache.subscribe((event) => {
+    if (event.query !== query || event.type !== 'updated') return;
+    const { action } = event;
+    if (action.type === 'success' && action.manual) {
+      written = query.state.data;
+      return;
+    }
+    if (action.type !== 'error' && action.type !== 'success') return;
+
+    unsubscribe();
+    signal.removeEventListener('abort', unsubscribe);
+    if (
+      written &&
+      action.type === 'error' &&
+      isCancelledError(action.error) &&
+      action.error.revert &&
+      cache.find(key) === query
+    ) {
+      client.setQueryData(key, written);
+    }
+  });
+  // Silent cancellation (including query removal) sends no error event.
+  signal.addEventListener('abort', unsubscribe, { once: true });
+}
+
+/**
  * The `[messages, id]` query function. The conversation view and the route-level prefetch share
  * it, so a prefetched payload goes through the same reply-fetch bookkeeping and stream guards as
  * a load the view starts itself.
@@ -223,20 +258,7 @@ export async function loadConversationMessages(
     id,
     findConvoInAllQueries(queryClient, id)?.lastResponseAt,
   );
-  /** Canceling restores the cache from before the request, so a turn written since is kept here. */
-  const cache = queryClient.getQueryCache();
-  const query = cache.find<t.TMessage[]>(queryKey);
-  let written: t.TMessage[] | undefined;
-  const unsubscribe = cache.subscribe((event) => {
-    if (
-      event.type === 'updated' &&
-      event.query === query &&
-      event.action.type === 'success' &&
-      event.action.manual === true
-    ) {
-      written = query?.state.data;
-    }
-  });
+  if (signal) preserveHistoryWrites(queryClient, queryKey, signal);
   let result: t.TMessage[];
   try {
     result = await fetchConversationMessages(id, signal);
@@ -244,9 +266,6 @@ export async function loadConversationMessages(
   } catch (error) {
     if (signal?.aborted) {
       completeMessagesReplyFetch(queryClient, id, request, false);
-      if (written != null && cache.find(queryKey) === query) {
-        queryClient.setQueryData<t.TMessage[]>(queryKey, written);
-      }
       throw error;
     }
     const currentMessages = queryClient.getQueryData<t.TMessage[]>(queryKey);
@@ -280,8 +299,6 @@ export async function loadConversationMessages(
 
     completeMessagesReplyFetch(queryClient, id, request, false);
     throw error;
-  } finally {
-    unsubscribe();
   }
 
   const currentMessages = queryClient.getQueryData<t.TMessage[]>(queryKey);

@@ -1428,6 +1428,51 @@ describe('leaving a conversation while its history loads', () => {
     client.clear();
   });
 
+  it.each([false, true])(
+    'keeps writes during backoff when leaving after retry starts: %s',
+    async (retryStarted) => {
+      jest.useFakeTimers();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: 1, retryDelay: 1000 } },
+      });
+      try {
+        client.setQueryData(queryKey, [row('old')]);
+        mockGet
+          .mockReset()
+          .mockRejectedValueOnce(new Error('unavailable'))
+          .mockImplementationOnce(
+            (_id, options) =>
+              new Promise((_resolve, reject) => {
+                options?.signal?.addEventListener('abort', () => reject(new Error('canceled')));
+              }),
+          );
+        const { unmount } = view(client);
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(0);
+        });
+        expect(client.getQueryState(queryKey)?.fetchFailureCount).toBe(1);
+        const sent = [row('old'), row('sent')];
+        act(() => {
+          client.setQueryData(queryKey, sent);
+        });
+        if (retryStarted) {
+          await act(async () => {
+            await jest.advanceTimersByTimeAsync(1000);
+          });
+        }
+        expect(mockGet).toHaveBeenCalledTimes(retryStarted ? 2 : 1);
+        unmount();
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(0);
+        });
+        expect(client.getQueryData(queryKey)).toEqual(sent);
+      } finally {
+        client.clear();
+        jest.useRealTimers();
+      }
+    },
+  );
+
   it('does not bring back a conversation removed before the reader left', async () => {
     const client = new QueryClient();
     client.setQueryData(queryKey, [row('old')]);
