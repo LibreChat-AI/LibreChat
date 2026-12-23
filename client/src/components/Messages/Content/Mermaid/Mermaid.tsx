@@ -1,9 +1,18 @@
-import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
-import { Button, Spinner } from '@librechat/client';
 import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
+import { Button, Spinner, ThemeContext } from '@librechat/client';
 import type { ProcessedMermaidSvg } from '~/utils/diagram/export';
 import { isStrictlyNewer } from '~/components/Chat/Messages/Content/Parts/claim';
 import ArtifactRow from '~/components/Chat/Messages/Content/Parts/ArtifactRow';
@@ -221,6 +230,9 @@ export const MermaidRenderer = memo(function MermaidRenderer({
   showHeader = true,
 }: MermaidRendererProps) {
   const localize = useLocalize();
+  /** A diagram is drawn for the appearance it is read in, and paper is white. */
+  const paper =
+    useContext(ThemeContext).resolvedMode === 'dark' ? 'print:invert print:hue-rotate-180' : '';
   const [showCode, setShowCode] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -417,7 +429,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
               <div
                 ref={panLayerRef}
                 className={cn(
-                  'absolute inset-0 flex items-center justify-center',
+                  'absolute inset-0 flex items-center justify-center print:transform-none!',
                   isPanning
                     ? 'transition-none'
                     : 'transition-transform duration-100 ease-out motion-reduce:transition-none',
@@ -429,7 +441,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
                 <img
                   src={blobUrl}
                   alt={localize('com_ui_mermaid_diagram')}
-                  className="opacity-70 select-none"
+                  className={cn('opacity-70 select-none', paper)}
                   style={diagramStyle}
                   draggable={false}
                 />
@@ -442,7 +454,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
                 onZoomOut={handleZoomOut}
                 onReset={handleResetZoom}
                 className={cn(
-                  'absolute inset-e-2 bottom-2 z-10 transition-opacity duration-200 motion-reduce:transition-none',
+                  'absolute inset-e-2 bottom-2 z-10 transition-opacity duration-200 motion-reduce:transition-none print:hidden',
                   NAV_CLEARANCE.edge,
                   showControls ? 'opacity-100' : 'pointer-events-none opacity-0',
                 )}
@@ -548,7 +560,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
       )}
       <div
         className={cn(
-          'border-border-light relative w-full overflow-hidden rounded-lg border transition-colors duration-200 motion-reduce:transition-none',
+          'border-border-light relative w-full overflow-hidden rounded-lg border transition-colors duration-200 motion-reduce:transition-none print:break-inside-avoid',
           fillContainer && 'h-full rounded-xl',
         )}
         {...hoverHandlers}
@@ -557,7 +569,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
         {showHeader && (
           <MermaidHeader
             className="border-border-light bg-surface-secondary border-b"
-            actionsClassName="transition-opacity duration-200 motion-reduce:transition-none"
+            actionsClassName="transition-opacity duration-200 motion-reduce:transition-none print:hidden"
             codeContent={children}
             showCode={showCode}
             showExpandButton={showExpandButton}
@@ -600,7 +612,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
           <div
             ref={panLayerRef}
             className={cn(
-              'absolute inset-0 flex items-center justify-center',
+              'absolute inset-0 flex items-center justify-center print:transform-none!',
               isPanning
                 ? 'transition-none'
                 : 'transition-transform duration-100 ease-out motion-reduce:transition-none',
@@ -612,7 +624,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
             <img
               src={blobUrl}
               alt={localize('com_ui_mermaid_diagram')}
-              className="select-none"
+              className={cn('select-none', paper)}
               style={diagramStyle}
               draggable={false}
             />
@@ -625,7 +637,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
             onZoomOut={handleZoomOut}
             onReset={handleResetZoom}
             className={cn(
-              'absolute inset-e-2 bottom-2 z-10 transition-opacity duration-200 motion-reduce:transition-none',
+              'absolute inset-e-2 bottom-2 z-10 transition-opacity duration-200 motion-reduce:transition-none print:hidden',
               NAV_CLEARANCE.edge,
               showControls ? 'opacity-100' : 'pointer-events-none opacity-0',
             )}
