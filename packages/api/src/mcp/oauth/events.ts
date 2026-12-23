@@ -379,7 +379,8 @@ export function createMCPInitializationOAuthPrompts(
   };
 }
 
-function createOAuthEventEmitter(transport: OAuthEventTransport) {
+/** Publishes events on the tool call's stream, or on the response when there is none. */
+export function createOAuthEventEmitter(transport: OAuthEventTransport) {
   return async (event: t.ServerSentEvent): Promise<void> => {
     if (transport.unattended) throw new OAuthPromptUnattendedError();
     try {
@@ -393,7 +394,7 @@ function createOAuthEventEmitter(transport: OAuthEventTransport) {
         durable: true,
       });
     } catch (error) {
-      warnSafely(transport.logger, '[MCP OAuth] Prompt publication unavailable', error);
+      warnSafely(transport.logger, '[MCP] Prompt publication unavailable', error);
       throw new OAuthPromptPublicationError();
     }
   };

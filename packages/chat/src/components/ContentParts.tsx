@@ -49,6 +49,7 @@ import {
   groupSequentialToolCalls,
 } from '../core/parts/groups';
 import { attachmentRenderKey, buildAttachmentsByName, buildFilesByName } from '../core/media';
+import { hasPendingApprovalInPart, hasPendingElicitationInPart } from '../core/pending';
 import { NO_RESOURCES, addResources, selectToolCallUIResources } from '../core/apps';
 import { PreviewedToolCallPart, isPreviewedToolCallPart } from './parts/hydration';
 import { mapAttachments, partitionWorkspaceChanges } from '../core/attachments';
@@ -59,7 +60,6 @@ import { advanceRenderIdentity } from '../core/parts/identity';
 import { AppSuppressionContext } from '../react/parts/apps';
 import ActivityPhaseGroup from './parts/ActivityPhaseGroup';
 import { sameItems, sameMap, sameSet } from '../core/same';
-import { hasPendingApprovalInPart } from '../core/pending';
 import { ResourceContext } from '../react/parts/resources';
 import { AGENT_STYLE_TOOLS } from '../core/parts/routing';
 import { HiddenAttachmentsContext } from './parts/media';
@@ -236,7 +236,10 @@ type NestedBodyProps = Pick<
 /** Whether a synthesized span is waiting on its reader, and so draws unfolded for now. */
 const awaitsReader = (segment: PhaseSegment, showThinking: boolean): boolean => {
   if (segment.live !== true) {
-    return segment.content.some((part) => part != null && hasPendingApprovalInPart(part));
+    return segment.content.some(
+      (part) =>
+        part != null && (hasPendingApprovalInPart(part) || hasPendingElicitationInPart(part)),
+    );
   }
   return (
     (showThinking && segment.content.some((part) => part?.type === ContentTypes.THINK)) ||

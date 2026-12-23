@@ -204,6 +204,7 @@ function useAppToolCallChrome(): ToolCallChrome {
         mcpTitleMap.get(serverName) ?? mcpTitleMap.get(normalizeServerName(serverName)),
       bindMCPOAuth,
       bindActionOAuth,
+      respondMCPElicitation: dataService.respondMCPElicitation,
       openUrl: openInNewTab,
       logError: logToolCallError,
       renderAttachments: (attachments) => getToolCallAttachments()(attachments),

@@ -568,6 +568,58 @@ describe('steps', () => {
       ]);
     });
 
+    it('shows an MCP form on the running call until a later delta or the result retires it', () => {
+      const elicitation: Agents.MCPElicitation = {
+        id: 'form-1',
+        serverName: 'gmail',
+        message: 'Allow?',
+        requestedSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+      };
+      const opened = applyToolCallsStep(createResponse(), search, 0).message;
+      const streamed = applyToolCallDelta(
+        opened,
+        search,
+        argsDelta(search.id, '{"q":"cats"}'),
+        'call-1',
+        0,
+      ) as TMessage;
+      const asked = applyToolCallDelta(
+        streamed,
+        search,
+        { id: search.id, delta: { ...argsDelta(search.id, '').delta, elicitation } },
+        'call-1',
+        0,
+      ) as TMessage;
+      expect(toolCallAt(asked, 1)).toMatchObject({ args: '{"q":"cats"}', elicitation });
+
+      const kept = applyToolCallDelta(
+        applyToolCallsStep(asked, search, 0).message,
+        search,
+        argsDelta(search.id, ''),
+        'call-1',
+        0,
+      ) as TMessage;
+      expect(toolCallAt(kept, 1)).toMatchObject({ args: '{"q":"cats"}', elicitation });
+
+      const retire = {
+        id: search.id,
+        delta: { ...argsDelta(search.id, '').delta, elicitation: null },
+      };
+      const retired = applyToolCallDelta(asked, search, retire, 'call-1', 0);
+      expect(toolCallAt(retired as TMessage, 1)?.elicitation).toBeUndefined();
+
+      const completed = applyToolCallCompleted(
+        asked,
+        search,
+        toolEnd(search.id, { id: 'call-1', name: 'search', args: '{"q":"cats"}', output: '3' }),
+        0,
+      );
+      expect(toolCallAt(completed, 1)?.elicitation).toBeUndefined();
+
+      const late = applyToolCallDelta(completed, search, retire, 'call-1', 0) as TMessage;
+      expect(toolCallAt(late, 1)).toMatchObject({ output: '3', progress: 1 });
+    });
+
     it('is idempotent when the completion is delivered twice', () => {
       const { message } = runToolCall(createResponse());
       const completedTwice = applyToolCallCompleted(

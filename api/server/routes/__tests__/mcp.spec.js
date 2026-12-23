@@ -3309,6 +3309,23 @@ describe('MCP Routes', () => {
       });
     });
 
+    it('should reach reinitialize for a server named elicitation', async () => {
+      require('~/config').getMCPManager.mockReturnValue({
+        disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
+      });
+      mockRegistryInstance.getServerConfig.mockResolvedValue(null);
+      require('~/config').getFlowStateManager.mockReturnValue({});
+      require('~/cache').getLogStores.mockReturnValue({});
+
+      const response = await request(app).post('/api/mcp/elicitation/reinitialize');
+
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({
+        error: "MCP server 'elicitation' not found in configuration",
+      });
+    });
+
     it('should handle OAuth requirement during reinitialize', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),

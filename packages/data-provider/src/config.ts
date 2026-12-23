@@ -284,6 +284,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'endpoints.agents.toolApproval.hooks': 'operator',
   'endpoints.agents.managementApi': 'operator',
   'mcpSettings.oauthFailureRetentionMs': 'startup',
+  'mcpSettings.elicitation': 'startup',
   'mcpSettings.catalogRecovery.maxStateEntries': 'startup',
   'mcpSettings.catalogRecovery.maxDetachedDiscoveries': 'startup',
   'mcpSettings.catalogRecovery.authorizationFenceRetryIntervalMs': 'startup',
@@ -7222,6 +7223,8 @@ export const configSchema = z.object({
         })
         .prefault({}),
       apps: z.boolean().optional(),
+      /** Lets servers ask for a form during a tool call (MCP form elicitation); off by default. */
+      elicitation: z.boolean().optional(),
       fileTransfer: z
         .object({
           enabled: z.boolean().default(false),

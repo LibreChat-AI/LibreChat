@@ -12,11 +12,15 @@ import {
   DisclosureReportContext,
   GeneratedToolLabelContext,
 } from '../../react/parts/disclosure';
+import {
+  hasPendingAuthInPart,
+  hasPendingApprovalInPart,
+  hasPendingElicitationInPart,
+} from '../../core/pending';
 import { useFoldPath, FoldRail, useRailHover, revealFoldHeader, FoldHeaderContext } from './rail';
 import { getBatchActivityLabelPart, getActivityLabelText } from '../../core/parts/activityLabels';
 import { scheduleMessageContentLayoutReconcile } from '../../react/messages/messageLayout';
 import { FailedRevealContext, useFailedReveal, useFailedRevealTrigger } from './reveal';
-import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../core/pending';
 import { getToolDisplayLabel, parseToolName } from '../../core/parts/toolLabels';
 import { getOutcomeStatus, summarizeSpan } from '../../core/parts/outcome';
 import { getSubmittedAskAnswer } from '../../core/parts/questions';
@@ -348,7 +352,11 @@ export default function ToolCallGroup({
     allCompleted &&
     (!isSubmitting || labelSettled || followedByAnswer) &&
     (count >= 1 || activityLabelText.length > 0);
-  const suppressAutoExpand = withinActivityPhase && !hasPendingApproval;
+  const hasPendingElicitation = useMemo(
+    () => parts.some(({ part }) => hasPendingElicitationInPart(part)),
+    [parts],
+  );
+  const suppressAutoExpand = withinActivityPhase && !hasPendingApproval && !hasPendingElicitation;
   const initialState = initialExpansionState?.userOverride === true ? initialExpansionState : null;
   const [isExpanded, setIsExpanded] = useState(
     initialState?.isExpanded ?? (autoExpand || (!autoCollapse && !suppressAutoExpand)),

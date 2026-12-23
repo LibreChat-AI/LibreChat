@@ -49,6 +49,7 @@ import AgentHandoff from './parts/AgentHandoff';
 import ArtifactCall from './parts/ArtifactCall';
 import { ReadLink } from './parts/ArtifactLink';
 import { isError } from '../core/parts/output';
+import Elicitation from './parts/Elicitation';
 import RetrievalCall from './parts/Retrieval';
 import ExecuteCode from './parts/ExecuteCode';
 import CodeAnalyze from './parts/CodeAnalyze';
@@ -521,8 +522,8 @@ function WorkspaceNotice({ label }: { label: NoticeLabel }) {
 
 /**
  * Every agent tool call's card sits in its preparation frame, which shows what the tool is doing
- * before it has anything to report. A call paused for approval also gets the controls, whatever
- * card draws it, while it has nothing to show yet.
+ * before it has anything to report. A call paused for approval also gets the controls, and a call
+ * whose MCP server asked for input gets the form, whatever card draws it.
  */
 const wrapTool = (
   card: ReactNode,
@@ -544,6 +545,14 @@ const wrapTool = (
       {card}
     </ToolPreparation>
   );
+  if (toolCall.elicitation != null && isSubmitting) {
+    return (
+      <>
+        {framed}
+        <Elicitation key={toolCall.elicitation.id} elicitation={toolCall.elicitation} />
+      </>
+    );
+  }
   const approval = getPendingToolApproval(toolCall);
   if (approval == null) {
     return framed;

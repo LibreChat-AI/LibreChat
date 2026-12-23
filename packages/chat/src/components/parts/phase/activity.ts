@@ -12,12 +12,16 @@ import type { SpanOutcome, SpanSummary } from '../../../core/parts/outcome';
 import type { ToolFriendlyNameKey } from '../../../core/parts/toolLabels';
 import type { ArtifactLineKey } from '../../../core/parts/exhibit';
 import {
+  hasPendingAuthInPart,
+  hasPendingApprovalInPart,
+  hasPendingElicitationInPart,
+} from '../../../core/pending';
+import {
   getBatchActivityLabelPart,
   getActivityLabelText,
 } from '../../../core/parts/activityLabels';
 import { getToolIconName, getToolMeta, summarizeSpan } from '../../../core/parts/outcome';
 import { withoutArrivingMarkers, withoutMarkers } from '../../../core/markdown/markers';
-import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../../core/pending';
 import { getToolDisplayLabel, parseToolName } from '../../../core/parts/toolLabels';
 import { boundIntentLabel, getToolCallIntent } from '../../../react/parts/intent';
 import { artifactLine, isArtifactWriter } from '../../../core/parts/exhibit';
@@ -100,14 +104,18 @@ export const getStandardToolCall = (part: StoredContentPart): LiveToolCall | und
 
 /**
  * True when the run is waiting on the reader: an unresolved approval, a
- * sign-in, or an open question. A live fold must never hold one of these — the
+ * sign-in, an MCP form, or an open question. A live fold must never hold one of these — the
  * span renders unfolded until it clears.
  */
 export function needsReader(part: StoredContentPart | undefined): boolean {
   if (part == null) {
     return false;
   }
-  if (hasPendingApprovalInPart(part) || hasPendingAuthInPart(part)) {
+  if (
+    hasPendingApprovalInPart(part) ||
+    hasPendingAuthInPart(part) ||
+    hasPendingElicitationInPart(part)
+  ) {
     return true;
   }
   const toolCall = getStandardToolCall(part);

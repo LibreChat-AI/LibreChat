@@ -171,7 +171,7 @@ export class ConnectionsRepository {
         await this.disconnectConnection(serverName);
       }
     }
-    const { allowedDomains, allowedAddresses, useSSRFProtection } =
+    const { allowedDomains, allowedAddresses, useSSRFProtection, elicitation } =
       await registry.resolveAllowlists({ userId: this.ownerId });
     const publicationGeneration =
       this.ownerId === undefined
@@ -186,6 +186,7 @@ export class ConnectionsRepository {
         allowedDomains,
         allowedAddresses,
         capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
+        elicitation,
       },
       this.oauthOpts,
     );

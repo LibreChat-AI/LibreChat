@@ -659,6 +659,13 @@ function isToolTimingReplayEvent(event: t.ServerSentEvent): boolean {
   return false;
 }
 
+/** An MCP form shown on, or retired from, a tool call, so a reload shows the one still pending. */
+function isElicitationReplayEvent(event: t.ServerSentEvent): boolean {
+  if (!('event' in event) || event.event !== 'on_run_step_delta') return false;
+  const delta = (event.data as { delta?: unknown } | undefined)?.delta;
+  return delta != null && typeof delta === 'object' && 'elicitation' in delta;
+}
+
 function isOAuthReplayEvent(event: t.ServerSentEvent): boolean {
   if (!('event' in event) || !event.data || typeof event.data !== 'object') {
     return false;
@@ -8793,7 +8800,7 @@ class GenerationJobManagerClass {
     if (event.event === UsageEvents.ON_TOKEN_USAGE) {
       return this.trackTokenUsage(streamId, event, expectedCreatedAt);
     }
-    if (isToolTimingReplayEvent(event)) {
+    if (isToolTimingReplayEvent(event) || isElicitationReplayEvent(event)) {
       return this.trackReplayEvent(streamId, event, expectedCreatedAt);
     }
     if (
@@ -9108,7 +9115,11 @@ class GenerationJobManagerClass {
     event: t.ServerSentEvent,
     expectedCreatedAt: number,
   ): Promise<void> {
-    if (!isOAuthReplayEvent(event) && !isToolTimingReplayEvent(event)) {
+    if (
+      !isOAuthReplayEvent(event) &&
+      !isToolTimingReplayEvent(event) &&
+      !isElicitationReplayEvent(event)
+    ) {
       return;
     }
 

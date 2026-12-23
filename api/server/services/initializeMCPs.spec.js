@@ -222,6 +222,7 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
       );
     });
 
@@ -247,6 +248,7 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
       );
     });
 
@@ -271,7 +273,16 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
       );
+    });
+
+    it('passes mcpSettings.elicitation to the registry', async () => {
+      mockGetAppConfig.mockResolvedValue({ mcpConfig: null, mcpSettings: { elicitation: true } });
+
+      await initializeMCPs();
+
+      expect(mockCreateMCPServersRegistry.mock.calls[0][5]).toBe(true);
     });
 
     it.each([

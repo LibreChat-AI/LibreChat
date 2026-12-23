@@ -57,7 +57,15 @@ import { MCPManager } from '~/mcp/MCPManager';
 import * as graphUtils from '~/utils/graph';
 import { processMCPEnv } from '~/utils/env';
 
+/** Fake connections run tool calls without the elicitation registry. */
+const runToolCall = (
+  _elicitor: unknown,
+  options: unknown,
+  operation: (options: unknown) => Promise<unknown>,
+) => operation(options);
+
 // Mock external dependencies
+
 jest.mock('@librechat/data-schemas', () => ({
   getTenantId: jest.fn(),
   logger: {
@@ -1278,6 +1286,7 @@ describe('MCPManager', () => {
         isConnected: jest.fn().mockResolvedValue(true),
         setRequestHeaders: jest.fn(),
         timeout: 30000,
+        runToolCall,
         client: {
           request: jest.fn().mockResolvedValue({
             content: [{ type: 'text', text: 'Tool result' }],
@@ -1461,6 +1470,7 @@ describe('MCPManager', () => {
         isConnected: jest.fn().mockResolvedValue(true),
         setRequestHeaders: jest.fn(),
         timeout: 30000,
+        runToolCall,
         client: { request },
       } as unknown as MCPConnection;
       jest.spyOn(manager, 'getConnection').mockResolvedValue(mockConn);
@@ -1496,6 +1506,7 @@ describe('MCPManager', () => {
         setRequestHeaders: jest.fn(),
         fetchToolsSnapshot: snapshot,
         timeout: 30_000,
+        runToolCall,
         client: fakeClient(request, { tools: {} }),
       } as unknown as MCPConnection;
       const manager = new MCPManager();
@@ -1632,6 +1643,7 @@ describe('MCPManager', () => {
         setRequestHeaders: jest.fn(),
         fetchToolsSnapshot: jest.fn().mockResolvedValue({ tools: [readTool], complete: true }),
         timeout: 30_000,
+        runToolCall,
         client: fakeClient(request, { tools: {} }),
       } as unknown as MCPConnection;
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
@@ -1705,6 +1717,7 @@ describe('MCPManager', () => {
         isConnected: jest.fn().mockResolvedValue(true),
         setRequestHeaders: jest.fn(),
         timeout: 30000,
+        runToolCall,
         client: {
           request: jest.fn(
             (_request: unknown, _schema: unknown, options: { signal?: AbortSignal }) =>
@@ -1761,6 +1774,7 @@ describe('MCPManager', () => {
         isConnected: jest.fn().mockResolvedValue(true),
         setRequestHeaders: jest.fn(),
         timeout: 30000,
+        runToolCall,
         client: {
           request: jest.fn(
             (_request: unknown, _schema: unknown, options: { signal?: AbortSignal }) =>
@@ -1827,6 +1841,7 @@ describe('MCPManager', () => {
           ],
           complete: true,
         }),
+        runToolCall,
         client: fakeClient(request),
       } as unknown as MCPConnection;
     }
@@ -2145,6 +2160,7 @@ describe('MCPManager', () => {
       on: jest.fn(),
       setRequestHeaders: jest.fn(),
       timeout: 30000,
+      runToolCall,
       client: {
         request: jest.fn().mockResolvedValue({
           content: [{ type: 'text', text: 'Tool result' }],
@@ -2277,6 +2293,7 @@ describe('MCPManager', () => {
       };
       const authError = new Error('Non-200 status code (401)');
       const connection = Object.assign(new EventEmitter(), {
+        runToolCall,
         client: {
           request: jest
             .fn()
@@ -2701,6 +2718,7 @@ describe('MCPManager', () => {
       const emitter = new EventEmitter();
       return Object.assign(emitter, {
         capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
+        runToolCall,
         client: { request },
         connect: jest.fn().mockResolvedValue(undefined),
         disconnect: jest.fn().mockResolvedValue(undefined),
@@ -4359,6 +4377,7 @@ describe('MCPManager', () => {
       setRequestHeaders: jest.fn(),
       setOAuthTokens: jest.fn(),
       timeout: 30000,
+      runToolCall,
       client: {
         request: jest.fn().mockResolvedValue({
           content: [{ type: 'text', text: 'Tool result' }],
@@ -4396,6 +4415,7 @@ describe('MCPManager', () => {
         setRequestHeaders: jest.fn(),
         setOAuthTokens: jest.fn(),
         timeout: 30000,
+        runToolCall,
         client: {
           request: jest.fn().mockResolvedValue({
             content: [{ type: 'text', text: 'Shared tool result' }],
@@ -4409,6 +4429,7 @@ describe('MCPManager', () => {
         setRequestHeaders: jest.fn(),
         setOAuthTokens: jest.fn(),
         timeout: 30000,
+        runToolCall,
         client: {
           request: jest.fn().mockResolvedValue({
             content: [{ type: 'text', text: 'User tool result' }],
@@ -4797,6 +4818,7 @@ describe('MCPManager', () => {
           setOAuthTokens: jest.fn(),
           isOAuthAuthenticationError: jest.fn().mockReturnValue(true),
           timeout: 30000,
+          runToolCall,
           client: { request },
         } as unknown as MCPConnection;
         mockResolveOboToken.mockResolvedValue({
@@ -4845,6 +4867,7 @@ describe('MCPManager', () => {
         setOAuthTokens: jest.fn(),
         isOAuthAuthenticationError: jest.fn().mockReturnValue(true),
         timeout: 30000,
+        runToolCall,
         client: {
           request: jest
             .fn()
@@ -4920,6 +4943,7 @@ describe('MCPManager', () => {
         setOAuthTokens: jest.fn(),
         isOAuthAuthenticationError: jest.fn().mockReturnValue(false),
         timeout: 30000,
+        runToolCall,
         client: { request: jest.fn().mockRejectedValue(toolError) },
       } as unknown as MCPConnection;
 
@@ -4991,6 +5015,7 @@ describe('MCPManager', () => {
           stopReconnecting: jest.fn(),
           isOAuthAuthenticationError: jest.fn().mockReturnValue(true),
           timeout: 30000,
+          runToolCall,
           client: { request: jest.fn().mockRejectedValue(rejection) },
         } as unknown as MCPConnection;
         const replacement = {
@@ -5051,6 +5076,7 @@ describe('MCPManager', () => {
         setRequestHeaders: jest.fn(),
         stopReconnecting: jest.fn(),
         timeout: 30000,
+        runToolCall,
         client: { request: jest.fn().mockRejectedValue(toolError) },
       } as unknown as MCPConnection;
       const upstreamTokenProvider = jest.fn().mockResolvedValue({ access_token: 'valid-token' });
@@ -5084,6 +5110,7 @@ describe('MCPManager', () => {
           dispose: jest.fn().mockResolvedValue(undefined),
           timeout: 30000,
           refreshToolList: jest.fn().mockResolvedValue({ tools: [], complete: true }),
+          runToolCall,
           client: {
             request: jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'done' }] }),
           },
@@ -5134,6 +5161,7 @@ describe('MCPManager', () => {
         stopReconnecting: jest.fn(),
         isOAuthAuthenticationError: jest.fn().mockReturnValue(true),
         timeout: 30000,
+        runToolCall,
         client: { request: jest.fn().mockRejectedValue(rejection) },
       } as unknown as MCPConnection;
       const upstreamTokenProvider = jest.fn().mockResolvedValue({ access_token: 'fresh-token' });
@@ -5269,6 +5297,7 @@ describe('MCPManager', () => {
           removeAllListeners: jest.fn(),
           dispose: jest.fn().mockResolvedValue(undefined),
           timeout: 30000,
+          runToolCall,
           client: { request: jest.fn().mockRejectedValue(rejection) },
         } as unknown as MCPConnection;
         const upstreamTokenProvider = jest.fn().mockResolvedValue({ access_token: 'fresh-token' });
@@ -5339,6 +5368,7 @@ describe('MCPManager', () => {
         stopReconnecting: jest.fn(),
         isOAuthAuthenticationError: jest.fn().mockReturnValue(true),
         timeout: 30000,
+        runToolCall,
         client: { request: jest.fn().mockRejectedValue(rejection) },
       } as unknown as MCPConnection;
       const upstreamTokenProvider = jest.fn().mockResolvedValue({ access_token: 'fresh-token' });
@@ -5402,6 +5432,7 @@ describe('MCPManager', () => {
         stopReconnecting: jest.fn(),
         isOAuthAuthenticationError: jest.fn().mockReturnValue(true),
         timeout: 30000,
+        runToolCall,
         client: { request: jest.fn().mockRejectedValue(rejection) },
       } as unknown as MCPConnection;
       const replacement = {
@@ -5761,6 +5792,7 @@ describe('MCPManager', () => {
         })),
         fetchOrderedToolsSnapshot: jest.fn().mockResolvedValue({ tools, complete: true }),
         timeout: 30_000,
+        runToolCall,
         client: fakeClient(request),
       }) as unknown as MCPConnection;
 

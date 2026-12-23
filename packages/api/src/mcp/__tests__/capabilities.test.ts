@@ -38,6 +38,7 @@ describe('MCP client capability profiles', () => {
 
   async function negotiateCapabilities(
     capabilityProfile?: MCPClientCapabilityProfile,
+    elicitation?: boolean,
   ): Promise<ClientCapabilities | undefined> {
     const server = new Server(
       { name: 'capability-test-server', version: '1.0.0' },
@@ -53,6 +54,7 @@ describe('MCP client capability profiles', () => {
       serverConfig: { type: 'streamable-http', url: 'http://localhost/mcp' },
       useSSRFProtection: false,
       ...(capabilityProfile == null ? {} : { capabilityProfile }),
+      elicitation,
     });
     clients.push(connection);
     await connection.client.connect(clientTransport);
@@ -100,6 +102,15 @@ describe('MCP client capability profiles', () => {
           mimeTypes: ['text/html;profile=mcp-app'],
         },
       },
+    });
+  });
+
+  it.each([
+    ['standard', STANDARD_MCP_CAPABILITY_PROFILE],
+    ['apps', MCP_APPS_CAPABILITY_PROFILE],
+  ] as const)('adds form elicitation to the %s profile once enabled', async (_label, profile) => {
+    await expect(negotiateCapabilities(profile, true)).resolves.toMatchObject({
+      elicitation: { form: {} },
     });
   });
 });

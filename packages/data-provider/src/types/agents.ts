@@ -178,6 +178,8 @@ export namespace Agents {
     auth?: string;
     /** Expiration time */
     expires_at?: number;
+    /** A form the MCP server asked the user to fill in while this call runs. */
+    elicitation?: MCPElicitation;
     /**
      * When set, this tool call is paused for human review.
      * The presence of this field signals the UI to render approval controls
@@ -375,6 +377,43 @@ export namespace Agents {
     trigger?: TMessageTrigger;
   }
 
+  /** One field of an MCP form elicitation: the spec's flat primitive schema definitions. */
+  export interface MCPElicitationField {
+    type: 'string' | 'number' | 'integer' | 'boolean' | 'array';
+    title?: string;
+    description?: string;
+    default?: string | number | boolean | string[];
+    enum?: string[];
+    enumNames?: string[];
+    oneOf?: Array<{ const: string; title: string }>;
+    items?: { type?: 'string'; enum?: string[]; anyOf?: Array<{ const: string; title: string }> };
+    format?: 'email' | 'uri' | 'date' | 'date-time';
+    minLength?: number;
+    maxLength?: number;
+    minimum?: number;
+    maximum?: number;
+    minItems?: number;
+    maxItems?: number;
+  }
+
+  /** A form an MCP server requested from the user during a tool call (`elicitation/create`). */
+  export interface MCPElicitation {
+    id: string;
+    serverName: string;
+    message: string;
+    requestedSchema: {
+      type: 'object';
+      properties: Record<string, MCPElicitationField>;
+      required?: string[];
+    };
+  }
+
+  /** The user's answer to an {@link MCPElicitation}, as the MCP `ElicitResult` carries it. */
+  export interface MCPElicitationResponse {
+    action: 'accept' | 'decline' | 'cancel';
+    content?: Record<string, string | number | boolean | string[]>;
+  }
+
   /** Client-safe state for one MCP authorization prompt that remains actionable. */
   export interface PendingMCPOAuthPrompt {
     stepId: string;
@@ -467,6 +506,8 @@ export namespace Agents {
     tool_calls?: ToolCallChunk[];
     auth?: string;
     expires_at?: number;
+    /** An MCP form elicitation pending on this tool call; `null` retires it. */
+    elicitation?: MCPElicitation | null;
     /** Approval metadata, set when a tool call is paused for human review. */
     approval?: {
       actionId: string;

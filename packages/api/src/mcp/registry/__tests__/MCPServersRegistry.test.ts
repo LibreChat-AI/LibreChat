@@ -527,6 +527,7 @@ describe('MCPServersRegistry', () => {
         mcpApps: { enabled: boolean; legacyHtmlEnabled: boolean };
       }>,
       mcpApps?: { enabled: boolean; legacyHtmlEnabled: boolean },
+      elicitation?: boolean,
     ): MCPServersRegistry => {
       (MCPServersRegistry as unknown as { instance: undefined }).instance = undefined;
       MCPServersRegistry.createInstance(
@@ -535,6 +536,7 @@ describe('MCPServersRegistry', () => {
         allowedAddresses,
         resolver,
         mcpApps,
+        elicitation,
       );
       return MCPServersRegistry.getInstance();
     };
@@ -553,6 +555,7 @@ describe('MCPServersRegistry', () => {
           maxActiveViews: DEFAULT_MCP_APP_MAX_ACTIVE_VIEWS,
           maxActionPreviewChars: DEFAULT_MCP_APP_ACTION_PREVIEW_CHARS,
         },
+        elicitation: false,
       });
     });
 
@@ -570,6 +573,7 @@ describe('MCPServersRegistry', () => {
           maxActiveViews: DEFAULT_MCP_APP_MAX_ACTIVE_VIEWS,
           maxActionPreviewChars: DEFAULT_MCP_APP_ACTION_PREVIEW_CHARS,
         },
+        elicitation: false,
       });
     });
 
@@ -589,7 +593,13 @@ describe('MCPServersRegistry', () => {
         allowedAddresses: ['172.16.0.0/12'],
         useSSRFProtection: true,
         mcpApps: { enabled: true, legacyHtmlEnabled: true },
+        elicitation: false,
       });
+    });
+
+    it('passes the startup elicitation setting through', async () => {
+      const reg = createWith(null, null, undefined, undefined, true);
+      await expect(reg.resolveAllowlists()).resolves.toMatchObject({ elicitation: true });
     });
 
     it('falls back to the YAML base allowlists but disables apps when the resolver throws', async () => {
@@ -603,6 +613,7 @@ describe('MCPServersRegistry', () => {
         allowedAddresses: null,
         useSSRFProtection: true,
         mcpApps: DEFAULT_MCP_APPS_POLICY,
+        elicitation: false,
       });
     });
 
