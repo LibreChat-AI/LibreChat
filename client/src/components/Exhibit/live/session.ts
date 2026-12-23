@@ -331,12 +331,13 @@ export function createSession({
       hasAsked = true;
       round++;
       beginEra();
+      /** What was allowed before may be left out now, in either dialog. */
+      memory.forget(artifactId);
       learn(saved);
       set({ question: saved });
       close();
       if (dialog === 'person') {
         /** What was allowed before may be shown on the page. */
-        memory.forget(artifactId);
         set({ problems: new Map() });
         reload();
       }

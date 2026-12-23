@@ -268,6 +268,22 @@ describe('consent', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('keeps no result of a call that is left out when the page asks again', async () => {
+    const earlier = start();
+    expect(await ask(earlier, 'sales')).toEqual(ok(1));
+    answers.crm = no('declined');
+    getQuestion.mockResolvedValue({ ...allowing(['sales']), isAnswered: false });
+    const session = start();
+    const waiting = ask(session, 'crm');
+    await until(() => session.read().dialog === 'page');
+    answers = { sales: no('declined'), crm: ok(2) };
+    answerQuestion.mockResolvedValue(allowing(['crm']));
+    expect(await session.allow(['crm'])).toBe('saved');
+    expect(await waiting).toEqual(ok(2));
+    getQuestion.mockResolvedValue(allowing(['crm']));
+    expect(await ask(start(), 'sales')).toEqual(no('declined'));
+  });
+
   it('is not asked again after "Not now", also not by a page that keeps calling', async () => {
     declined();
     const session = start();
