@@ -1,6 +1,7 @@
 import { ErrorTypes } from 'librechat-data-provider';
 import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
+  ChatCompletionChoice,
   ChatCompletionResponse,
   ConvertedChatMessage,
   OpenAIResponseContext,
@@ -333,10 +334,12 @@ export function buildNonStreamingResponse(
   /** True when the map contains only accepted client-owned calls, not legacy run-step history. */
   acceptedToolCallsOnly = false,
   results?: ServerToolResultFields,
+  /** Why the text ends, for an answer that calls no tool. */
+  textFinish: ChatCompletionChoice['finish_reason'] = 'stop',
 ): ChatCompletionResponse {
   const toolCallsArray = Array.from(toolCalls.values());
   const finishReason =
-    toolCallsArray.length > 0 && (acceptedToolCallsOnly || !text) ? 'tool_calls' : 'stop';
+    toolCallsArray.length > 0 && (acceptedToolCallsOnly || !text) ? 'tool_calls' : textFinish;
 
   return {
     id: context.requestId,

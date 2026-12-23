@@ -32,6 +32,13 @@ for (const entry of ENTRIES) {
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
   });
 
+  golden(harness, name('step-limit'), async (run) => {
+    const agent = await run.agent('main', { tools: ['echo_mcp_plain'], recursion_limit: 3 });
+    const look = (value: string) => ({ tools: [{ name: 'echo_mcp_plain', args: { value } }] });
+    run.script('main', look('one'), look('two'));
+    return { answer: await remote.run(entry, ask(route, agent, 'Look around')) };
+  });
+
   golden(harness, name('mcp-parent-header'), async (run) => {
     const agent = await run.agent('main', { tools: ['echo_mcp_parented', 'echo_mcp_plain'] });
     run.script(

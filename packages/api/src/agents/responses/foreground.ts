@@ -42,6 +42,7 @@ import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
+import { storedFinishReason } from './segments';
 
 /** Names the conversation of an agent that has no name. */
 export const UNTITLED_RESPONSE = 'Open Responses Conversation';
@@ -295,6 +296,7 @@ export function projectStoredResponseMessage(
   metadata: {
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       toolsJson?: string;
+      incompleteDetails?: Response['incomplete_details'];
       previousResponseId: Response['previous_response_id'];
       createdAt: number;
       completedAt: number | null;
@@ -311,14 +313,18 @@ export function projectStoredResponseMessage(
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
         outputLayout: response.output
           .flatMap((item): StoredResponseOutputLayout[] => {
-            if (item.type === 'reasoning')
-              return item.encrypted_content?.startsWith('lc_reason_1.')
-                ? [{ type: 'reasoning', id: item.id, encryptedContent: item.encrypted_content }]
+            const cut = item.status === 'incomplete' && { status: item.status };
+            if (item.type === 'reasoning') {
+              const { id, encrypted_content: encryptedContent } = item;
+              return encryptedContent?.startsWith('lc_reason_1.')
+                ? [{ type: 'reasoning', id, encryptedContent, ...cut }]
                 : [];
+            }
             return [
               {
                 id: item.id,
                 type: item.type,
+                ...cut,
                 ...(item.type === 'message'
                   ? describeTextParts(item.content)
                   : {
@@ -343,6 +349,7 @@ export function projectStoredResponseMessage(
         ...(response.accounting && { accounting: response.accounting }),
         status: response.status,
         error: response.error,
+        ...(response.incomplete_details && { incompleteDetails: response.incomplete_details }),
         background: response.background,
         usage: response.usage,
         previousResponseId: response.previous_response_id,
@@ -940,7 +947,7 @@ export function createResponsePersistence(
             sender: 'Agent',
             endpoint: EModelEndpoint.agents,
             model: agentId,
-            finish_reason: result.status === 'completed' ? 'stop' : result.status,
+            finish_reason: storedFinishReason(result),
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
             ...(attachments && { attachments }),
           },

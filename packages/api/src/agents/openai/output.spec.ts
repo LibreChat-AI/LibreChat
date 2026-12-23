@@ -47,7 +47,7 @@ it.each([false, true])(
   'preserves stateless output without a storage write (streaming %s)',
   async (streaming) => {
     const { output, storage, writer } = session(streaming, false);
-    const completion = await output.complete(usage);
+    const completion = await output.complete(usage, 'stop');
     expect(storage.reserveChatPublication).not.toHaveBeenCalled();
     if (streaming) {
       expect(completion).toBeUndefined();
@@ -65,11 +65,16 @@ it.each([false, true])(
   },
 );
 
+it('says why an answer ended early', async () => {
+  const completion = await session(false, false).output.complete(usage, 'length');
+  expect(completion?.choices[0].finish_reason).toBe('length');
+});
+
 it.each([false, true])(
   'does not acknowledge an unavailable storage reservation (streaming %s)',
   async (streaming) => {
     const { output, storage, writer, res } = session(streaming, true);
-    const failure = await output.complete(usage).catch((error: unknown) => error);
+    const failure = await output.complete(usage, 'stop').catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ChatStorageError);
     expect(storage.reserveChatPublication).toHaveBeenCalledWith('owner', 'conversation', false, 1);
     expect(storage.saveConvo).not.toHaveBeenCalled();
