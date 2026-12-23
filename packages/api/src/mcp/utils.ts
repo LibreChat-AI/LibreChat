@@ -27,8 +27,8 @@ import {
   isDirectOpenIDBearerRecoveryEnabled,
   removeShadowedOpenIDAuthorization,
 } from '~/mcp/openid';
-import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
 import { describeUserVars, getOptionalUserVars, isUserVarSet, replacesAdminKey } from './optional';
+import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
 import { hasUserCredentialPlaceholder } from '~/utils/oidc';
 import { isEnabled } from '~/utils/common';
