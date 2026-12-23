@@ -161,7 +161,11 @@ export function buildCard(
   const tags = (input.tags ?? base?.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
   return {
     name: clean(input.name ?? base?.name ?? derived.name).slice(0, NAME_MAX),
-    summary: (input.summary ?? base?.summary ?? clean(derived.summary ?? '')).slice(0, SUMMARY_MAX),
+    summary: (
+      input.summary ??
+      base?.summary ??
+      clean((derived.summary ?? '').replace(/[\r\n]+/g, ' '))
+    ).slice(0, SUMMARY_MAX),
     category: clean(input.category ?? base?.category ?? derived.category ?? '').slice(
       0,
       CATEGORY_MAX,

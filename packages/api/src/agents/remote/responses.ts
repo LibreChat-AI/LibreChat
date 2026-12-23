@@ -52,6 +52,11 @@ import {
   extractResponseInputFileContent,
 } from '../responses/service';
 import {
+  UNTITLED_RESPONSE,
+  bindStoredClientResults,
+  loadForegroundResponseHistory,
+} from '../responses/foreground';
+import {
   emitResponseCreated,
   createResponseTracker,
   emitResponseInProgress,
@@ -65,7 +70,6 @@ import {
   handleResponseReasoningFailure,
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
-import { bindStoredClientResults, loadForegroundResponseHistory } from '../responses/foreground';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
@@ -354,6 +358,8 @@ export async function runRemoteResponse(
     return output.error(400, 'previous_response_id must be a string', 'invalid_request');
   }
   const agentId = request.model;
+  /** Whether a later turn sees the conversation of this one, and with it when that started. */
+  const keepsConversation = request.store === true || request.previous_response_id != null;
   const manualSkills = helpers.extractManualSkills(request);
   const legacyPii = getMessageFilterPii(appConfig);
   const filterConfig = { filters: appConfig?.filters, messageFilter: { pii: legacyPii } };
@@ -456,7 +462,7 @@ export async function runRemoteResponse(
             request.previous_response_id == null
               ? undefined
               : { conversationId, rejectSubagentThread: true },
-          startedAt: responseRuntime.acceptedAt ?? receivedAt,
+          startedAt: responseRuntime.acceptedAt ?? (keepsConversation ? receivedAt : undefined),
           logPrefix: LOG_PREFIX,
         },
         services,
@@ -570,8 +576,11 @@ export async function runRemoteResponse(
       });
 
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
+      // The stored messages end before this turn, so a resumed one adds those it called itself.
+      const { skillNames, resolvedSkills } = collectTurnSkills(primaryConfig);
       const primedSkills = await services.primeSkills({
-        ...collectTurnSkills(primaryConfig),
+        resolvedSkills,
+        skillNames: [...skillNames, ...responseRuntime.pausedSkills()],
         payload: previousMessages,
         signal: execution.signal,
         accessibleSkillIds,
@@ -710,16 +719,33 @@ export async function runRemoteResponse(
         parentMessageId,
         fileWrites: artifactPromises,
       };
+      const resolveTitle = (candidate: string) =>
+        helpers.resolveConversationTitle({
+          filters: appConfig?.filters,
+          candidate,
+          fallback: SAFE_CONVERSATION_TITLE,
+        });
+      /** Only the turn that starts a conversation names it. A resumed run's was named when it
+       *  paused. */
+      const starts = request.previous_response_id == null && turn.hooks.resume == null;
+      const title = starts
+        ? services.prepareTitle?.({
+            responseId,
+            conversationId,
+            parentMessageId,
+            agent: primaryConfig,
+            messages: inputMessages,
+            fallback: resolveTitle(agent.name || UNTITLED_RESPONSE),
+          })
+        : undefined;
       const turnStorage: Parameters<typeof turn.stage>[1] = {
         saveConvo: deps.db.saveConvo,
         saveMessage: deps.db.saveMessage,
         announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
-        resolveTitle: (_request, candidate) =>
-          helpers.resolveConversationTitle({
-            filters: appConfig?.filters,
-            candidate,
-            fallback: SAFE_CONVERSATION_TITLE,
-          }),
+        resolveTitle: (_request, candidate) => {
+          if (!starts) return null;
+          return title ? SAFE_CONVERSATION_TITLE : resolveTitle(candidate);
+        },
         traceFields: helpers.getLangfuseTraceMessageFields,
       };
       turn.open(
@@ -728,7 +754,11 @@ export async function runRemoteResponse(
           clientToolNames: clientTools.clientToolNames,
           mcpServerNames: aggregator?.mcpServerNames,
         },
-        turnStorage,
+        {
+          ...turnStorage,
+          /** A stopped run generates no title, so its conversation gets the agent's name. */
+          resolveTitle: (_request, candidate) => (starts ? resolveTitle(candidate) : null),
+        },
       );
 
       const collectedUsage: UsageMetadata[] = [];
@@ -750,6 +780,7 @@ export async function runRemoteResponse(
         runId: responseId,
         agent,
         setup,
+        runtime,
         execution,
         principal,
         executionContext,
@@ -785,6 +816,8 @@ export async function runRemoteResponse(
           services,
           deps,
         );
+        const toolHandler = helpers.createToolExecuteHandler(toolExecuteOptions);
+        responseRuntime.keepAuthoredSkills(toolHandler);
         const handlers = reasonState.wrapHandlers({
           on_message_delta: source.on_message_delta,
           on_reasoning_delta: source.on_reasoning_delta,
@@ -808,10 +841,7 @@ export async function runRemoteResponse(
           on_custom_event: ignored,
           /** The deferral answer is emitted as the call's `function_call_output`,
            *  so a caller can tell an answered call from one handed back to it. */
-          on_tool_execute: clientTools.wrapToolExecute(
-            helpers.createToolExecuteHandler(toolExecuteOptions),
-            onDeferral,
-          ),
+          on_tool_execute: clientTools.wrapToolExecute(toolHandler, onDeferral),
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });
@@ -865,6 +895,7 @@ export async function runRemoteResponse(
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
             transport,
+            onStored: (stored) => title?.start(run, stored),
           },
           turnStorage,
         );

@@ -96,6 +96,7 @@ export * from './builder';
 export * from './markers';
 export * from './management';
 export * from './failures';
+export * from './categories';
 export * from './marketplace';
 export * from './reads';
 export * from './updates';

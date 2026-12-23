@@ -13,7 +13,7 @@ import type {
   AgentSubagentsConfig,
   CodeWorkspaceSelectionErrorReason,
 } from 'librechat-data-provider';
-import type { SubagentResolveContext } from '@librechat/agents';
+import type { CodeEnvFile, SubagentResolveContext } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
   SubagentCodeFlags,
@@ -138,6 +138,14 @@ export interface SubagentHost<TContext> {
     config: GraphSubagentHostConfig,
     call: { signal: AbortSignal; toolContext: TContext },
   ) => Promise<void>;
+  /**
+   * Puts the files of the agent's always-apply skills where its code runs, and gives them back.
+   * Calls share an upload, so its signal is the run's, and absent when subagents outlive the run.
+   */
+  primeSkillFiles?: (
+    config: GraphSubagentHostConfig,
+    signal?: AbortSignal,
+  ) => Promise<CodeEnvFile[]>;
   /** Facts of its own for a listed child. Throws when the child may not be listed. */
   describeAgent?: (agent: Agent) => { author?: Agent['author']; learningAclId?: Agent['_id'] };
   /** The error of a call whose child is not what was listed, or is no longer shared. */
@@ -410,6 +418,18 @@ export async function setUpSubagents<TContext>(
     return pending;
   };
 
+  /** The agent's skills reach it as instructions; the files they name have to be there too. */
+  const addSkillFiles = async (
+    config: GraphSubagentHostConfig,
+    callSignal: AbortSignal,
+  ): Promise<void> => {
+    const files = await detachOnAbort(
+      host.primeSkillFiles?.(config, run.endsWithRun ? signal : undefined),
+      callSignal,
+    );
+    if (files?.length) config.primedCodeFiles = [...files, ...(config.primedCodeFiles ?? [])];
+  };
+
   /** Sets up an agent that was read and checked, on the machine it claims. */
   const setUp = async ({
     agent,
@@ -452,6 +472,7 @@ export async function setUpSubagents<TContext>(
       host.prepareAgent?.(config, { signal: callSignal, toolContext }),
       callSignal,
     );
+    await addSkillFiles(config, callSignal);
     callSignal.throwIfAborted();
     return config;
   };
@@ -460,6 +481,7 @@ export async function setUpSubagents<TContext>(
     const config = await detachOnAbort(host.initializeAgent(agent, signal), signal);
     Object.assign(userMCPAuthMap, config.userMCPAuthMap);
     agentToolContexts.set(agent.id, host.buildAgentToolContext({ agent, config }));
+    await addSkillFiles(config, signal);
     return config;
   };
 

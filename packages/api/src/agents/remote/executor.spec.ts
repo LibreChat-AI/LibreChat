@@ -438,6 +438,8 @@ describe('createRemoteAgentExecutor', () => {
     );
     const resumed = { processRun: jest.fn(), graphOptions: { sessionStartSource: 'resume' } };
     const seedAggregator = jest.fn();
+    const keepAuthoredSkills = jest.fn();
+    const primeSkills = jest.fn(async () => ({ initialSessions: skillSessions }));
     const sdkFiles = { session: { bind: jest.fn(), close: jest.fn() }, selectFiles: jest.fn() };
     const runFiles = { session: {}, getContext: jest.fn() };
     const runFileTurn = {
@@ -454,12 +456,14 @@ describe('createRemoteAgentExecutor', () => {
       processRun: resumed.processRun,
       graphOptions: async () => resumed.graphOptions,
       graphMessages: () => [],
+      pausedSkills: () => ['called'],
+      keepAuthoredSkills,
       inputChain: (chain: object) => chain,
       toolContext: () => ({ streamId: 'resp_1' }),
     });
     Object.assign(host.services, {
       buildScopedContext: async () => new Map(),
-      primeSkills: async () => ({ initialSessions: skillSessions }),
+      primeSkills,
       getConfigServers: async () => undefined,
       applyContext: async () => undefined,
       buildMemory: async () => '',
@@ -477,6 +481,10 @@ describe('createRemoteAgentExecutor', () => {
     await expect(executor.responses(envelope, host)).rejects.toThrow('stopped before the model');
 
     expect(seedAggregator).toHaveBeenCalledWith(expect.objectContaining({ textChunks: [] }));
+    expect(primeSkills).toHaveBeenCalledWith(expect.objectContaining({ skillNames: ['called'] }));
+    expect(keepAuthoredSkills).toHaveBeenCalledWith(
+      expect.objectContaining({ handle: expect.anything() }),
+    );
     const [params] = createRemoteRun.mock.calls[0];
     expect(params.processRun).toBe(resumed.processRun);
     expect(params.initialSessions).toBe(skillSessions);

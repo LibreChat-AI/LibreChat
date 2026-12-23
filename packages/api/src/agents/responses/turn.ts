@@ -27,7 +27,8 @@ export interface ResponseTurn {
   beforeSettle: TurnTerminal['beforeSettle'];
   /** Call before the model runs: a stopped run never gets to `stage`. */
   open(
-    input: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'files'> & TurnSources,
+    input: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'files' | 'onStored'> &
+      TurnSources,
     deps: ResponsePersistenceDependencies,
   ): void;
   stage(
@@ -132,6 +133,7 @@ export async function stageResponseTurn(
         saveInput: persistence.saveInput,
         saveOutput: async (partial) => {
           await persistence.saveOutput(partial);
+          input.onStored?.(partial);
         },
         prepareStopped: (stopped) => persistence.prepare(stopped, { saved: true }),
       },

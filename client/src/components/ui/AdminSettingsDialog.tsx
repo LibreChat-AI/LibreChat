@@ -105,7 +105,9 @@ const PermissionRow = ({
   label: string;
   children: React.ReactNode;
 }) => (
-  <div className="flex min-h-12 items-center justify-between gap-4 px-2">
+  /* `relative` keeps the switch's absolutely positioned form input in the row. Without it the
+   * input escapes the scrolling body and lets the dialog itself scroll its title away. */
+  <div className="relative flex min-h-12 items-center justify-between gap-4 px-2">
     <Label htmlFor={id} variant="row" className="cursor-pointer break-normal select-none">
       {label}
     </Label>
@@ -364,6 +366,9 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
       <OGDialog open={isDialogOpen} onOpenChange={handleDialogOpenChange}>
         <OGDialogTrigger asChild>{trigger ?? defaultTrigger}</OGDialogTrigger>
         <OGDialogContent
+          /* React bubbles submit through portals, so without this a save here also
+             submits a form around the trigger (the Agent Builder's). */
+          onSubmit={(event) => event.stopPropagation()}
           className={
             dialogContentClassName ??
             'flex max-h-[90dvh] w-11/12 max-w-[30rem] flex-col gap-0 overflow-hidden'

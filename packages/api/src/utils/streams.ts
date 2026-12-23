@@ -1,5 +1,6 @@
 import { pipeline } from 'node:stream';
 import type { Readable, Writable } from 'node:stream';
+import { disposeCodeApiUploadSource } from './code';
 
 /** The client went away mid-response: a cancellation, not an upstream failure. */
 export class ClientDisconnectedError extends Error {
@@ -59,7 +60,7 @@ export function pipeToResponse(
 ): void {
   /** A client can leave while the upstream is still being fetched; `pipeline` would throw. */
   if (res.destroyed) {
-    source.destroy();
+    disposeCodeApiUploadSource(source);
     return;
   }
   let clientLeft = false;

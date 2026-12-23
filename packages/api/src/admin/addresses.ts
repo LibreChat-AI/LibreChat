@@ -7,7 +7,6 @@ import { getDestinationValues, getEndpointIdentity } from '~/app/rebinding';
 import { ENV_DESTINATION_NOT_ALLOWED } from '~/app/destinations';
 import { isConfiguredCodeAddress } from '~/code/address';
 import { getInternalAddress } from '~/endpoints/address';
-import { isCodeApiJwtAuthEnabled } from '~/auth/codeapi';
 import { locateRebinding } from '~/app/overrides';
 
 /** The `params.reason` of the `custom` issue a write gets for a private endpoint address. */
@@ -90,11 +89,10 @@ function getAddressFields(config: ConfigDocument): AddressField[] {
 
 /**
  * The addresses a write would store that are private as written and not exempted in
- * librechat.yaml, and, while Code API requests carry a token, those of code environments
- * librechat.yaml does not list. No name is resolved, so an answer never tells which internal names exist: a
- * name that turns out to be private is refused when it is used. An address the document already
- * held, or one librechat.yaml gives the same entry, is left alone, so it does not block a write
- * to the rest of the document.
+ * librechat.yaml, and those of code environments librechat.yaml does not list. No name is
+ * resolved, so an answer never tells which internal names exist: a name that turns out to be
+ * private is refused when it is used. An address the document already held, or one librechat.yaml
+ * gives the same entry, is left alone, so it does not block a write to the rest of the document.
  */
 export function getStoredAddressIssues({
   candidate,
@@ -123,12 +121,11 @@ export function getStoredAddressIssues({
     { segments }: AddressField,
     params: ConfigOverrideIssue['params'],
   ): ConfigOverrideIssue => ({ path: segments.join('.'), segments, code: 'custom', params });
-  const listed = isCodeApiJwtAuthEnabled();
   return [
-    ...(listed ? codeFields : [])
+    ...codeFields
       .filter(isNew)
       .map((field) => toIssue(field, { reason: UNLISTED_CODE_ENVIRONMENT })),
-    ...[...fields, ...(listed ? [] : codeFields)].filter(isNew).flatMap((field) => {
+    ...fields.filter(isNew).flatMap((field) => {
       const address = getInternalAddress(field.value, allowedAddresses);
       return address == null ? [] : [toIssue(field, { reason: PRIVATE_ADDRESS, address })];
     }),

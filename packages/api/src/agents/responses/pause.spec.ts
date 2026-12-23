@@ -65,6 +65,7 @@ import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { pausedOutput, stoppedOutput } from './segments';
 import { createResponseRetirement } from './retirement';
+import { createResponseDispatchOutbox } from './outbox';
 import { buildHITLRunWiring } from '../hitl/runtime';
 import { GenerationJobManagerClass } from '~/stream';
 import { createAgentRunEnvelope } from '../envelope';
@@ -72,6 +73,7 @@ import { responsePrivateReasoning } from './types';
 import { pauseResponseForReview } from './pause';
 import { executeAgentRun } from '../remote/host';
 import { createResponseTurn } from './turn';
+import { REVIEW_EXPIRED } from './expiry';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
@@ -658,6 +660,106 @@ it('captures a real SDK question interrupt and cancels its actual durable checkp
     const saver = await getAgentCheckpointer(checkpointer);
     expect(await saver!.getTuple(f.config)).toBeUndefined();
   }));
+
+describe('the deadline of a pause', () => {
+  /** Paused by the real SDK, with the parts of the host that read, stop and recover a response. */
+  async function paused() {
+    const f = await setup();
+    expect(await pauseResponseForReview({ ...f, checkpointer }, f.deps)).toBe(true);
+    await f.execution.settle();
+    const { expiresAt } = (await storage.read(owner, responseId))!.review!;
+    const clock = jest.spyOn(Date, 'now');
+    const completion = createResponseCompletion({
+      storage,
+      cleanupCheckpoint: cleanupResponseCheckpoint,
+      confirmExecution: createResponseExecutionConfirmation(manager),
+      releaseExecution: createResponseExecutionRelease(manager),
+    });
+    const retire = createResponseRetirement({
+      storage,
+      jobs: manager,
+      cleanupCheckpoint: cleanupResponseCheckpoint,
+      recoverTerminal: completion.finish,
+    });
+    const errors: unknown[] = [];
+    const outbox = createResponseDispatchOutbox({
+      storage,
+      create: { enqueue: async () => {}, deliveryKey: () => 'delivery' },
+      authorize: async () => true,
+      retire: (record) => retire(record, record.responseId),
+      finish: completion.finish,
+      expire: (record) =>
+        retire(record, record.responseId, undefined, { record, error: REVIEW_EXPIRED }),
+      onError: (error) => errors.push(error),
+      isReady: () => true,
+    });
+    return {
+      retire,
+      errors,
+      pass: () => clock.mockReturnValue(expiresAt),
+      recover: () => outbox.recoverPending(10, { found: false }),
+      checkpoint: async () => (await getAgentCheckpointer(checkpointer))!.getTuple(f.config),
+    };
+  }
+  /** The job's own sweep ends it at the deadline, and removes it some time later. */
+  const expireJob = async () => {
+    const job = (await manager.getJob(responseId))!;
+    expect(await manager.expireApproval(responseId, undefined, job.createdAt)).toBe(true);
+  };
+  const removeJob = async () => {
+    const { createdAt } = (await manager.getJob(responseId))!;
+    await manager.getJobStore().deleteJob(responseId, createdAt);
+  };
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    ['still waits', async () => {}, true],
+    ['has expired', expireJob, true],
+    ['is gone', async () => (await expireJob(), await removeJob()), false],
+  ] as const)('ends the response when its job %s', (_state, end, cleans) =>
+    scoped(async () => {
+      const f = await paused();
+      expect(await f.recover()).toBe(0);
+      expect((await storage.read(owner, responseId))?.status).toBe('requires_action');
+      f.pass();
+      await end();
+      expect(await f.recover()).toBe(1);
+      const record = (await storage.read(owner, responseId))!;
+      expect(record.status).toBe('failed');
+      expect(record.pendingTerminal).toBeUndefined();
+      expect(JSON.parse(record.responseJSON!)).toMatchObject({
+        id: responseId,
+        status: 'failed',
+        error: { code: 'review_expired' },
+        completed_at: expect.any(Number),
+      });
+      // Without the job nobody knows the checkpoint's namespace, so its own expiry removes it.
+      expect((await f.checkpoint()) == null).toBe(cleans);
+      expect(await f.recover()).toBe(0);
+      expect(f.errors).toEqual([]);
+    }),
+  );
+
+  it('lets the owner stop the response after its job is gone', () =>
+    scoped(async () => {
+      const f = await paused();
+      f.pass();
+      await expireJob();
+      await removeJob();
+      expect(await f.retire(owner, responseId)).toBe('stopped');
+      const record = (await storage.read(owner, responseId))!;
+      expect(record.status).toBe('cancelled');
+      expect(JSON.parse(record.responseJSON!).error).toBeNull();
+    }));
+
+  it('leaves a response whose job is gone before the deadline', () =>
+    scoped(async () => {
+      const f = await paused();
+      await removeJob();
+      expect(await f.retire(owner, responseId)).toBe('pending');
+      expect((await storage.read(owner, responseId))?.status).toBe('requires_action');
+    }));
+});
 
 it.each(['cleanup', 'stage'] as const)(
   'recovers a real SDK paused Stop after %s failure with default job cleanup',

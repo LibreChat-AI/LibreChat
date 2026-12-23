@@ -797,6 +797,85 @@ export interface PrimeInvokedSkillsDeps {
   rateLimitBudget?: CodeApiRateLimitBudget;
 }
 
+/** What placing the skill files of a run's subagents needs. */
+export type SkillFilePrimerDeps = Omit<
+  PrimeSkillFilesParams,
+  'skill' | 'skillFiles' | 'codeExecutionContext' | 'rateLimitBudget' | 'signal'
+> &
+  Pick<PrimeInvokedSkillsDeps, 'getSkillByName' | 'listSkillFiles'>;
+
+/** An agent with its always-apply skills, on the machine it was given. */
+export interface SkillFileAgent {
+  codeEnvAvailable?: boolean;
+  codeExecutionContext?: PrimeSkillFilesParams['codeExecutionContext'];
+  alwaysApplySkillPrimes?: ResolvedSkillPrime[];
+}
+
+/**
+ * Puts the bundled files of a subagent's always-apply skills where its code runs, and gives them
+ * back. Make one per run: its subagents share each upload, whichever of their calls needs it first.
+ * So the signal has to be one that ends them all, not the one of a single call. A failed upload
+ * gives no files, as for the main agent; a failed read of the skill or its file list throws.
+ */
+export function createSkillFilePrimer(
+  deps: SkillFilePrimerDeps,
+): (agent: SkillFileAgent, signal?: AbortSignal) => Promise<CodeEnvFile[]> {
+  const uploads = new Map<string, Promise<CodeEnvFile[] | null>>();
+
+  return async (
+    { codeEnvAvailable, codeExecutionContext, alwaysApplySkillPrimes = [] },
+    signal,
+  ) => {
+    if (codeEnvAvailable !== true || !codeExecutionContext) {
+      return [];
+    }
+    const routeKey = getCodeExecutionRouteKey(codeExecutionContext);
+    const rateLimitBudget = createCodeApiRateLimitBudget(
+      deps.req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
+    );
+    const upload = async ({
+      version,
+      fileCount,
+      ...prime
+    }: ResolvedSkillPrime): Promise<CodeEnvFile[] | null> => {
+      const skill =
+        version != null && fileCount != null
+          ? { ...prime, version, fileCount }
+          : await deps.getSkillByName(prime.name, [prime._id]);
+      if (!skill?.fileCount) {
+        return null;
+      }
+      const result = await primeSkillFiles({
+        ...deps,
+        skill,
+        signal,
+        rateLimitBudget,
+        codeExecutionContext,
+        skillFiles: await deps.listSkillFiles(skill._id),
+      });
+      return (
+        result?.files.map((file) => ({ ...file, kind: 'skill', version: skill.version })) ?? null
+      );
+    };
+    const results = await Promise.all(
+      alwaysApplySkillPrimes.map(async (prime) => {
+        const key = `${routeKey}:${prime._id}:v:${prime.version}`;
+        const pending = uploads.get(key) ?? upload(prime);
+        uploads.set(key, pending);
+        try {
+          const files = await pending;
+          if (!files) uploads.delete(key);
+          return files ?? [];
+        } catch (error) {
+          uploads.delete(key);
+          throw error;
+        }
+      }),
+    );
+    return results.flat();
+  };
+}
+
 export interface PrimeInvokedSkillsResult {
   initialSessions?: ToolSessionMap;
   /** Pre-resolved skill bodies keyed by skill name. Passed to formatAgentMessages

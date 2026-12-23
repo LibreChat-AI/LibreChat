@@ -131,14 +131,17 @@ const FilesGrid = memo(function FilesGrid({
     () => [{ id: sortBy, desc: sortOrder === 'desc' }],
     [sortBy, sortOrder],
   );
+  /* A wider cut than the other columns: below 1024px a fifth column truncates most names. */
+  const showIndex = useMediaQuery('(min-width: 1024px)');
   const columnVisibility = useMemo(
     () => ({
       source: false,
       context: false,
       updatedAt: !isSmallScreen,
       bytes: !isSmallScreen,
+      embedded: showIndex,
     }),
-    [isSmallScreen],
+    [isSmallScreen, showIndex],
   );
 
   const columns = useColumns(isSmallScreen, onToggleRow, onToggleAll, hasNextPage);

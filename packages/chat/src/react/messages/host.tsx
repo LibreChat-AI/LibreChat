@@ -247,6 +247,9 @@ export interface MessagesHost {
   useScreenshotTarget: () => RefObject<HTMLDivElement> | undefined;
   /** Whether the viewer asked the thread to follow new content to the bottom. */
   useAutoScroll: () => boolean;
+  /** Whether the viewer keeps the thread scrolling to new text while a response is written.
+   *  A host without the preference follows. */
+  useFollowResponse?: () => boolean;
   /** The read-state storage the list marks a conversation seen through. */
   useSeenSource: () => ConversationSeenSource;
   /** The conversation's cached messages, refreshed as they stream when isStreaming is set; undefined until loaded or without a conversation. */

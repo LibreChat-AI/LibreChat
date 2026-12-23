@@ -74,6 +74,7 @@ const artifactHandlers = createArtifactHandlers({
 /** What the artifact tools of agents are built from. Starts no process before the first check. */
 const artifactTools = {
   logger,
+  appUrl: process.env.DOMAIN_CLIENT,
   service: artifactService,
   checker: createDraftChecker(draftWorkerPath(), {
     logger,

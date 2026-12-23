@@ -997,9 +997,8 @@ export type AdminConfigEnvStatusResponse = {
  *   Azure group's, or one in `summarization.parameters`) that is private as written is one with
  *   `reason` `private_address` and the `host:port` in `address`, unless librechat.yaml gives that
  *   entry the same address or lists it in `endpoints.allowedAddresses`. Names are not resolved:
- *   one that only turns out to be private is refused when it is used, not here. The address of
- *   a code environment follows the same rule, except while Code API requests carry a token
- *   (`CODEAPI_JWT_ENABLED`): then librechat.yaml must have a code environment with that address,
+ *   one that only turns out to be private is refused when it is used, not here. For the
+ *   address of a code environment librechat.yaml must have a code environment with that address,
  *   or the issue's `reason` is `unlisted_code_environment`.
  * - `adminTermsExempt`: the admin config API (`/api/admin/config`, its reads and writes and
  *   `POST /reload`) stays open to an admin who has not accepted the terms of service
@@ -1133,7 +1132,8 @@ export type AdminConfigFeatureFlag =
   | 'azureGroupMergeKey'
   | 'customParamsExpansion'
   | 'specInterfaceRederive'
-  | 'endpointRederive';
+  | 'endpointRederive'
+  | 'agentCategories';
 
 export type AdminConfigFeatures = Record<AdminConfigFeatureFlag, boolean>;
 

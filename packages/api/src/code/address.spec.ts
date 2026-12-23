@@ -20,6 +20,8 @@ import { checkStoredAddresses } from '~/app/stored';
 const REFUSED = JSON.stringify({ type: ErrorTypes.CODE_ENVIRONMENT_REFUSED });
 const OPERATOR = 'https://code.example.com/v1';
 const originalEnv = process.env;
+/** The rule is the same whether or not Code API requests carry a token. */
+const TOKENS = ['true', 'false'];
 let warnings: string[];
 
 type Entry = Partial<CodeEnvironmentConfig> & { baseURL: string };
@@ -61,7 +63,7 @@ const run = (appConfig: AppConfig, environmentId?: string) =>
   }).baseUrl;
 
 beforeEach(() => {
-  process.env = { ...originalEnv, CODEAPI_JWT_ENABLED: 'true' };
+  process.env = { ...originalEnv };
   delete process.env.CODEAPI_AUTH_PROVIDER;
   warnings = [];
   jest.spyOn(logger, 'warn').mockImplementation(((message: string) => {
@@ -75,7 +77,11 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('stored code environments while requests carry a token', () => {
+describe.each(TOKENS)('stored code environments with CODEAPI_JWT_ENABLED=%s', (tokens) => {
+  beforeEach(() => {
+    process.env.CODEAPI_JWT_ENABLED = tokens;
+  });
+
   it.each([OPERATOR, `${OPERATOR}/`, 'https://CODE.example.com:443/v1'])(
     'uses %s, an address librechat.yaml has',
     async (baseURL) => {
@@ -88,14 +94,26 @@ describe('stored code environments while requests carry a token', () => {
 
   it('refuses any other address, public ones too, and says what to add', async () => {
     const checked = await checkStoredAddresses(
-      config([{ id: 'main', baseURL: OPERATOR }], [{ baseURL: 'https://other.example.com/v1' }]),
+      config(
+        [{ id: 'main', baseURL: OPERATOR }],
+        [{ id: `box-${tokens}`, baseURL: 'https://other.example.com/v1' }],
+      ),
     );
-    expect(() => run(checked, 'box')).toThrow(new Error(REFUSED));
+    expect(() => run(checked, `box-${tokens}`)).toThrow(new Error(REFUSED));
     expect(warnings).toEqual([
       expect.stringMatching(
-        /"statefulCodeSessions\/box" is not available.*add this environment to endpoints\.agents\.statefulCodeSessions\.environments in librechat\.yaml/,
+        /"statefulCodeSessions\/box-(?:true|false)" is not available.*add this environment to endpoints\.agents\.statefulCodeSessions\.environments in librechat\.yaml/,
       ),
     ]);
+  });
+
+  it('takes a private address from librechat.yaml, not from its list of exemptions', async () => {
+    const baseURL = 'http://10.0.0.9:3112/v1';
+    const serve = async (yaml: Entry[], allowed?: string[]) =>
+      run(await checkStoredAddresses(config(yaml, [{ baseURL }], allowed)), 'box');
+
+    await expect(serve([{ id: 'other', baseURL }])).resolves.toBe(baseURL);
+    await expect(serve([], ['10.0.0.9:3112'])).rejects.toThrow(new Error(REFUSED));
   });
 
   it('never runs somewhere else instead', async () => {
@@ -197,25 +215,5 @@ describe('stored code environments while requests carry a token', () => {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
-  });
-});
-
-describe('stored code environments without tokens', () => {
-  beforeEach(() => {
-    delete process.env.CODEAPI_JWT_ENABLED;
-  });
-
-  it('must be public, exempted or in librechat.yaml', async () => {
-    const baseURL = 'http://10.0.0.9:3112/v1';
-    const serve = async (yaml: Entry[], url: string, allowed?: string[]) =>
-      run(await checkStoredAddresses(config(yaml, [{ baseURL: url }], allowed)), 'box');
-
-    await expect(serve([], 'https://93.184.216.34/v1')).resolves.toBe('https://93.184.216.34/v1');
-    await expect(serve([], baseURL, ['10.0.0.9:3112'])).resolves.toBe(baseURL);
-    await expect(serve([{ id: 'other', baseURL }], baseURL)).resolves.toBe(baseURL);
-    await expect(serve([], baseURL)).rejects.toThrow(new Error(REFUSED));
-    expect(warnings).toEqual([
-      expect.stringContaining('add "10.0.0.9:3112" to endpoints.allowedAddresses'),
-    ]);
   });
 });

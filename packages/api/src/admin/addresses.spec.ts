@@ -81,7 +81,7 @@ describe('getStoredAddressIssues', () => {
     ).toEqual([issue(['endpoints', 'custom', '0', 'baseURL'], '10.0.0.5:11434')]);
   });
 
-  it('asks for a code environment in librechat.yaml while its requests carry a token', () => {
+  it('asks for a code environment in librechat.yaml', () => {
     const baseURL = 'https://code.example.com/v1';
     const sessions = (...urls: string[]) =>
       document({
@@ -108,22 +108,16 @@ describe('getStoredAddressIssues', () => {
       ...issue(at(index), ''),
       params: { reason: 'unlisted_code_environment' },
     });
-    const { CODEAPI_JWT_ENABLED } = process.env;
-    try {
-      process.env.CODEAPI_JWT_ENABLED = 'true';
-      expect(getStoredAddressIssues({ candidate, stored: null, yaml })).toEqual([
+    const exempting = document({
+      endpoints: { ...yaml?.endpoints, allowedAddresses: ['10.0.0.5:11434'] },
+    });
+    for (const operator of [yaml, exempting]) {
+      expect(getStoredAddressIssues({ candidate, stored: null, yaml: operator })).toEqual([
         unlisted(1),
         unlisted(2),
       ]);
-      expect(getStoredAddressIssues({ candidate, stored: candidate, yaml })).toEqual([]);
-      process.env.CODEAPI_JWT_ENABLED = 'false';
-      expect(getStoredAddressIssues({ candidate, stored: null, yaml })).toEqual([
-        issue(at(2), '10.0.0.5:11434'),
-      ]);
-    } finally {
-      if (CODEAPI_JWT_ENABLED == null) delete process.env.CODEAPI_JWT_ENABLED;
-      else process.env.CODEAPI_JWT_ENABLED = CODEAPI_JWT_ENABLED;
     }
+    expect(getStoredAddressIssues({ candidate, stored: candidate, yaml })).toEqual([]);
   });
 
   it('answers alike for names that do and do not resolve, without asking', () => {

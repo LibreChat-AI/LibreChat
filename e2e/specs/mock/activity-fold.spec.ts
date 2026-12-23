@@ -125,9 +125,9 @@ test.describe('activity fold', () => {
     await expect(peek).toBeHidden();
     const failedRow = messagesView(page)
       .locator('[data-testid="tool-call"]')
-      .filter({ hasText: /^Failed:/ });
+      .filter({ hasText: /· failed/ });
     await expect(failedRow).toBeVisible();
-    await expect(failedRow).toContainText('failed');
+    await expect(failedRow).not.toContainText('Failed:');
     const failedId = await failedRow.getAttribute('data-tool-call-id');
     const panel = messagesView(page).locator(`[data-tool-call-output-id="${failedId}"]`);
     await expect(panel).toContainText(/error/i, { timeout: 5000 });
@@ -170,7 +170,7 @@ test.describe('activity fold', () => {
       .locator('> div > [data-testid="fold-rail"]');
     const groupPanel = messagesView(page)
       .getByTestId('tool-call-group-panel')
-      .filter({ has: page.getByTestId('tool-call').filter({ hasText: /^Failed:/ }) });
+      .filter({ has: page.getByTestId('tool-call').filter({ hasText: /· failed/ }) });
     const groupRail = groupPanel.locator('> div > [data-testid="fold-rail"]');
     const groupHeader = groupPanel.locator('xpath=preceding-sibling::div[1]').getByRole('button');
     await expect(groupRail.locator('svg')).toBeVisible();

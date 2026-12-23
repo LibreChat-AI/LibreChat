@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useMemo, useCallback, useRef } from 'react';
 import { useIsMutating } from '@tanstack/react-query';
 import { MutationKeys } from 'librechat-data-provider';
+import type { Artifact } from '~/common';
 
 /**
  * Mutation state context - for components that need to know about save/edit status
@@ -278,14 +279,17 @@ export function useCodeState() {
 }
 
 /**
- * The text an artifact's editing surface should show: its active buffer when
- * the artifact owns it, the copy retained when another artifact's edit
- * displaced it, and nothing when the artifact never had unsaved text. Every
- * consumer of the buffer (the editor, both tab hosts, download) resolves it
- * the same way, so the code tab, the preview and an export can never disagree
- * about which text is the artifact's own.
+ * The editor text that stands in for an artifact's content in the preview and in
+ * an export: its active buffer when the artifact owns it, or the copy retained
+ * when another artifact's edit displaced it. There is none when the artifact was
+ * never edited, or when that text is saved and the content has since changed
+ * elsewhere. Unsaved text always stands.
  */
-export function useArtifactCode(artifactId: string): string | undefined {
-  const { currentCode, codeArtifactId, retainedCode } = useCodeState();
-  return codeArtifactId === artifactId ? currentCode : retainedCode[artifactId];
+export function useArtifactCode({ id, content, revision }: Artifact): string | undefined {
+  const { currentCode, codeArtifactId, retainedCode, savedContent } = useCodeState();
+  const code = codeArtifactId === id ? currentCode : retainedCode[id];
+  if (code == null || !isSavedText(savedContent, id, code)) {
+    return code;
+  }
+  return resolveServerContent(savedContent, id, content, revision) === code ? code : undefined;
 }

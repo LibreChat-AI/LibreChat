@@ -10,7 +10,8 @@ export default function OAuthSuccess() {
   const localize = useLocalize();
   const [searchParams] = useSearchParams();
   const [secondsLeft, setSecondsLeft] = useState(3);
-  const serverName = searchParams.get('serverName');
+  /** `serverName` identifies the server; `title` is what an MCP server is called where it has one. */
+  const serverName = searchParams.get('title') || searchParams.get('serverName');
   const flowId = searchParams.get('flow') ?? undefined;
 
   useEffect(() => {

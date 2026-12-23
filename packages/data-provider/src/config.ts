@@ -813,6 +813,8 @@ export const skillSyncGitHubSourceSchema = z
     credentialKey: skillSyncIdentifierSchema.optional(),
     token: skillSyncTokenReferenceSchema.optional(),
     tenantId: skillSyncTenantIdSchema.optional(),
+    /** Omit or set true to ensure public viewer access; false leaves sharing to admins. */
+    sharePublicly: z.boolean().optional(),
   })
   .superRefine((source, ctx) => {
     if (!source.credentialKey && !source.token) {
@@ -3017,6 +3019,9 @@ export const agentsEndpointSchema = baseEndpointSchema
         .array(z.nativeEnum(AgentCapabilities))
         .optional()
         .default(defaultAgentCapabilities),
+      /** MCP tools added to an agent in the Agent Builder start with Defer Loading on. Only a
+       *  starting value, and without effect when the `deferred_tools` capability is off. */
+      defaultDeferLoading: z.boolean().optional().default(false),
       builder: agentBuilderConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
@@ -3719,6 +3724,7 @@ export const agentsEndpointSchema = baseEndpointSchema
   .prefault({
     disableBuilder: false,
     capabilities: defaultAgentCapabilities,
+    defaultDeferLoading: false,
     maxCitations: 30,
     maxCitationsPerFile: 7,
     minRelevanceScore: 0.45,
@@ -4759,6 +4765,42 @@ export const isAllDataRetention = (mode?: RetentionMode | null): boolean =>
 export const isForcedTemporaryRetention = (mode?: RetentionMode | null): boolean =>
   mode === RetentionMode.EPHEMERAL;
 
+/** Longest agent category value; the card category of a marketplace listing has the same limit. */
+export const AGENT_CATEGORY_MAX_LENGTH = 64;
+
+/** Values an agent category cannot take, whatever their case: the marketplace's own tabs and
+ * routes, and path segments a browser resolves away. */
+const RESERVED_AGENT_CATEGORIES = new Set(['all', 'promoted', 'review', 'v2', '.', '..']);
+
+export const isReservedAgentCategory = (value: string): boolean =>
+  RESERVED_AGENT_CATEGORIES.has(value.trim().toLowerCase());
+
+/** Agent categories set in the config, resolved on each request and never written to the database. */
+export const agentCategoriesSchema = z.object({
+  /** `false` hides the built-in categories, except `general` and those still in use. Default: true. */
+  enableDefaultCategories: z.boolean().optional(),
+  list: z
+    .array(
+      z.object({
+        value: z
+          .string()
+          .trim()
+          .min(1)
+          .max(AGENT_CATEGORY_MAX_LENGTH)
+          .refine((value) => !isReservedAgentCategory(value), {
+            message: 'This category value is reserved',
+          }),
+        /** Literal text, or a `com_` translation key. Default: the value as typed. */
+        label: z.string().trim().max(64).optional(),
+        description: z.string().trim().max(256).optional(),
+      }),
+    )
+    .max(100)
+    .optional(),
+});
+
+export type TAgentCategoriesConfig = z.infer<typeof agentCategoriesSchema>;
+
 export const interfaceSchema = z
   .object({
     theme: deploymentThemeSchema.optional(),
@@ -4935,6 +4977,7 @@ export const interfaceSchema = z
          *  marketplace request; the count is also how many automatic attempts there are.
          *  An empty array leaves only the manual Retry. Omit for LibreChat's sequence. */
         retryDelaysMs: z.array(z.number().int().min(0).max(600_000)).max(20).optional(),
+        categories: agentCategoriesSchema.optional(),
       })
       .optional(),
     fileSearch: z.boolean().optional(),

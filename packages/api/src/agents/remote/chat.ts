@@ -534,6 +534,7 @@ export async function runRemoteChat(
         runId: responseId,
         agent,
         setup,
+        runtime,
         runFiles,
         execution,
         principal,

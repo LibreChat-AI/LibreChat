@@ -230,6 +230,15 @@ export interface ResponseStorage {
     responses: Array<ResponseOwner & { responseId: string }>;
     next?: string;
   }>;
+  /** SYSTEM metadata scan only: pauses whose deadline passed at `before` without a decision. */
+  listExpiredReviews(
+    cursor: string | undefined,
+    limit: number,
+    before: number,
+  ): Promise<{
+    responses: Array<ResponseOwner & { responseId: string }>;
+    next?: string;
+  }>;
   /** Scope-fenced acknowledgement of one exact source intent, independent of execution revision. */
   settleDispatch(
     owner: ResponseOwner,
@@ -889,6 +898,15 @@ export function createResponseStorage(
         status: 'materializing',
         pendingTerminal: { $exists: true },
         updatedAt: { $lte: before },
+      });
+    },
+    async listExpiredReviews(cursor, limit, before) {
+      // Only a pause waits in `requires_action`, so the `{ status, _id }` index leaves few rows.
+      return scanOwners(cursor, limit, {
+        status: 'requires_action',
+        'review.expiresAt': { $lte: before },
+        // The queue settles a decision that was saved in time.
+        resume: { $exists: false },
       });
     },
     async settleDispatch(owner, responseId, token) {

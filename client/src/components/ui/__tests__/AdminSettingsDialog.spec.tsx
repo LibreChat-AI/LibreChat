@@ -34,7 +34,9 @@ const roles = {
   ADMIN: { name: 'ADMIN', permissions: { MEMORIES: { USE: true, CREATE: false } } },
 };
 
-const renderDialog = async () => {
+const renderDialog = async (
+  Around: React.ComponentType<{ children: React.ReactNode }> = React.Fragment,
+) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = {
     user: { id: 'admin-id', role: 'ADMIN' },
@@ -46,13 +48,15 @@ const renderDialog = async () => {
     <QueryClientProvider client={client}>
       <RecoilRoot>
         <AuthContext.Provider value={auth}>
-          <AdminSettingsDialog
-            permissionType={PermissionTypes.MEMORIES}
-            sectionKey="com_ui_memories"
-            permissions={permissions}
-            menuId="memory-role-dropdown"
-            mutation={{ mutate: mockMutate, isLoading: false }}
-          />
+          <Around>
+            <AdminSettingsDialog
+              permissionType={PermissionTypes.MEMORIES}
+              sectionKey="com_ui_memories"
+              permissions={permissions}
+              menuId="memory-role-dropdown"
+              mutation={{ mutate: mockMutate, isLoading: false }}
+            />
+          </Around>
         </AuthContext.Provider>
       </RecoilRoot>
     </QueryClientProvider>,
@@ -168,6 +172,28 @@ describe('AdminSettingsDialog admin lockout guard', () => {
       roleName: 'ADMIN',
       updates: { CREATE: true },
     });
+  });
+
+  it('keeps both of its submits from a form around the trigger', async () => {
+    const submitOutside = jest.fn();
+    await renderDialog(({ children }) => <form onSubmit={submitOutside}>{children}</form>);
+
+    await toggle('Allow creating Memories');
+    await save();
+    expect(mockMutate).toHaveBeenLastCalledWith({ roleName: 'USER', updates: { CREATE: false } });
+
+    await pickRole('ADMIN');
+    await toggle('Allow using Memories');
+    await save();
+    fireEvent.change(screen.getByLabelText('Type ADMIN to confirm'), {
+      target: { value: 'ADMIN' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Turn Off for Admins' }));
+    });
+    expect(mockMutate).toHaveBeenLastCalledWith({ roleName: 'ADMIN', updates: { USE: false } });
+
+    expect(submitOutside).not.toHaveBeenCalled();
   });
 
   it('saves a USE change for other roles without the typed confirmation', async () => {

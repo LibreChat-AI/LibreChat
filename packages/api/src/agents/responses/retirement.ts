@@ -10,6 +10,7 @@ import {
   createResponseExecutionConfirmation,
 } from './completion';
 import { buildPendingBackgroundResponse } from './background';
+import { isReviewExpired, REVIEW_EXPIRED } from './expiry';
 import { responseTenantId } from './scope';
 import { pausedOutput } from './segments';
 
@@ -177,6 +178,42 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       refusal && cancellationRequestedAt == null
         ? { status: 'failed' as const, error: refusal.error }
         : { status: 'cancelled' as const };
+    /** What the end of a run says that was stopped or refused, and the turn it leaves in the chat.
+     * A run that was stopped or waited too long did not fail, so what it had written is kept. */
+    function ended(current: StoredResponseRecord) {
+      const ending = outcome(current);
+      const kept = ending.status === 'cancelled' || ending.error === REVIEW_EXPIRED;
+      const response = {
+        ...buildPendingBackgroundResponse(current),
+        model: current.agentId,
+        ...ending,
+        ...(kept && { output: pausedOutput(current.review?.partialResponseJSON) }),
+        completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
+      };
+      return {
+        status: ending.status,
+        responseJSON: JSON.stringify(response),
+        ...(kept &&
+          current.review?.stoppedTurnJSON != null && { turnJSON: current.review.stoppedTurnJSON }),
+      };
+    }
+    /** The job of an expired pause is gone some time after the deadline. The review names the run
+     * that paused, and its checkpoint is left to expire. */
+    async function endWithoutJob(current: StoredResponseRecord): Promise<'stopped' | 'pending'> {
+      if (current.generationCreatedAt == null || !current.review) return 'pending';
+      const receipt = {
+        generationCreatedAt: current.generationCreatedAt,
+        providerExecutionId: current.review.providerExecutionId,
+        ...ended(current),
+      };
+      const staged = await deps.storage.stageTerminal(
+        owner,
+        responseId,
+        { execution: current, unstopped: receipt.status === 'failed' },
+        receipt,
+      );
+      return staged.ok && terminal(await recover(staged.record)) ? 'stopped' : 'pending';
+    }
     // Only a Stop records its intent. A refusal tried again must not read its own as the owner's.
     let record = refusal
       ? await deps.storage.read(owner, responseId)
@@ -227,6 +264,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       if (refusal) throw new Error('Refused response changed while it was ended');
     }
     const job = await deps.jobs.getJob(responseId);
+    if (!job && isReviewExpired(record, (deps.now ?? Date.now)())) return endWithoutJob(record);
     if (!job) {
       // Only an authorized channel Stop may settle a restart orphan. A review, resume,
       // or completion receipt owns its checkpoint. Unpublished fragments retain their TTL.
@@ -318,26 +356,13 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       if (!refusal && current.cancellationRequestedAt == null)
         throw new Error('Response cancellation intent is unavailable');
       if (current.review && (!proof.checkpointNamespace || !deps.cleanupCheckpoint)) return;
-      const ending = outcome(current);
-      const response = {
-        ...buildPendingBackgroundResponse(current),
-        model: current.agentId,
-        ...ending,
-        ...(ending.status === 'cancelled' && {
-          output: pausedOutput(current.review?.partialResponseJSON),
-        }),
-        completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
-      };
       const receipt = {
         generationCreatedAt: epoch,
         providerExecutionId: proof.providerExecutionId,
         ...(proof.providerExecutionOwnerId == null
           ? {}
           : { ownerId: proof.providerExecutionOwnerId }),
-        status: ending.status,
-        responseJSON: JSON.stringify(response),
-        ...(ending.status === 'cancelled' &&
-          current.review?.stoppedTurnJSON != null && { turnJSON: current.review.stoppedTurnJSON }),
+        ...ended(current),
         ...(current.review
           ? {
               checkpointNamespace: proof.checkpointNamespace,
@@ -351,7 +376,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         const staged = await deps.storage.stageTerminal(
           owner,
           responseId,
-          { execution: current, unstopped: ending.status === 'failed' },
+          { execution: current, unstopped: receipt.status === 'failed' },
           receipt,
         );
         if (!staged.ok) throw new Error('Response retirement receipt conflicted');

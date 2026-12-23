@@ -358,11 +358,18 @@ test("the toolbar takes a button of the host's, and forks the chat into a new on
   );
 
   await reply.getByRole('button', { name: 'Plus d’options' }).press('Enter');
-  await page.getByRole('menuitem', { name: 'Créer une branche' }).press('Enter');
-  await page
-    .getByRole('menu', { name: 'Créer une branche' })
-    .getByRole('button', { name: 'Créer une branche', exact: true })
-    .click();
+  const row = page.getByRole('menuitem', { name: 'Créer une branche' });
+  const panel = page.getByRole('menu', { name: 'Créer une branche' });
+  /* The menu takes focus as it opens, and would take it back from a row pressed before that. */
+  await expect(page.getByRole('menu')).toBeFocused();
+  await row.press('ArrowRight');
+  /* Not on the info button, whose box opens on focus and covers the options. */
+  await expect(panel).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(panel).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await row.press('Enter');
+  await panel.getByRole('button', { name: 'Créer une branche', exact: true }).click();
   await expect(page.getByTestId('chat-id')).toHaveText('embed-analysis-fork');
   await expect(page.getByRole('status').getByText(/créée avec succès/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Quarterly analysis, forked' })).toHaveAttribute(

@@ -47,7 +47,7 @@ export function createResponseRefusal(
         const error = refusalError(failure);
         const outcome = await deps.retire(record, responseId, undefined, { record, error });
         await deps.release?.(userId, responseId);
-        // Without its job a paused run cannot be ended here. Its review tells the owner so.
+        // Without its job a paused run cannot be ended before its deadline.
         if (outcome === 'pending') deps.onError(new Error('Refused response could not be ended'));
       },
     );
