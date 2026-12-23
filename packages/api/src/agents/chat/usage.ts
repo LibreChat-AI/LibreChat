@@ -15,6 +15,7 @@ import type {
 } from '../usage';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import type { sendEvent } from '~/utils/events';
 import type { TurnScope } from '../scope';
@@ -102,8 +103,15 @@ export function payer({ user, caller }: Pick<TurnUsage, 'user' | 'caller'>): str
   return user ?? caller.user.id;
 }
 
+/** The database methods and rates that one charge needs. */
+export type ChargeMethods = Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'> &
+  PricingFns & {
+    bulkInsertTransactions: BulkWriteDeps['insertMany'];
+    updateBalance: BulkWriteDeps['updateBalance'];
+  };
+
 /** What `recordCollectedUsage` writes with. */
-export function usageDeps(methods: UsageMethods): RecordUsageDeps {
+export function usageDeps(methods: ChargeMethods): RecordUsageDeps {
   return {
     spendTokens: methods.spendTokens,
     spendStructuredTokens: methods.spendStructuredTokens,

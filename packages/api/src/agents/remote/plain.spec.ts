@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { tool } from '@langchain/core/tools';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { FileContext, FileSources } from 'librechat-data-provider';
-import { createModels, createMethods, runAsSystem } from '@librechat/data-schemas';
+import { createModels, createMethods, logger, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Response } from 'express';
@@ -20,12 +20,14 @@ import type {
 } from './ports';
 import type { RemoteAgentPorts, RemoteAgentWiring, RemoteRequest } from './express';
 import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
+import type { ResponseTitleHost } from '../responses/title';
 import type { ServerRequest } from '~/types/http';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createChatCompletionOutput } from '../openai/output';
 import { createCodeApiUploadRegistry } from '~/utils/code';
 import { createRemoteAgentExecutor } from './executor';
+import { createTitleService } from '~/titles/service';
 import { createAgentRunEnvelope } from '../envelope';
 import { createRemoteAgentPorts } from './express';
 import { GenerationJobManager } from '~/stream';
@@ -43,7 +45,14 @@ let visible: object[] = [];
 let asked: object[] = [];
 /** What the model does instead of answering. */
 let failure: 'refuse' | 'cut' | undefined;
+/** How the title model answers; `hang` never does. */
+let naming: 'answer' | 'refuse' | 'hang' = 'answer';
+/** Titles the conversations of the runs, for the tests that turn it on. */
+let titles: ResponseTitleHost | undefined;
+const TITLE_MODEL = 'title-model';
 const env = { ...process.env };
+/** The Responses run that was asked for last, until it has stored its turn. */
+let settled: Promise<unknown> | undefined;
 /** The run that was opened last, and the files that its tools save. */
 let runId = '';
 let saveFiles: () => ReturnType<typeof saveFile>[] = () => [];
@@ -108,7 +117,22 @@ beforeAll(async () => {
     req.on('end', () => {
       const { messages, model: name, stream } = JSON.parse(body);
       asked.push({ messages, name, stream });
-      if (failure === 'refuse') {
+      if (name === TITLE_MODEL && naming === 'hang') return;
+      if (name === TITLE_MODEL && naming === 'answer') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        const message = { role: 'assistant', content: 'A Friendly Greeting' };
+        return res.end(
+          JSON.stringify({
+            id: 'title',
+            object: 'chat.completion',
+            created: 1,
+            model: name,
+            choices: [{ index: 0, message, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+          }),
+        );
+      }
+      if (failure === 'refuse' || name === TITLE_MODEL) {
         res.writeHead(400, { 'content-type': 'application/json' });
         const error = { message: 'The model said no', code: 'refused' };
         return res.end(JSON.stringify({ error }));
@@ -166,6 +190,9 @@ beforeAll(async () => {
   });
   ports = createRemoteAgentPorts({
     db,
+    get titles() {
+      return titles;
+    },
     keyRuns: {
       open: (_req: object, run: { runId: string }) => {
         runId = run.runId;
@@ -231,6 +258,7 @@ afterAll(async () => {
 beforeEach(() => {
   asked = [];
   failure = undefined;
+  naming = 'answer';
   visible = [];
   saveFiles = () => [];
   command = false;
@@ -409,10 +437,11 @@ function createApp(config = appConfig) {
       protocol: 'responses',
       payload: req.body,
     });
-    await executor.responses(
+    settled = executor.responses(
       envelope,
       ports.responses(envelope, { req: req as RemoteRequest, res }),
     );
+    await settled;
   });
   return app;
 }
@@ -797,5 +826,136 @@ describe('the files that a stored Responses run made', () => {
     expect(await list(before)).toEqual([]);
     expect(await list(after)).toEqual([]);
     expect(await list(made, String(new mongoose.Types.ObjectId()))).toBeUndefined();
+  });
+});
+
+describe('the title of a conversation that a Responses run starts', () => {
+  const NAMED = 'A Friendly Greeting';
+  const titled = (settings: object = {}, timeouts?: object) =>
+    ({
+      endpoints: {
+        agents: { capabilities: [] },
+        openAI: { titleModel: TITLE_MODEL, ...settings },
+      },
+      timeouts,
+    }) as unknown as AppConfig;
+  const charges = () =>
+    mongoose.models.Transaction.find({ context: 'title', user: user.id }).lean<
+      { rawAmount: number; conversationId: string }[]
+    >();
+  const service = () => {
+    const markers = new Map();
+    return createTitleService({
+      ...methods(),
+      markers: {
+        get: async (key) => markers.get(key),
+        set: async (key, marker) => markers.set(key, marker) != null,
+        delete: async (key) => markers.delete(key),
+      },
+      cache: { set: async () => undefined },
+      logger,
+    });
+  };
+  let host: ReturnType<typeof service>;
+  /** The title attempts of a test, each settled once its title is saved. */
+  let attempts: Promise<void>[] = [];
+  /** What the conversation was called when its title was asked for. */
+  let shown: unknown[] = [];
+
+  beforeEach(async () => {
+    await mongoose.models.Transaction.deleteMany({});
+    host = service();
+    attempts = [];
+    shown = [];
+    titles = {
+      tasks: {
+        admit: (owner) => {
+          let done = () => {};
+          attempts.push(new Promise((resolve) => (done = resolve)));
+          return (async () => {
+            const chat = await methods().getConvo(owner.userId, owner.conversationId);
+            shown.push(chat?.title);
+            const attempt = await host.tasks.admit(owner);
+            return { ...attempt, run: (input) => attempt.run(input).finally(done) };
+          })();
+        },
+      },
+    };
+  });
+
+  afterEach(() => {
+    titles = undefined;
+    host.destroy();
+  });
+
+  /** Answers one turn, waits for the title it may start, and reads the chat it is stored in. */
+  async function ask(config: AppConfig, payload: object = {}) {
+    const { body } = await request(createApp(config))
+      .post('/responses')
+      .send({ model: 'agent_plain', input: 'Hi there', store: true, ...payload })
+      .expect(200);
+    await settled;
+    await Promise.all(attempts);
+    const id = runId;
+    const reply = await methods().getMessage({ user: user.id, messageId: id });
+    const chat = reply && (await methods().getConvo(user.id, reply.conversationId));
+    return { id, body, chat, title: chat?.title };
+  }
+
+  it.each([false, true])('is generated once, and charged once (stream: %s)', async (stream) => {
+    const first = await ask(titled(), { stream });
+    expect(shown).toEqual(['New Chat']);
+    expect(first.title).toBe(NAMED);
+    expect(first.body).not.toHaveProperty('title');
+    const paid = await charges();
+    expect(paid.map(({ rawAmount }) => rawAmount).sort()).toEqual([-3, -7]);
+    expect(paid.every((row) => row.conversationId === first.chat?.conversationId)).toBe(true);
+
+    const next = await ask(titled(), { stream, input: 'More', previous_response_id: first.id });
+    expect(next.chat?.conversationId).toBe(first.chat?.conversationId);
+    expect(next.title).toBe(NAMED);
+    expect(await charges()).toHaveLength(2);
+  });
+
+  it.each([
+    ['on', titled()],
+    ['off', titled({ titleConvo: false })],
+  ])('stays as its user set it when the chat goes on (titles %s)', async (_, config) => {
+    const first = await ask(config);
+    const conversationId = first.chat!.conversationId!;
+    await methods().saveConvo(
+      { userId: user.id },
+      { conversationId, title: 'My own name' },
+      { titleSource: 'manual', appendMessageIds: [] },
+    );
+    const next = await ask(config, { previous_response_id: first.id });
+    expect(next.chat?.conversationId).toBe(conversationId);
+    expect(next.title).toBe('My own name');
+  });
+
+  it('is the name of the agent when titles are off', async () => {
+    expect((await ask(titled({ titleConvo: false }))).title).toBe('Plain');
+    expect(shown).toEqual([]);
+    expect(await charges()).toEqual([]);
+  });
+
+  it.each(['refuse', 'hang'] as const)(
+    'is the name of the agent when the title model fails (%s)',
+    async (kind) => {
+      naming = kind;
+      const answer = await ask(titled({}, { titleMs: 300 }));
+      expect(answer.body.status).toBe('completed');
+      expect(shown).toEqual(['New Chat']);
+      expect(answer.title).toBe('Plain');
+    },
+  );
+
+  it('is not generated for a response that is not stored', async () => {
+    const before = await mongoose.models.Conversation.countDocuments({});
+    const { chat, body } = await ask(titled(), { store: false });
+    expect(body.status).toBe('completed');
+    expect(chat).toBeNull();
+    expect(await mongoose.models.Conversation.countDocuments({})).toBe(before);
+    expect(asked).toHaveLength(1);
   });
 });

@@ -43,6 +43,9 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
 
+/** Names the conversation of an agent that has no name. */
+export const UNTITLED_RESPONSE = 'Open Responses Conversation';
+
 const inputSenders: Record<InternalMessage['role'], string> = {
   user: 'User',
   assistant: 'Agent',
@@ -684,9 +687,15 @@ export interface ResponsePersistenceDependencies {
       title?: string;
       model?: string | null;
     },
-    options: { context: string; initialAgentId: string | null; createdAtOnInsert?: Date },
+    options: {
+      context: string;
+      titleSource: 'initial';
+      initialAgentId: string | null;
+      createdAtOnInsert?: Date;
+    },
   ) => Promise<unknown>;
   announceReply: (announcement: ReplyAnnouncement) => Promise<unknown>;
+  /** The title of the conversation this turn creates. A stored conversation keeps its own. */
   resolveTitle: (request: CompletionRequest, candidate: string) => string | null;
   traceFields: typeof getLangfuseTraceMessageFields;
 }
@@ -708,6 +717,8 @@ export interface ResponseStageInput {
   clientToolNames?: ReadonlySet<string>;
   /** The files the run made, once they are saved; nothing when it made none. */
   files?: () => Promise<unknown[] | undefined>;
+  /** Told once the turn is in its conversation, finished or paused. Must not throw. */
+  onStored?: (response: Response) => void;
   transport:
     | { type: 'json'; response: HttpResponse }
     | {
@@ -761,7 +772,7 @@ export function createResponsePersistence(
     mcpServerNames,
     clientToolNames,
     files,
-  }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport'>,
+  }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'onStored'>,
   deps: ResponsePersistenceDependencies,
 ) {
   const context = getConversationWriteContext(request);
@@ -785,7 +796,7 @@ export function createResponsePersistence(
       )
     : undefined;
   const conversationFields = () => {
-    const title = deps.resolveTitle(request, agent.name || 'Open Responses Conversation');
+    const title = deps.resolveTitle(request, agent.name || UNTITLED_RESPONSE);
     return {
       conversationId,
       endpoint: EModelEndpoint.agents,
@@ -888,6 +899,7 @@ export function createResponsePersistence(
       await requireResponseStorageWrite(
         deps.saveConvo(context, conversationFields(), {
           context: 'Responses API - save conversation',
+          titleSource: 'initial',
           initialAgentId: agent.id === agentId ? agentId : null,
           ...(conversationCreatedAt && { createdAtOnInsert: new Date(conversationCreatedAt) }),
         }),
@@ -953,7 +965,7 @@ export function createResponsePersistence(
 
 /** Stage one shared persistence frame; the chosen terminal owner publishes after drain. */
 export function stageResponseResult(
-  { terminal, response, transport }: ResponseStageInput,
+  { terminal, response, transport, onStored }: ResponseStageInput,
   persistence: ReturnType<typeof createResponsePersistence>,
 ): void {
   terminal.stage({
@@ -964,8 +976,14 @@ export function stageResponseResult(
       return persistence.saveOutput(result);
     },
     prepare: (result) => persistence.prepare(result),
-    afterCommit: persistence.announceCanonical,
-    afterStore: persistence.announce,
+    afterCommit: async (result) => {
+      onStored?.(result);
+      await persistence.announceCanonical(result);
+    },
+    afterStore: async (saved) => {
+      onStored?.(response);
+      await persistence.announce(saved);
+    },
     fail: (failure) => {
       if (transport.type === 'stream') return transport.fail(failure);
       sendResponsesErrorResponse(
