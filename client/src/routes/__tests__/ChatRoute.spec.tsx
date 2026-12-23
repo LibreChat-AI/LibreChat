@@ -27,6 +27,7 @@ const mockGetIfFound = jest.fn();
 const mockPrefetchMessages = jest.fn();
 const mockFetchMessages = jest.fn();
 const mockFetchStreamStatus = jest.fn();
+const mockFetchProject = jest.fn();
 const mockHasSetConversation = { current: true };
 let mockConversation: Partial<TConversation> | null = { conversationId: 'chat-a' };
 const mockConfig = {};
@@ -124,7 +125,12 @@ jest.mock('~/data-provider', () => ({
   useGetAgentByIdQuery: (id?: string | null) => mockAgentByIdQuery(id),
   useGetPresetsQuery: () => mockPresetsQuery,
   useListAgentsQuery: () => ({}),
-  useProjectQuery: () => ({}),
+  useProjectQuery: (id: string | null) =>
+    jest.requireActual('@tanstack/react-query').useQuery({
+      queryKey: ['project-for-route-test', id],
+      queryFn: () => mockFetchProject(id),
+      enabled: id != null,
+    }),
   useGetConvoIdQuery: (id: string, options: { enabled: boolean }) => {
     const { useGetConvoIdQuery } = jest.requireActual('~/data-provider/queries');
     return useGetConvoIdQuery(id, { ...options, retry: false });
@@ -224,6 +230,7 @@ function setup(
 
 beforeEach(() => {
   mockPrefetchMessages.mockClear();
+  mockFetchProject.mockReset().mockResolvedValue(null);
   mockRefetchStartup.mockReset();
   mockRefetchEndpoints.mockReset();
   mockGetRole.mockReset();
@@ -302,6 +309,30 @@ describe('missing history on an already selected route', () => {
     expect(mockFetchStreamStatus).toHaveBeenCalledWith(id);
     expect(mockNewConversation).toHaveBeenCalledWith(
       expect.objectContaining({ replaceNavigation: true, keepComposerState: true }),
+    );
+  });
+
+  it('waits for the project before replacing a verified missing route', async () => {
+    const projectId = '507f1f77bcf86cd799439011';
+    let resolveProject!: (project: { _id: string }) => void;
+    mockFetchProject.mockReturnValueOnce(
+      new Promise<{ _id: string }>((resolve) => {
+        resolveProject = resolve;
+      }),
+    );
+    const { client } = setup([`/c/${id}?projectId=${projectId}`]);
+
+    await failHistory(client);
+    await verifyHistory();
+    expect(mockFetchStreamStatus).toHaveBeenCalledWith(id);
+    expect(mockNewConversation).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveProject({ _id: projectId });
+      await jest.advanceTimersByTimeAsync(1);
+    });
+    expect(mockNewConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ replaceNavigation: true, template: { chatProjectId: projectId } }),
     );
   });
 

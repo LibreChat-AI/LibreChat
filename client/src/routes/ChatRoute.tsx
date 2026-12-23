@@ -300,6 +300,9 @@ export default function ChatRoute() {
     const querySettings = processValidSettings(queryParams);
 
     const verifiedMissingHistory = missingHistory.isConfirmedMissing();
+    if (verifiedMissingHistory && chatProjectId && projectQuery.isLoading) {
+      return;
+    }
     const notFoundConvo =
       Boolean(conversationId) &&
       !isNewConvo &&
