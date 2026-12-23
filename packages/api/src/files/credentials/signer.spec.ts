@@ -141,27 +141,48 @@ describe('built signing worker', () => {
     }
   });
 
-  it('puts the time from the time stamp server into the record', async () => {
-    const at = Math.floor(Date.now() / 1000) * 1000 - 3_600_000;
+  const stampWith = async (answer: (query: Buffer) => Buffer) => {
     const server = createServer(async (req, res) => {
       const query: Buffer[] = [];
       for await (const chunk of req) {
         query.push(chunk);
       }
-      res.end(createTestStamp(Buffer.concat(query), at));
+      res.end(answer(Buffer.concat(query)));
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       const { port } = server.address() as AddressInfo;
       signer = createImageSigner(built, async () => ({ ...identity, key, chain }));
       const { image, stamp } = await sign({ timestampUrl: `http://127.0.0.1:${port}` });
-
-      expect(stamp).toBe(true);
-      const record = await readRecord(image);
-      expect(record.state).toBe('Valid');
-      expect(Date.parse(record.stampedAt ?? '')).toBe(at);
+      const { state, stampedAt } = await readRecord(image);
+      return { image, stamp, state, stampedAt };
     } finally {
       server.close();
     }
+  };
+
+  it('puts the time from the time stamp server into the record', async () => {
+    const at = Math.floor(Date.now() / 1000) * 1000 - 3_600_000;
+    const { stamp, state, stampedAt } = await stampWith((query) => createTestStamp(query, at));
+
+    expect({ stamp, state }).toEqual({ stamp: true, state: 'Valid' });
+    expect(Date.parse(stampedAt ?? '')).toBe(at);
+  });
+
+  it.each([
+    ['cannot be read', () => Buffer.from('300a30030201003003020105', 'hex')],
+    [
+      'belongs to other data',
+      (query: Buffer) => {
+        const other = Buffer.from(query);
+        other[query.length - 20] ^= 1;
+        return createTestStamp(other, Date.now());
+      },
+    ],
+  ])('leaves out a time stamp that %s and reports it as failed', async (_case, answer) => {
+    const { image, stamp, state } = await stampWith(answer);
+
+    expect({ stamp, state }).toEqual({ stamp: false, state: 'Valid' });
+    expect(image.includes('sigTst2')).toBe(false);
   });
 });
