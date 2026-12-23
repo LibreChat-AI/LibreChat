@@ -213,7 +213,10 @@ describe('MCPServerCard', () => {
 
         observe(target: Element) {
           resizeCallbacks.push(() =>
-            this.callback([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver),
+            this.callback(
+              [{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry],
+              this as unknown as ResizeObserver,
+            ),
           );
         }
 
