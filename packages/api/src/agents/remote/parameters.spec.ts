@@ -154,6 +154,14 @@ describe('applyCallerParameters', () => {
     );
     /** A limit this low would turn off the locked thinking. */
     expect(apply('anthropic', THINKER, {}, { max_tokens: 500 }, new Set(['thinking']))).toEqual({});
+    /** This one would leave room to think, but less than the locked budget. */
+    const budget = { thinkingBudget: 8000 };
+    const lower = { max_tokens: 2000 };
+    expect(apply('anthropic', THINKER, budget, lower, new Set(['thinkingBudget']))).toEqual(budget);
+    expect(apply('anthropic', THINKER, budget, lower, new Set(['thinking']))).toMatchObject({
+      thinkingBudget: 1800,
+      maxOutputTokens: 2000,
+    });
   });
 });
 

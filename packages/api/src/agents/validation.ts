@@ -355,7 +355,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   skill_authoring_enabled: z.boolean().optional(),
   skills_scope: z.nativeEnum(SkillsScope).optional(),
   text_only: z.boolean().optional(),
-  /** `null` goes back to the default of the deployment. */
+  /** `null` goes back to the default, `CALLER_DEFAULTS`. */
   allow_parameter_overrides: z.boolean().nullable().optional(),
   allow_caller_instructions: z.boolean().nullable().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),

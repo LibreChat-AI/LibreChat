@@ -111,7 +111,8 @@ export function applyCallerParameters({
     if (budget >= room) {
       const smaller = Math.floor(room * 0.9);
       const fits = smaller >= MIN_THINKING_BUDGET;
-      if (!fits && REASONING_KEYS.some((name) => lockedKeys.has(name))) {
+      const affected = fits ? (['thinkingBudget'] as const) : REASONING_KEYS;
+      if (affected.some((name) => lockedKeys.has(name))) {
         added.delete(limit);
       } else {
         thinking = fits;

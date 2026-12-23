@@ -162,6 +162,18 @@ function readAsPerson<T extends { role: string }>(message: T): T {
   return ['system', 'developer'].includes(message.role) ? { ...message, role: 'user' } : message;
 }
 
+/** The messages that all agents of a run read. The leading system messages went to the agents that
+ *  allow them; a later one ranks as an instruction only if every agent takes those of a caller. */
+function shareMessages<T extends { role: string; content?: unknown }>(
+  messages: T[],
+  agents: readonly RemotePromptAgent[],
+): T[] {
+  const { messages: shared } = mergeLeadingSystemMessages(messages);
+  return agents.every((agent) => callerMay(agent, 'instructions'))
+    ? shared
+    : shared.map(readAsPerson);
+}
+
 /**
  * Prepares OpenAI-compatible chat-completion messages and binds post-context instruction folding.
  * Leading text system messages are removed before formatting, then appended after MCP context
@@ -181,7 +193,7 @@ export function prepareOpenAIRunPrompt(
   const allowed = callerMay(primaryConfig, 'instructions');
   const replayed = replayChatToolHistory(messages, convertMessages(messages));
   const convertedMessages = allowed ? replayed : replayed.map(readAsPerson);
-  const { messages: openaiMessages } = mergeLeadingSystemMessages(convertedMessages);
+  const openaiMessages = shareMessages(convertedMessages, [primaryConfig, ...handoffList]);
 
   const { formatted, indexTokenCountMap } = formatTranscript(
     {
@@ -303,7 +315,7 @@ export function prepareResponseRunPrompt(
   const allowed = callerMay(primaryConfig, 'instructions');
   const turns = [...previousMessages, ...submitted];
   const rawMessages = allowed ? turns : turns.map(readAsPerson);
-  const { messages: allMessages } = mergeLeadingSystemMessages(rawMessages);
+  const allMessages = shareMessages(rawMessages, [primaryConfig, ...handoffList]);
 
   const {
     formatted,
