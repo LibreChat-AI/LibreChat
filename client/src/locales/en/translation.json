@@ -4762,6 +4762,7 @@
   "com_ui_token_url": "Token URL",
   "com_ui_tokens": "tokens",
   "com_ui_tool_background": "Background execution",
+  "com_ui_tool_call": "Tool call",
   "com_ui_tool_call_limit_answer": "Answer now",
   "com_ui_tool_call_limit_answer_prompt": "Stop using tools and answer now with what you already have. Say briefly what you could not finish checking.",
   "com_ui_tool_call_limit_body": "The agent used every step allowed in a single turn, so it stopped before finishing. Everything above is saved. Choose how to carry on.",

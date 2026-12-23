@@ -507,6 +507,11 @@ export default function ToolCall({
     return localize('com_ui_completed_function', { 0: displayFunctionName });
   };
 
+  /** A failed row says so once, in its own suffix: the label only names the work.
+   *  The live region has no suffix, so it keeps the sentence that says it failed. */
+  const finishedText =
+    phase === 'failed' ? subject || localize('com_ui_tool_call') : getFinishedText();
+
   if (!isLast && (!function_name || function_name.length === 0) && !output) {
     return null;
   }
@@ -551,7 +556,7 @@ export default function ToolCall({
                 ? localize('com_ui_requires_auth')
                 : undefined
             }
-            finishedText={getFinishedText()}
+            finishedText={finishedText}
             subtitle={subtitle}
             durationMs={runStepDurationMs}
             toolPreparationDurationMs={toolPreparationDurationMs}
