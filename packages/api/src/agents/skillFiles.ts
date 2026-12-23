@@ -814,7 +814,8 @@ export interface SkillFileAgent {
 /**
  * Puts the bundled files of a subagent's always-apply skills where its code runs, and gives them
  * back. Make one per run: its subagents share each upload, whichever of their calls needs it first.
- * So the signal has to be one that ends them all, not the one of a single call.
+ * So the signal has to be one that ends them all, not the one of a single call. A failed upload
+ * gives no files, as for the main agent; a failed read of the skill or its file list throws.
  */
 export function createSkillFilePrimer(
   deps: SkillFilePrimerDeps,
@@ -867,14 +868,7 @@ export function createSkillFilePrimer(
           return files ?? [];
         } catch (error) {
           uploads.delete(key);
-          if (isContentFilterError(error) || isAbortError(error)) {
-            throw error;
-          }
-          logger.warn(
-            '[createSkillFilePrimer] Failed to prime skill files:',
-            getSafeErrorMetadata(error),
-          );
-          return [];
+          throw error;
         }
       }),
     );

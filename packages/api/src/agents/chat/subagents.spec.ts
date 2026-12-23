@@ -347,20 +347,24 @@ describe('prepareSubagents', () => {
     });
     const _id = new Types.ObjectId();
     const uploads: string[] = [];
+    let outage = true;
     deps.primeSkillFiles = createSkillFilePrimer({
       req: { user, config } as ServerRequest,
       uploadRegistry: createCodeApiUploadRegistry(),
       /** A deployment skill's listing gives no version or file count. */
       getSkillByName: async (name) => ({ _id, name, body: 'Run it', version: 1, fileCount: 1 }),
-      listSkillFiles: async () => [
-        {
-          relativePath: 'run.py',
-          filename: 'run.py',
-          filepath: '/run.py',
-          source: 'local',
-          bytes: 5,
-        },
-      ],
+      listSkillFiles: async () => {
+        if (outage) throw new Error('database down');
+        return [
+          {
+            relativePath: 'run.py',
+            filename: 'run.py',
+            filepath: '/run.py',
+            source: 'local',
+            bytes: 5,
+          },
+        ];
+      },
       getStrategyFunctions: () => ({ getDownloadStream: async () => Readable.from('print') }),
       batchUploadCodeEnvFiles: async ({ id, files }) => {
         uploads.push(id);
@@ -380,6 +384,9 @@ describe('prepareSubagents', () => {
     expect(uploads).toEqual([]);
 
     const children = primaryConfig.lazySubagentConfigs ?? [];
+    /** A failed read is no empty list: the child does not start without its files. */
+    await expect(children[0].resolve(call(children[0]))).rejects.toThrow('database down');
+    outage = false;
     const resolved = await Promise.all(children.map((child) => child.resolve(call(child))));
 
     expect(uploads).toEqual([_id.toString()]);
