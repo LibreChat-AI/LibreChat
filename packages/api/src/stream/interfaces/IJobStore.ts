@@ -26,12 +26,14 @@ import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { RedisFinalizationRecovery } from '../redisOutage';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { ProviderLease } from '../internal/providerLease';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
+import type { WrittenArgs } from '../internal/args';
 import type { StreamEvent } from '~/types/events';
 
 /**
@@ -263,6 +265,8 @@ export interface SerializableJobData {
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
+  /** The paused turn's context anchor, captured atomically with a HITL pause. */
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
   /** This generation requires an assistant output policy even after reattachment. */
@@ -639,6 +643,7 @@ export type JobMetadataPatch = Partial<
     | 'invokedSkills'
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
+    | 'turnContextPin'
     | 'contextMeta'
     | 'assistantProtected'
     | 'assistantBatch'
@@ -1289,6 +1294,8 @@ export interface IJobStore {
     frontier?: ChunkFrontier;
     /** The attachments the run has sent, in order, when `content` was rebuilt from a durable log. */
     attachments?: StreamEvent[];
+    /** What unfinished tool calls have written, which `content` leaves out, from the same log. */
+    writtenArgs?: WrittenArgs;
   } | null>;
 
   getRunSteps(
@@ -1638,6 +1645,8 @@ export interface IJobStoreV2 extends IJobStore {
     frontier?: ChunkFrontier;
     /** The attachments the run has sent, in order, when `content` was rebuilt from a durable log. */
     attachments?: StreamEvent[];
+    /** What unfinished tool calls have written, which `content` leaves out, from the same log. */
+    writtenArgs?: WrittenArgs;
   } | null>;
 
   /** Atomically records the only recovery outcome for one overflow identity. */

@@ -684,7 +684,7 @@ export interface ResponsePersistenceDependencies {
       title?: string;
       model?: string | null;
     },
-    options: { context: string; initialAgentId: string | null },
+    options: { context: string; initialAgentId: string | null; createdAtOnInsert?: Date },
   ) => Promise<unknown>;
   announceReply: (announcement: ReplyAnnouncement) => Promise<unknown>;
   resolveTitle: (request: CompletionRequest, candidate: string) => string | null;
@@ -735,6 +735,8 @@ export interface ResponseTurnIntent {
   context: Omit<ResponseTurnWrites['context'], 'expiredAt'> & { expiredAt?: string };
   conversation: ResponseTurnWrites['conversation'];
   initialAgentId: string | null;
+  /** The start of the conversation, when its prompts are dated by it. Absent in older intents. */
+  conversationCreatedAt?: string;
   trace: {
     langfuseCentralTraceExportEnabled?: boolean;
     langfuseSampled?: boolean;
@@ -763,6 +765,8 @@ export function createResponsePersistence(
   deps: ResponsePersistenceDependencies,
 ) {
   const context = getConversationWriteContext(request);
+  /** Saved as the time the conversation starts, so its next turn is dated the same. */
+  const { conversationCreatedAt } = request;
   const resolveOutputServerNames = (result: Response): Record<string, string> | undefined =>
     mcpIdentityRoots?.length || mcpServerNames
       ? resolveResponseMcpServerNames({
@@ -854,8 +858,10 @@ export function createResponsePersistence(
         },
         conversation: conversationFields(),
         initialAgentId: agent.id === agentId ? agentId : null,
+        ...(conversationCreatedAt && { conversationCreatedAt }),
         trace: await deps.traceFields(request.config, result.id, {
           isTemporary: isTemporaryTurn(request),
+          agentId: agent.id,
         }),
         visibleOutputTokens,
         ...(attachments && { attachments }),
@@ -883,6 +889,7 @@ export function createResponsePersistence(
         deps.saveConvo(context, conversationFields(), {
           context: 'Responses API - save conversation',
           initialAgentId: agent.id === agentId ? agentId : null,
+          ...(conversationCreatedAt && { createdAtOnInsert: new Date(conversationCreatedAt) }),
         }),
         { conversationId },
       );
@@ -903,6 +910,7 @@ export function createResponsePersistence(
       const attachments = await files?.();
       const traceFields = await deps.traceFields(request.config, result.id, {
         isTemporary: isTemporaryTurn(request),
+        agentId: agent.id,
       });
       return requireResponseStorageWrite(
         deps.saveMessage(

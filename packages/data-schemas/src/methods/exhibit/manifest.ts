@@ -8,6 +8,7 @@ import type {
   ArtifactLimits,
   ArtifactResult,
   ArtifactOrigin,
+  ArtifactBundle,
   IArtifactFile,
   ArtifactKind,
 } from '~/types/exhibit';
@@ -32,8 +33,11 @@ export interface Manifest {
   added: AddedFile[];
   entry: string;
   totalSize: number;
+  /** What built the built files among these. Without it there are none. */
+  toolchain?: string;
 }
 
+type SourceInput = ArtifactFileInput | ArtifactFileSource;
 type InputResult<T> = ArtifactResult<T, ArtifactInputFailure>;
 
 const fail = (code: ArtifactInputFailure['code'], path?: string): InputResult<never> => ({
@@ -107,6 +111,9 @@ function resolveEntry(
   if (kind === 'html' && paths.has('index.html')) {
     return { ok: true, value: 'index.html' };
   }
+  if (kind === 'react' && paths.has('App.tsx')) {
+    return { ok: true, value: 'App.tsx' };
+  }
   const [only] = paths;
   return paths.size === 1 ? { ok: true, value: only } : fail('entry_required');
 }
@@ -121,20 +128,39 @@ const toAdded = (file: ArtifactFileInput | ArtifactFileSource): AddedFile =>
         sha256: createHash('sha256').update(file.content).digest('hex'),
       };
 
+/** Puts the built files next to their sources. They count for the size, not for the number. */
+export function addBundle(
+  manifest: Manifest,
+  { toolchain, files }: Pick<ArtifactBundle, 'toolchain'> & { files: SourceInput[] },
+  limits: Pick<ArtifactLimits, 'versionSize'>,
+): InputResult<Manifest> {
+  const built = files.map((file): AddedFile => ({ ...toAdded(file), built: true }));
+  const totalSize = built.reduce((total, { size }) => total + size, manifest.totalSize);
+  return totalSize > limits.versionSize
+    ? fail('version_too_large')
+    : {
+        ok: true,
+        value: { ...manifest, added: [...manifest.added, ...built], totalSize, toolchain },
+      };
+}
+
 /**
  * Works out the complete file list of a new version from the version it starts
  * from plus the requested changes. Pure: every rejection happens before a write.
+ * Built files stay only while nothing that they were made from has changed.
  */
 export function buildManifest(params: {
   kind: ArtifactKind;
-  source?: Pick<IArtifactVersion, 'files' | 'entry'>;
-  files?: (ArtifactFileInput | ArtifactFileSource)[];
+  source?: Pick<IArtifactVersion, 'files' | 'entry' | 'toolchain'>;
+  files?: SourceInput[];
   remove?: string[];
   entry?: string;
   limits: ArtifactLimits;
 }): InputResult<Manifest> {
   const { kind, source, files = [], remove = [], entry, limits } = params;
-  const kept = new Map(source?.files.map((file) => [file.path, file]));
+  const kept = new Map(
+    source?.files.filter(({ built }) => !built).map((file) => [file.path, file]),
+  );
   for (const path of remove) {
     if (!kept.delete(path)) {
       return fail('file_not_found', path);
@@ -187,8 +213,22 @@ export function buildManifest(params: {
   if (!resolved.ok) {
     return resolved;
   }
-  return {
-    ok: true,
-    value: { kept: [...kept.values()], added, entry: resolved.value, totalSize },
-  };
+  const manifest = { kept: [...kept.values()], added, entry: resolved.value, totalSize };
+  const isUnchanged = files.length === 0 && remove.length === 0 && resolved.value === source?.entry;
+  if (!isUnchanged || source?.toolchain === undefined) {
+    return { ok: true, value: manifest };
+  }
+  const bundle = source.files.filter(({ built }) => built);
+  const size = bundle.reduce((total, file) => total + file.size, totalSize);
+  return size > limits.versionSize
+    ? fail('version_too_large')
+    : {
+        ok: true,
+        value: {
+          ...manifest,
+          kept: [...manifest.kept, ...bundle],
+          totalSize: size,
+          toolchain: source.toolchain,
+        },
+      };
 }

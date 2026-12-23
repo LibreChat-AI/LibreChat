@@ -88,7 +88,7 @@ it('preserves the permanent unattended-auth failure across API errors and saved 
     response: { status: 400, data: { code: 'mcp_configuration_missing', mcp: outcomes } },
   });
   expect(scheduleMCPErrorMessage(error, (key) => key)).toBe(
-    'Company Graph: com_ui_schedule_mcp_unattended_auth',
+    'Company Graph: com_ui_schedule_mcp_background_sign_in',
   );
   expect(scheduleMCPErrorOutcomes(error)).toEqual(outcomes);
   expect(
@@ -265,7 +265,11 @@ it('keeps the specific way out for a server a run went without', () => {
     reason: 'provider_missing' as const,
     skipped: true as const,
   };
-  expect(scheduleMCPStatusLabel(unattended)).toBe('com_ui_schedule_mcp_unattended_auth');
+  expect(scheduleMCPStatusLabel(unattended)).toBe('com_ui_schedule_mcp_background_sign_in');
+  // A server that takes the user's token as its bearer is refused with or without a sign-in.
+  expect(scheduleMCPStatusLabel({ ...unattended, recovery: 'configure' })).toBe(
+    'com_ui_schedule_mcp_unattended_auth',
+  );
   expect(scheduleMCPNeedsAgentRecovery([unattended])).toBe(false);
 
   // A plain sign-in is the owner's to fix from the agent.

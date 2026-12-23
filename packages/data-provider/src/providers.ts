@@ -26,6 +26,7 @@ export enum ProviderId {
   openrouter = 'openrouter',
   perplexity = 'perplexity',
   qwen = 'qwen',
+  scaleway = 'scaleway',
   shuttleai = 'shuttleai',
   together = 'together',
   unify = 'unify',
@@ -59,6 +60,7 @@ const providerAliases: Record<string, ProviderId> = {
   amdlemonade: ProviderId.lemonade,
   lemonadeserver: ProviderId.lemonade,
   mistralai: ProviderId.mistral,
+  scalewayai: ProviderId.scaleway,
   togetherai: ProviderId.together,
 };
 

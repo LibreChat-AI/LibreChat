@@ -1,4 +1,5 @@
 export * from './access';
+export * from './builder';
 export * from './checker';
 export * from './handlers';
 export * from './service';

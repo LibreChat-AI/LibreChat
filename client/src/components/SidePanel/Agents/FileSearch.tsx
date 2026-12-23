@@ -28,6 +28,7 @@ function FileSearch({
   const localize = useLocalize();
   const { setValue } = useFormContext<AgentForm>();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const [files, setFiles] = useState<Map<string, ExtendedFile>>(new Map());
   const fileHandlingState = useMemo(() => ({ files, setFiles, conversation: null }), [files]);
   const [isPopoverActive, setIsPopoverActive] = useState(false);
@@ -115,7 +116,11 @@ function FileSearch({
   const dropzoneHint = localize('com_ui_upload_files_hint');
 
   const menuTrigger = (
-    <Ariakit.MenuButton disabled={disabledUploadButton} className={dropzoneClassName}>
+    <Ariakit.MenuButton
+      ref={addButtonRef}
+      disabled={disabledUploadButton}
+      className={dropzoneClassName}
+    >
       <DropzoneContent label={dropzoneLabel} hint={dropzoneHint} />
     </Ariakit.MenuButton>
   );
@@ -183,6 +188,7 @@ function FileSearch({
         onFilesSelected={handleSharePointFilesSelected}
         disabled={disabledUploadButton}
         maxSelectionCount={endpointFileConfig?.fileLimit}
+        returnFocusRef={addButtonRef}
       />
     </div>
   );

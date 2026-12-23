@@ -220,6 +220,46 @@ describe('createEventApplier', () => {
     expect(textOf(read())).toEqual(['Hello!']);
   });
 
+  it('goes on with the arguments of two calls a snapshot holds half-written', () => {
+    const { applyEvent } = createEventApplier();
+    const { context, read } = createList();
+    const call = (id: string, args: string | object) => ({ id, name: 'create_artifact', args });
+    const step = (id: string, index: number) => ({
+      ...runStep(id, index),
+      type: StepTypes.TOOL_CALLS,
+      stepDetails: { type: StepTypes.TOOL_CALLS, tool_calls: [call(`call-${id}`, {})] },
+    });
+    const part = (id: string, args: string) => ({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: call(`call-${id}`, args),
+    });
+    /** A later chunk names neither the call nor the tool. */
+    const written = (id: string, args: string) =>
+      ({
+        type: 'step',
+        data: {
+          event: StepEvents.ON_RUN_STEP_DELTA,
+          data: { id, delta: { type: StepTypes.TOOL_CALLS, tool_calls: [{ index: 0, args }] } },
+        },
+      }) as ChatEvent;
+
+    applyEvent(
+      snapshot('', {
+        runSteps: [step('s0', 0), step('s1', 1)] as Agents.RunStep[],
+        aggregatedContent: [part('s0', '{"title":"One \\'), part('s1', '{"title":"Tw')],
+      }),
+      context,
+    );
+    applyEvent(written('s1', 'o"}'), context);
+    applyEvent(written('s0', '"half\\""}'), context);
+
+    const calls = (response(read())?.content ?? []) as Agents.ToolCallContent[];
+    expect(calls.map((one) => [one.tool_call?.name, one.tool_call?.args])).toEqual([
+      ['create_artifact', '{"title":"One \\"half\\""}'],
+      ['create_artifact', '{"title":"Two"}'],
+    ]);
+  });
+
   it('rebuilds from a second snapshot without repeating a row or a token', () => {
     const { applyEvent } = createEventApplier();
     const { context, read } = createList();

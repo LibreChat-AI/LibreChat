@@ -11,11 +11,17 @@ import {
   streamSpeechChunks,
   getPublicTTSSettings,
   getSpeechMessageCacheKey,
+  prepareOpenAITTSRequest,
   createSpeechChunkProcessor,
   DEFAULT_TTS_MAX_INPUT_CHARS,
   DEFAULT_TTS_PREFETCH_CHUNKS,
 } from './speech';
-import { isClientDisconnect, isPrefetchCancel, ClientDisconnectedError } from '~/utils';
+import {
+  isClientDisconnect,
+  isPrefetchCancel,
+  ClientDisconnectedError,
+  OpenIDReauthRequiredError,
+} from '~/utils';
 
 const messageId = 'message-id';
 
@@ -799,5 +805,88 @@ describe('streamSpeechChunks', () => {
     } finally {
       error.mockRestore();
     }
+  });
+
+  it('destroys an already-started stream when a later chunk hits OpenIDReauthRequiredError', async () => {
+    const { res, http } = listener();
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const first = Readable.from([Buffer.from('chunk-1')]);
+
+    try {
+      await streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['one', 'two']),
+        signal: new AbortController().signal,
+        prefetchChunks: 1,
+        synthesize: async (text) => {
+          if (text === 'one') {
+            return first;
+          }
+          throw new OpenIDReauthRequiredError('Session expired');
+        },
+      });
+
+      expect(res.destroyed).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Session expired'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('prepareOpenAITTSRequest', () => {
+  it('merges configured headers with user placeholders beneath provider headers', () => {
+    const [url, data, headers] = prepareOpenAITTSRequest(
+      {
+        url: 'https://gateway.test/v1/audio/speech',
+        apiKey: 'sk-test',
+        model: 'tts-1',
+        voices: ['alloy'],
+        headers: {
+          'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+          authorization: 'Bearer spoofed',
+          'content-type': 'text/plain',
+        },
+      },
+      'hello',
+      'alloy',
+      { id: 'u1', email: 'user@example.com' },
+    );
+
+    expect(url).toBe('https://gateway.test/v1/audio/speech');
+    expect(data).toEqual({ input: 'hello', model: 'tts-1', voice: 'alloy', backend: undefined });
+    expect(headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer sk-test',
+      'x-end-user': 'user@example.com',
+    });
+  });
+
+  it('expands env placeholders in the configured url', () => {
+    const previous = process.env.TTS_BASE_URI;
+    process.env.TTS_BASE_URI = 'http://127.0.0.1:8000';
+    try {
+      const [url] = prepareOpenAITTSRequest(
+        { url: '${TTS_BASE_URI}/audio/speech', apiKey: 'sk-test', model: 'tts-1' },
+        'hello',
+      );
+      expect(url).toBe('http://127.0.0.1:8000/audio/speech');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.TTS_BASE_URI;
+      } else {
+        process.env.TTS_BASE_URI = previous;
+      }
+    }
+  });
+
+  it('rejects an unavailable voice when voices are restricted', () => {
+    expect(() =>
+      prepareOpenAITTSRequest(
+        { apiKey: 'sk-test', model: 'tts-1', voices: ['alloy'] },
+        'hi',
+        'onyx',
+      ),
+    ).toThrow('Voice onyx is not available.');
   });
 });

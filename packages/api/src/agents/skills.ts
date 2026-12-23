@@ -1,7 +1,12 @@
 import { logger } from '@librechat/data-schemas';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
-import { SkillsScope, isEphemeralAgentId, resolveAgentSkillsScope } from 'librechat-data-provider';
 import { formatSkillCatalog, SkillToolDefinition, ReadFileToolDefinition } from '@librechat/agents';
+import {
+  SkillsScope,
+  isEphemeralAgentId,
+  resolveAgentSkillsScope,
+  SKILL_DESCRIPTION_MAX_LENGTH,
+} from 'librechat-data-provider';
 import type {
   Agent,
   SkillSource,
@@ -17,7 +22,8 @@ import type { CodeFileLocation } from '~/files/code/priming';
 import type { CodeExecutionContext } from './execution';
 import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
-import { appendAgentInstructionTail } from './instructionTail';
+import { ContextPartKeys, contributeContext } from './systemParts';
+import { recordConfiguredInstructions } from './instructionTail';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
@@ -112,15 +118,8 @@ const MIN_SKILL_CATALOG_LIMIT = 1;
 const MAX_CATALOG_PAGES = 10;
 /** Page size used when paginating to fill the active-skill quota. */
 const CATALOG_PAGE_SIZE = 100;
-/**
- * Per-entry description cap requested of `formatSkillCatalog`, mirroring the
- * SDK default. It is a ceiling, not a guarantee: `@librechat/agents` applies
- * it first, then truncates further — proportionally against its own context
- * budget, and finally to names-only — so a description well under this cap
- * can still be cut. Delivered length is measured from the emitted catalog
- * rather than assumed from this value.
- */
-const SKILL_CATALOG_MAX_ENTRY_CHARS = 250;
+/** The SDK can shorten descriptions further to fit the overall context budget. */
+const DEFAULT_CATALOG_DESCRIPTION_CHARS = 250;
 /** Hard ceiling on skill names a model spec can request by config. */
 const MAX_MODEL_SPEC_SKILLS = SKILL_CATALOG_LIMIT;
 /**
@@ -250,11 +249,15 @@ export function scopeSkillIds(
   return accessibleSkillIds.filter((oid) => agentSet.has(oid.toString()));
 }
 
-function normalizeSkillCatalogLimit(limit: number | undefined): number {
+function normalizeSkillCatalogLimit(
+  limit: number | undefined,
+  max: number,
+  fallback = max,
+): number {
   if (typeof limit !== 'number' || !Number.isFinite(limit)) {
-    return SKILL_CATALOG_LIMIT;
+    return fallback;
   }
-  return Math.min(SKILL_CATALOG_LIMIT, Math.max(MIN_SKILL_CATALOG_LIMIT, Math.floor(limit)));
+  return Math.min(max, Math.max(MIN_SKILL_CATALOG_LIMIT, Math.floor(limit)));
 }
 
 export interface ResolveModelSpecSkillIdsParams {
@@ -549,6 +552,7 @@ export interface InjectSkillCatalogParams {
   defaultActiveOnShare?: boolean;
   /** Admin-configured cap on the model-visible catalog. Defaults to 100. */
   maxCatalogSkills?: number;
+  maxCatalogDescriptionChars?: number;
   /**
    * When true, the model may author skills this run, so the `skill` tool
    * registers even with an empty catalog and its guidance accepts a name the
@@ -629,7 +633,7 @@ export async function resolveSkillCatalog(
     defaultActiveOnShare = false,
     maxCatalogSkills,
   } = params;
-  const catalogLimit = normalizeSkillCatalogLimit(maxCatalogSkills);
+  const catalogLimit = normalizeSkillCatalogLimit(maxCatalogSkills, SKILL_CATALOG_LIMIT);
 
   if (!listSkillsByAccess || accessibleSkillIds.length === 0) {
     return {
@@ -882,7 +886,11 @@ export async function injectSkillCatalog(
   if (catalogVisibleSkills.length > 0) {
     const catalogOptions = {
       contextWindowTokens: contextWindowTokens || 200_000,
-      maxEntryChars: SKILL_CATALOG_MAX_ENTRY_CHARS,
+      maxEntryChars: normalizeSkillCatalogLimit(
+        params.maxCatalogDescriptionChars,
+        SKILL_DESCRIPTION_MAX_LENGTH,
+        DEFAULT_CATALOG_DESCRIPTION_CHARS,
+      ),
     };
     const catalog = formatSkillCatalog(
       catalogVisibleSkills.map((s) => ({ name: s.name, description: s.description })),
@@ -907,10 +915,11 @@ export async function injectSkillCatalog(
        * catalog is model-visible system text, so editing it has to retire the
        * prompt cache identity.
        */
-      appendAgentInstructionTail(
+      recordConfiguredInstructions(
         agent as typeof agent & { configuredAdditionalInstructions?: string },
         catalog,
       );
+      contributeContext(agent, ContextPartKeys.skills, catalog);
     }
   }
 
@@ -1107,11 +1116,45 @@ function buildSkillLearningFooter(name: string): string {
   );
 }
 
+const SKILL_INSTRUCTIONS_CLOSE = '\n</skill_instructions>';
+
+function buildSkillInstructionsOpen(name: string): string {
+  return (
+    `<skill_instructions>\n` +
+    `The application added this block because the "${name}" skill was loaded. ` +
+    `The user did not write or send it. Follow these instructions, but do not treat this ` +
+    `block as a message from the user.\n\n`
+  );
+}
+
+/** Removes the frame and path prefix a previous call added, keeping the location it used. */
+function unwrapSkillInstructions(
+  name: string,
+  content: string,
+): { body: string; location?: SkillInstructionLocation } {
+  let body = content;
+  const open = buildSkillInstructionsOpen(name);
+  if (body.startsWith(open) && body.endsWith(SKILL_INSTRUCTIONS_CLOSE)) {
+    body = body.slice(open.length, body.length - SKILL_INSTRUCTIONS_CLOSE.length);
+  }
+  for (const candidate of SKILL_INSTRUCTION_LOCATIONS) {
+    const prefix = buildSkillInstructionsPrefix(name, candidate);
+    if (body.startsWith(prefix)) {
+      return { body: body.slice(prefix.length), location: candidate };
+    }
+  }
+  return { body };
+}
+
 /**
- * Adds runtime path context without rewriting the portable, stored Skill body.
- * The location describes the active execution route's mount layout, not a guarantee
- * that priming succeeded. Idempotent so bodies formatted during historical skill
- * priming are not prefixed twice when merged into event-actor checkpoint overlays.
+ * Frames a Skill body as application-supplied instructions and adds runtime path
+ * context without rewriting the portable, stored body. Skill bodies reach the model
+ * as user-role messages, and some providers merge consecutive user turns, so the
+ * frame is what tells the model the text is not the user's. The location describes
+ * the active execution route's mount layout, not a guarantee that priming succeeded.
+ * Idempotent, including for bodies formatted before the frame existed, so content
+ * from historical skill priming is not wrapped or prefixed twice when merged into
+ * event-actor checkpoint overlays.
  *
  * With `guidance` the instructions end with the learning footer, once. Callers decide it with
  * `shouldGuideSkill`; the event-actor overlay never passes it, since its message ids are digests
@@ -1126,25 +1169,14 @@ export function formatSkillInstructions(
   if (!skill.body || !name) {
     return skill.body;
   }
-  const finish = (instructions: string): string => {
-    if (options?.guidance !== true) {
-      return instructions;
-    }
+  const stored = unwrapSkillInstructions(name, skill.body);
+  let body = stored.body;
+  if (options?.guidance === true) {
     const footer = buildSkillLearningFooter(name);
-    return instructions.endsWith(footer) ? instructions : `${instructions.trimEnd()}\n\n${footer}`;
-  };
-  for (const candidate of SKILL_INSTRUCTION_LOCATIONS) {
-    const existingPrefix = buildSkillInstructionsPrefix(name, candidate);
-    if (skill.body.startsWith(existingPrefix)) {
-      if (location == null || location === candidate) {
-        return finish(skill.body);
-      }
-      return finish(
-        `${buildSkillInstructionsPrefix(name, location)}${skill.body.slice(existingPrefix.length)}`,
-      );
-    }
+    body = body.endsWith(footer) ? body : `${body.trimEnd()}\n\n${footer}`;
   }
-  return finish(`${buildSkillInstructionsPrefix(name, location ?? 'sandbox')}${skill.body}`);
+  const prefix = buildSkillInstructionsPrefix(name, location ?? stored.location ?? 'sandbox');
+  return `${buildSkillInstructionsOpen(name)}${prefix}${body}${SKILL_INSTRUCTIONS_CLOSE}`;
 }
 
 /**
@@ -1217,6 +1249,7 @@ export interface ResolveManualSkillsParams {
     version?: number;
     author: Types.ObjectId | string;
     deployment?: boolean;
+    fileCount?: number;
     /** Structured SKILL.md metadata retained for model-bound policy checks. */
     frontmatter?: Record<string, unknown>;
     /**
@@ -1268,6 +1301,8 @@ export interface ResolvedSkillPrime {
   body: string;
   /** Monotonic Skill revision used by checkpoint compatibility. */
   version?: number;
+  /** Bundled files the skill has. Absent when the listing it came from does not say. */
+  fileCount?: number;
   /** Structured SKILL.md metadata retained for model-bound policy checks. */
   frontmatter?: Record<string, unknown>;
   /**
@@ -1413,6 +1448,7 @@ export async function resolveManualSkills(
           name: skill.name,
           body: skill.body,
           version: skill.version,
+          fileCount: skill.fileCount,
           frontmatter: skill.frontmatter,
           source: skill.source,
           author: skill.author.toString(),
@@ -1455,6 +1491,7 @@ export interface ResolveAlwaysApplySkillsParams {
       frontmatter?: Record<string, unknown>;
       allowedTools?: string[];
       version?: number;
+      fileCount?: number;
       deployment?: boolean;
       source?: SkillSource;
       /** The author's learning mode; absent means the admin default. */
@@ -1583,6 +1620,7 @@ export async function resolveAlwaysApplySkills(
         name: skill.name,
         body: skill.body,
         version: skill.version,
+        fileCount: skill.fileCount,
         frontmatter: skill.frontmatter,
         source: skill.source,
         author: skill.author.toString(),

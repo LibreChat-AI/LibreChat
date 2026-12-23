@@ -116,9 +116,11 @@ jest.mock('~/server/middleware', () => ({
 
 const passport = require('passport');
 const openIdClient = require('openid-client');
+const { EMAIL_LOGIN_DISABLED_CODE } = require('librechat-data-provider');
 const { logger } = require('@librechat/data-schemas');
 const {
   isEnabled,
+  validateEmailLogin,
   applyAdminRefresh,
   applyGoogleAdminRefresh,
   storeAndStripChallenge,
@@ -338,6 +340,19 @@ describe('admin auth Google refresh route', () => {
     );
   });
 
+  it('mints tokens with a SESSION_EXPIRY expression', async () => {
+    process.env.SESSION_EXPIRY = '1000 * 60 * 5';
+    const { generateToken } = require('~/models');
+
+    await request(app)
+      .post('/api/admin/oauth/refresh')
+      .send({ refresh_token: 'incoming-google-refresh', provider: 'google' });
+    const [deps] = applyGoogleAdminRefresh.mock.calls[0];
+    await deps.mintToken({ id: 'user-id' });
+
+    expect(generateToken).toHaveBeenCalledWith({ id: 'user-id' }, 300000);
+  });
+
   it('forwards the tenant id from getTenantId() to the helper', async () => {
     const { getTenantId } = require('@librechat/data-schemas');
     getTenantId.mockReturnValueOnce('tenant-x');
@@ -425,6 +440,30 @@ describe('admin auth Google refresh route', () => {
     expect(applyGoogleAdminRefresh).not.toHaveBeenCalled();
     expect(applyAdminRefresh).not.toHaveBeenCalled();
   });
+
+  it.each(['google', 'openid'])(
+    'withholds %s tokens when the ban check cannot complete',
+    async (provider) => {
+      const middleware = require('~/server/middleware');
+      isEnabled.mockReturnValue(true);
+      getOpenIdConfig.mockReturnValue({});
+      openIdClient.refreshTokenGrant.mockResolvedValue({});
+      applyAdminRefresh.mockResolvedValue({ token: 'admin-jwt', user: { id: 'user-id' } });
+      middleware.checkBan.mockImplementation((req, res, next) =>
+        next(req.user ? new Error('store unavailable') : undefined),
+      );
+
+      const response = await request(app)
+        .post('/api/admin/oauth/refresh')
+        .send({ refresh_token: 'incoming-refresh', provider });
+
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({
+        error: 'Internal server error',
+        error_code: 'INTERNAL_ERROR',
+      });
+    },
+  );
 
   it('re-runs checkBan with the resolved user identity and blocks a banned user', async () => {
     const middleware = require('~/server/middleware');
@@ -667,17 +706,35 @@ describe('admin local login route', () => {
   });
 
   it('stops before local auth when the email login gate rejects the request', async () => {
-    middleware.validateEmailLogin.mockImplementationOnce((req, res) =>
-      res.status(403).json({ message: 'Email login is not allowed.' }),
-    );
+    const originalAllowEmailLogin = process.env.ALLOW_EMAIL_LOGIN;
+    const originalOverride = process.env.ALLOW_EMAIL_LOGIN_OVERRIDE;
+    process.env.ALLOW_EMAIL_LOGIN = 'false';
+    delete process.env.ALLOW_EMAIL_LOGIN_OVERRIDE;
+    middleware.validateEmailLogin.mockImplementationOnce(validateEmailLogin);
 
-    const response = await request(app).post('/api/admin/login/local').send({
-      email: 'admin@example.com',
-      password: 'password',
-    });
+    try {
+      const response = await request(app).post('/api/admin/login/local').send({
+        email: 'admin@example.com',
+        password: 'password',
+      });
 
-    expect(response.status).toBe(403);
-    expect(response.body).toEqual({ message: 'Email login is not allowed.' });
-    expect(middleware.requireLocalAuth).not.toHaveBeenCalled();
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({
+        code: EMAIL_LOGIN_DISABLED_CODE,
+        message: 'Email login is not allowed.',
+      });
+      expect(middleware.requireLocalAuth).not.toHaveBeenCalled();
+    } finally {
+      if (originalAllowEmailLogin === undefined) {
+        delete process.env.ALLOW_EMAIL_LOGIN;
+      } else {
+        process.env.ALLOW_EMAIL_LOGIN = originalAllowEmailLogin;
+      }
+      if (originalOverride === undefined) {
+        delete process.env.ALLOW_EMAIL_LOGIN_OVERRIDE;
+      } else {
+        process.env.ALLOW_EMAIL_LOGIN_OVERRIDE = originalOverride;
+      }
+    }
   });
 });

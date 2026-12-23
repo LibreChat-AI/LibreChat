@@ -3625,6 +3625,135 @@ describe('Grok 4.20 pricing', () => {
   );
 });
 
+/** Makers' own list prices per 1M tokens: input, output, cached input (null where unpublished). */
+describe('current open-model pricing', () => {
+  const rates = (model: string, inputTokenCount = 1000) => [
+    getMultiplier({ model, tokenType: 'prompt', inputTokenCount }),
+    getMultiplier({ model, tokenType: 'completion', inputTokenCount }),
+    getCacheMultiplier({ model, cacheType: 'read', inputTokenCount }),
+  ];
+
+  /** https://api-docs.deepseek.com/quick_start/pricing */
+  it.each([
+    ['deepseek/deepseek-v4.1-flash-1214', 0.3, 1.2, 0.006],
+    ['deepseek-ai/DeepSeek-V4.1-Flash', 0.3, 1.2, 0.006],
+    ['deepseek/deepseek-v4-pro-0813', 1.32, 3.96, 0.044],
+  ])('prices DeepSeek model %s', (model, ...expected) => {
+    expect(rates(model)).toEqual(expected);
+  });
+
+  /** https://platform.kimi.ai/docs/pricing/chat */
+  it.each([
+    ['moonshotai/kimi-k3.1-pro', 2, 10, 0.2, 2, 4],
+    ['kimi-k3.1-pro-highspeed', 4, 20, 0.2, 4, 8],
+    ['kimi-k3.2-flash', 0.3, 1.2, 0.006, 0.3, 0.6],
+    ['moonshotai/kimi-k3', 3, 15, 0.3, 3, 6],
+  ])('prices %s with both cache-write lifetimes', (model, input, output, read, write, hour) => {
+    expect(rates(model)).toEqual([input, output, read]);
+    expect(getCacheMultiplier({ model, cacheType: 'write' })).toBe(write);
+    expect(getCacheMultiplier({ model, cacheType: 'write1h' })).toBe(hour);
+  });
+
+  /** https://platform.kimi.ai/docs/pricing/chat */
+  it.each([
+    ['moonshotai/kimi-k2.6', 0.95, 4, 0.16],
+    ['moonshotai/kimi-k2.7-code', 0.95, 4, 0.19],
+    ['kimi-k2.7-code-highspeed', 1.9, 8, 0.38],
+  ])('prices Kimi K2 model %s', (model, ...expected) => {
+    expect(rates(model)).toEqual(expected);
+  });
+
+  /** https://docs.z.ai/guides/overview/pricing */
+  it.each([
+    ['z-ai/glm-5.4', 1.4, 4.4, 0.26],
+    ['z-ai/glm-5.3', 1.4, 4.4, 0.26],
+    ['z-ai/glm-5.3-flash', 0.15, 0.5, 0.03],
+    ['z-ai/glm-5.3-flashx-legal', 0.37, 1.25, 0.075],
+    ['z-ai/glm-5', 1, 3.2, 0.2],
+    ['z-ai/glm-4.7', 0.6, 2.2, 0.11],
+    ['z-ai/glm-4.7-flashx', 0.07, 0.4, 0.01],
+    ['z-ai/glm-4.6', 0.6, 2.2, 0.11],
+    ['z-ai/glm-4.6v', 0.3, 0.9, 0.05],
+    ['z-ai/glm-4.5', 0.6, 2.2, 0.11],
+    ['z-ai/glm-4.5-air', 0.2, 1.1, 0.03],
+  ])('prices GLM model %s', (model, ...expected) => {
+    expect(rates(model)).toEqual(expected);
+  });
+
+  /** https://platform.minimax.io/docs/guides/pricing-paygo */
+  it.each([
+    ['minimax/minimax-m4', 0.8, 3.1, 0.05],
+    ['MiniMax-M4-Highspeed', 1.6, 6.2, 0.1],
+    ['minimax/minimax-m3.1-flash', 0.15, 0.6, 0.015],
+    ['minimax/minimax-m3', 0.3, 1.2, 0.06],
+  ])('prices MiniMax model %s', (model, ...expected) => {
+    expect(rates(model)).toEqual(expected);
+  });
+
+  /** https://dev.meta.ai/docs/pricing-rate-limits */
+  it.each([
+    ['meta/muse-wonder', 4, 20, 0.2],
+    ['meta/muse-spark-1.3', 1.25, 4.25, 0.15],
+    ['meta/muse-ember-1.1', 0.07, 0.35, 0.002],
+    ['meta/muse-ember', 0.1, 0.5, 0.004],
+  ])('prices Muse model %s', (model, ...expected) => {
+    expect(rates(model)).toEqual(expected);
+  });
+
+  /** https://www.alibabacloud.com/help/en/model-studio/model-pricing (International) */
+  it.each([
+    ['qwen/qwen4-max', 1.5, 4.5, null],
+    ['Qwen/Qwen4-35B-A3B', 0.06, 0.36, null],
+    ['qwen4:35b-a3b', 0.06, 0.36, null],
+    ['qwen/qwen3.8-max-0902', 2, 6, null],
+    ['Qwen/Qwen3.8-2.4T-A95B', 2, 6, null],
+    ['qwen3.8-flash', 0.15, 0.47, null],
+    ['Qwen/Qwen3.8-27B', 0.5, 3, null],
+    ['qwen/qwen3.7-max', 2.5, 7.5, 0.5],
+    ['qwen3.5-flash', 0.1, 0.4, 0.02],
+    ['Qwen/Qwen3.5-397B-A17B-FP8', 0.6, 3.6, null],
+  ])('prices Qwen model %s', (model, ...expected) => {
+    expect(rates(model)).toEqual(expected);
+  });
+
+  /** https://docs.mistral.ai/models/mistral-small-4-0-26-03 */
+  it.each([
+    ['mistralai/mistral-small-2603', 0.15, 0.6, null],
+    ['mistral-small-latest', 0.15, 0.6, null],
+    ['mistralai/mistral-large-4-0', 0.7, 2.1, 0.07],
+  ])('prices Mistral model %s', (model, ...expected) => {
+    expect(rates(model)).toEqual(expected);
+  });
+
+  it.each([
+    ['minimax-m3', 512000, [0.3, 1.2, 0.06], [0.6, 2.4, 0.12]],
+    ['muse-ember-1.0', 200000, [0.1, 0.5, 0.004], [0.3, 1.5, 0.012]],
+    ['muse-ember-1.1', 200000, [0.07, 0.35, 0.002], [0.07, 0.35, 0.002]],
+    ['qwen3.7-plus', 256000, [0.4, 1.6, 0.08], [1.2, 4.8, 0.24]],
+    ['qwen3.6-flash', 256000, [0.25, 1.5, 0.05], [1, 4, 0.2]],
+    ['qwen3.6-plus', 256000, [0.5, 3, null], [2, 6, null]],
+    ['qwen3.5-plus', 256000, [0.4, 2.4, null], [0.5, 3, null]],
+  ])('changes the %s tier only above %i input tokens', (model, threshold, base, long) => {
+    expect(rates(model, threshold)).toEqual(base);
+    expect(rates(model, threshold + 1)).toEqual(long);
+  });
+
+  it.each([
+    ['mistral-small-2402', 'mistral-small'],
+    ['mistral-large-2411', 'mistral-large-2411'],
+    ['qwen/qwen3-max', 'qwen3-max'],
+    ['qwen3:4b', 'qwen3'],
+    ['qwen-max-latest', 'qwen-max'],
+    ['moonshotai/kimi-k2.5', 'kimi-k2.5'],
+    ['moonshotai/kimi-k2-0905', 'kimi-k2-0905'],
+    ['z-ai/glm-4.7-flash', 'glm-4.7-flash'],
+    ['minimax/minimax-m2.7', 'minimax-m2.7'],
+    ['meta-models/Muse-Glimmer-30B', 'muse-glimmer-30b'],
+  ])('leaves %s on its existing row', (model, key) => {
+    expect(getValueKey(model)).toBe(key);
+  });
+});
+
 describe('Opus 5.5 pricing', () => {
   it.each([
     'claude-opus-5-5',
@@ -3649,6 +3778,29 @@ describe('Opus 5.5 pricing', () => {
     }
     expect(tokenValues[key].prompt).toBeLessThan(tokenValues['claude-opus-5'].prompt);
     expect(cacheTokenValues[key].read).toBeLessThan(cacheTokenValues['claude-opus-5'].read);
+  });
+});
+
+/** https://platform.claude.com/docs/en/about-claude/pricing */
+describe.each([
+  { family: 'opus', prompt: 4, completion: 20, write: 5, write1h: 8, read: 0.2 },
+  { family: 'sonnet', prompt: 2, completion: 10, write: 2.5, write1h: 4, read: 0.1 },
+])('Claude $family 5.6 pricing', ({ family, prompt, completion, write, write1h, read }) => {
+  it.each([
+    [`claude-${family}-5-6`, `claude-${family}-5-6`],
+    [`claude-${family}-5.6`, `claude-${family}-5.6`],
+    [`anthropic/claude-${family}-5.6`, `claude-${family}-5.6`],
+    [`global.anthropic.claude-${family}-5-6`, `claude-${family}-5-6`],
+  ])('prices %s at the published rates for any prompt size', (model, key) => {
+    expect(getValueKey(model)).toBe(key);
+    for (const inputTokenCount of [1000, 200000, 1000000]) {
+      const rate = (tokenType: 'prompt' | 'completion') =>
+        getMultiplier({ model, tokenType, inputTokenCount });
+      const cache = (cacheType: 'write' | 'write1h' | 'read') =>
+        getCacheMultiplier({ model, cacheType, inputTokenCount });
+      expect([rate('prompt'), rate('completion')]).toEqual([prompt, completion]);
+      expect([cache('write'), cache('write1h'), cache('read')]).toEqual([write, write1h, read]);
+    }
   });
 });
 

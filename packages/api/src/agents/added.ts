@@ -36,6 +36,7 @@ import { getAgentInferencePolicy } from '~/agents/input';
 import { getCustomEndpointConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
+import { orderNames } from '~/agents/promptCache';
 
 const { mcp_all, mcp_delimiter } = Constants;
 
@@ -395,7 +396,7 @@ export async function loadAddedAgent(
   const tools: string[] = resolveEphemeralTools(ephemeralAgent, modelSpec);
 
   const serverToolKeys = await mapWithConcurrency(
-    [...mcpServers],
+    orderNames(appConfig, mcpServers),
     getLookupConcurrency(appConfig, 'mcpCatalogLookups'),
     async (mcpServer): Promise<string[]> => {
       /** Address durable catalogs by the effective request overlay; request-scoped
@@ -408,7 +409,9 @@ export async function loadAddedAgent(
         overlayConfig && requiresEphemeralUserConnection(overlayConfig)
           ? null
           : await deps.getMCPServerTools(userId, mcpServer, overlayConfig, capabilityProfile);
-      return serverTools ? Object.keys(serverTools) : [`${mcp_all}${mcp_delimiter}${mcpServer}`];
+      return serverTools
+        ? orderNames(appConfig, Object.keys(serverTools))
+        : [`${mcp_all}${mcp_delimiter}${mcpServer}`];
     },
   );
   for (const keys of serverToolKeys) {

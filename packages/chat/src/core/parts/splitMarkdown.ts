@@ -98,7 +98,12 @@ const countWithin = (
  */
 export const parseToMdast = (content: string): MdastNode =>
   fromMarkdown(content, {
-    extensions: [gfm(), directive(), artifactDirective(), math({ singleDollarTextMath: false })],
+    extensions: [
+      gfm({ singleTilde: false }),
+      directive(),
+      artifactDirective(),
+      math({ singleDollarTextMath: false }),
+    ],
     mdastExtensions: [gfmFromMarkdown(), directiveFromMarkdown(), mathFromMarkdown()],
   }) as MdastNode;
 

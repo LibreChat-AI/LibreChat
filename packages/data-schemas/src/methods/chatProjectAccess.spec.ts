@@ -5,9 +5,11 @@ import {
   PrincipalType,
   PrincipalModel,
   PermissionBits,
+  RetentionMode,
 } from 'librechat-data-provider';
 import type { IAclEntry, IChatProject, IConversation, IGroup, IUser } from '~/types';
 import type { AllMethods } from '~/methods';
+import { tenantStorage } from '~/config/tenantContext';
 import { createMethods } from '~/methods';
 import { createModels } from '~/models';
 
@@ -95,6 +97,7 @@ async function share(
     principalType: PrincipalType.USER,
     principalId: new mongoose.Types.ObjectId(member),
   },
+  fields: Partial<IAclEntry> = {},
 ): Promise<void> {
   const models: Partial<Record<PrincipalType, PrincipalModel>> = {
     [PrincipalType.USER]: PrincipalModel.USER,
@@ -107,6 +110,7 @@ async function share(
     resourceType: ResourceType.PROJECT,
     resourceId: new mongoose.Types.ObjectId(resourceId),
     permBits,
+    ...fields,
   });
 }
 
@@ -198,6 +202,62 @@ describe('getChatProjectGrant', () => {
     });
     await expect(methods.getChatProjectGrant(viewer, id)).rejects.toThrow('grants down');
   });
+
+  it('reconciles expired conversations on owner grant reads after RetentionMode.ALL backfill, but not for members', async () => {
+    const t0 = new Date('2026-06-01T00:00:00.000Z');
+    jest.useFakeTimers({
+      now: t0,
+      doNotFake: [
+        'nextTick',
+        'setImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'queueMicrotask',
+      ],
+    });
+    try {
+      const created = await methods.createChatProject(owner, { name: 'Retained' });
+      const id = created._id!.toString();
+      await share(id, VIEW);
+
+      await methods.saveConvo(
+        { userId: owner },
+        { conversationId: 'chat-1', endpoint: 'openAI', chatProjectId: id },
+      );
+
+      // Enabling RetentionMode.ALL backfills expiredAt even when preserveUpdatedAt is true (e.g. pin).
+      await methods.saveConvo(
+        {
+          userId: owner,
+          interfaceConfig: { retentionMode: RetentionMode.ALL, generalChatRetention: 1 },
+        },
+        { conversationId: 'chat-1', pinned: true },
+        { preserveUpdatedAt: true },
+      );
+
+      // Advance past the 1-hour retention deadline and simulate MongoDB TTL removal.
+      jest.setSystemTime(new Date(t0.getTime() + 2 * 60 * 60_000));
+      await Conversation.deleteOne({ user: owner, conversationId: 'chat-1' });
+
+      // A shared member does not trigger owner stats reconciliation.
+      const memberGrant = await methods.getChatProjectGrant(viewer, id);
+      expect(memberGrant?.owner).toBe(false);
+      expect(memberGrant?.project).not.toHaveProperty('nextConversationExpiryAt');
+      const stillStale = await ChatProject.findById(id).lean<IChatProject>();
+      expect(stillStale?.conversationCount).toBe(1);
+
+      // The owner's grant read reconciles the stale count to 0.
+      const ownerGrant = await methods.getChatProjectGrant({ id: owner }, id);
+      expect(ownerGrant?.owner).toBe(true);
+      expect(ownerGrant?.project.conversationCount).toBe(0);
+      expect(ownerGrant?.project.lastConversationId).toBeNull();
+      expect(ownerGrant?.project).not.toHaveProperty('nextConversationExpiryAt');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('filterFilingProjects', () => {
@@ -266,6 +326,136 @@ describe('filterFilingProjects', () => {
       throw new Error('grants down');
     });
     await expect(methods.filterFilingProjects(member, [id])).rejects.toThrow('grants down');
+  });
+});
+
+describe('listSharedChatProjects', () => {
+  const names = async (search?: string, who = viewer) =>
+    (await methods.listSharedChatProjects(who, { search })).projects.map(({ name }) => name);
+
+  it('lists what others share, by name and whichever way it was shared', async () => {
+    const group = await Group.create({ name: 'Team', source: 'local', memberIds: [member] });
+    const [direct, team, everyone, own, editOnly] = await Promise.all([
+      project({ name: 'Charlie' }),
+      project({ name: 'Alpha' }),
+      project({ name: 'Bravo' }),
+      project({ name: 'Own', user: member }),
+      project({ name: 'Edit only' }),
+      project({ name: 'Private' }),
+    ]);
+    await share(direct, EDITOR);
+    await share(team, VIEW, { principalType: PrincipalType.GROUP, principalId: group._id });
+    await share(everyone, VIEW, { principalType: PrincipalType.PUBLIC });
+    await share(own, VIEW);
+    await share(editOnly, PermissionBits.EDIT);
+    expect(await names()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+  });
+
+  it('finds by name or description, and takes a search literally', async () => {
+    const ids = await Promise.all([
+      project({ name: 'Launch' }),
+      project({ name: 'Other', description: 'for the launch' }),
+      project({ name: 'Third' }),
+    ]);
+    await Promise.all(ids.map((id) => share(id, VIEW)));
+    expect(await names('LAUNCH')).toEqual(['Launch', 'Other']);
+    expect(await names('.*')).toEqual([]);
+  });
+
+  it('stops at the limit, and a search finds the rest', async () => {
+    const ids = await Promise.all(['C', 'A', 'B'].map((name) => project({ name })));
+    await Promise.all(ids.map((id) => share(id, VIEW)));
+    const some = await methods.listSharedChatProjects(viewer, { limit: 2 });
+    expect(some.projects.map(({ name }) => name)).toEqual(['A', 'B']);
+    expect(some.hasMore).toBe(true);
+    const all = await methods.listSharedChatProjects(viewer, { limit: 3 });
+    expect(all.projects).toHaveLength(3);
+    expect(all.hasMore).toBe(false);
+    const found = await methods.listSharedChatProjects(viewer, { limit: 2, search: 'c' });
+    expect(found.projects.map(({ name }) => name)).toEqual(['C']);
+    expect(found.hasMore).toBe(false);
+  });
+
+  it('leaves out a project whose only grant has run out', async () => {
+    const [over, running] = await Promise.all(['Over', 'Running'].map((name) => project({ name })));
+    await share(over, VIEW, undefined, { expiredAt: new Date(Date.now() - 1000) });
+    await share(running, VIEW, undefined, { expiredAt: new Date(Date.now() + 60_000) });
+    expect(await names()).toEqual(['Running']);
+    expect(await methods.countChatProjectShares(over)).toBe(0);
+    expect(await methods.countChatProjectShares(running)).toBe(1);
+  });
+
+  it('stays inside the tenant', async () => {
+    const [tenantless, inTenant] = await Promise.all([
+      project({ name: 'Tenantless' }),
+      project({ name: 'In tenant', tenantId: 'tenant-a' }),
+    ]);
+    await share(tenantless, VIEW);
+    await share(inTenant, VIEW);
+    expect(await names()).toEqual(['Tenantless']);
+    const tenanted = { ...viewer, tenantId: 'tenant-a' };
+    expect(await names(undefined, tenanted)).toEqual(['In tenant']);
+  });
+
+  it('gives neither the content nor the activity of the owner', async () => {
+    const id = await project({ name: 'Plan', instructions: 'secret', conversationCount: 4 });
+    await share(id, EDITOR);
+    const [listed] = (await methods.listSharedChatProjects(viewer)).projects;
+    expect(Object.keys(listed).sort()).toEqual(['_id', 'createdAt', 'description', 'name', 'user']);
+  });
+
+  it('does not take an outage for an empty list', async () => {
+    jest.spyOn(AclEntry, 'find').mockImplementation(() => {
+      throw new Error('grants down');
+    });
+    await expect(methods.listSharedChatProjects(viewer)).rejects.toThrow('grants down');
+  });
+});
+
+describe('findLostProjects', () => {
+  const gone = new mongoose.Types.ObjectId().toString();
+  const lost = (ids: string[]) => methods.findLostProjects(member, ids);
+
+  it('names what is gone and what nobody shares with the user any more', async () => {
+    const [own, open, closed] = await Promise.all([
+      project({ user: member }),
+      project(),
+      project(),
+      project(),
+    ]);
+    await share(open, VIEW);
+    await share(closed, VIEW, undefined, { expiredAt: new Date(Date.now() - 1000) });
+    expect(await lost([own, open, closed, gone, 'no-id'])).toEqual([closed, gone, 'no-id']);
+    expect(await lost([])).toEqual([]);
+  });
+
+  it('never names a project of another tenant, nor anything for a request of another one', async () => {
+    const inTenant = await project({ tenantId: 'tenant-a' });
+    expect(await lost([inTenant])).toEqual([]);
+
+    const tenantless = await project();
+    expect(await lost([tenantless])).toEqual([tenantless]);
+    await User.updateOne({ _id: member }, { tenantId: 'tenant-b' });
+    for (const tenantId of ['tenant-a', 'tenant-b']) {
+      const found = await tenantStorage.run({ tenantId }, async () => lost([inTenant, tenantless]));
+      expect(found).toEqual([]);
+    }
+  });
+
+  it('names nothing for a user who is not there', async () => {
+    await User.deleteMany({});
+    expect(await lost([gone])).toEqual([]);
+  });
+
+  it('throws when the grants cannot be read', async () => {
+    const id = await project();
+    jest.spyOn(AclEntry, 'find').mockImplementation(() => {
+      throw new Error('grants down');
+    });
+    jest.spyOn(AclEntry, 'aggregate').mockImplementation(() => {
+      throw new Error('grants down');
+    });
+    await expect(lost([id])).rejects.toThrow('grants down');
   });
 });
 

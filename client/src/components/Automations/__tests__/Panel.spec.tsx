@@ -412,10 +412,10 @@ describe('AutomationsPanel', () => {
     expect(mockDeleteScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
   });
 
-  it('renders loading, error with retry, and empty states cleanly', () => {
+  it('renders loading, error with retry, and empty states cleanly', async () => {
     mockSchedulesState.isLoading = true;
     const { rerender } = renderPanel();
-    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(await screen.findByText('Loading...')).toBeInTheDocument();
 
     mockSchedulesState = {
       data: undefined,

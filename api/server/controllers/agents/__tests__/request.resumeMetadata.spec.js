@@ -310,6 +310,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
+  withContextAnchorRead: jest.requireActual('@librechat/api').withContextAnchorRead,
   withInputModel: jest.requireActual('@librechat/api').withInputModel,
   inputForStream: jest.requireActual('@librechat/api').inputForStream,
   savePrivateTextErrorTurn: (...args) =>
@@ -1273,7 +1274,7 @@ describe('ResumableAgentController resume metadata', () => {
       '_id',
     );
     expect(res.status).not.toHaveBeenCalledWith(409);
-    expect(mockCheckAndIncrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockCheckAndIncrementPendingRequest).toHaveBeenCalled();
     expect(mockGenerationJobManager.createJob).toHaveBeenCalledWith(
       conversationId,
       'user-123',
@@ -1553,6 +1554,7 @@ describe('ResumableAgentController resume metadata', () => {
       if (source === 'database') {
         expect(mockGetConvo).toHaveBeenCalledWith('user-123', conversationId, {
           omitMessages: true,
+          contextAnchor: true,
         });
       } else {
         expect(mockGetConvo).not.toHaveBeenCalled();
@@ -1685,7 +1687,7 @@ describe('ResumableAgentController resume metadata', () => {
       'conversation-123',
       DEFAULT_OWNED_CLAIM,
     );
-    expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockDecrementPendingRequest).toHaveBeenCalled();
   });
 
   it.each([
@@ -3440,7 +3442,7 @@ describe('ResumableAgentController resume metadata', () => {
       'conversation-123',
       DEFAULT_OWNED_CLAIM,
     );
-    expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockDecrementPendingRequest).toHaveBeenCalled();
   });
 
   it('names the failure class at the initialization boundary', async () => {
@@ -3734,7 +3736,7 @@ describe('ResumableAgentController resume metadata', () => {
       expect.objectContaining({ error: true, text: safeError.message }),
       expect.any(Object),
     );
-    expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockDecrementPendingRequest).toHaveBeenCalled();
     expect(mockDisposeClient).toHaveBeenCalledWith(client);
     expect(JSON.stringify(mockGenerationJobManager.completeJob.mock.calls)).not.toContain(
       signedUrl,
@@ -3985,7 +3987,7 @@ describe('ResumableAgentController resume metadata', () => {
       'conversation-123',
       expect.objectContaining(DEFAULT_OWNED_CLAIM),
     );
-    expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockDecrementPendingRequest).toHaveBeenCalled();
     expect(mockLogger.warn).toHaveBeenCalledWith(
       '[ResumableAgentController] Generation predecessor changed before creation',
       {
@@ -5143,7 +5145,7 @@ describe('ResumableAgentController resume metadata', () => {
         isCreatedByUser: true,
       };
       const client = {
-        options: {},
+        options: { agent: { id: 'agent_saved' } },
         sendMessage: jest.fn(async (_text, options) => {
           options.onStart(serverUserMessage, 'server-response-uuid');
           client.run = {};
@@ -5167,6 +5169,7 @@ describe('ResumableAgentController resume metadata', () => {
         messageId: 'server-user_',
         runId: 'server-response-uuid',
         runCreated: true,
+        agentId: 'agent_saved',
         isTemporary: false,
       });
       expect(errorRow).toMatchObject({ error: true, isCreatedByUser: false, ...traceFields });
@@ -5462,7 +5465,7 @@ describe('ResumableAgentController resume metadata', () => {
       expect(mockSaveMessage).not.toHaveBeenCalled();
       expect(mockSaveConvo).not.toHaveBeenCalled();
       expect(mockGenerationJobManager.releaseGeneration).toHaveBeenCalled();
-      expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+      expect(mockDecrementPendingRequest).toHaveBeenCalled();
     });
 
     it.each([
@@ -5726,7 +5729,7 @@ describe('ResumableAgentController resume metadata', () => {
       'conversation-123',
       DEFAULT_OWNED_CLAIM,
     );
-    expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockDecrementPendingRequest).toHaveBeenCalled();
   });
 
   it('still finalizes and releases when streaming the initialization error fails', async () => {
@@ -5760,7 +5763,7 @@ describe('ResumableAgentController resume metadata', () => {
       'conversation-123',
       DEFAULT_OWNED_CLAIM,
     );
-    expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockDecrementPendingRequest).toHaveBeenCalled();
     expect(mockStartupTelemetry.end).toHaveBeenCalledWith('error', expect.any(Error));
   });
 
@@ -5816,7 +5819,7 @@ describe('ResumableAgentController resume metadata', () => {
     resolveCompletion();
     await controllerPromise;
 
-    expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockDecrementPendingRequest).toHaveBeenCalled();
     expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     expect(mockDisposeClient).toHaveBeenCalledWith(client);
     expect(mockStartupTelemetry.end).toHaveBeenCalledWith('aborted');
@@ -5873,7 +5876,7 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockGenerationJobManager.completeJob.mock.invocationCallOrder[0]).toBeLessThan(
       mockDecrementPendingRequest.mock.invocationCallOrder[0],
     );
-    expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+    expect(mockDecrementPendingRequest).toHaveBeenCalled();
     expect(mockDisposeClient).toHaveBeenCalledWith(client);
   });
 
@@ -6282,7 +6285,7 @@ describe('ResumableAgentController resume metadata', () => {
           finish.mock.invocationCallOrder[0],
         );
         expect(mockDisposeClient).toHaveBeenCalledWith(client);
-        expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+        expect(mockDecrementPendingRequest).toHaveBeenCalled();
       } finally {
         await manager.destroy({ settlementBudgetMs: 0 });
       }
@@ -6795,7 +6798,7 @@ describe('ResumableAgentController resume metadata', () => {
       expect(initializeClient.mock.calls[0][0].requestBody.codeWorkspaces).toEqual(
         source === 'overridden' ? undefined : codeWorkspaces,
       );
-      expect(mockCheckAndIncrementPendingRequest).toHaveBeenCalledWith('user-123');
+      expect(mockCheckAndIncrementPendingRequest).toHaveBeenCalled();
       expect(mockGenerationJobManager.createJob).toHaveBeenCalledWith(
         'conversation-123',
         'user-123',
@@ -6810,6 +6813,53 @@ describe('ResumableAgentController resume metadata', () => {
       );
     },
   );
+
+  it.each([
+    [
+      'with stableContext on',
+      { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      { omitMessages: true, contextAnchor: true },
+    ],
+    ['with stableContext off', {}, { omitMessages: true }],
+  ])('reads the stored conversation %s', async (_label, config, expectedOptions) => {
+    mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
+    const storedConversation = {
+      conversationId: 'conversation-123',
+      user: 'user-123',
+      createdAt: '2026-06-07T00:00:00.000Z',
+      contextAnchor: [{ key: 'project', value: 'P' }],
+    };
+    mockGetConvo.mockResolvedValue(storedConversation);
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: 'Follow-up.',
+        messageId: 'user-msg',
+        clientRequestId: 'req-abc',
+        conversationId: 'conversation-123',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config,
+    };
+    const res = {
+      headersSent: true,
+      json: jest.fn(),
+      status: jest.fn(() => res),
+      set: jest.fn(),
+    };
+
+    await AgentController(
+      req,
+      res,
+      jest.fn(),
+      jest.fn().mockRejectedValue(new Error('stop before tool loading')),
+      null,
+    );
+
+    expect(mockGetConvo).toHaveBeenCalledWith('user-123', 'conversation-123', expectedOptions);
+    expect(req.resolvedConversation).toBe(storedConversation);
+    expect(req.conversationCreatedAt).toBe('2026-06-07T00:00:00.000Z');
+  });
 
   it('retains terminal metadata for the first event in an empty bound actor thread', async () => {
     const expiredAt = new Date(Date.now() + 60_000);

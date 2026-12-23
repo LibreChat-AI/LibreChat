@@ -150,7 +150,7 @@ test('unsaved Agent shows a disabled row without fetching', () => {
   renderChannels({ agentId: '' });
   expect(screen.getByRole('heading', { name: 'com_ui_channels_title' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'com_ui_channels_add' })).toBeDisabled();
-  expect(screen.getByText('com_ui_channels_save_first')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channels_save_first')).not.toBeInTheDocument();
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(dataService.listAgentChannels).not.toHaveBeenCalled();
 });
@@ -419,7 +419,7 @@ test('setup is three steps: create the app, add credentials, review and activate
     'https://api.slack.com/apps?new_app=1&manifest_json=',
   );
   expect(create).toHaveAttribute('rel', 'noopener noreferrer');
-  expect(within(dialog).queryByLabelText('com_ui_channels_manifest')).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole('textbox', { name: 'com_ui_channels_manifest' })).toBeNull();
   await user.click(
     within(dialog).getByRole('button', { name: 'com_ui_channels_manifest_fallback' }),
   );

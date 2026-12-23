@@ -341,9 +341,6 @@ export default function Automations({
       {unavailable && (
         <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
       )}
-      {!unavailable && agentId == null && (
-        <p className="text-text-secondary text-2xs">{localize('com_ui_automations_save_first')}</p>
-      )}
       {eventAgent != null && (
         <EventNotices
           subscriptions={subscriptions}

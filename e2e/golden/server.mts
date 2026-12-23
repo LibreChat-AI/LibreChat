@@ -51,6 +51,8 @@ export interface Setup {
   replicated?: boolean;
   /** Run events and state in Redis, as behind more than one server, and not in memory. */
   redis?: boolean;
+  /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
+  stable?: boolean;
   /** How long a run waits for an approval. */
   approvalSeconds?: number;
   /**
@@ -66,6 +68,8 @@ export interface Setup {
   shown?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
+  /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
+  drainMs?: number;
   /**
    * Agents may use memories. Instructions with the word `BLOCKED` and memories with the word
    * `UNWANTED` may not reach a model.
@@ -77,6 +81,10 @@ export interface Setup {
   root?: string;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
   code?: boolean;
+  /** An approval hook asks about `echo_mcp_plain`, and notes in this file whom it was built for. */
+  hook?: string;
+  /** Chats without a saved agent look into their files, in a stand-in (`search.mts`). */
+  search?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
 }
@@ -102,7 +110,7 @@ export class Server {
 
   /** With `first`, it is another server of the same installation: same database, same secrets. */
   async start(
-    urls: { provider: string; mcp: string; code?: string },
+    urls: { provider: string; mcp: string; code?: string; search?: string },
     first?: Server,
   ): Promise<void> {
     this.home = fs.mkdtempSync(path.join(os.tmpdir(), 'golden-'));
@@ -141,8 +149,10 @@ export class Server {
         LIBRECHAT_CODE_BASEURL: urls.code,
         LIBRECHAT_CODE_API_KEY: 'golden-code-key',
       }),
+      ...(urls.search && { RAG_API_URL: urls.search }),
       ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
       ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
+      ...(this.setup.drainMs && { GOLDEN_DRAIN_MS: String(this.setup.drainMs) }),
       ...(this.setup.limited && {
         AGENT_RUN_KEY_MAX: '20',
         AGENT_RUN_CONCURRENT_MAX: '1',

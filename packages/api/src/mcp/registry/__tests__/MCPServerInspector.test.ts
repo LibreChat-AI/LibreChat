@@ -1,9 +1,12 @@
+import dns from 'node:dns';
+import { logger } from '@librechat/data-schemas';
 import type { MCPConnection } from '~/mcp/connection';
 import type * as t from '~/mcp/types';
 import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
 import { createMockConnection } from './mcpConnectionsMock.helper';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { detectOAuthRequirement } from '~/mcp/oauth';
+import { getMCPErrorResponse } from '~/mcp/errors';
 
 // Mock external dependencies
 jest.mock('../../oauth/detectOAuth');
@@ -22,6 +25,63 @@ describe('MCPServerInspector', () => {
   });
 
   describe('inspect()', () => {
+    it('gives a user one answer for a private host and an unknown one', async () => {
+      const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const inspect = (source: t.MCPServerSource) => {
+        const config: t.ParsedServerConfig = {
+          type: 'streamable-http',
+          url: 'https://mcp.example.com/mcp',
+          requiresOAuth: true,
+          source,
+        };
+        return MCPServerInspector.inspect('test_server', config).then(
+          () => null,
+          (error: unknown) => getMCPErrorResponse(error),
+        );
+      };
+      try {
+        lookup.mockResolvedValue([{ address: '10.20.30.40', family: 4 }]);
+        const answer = await inspect('user');
+        expect(answer?.body.error).toBe('MCP_DOMAIN_NOT_ALLOWED');
+        expect(answer?.body.message).toContain('mcpSettings.allowedAddresses in librechat.yaml');
+        expect(answer?.body.message).not.toContain('10.20.30.40');
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('private address'));
+
+        lookup.mockRejectedValue(new Error('getaddrinfo ENOTFOUND mcp.example.com'));
+        expect(await inspect('user')).toEqual(answer);
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('could not be looked up'));
+        /** A lookup that fails while the server starts must not drop an operator's server. */
+        expect(await inspect('yaml')).toBeNull();
+      } finally {
+        lookup.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
+    it('does not look up a host that a user variable completes', async () => {
+      const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
+      lookup.mockRejectedValue(new Error('getaddrinfo ENOTFOUND'));
+      const inspect = (host: string) => {
+        const config: t.ParsedServerConfig = {
+          type: 'streamable-http',
+          url: `https://${host}/mcp`,
+          requiresOAuth: true,
+          source: 'user',
+          customUserVars: { ENDPOINT_ID: { title: 'Endpoint', description: 'Your endpoint' } },
+        };
+        return MCPServerInspector.inspect('test_server', config);
+      };
+      try {
+        await expect(inspect('{{ENDPOINT_ID}}.example.com')).resolves.toMatchObject({
+          url: 'https://{{ENDPOINT_ID}}.example.com/mcp',
+        });
+        await expect(inspect('{{OTHER}}.example.com')).rejects.toThrow('mcpSettings');
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
     it('should process env and fetch all metadata for non-OAuth stdio server with serverInstructions=true', async () => {
       const rawConfig: t.MCPOptions = {
         type: 'stdio',

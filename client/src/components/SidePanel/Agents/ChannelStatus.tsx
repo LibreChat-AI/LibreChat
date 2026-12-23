@@ -17,6 +17,13 @@ export const statusColors: Record<AgentChannel['status'], string> = {
   deleting: 'bg-status-info',
 };
 
+export function statusDot(status: AgentChannel['status']) {
+  return cn(
+    'ring-surface-primary absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full ring-2',
+    statusColors[status],
+  );
+}
+
 export default function ChannelStatus({
   status,
   pendingLabel = 'com_ui_channels_pending',

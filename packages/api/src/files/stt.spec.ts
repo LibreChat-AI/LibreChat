@@ -125,6 +125,28 @@ describe('STT OpenAI request preparation', () => {
       });
     });
 
+    it('expands env placeholders in schema url, including path suffixes', () => {
+      const previous = process.env.STT_BASE_URI;
+      process.env.STT_BASE_URI = 'http://127.0.0.1:8000';
+      try {
+        const [url] = prepareOpenAISTTRequest(
+          {
+            url: '${STT_BASE_URI}/audio/stt',
+            apiKey: 'sk-test',
+            model: 'whisper-1',
+          },
+          Buffer.from('audio'),
+        );
+        expect(url).toBe('http://127.0.0.1:8000/audio/stt');
+      } finally {
+        if (previous === undefined) {
+          delete process.env.STT_BASE_URI;
+        } else {
+          process.env.STT_BASE_URI = previous;
+        }
+      }
+    });
+
     it('omits Authorization header when apiKey is missing or empty', () => {
       const [, , headers] = prepareOpenAISTTRequest(
         { url: baseSchema.url, model: 'whisper-1' },
@@ -198,6 +220,28 @@ describe('STT OpenAI request preparation', () => {
 
       expect(data.language).toBeUndefined();
       expect(data.vad_filter).toBe(true);
+    });
+
+    it('merges configured headers with user placeholders beneath provider headers', () => {
+      const [, , headers] = prepareOpenAISTTRequest(
+        {
+          ...baseSchema,
+          headers: {
+            'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+            authorization: 'Bearer spoofed',
+            'content-type': 'text/plain',
+          },
+        },
+        Buffer.from('audio'),
+        '',
+        { id: 'u1', email: 'user@example.com' },
+      );
+
+      expect(headers).toEqual({
+        'Content-Type': 'multipart/form-data',
+        Authorization: 'Bearer test-key',
+        'x-end-user': 'user@example.com',
+      });
     });
   });
 });

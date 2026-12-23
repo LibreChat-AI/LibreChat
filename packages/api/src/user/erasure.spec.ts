@@ -140,6 +140,8 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
     user: userId,
     conversationId: `convo-${user}`,
   });
+  await model('AgentKeyRun').insertOne({ user: userId, runId: `run-${user}` });
+  await model('Config').insertOne({ principalType: PrincipalType.USER, principalId: user });
   await model('RefreshTokenBridge').insertOne({
     userId: user,
     tenantId: 'tenant-1',
@@ -291,6 +293,10 @@ describe('eraseUserData', () => {
     expect(await count('Balance', { user: otherId })).toBe(1);
     expect(await count('AgentApiKey', { userId })).toBe(0);
     expect(await count('AgentApiKey', { userId: otherId })).toBe(1);
+    expect(await count('AgentKeyRun', { user: userId })).toBe(0);
+    expect(await count('AgentKeyRun', { user: otherId })).toBe(1);
+    expect(await count('Config', { principalId: user })).toBe(0);
+    expect(await count('Config', { principalId: otherId.toString() })).toBe(1);
 
     expect(deps.deleteStoredFiles).toHaveBeenCalledTimes(1);
     const storedFiles = (deps.deleteStoredFiles as jest.Mock).mock.calls[0][0];

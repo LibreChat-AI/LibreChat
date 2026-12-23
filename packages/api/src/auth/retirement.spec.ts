@@ -260,7 +260,8 @@ describe('opt-in two-factor confirmation', () => {
       getUserById: (id, projection) =>
         methods.getUserById(id, projection) as Promise<StoredTwoFactorAccount | null>,
       getTOTPSecret: async (stored) => (stored ? 'plain-secret' : null),
-      verifyTOTP: async (_secret, token) => token === '123456',
+      matchTOTPStep: async (_secret, token) => (token === '123456' ? 100 : null),
+      consumeTOTPStep: methods.consumeTOTPStep,
       updateUser: (id, update, expectedState) =>
         writeUser(id, update, expectedState) as Promise<StoredTwoFactorAccount | null>,
       findSession: (query, options) => methods.findSession(query, options),
@@ -369,15 +370,34 @@ describe('opt-in two-factor confirmation', () => {
     expect(cutoffs?.twoFactorEnrolledAt?.getTime()).toBeGreaterThan(firstEnrollment.getTime());
   });
 
+  it('confirms a new secret whatever step the old one reached, and counts that code as used', async () => {
+    const userId = await createUser({
+      totpSecret: 'encrypted-old-secret',
+      totpLastStep: 200,
+      pendingTotpSecret: PENDING_SECRET,
+    });
+    const { deps } = createDeps();
+    const res = createRes();
+
+    await createOptInTwoFactorConfirmation(deps)(
+      await createReq(userId),
+      res as unknown as Response,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(await methods.consumeTOTPStep(userId, PENDING_SECRET, 100)).toBe(false);
+    expect(await methods.consumeTOTPStep(userId, PENDING_SECRET, 101)).toBe(true);
+  });
+
   it('promotes nothing when a password reset cleared the staged secret first', async () => {
     const userId = await createUser({ pendingTotpSecret: PENDING_SECRET });
     const { deps } = createDeps({
-      verifyTOTP: async () => {
+      matchTOTPStep: async () => {
         await writeUser(userId, {
           pendingTotpSecret: null,
           credentialsChangedAt: new Date(),
         });
-        return true;
+        return 100;
       },
     });
     const res = createRes();

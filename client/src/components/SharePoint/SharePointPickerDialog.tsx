@@ -8,7 +8,7 @@ import {
   SharePointIcon,
   OGDialogContent,
 } from '@librechat/client';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import type { SharePointFile } from '~/data-provider/Files/sharepoint';
 import { useSharePointPicker, useLocalize } from '~/hooks';
 import Retry from '~/components/Marketplace/Retry';
@@ -21,6 +21,8 @@ interface SharePointPickerDialogProps {
   onFilesSelected?: (files: SharePointFile[]) => void;
   disabled?: boolean;
   maxSelectionCount?: number;
+  /** Takes focus when the dialog closes, where the control that opened it is gone by then. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
 /** One row of the file list in outline: checkbox, file icon, name, then the detail columns. */
@@ -89,6 +91,7 @@ export default function SharePointPickerDialog({
   onFilesSelected,
   disabled = false,
   maxSelectionCount,
+  returnFocusRef,
 }: SharePointPickerDialogProps) {
   const localize = useLocalize();
   const { announcePolite } = useLiveAnnouncer();
@@ -142,15 +145,21 @@ export default function SharePointPickerDialog({
       <OGDialogContent
         ref={contentRef}
         focusOutline="hidden"
-        className="flex h-[42.5rem] w-11/12 max-w-6xl flex-col gap-0 overflow-hidden p-0"
+        className="flex h-[42.5rem] w-11/12 max-w-6xl flex-col gap-0 overflow-hidden"
         /* Nothing in the dialog takes focus until the picker has loaded and is handed it; the
            close button would otherwise open showing its focus ring. */
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           contentRef.current?.focus();
         }}
+        onCloseAutoFocus={(event) => {
+          if (returnFocusRef?.current) {
+            event.preventDefault();
+            returnFocusRef.current.focus();
+          }
+        }}
       >
-        <div className="flex h-16 shrink-0 items-center gap-2.5 ps-5 pe-16">
+        <div className="flex shrink-0 items-center gap-2.5 pe-10 pb-4">
           <SharePointIcon className="size-5 shrink-0" aria-hidden="true" />
           <OGDialogTitle>{localize('com_files_sharepoint')}</OGDialogTitle>
         </div>

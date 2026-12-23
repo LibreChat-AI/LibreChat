@@ -4,9 +4,9 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { PullRequestProvider } from 'librechat-data-provider';
 import type { PullRequestOAuthConfig } from './settings';
 import type { PullRequestFetch } from './shared';
+import { fetchWithSecret, isRecord } from './shared';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { getSafeErrorMetadata } from '~/utils';
-import { isRecord } from './shared';
 
 export const PULL_REQUEST_OAUTH_TYPE = 'pr_oauth';
 /** One row per user: the connection generation a disconnect replaces, which every flow binds to. */
@@ -473,7 +473,7 @@ export function createPullRequestOAuth({
       body.set('client_id', config.clientId);
       body.set('client_secret', config.clientSecret);
     }
-    const response = await fetchFn(endpoints.token, {
+    const response = await fetchWithSecret(fetchFn, endpoints.token, {
       method: 'POST',
       headers,
       body: body.toString(),

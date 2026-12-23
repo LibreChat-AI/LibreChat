@@ -22,10 +22,12 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
 } from '@librechat/data-schemas';
 import type { AppConfig, IUser, ResponseStorage } from '@librechat/data-schemas';
+import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
 import type { Server } from 'node:http';
 import type { AgentTriggerDeliveryPersistence } from '../triggers/service';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
+import type { DecisionHold, DecisionHoldParams } from '../balance';
 import type { BackgroundResponsesHostDependencies } from './host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentRunConcurrency } from '../limits/runs';
@@ -196,12 +198,16 @@ async function fixture(
   /** Holds a worker between its drain and its own end of the response. */
   let beforeAfterSettle: (() => Promise<void>) | undefined;
   const announceReply = jest.fn(async () => {});
-  const isExhausted = jest.fn(async (_owner: { user: string }) => false);
+  const holdDecision = jest.fn<Promise<DecisionHold>, [DecisionHoldParams]>(async () => ({
+    ok: true,
+    release: async () => undefined,
+  }));
+  const releaseDecision = jest.fn(async (_record: StoredResponseRecord) => undefined);
   let workerGate: RequestHandler = (_req, _res, next) => next();
   const producer = createAgentTriggerProducerBinding();
   const host = createBackgroundResponsesHost({
     decisions,
-    balance: { isExhausted },
+    balance: { holdDecision, releaseDecision },
     interactive,
     runs: concurrency,
     storage: new Proxy(storage, {
@@ -436,7 +442,8 @@ async function fixture(
       beforeReservation = callback;
     },
     announceReply,
-    isExhausted,
+    holdDecision,
+    releaseDecision,
     holdAfterSettle: (hold: () => Promise<void>) => {
       beforeAfterSettle = hold;
     },
@@ -793,9 +800,9 @@ it('refuses a browser and a native decision on an empty balance without saving e
   const path = `/api/agents/responses/${id}/review`;
   const input = { actionId: action.actionId, answer: 'staging' };
   const scopes: (string | undefined)[] = [];
-  f.isExhausted.mockImplementation(async () => {
+  f.holdDecision.mockImplementation(async () => {
     scopes.push(getTenantId());
-    return true;
+    return { ok: false };
   });
 
   await f.client.post(path).send(input).expect(429, { error: 'token_balance' });
@@ -805,8 +812,15 @@ it('refuses a browser and a native decision on an empty balance without saving e
     status: 429,
     code: 'token_balance',
   });
-  expect(f.isExhausted.mock.calls).toEqual([
-    [expect.objectContaining({ user: owner.userId, appConfig: f.config })],
+  expect(f.holdDecision.mock.calls).toEqual([
+    [
+      expect.objectContaining({
+        user: owner.userId,
+        appConfig: f.config,
+        record: expect.objectContaining({ responseId: id }),
+        intentId: expect.any(String),
+      }),
+    ],
     [
       expect.objectContaining({
         user: owner.userId,
@@ -824,9 +838,29 @@ it('refuses a browser and a native decision on an empty balance without saving e
     pendingAction: { actionId: action.actionId },
   });
 
-  f.isExhausted.mockResolvedValue(false);
+  const release = jest.fn(async () => {
+    scopes.push(getTenantId());
+  });
+  f.holdDecision.mockResolvedValue({ ok: true, release });
+  const save = jest.spyOn(storage, 'reserveResume').mockRejectedValueOnce(new Error('store down'));
+  await expect(f.host.submitInteractiveReview(owner, id, input)).rejects.toThrow('store down');
+  save.mockRestore();
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(scopes[scopes.length - 1]).toBe(owner.tenantId);
   await f.client.post(path).send(input).expect(202);
   expect(enqueue).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+
+  // Stopped before its worker came: what the decision held goes free.
+  f.releaseDecision.mockImplementation(async () => {
+    scopes.push(getTenantId());
+  });
+  await f.host.cancelResponse(owner, id).catch(() => undefined);
+  const intentId = f.holdDecision.mock.lastCall?.[0].intentId;
+  expect(f.releaseDecision).toHaveBeenCalledWith(
+    expect.objectContaining({ resume: expect.objectContaining({ intentId }) }),
+  );
+  expect(scopes[scopes.length - 1]).toBe(owner.tenantId);
 });
 
 it('registers distinct initial/resume workers and dispatches saved intent through signed Responses ingress', async () => {
@@ -2771,6 +2805,7 @@ it('fails a background response whose worker finds the owner out of balance, wit
     getMultiplier: db.getMultiplier,
     reserveBalance: db.reserveBalance,
     renewBalanceReservation: db.renewBalanceReservation,
+    takeBalanceReservation: db.takeBalanceReservation,
     releaseBalanceReservation: db.releaseBalanceReservation,
     logViolation: async () => undefined,
   });

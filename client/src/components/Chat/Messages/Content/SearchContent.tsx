@@ -2,6 +2,7 @@ import { Suspense, useMemo, Fragment } from 'react';
 import { DelayedRender } from '@librechat/client';
 import { withoutQuietGuide } from '@librechat/chat';
 import { ContentTypes } from 'librechat-data-provider';
+import { ContentFilterNotice, isContentFilteredMessage } from '@librechat/chat/components';
 import { MessageContext, MessagePartIndex, useMessageContext } from '@librechat/chat/react';
 import type { Agents, TMessage, TAttachment, SearchResultData } from 'librechat-data-provider';
 import type { ReactNode, ReactElement } from 'react';
@@ -125,6 +126,9 @@ const SearchContent = ({
                   </DelayedRender>
                 </Suspense>
               )}
+              {message.unfinished !== true && isContentFilteredMessage(message) && (
+                <ContentFilterNotice message={message} />
+              )}
             </SearchContext.Provider>
           </MediaContext.Provider>
         </MessageContext.Provider>
@@ -149,6 +153,7 @@ const SearchContent = ({
       >
         <MarkdownLite content={message.text || ''} />
       </div>
+      {isContentFilteredMessage(message) && <ContentFilterNotice message={message} />}
     </MediaContext.Provider>
   );
 };

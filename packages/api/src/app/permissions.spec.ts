@@ -144,6 +144,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -226,6 +227,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -404,6 +406,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -486,6 +489,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -616,6 +620,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -695,6 +700,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -838,6 +844,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -917,6 +924,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1047,6 +1055,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1126,6 +1135,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1261,6 +1271,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1328,6 +1339,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1480,6 +1492,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
         [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1551,6 +1564,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
         [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -3217,6 +3231,7 @@ describe('updateInterfacePermissions - permissions', () => {
             share?: boolean;
             shareGroups?: boolean;
             public?: boolean;
+            shareChats?: boolean;
           },
     ) => {
       const config = { interface: projects === undefined ? {} : { projects } };
@@ -3279,6 +3294,15 @@ describe('updateInterfacePermissions - permissions', () => {
       });
     });
 
+    it('lets yaml say who may share chats, and leaves a stored choice alone without it', async () => {
+      mockGetRoleByName.mockResolvedValue(stored);
+      const set = (await seed({ shareChats: true }))(SystemRoles.USER);
+      expect(set).toMatchObject({ [Permissions.SHARE_CHATS]: true });
+      mockUpdateAccessPermissions.mockClear();
+      const unset = (await seed({ share: true }))(SystemRoles.USER);
+      expect(unset).not.toHaveProperty(Permissions.SHARE_CHATS);
+    });
+
     it('seeds projects on for a role stored before the permission type existed', async () => {
       mockGetRoleByName.mockResolvedValue({ permissions: {} });
       const projects = await seed();
@@ -3286,6 +3310,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         ...off,
+        [Permissions.SHARE_CHATS]: false,
       });
     });
 

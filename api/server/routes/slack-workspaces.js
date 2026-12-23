@@ -4,6 +4,7 @@ const { requireJwtAuth, requireSameOrigin } = require('~/server/middleware');
 const { markOAuthNavigation } = require('~/server/middleware/oauthNavigation');
 const { loginLimiter } = require('~/server/middleware/limiters');
 const handlers = require('~/server/services/SlackWorkspaces');
+const admin = require('~/server/services/SlackWorkspaceAdmin');
 
 const router = express.Router();
 router.get(
@@ -29,6 +30,16 @@ router.put(
   requireJwtAuth,
   requireSameOrigin,
   handlers.updateManagers,
+);
+router.get('/workspaces/:workspaceId/channels', requireJwtAuth, admin.channels);
+router.post('/workspaces/:workspaceId/test', requireJwtAuth, requireSameOrigin, admin.test);
+router.get('/workspaces/:workspaceId/routes', requireJwtAuth, admin.routes);
+router.put('/workspaces/:workspaceId/routes', requireJwtAuth, requireSameOrigin, admin.assignRoute);
+router.delete(
+  '/workspaces/:workspaceId/routes',
+  requireJwtAuth,
+  requireSameOrigin,
+  admin.removeRoute,
 );
 router.get('/workspaces/:workspaceId', requireJwtAuth, handlers.get);
 router.delete('/workspaces/attempts/:flowId', requireJwtAuth, requireSameOrigin, handlers.cancel);

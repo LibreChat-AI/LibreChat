@@ -1398,6 +1398,17 @@ describe('S3 CRUD', () => {
       );
     });
 
+    it('leaves the query string of a stored URL out of the key', async () => {
+      const { getS3FileStream } = await import('../crud');
+      await getS3FileStream(
+        {} as ServerRequest,
+        'https://test-bucket.s3.amazonaws.com/images/user123/file.pdf?X-Amz-Signature=abc',
+      );
+
+      const [call] = s3Mock.commandCalls(GetObjectCommand);
+      expect(call.args[0].input.Key).toBe('images/user123/file.pdf');
+    });
+
     it('streams by the recorded key even when the stored URL no longer parses', async () => {
       const { getS3FileStream } = await import('../crud');
       const { resolveDownloadPath } = await import('~/storage/path');

@@ -1,10 +1,16 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { promisify } = require('util');
 const express = require('express');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
+const { runGracefulShutdown } = require('@librechat/api');
+
+const mockTestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'librechat-csp-test-'));
+const mockDistDir = path.join(mockTestRoot, 'dist-csp');
+const mockFontsDir = path.join(mockTestRoot, 'fonts-csp');
+const mockAssetsDir = path.join(mockTestRoot, 'assets-csp');
 
 /**
  * Mirrors what a production `client/dist/index.html` actually contains: inline
@@ -28,10 +34,10 @@ jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({
     config: {},
     paths: {
-      uploads: '/tmp',
-      dist: '/tmp/dist-csp',
-      fonts: '/tmp/fonts-csp',
-      assets: '/tmp/assets-csp',
+      uploads: mockTestRoot,
+      dist: mockDistDir,
+      fonts: mockFontsDir,
+      assets: mockAssetsDir,
     },
     fileStrategy: 'local',
     imageOutputType: 'PNG',
@@ -41,6 +47,7 @@ jest.mock('~/server/services/Config', () => ({
 
 jest.mock('~/server/services/Agents/triggers', () => ({
   initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
+  stopAgentTriggerService: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('~/server/services/Schedules', () => ({
@@ -58,6 +65,7 @@ jest.mock('~/config', () => ({
   createMCPServersRegistry: jest.fn(),
   createMCPManager: jest.fn().mockResolvedValue({
     getAppToolFunctions: jest.fn().mockResolvedValue({}),
+    disconnectAppServers: jest.fn().mockResolvedValue(undefined),
   }),
 }));
 
@@ -100,12 +108,12 @@ describe('Content Security Policy', () => {
       return originalReadFileSync(filepath, options);
     };
 
-    for (const dir of ['/tmp/dist-csp', '/tmp/fonts-csp', '/tmp/assets-csp']) {
+    for (const dir of [mockDistDir, mockFontsDir, mockAssetsDir]) {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
     }
-    fs.writeFileSync(path.join('/tmp/dist-csp', 'index.html'), INDEX_HTML);
+    fs.writeFileSync(path.join(mockDistDir, 'index.html'), INDEX_HTML);
 
     mongoServer = await MongoMemoryServer.create();
     process.env.MONGO_URI = mongoServer.getUri();
@@ -121,7 +129,7 @@ describe('Content Security Policy', () => {
     /* index.js listens at module scope and exports only the app, so capture the server to close it. */
     const listenSpy = jest.spyOn(express.application, 'listen');
     app = require('~/server');
-    await healthCheckPoll(app, bootDeadline);
+    await readyCheckPoll(app, bootDeadline);
     server = listenSpy.mock.results[0].value;
     listenSpy.mockRestore();
   }, BOOT_TIMEOUT_MS);
@@ -132,11 +140,10 @@ describe('Content Security Policy', () => {
     delete process.env.CSP_REPORT_ONLY;
     delete process.env.CSP_CONNECT_SRC_EXTRA;
     delete process.env.INDEX_CACHE_CONTROL;
-    if (server) {
-      await promisify(server.close).call(server);
-    }
+    await runGracefulShutdown(server);
     await mongoServer?.stop();
     await mongoose.disconnect();
+    fs.rmSync(mockTestRoot, { recursive: true, force: true });
   });
 
   it('sends an enforcing policy whose nonce matches the served scripts', async () => {
@@ -239,10 +246,10 @@ describe('Content Security Policy', () => {
   });
 });
 
-// Polls the /health endpoint every 30ms until the server is healthy or the boot deadline passes
-async function healthCheckPoll(app, deadline) {
+// Polls the /readyz endpoint every 30ms until post-listen initialization completes or the deadline passes
+async function readyCheckPoll(app, deadline) {
   try {
-    const response = await request(app).get('/health');
+    const response = await request(app).get('/readyz');
     if (response.status === 200) {
       return;
     }
@@ -252,8 +259,8 @@ async function healthCheckPoll(app, deadline) {
 
   if (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 30));
-    await healthCheckPoll(app, deadline);
+    await readyCheckPoll(app, deadline);
   } else {
-    throw new Error(`App did not become healthy within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
+    throw new Error(`App did not become ready within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
   }
 }

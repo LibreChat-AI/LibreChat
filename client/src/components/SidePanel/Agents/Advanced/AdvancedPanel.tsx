@@ -5,6 +5,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import Identifier from '~/components/Workspace/Page/Identifier';
 import BackButton from '~/components/SidePanel/BackButton';
 import { useAgentPanelContext } from '~/Providers';
+import SupportContact from './SupportContact';
 import MaxAgentSteps from './MaxAgentSteps';
 import { groupHeadingClass } from './ui';
 import AgentChain from './AgentChain';
@@ -12,7 +13,12 @@ import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
 import { cn } from '~/utils';
 
-export default function AdvancedPanel() {
+export default function AdvancedPanel({
+  remote = false,
+}: {
+  /** The agent runs on a remote agent, which has no use for step limits or a chain. */
+  remote?: boolean;
+}) {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { watch, control } = useFormContext<AgentForm>();
@@ -41,13 +47,17 @@ export default function AdvancedPanel() {
         /* A page spaces these like its other rows: one row gap, a divider, the next row. */
         className={workspace ? 'flex flex-col gap-3' : 'flex flex-col gap-5 px-2 pb-2'}
       >
-        <section className="flex flex-col gap-3">
-          {/* On a page the section it sits in already names the group. */}
-          {!workspace && <span className={groupHeadingClass}>{localize('com_ui_essentials')}</span>}
-          <MaxAgentSteps />
-        </section>
+        {!remote && (
+          <section className="flex flex-col gap-3">
+            {/* On a page the section it sits in already names the group. */}
+            {!workspace && (
+              <span className={groupHeadingClass}>{localize('com_ui_essentials')}</span>
+            )}
+            <MaxAgentSteps />
+          </section>
+        )}
 
-        {(chainIds?.length ?? 0) > 0 && (
+        {!remote && (chainIds?.length ?? 0) > 0 && (
           <Controller
             name="agent_ids"
             control={control}
@@ -55,6 +65,8 @@ export default function AdvancedPanel() {
             render={({ field }) => <AgentChain field={field} currentAgentId={currentAgentId} />}
           />
         )}
+
+        <SupportContact />
 
         {currentAgentId && (
           <div

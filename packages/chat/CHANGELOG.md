@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.0-next.23
+
+- In browser windows narrower than 640 px, `ChatPanel`'s messages sit 12 px from the panel's sides, in line with the composer. They touched the edge.
+
+## 0.1.0-next.22
+
+- Message actions: a saved rating opens its reasons with the current choice checked, and can be removed there or in the note dialog. Fork shows all its options at once, and deleting a message asks first. Regenerate ignores repeated clicks while it spins.
+- Reopening a reply's More options shows the rating that was just saved. Both choices showed again until the page was reloaded. A rating that fails to save goes back to the one before.
+- Confirmation dialogs, the side panel, the subagent panel and enlarged images use the same dialog surface as the rest of the app, with the theme's corner radius.
+- The skill and section icons in messages, the composer tray and the panel layout are the app's shared section icons.
+- Image previews in the composer resolve stored `/images/...` paths under a deployment base path. They showed an empty tile when LibreChat ran under a prefix.
+- An artifact the agent has read gets the row that opens it, like one it created or changed. In a shared chat an artifact row says "Not shared with this chat." unless the chat was shared with its artifacts, and "No longer available." once that ends. It needs a LibreChat server that reports this.
+- A successful or running call to the artifact guide is left out of a reply's tool calls, and `withoutQuietGuide` does the same for a host that renders the parts itself.
+- Approving, rejecting or answering a paused run is refused while the user's balance is empty. The approval card, the review panel and the question cards say why, and the same decision works once there is balance again.
+- A model's edit to a skill under review pauses on an approval card with the change as a diff (`DiffBand`, exported). An automatic edit is labeled, and a host that implements the optional `useSkillUndo` hook (`SkillUndo`, `SkillUndoResult`) offers Undo and the skill's history.
+- A request refused because its PDFs exceed the provider's page limit (`document_page_limit`) has its own error. A tool approval whose hooks cannot load or run is treated as needing approval.
+- The workspace approval mode a host picks is kept when a model preset names another one.
+- The package is built with TypeScript 7.1. Its types are still checked with TypeScript 6.0.3 in a consumer build.
+
 ## 0.1.0-next.21
 
 - `ChatPanel` shows the new branch from the click when a reply is regenerated or continued, or an edited prompt is sent again. The old reply and every turn after it stayed on the page until the server answered, and went away only then. If the server refuses the turn or cannot be reached, the old messages come back with the same answer on show, the reader where they were, and the failure.

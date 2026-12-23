@@ -451,7 +451,7 @@ describe('createImageAuthorizationMiddleware', () => {
           $in: [AGENT_PATH, `${AGENT_PATH}?manual=false`, `${AGENT_PATH}?manual=true`],
         },
       },
-      { _id: 1 },
+      { _id: 1, 'avatar.filepath': 1 },
     );
     expect(deps.getUserPrincipals).toHaveBeenCalledTimes(1);
     expect(deps.hasCapabilityForPrincipals).toHaveBeenCalledWith(

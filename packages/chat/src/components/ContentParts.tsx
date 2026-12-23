@@ -1,6 +1,6 @@
 import { memo, useRef, useMemo, useEffect, useCallback, useContext, Fragment } from 'react';
 import { useStore } from 'jotai';
-import { ContentTypes, imageGenTools } from 'librechat-data-provider';
+import { ContentTypes, imageGenTools, resolveDisplayToolCall } from 'librechat-data-provider';
 import type { StoredContentPart, TAttachment, UIResource } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode, ReactElement } from 'react';
 import type { ReasoningDisclosures, ToolDisclosures } from '../react/parts/disclosure';
@@ -511,7 +511,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
     for (const [index, part] of (content ?? []).entries()) {
       if (part?.type !== ContentTypes.TOOL_CALL) continue;
       const call = part[ContentTypes.TOOL_CALL];
-      const name = call != null && 'name' in call ? call.name : '';
+      const name = call != null && 'name' in call ? (resolveDisplayToolCall(call).name ?? '') : '';
       // Image-generation tools own a specialized preview with generation details.
       if (imageGenTools.has(name) || AGENT_STYLE_TOOLS.has(name)) {
         continue;

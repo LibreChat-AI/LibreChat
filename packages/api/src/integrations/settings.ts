@@ -9,7 +9,7 @@ import {
 import type { IntegrationFeatureFlags, IntegrationFeature } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { IntegrationScopeOverrides } from './scopes';
-import { resolveTokenReference } from '~/pulls/settings';
+import { resolveTokenReference } from '~/pulls/reference';
 
 type Env = Readonly<Record<string, string | undefined>>;
 

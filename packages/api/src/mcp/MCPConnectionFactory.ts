@@ -1611,6 +1611,12 @@ export class MCPConnectionFactory {
       );
       return false;
     }
+    if (!MCPOAuthHandler.matchesPromptParameterDecision(meta, this.serverConfig.oauth)) {
+      logger.info(
+        `${this.logPrefix} Pending OAuth flow predates an OAuth prompt configuration change; starting a new flow`,
+      );
+      return false;
+    }
     return this.isCurrentServerOAuthFlow(meta);
   }
 

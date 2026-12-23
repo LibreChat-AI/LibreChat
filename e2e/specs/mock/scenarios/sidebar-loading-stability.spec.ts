@@ -448,12 +448,12 @@ test('virtualized conversation rows keep accurate heights, focus, and RTL chevro
   expect(desktopGeometry.firstConvoH).toBe(36);
 
   // 2. Focus on a virtualized row survives a background refetch.
-  const firstRowButton = page.locator('[data-testid="convo-list-row"] button').first();
-  await firstRowButton.focus();
-  await expect(firstRowButton).toBeFocused();
+  const firstRowLink = page.locator('[data-testid="convo-list-row"] a').first();
+  await firstRowLink.focus();
+  await expect(firstRowLink).toBeFocused();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForTimeout(200);
-  await expect(firstRowButton).toBeFocused();
+  await expect(firstRowLink).toBeFocused();
 
   // 3. RTL collapsed disclosure chevrons in both Pinned and Chats rotate inward (+90deg).
   await page.evaluate(() => {

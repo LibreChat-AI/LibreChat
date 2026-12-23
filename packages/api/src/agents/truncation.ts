@@ -1,10 +1,12 @@
 import { GraphNodeKeys } from '@librechat/agents';
-import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import { A2A_STEP_TOOL, Constants, ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import type { AssistantRun } from '../protection/assistant';
 
 /**
  * Gemini's raw finish reasons for a call that stopped at its output budget. `CONTINUATION` ends a
- * segment the provider expects the caller to continue, which this host cannot do yet.
+ * segment the provider expects the caller to continue. Reaching this handler means continuation
+ * is unsupported for the request or cannot proceed because no token was returned, the request was
+ * non-streaming, or the run was aborted.
  */
 const TRUNCATED_FINISH_REASONS: ReadonlySet<string> = new Set(['MAX_TOKENS', 'CONTINUATION']);
 
@@ -23,6 +25,7 @@ export interface ModelOutputWithFinishReason {
    * at stream end; Google AI Studio (the `@librechat/agents` genai stream) reports `finishReason`.
    */
   response_metadata?: Record<string, unknown>;
+  additional_kwargs?: Record<string, unknown>;
 }
 
 /**
@@ -44,14 +47,20 @@ const POLICY_FINISH_REASONS: ReadonlySet<string> = new Set([
   'IMAGE_PROHIBITED_CONTENT',
   'IMAGE_RECITATION',
 ]);
+/** Provider finish reasons that directly mean a content filter cut off the reply. */
+const CONTENT_FILTER_FINISH_REASONS: ReadonlySet<string> = new Set([
+  'content_filter',
+  'content_filtered',
+]);
 /** Finish reasons that mean the call ended normally. */
 const NORMAL_FINISH_REASONS: ReadonlySet<string> = new Set(['STOP', 'FINISH_REASON_UNSPECIFIED']);
 /** A raw Gemini finish reason; Vertex's lowercase stream-end `stop` stamp never matches. */
 const GEMINI_FINISH_REASON = /^[A-Z][A-Z_]{0,63}$/;
 
 /**
- * How an answer call ended: `exhausted` hit the output budget before any answer text, and the
- * remaining endings are a call Gemini stopped for another reason before writing any answer.
+ * How an answer call ended: `exhausted` hit the output budget before any answer text, `filtered`
+ * stopped due to a provider content filter, and the remaining endings are a call Gemini stopped
+ * for another reason before writing any answer.
  */
 export type ModelCallEnding =
   | 'complete'
@@ -59,6 +68,7 @@ export type ModelCallEnding =
   | 'exhausted'
   | 'tool_call_failed'
   | 'refused'
+  | 'filtered'
   | 'no_answer';
 
 /** The code-only error part each answerless ending settles into. */
@@ -166,16 +176,89 @@ function getAnswerText(content: ModelOutputWithFinishReason['content']): string 
   return text;
 }
 
+function isContentFilterReason(value: unknown): boolean {
+  return typeof value === 'string' && CONTENT_FILTER_FINISH_REASONS.has(value.trim().toLowerCase());
+}
+
+/** Whether an Azure `content_filter_results` object reports any category as filtered. */
+function hasFilteredContentResults(results: unknown): boolean {
+  if (results == null || typeof results !== 'object' || Array.isArray(results)) {
+    return false;
+  }
+  for (const entry of Object.values(results as Record<string, unknown>)) {
+    if (
+      entry != null &&
+      typeof entry === 'object' &&
+      (entry as { filtered?: unknown }).filtered === true
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether OpenAI / Azure metadata reports that a content filter cut off the call. */
+function isProviderContentFiltered(output?: ModelOutputWithFinishReason | null): boolean {
+  const meta = output?.response_metadata;
+  const incompleteDetails = meta?.incomplete_details;
+  const incompleteReason =
+    incompleteDetails != null && typeof incompleteDetails === 'object'
+      ? (incompleteDetails as { reason?: unknown }).reason
+      : undefined;
+  return (
+    isContentFilterReason(meta?.finish_reason) ||
+    isContentFilterReason(meta?.finishReason) ||
+    isContentFilterReason(incompleteReason) ||
+    hasFilteredContentResults(meta?.content_filter_results) ||
+    hasFilteredContentResults(output?.additional_kwargs?.content_filter_results)
+  );
+}
+
+/** Whether Google metadata carries a non-empty prompt `blockReason`. */
+function hasGoogleBlockReason(meta?: Record<string, unknown>): boolean {
+  const promptFeedback = meta?.promptFeedback;
+  const candidates = [
+    meta?.blockReason,
+    promptFeedback != null && typeof promptFeedback === 'object'
+      ? (promptFeedback as { blockReason?: unknown }).blockReason
+      : undefined,
+  ];
+  for (const value of candidates) {
+    if (
+      typeof value === 'string' &&
+      GEMINI_FINISH_REASON.test(value) &&
+      value !== 'BLOCK_REASON_UNSPECIFIED' &&
+      value !== 'NONE'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * How one model call ended, judged from that call's own output. A call that stopped for an
- * unusual reason still counts as complete when it wrote an answer or asked for a tool.
+ * unusual reason still counts as complete when it wrote an answer or asked for a tool, except
+ * content-filter stops which are surfaced even after partial text.
  */
 export function getModelCallEnding(output?: ModelOutputWithFinishReason | null): ModelCallEnding {
+  if (isProviderContentFiltered(output)) {
+    return 'filtered';
+  }
   const blank = getAnswerText(output?.content).trim() === '';
   if (isModelTruncated(output)) {
     return blank ? 'exhausted' : 'partial';
   }
   const reason = getStopReason(output);
+  if (
+    (reason != null && POLICY_FINISH_REASONS.has(reason)) ||
+    hasGoogleBlockReason(output?.response_metadata)
+  ) {
+    if (!blank) {
+      return 'filtered';
+    }
+    return hasToolCalls(output) ? 'complete' : 'refused';
+  }
   if (reason == null || !blank || hasToolCalls(output)) {
     return 'complete';
   }
@@ -227,6 +310,9 @@ export function settleOutputTruncation(
       type: ContentTypes.ERROR,
       [ContentTypes.ERROR]: JSON.stringify({ type: code }),
     });
+  }
+  if (endings.includes('filtered')) {
+    return { finish_reason: String(Constants.CONTENT_FILTER_FINISH_REASON) };
   }
   if (codes.size === 0 && endings.includes('partial')) {
     return { finish_reason: 'length' };
@@ -340,6 +426,13 @@ function isUnresolvedClosedToolCall(part: unknown): boolean {
   return status === 'failed' || status === 'cancelled';
 }
 
+/**
+ * Whether a stored call is for our own models to see. The steps of a remote agent are not: they are
+ * its words, and a model would take them for the results of tools of ours.
+ */
+const isWithheldToolCall = (part: unknown): boolean =>
+  readToolCall(part)?.name === A2A_STEP_TOOL || isUnresolvedClosedToolCall(part);
+
 export function getToolCallId(part: unknown): string | undefined {
   const id = readToolCall(part)?.id;
   return typeof id === 'string' && id.length > 0 ? id : undefined;
@@ -378,7 +471,7 @@ function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
   const droppedIds = new Set<string>();
   let hasDrop = false;
   for (const part of content) {
-    if (!isUnresolvedClosedToolCall(part)) {
+    if (!isWithheldToolCall(part)) {
       continue;
     }
     hasDrop = true;
@@ -392,7 +485,7 @@ function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
   }
   const filtered: unknown[] = [];
   for (const part of content) {
-    if (isUnresolvedClosedToolCall(part)) {
+    if (isWithheldToolCall(part)) {
       continue;
     }
     if (droppedIds.size > 0 && part != null && typeof part === 'object') {
@@ -406,7 +499,8 @@ function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
 
 /**
  * Points a model-facing message copy at content free of unresolved failed/cancelled `tool_call`
- * parts without mutating the stored content array or its parts. Mirrors `dropUnusableSummaryParts`.
+ * parts, and of the steps of a remote agent, without mutating the stored content array or its
+ * parts. Mirrors `dropUnusableSummaryParts`.
  */
 export function dropUnresolvedToolCallParts(message: { content?: unknown }): boolean {
   const content = message?.content;
@@ -422,8 +516,9 @@ export function dropUnresolvedToolCallParts(message: { content?: unknown }): boo
 }
 
 /**
- * Returns a payload of messages free of unresolved failed/cancelled `tool_call` parts, leaving the
- * input untouched and returning the same reference when nothing needed dropping.
+ * Returns a payload of messages free of unresolved failed/cancelled `tool_call` parts and of the
+ * steps of a remote agent, leaving the input untouched and returning the same reference when
+ * nothing needed dropping.
  */
 export function stripUnresolvedToolCallParts<T extends { content?: unknown }>(payload: T[]): T[] {
   if (!Array.isArray(payload)) {

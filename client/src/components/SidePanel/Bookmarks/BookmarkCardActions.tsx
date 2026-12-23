@@ -23,6 +23,8 @@ interface BookmarkCardActionsProps {
   /** Hold the actions' width while hidden, as on a page tile, so revealing them on hover
    *  fades them in instead of pushing the text beside them. */
   pinned?: boolean;
+  /** Describes the first action with how to move the bookmark, where no button does it. */
+  hintId?: string;
 }
 
 export default function BookmarkCardActions({
@@ -30,6 +32,7 @@ export default function BookmarkCardActions({
   onMoveEarlier,
   onMoveLater,
   pinned = false,
+  hintId,
 }: BookmarkCardActionsProps) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -70,6 +73,7 @@ export default function BookmarkCardActions({
               type="button"
               variant="row-action-reveal"
               size="icon-xs"
+              data-action="earlier"
               aria-label={localize('com_ui_bookmarks_move_earlier')}
               onClick={onMoveEarlier}
             >
@@ -87,6 +91,7 @@ export default function BookmarkCardActions({
               type="button"
               variant="row-action-reveal"
               size="icon-xs"
+              data-action="later"
               aria-label={localize('com_ui_bookmarks_move_later')}
               onClick={onMoveLater}
             >
@@ -115,7 +120,9 @@ export default function BookmarkCardActions({
                 variant="row-action-reveal"
                 size="icon-xs"
                 data-open={editOpen || undefined}
+                data-action="edit"
                 aria-label={localize('com_ui_bookmarks_edit')}
+                aria-describedby={hintId}
                 onClick={() => setEditOpen(true)}
               >
                 <Pencil className="size-4" aria-hidden="true" />
@@ -138,6 +145,7 @@ export default function BookmarkCardActions({
                 variant="row-action-reveal"
                 size="icon-xs"
                 data-open={deleteOpen || undefined}
+                data-action="delete"
                 aria-label={localize('com_ui_bookmarks_delete')}
                 onClick={() => setDeleteOpen(true)}
               >

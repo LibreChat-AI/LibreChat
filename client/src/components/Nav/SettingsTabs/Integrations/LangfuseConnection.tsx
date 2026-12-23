@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
+import { apiBaseUrl } from 'librechat-data-provider';
 import {
   Button,
+  CustomIcon,
   Dropdown,
-  Chip,
   Input,
   Label,
   labelVariants,
@@ -40,11 +41,6 @@ function getStoredConnectionTestKey(status?: TLangfuseConnectionStatus): string 
   }
 
   return [status.destination, status.publicKey, status.updatedAt].join('\u0000');
-}
-
-function statusTone(state: ConnectionTestState) {
-  if (state === 'failed') return 'error';
-  return state === 'connected' ? 'success' : 'neutral';
 }
 
 function getConnectionStatusLabelKey(state: ConnectionTestState): TranslationKeys {
@@ -103,10 +99,10 @@ export function LangfuseTile({
       color={state && getMCPStatusColor({ connectionState: states[state], requiresOAuth: false })}
       label={announce && state ? localize(getConnectionStatusLabelKey(state)) : undefined}
     >
-      <span
-        aria-hidden="true"
-        data-langfuse-mark
-        className="inline-block size-7 shrink-0 bg-current"
+      <CustomIcon
+        src={`${apiBaseUrl()}/assets/langfuse-icon-monochrome.svg`}
+        monochrome={true}
+        className="size-7 shrink-0"
       />
     </ConnectionTile>
   );
@@ -438,6 +434,9 @@ export default function LangfuseConnection({
       {renderHeader?.(connectionTestState)}
       {connectionAvailable && (
         <section className="space-y-4">
+          <span role="status" className="sr-only">
+            {localize(getConnectionStatusLabelKey(connectionTestState))}
+          </span>
           <Row label={localize('com_ui_langfuse_tracing')} className="px-0" id="langfuse-tracing">
             <Switch
               aria-labelledby="langfuse-tracing"
@@ -545,15 +544,6 @@ export default function LangfuseConnection({
               />
             )}
           </div>
-          <Row className="px-0" label={localize('com_ui_channels_status_label')}>
-            <Chip
-              data-testid="langfuse-connection-status"
-              tone={statusTone(connectionTestState)}
-              aria-live="polite"
-            >
-              {localize(getConnectionStatusLabelKey(connectionTestState))}
-            </Chip>
-          </Row>
         </section>
       )}
 

@@ -12,7 +12,7 @@ import {
   isUserSourced,
   isToolAllowed,
 } from '~/mcp/utils';
-import { isMCPDomainAllowed, extractMCPServerDomain } from '~/auth/domain';
+import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/domain';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
@@ -20,6 +20,16 @@ import { MCPDomainNotAllowedError } from '~/mcp/errors';
 import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
 import { isEnabled } from '~/utils';
+
+/**
+ * Whether a declared user variable is part of the server's host. Such a name exists only once a
+ * user fills the variable in, and the connection checks the address it then has.
+ */
+function hasVariableHost({ customUserVars }: t.MCPOptions, origin: string): boolean {
+  return Object.keys(customUserVars ?? {}).some((name) =>
+    origin.includes(`{{${name.toLowerCase()}}}`),
+  );
+}
 
 /**
  * Inspects MCP servers to discover their metadata, capabilities, and tools.
@@ -53,10 +63,20 @@ export class MCPServerInspector {
     allowedAddresses?: string[] | null,
   ): Promise<t.ParsedServerConfig> {
     // Validate domain against allowlist BEFORE attempting connection
-    const isDomainAllowed = await isMCPDomainAllowed(rawConfig, allowedDomains, allowedAddresses);
-    if (!isDomainAllowed) {
-      const domain = extractMCPServerDomain(rawConfig);
-      throw new MCPDomainNotAllowedError(domain ?? 'unknown');
+    const server: t.ParsedServerConfig = rawConfig;
+    const refusal = await findMCPRefusal(rawConfig, allowedDomains, allowedAddresses);
+    const domain = extractMCPServerDomain(rawConfig) ?? 'unknown';
+    if (refusal === 'domain') {
+      throw new MCPDomainNotAllowedError(domain);
+    }
+    /** A user gets one answer for both; an operator's server keeps its retry after a failed lookup. */
+    const unknown =
+      refusal === 'unresolved' && isUserSourced(server) && !hasVariableHost(rawConfig, domain);
+    if (refusal === 'blocked' || unknown) {
+      const reason =
+        refusal === 'blocked' ? 'it has a private address' : 'its host could not be looked up';
+      logger.warn(`[MCP][${serverName}] ${domain} was refused because ${reason}`);
+      throw new MCPDomainNotAllowedError(domain, getAddressRule('mcpSettings.allowedAddresses'));
     }
 
     const useSSRFProtection = true;

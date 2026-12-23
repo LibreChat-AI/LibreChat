@@ -5,6 +5,7 @@ const { ErrorTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   findLdapUser,
+  createLdapVerify,
   getBalanceConfig,
   provisionLdapUser,
   isEmailDomainAllowed,
@@ -96,15 +97,8 @@ const ldapOptions = {
   passwordField: 'password',
 };
 
-const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
-  if (!userinfo) {
-    return done(null, false, { message: 'Invalid credentials' });
-  }
-
+const login = async (userinfo, ldapId, done) => {
   try {
-    const ldapId =
-      (LDAP_ID && userinfo[LDAP_ID]) || userinfo.uid || userinfo.sAMAccountName || userinfo.mail;
-
     const fullNameAttributes = LDAP_FULL_NAME && LDAP_FULL_NAME.split(',');
     const fullName =
       fullNameAttributes && fullNameAttributes.length > 0
@@ -175,12 +169,15 @@ const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
       return done(null, false, { message: provisioned.error });
     }
 
-    const user = await updateUser(provisioned.user._id, provisioned.user);
+    const { _id, provider, email, username: savedUsername, name } = provisioned.user;
+    const user = await updateUser(_id, { provider, ldapId, email, username: savedUsername, name });
     done(null, user);
   } catch (err) {
     logger.error('[ldapStrategy]', err);
     done(err);
   }
-});
+};
+
+const ldapLogin = new LdapStrategy(ldapOptions, createLdapVerify(login, LDAP_ID));
 
 module.exports = ldapLogin;

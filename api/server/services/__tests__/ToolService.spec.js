@@ -724,9 +724,10 @@ describe('ToolService - Action Capability Gating', () => {
       expect(callArgs.tools).not.toContain(actionToolName);
     });
 
-    it('dates the web search context by the turn start as upstream without stableContext', async () => {
+    it('puts the local turn date in the web search instructions by default', async () => {
       const capabilities = [AgentCapabilities.tools, AgentCapabilities.web_search];
       const req = createMockReq(capabilities);
+      req.body = { timezone: 'America/Los_Angeles' };
       req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
       req.turnStartedAt = Date.parse('2026-08-31T06:20:00.000Z');
       mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
@@ -738,12 +739,10 @@ describe('ToolService - Action Capability Gating', () => {
         definitionsOnly: true,
       });
 
-      expect(result.dynamicToolContextMap).toMatchInlineSnapshot(`
-        {
-          "web_search": "# \`web_search\` Runtime Context
-        Conversation Date & Time: 2026-08-31T06:20:00.000Z",
-        }
-      `);
+      expect(result.toolContextMap[Tools.web_search]).toContain(
+        'Current Date: 2026-08-30 (Sunday)',
+      );
+      expect(result.dynamicToolContextMap?.[Tools.web_search]).toBeUndefined();
     });
 
     it('dates the web search context by the conversation start with stableContext', async () => {
@@ -4641,6 +4640,37 @@ describe('ToolService - Action Capability Gating', () => {
       expect(mockCreateActionTool).toHaveBeenCalledTimes(2);
       expectBothActionsResolved(mockCreateActionTool.mock.calls);
     });
+
+    it.each([
+      ['loadAgentTools', (params) => loadAgentTools({ ...params, definitionsOnly: false })],
+      [
+        'loadToolsForExecution',
+        (params) =>
+          loadToolsForExecution({
+            ...params,
+            toolNames: params.agent.tools,
+            actionsEnabled: true,
+          }),
+      ],
+    ])(
+      '%s hands librechat.yaml its own allowed domains, not a stored list',
+      async (_name, load) => {
+        mockLoadActionSets.mockResolvedValue([actionA]);
+        const capabilities = [AgentCapabilities.tools, AgentCapabilities.actions];
+        const req = createMockReq(capabilities);
+        req.config.actions = { allowedDomains: [SHARED_DOMAIN] };
+        req.config.config = { actions: { allowedDomains: ['yaml.example.com'] } };
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+        await load({ req, res: {}, agent: { id: 'agent_collision', tools: [toolNameA] } });
+
+        expect(mockCreateActionTool).toHaveBeenCalledTimes(1);
+        expect(mockCreateActionTool.mock.calls[0][0]).toMatchObject({
+          allowedDomains: [SHARED_DOMAIN],
+          operatorDomains: ['yaml.example.com'],
+        });
+      },
+    );
 
     it('loadAgentTools starts every action domain check before any resolves and keeps tool order', async () => {
       mockLoadActionSets.mockResolvedValue([actionA, actionB]);

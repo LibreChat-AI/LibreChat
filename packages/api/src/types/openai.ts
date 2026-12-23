@@ -48,6 +48,11 @@ export interface OpenAIConfigOptions {
   directEndpoint?: boolean;
   reverseProxyUrl?: string | null;
   baseURLIsUserProvided?: boolean;
+  /**
+   * The endpoint's name when a stored config document decides `reverseProxyUrl`: every connection
+   * is checked, behind the proxy too, and what is refused is reported under this name.
+   */
+  storedEndpoint?: string;
   allowedAddresses?: string[] | null;
   defaultQuery?: Record<string, string | undefined>;
   headers?: Record<string, string>;
@@ -62,6 +67,8 @@ export interface OpenAIConfigOptions {
   promptCacheRetention?: OpenAIPromptCacheRetention;
   /** The efforts an Azure deployment declares it accepts (its group's `reasoningEfforts`). */
   reasoningEfforts?: readonly string[];
+  /** Suppress operational routing logs during policy discovery probes. */
+  silent?: boolean;
   customParams?: Partial<TConfig['customParams']>;
 }
 
@@ -77,6 +84,8 @@ export type OAIClientOptions = Omit<OpenAIClientOptions, 'verbosity'> & {
    * Endpoint policy allows a deterministic `prompt_cache_key` on this request.
    */
   promptCacheKeyEnabled?: boolean;
+  /** Resolved before the run knows whether it can build a stable prefix. */
+  promptCacheBreakpointAllowed?: boolean;
   /**
    * Partition the synthesized key carries. Read by `createRun` alongside the
    * flag above and, like it, removed before the request is sent.

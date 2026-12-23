@@ -11,7 +11,8 @@ let mockConfig: TSharedLinkStartupConfig | undefined;
 const mockStartupQuery = jest.fn();
 const mockConfigListeners = new Set<() => void>();
 jest.mock('~/data-provider', () => ({
-  useGetSharedStartupConfig: (...args: unknown[]) => {
+  useProjectChatQuery: () => ({ isError: false }),
+  useSharedViewConfig: (...args: unknown[]) => {
     mockStartupQuery(...args);
     const { useSyncExternalStore } = jest.requireActual('react');
     const data = useSyncExternalStore(
@@ -98,7 +99,10 @@ describe('shared code highlighting configuration', () => {
       render(frame());
       expect(screen.getByTestId('message-cadence').textContent).toBe(String(cadence));
       expect(screen.getByTestId('subagent-cadence').textContent).toBe(String(cadence));
-      expect(mockStartupQuery).toHaveBeenCalledWith('shared-link', { enabled: true });
+      expect(mockStartupQuery).toHaveBeenCalledWith(
+        { shareId: 'shared-link', projectId: undefined },
+        true,
+      );
     },
   );
 

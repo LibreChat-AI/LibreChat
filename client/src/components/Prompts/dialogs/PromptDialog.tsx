@@ -89,7 +89,7 @@ function PromptCreate({
                 <Fields readOnly={false} />
                 <Body readOnly={false} portal={false} minRows={10} />
               </div>
-              <Settings readOnly={false} portal={false} divided={false} />
+              <Settings readOnly={false} portal={false} heading={false} />
               <Variables />
             </fieldset>
           </form>
@@ -104,7 +104,11 @@ function PromptCreate({
           aria-busy={f.isCreating}
           aria-label={localize('com_ui_create')}
         >
-          {f.isCreating ? <Spinner className="size-4" /> : localize('com_ui_create')}
+          {f.isCreating ? (
+            <Spinner className="size-4" aria-label={localize('com_ui_creating')} />
+          ) : (
+            localize('com_ui_create')
+          )}
         </Button>
       }
     />
@@ -278,7 +282,7 @@ function PromptEditForm({
                   <LangfusePromptMeta resolved={content.resolved} />
                 )}
               </div>
-              <Settings readOnly={readOnly} portal={false} divided={false} />
+              <Settings readOnly={readOnly} portal={false} heading={false} />
               <Variables />
             </div>
             {shown === 'versions' && (
@@ -346,7 +350,11 @@ function PromptEditForm({
           aria-label={localize('com_ui_save')}
           aria-keyshortcuts="Control+S Meta+S"
         >
-          {saving ? <Spinner className="size-4" /> : localize('com_ui_save')}
+          {saving ? (
+            <Spinner className="size-4" aria-label={localize('com_ui_saving')} />
+          ) : (
+            localize('com_ui_save')
+          )}
         </Button>
       }
     />

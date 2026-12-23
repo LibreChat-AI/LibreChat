@@ -33,7 +33,6 @@ import {
 } from './chatFilters';
 import { useLocalize, TranslationKeys, useElementSize, useOuterScrollWindow } from '~/hooks';
 import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
-import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ErrorCard, ListLoading } from '~/components/ui';
 import { groupConversations, cn } from '~/utils';
@@ -145,15 +144,14 @@ const ChatsHeader: FC<ChatsHeaderProps> = memo(({ isExpanded, onToggle, trailing
         aria-expanded={isExpanded}
       >
         <span className="truncate select-none">{localize('com_ui_chats')}</span>
-        {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
         <span
           aria-hidden="true"
           className={cn(
-            'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
+            'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0',
             isExpanded ? '' : '-rotate-90 rtl:rotate-90',
           )}
         >
-          <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+          <ChevronDown className="h-3 w-3" />
         </span>
       </button>
       {trailing}
@@ -678,7 +676,7 @@ const Conversations: FC<ConversationsProps> = ({
         overscanRowCount={10}
         aria-readonly={false}
         className="outline-hidden"
-        aria-label="Conversations"
+        aria-label={localize('com_ui_chats')}
         onRowsRendered={handleRowsRendered}
         tabIndex={-1}
         containerRole="rowgroup"

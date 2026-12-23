@@ -15,7 +15,12 @@ import type {
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ChannelRunActivity } from 'librechat-data-provider';
-import type { RemoteAgentDeps, RemoteAgentServices, RemoteRunFiles } from './ports';
+import type {
+  RemoteRunFiles,
+  RemoteAgentDeps,
+  RemoteToolContext,
+  RemoteAgentServices,
+} from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
@@ -35,7 +40,9 @@ import { countFormattedMessageTokens, createCachedTokenCounter } from '../client
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
+import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
+import { isA2AAgent } from '../a2a/context';
 import { createRunLoop } from '../loop';
 import { createRun } from '../run';
 
@@ -98,50 +105,31 @@ export function createRemoteToolOptions(
     backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
     runFiles: runFiles?.session,
     provisionFiles: runFiles?.wrapProvision(provisionFiles) ?? provisionFiles,
-    loadTools: async (
-      toolNames,
-      agentId,
-      _configurable,
-      callerCapabilityProjection,
-      runSignal,
-      childExecution,
-    ) => {
-      const ctx = getContext(agentId, childExecution);
-      const result = await services.loadTools({
-        ...job,
-        unattended: executionContext.unattended,
-        agentResourceType: ResourceType.REMOTE_AGENT,
-        conversationId,
-        requestBody,
-        toolNames,
-        agent: ctx.agent ?? agent,
-        signal: runSignal,
-        toolRegistry: ctx.toolRegistry,
-        callerCapabilityProjection,
-        backgroundToolNames: ctx.backgroundToolNames,
-        intentToolNames: ctx.intentToolNames,
-        mcpAvailableTools: ctx.mcpAvailableTools,
-        requestScopedConnections: ctx.requestScopedConnections,
-        userMCPAuthMap: ctx.userMCPAuthMap,
-        tool_resources: ctx.tool_resources,
-        provisionContext: ctx,
-        provisionContexts: agentToolContexts,
-        actionsEnabled: ctx.actionsEnabled,
-        accessibleMcpServerNames: ctx.accessibleMcpServerNames,
-        runFileCodeExecutionContext: runFiles?.getCodeExecutionContext(
-          agentId ?? primaryConfig.id,
-          childExecution,
-        ),
-      });
-      return services.enrichTools({ result, ctx });
-    },
+    loadTools: createBatchLoader<RemoteToolContext>({
+      getContext,
+      contexts: agentToolContexts,
+      getFileSession: (agentId, childExecution) =>
+        runFiles?.getCodeExecutionContext(agentId ?? primaryConfig.id, childExecution),
+      load: (batch) =>
+        services.loadTools({
+          ...job,
+          ...batch,
+          requestBody,
+          conversationId,
+          agent: batch.agent ?? agent,
+          unattended: executionContext.unattended,
+          agentResourceType: ResourceType.REMOTE_AGENT,
+        }),
+      enrich: services.enrichTools,
+    }),
     toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
     ...deps.getSkillToolDeps(),
   };
 }
 
-/** The size of a stopped run's prompt and answer, for a provider that reported nothing. */
-export type EstimateUsage = () => { promptTokens: number; completionTokens: number };
+/** The size of a run's prompt and answer, for a provider that reported nothing. A resumed run has
+ *  no prompt of its own. */
+export type EstimateUsage = () => { promptTokens?: number; completionTokens: number };
 
 /** Called once when a run ends, however it ends. */
 export type SettleUsage = (
@@ -160,7 +148,7 @@ interface UsageHelpers {
 
 /**
  * Charges a run as the web chat charges a turn: what the provider reported, however the run ended,
- * and an estimate only for a stopped run whose provider reported nothing.
+ * and an estimate for a run that did not fail and whose provider reported nothing.
  */
 export function createRemoteUsageSettlement(
   { runId, agent, principal, conversationId, setup, logPrefix }: RemoteRunStep,
@@ -175,7 +163,9 @@ export function createRemoteUsageSettlement(
   },
 ): SettleUsage {
   const { primaryConfig, resolveEndpointTokenConfig } = setup;
+  const unbilled = isA2AAgent(agent, appConfig?.endpoints?.agents);
   return async (outcome, collectedUsage, estimate) => {
+    if (unbilled) return;
     const aborted = outcome === 'stopped';
     const charge = {
       user: principal.userId,
@@ -207,7 +197,7 @@ export function createRemoteUsageSettlement(
           context: resolveRunUsageContext(aborted),
         },
       );
-      if (!aborted || !estimate || hasRecordedPrimaryUsage(collectedUsage)) return;
+      if (outcome === 'failed' || !estimate || hasRecordedPrimaryUsage(collectedUsage)) return;
       await helpers.recordFallbackTokenUsage(
         { spendTokens: db.spendTokens },
         {
@@ -455,17 +445,21 @@ export async function createRemoteRun(
     streamMode: 'values' as const,
     version: 'v2' as const,
   };
+  /** A resumed run takes its messages from its checkpoint: its prompt, and what it wrote before the
+   *  pause, were charged when it paused. */
+  const resumed = (options?.messages ?? messages).length === 0;
   const estimate: EstimateUsage = () => ({
-    promptTokens: messages.reduce((total, message) => total + tokenCounter(message), 0),
+    promptTokens: resumed
+      ? undefined
+      : messages.reduce((total, message) => total + tokenCounter(message), 0),
     completionTokens: countFormattedMessageTokens(
       { role: 'assistant', content: answer.contentParts },
       encoding,
     ),
   });
   const execute = async (): Promise<void> => {
-    /** A run stopped before it starts has sent the provider nothing, and a resumed one, whose
-     *  messages come from its checkpoint, was charged for its prompt when it paused. */
-    const estimable = !signal.aborted && (options?.messages ?? messages).length > 0;
+    /** A run stopped before it starts has sent the provider nothing. */
+    const started = !signal.aborted;
     await loop.execute(
       (run) =>
         processRun(run, { messages }, config, {
@@ -480,6 +474,7 @@ export async function createRemoteRun(
         }),
       (outcome) => {
         preview?.close();
+        const estimable = started && (!resumed || answer.contentParts.length > 0);
         execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
       },
     );

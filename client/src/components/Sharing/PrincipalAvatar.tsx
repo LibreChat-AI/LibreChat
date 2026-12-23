@@ -1,6 +1,6 @@
 import React from 'react';
 import { Users, User, Shield } from 'lucide-react';
-import { PrincipalType } from 'librechat-data-provider';
+import { PrincipalType, resolveAppUrl } from 'librechat-data-provider';
 import type { TPrincipal } from 'librechat-data-provider';
 import { cn } from '~/utils';
 
@@ -69,7 +69,7 @@ export default function PrincipalAvatar({
     return (
       <div className={cn('shrink-0', className)}>
         <img
-          src={avatar}
+          src={resolveAppUrl(avatar)}
           alt={`${displayName} avatar`}
           className={cn(avatarSizeClass, 'rounded-full object-cover')}
           onError={(e) => {

@@ -19,11 +19,13 @@ export const legacyPermanentExpirationFilter = <
 
 export const buildRetentionVisibilityFilter = <
   T extends RetentionFilterDocument = RetentionFilterDocument,
->(): QueryFilter<T> =>
+>(
+  now: Date = new Date(),
+): QueryFilter<T> =>
   ({
     $or: [
       { isTemporary: false, expiredAt: null },
-      { isTemporary: false, expiredAt: { $gt: new Date() } },
+      { isTemporary: false, expiredAt: { $gt: now } },
       { isTemporary: null, expiredAt: null },
     ],
   }) as QueryFilter<T>;

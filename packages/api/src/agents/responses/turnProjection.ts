@@ -104,6 +104,9 @@ export function projectCanonicalResponseTurn(
     },
     conversation: intent.conversation,
     initialAgentId: intent.initialAgentId,
+    ...(intent.conversationCreatedAt && {
+      createdAtOnInsert: new Date(intent.conversationCreatedAt),
+    }),
     messages: [
       ...projectedInputs,
       {

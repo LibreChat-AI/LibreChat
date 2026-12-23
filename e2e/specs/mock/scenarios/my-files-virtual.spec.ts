@@ -306,6 +306,38 @@ test('filters and sorts files without scrolling the surrounding dialog @scenario
       ).length,
   );
   expect(scrollers).toBe(1);
+
+  const list = dialog.locator('#my-files-list');
+  await list.evaluate((el) => {
+    el.scrollTop = 180;
+  });
+  const headerMetrics = await dialog.evaluate((node) => {
+    const region = node.querySelector('#my-files-list')!;
+    const regionRect = region.getBoundingClientRect();
+    const regionStyle = getComputedStyle(region);
+    const thead = region.querySelector('thead')!;
+    const th = thead.querySelector('th')!;
+    const backdrop = node.querySelector('[data-testid="files-table-header-backdrop"]')!;
+    return {
+      thPosition: getComputedStyle(th).position,
+      thTopGap: Math.abs(
+        th.getBoundingClientRect().top - (regionRect.top + parseFloat(regionStyle.borderTopWidth)),
+      ),
+      backdropWidthGap: Math.abs(
+        backdrop.getBoundingClientRect().width -
+          (regionRect.width -
+            parseFloat(regionStyle.borderLeftWidth) -
+            parseFloat(regionStyle.borderRightWidth)),
+      ),
+      backdropHeightGap: Math.abs(
+        backdrop.getBoundingClientRect().height - thead.getBoundingClientRect().height,
+      ),
+    };
+  });
+  expect(headerMetrics.thPosition).toBe('sticky');
+  expect(headerMetrics.thTopGap).toBeLessThanOrEqual(1);
+  expect(headerMetrics.backdropWidthGap).toBeLessThanOrEqual(1);
+  expect(headerMetrics.backdropHeightGap).toBeLessThanOrEqual(1);
 });
 
 test('row actions use the selected file for details, preview, download and confirmation @scenario:my-files-row-actions', async ({
@@ -441,7 +473,40 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
   await move();
   await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
   await dialog.getByRole('button', { name: 'Actions: ' + files[1].filename }).click();
-  await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
+  const restoreItem = page.getByRole('menuitem', { name: 'Restore', exact: true });
+  const purgeItem = page.getByRole('menuitem', { name: 'Delete permanently', exact: true });
+  await expect(restoreItem).toBeVisible();
+  await expect(purgeItem).toBeVisible();
+  const menuChecks = await page.evaluate(() => {
+    const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).filter(
+      (el) => el.getBoundingClientRect().height > 0,
+    );
+    const restore = items.find((el) => el.textContent?.trim() === 'Restore')!;
+    const purge = items.find((el) => el.textContent?.trim() === 'Delete permanently')!;
+    return {
+      restoreTitleAncestor: restore.closest('[title]')?.getAttribute('title') ?? null,
+      purgeTitleAncestor: purge.closest('[title]')?.getAttribute('title') ?? null,
+      restoreColor: getComputedStyle(restore).color,
+      purgeRestColor: getComputedStyle(purge).color,
+      purgeRestIconColor: getComputedStyle(purge.querySelector('svg')!).color,
+      heightDiff: Math.abs(
+        restore.getBoundingClientRect().height - purge.getBoundingClientRect().height,
+      ),
+    };
+  });
+  expect(menuChecks.restoreTitleAncestor).toBeNull();
+  expect(menuChecks.purgeTitleAncestor).toBeNull();
+  expect(menuChecks.purgeRestColor).not.toBe(menuChecks.restoreColor);
+  expect(menuChecks.purgeRestIconColor).toBe(menuChecks.purgeRestColor);
+  expect(menuChecks.heightDiff).toBeLessThanOrEqual(1);
+  await purgeItem.hover();
+  const purgeHover = await purgeItem.evaluate((el) => ({
+    color: getComputedStyle(el).color,
+    iconColor: getComputedStyle(el.querySelector('svg')!).color,
+  }));
+  expect(purgeHover.color).toBe(menuChecks.purgeRestColor);
+  expect(purgeHover.iconColor).toBe(menuChecks.purgeRestColor);
+  await purgeItem.click();
   const purge = page.getByRole('dialog', { name: 'Delete permanently', exact: true });
   await expect(purge).toHaveAccessibleDescription(
     `Permanently delete ${files[1].filename}? This cannot be undone.`,

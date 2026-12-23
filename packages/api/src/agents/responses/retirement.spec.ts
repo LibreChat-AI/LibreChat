@@ -555,6 +555,33 @@ describe('a refused delivery', () => {
       expect((await storage.read(owner, f.responseId))?.status).toBe('cancelled');
     }));
 
+  it('frees the hold of the decision it was given for, not of one saved since', () =>
+    scoped(async () => {
+      const f = await fixture();
+      const record = (await storage.read(owner, f.responseId))!;
+      const deciding = (intentId: string): StoredResponseRecord => ({
+        ...record,
+        resume: {
+          intentId,
+          actionId: 'action',
+          previousProviderExecutionId: 'before',
+          providerExecutionId: intentId,
+          fingerprint: intentId,
+          resolutionJSON: '{}',
+          state: 'reserved',
+          reservedAt: 1,
+        },
+      });
+      const releaseDecision = jest.fn(async (_record: StoredResponseRecord) => undefined);
+      const retire = createResponseRetirement({ storage, jobs, releaseDecision });
+      jest.spyOn(storage, 'read').mockResolvedValueOnce(deciding('newer'));
+
+      const refused = { record: deciding('older'), error };
+      expect(await retire(owner, f.responseId, undefined, refused)).toBe('stopped');
+
+      expect(releaseDecision.mock.calls.map(([{ resume }]) => resume?.intentId)).toEqual(['older']);
+    }));
+
   it('leaves a run alone that enrolled after the delivery was given up', () =>
     scoped(async () => {
       const f = await fixture();

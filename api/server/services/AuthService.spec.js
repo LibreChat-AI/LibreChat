@@ -1207,6 +1207,21 @@ describe('requestPasswordReset', () => {
     expect(result.message).toContain('If an account with that email exists');
   });
 
+  it('gives an account with another sign-in method the generic reply and no link', async () => {
+    const stored = { _id: 'user-sso', email: 'user@example.com', provider: 'openid' };
+    findUser.mockImplementation(async (_query, fields) =>
+      Object.fromEntries(Object.entries(stored).filter(([key]) => fields.split(' ').includes(key))),
+    );
+
+    const known = await requestPasswordReset({ body: { email: 'user@example.com' } });
+    findUser.mockReset().mockResolvedValue(null);
+    const unknown = await requestPasswordReset({ body: { email: 'nobody@example.com' } });
+
+    expect(known).toEqual(unknown);
+    expect(createToken).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
   it('should only delete existing password reset tokens when issuing a new reset link', async () => {
     const user = { _id: 'user-reset', email: 'user@example.com' };
     findUser.mockResolvedValue(user);

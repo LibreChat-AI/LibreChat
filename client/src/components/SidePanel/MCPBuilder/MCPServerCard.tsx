@@ -42,7 +42,7 @@ export default function MCPServerCard({
 }: MCPServerCardProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const triggerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const descriptionRef = useRef<HTMLParagraphElement>(null);
   const { initializeServer, revokeOAuthForServer, getOAuthUrl } = useMCPServerManager();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -61,7 +61,7 @@ export default function MCPServerCard({
   } = statusIconProps;
 
   const canEditThisServer = hasPermissions(server.effectivePermissions, PermissionBits.EDIT);
-  const displayName = server.config?.title || server.serverName;
+  const displayName = server.config?.title?.trim() || server.serverName;
   const description = server.config?.description?.trim() || undefined;
   const displayStatus = getMCPDisplayStatus(serverStatus, view);
   const statusDotColor = getMCPStatusColor(displayStatus, isInitializing);
@@ -304,6 +304,7 @@ export default function MCPServerCard({
           }
         }}
         serverName={server.serverName}
+        displayName={displayName}
         oauthUrl={sharedOAuthUrl ?? ''}
         iconUrl={server.config?.iconPath}
       />

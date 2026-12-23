@@ -23,6 +23,27 @@ export function isMCPInitializationError(error: unknown, signal?: AbortSignal): 
   );
 }
 
+const OPENID_REAUTH_MESSAGE =
+  'Your sign-in session expired and could not be refreshed. Please sign in again.';
+
+/**
+ * A browser bearer can outlive the session that supplies OBO's upstream token. When that session
+ * cannot be refreshed, a 401 lets the client refresh it and retry instead of a 500 that leaves the
+ * server disconnected until a reload. A temporary refresh failure stays a server error.
+ */
+export function toOpenIDReauthError(error: unknown): OpenIDReauthRequiredError | undefined {
+  if (
+    !(error instanceof OboTokenResolutionError) ||
+    error.reason !== 'session_refresh_failed' ||
+    error.retryable
+  ) {
+    return undefined;
+  }
+  const reauthError = new OpenIDReauthRequiredError(OPENID_REAUTH_MESSAGE);
+  reauthError.cause = error;
+  return reauthError;
+}
+
 export const MCPErrorCodes = {
   DOMAIN_NOT_ALLOWED: 'MCP_DOMAIN_NOT_ALLOWED',
   INSPECTION_FAILED: 'MCP_INSPECTION_FAILED',
@@ -182,6 +203,37 @@ export function isStandaloneSseConflict(error: unknown): boolean {
     error instanceof StreamableHTTPError &&
     error.code === 409 &&
     error.message.includes(SDK_SSE_OPEN_FAILED)
+  );
+}
+
+/** Rejections of the request that would have opened an SSE stream, before any response arrived. */
+const sseOpenRejections = new WeakSet<object>();
+
+/**
+ * Records that `error` is the network rejecting a Streamable HTTP `GET`. The error keeps its
+ * identity, so every other classifier still sees it as it was thrown.
+ */
+export function markSseOpenRejection(error: unknown): void {
+  if (error != null && typeof error === 'object') {
+    sseOpenRejections.add(error);
+  }
+}
+
+/**
+ * Whether a Streamable HTTP SSE stream could not be opened: the `GET` was rejected outright, or
+ * answered with a status the SDK reports as a failure to open the stream.
+ *
+ * The stream is optional — requests and their responses travel over `POST` — so this alone says
+ * nothing about the session. A status that does (`400`/`404` for a lost session, `409` for a
+ * stale stream, `401`/`403`) is the caller's to recognize first.
+ */
+export function isSseOpenFailure(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') {
+    return false;
+  }
+  return (
+    sseOpenRejections.has(error) ||
+    (error instanceof StreamableHTTPError && error.message.includes(SDK_SSE_OPEN_FAILED))
   );
 }
 
@@ -346,8 +398,8 @@ export class MCPDomainNotAllowedError extends Error {
   public readonly statusCode = 403;
   public readonly domain: string;
 
-  constructor(domain: string) {
-    super(`Domain "${domain}" is not allowed`);
+  constructor(domain: string, rule?: string) {
+    super(`Domain "${domain}" is not allowed${rule ? `. ${rule}` : ''}`);
     this.name = 'MCPDomainNotAllowedError';
     this.domain = domain;
     Object.setPrototypeOf(this, MCPDomainNotAllowedError.prototype);

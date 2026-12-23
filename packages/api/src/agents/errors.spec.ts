@@ -14,6 +14,7 @@ import {
   getAgentErrorMetadata,
   AgentNotFoundError,
   AgentModelPolicyError,
+  CodeInterpreterSpreadsheetUnavailableError,
   AGENT_ATTACHMENT_LIMIT_EXCEEDED,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
   isStepLimitError,
@@ -28,6 +29,7 @@ import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { assertToolOptionsWithinLimits } from './options';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { RunRefusal } from '~/agents/events/subject';
+import { SdkAgentRuntimeError } from './sdk';
 
 describe('isFatalAgentInitializationError', () => {
   it('never downgrades a persisted option-limit violation to optional-tool fallback', () => {
@@ -54,6 +56,12 @@ describe('isFatalAgentInitializationError', () => {
     expect(isFatalAgentInitializationError(error, { allowExpectedMCPFallback: true })).toBe(true);
   });
 
+  it('never leaves out an agent because what it is bound to was refused', () => {
+    expect(
+      isFatalAgentInitializationError(new SdkAgentRuntimeError('sdk_runtime_unavailable')),
+    ).toBe(true);
+  });
+
   it('propagates cancellation even when optional MCP fallback is allowed', () => {
     const abort = new DOMException('Stopped', 'AbortError');
     const controller = new AbortController();
@@ -71,6 +79,7 @@ describe('isFatalAgentInitializationError', () => {
       ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
       ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
       ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+      ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
       AGENT_ATTACHMENT_LIMIT_EXCEEDED,
       AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
     ].filter((code): code is string => typeof code === 'string'),
@@ -309,6 +318,14 @@ describe('isStepLimitError', () => {
 });
 
 describe('getAgentErrorMetadata', () => {
+  it.each([
+    ['sdk_runtime_unavailable', 503],
+    ['sdk_runtime_forbidden', 403],
+    ['sdk_runtime_tools_unsupported', 400],
+  ] as const)('names the refusal %s, also under a content policy', (code, status) => {
+    expect(getAgentErrorMetadata(new SdkAgentRuntimeError(code), true)).toEqual({ status, code });
+  });
+
   it('keeps the code of a model-policy rejection under content protection', () => {
     expect(getAgentErrorMetadata(new AgentModelPolicyError(), true)).toMatchObject({
       status: 403,
@@ -397,6 +414,19 @@ describe('getAgentErrorMetadata', () => {
       code: ErrorTypes.AGENT_NOT_FOUND,
     });
     expect(error.message).toBe('Agent not found');
+  });
+
+  it('keeps the code of an unextracted spreadsheet refusal even under content protection', () => {
+    const error = new CodeInterpreterSpreadsheetUnavailableError();
+
+    expect(getAgentErrorMetadata(error)).toEqual({
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
+    expect(getAgentErrorMetadata(error, true)).toEqual({
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
   });
 
   it('keeps status precedence and code-only provider failures', () => {

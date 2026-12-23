@@ -82,6 +82,30 @@ export function pipeToResponse(
   });
 }
 
+/**
+ * Pipes `source` into `res` and destroys it once `res` closes, so a client that leaves releases it.
+ * Unlike `pipeToResponse`, an upstream failure leaves `res` open: `onError` can still answer with an
+ * error status when nothing was sent, and must end or destroy `res` itself.
+ */
+export function pipeDownload(
+  source: Readable,
+  res: Writable,
+  onError: (error: Error) => void,
+): void {
+  /** Tearing the source down after the client left can surface as an error; nothing failed. */
+  source.on('error', (error) => {
+    if (!res.destroyed) {
+      onError(error);
+    }
+  });
+  if (res.destroyed) {
+    source.destroy();
+    return;
+  }
+  res.once('close', () => source.destroy());
+  source.pipe(res);
+}
+
 const guardedResponses = new WeakSet<Writable>();
 
 /**

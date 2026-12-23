@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Braces } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { MenuButton } from '@ariakit/react';
 import { Button, DropdownPopup } from '@librechat/client';
 import { SCHEDULE_PLACEHOLDERS } from 'librechat-data-provider';
@@ -30,38 +30,31 @@ export default function Placeholders({ onInsert }: { onInsert: (placeholder: str
       setOpen(false);
     },
   }));
+  // The host dialog handles Escape first, so close the inline menu here too.
   return (
-    <div className="space-y-1">
-      {/* The dialog answers Escape first and marks it handled so that it stays open, and Ariakit
-          then leaves a handled Escape alone; the menu renders in place, so its Escape reaches
-          this element, which closes it. */}
-      <div
-        className="flex items-center gap-2"
-        onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
-          if (event.key === 'Escape' && open) setOpen(false);
-        }}
-      >
-        <DropdownPopup
-          menuId="schedule-fields"
-          portal={false}
-          focusLoop
-          unmountOnHide
-          isOpen={open}
-          setIsOpen={setOpen}
-          trigger={
-            <Button asChild size="sm" variant="outline" aria-describedby="schedule-fields-note">
-              <MenuButton data-testid="schedule-fields">
-                <Braces className="size-4" aria-hidden="true" />
-                {localize('com_ui_events_fields_insert')}
-              </MenuButton>
-            </Button>
-          }
-          items={items}
-        />
-      </div>
-      <p id="schedule-fields-note" className="text-text-secondary text-xs">
-        {localize('com_ui_schedule_fields_note')}
-      </p>
+    <div
+      className="shrink-0"
+      onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === 'Escape' && open) setOpen(false);
+      }}
+    >
+      <DropdownPopup
+        menuId="schedule-fields"
+        portal={false}
+        focusLoop
+        unmountOnHide
+        isOpen={open}
+        setIsOpen={setOpen}
+        trigger={
+          <Button asChild size="xs" variant="section-add">
+            <MenuButton data-testid="schedule-fields">
+              <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+              {localize('com_ui_events_fields_insert')}
+            </MenuButton>
+          </Button>
+        }
+        items={items}
+      />
     </div>
   );
 }

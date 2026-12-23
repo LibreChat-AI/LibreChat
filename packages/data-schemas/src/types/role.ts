@@ -123,6 +123,7 @@ export interface IRole extends Document {
       [Permissions.SHARE]?: boolean;
       [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
+      [Permissions.SHARE_CHATS]?: boolean;
     };
     [PermissionTypes.AGENT_EVENTS]?: {
       [Permissions.USE]?: boolean;

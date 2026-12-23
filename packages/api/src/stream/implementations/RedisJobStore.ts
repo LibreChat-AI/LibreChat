@@ -47,6 +47,7 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
 import type { ProviderLease } from '../internal/providerLease';
+import type { WrittenArgs } from '~/stream/internal/args';
 import type { StreamEvent } from '~/types/events';
 import {
   JobCreationSupersededError,
@@ -74,10 +75,14 @@ import {
   resolveCoalesceWindowMs,
 } from '~/stream/internal/coalescing';
 import {
+  encodeLoggedChunk,
+  readChunkFrontier,
+  parseChunkEmission,
+} from '~/stream/internal/chunkPublication';
+import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
-import { encodeLoggedChunk, readChunkFrontier } from '~/stream/internal/chunkPublication';
 import { parsePreviewTasks, parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
@@ -87,6 +92,7 @@ import { readLoggedAttachment } from '~/stream/internal/attachments';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
 import { parseResolvedToolApprovals } from '~/agents/hitl/resume';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
+import { CallArgs, writesArgs } from '~/stream/internal/args';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
 import { retryRedisFinalization } from '../redisOutage';
@@ -4930,6 +4936,7 @@ export class RedisJobStore implements IJobStoreV2 {
     durableEventCount?: number;
     frontier?: ChunkFrontier;
     attachments?: StreamEvent[];
+    writtenArgs?: WrittenArgs;
   } | null> {
     // 1. Prefer the HOST content array (same-instance fast path): it already
     // contains host-authored steer parts the SDK graph never sees.
@@ -4984,6 +4991,9 @@ export class RedisJobStore implements IJobStoreV2 {
     // Use the same content aggregator as live streaming
     const { contentParts, aggregateContent } = createContentAggregator();
     const toolTiming = createToolTimingTracker();
+    const callArgs = new CallArgs();
+    /** An owner that predates it leaves later chunks unstamped, so they could be sent twice. */
+    let argsStamped = true;
 
     // Step ID -> content index, rebuilt from the replayed `on_run_step`
     // payloads. Those carry the index the offset wrappers shifted, whereas a
@@ -5009,7 +5019,7 @@ export class RedisJobStore implements IJobStoreV2 {
 
     const attachments: StreamEvent[] = [];
     for (const chunk of chunks) {
-      const event = chunk as { event?: string; data?: unknown };
+      const event = chunk as { event?: string; data?: unknown; emission?: unknown };
       if (!event.event || !event.data) {
         continue;
       }
@@ -5152,6 +5162,9 @@ export class RedisJobStore implements IJobStoreV2 {
       if (!validEvents.has(event.event)) {
         continue;
       }
+      const step = { event: event.event, data: event.data };
+      callArgs.observe(step);
+      argsStamped &&= !writesArgs(step) || parseChunkEmission(event.emission) != null;
 
       if (event.event === 'on_run_step') {
         const step = event.data as {
@@ -5238,6 +5251,7 @@ export class RedisJobStore implements IJobStoreV2 {
     return {
       content: filtered,
       attachments,
+      ...(argsStamped && { writtenArgs: callArgs.written }),
       ...(frontier != null && { frontier }),
       ...(options?.durableOnly === true && {
         reconstructedEventCount: chunks.length,
@@ -6420,6 +6434,7 @@ export class RedisJobStore implements IJobStoreV2 {
       compactionSemanticIndex: data.compactionSemanticIndex
         ? JSON.parse(data.compactionSemanticIndex)
         : undefined,
+      turnContextPin: data.turnContextPin ? JSON.parse(data.turnContextPin) : undefined,
       /** Calibration and fading state captured at a HITL pause; without this line
        *  every Redis deployment would resume with no tier to seed. */
       contextMeta: data.contextMeta ? JSON.parse(data.contextMeta) : undefined,

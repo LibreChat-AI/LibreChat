@@ -6,6 +6,7 @@ import CustomMinimalIcon from '../../svgs/CustomMinimalIcon';
 import AzureMinimalIcon from '../../svgs/AzureMinimalIcon';
 import AnthropicIcon from '../../svgs/AnthropicIcon';
 import MoonshotIcon from '../../svgs/MoonshotIcon';
+import ScalewayIcon from '../../svgs/ScalewayIcon';
 import BedrockIcon from '../../svgs/BedrockIcon';
 import GeminiIcon from '../../svgs/GeminiIcon';
 import GPTIcon from '../../svgs/GPTIcon';
@@ -106,6 +107,7 @@ export const providerIcons: Record<ProviderId, ProviderIconDef> = {
   [ProviderId.openrouter]: { art: mark('openrouter'), label: 'OpenRouter', mono: true },
   [ProviderId.perplexity]: { art: mark('perplexity'), label: 'Perplexity', mono: true },
   [ProviderId.qwen]: { art: mark('qwen'), label: 'Qwen', mono: true },
+  [ProviderId.scaleway]: { art: component(ScalewayIcon), label: 'Scaleway', mono: false },
   [ProviderId.together]: { art: mark('together'), label: 'Together AI', mono: true },
   [ProviderId.vercel]: { art: mark('vercel'), label: 'Vercel', mono: true },
   [ProviderId.lemonade]: { art: mark('lemonade'), label: 'AMD Lemonade', mono: true },

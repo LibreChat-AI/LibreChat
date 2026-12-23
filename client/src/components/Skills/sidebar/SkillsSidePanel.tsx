@@ -28,7 +28,6 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
   const [params] = useSearchParams();
   const activeSkillId = params.get('skill') ?? undefined;
   const [searchTerm, setSearchTerm] = useState('');
-  const [sectionOpen, setSectionOpen] = useState(true);
   const debouncedSearch = useDebounce(searchTerm, 250);
 
   const listQuery = useSkillsInfiniteQuery({
@@ -42,6 +41,12 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
   const lastPage = pages[pages.length - 1];
   const nextCursor = lastPage?.has_more === true ? lastPage.after : null;
 
+  const isSearchSettled =
+    searchTerm === debouncedSearch &&
+    !listQuery.isLoading &&
+    !listQuery.isError &&
+    listQuery.isPreviousData !== true;
+
   /** A collapsed sidebar keeps this panel mounted, so stop draining pages into it */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
   const workspace = useWorkspace();
@@ -50,7 +55,7 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
     nextCursor,
     isFetchingNext: listQuery.isFetchingNextPage,
     fetchNextPage: listQuery.fetchNextPage,
-    enabled: (workspace || sidebarExpanded) && sectionOpen,
+    enabled: workspace || sidebarExpanded,
   });
 
   return (
@@ -61,7 +66,12 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
         workspace && 'pt-0',
       )}
     >
-      <FilterSkills searchTerm={searchTerm} onSearchChange={(e) => setSearchTerm(e.target.value)} />
+      <FilterSkills
+        searchTerm={searchTerm}
+        onSearchChange={(e) => setSearchTerm(e.target.value)}
+        resultCount={isSearchSettled ? skills.length : undefined}
+        hasMoreResults={nextCursor != null}
+      />
 
       {/* Only the list scrolls */}
       <PanelContent
@@ -73,8 +83,6 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
         <SkillListPanel
           skills={skills}
           activeSkillId={activeSkillId}
-          sectionOpen={sectionOpen}
-          onSectionOpenChange={setSectionOpen}
           isFiltered={debouncedSearch.trim().length > 0}
         />
         {/* Appending the next page, so the loaded rows stay put */}

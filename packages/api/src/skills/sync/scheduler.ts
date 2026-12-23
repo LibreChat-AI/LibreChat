@@ -10,8 +10,50 @@ export const SKILL_SYNC_MAX_TIMER_INTERVAL_MINUTES: number = Math.floor(NODE_TIM
 type MaybePromise<T> = T | Promise<T>;
 
 export type GitHubSkillSyncScheduler = {
-  stop: () => void;
+  stop: () => Promise<void>;
 };
+
+export type GitHubSkillSyncSchedulerParams = {
+  getConfig: () => MaybePromise<SkillSyncConfig | undefined>;
+  runner: GitHubSkillSyncRunner;
+  isShuttingDown?: () => boolean;
+  registerShutdown?: typeof registerShutdownTask;
+};
+
+export type GitHubSkillSyncSchedulerHost = {
+  start: (params: GitHubSkillSyncSchedulerParams) => GitHubSkillSyncScheduler;
+  stop: () => Promise<void>;
+};
+
+export function createGitHubSkillSyncSchedulerHost(
+  startScheduler: (
+    params: GitHubSkillSyncSchedulerParams,
+  ) => GitHubSkillSyncScheduler = startGitHubSkillSyncScheduler,
+): GitHubSkillSyncSchedulerHost {
+  let current: GitHubSkillSyncScheduler | undefined;
+  let stopping: Promise<void> | undefined;
+
+  return {
+    start(params) {
+      current = startScheduler(params);
+      return current;
+    },
+    stop() {
+      const active = current;
+      if (active != null) {
+        current = undefined;
+        const next = Promise.resolve(active.stop()).finally(() => {
+          if (stopping === next) {
+            stopping = undefined;
+          }
+        });
+        stopping = next;
+        return next;
+      }
+      return stopping ?? Promise.resolve();
+    },
+  };
+}
 
 function normalizeIntervalMinutes(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -28,12 +70,21 @@ function getSources(config: SkillSyncConfig | undefined) {
   return Array.isArray(sources) ? sources : [];
 }
 
-export function startGitHubSkillSyncScheduler(params: {
-  getConfig: () => MaybePromise<SkillSyncConfig | undefined>;
-  runner: GitHubSkillSyncRunner;
-}): GitHubSkillSyncScheduler {
+export function startGitHubSkillSyncScheduler(
+  params: GitHubSkillSyncSchedulerParams,
+): GitHubSkillSyncScheduler {
+  if (params.isShuttingDown?.()) {
+    return {
+      stop: async () => undefined,
+    };
+  }
+
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
+  let active: Promise<void> | undefined;
+  let stopping: Promise<void> | undefined;
+
+  const isStopping = (): boolean => stopped || params.isShuttingDown?.() === true;
 
   const getConfig = async (): Promise<SkillSyncConfig | undefined> => {
     try {
@@ -44,8 +95,18 @@ export function startGitHubSkillSyncScheduler(params: {
     }
   };
 
+  const track = (work: () => Promise<void>): Promise<void> => {
+    const current = work().finally(() => {
+      if (active === current) {
+        active = undefined;
+      }
+    });
+    active = current;
+    return current;
+  };
+
   const scheduleNext = (config: SkillSyncConfig | undefined) => {
-    if (stopped) {
+    if (isStopping()) {
       return;
     }
     const delayMs = normalizeIntervalMinutes(config?.github?.intervalMinutes) * 60 * 1000;
@@ -53,8 +114,11 @@ export function startGitHubSkillSyncScheduler(params: {
     timer.unref?.();
   };
 
-  const runIfEnabled = async () => {
+  const runIfEnabled = async (): Promise<SkillSyncConfig | undefined> => {
     const config = await getConfig();
+    if (isStopping()) {
+      return undefined;
+    }
     const github = config?.github;
     if (!github?.enabled || getSources(config).length === 0) {
       return config;
@@ -64,40 +128,58 @@ export function startGitHubSkillSyncScheduler(params: {
     } catch (error) {
       logger.error('[GitHubSkillSync] Scheduled run failed:', error);
     }
+    if (isStopping()) {
+      return undefined;
+    }
     return getConfig();
   };
 
-  async function tick() {
-    if (stopped) {
+  function tick(): void {
+    timer = undefined;
+    if (isStopping() || active != null) {
       return;
     }
-    const config = await runIfEnabled();
-    scheduleNext(config);
+    void track(async () => {
+      const config = await runIfEnabled();
+      scheduleNext(config);
+    });
   }
 
-  const scheduler = {
-    stop: () => {
+  const scheduler: GitHubSkillSyncScheduler = {
+    stop: (): Promise<void> => {
       stopped = true;
-      if (timer) {
+      if (timer != null) {
         clearTimeout(timer);
         timer = undefined;
       }
+      if (stopping != null) {
+        return stopping;
+      }
+      stopping = Promise.resolve(active).then(() => undefined);
+      return stopping;
     },
   };
 
-  void (async () => {
+  void track(async () => {
     const config = await getConfig();
+    if (isStopping()) {
+      return;
+    }
     if (config?.github?.enabled && config.github.runOnStartup && getSources(config).length > 0) {
-      void params.runner.runOnce().catch((error) => {
+      try {
+        await params.runner.runOnce();
+      } catch (error) {
         logger.error('[GitHubSkillSync] Scheduled startup run failed:', error);
-      });
+      }
     }
     scheduleNext(config);
-  })();
-
-  registerShutdownTask('github skill sync scheduler', () => {
-    scheduler.stop();
   });
+
+  (params.registerShutdown ?? registerShutdownTask)(
+    'github skill sync scheduler',
+    () => scheduler.stop(),
+    { phase: 'pre-drain' },
+  );
 
   return scheduler;
 }

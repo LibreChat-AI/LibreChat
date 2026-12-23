@@ -34,6 +34,8 @@ export type RequestBody = {
   key?: string;
   /** Browser-requested temporary chat; read through `isTemporaryTurn`, which also applies forced retention. */
   isTemporary?: boolean;
+  /** Manual compaction: the turn summarizes the branch and submits no user message. */
+  compact?: boolean;
   chatProjectId?: string | null;
   endpointOption?: Partial<TEndpointOption>;
   reasoningOverride?: TReasoningOverride;

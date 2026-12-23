@@ -3,19 +3,23 @@ const {
   createImageAuthorizationMiddleware,
   getAppConfigOptionsFromUser,
   getAzureContainerClient,
-  createAzureImageURL,
+  createAzureImageResolver,
   getBasePath,
+  canReadFile,
   isEnabled,
 } = require('@librechat/api');
 const {
   isTrashedImagePath,
   findSession,
+  getAzureFiles,
   getAgent,
+  getAgents,
   getUserById,
   getUserPrincipals,
   hasCapabilityForPrincipals,
   hasPermission,
 } = require('~/models');
+const { getResourcePermissionsMap } = require('~/server/services/PermissionService');
 const { getAppConfig } = require('~/server/services/Config');
 
 /**
@@ -30,10 +34,13 @@ function createValidateImageRequest(config = {}) {
   const deps = {
     parseCookies: cookie.parse,
     isTrashedImagePath,
-    getStoredImageURL: createAzureImageURL({
+    getAzureImages: createAzureImageResolver({
       env: process.env,
       getContainer: getAzureContainerClient,
     }),
+    canReadFile: (viewer, file) =>
+      canReadFile(viewer, file, { getAgents, getResourcePermissionsMap }),
+    getAzureFiles,
     isOpenIdReuseEnabled: () => isEnabled(process.env.OPENID_REUSE_TOKENS),
     getBasePath,
     findSession,

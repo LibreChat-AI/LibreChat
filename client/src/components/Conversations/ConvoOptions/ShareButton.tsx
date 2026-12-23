@@ -20,9 +20,10 @@ import { useGetLatestMessage, useLatestMessageId } from '~/hooks/Messages/useLat
 import { useGetStartupConfig, fetchConversationMessages } from '~/data-provider';
 import IncludeArtifacts from '~/components/Exhibit/shared/Include';
 import SharedLinkCopyButton from './SharedLinkCopyButton';
+import { useLocalize, useProjectsAccess } from '~/hooks';
+import ShareChat from '~/components/Projects/ShareChat';
 import SharedLinkButton from './SharedLinkButton';
 import { buildShareLinkUrl } from '~/utils';
-import { useLocalize } from '~/hooks';
 import store from '~/store';
 
 type ShareTargetErrorCode = 'TARGET_MESSAGE_NOT_FOUND' | 'NO_MESSAGES';
@@ -37,14 +38,19 @@ export default function ShareButton({
   onOpenChange,
   triggerRef,
   children,
+  links = true,
 }: {
   conversationId: string;
   open: boolean;
   onOpenChange: React.Dispatch<React.SetStateAction<boolean>>;
   triggerRef?: React.RefObject<HTMLButtonElement>;
   children?: React.ReactNode;
+  /** Whether the person may make links here; without, the dialog only shares with a project. */
+  links?: boolean;
 }) {
   const localize = useLocalize();
+  const { canShareChats } = useProjectsAccess();
+  const [dialog, setDialog] = useState<HTMLDivElement | null>(null);
   const { data: startupConfig } = useGetStartupConfig();
   const canSnapshotFiles = startupConfig?.sharedLinksSnapshotFilesEnabled === true;
   const hasArtifacts = startupConfig?.exhibitsEnabled === true;
@@ -87,7 +93,10 @@ export default function ShareButton({
 
     return selectedMessageId;
   }, [conversationId, getActiveLatestMessage, latestMessageId, queryClient]);
-  const { data: share, isLoading } = useGetSharedLinkQuery(conversationId);
+  const { data: share, isInitialLoading: isLoading } = useGetSharedLinkQuery(
+    conversationId,
+    links ? undefined : { enabled: false },
+  );
   const shareId = share?.shareId ?? '';
 
   // Keyed on the conversation too: this dialog outlives a switch between conversations,
@@ -129,49 +138,68 @@ export default function ShareButton({
       />
     );
 
+  const description = localize(
+    share?.success === true ? 'com_ui_share_update_message' : 'com_ui_share_create_message',
+  );
+  /** With two ways to share, each has a heading and the title names the chat. */
+  const hasProjects = canShareChats || !links;
+  const title = localize(hasProjects ? 'com_ui_share_chat' : 'com_ui_share_link_to_chat');
+
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       {children}
       <OGDialogContent
-        className="flex max-h-[90vh] w-11/12 max-w-md flex-col gap-0 overflow-hidden p-0 shadow-2xl"
+        ref={setDialog}
+        className="flex max-h-[90vh] w-11/12 max-w-md flex-col gap-0 overflow-hidden"
         onOpenAutoFocus={(event) => {
+          /** The project part is still loading, so the first control is a help button further
+           *  down, which would open its text over the dialog. */
+          if (hasProjects) {
+            event.preventDefault();
+            dialog?.focus();
+            return;
+          }
           if (shareFilesSwitchRef.current) {
             event.preventDefault();
             shareFilesSwitchRef.current.focus();
           }
         }}
       >
-        <OGDialogHeader className="shrink-0 px-6 pe-14 pt-6 pb-0 text-start">
+        <OGDialogHeader className="shrink-0 pe-8 text-start">
           <div className="flex items-center gap-2">
-            <OGDialogTitle className="text-xl font-semibold tracking-tight">
-              {localize('com_ui_share_link_to_chat')}
-            </OGDialogTitle>
-            <InfoHoverCard
-              side={ESide.Bottom}
-              text={
-                share?.success === true
-                  ? localize('com_ui_share_update_message')
-                  : localize('com_ui_share_create_message')
-              }
-            />
+            <OGDialogTitle className="text-xl font-semibold tracking-tight">{title}</OGDialogTitle>
+            {!hasProjects && <InfoHoverCard side={ESide.Bottom} text={description} />}
           </div>
           <OGDialogDescription className="sr-only">
-            {share?.success === true
-              ? localize('com_ui_share_update_message')
-              : localize('com_ui_share_create_message')}
+            {hasProjects ? localize('com_ui_share_chat_description') : description}
           </OGDialogDescription>
         </OGDialogHeader>
 
         {isLoading === true ? (
-          <div className="flex min-h-72 items-center justify-center px-6 pb-6">
+          <div className="flex min-h-72 items-center justify-center">
             <Spinner className="size-6" />
           </div>
         ) : (
           <div
             id="share-conversation-dialog"
-            className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 pt-6 pb-6"
+            className="min-h-0 flex-1 space-y-5 overflow-y-auto pt-6"
           >
-            {canSnapshotFiles && (
+            <ShareChat
+              portal={dialog}
+              divided={links}
+              conversationId={conversationId}
+              targetMessageId={latestMessageId ?? undefined}
+              resolveTarget={isActiveConversation ? resolveTargetMessageId : undefined}
+            />
+
+            {links && hasProjects && (
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-medium">{localize('com_ui_share_link_to_chat')}</h3>
+                <InfoHoverCard side={ESide.Bottom} text={description} />
+              </div>
+            )}
+
+            {links && canSnapshotFiles && (
               <div className="flex items-center justify-between gap-4">
                 <div className="flex min-w-0 items-center gap-2">
                   <Label
@@ -198,7 +226,7 @@ export default function ShareButton({
               </div>
             )}
 
-            {hasArtifacts && (
+            {links && hasArtifacts && (
               <IncludeArtifacts
                 conversationId={conversationId}
                 targetMessageId={latestMessageId ?? undefined}
@@ -226,7 +254,7 @@ export default function ShareButton({
 
             {shareId && <SharedLinkCopyButton sharedLink={sharedLink} />}
 
-            <div className="pt-1">{button}</div>
+            {links && <div className="pt-1">{button}</div>}
           </div>
         )}
       </OGDialogContent>

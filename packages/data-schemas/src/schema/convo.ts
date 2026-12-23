@@ -13,12 +13,15 @@ import {
   MAX_AGENT_EVENT_ACTOR_SUMMARY_LENGTH,
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
 } from '~/types/convo';
-import { agentFadingContextDefinition } from './fading';
+import { agentA2AContextDefinition, agentFadingContextDefinition } from './fading';
 import { conversationPreset } from './defaults';
+import { contextEntrySchema } from './context';
 import { IConversation } from '~/types';
 
 const convoSchema: Schema<IConversation> = new Schema(
   {
+    importState: { type: String, select: false, enum: ['pending', 'cleaning'] },
+    importDigest: { type: String, select: false },
     chatWriteReservations: { type: [String], select: false, default: undefined },
     chatPublishedTickets: { type: [String], select: false, default: undefined },
     chatMembershipRevision: { type: Number, select: false },
@@ -125,6 +128,9 @@ const convoSchema: Schema<IConversation> = new Schema(
      *  carries the value read when its tool was created and applies only while it still matches,
      *  so moving away and back cannot revive an older report. Server-written only. */
     codeAttachmentEpoch: { type: Number, default: undefined, select: false },
+    /** Context the first segment's system prompt is rendered from. Server-written only, through
+     *  `setConvoContextAnchor`; may hold memory text, so it stays out of ordinary reads. */
+    contextAnchor: { type: [contextEntrySchema], select: false, default: undefined },
     agent_id: {
       type: String,
     },
@@ -157,6 +163,19 @@ const convoSchema: Schema<IConversation> = new Schema(
       _id: false,
       default: undefined,
       select: false,
+    },
+    /** Where a channel run started the conversation; written once by the channel service. */
+    channel: {
+      type: {
+        provider: { type: String, required: true },
+        teamId: { type: String, required: true },
+        channelId: { type: String, required: true },
+        threadTs: String,
+        name: String,
+        url: String,
+      },
+      _id: false,
+      default: undefined,
     },
     /** Authenticated event sources address child actors through this opaque binding.
      * The source never supplies the stored agent/thread target during delivery. */
@@ -239,6 +258,7 @@ const convoSchema: Schema<IConversation> = new Schema(
               default: undefined,
             },
             ...agentFadingContextDefinition,
+            a2a: agentA2AContextDefinition,
           },
           _id: false,
           default: undefined,
@@ -497,6 +517,10 @@ const convoSchema: Schema<IConversation> = new Schema(
   { timestamps: true },
 );
 
+convoSchema.index(
+  { user: 1, tenantId: 1, importDigest: 1 },
+  { unique: true, partialFilterExpression: { importDigest: { $type: 'string' } } },
+);
 convoSchema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
 convoSchema.index({ createdAt: 1, updatedAt: 1 });
 convoSchema.index({ conversationId: 1, user: 1, tenantId: 1 }, { unique: true });

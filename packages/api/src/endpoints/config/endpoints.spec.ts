@@ -4,6 +4,7 @@ import {
   AgentCapabilities,
   EModelEndpoint,
   PrincipalType,
+  agentsEndpointSchema,
   exhibitsConfigSchema,
   defaultAgentCapabilities,
 } from 'librechat-data-provider';
@@ -223,6 +224,54 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.azureOpenAI]).not.toHaveProperty('modelReasoningEfforts');
     });
 
+    it('exposes only per-model Azure nativeWebSearch booleans without raw addParams', async () => {
+      const deps = createMockDeps({
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.azureOpenAI]: {
+                groupMap: {
+                  searchOn: {
+                    apiKey: 'secret-azure-key',
+                    addParams: { web_search: true, extraSecret: 'do-not-leak' },
+                    models: { 'gpt-4o': true },
+                  },
+                  searchOff: {
+                    addParams: { web_search: false },
+                    models: { 'gpt-4o-mini': true },
+                  },
+                  dropped: {
+                    addParams: { web_search: true },
+                    dropParams: ['web_search'],
+                    models: { 'gpt-4.1': true },
+                  },
+                  plain: {
+                    models: { 'gpt-4': true },
+                  },
+                },
+                modelGroupMap: {
+                  'gpt-4o': { group: 'searchOn' },
+                  'gpt-4o-mini': { group: 'searchOff' },
+                  'gpt-4.1': { group: 'dropped' },
+                  'gpt-4': { group: 'plain' },
+                },
+              },
+            },
+          }),
+        ),
+      });
+      const { getEndpointsConfig } = createEndpointsConfigService(deps);
+      const result = await getEndpointsConfig(fakeReq());
+
+      expect(result?.[EModelEndpoint.azureOpenAI]?.nativeWebSearch).toEqual({
+        'gpt-4o': true,
+        'gpt-4o-mini': false,
+        'gpt-4.1': false,
+      });
+      expect(JSON.stringify(result)).not.toContain('do-not-leak');
+      expect(JSON.stringify(result)).not.toContain('secret-azure-key');
+    });
+
     it('enables anthropic when vertex AI is configured', async () => {
       const deps = createMockDeps({
         getAppConfig: jest.fn().mockResolvedValue(
@@ -268,6 +317,50 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.agents]?.allowedProviders).toEqual(['openAI', 'anthropic']);
       expect(result?.[EModelEndpoint.agents]?.maxSubagents).toBe(20);
       expect(result?.[EModelEndpoint.agents]).not.toHaveProperty('sdkRuntimes');
+    });
+
+    it('lists the remote agents that the role may pick, by name only', async () => {
+      const a2a = {
+        card: 'https://travel.example/card.json',
+        auth: { type: 'bearer', secret: 'private-agent-secret' },
+      };
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.agents]: agentsEndpointSchema.parse({
+                sdkRuntimes: {
+                  travel: { a2a, roles: ['USER'], label: 'Travel desk' },
+                  plain: { a2a, roles: ['USER', 'ADMIN'] },
+                  hidden: { a2a, roles: ['ADMIN'] },
+                  module: { module: './runtime.js', roles: ['USER'] },
+                },
+              }),
+            },
+          }),
+        ),
+      });
+      const { getEndpointsConfig } = createEndpointsConfigService(deps);
+      const list = async (role: string) => {
+        const req = fakeReq();
+        Object.assign(req, { user: { id: 'u', role } });
+        const result = await getEndpointsConfig(req);
+        const agents = result?.[EModelEndpoint.agents];
+        expect(JSON.stringify(agents)).not.toMatch(
+          /travel\.example|private-agent-secret|sdkRuntimes/,
+        );
+        return agents;
+      };
+
+      expect((await list('USER'))?.a2aAgents).toEqual([
+        { id: 'travel', label: 'Travel desk' },
+        { id: 'plain', label: 'plain' },
+      ]);
+      expect((await list('ADMIN'))?.a2aAgents?.map(({ id }) => id)).toEqual(['plain', 'hidden']);
+      expect(await list('GUEST')).not.toHaveProperty('a2aAgents');
     });
 
     it.each([true, false, undefined])(

@@ -162,6 +162,8 @@ const MARKDOWN_REPLY_MARKER = 'E2E_MARKDOWN_REPLY';
 /** Display and inline math, so a spec can tell KaTeX rendered (it loads on first need). */
 const MATH_REPLY_MARKER = 'E2E_MATH_REPLY';
 const STREAMING_MARKDOWN_REPLY_MARKER = 'E2E_STREAMING_MARKDOWN_REPLY';
+/** Two code blocks whose lines, one of them a single unbroken token, run past a phone's width. */
+const LONG_CODE_REPLY_MARKER = 'E2E_LONG_CODE_REPLY';
 const HIGHLIGHT_CODE_MARKER = 'E2E_HIGHLIGHT_CODE:';
 const STATEFUL_CODE_MARKER = 'E2E_STATEFUL_CODE:';
 /** Two prose paragraphs, so a spec can select the message's *closing* block. */
@@ -918,6 +920,27 @@ function replyResponses(text) {
     };
   }
 
+  if (text.includes(LONG_CODE_REPLY_MARKER)) {
+    return {
+      responses: [
+        [
+          'Here are two long lines.',
+          '',
+          '```python',
+          'def greet(name):',
+          '    message = f"Hello, {name}! This line is deliberately long so it runs well past the right edge of the code block."',
+          '    token = "3f9a1c0e7b2d4a6f8c1e3b5d7f9a0c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a5c7e9b2d4f6a8c0e1b3d5f7a9c2e4"',
+          '    return message',
+          '```',
+          '',
+          '```bash',
+          'docker run --rm --env-file .env --publish 3080:3080 --volume "$PWD/librechat.yaml:/app/librechat.yaml" example/librechat:latest',
+          '```',
+        ].join('\n'),
+      ],
+    };
+  }
+
   if (text.includes(PARAGRAPHS_REPLY_MARKER)) {
     /** The quoted cell sits in the first column, so scrolling the table to its
      *  right edge carries it out of view. */
@@ -1245,12 +1268,18 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
         let chunks;
         if (typeof toolCall.rawArgs === 'string') {
           chunks = ['', serializedArgs];
+        } else if (toolCall.hold) {
+          const cut = serializedArgs.indexOf(toolCall.hold.after) + toolCall.hold.after.length;
+          chunks = ['', serializedArgs.slice(0, cut), serializedArgs.slice(cut)];
         } else if (toolCall.streamArgs) {
           chunks = serializedArgs.match(/.{1,64}/gs) ?? [''];
         } else {
           chunks = [serializedArgs];
         }
         for (const [chunkIndex, args] of chunks.entries()) {
+          if (toolCall.hold && chunkIndex === chunks.length - 1) {
+            await toolCall.hold.released();
+          }
           const toolCallChunk = {
             name: chunkIndex === 0 ? toolCall.name : undefined,
             args,
@@ -1757,9 +1786,23 @@ async function untilFollowed(id, signal) {
   throw new Error('No browser follows the run of this artifact call');
 }
 
-/** Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. */
+/** Waits until a spec writes the release file it named, so that it decides when the run goes on. */
+async function untilReleased(name, signal) {
+  const release = path.resolve(__dirname, '../.generated', `${name}.release`);
+  const deadline = Date.now() + 90_000;
+  while (!fs.existsSync(release)) {
+    signal?.throwIfAborted();
+    if (Date.now() >= deadline) throw new Error(`Gate timed out: ${name}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/**
+ * Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. With
+ * `hold`, it writes the arguments up to the text `after` and goes on once `id` is released.
+ */
 function artifactCallResponses(text, toolNames, conversationId) {
-  const { name, args, repair } = JSON.parse(
+  const { name, args, repair, hold } = JSON.parse(
     text.slice(text.indexOf(ARTIFACT_CALL_MARKER) + ARTIFACT_CALL_MARKER.length),
   );
   if (!toolNames.has(name)) {
@@ -1786,7 +1829,9 @@ function artifactCallResponses(text, toolNames, conversationId) {
       const saved = heard(first);
       if (!saved) {
         await untilFollowed(conversationId, options?.signal);
-        return { response: '', toolCalls: [first] };
+        const released = () => untilReleased(`artifact-call-${hold.id}`, options?.signal);
+        const held = hold && { streamArgs: true, hold: { after: hold.after, released } };
+        return { response: '', toolCalls: [{ ...first, ...held }] };
       }
       const { artifact_id, version, render, error: refusal } = saved;
       if (refusal) {
@@ -4285,7 +4330,6 @@ function sessionResponses(text) {
   }
   const id = /^E2E_SESSION_TARGET:([a-f0-9-]{36})$/.exec(text)?.[1];
   if (!id) return;
-  const release = path.resolve(__dirname, '../.generated', `session-target-${id}.release`);
   let started = false;
   return {
     responses: [''],
@@ -4300,14 +4344,7 @@ function sessionResponses(text) {
           { id: `call_e2e_session_boundary_${id}`, name: 'calculator', args: { input: '2+2' } },
         ],
         // Keep the provider in flight until the browser has approved and replayed the decision.
-        beforeTools: async () => {
-          const deadline = Date.now() + 90_000;
-          while (!fs.existsSync(release)) {
-            options?.signal?.throwIfAborted();
-            if (Date.now() >= deadline) throw new Error('Session target gate timed out');
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-        },
+        beforeTools: () => untilReleased(`session-target-${id}`, options?.signal),
       };
     },
   };

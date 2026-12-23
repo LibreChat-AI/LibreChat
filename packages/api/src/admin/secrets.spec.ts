@@ -1977,4 +1977,49 @@ describe('remote SDK deployment credentials', () => {
     expect(redacted.endpoints.agents.sdkRuntimes.env.remote.secret).toBe('${SDK_RUNTIME_SECRET}');
     expect(JSON.stringify(redacted)).not.toContain('private-runtime-secret');
   });
+
+  it('redacts the credential of a remote A2A agent', () => {
+    const card = 'https://agent.example/card.json';
+    const runtime = (secret: string) => ({ a2a: { card, auth: { type: 'bearer', secret } } });
+    const sdkRuntimes = { travel: runtime('private-a2a-secret'), env: runtime('${A2A_SECRET}') };
+    const redacted = redactResolvedConfigSecrets({ endpoints: { agents: { sdkRuntimes } } });
+    expect(redacted.endpoints.agents.sdkRuntimes).toEqual({
+      env: runtime('${A2A_SECRET}'),
+      travel: { a2a: { card, auth: { type: 'bearer' } } },
+    });
+  });
+});
+
+describe('speech OpenAI headers secret map redaction', () => {
+  it('masks speech.tts.openai.headers and speech.stt.openai.headers values while keeping header names', () => {
+    const redacted = redactConfigSecrets({
+      speech: {
+        tts: {
+          openai: {
+            url: 'https://gateway.internal/v1/audio/speech',
+            headers: {
+              'x-gateway-key': 'secret-tts-key',
+              'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+            },
+          },
+        },
+        stt: {
+          openai: {
+            url: 'https://gateway.internal/v1/audio/transcriptions',
+            headers: { 'x-gateway-key': 'secret-stt-key' },
+          },
+        },
+      },
+    });
+
+    expect(redacted.speech.tts.openai.headers).toEqual({
+      'x-gateway-key': '***',
+      'x-end-user': '***',
+    });
+    expect(redacted.speech.stt.openai.headers).toEqual({
+      'x-gateway-key': '***',
+    });
+    expect(JSON.stringify(redacted)).not.toContain('secret-tts-key');
+    expect(JSON.stringify(redacted)).not.toContain('secret-stt-key');
+  });
 });

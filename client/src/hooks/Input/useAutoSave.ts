@@ -46,6 +46,7 @@ export const useAutoSave = ({
   isSubmitting,
   conversationId: _conversationId,
   draftId,
+  hasField = true,
   textAreaRef,
   setFiles,
   files,
@@ -60,13 +61,18 @@ export const useAutoSave = ({
    *  conversation draft is stashed on entry and restored when the question
    *  resolves. */
   draftId?: string | null;
+  /** Whether the composer has drawn its text field. A cold load shows a placeholder until the
+   *  chat's endpoint is known, and the field that replaces it still has to be listened to. */
+  hasField?: boolean;
   textAreaRef?: React.RefObject<HTMLTextAreaElement>;
   files: Map<string, ExtendedFile>;
   setFiles: SetterOrUpdater<Map<string, ExtendedFile>>;
 }) => {
   // setting for auto-save
   const { setValue } = useChatFormContext();
-  const { saveDrafts } = useChatSettings();
+  const { saveDrafts, isTemporary } = useChatSettings();
+  /** The setting describes main chat alone; a side chat may be saved while main chat is not. */
+  const temporary = index === 0 && isTemporary;
   const setEphemeralAgent = useSetRecoilState(
     ephemeralAgentByConvoId(_conversationId ?? Constants.NEW_CONVO),
   );
@@ -345,16 +351,22 @@ export const useAutoSave = ({
     // for the text area input. It saves the text to localStorage with a debounce to prevent
     // excessive writes.
     const draftStorageId = activeStorageId;
-    if (!saveDrafts || draftStorageId == null || draftStorageId === '') {
+    if (!saveDrafts || !hasField || draftStorageId == null || draftStorageId === '') {
       return;
     }
 
     /** Saves the composer's value AT FLUSH TIME rather than the value captured
      * when the event fired. A during-run steer/queue consumes the text and
      * clears the composer programmatically, so a write still in flight would
-     * otherwise land after the submit and restore the just-sent text. */
-    const saveLatest = () =>
-      setDraft({ id: draftStorageId, value: readTextToSave(draftStorageId) });
+     * otherwise land after the submit and restore the just-sent text. A temporary
+     * chat's words are not kept, but emptying one still clears an earlier record. */
+    const saveLatest = () => {
+      const value = readTextToSave(draftStorageId);
+      if (temporary && value !== '') {
+        return;
+      }
+      setDraft({ id: draftStorageId, value });
+    };
 
     /** Use shorter debounce for saving text (25ms) to capture rapid typing */
     const handleInputFast = debounce(saveLatest, 25);
@@ -387,7 +399,15 @@ export const useAutoSave = ({
       textArea.addEventListener('input', eventListener);
     }
 
+    const flush = () => {
+      handleInputFast.flush();
+      handleInputSlow.flush();
+    };
+    /** A reload discards the page without unmounting it, so the cleanup below never runs. */
+    window.addEventListener('pagehide', flush);
+
     return () => {
+      window.removeEventListener('pagehide', flush);
       if (textArea) {
         textArea.removeEventListener('input', eventListener);
       }
@@ -398,10 +418,9 @@ export const useAutoSave = ({
        * record left behind was one flush old. Flushing is safe for the case the cancel was
        * protecting — `saveLatest` reads the composer at flush time, so a steer that consumed the
        * text and emptied the composer flushes the emptiness, not the message it just sent. */
-      handleInputFast.flush();
-      handleInputSlow.flush();
+      flush();
     };
-  }, [activeStorageId, saveDrafts, textAreaRef, readTextToSave]);
+  }, [activeStorageId, saveDrafts, temporary, hasField, textAreaRef, readTextToSave]);
 
   const prevConversationIdRef = useRef<string | null>(null);
   const pendingDestinationRef = useRef<string | null>(null);

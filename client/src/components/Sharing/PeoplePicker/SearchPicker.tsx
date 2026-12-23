@@ -21,6 +21,8 @@ type SearchPickerProps<TOption extends { key: string }> = {
   onPick: (pickedOption: TOption) => void;
   placeholder?: string;
   inputClassName?: string;
+  /** Classes for the field row around the input, for a shorter or flatter picker. */
+  fieldClassName?: string;
   inputRef?: React.RefObject<HTMLInputElement>;
   label?: string;
   labelClassName?: string;
@@ -41,6 +43,7 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
   isSmallScreen = false,
   placeholder,
   inputClassName,
+  fieldClassName,
   inputRef: providedInputRef,
   resetValueOnHide = false,
   isLoading = false,
@@ -123,6 +126,7 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
           className={cn(
             'text-text-primary relative flex h-10 items-center gap-2',
             isSmallScreen === true ? 'mb-2 h-14 rounded-2xl' : '',
+            fieldClassName,
           )}
         >
           {isLoading ? (

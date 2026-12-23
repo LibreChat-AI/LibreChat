@@ -192,6 +192,8 @@ describe('buildSlackWorkspaceManifest', () => {
             'groups:history',
             'users:read',
             'assistant:write',
+            'channels:read',
+            'groups:read',
           ],
         },
       },

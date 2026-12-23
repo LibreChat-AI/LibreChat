@@ -15,6 +15,8 @@ const { User } = createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const {
   eraseAccountData,
+  deleteStoredAvatar,
+  getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
   GenerationJobManager,
@@ -34,6 +36,7 @@ const { getFlowStateManager } = require('~/config');
 const getLogStores = require('~/cache/getLogStores');
 const { getAppConfig } = require('~/server/services/Config');
 const { processDeleteRequest } = require('~/server/services/Files/process');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { invalidateCachedTools } = require('~/server/services/Config/getCachedTools');
 const { askQuestion, silentExit } = require('./helpers');
 const connect = require('./connect');
@@ -242,6 +245,16 @@ async function gracefulExit(code = 0) {
           withdrawTokenConnections: (id) => createConnections(mongoose).withdrawAdded(id),
           deleteStoredFiles: (files) =>
             runInUserTenant(async () => processDeleteRequest({ req: fileRequest, files })),
+          deleteAvatar: () =>
+            runInUserTenant(async () =>
+              deleteStoredAvatar({
+                previous: user.avatar,
+                user: { id: uid, tenantId: user.tenantId },
+                config: userAppConfig,
+                strategy: getAvatarFileStrategy(userAppConfig, process.env.CDN_PROVIDER),
+                getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+              }),
+            ),
           /** Server names are unique per tenant, so these lookups stay in the deleted user's tenant. */
           findMCPServerOAuthTokenUserIds: (serverName, tenantId) =>
             runInUserTenant(async () =>
@@ -251,6 +264,9 @@ async function gracefulExit(code = 0) {
             runInUserTenant(async () => methods.findMCPServerViewerEntries(serverId)),
           findMCPServerViewerUserIds: (entries) =>
             runInUserTenant(async () => methods.findMCPServerViewerUserIds(entries)),
+          /** A config override is read and written only inside its own tenant. */
+          deleteConfig: (principalType, principalId) =>
+            runInUserTenant(async () => methods.deleteConfig(principalType, principalId)),
           invalidateMCPServerTools: (serverName) =>
             invalidateCachedTools({ userId: uid, serverName }),
           /** The CLI has no MCP registry or live connections, so shared users get local token and cache cleanup. */

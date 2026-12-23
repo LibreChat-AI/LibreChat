@@ -9,6 +9,7 @@ import {
 import type { IntegrationAccounts } from '@librechat/data-schemas';
 import type { PullRequestOAuthStore } from '~/pulls/oauth';
 import type { GitHubIntegration } from './settings';
+import { startRedirect } from '~/pulls/__tests__/helpers/redirect';
 import { createPullRequestOAuth } from '~/pulls/oauth';
 import { createIntegrationService } from './service';
 
@@ -125,7 +126,7 @@ async function signIn(
   });
   const url = new URL(started!.url);
   const claims = svc.verifyState(url.searchParams.get('state')!)!;
-  return { url, account: await svc.complete(claims, code, config) };
+  return { url, flowId: started!.flowId, account: await svc.complete(claims, code, config) };
 }
 
 function pullRequest(github: ReturnType<typeof fakeGitHub>) {
@@ -164,9 +165,12 @@ describe('integration service', () => {
       expect(second.url.searchParams.get('scope')).toBe('admin:repo_hook admin:org_hook');
       expect(second.url.searchParams.get('login')).toBe('alice');
 
+      // A pulls-only popup settles on the same account before the events watcher reads it.
+      await signIn(svc, user, 'alice', ['pulls'], gh, first.account.id);
       const [listed] = await svc.list(user, gh);
       expect(listed).toMatchObject({
         id: first.account.id,
+        flowId: second.flowId,
         status: 'active',
         features: { pulls: true, events: true, tools: false },
         defaults: { pulls: true, events: true },
@@ -200,6 +204,13 @@ describe('integration service', () => {
         token: 'refresh-0-access-1',
       });
 
+      // An access-token refusal should trigger rotation without ending the connection.
+      await svc.reject(user, account.id, app, 'refresh-0-access-1');
+      expect(await replica.token(user, account.id, app)).toMatchObject({
+        token: 'refresh-1-access-2',
+      });
+      expect(await accounts.get(user, account.id)).toMatchObject({ status: 'active' });
+
       const later = service(github, () => Date.now() + 9 * 60 * 60 * 1000);
       github.refuse();
       expect(await later.token(user, account.id, app)).toEqual({
@@ -226,6 +237,7 @@ describe('integration service', () => {
 
       const [linked] = await svc.list(user, gh);
       expect(linked).toMatchObject({
+        linked: true,
         account: { id: '3', login: 'carol' },
         client: 'oauth_app',
         scopes: ['repo'],
@@ -293,6 +305,43 @@ describe('integration service', () => {
         ).toBe(0);
       } finally {
         pending.mockRestore();
+      }
+    }));
+
+  it('keeps the account when GitHub answers a refresh with a redirect', () =>
+    inTenant(async () => {
+      let clock = Date.now();
+      const github = fakeGitHub({ alice: { id: 1, login: 'alice' } });
+      const svc = service(github, () => clock);
+      const user = userId();
+      const { account } = await signIn(svc, user, 'alice', ['pulls'], app);
+      clock += 60_000;
+      const redirect = await startRedirect();
+      try {
+        github.fetchFn.mockImplementationOnce(redirect.fetchFn);
+        await expect(svc.token(user, account.id, app)).rejects.toThrow();
+        expect(redirect.paths).toEqual(['/login/oauth/access_token']);
+        expect(await svc.token(user, account.id, app)).toMatchObject({
+          token: 'refresh-0-access-1',
+        });
+      } finally {
+        await redirect.close();
+      }
+    }));
+
+  it('does not follow a redirect when it revokes a grant', () =>
+    inTenant(async () => {
+      const github = fakeGitHub({ alice: { id: 1, login: 'alice' } });
+      const svc = service(github);
+      const user = userId();
+      const { account } = await signIn(svc, user, 'alice', ['pulls']);
+      const redirect = await startRedirect();
+      try {
+        github.fetchFn.mockImplementationOnce(redirect.fetchFn);
+        expect(await svc.disconnect(user, account.id, gh)).toEqual({ revoked: false });
+        expect(redirect.paths).toEqual(['/applications/client-1/grant']);
+      } finally {
+        await redirect.close();
       }
     }));
 

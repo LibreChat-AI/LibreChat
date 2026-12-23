@@ -137,6 +137,7 @@ const defaultRolesSchema = z.object({
         [Permissions.CREATE]: z.boolean().default(true),
         [Permissions.SHARE]: z.boolean().default(true),
         [Permissions.SHARE_PUBLIC]: z.boolean().default(true),
+        [Permissions.SHARE_CHATS]: z.boolean().default(true),
       }),
       [PermissionTypes.AGENT_EVENTS]: agentEventsPermissionsSchema,
     }),
@@ -256,6 +257,7 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.SHARE]: true,
         [Permissions.SHARE_GROUPS]: true,
         [Permissions.SHARE_PUBLIC]: true,
+        [Permissions.SHARE_CHATS]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -341,6 +343,7 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.SHARE]: false,
         [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
+        [Permissions.SHARE_CHATS]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,

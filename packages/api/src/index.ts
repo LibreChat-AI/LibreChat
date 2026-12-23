@@ -3,9 +3,11 @@ export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
 export * from './acl/audit';
 export * from './acl/middleware';
+export * from './acl/owner';
 export * from './acl/principals';
 export * from './acl/directory';
 export * from './acl/search';
+export * from './acl/sync';
 export * from './credentials';
 /* Artifacts */
 export * from './artifacts';
@@ -103,6 +105,9 @@ export type { SearchKey } from './search/replacement';
 export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
+export * from './import/file';
+export * from './import/importers';
+export * from './import/routes';
 /* Memory */
 export * from './memory';
 /* Model Specs */
@@ -211,6 +216,7 @@ export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
 export * from './channels/workspaceRuntime';
 export * from './channels/workspaceBindings';
+export * from './channels/workspaceAdmin';
 export { applySlackWorkspaceEnvironment } from './channels/deployment';
 export * from './channels/slackDispatch';
 export * from './channels/assistant';
@@ -219,6 +225,7 @@ export * from './channels/applicationPolicy';
 export * from './channels/applicationAuthority';
 export * from './channels/slackProfile';
 export * from './channels/runs';
+export * from './channels/provenance';
 export * from './channels/authority';
 export * from './channels/execution';
 export * from './channels/responses';

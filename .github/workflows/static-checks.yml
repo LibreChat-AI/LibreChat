@@ -874,6 +874,10 @@ jobs:
         if: steps.paths.outputs.eslint_config == 'true'
         run: npm ci
 
+      - name: Test the app base path URL rules
+        if: steps.paths.outputs.eslint_config == 'true'
+        run: npm run test:eslint-app-urls
+
       # This job has its own clean checkout, so it needs the primitive metadata
       # the design rules read out of packages/client/dist as much as the Static
       # checks job does: without it `shadcn/no-restyle` sees no `cva` variants

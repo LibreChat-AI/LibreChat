@@ -43,7 +43,8 @@ export function createAgentChannelModel(
   schema.index({ tenantId: 1, agentId: 1 });
   schema.index({ tenantId: 1, createdBy: 1 });
   schema.index(
-    { tenantId: 1, workspaceId: 1, status: 1 },
+    /* Serves status lookups and the paged workspace agent list (active, oldest first). */
+    { tenantId: 1, workspaceId: 1, status: 1, _id: 1 },
     { partialFilterExpression: { workspaceId: { $type: 'string' } } },
   );
   schema.index({ status: 1, _id: 1 });

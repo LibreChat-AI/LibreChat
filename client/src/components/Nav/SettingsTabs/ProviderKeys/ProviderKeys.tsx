@@ -40,7 +40,7 @@ export default function ProviderKeys() {
           ref={contentRef}
           tabIndex={-1}
           onOpenAutoFocus={handleOpenAutoFocus}
-          className="text-text-primary focus-visible:ring-text-primary w-11/12 max-w-2xl shadow-2xl focus-visible:ring-2 focus-visible:ring-inset"
+          className="text-text-primary focus-visible:ring-text-primary w-11/12 max-w-2xl focus-visible:ring-2 focus-visible:ring-inset"
           aria-describedby={undefined}
         >
           <OGDialogHeader className="space-y-0 pe-8 text-start">
@@ -49,7 +49,7 @@ export default function ProviderKeys() {
               <InfoHoverCard text={localize('com_ui_provider_api_keys_description')} />
             </div>
           </OGDialogHeader>
-          <div>
+          <div className="min-w-0">
             {endpoints.map((endpoint) => (
               <ProviderKeyRow
                 key={endpoint}

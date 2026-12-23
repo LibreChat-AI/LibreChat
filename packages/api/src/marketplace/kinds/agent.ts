@@ -24,6 +24,7 @@ import type { ServerRequest } from '~/types';
 import { extractAgentContent, extractActionContent } from '~/protection/adapters/submissions';
 import { validateActionOAuthMetadata } from '~/oauth/validation';
 import { NUMERIC_PARAM_KEYS } from '~/agents/parameters';
+import { actionOriginWithPort } from '~/actions/domains';
 import { isActionDomainAllowed } from '~/auth/domain';
 import { mapWithConcurrency } from '~/utils/promise';
 import { buildCard, withOrigin } from './types';
@@ -483,7 +484,7 @@ export const actionPolicyOf = (req: ServerRequest): ActionPolicy =>
 
 /**
  * Holds every action to the destination policy an action write has: the domain must match the
- * spec's server, and the domain, every `servers[].url` and both OAuth endpoints must pass
+ * spec's server, and every `servers[].url` and both OAuth endpoints must pass
  * `actions.allowedDomains/allowedAddresses`. Fails closed on the first violation.
  */
 export async function checkActions(
@@ -500,15 +501,14 @@ export async function checkActions(
     if (!validateActionDomain(action.domain, parsed.serverUrl).isValid) {
       return { code: ListingErrorCodes.HOST_UNRESOLVED, path: `${at}.domain` };
     }
-    if (!(await isActionDomainAllowed(action.domain, allowedDomains, allowedAddresses))) {
-      return { code: ListingErrorCodes.HOST_UNRESOLVED, path: `${at}.domain` };
-    }
-    const servers = (parsed.spec?.servers ?? []) as Array<{ url?: string }>;
+    const servers = parsed.spec?.servers ?? [];
     for (const [position, { url }] of servers.entries()) {
-      if (!(await isActionDomainAllowed(url, allowedDomains, allowedAddresses))) {
+      if (
+        !(await isActionDomainAllowed(actionOriginWithPort(url), allowedDomains, allowedAddresses))
+      ) {
         return {
           code: ListingErrorCodes.HOST_UNRESOLVED,
-          path: `${at}.raw_spec.servers.${position}`,
+          path: position === 0 ? `${at}.domain` : `${at}.raw_spec.servers.${position}`,
         };
       }
     }

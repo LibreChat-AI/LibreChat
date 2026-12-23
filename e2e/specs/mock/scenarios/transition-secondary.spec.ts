@@ -90,8 +90,8 @@ test('Web Sources, Account Settings, and Bookmark delete confirmation avoid tran
       },
     ],
     images: [
-      { imageUrl: '/__qa_img_1.svg', title: 'Compositor Timeline' },
-      { imageUrl: '/__qa_img_2.svg', title: 'RTL Mirroring Diagram' },
+      { imageUrl: 'https://images.example.com/__qa_img_1.svg', title: 'Compositor Timeline' },
+      { imageUrl: 'https://images.example.com/__qa_img_2.svg', title: 'RTL Mirroring Diagram' },
     ],
     references: [
       {
@@ -516,9 +516,10 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve ge
   const serverCard = page.getByRole('listitem').filter({ hasText: 'QA OAuth Server' }).first();
   await expect(serverCard).toBeVisible({ timeout: 10000 });
   await serverCard.hover();
-  await serverCard.getByRole('button', { name: 'Connect', exact: true }).click();
+  await serverCard.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('menuitem', { name: 'Connect', exact: true }).click();
 
-  const oauthDialog = page.getByRole('dialog', { name: `Connect ${serverName}`, exact: true });
+  const oauthDialog = page.getByRole('dialog', { name: 'Connect QA OAuth Server', exact: true });
   await expect(oauthDialog).toBeVisible({ timeout: 10000 });
 
   const readQrGrid = () =>

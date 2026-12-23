@@ -3,9 +3,11 @@
  */
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { MediaBaseContext } from '../../../react/parts/media';
 import Image, { _resetImageCaches } from '../Image';
 
 jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
   apiBaseUrl: () => '',
 }));
 
@@ -24,10 +26,11 @@ jest.mock('@librechat/client', () => ({
   Skeleton: ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div data-testid="skeleton" className={className} {...props} />
   ),
-  useLocalize: () => (key: string) => {
+  useLocalize: () => (key: string, values?: { 0?: string }) => {
     const labels: Record<string, string> = {
       com_ui_image_unavailable: 'Image unavailable',
       com_ui_download: 'Download',
+      com_ui_view_image_in_dialog: `View ${values?.[0]} in dialog`,
     };
     return labels[key] ?? key;
   },
@@ -240,11 +243,17 @@ describe('Image', () => {
   });
 
   describe('image URL resolution', () => {
-    it('passes /images/ paths through with base URL', () => {
-      render(<Image {...defaultProps} imagePath="/images/test.png" />);
-      const img = screen.getByRole('img');
-      expect(img).toHaveAttribute('src', '/images/test.png');
-    });
+    it.each(['/images/test.png', '/sub/images/test.png'])(
+      'resolves %s against the media base exactly once',
+      (imagePath) => {
+        render(
+          <MediaBaseContext.Provider value="/sub">
+            <Image {...defaultProps} imagePath={imagePath} />
+          </MediaBaseContext.Provider>,
+        );
+        expect(screen.getByRole('img')).toHaveAttribute('src', '/sub/images/test.png');
+      },
+    );
 
     it('passes absolute http URLs through unchanged', () => {
       render(<Image {...defaultProps} imagePath="https://example.com/photo.jpg" />);

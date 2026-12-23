@@ -9,7 +9,9 @@ import { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
 import { projectReaderFor, projectsAccessFor } from '~/projects/access';
 import { resolveApiConversationProject } from '~/projects/turn';
 import { createAgentExecutionContext } from '../runtime';
+import { isStableContextEnabled } from '../promptCache';
 import { assertAgentModelAllowed } from '../validation';
+import { toValidISOString } from '../conversation';
 
 type ProjectFailure = Extract<ApiConversationProjectResult, { ok: false }>;
 
@@ -18,6 +20,9 @@ export interface RemoteAdmissionParams {
   conversationId: string;
   /** The stored conversation the caller continues. Left out when the caller names none. */
   continued?: { conversationId: string; rejectSubagentThread: boolean };
+  /** When the run was asked for, on a route whose conversations are read again for the next turn.
+   *  A new conversation starts then. Left out where the caller sends the history each time. */
+  startedAt?: Date | number;
   logPrefix: string;
 }
 
@@ -54,7 +59,7 @@ interface AdmissionHelpers {
  * conversation to another code environment between this decision and the run.
  */
 export async function admitRemoteAgentRun(
-  { envelope, conversationId, continued, logPrefix }: RemoteAdmissionParams,
+  { envelope, conversationId, continued, startedAt, logPrefix }: RemoteAdmissionParams,
   services: RemoteAgentServices,
   { db, getAgent }: Pick<RemoteAgentDeps, 'db' | 'getAgent'>,
   helpers: AdmissionHelpers = {
@@ -74,6 +79,7 @@ export async function admitRemoteAgentRun(
   // reported by the await below.
   agentPromise.catch(() => {});
 
+  let conversationStart = startedAt;
   if (continued) {
     const project = await helpers.resolveApiConversationProject(
       { userId, tenantId, ...continued },
@@ -95,6 +101,7 @@ export async function admitRemoteAgentRun(
       resolvedConversation: project.conversation,
       chatProjectContext: project.context,
     });
+    conversationStart &&= project.conversation.createdAt ?? undefined;
   }
 
   const agent = await agentPromise;
@@ -102,8 +109,18 @@ export async function admitRemoteAgentRun(
     return { ok: false, error: { code: 'agent_not_found' } };
   }
 
-  await helpers.assertAgentModelAllowed({ agent, getEndpointModels });
-  services.publish({ turnStartedAt: receivedAt });
+  await helpers.assertAgentModelAllowed({
+    agent,
+    config: appConfig,
+    role: principal.role,
+    getEndpointModels,
+  });
+  services.publish({
+    turnStartedAt: receivedAt,
+    ...(isStableContextEnabled(appConfig) && {
+      conversationCreatedAt: toValidISOString(conversationStart),
+    }),
+  });
   const { decision, conversation } = await helpers.resolveAdmittedCodeEnvironmentDecision({
     appConfig,
     conversation: services.resolvedConversation,

@@ -6,11 +6,12 @@ import type { Json } from './json.mts';
 import type { Turn } from './provider.mts';
 import type { Setup } from './server.mts';
 import { auditUsage, byAttempt, Store } from './store.mts';
-import { MODELS, NATIVE, PROVIDER } from './config.mts';
+import { MODELS, NATIVE, PROVIDER, THINKING } from './config.mts';
 import { Normalizer, settleOrder } from './normalize.mts';
 import { Provider } from './provider.mts';
 import { Timeline } from './timeline.mts';
 import { Client } from './client.mts';
+import { Search } from './search.mts';
 import { Server } from './server.mts';
 import { text } from './json.mts';
 import { Code } from './code.mts';
@@ -20,6 +21,9 @@ const RECORDINGS = path.join(import.meta.dirname, 'recordings');
 export const UPDATE = process.env.GOLDEN_UPDATE === 'true';
 
 export type Model = keyof typeof MODELS;
+
+/** The endpoints of the models that the usual one does not serve. */
+const ENDPOINTS: Partial<Record<Model, string>> = { native: NATIVE, thinker: THINKING };
 
 /** One account, its session and its API key, shared by the cases of a file. */
 interface Owner {
@@ -34,11 +38,12 @@ export class Harness {
   readonly provider = new Provider(this.timeline);
   readonly mcp = new Mcp(this.timeline);
   readonly code = new Code();
+  readonly search = new Search();
   readonly server: Server;
   readonly client = new Client(() => this.server.origin, this.timeline);
   private stored: Store | undefined;
   private account: Owner | undefined;
-  private urls: { provider: string; mcp: string; code?: string } = { provider: '', mcp: '' };
+  private urls: Parameters<Server['start']>[0] = { provider: '', mcp: '' };
   private setup: Setup;
 
   constructor(setup: Setup = {}) {
@@ -61,6 +66,7 @@ export class Harness {
       provider: await this.provider.start(),
       mcp: await this.mcp.start(),
       ...(this.setup.code && { code: await this.code.start() }),
+      ...(this.setup.search && { search: await this.search.start() }),
     };
     await this.server.start(this.urls);
     this.stored = new Store(this.server.mongo);
@@ -77,7 +83,12 @@ export class Harness {
   async stop(): Promise<void> {
     await this.stored?.stop();
     await this.server.stop();
-    await Promise.all([this.provider.stop(), this.mcp.stop(), this.code.stop()]);
+    await Promise.all([
+      this.provider.stop(),
+      this.mcp.stop(),
+      this.code.stop(),
+      this.search.stop(),
+    ]);
   }
 
   /** Creates an account with an API key of its own. */
@@ -130,7 +141,7 @@ export class Case {
       token: this.harness.owner.token,
       body: {
         name: `Golden ${label}`,
-        provider: model === 'native' ? NATIVE : PROVIDER,
+        provider: ENDPOINTS[model] ?? PROVIDER,
         model: MODELS[model],
         model_parameters: {},
         ...rest,

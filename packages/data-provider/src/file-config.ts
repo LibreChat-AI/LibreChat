@@ -211,6 +211,13 @@ export const isResponsesApiUpload = (value?: boolean | string | null): boolean =
   value === true || value === 'true';
 
 /**
+ * Whether an ephemeral upload request has Code Interpreter enabled. Multipart form data
+ * has no booleans, so it arrives as the string "true".
+ */
+export const isCodeInterpreterUpload = (value?: boolean | string | null): boolean =>
+  value === true || value === 'true';
+
+/**
  * The name a file carries inside the code sandbox.
  *
  * Image uploads are converted to the configured output type while the record keeps the
@@ -356,16 +363,17 @@ export const defaultOCRMimeTypes = [
   /^application\/pdf$/,
   /^application\/vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|presentationml\.presentation)$/,
   /^application\/vnd\.openxmlformats-officedocument\.presentationml\.template$/,
-  /^application\/vnd\.ms-(word|powerpoint)$/,
+  /^application\/(msword|vnd\.ms-(word|powerpoint))$/,
   /^application\/epub\+zip$/,
   /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet|presentation|graphics)$/,
 ];
 
-/** MIME types handled by the built-in document parser (pdf, docx, excel variants, ods/odt) */
+/** MIME types handled by the built-in document parser (pdf, docx, pptx, excel variants, ods/odt) */
 export const documentParserMimeTypes = [
   excelMimeTypes,
   /^application\/pdf$/,
   /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document$/,
+  /^application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation$/,
   /^application\/vnd\.oasis\.opendocument\.spreadsheet$/,
   /^application\/vnd\.oasis\.opendocument\.text$/,
 ];
@@ -452,6 +460,9 @@ export const codeTypeMapping: { [key: string]: string } = {
   elm: 'text/plain', // .elm - Elm source
   eml: 'message/rfc822', // .eml - Email message (RFC 822)
   msg: 'application/vnd.ms-outlook', // .msg - Outlook email message
+  zfo: 'application/vnd.software602.filler.form-xml-zip', // .zfo - Czech data-box message
+  asice: 'application/vnd.etsi.asic-e+zip', // .asice - ETSI ASiC-E container
+  asics: 'application/vnd.etsi.asic-s+zip', // .asics - ETSI ASiC-S container
   erl: 'text/plain', // .erl - Erlang source
   hrl: 'text/plain', // .hrl - Erlang header
   ex: 'text/plain', // .ex - Elixir source
@@ -793,6 +804,98 @@ export const pdfPageCountSchema = z.object({
 export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
 export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
 
+export const IMAGE_WATERMARK_POSITIONS = [
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+] as const;
+
+export type ImageWatermarkPosition = (typeof IMAGE_WATERMARK_POSITIONS)[number];
+
+export const DEFAULT_IMAGE_WATERMARK_TEXT = 'AI-generated';
+export const DEFAULT_IMAGE_WATERMARK_POSITION: ImageWatermarkPosition = 'bottom-right';
+export const MAX_IMAGE_WATERMARK_TEXT_LENGTH = 64;
+
+/** Rejects XML 1.0 forbidden code points and unpaired UTF-16 surrogates. */
+export function hasXmlInvalidChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (
+      (code <= 0x001f && code !== 0x0009 && code !== 0x000a && code !== 0x000d) ||
+      code === 0x007f ||
+      code === 0xfffe ||
+      code === 0xffff
+    ) {
+      return true;
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) {
+        return true;
+      }
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a trimmed watermark label contains at least one visible non-format character. */
+export function hasVisibleWatermarkText(value: string): boolean {
+  return /[^\p{White_Space}\p{Cf}\p{Mn}\p{Mc}\p{Me}]/u.test(value);
+}
+
+export const imageWatermarkSchema = z.object({
+  enabled: z.boolean().optional(),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_IMAGE_WATERMARK_TEXT_LENGTH)
+    .refine((value) => !hasXmlInvalidChars(value), {
+      message: 'Watermark text must not contain control or XML-invalid characters.',
+      params: { reason: 'xml_invalid_characters' },
+    })
+    .refine((value) => hasVisibleWatermarkText(value), {
+      message: 'Watermark text must contain at least one visible character.',
+      params: { reason: 'invisible_watermark_text' },
+    })
+    .optional(),
+  position: z.enum(IMAGE_WATERMARK_POSITIONS).optional(),
+  includeMcp: z.boolean().optional(),
+});
+
+export type TImageWatermarkConfig = z.infer<typeof imageWatermarkSchema>;
+
+export const imageGenerationConfigSchema = z
+  .object({
+    percentage: z.number().min(0).max(100).optional(),
+    px: z.number().min(0).optional(),
+    /** Store generated PNG, JPEG, WebP and GIF images exactly as the image service returned
+     * them, with no resize or re-encode, so signed provenance metadata (C2PA Content
+     * Credentials) survives. Takes precedence over `percentage` and `px`. */
+    keepOriginal: z.boolean().optional(),
+    /** Burn a visible text pill onto generated images before storage. Off by default.
+     * Cannot be combined with `keepOriginal: true`, because watermarking re-encodes the
+     * image and drops signed provenance metadata (such as C2PA Content Credentials). */
+    watermark: imageWatermarkSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.keepOriginal === true && value.watermark?.enabled === true) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['watermark', 'enabled'],
+        params: { reason: 'watermark_conflicts_with_keep_original' },
+        message:
+          'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled because watermarking re-encodes the image and drops signed provenance metadata (such as C2PA).',
+      });
+    }
+  });
+
+export type TImageGenerationConfig = z.infer<typeof imageGenerationConfigSchema>;
+
 export const fileConfigSchema = z.object({
   /** Deployment-owned HTTPS origins from which the Responses API may read document bodies. */
   remoteDocumentOrigins: z
@@ -831,12 +934,7 @@ export const fileConfigSchema = z.object({
   fileContextCharLimit: z.number().min(0).optional(),
   codeEnvLivenessSafeWindowMs: z.number().min(0).optional(),
   legacySearchProbeTimeoutMs: z.number().min(1).optional(),
-  imageGeneration: z
-    .object({
-      percentage: z.number().min(0).max(100).optional(),
-      px: z.number().min(0).optional(),
-    })
-    .optional(),
+  imageGeneration: imageGenerationConfigSchema.optional(),
   clientImageResize: z
     .object({
       enabled: z.boolean().optional(),
@@ -1052,6 +1150,9 @@ export const documentMimeExtensions: ReadonlyArray<readonly [string, readonly st
   ['text/calendar', ['.ics']],
   ['message/rfc822', ['.eml']],
   ['application/vnd.ms-outlook', ['.msg']],
+  ['application/vnd.software602.filler.form-xml-zip', ['.zfo']],
+  ['application/vnd.etsi.asic-e+zip', ['.asice']],
+  ['application/vnd.etsi.asic-s+zip', ['.asics']],
 ];
 
 /** Preferred extension for a known document MIME type, including its leading dot. */

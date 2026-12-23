@@ -41,6 +41,8 @@ export interface AgentKeyRunMethods {
     query: { keyId: string; user?: string },
     limit?: number,
   ) => Promise<IAgentKeyRun[]>;
+  /** Removes the records of every run the user's keys started, for account deletion. */
+  deleteAllAgentKeyRuns: (user: string) => Promise<void>;
 }
 
 /** A failed attempt may be retried under the same id, so only these two stay as they ended. */
@@ -117,6 +119,9 @@ export function createAgentKeyRunMethods(mongoose: typeof import('mongoose')): A
         .sort({ startedAt: -1 })
         .limit(Math.min(Math.max(limit, 1), 500))
         .lean<IAgentKeyRun[]>();
+    },
+    async deleteAllAgentKeyRuns(user) {
+      await model().deleteMany({ user });
     },
   };
 }

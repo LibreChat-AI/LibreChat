@@ -127,6 +127,7 @@ export function ScopePicker({
       showCarat
       portal
       placement="bottom-start"
+      variant={dense ? 'field' : 'default'}
       containerClassName={dense ? 'w-full' : 'w-60'}
       className={dense ? 'h-11' : undefined}
     />

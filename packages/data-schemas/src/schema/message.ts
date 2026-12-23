@@ -1,6 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 import type { IMessage } from '~/types/message';
-import { agentFadingContextDefinition } from './fading';
+import { agentA2AContextDefinition, agentFadingContextDefinition } from './fading';
+import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
@@ -65,6 +66,10 @@ const messageSchema: Schema<IMessage> = new Schema(
     responseFileReplay: { type: String, select: false },
     privacyRevision: { type: String },
     privateTextTokens: { type: [String], select: false, default: undefined },
+    /** Server-written only (`saveMessage` metadata, `setMessageContextAnchor`); may hold memory
+     *  text, so both stay out of ordinary reads, shares and forks. */
+    contextUpdates: { type: [contextEntrySchema], select: false, default: undefined },
+    contextAnchor: { type: [contextEntrySchema], select: false, default: undefined },
     isCreatedByUser: {
       type: Boolean,
       required: true,
@@ -161,6 +166,8 @@ const messageSchema: Schema<IMessage> = new Schema(
       default: undefined,
       meiliIndex: true,
     },
+    /** Server-written by `saveMessage`; encrypted reasoning, so it stays out of every ordinary read. */
+    providerItems: { type: Schema.Types.Mixed, select: false },
     /* frontend components */
     iconURL: {
       type: String,
@@ -351,6 +358,7 @@ const messageSchema: Schema<IMessage> = new Schema(
         calibrationRatio: { type: Number },
         encoding: { type: String },
         ...agentFadingContextDefinition,
+        a2a: agentA2AContextDefinition,
       },
       _id: false,
       default: undefined,

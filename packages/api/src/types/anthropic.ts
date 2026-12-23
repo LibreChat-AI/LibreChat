@@ -67,6 +67,11 @@ export interface AnthropicConfigOptions {
   reverseProxyUrl?: string | null;
   /** Whether the reverse proxy URL came from a user-stored credential */
   baseURLIsUserProvided?: boolean;
+  /**
+   * The endpoint's name when a stored config document decides `reverseProxyUrl`: every connection
+   * is checked, behind the proxy too, and what is refused is reported under this name.
+   */
+  storedEndpoint?: string;
   /** Admin-approved internal host:port exemptions for user-provided base URLs */
   allowedAddresses?: string[] | null;
   /** Default parameters to apply only if fields are undefined */
@@ -84,6 +89,11 @@ export interface AnthropicConfigOptions {
   vertexOptions?: VertexAIClientOptions;
   /** Full Vertex AI configuration including model mappings from YAML config */
   vertexConfig?: TVertexAISchema;
+  /**
+   * Send the resolved API key as `Authorization: Bearer <key>` instead of `x-api-key`
+   * on native Anthropic custom endpoints. Default `false`.
+   */
+  bearerAuth?: boolean;
 }
 
 /**

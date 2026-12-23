@@ -145,7 +145,13 @@ async function share(projectId: string, user: string, permBits: number) {
 }
 
 async function sharedProject(fields: Partial<IChatProject> = {}) {
-  const project = await ChatProject.create({ name: 'Shared', user: owner, tenantId, ...fields });
+  const project = await ChatProject.create({
+    name: 'Shared',
+    user: owner,
+    tenantId,
+    nextConversationExpiryAt: null,
+    ...fields,
+  });
   const projectId = project._id.toString();
   await share(projectId, editor, PermissionBits.VIEW | PermissionBits.EDIT);
   await share(projectId, viewer, PermissionBits.VIEW);
@@ -375,10 +381,8 @@ describe('changing the files of a shared project', () => {
 
     const added = await add(editor, projectId, 'of-editor');
     expect(added.statusCode).toBe(200);
-    expect(added.body).toMatchObject({
-      file_ids: ['of-owner', 'of-editor'],
-      contributed: [{ file_id: 'of-editor', user: editor }],
-    });
+    expect(added.body).toMatchObject({ file_ids: ['of-owner', 'of-editor'] });
+    expect(added.body).not.toHaveProperty('contributed');
     expect(added.body).not.toHaveProperty('conversationCount');
 
     const removed = await remove(editor, projectId, 'of-owner');
@@ -391,6 +395,21 @@ describe('changing the files of a shared project', () => {
       conversationCount: 7,
     });
     expect(await File.countDocuments({ file_id: 'of-editor', user: editor })).toBe(1);
+  });
+
+  it('tells who added a file, except to whoever did', async () => {
+    const name = 'Edgar';
+    await mongoose.models.User.create({ _id: editor, name, email: 'e@x.test', provider: 'local' });
+    await upload(editor, 'of-editor');
+    const projectId = await sharedProject();
+    await add(editor, projectId, 'of-editor');
+    const list = async (user: string) =>
+      (await call('listProjectFiles', user, { params: { projectId } })).body;
+
+    expect(await list(owner)).toMatchObject([{ file_id: 'of-editor', addedBy: name }]);
+    expect(await list(viewer)).toMatchObject([{ file_id: 'of-editor', addedBy: name }]);
+    expect(JSON.stringify(await list(editor))).not.toContain('addedBy');
+    await mongoose.models.User.deleteMany({});
   });
 
   it('lets nobody add a file of somebody else', async () => {

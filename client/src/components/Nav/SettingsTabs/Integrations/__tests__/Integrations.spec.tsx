@@ -37,6 +37,7 @@ jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
+    getIntegrations: async () => ({ providers: [], accounts: [] }),
     getLangfuseConnection: async () => ({
       configured: false,
       destinations: [{ key: 'eu', baseUrl: 'https://cloud.langfuse.com' }],

@@ -1,8 +1,8 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { render, screen, within } from '@testing-library/react';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { EventSetupAccess, TStartupConfig } from 'librechat-data-provider';
@@ -110,10 +110,19 @@ describe('account identifiers, tooltips, and menu stability', () => {
     renderMenu(false, { read: false, manage: false });
     await open();
 
-    const note = await screen.findByRole('note');
-    expect(note).toHaveTextContent(longEmail);
-    expect(note).toHaveClass('truncate', 'min-w-0');
-    expect(note).toHaveAttribute('dir', 'ltr');
-    expect(note).not.toHaveAttribute('title');
+    const email = await screen.findByText(longEmail);
+    expect(email).toHaveClass('truncate', 'min-w-0');
+    expect(email).toHaveAttribute('dir', 'ltr');
+    expect(email).not.toHaveAttribute('title');
+  });
+
+  /** A menu may only hold items, separators and groups; anything else throws off the count. */
+  it('names the group of menu items after the account email', async () => {
+    renderMenu(false, { read: false, manage: false });
+    await open();
+
+    const group = await screen.findByRole('group', { name: 'ops@example.test' });
+    expect(within(group).getByRole('menuitem', { name: 'com_nav_settings' })).toBeInTheDocument();
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
   });
 });

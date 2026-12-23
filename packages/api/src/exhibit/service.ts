@@ -8,7 +8,6 @@ import {
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type {
-  LeanArtifactVersion,
   LeanArtifactBlob,
   ArtifactFileInput,
   ArtifactFileSource,
@@ -19,6 +18,9 @@ import type {
   ArtifactLimits,
   ArtifactOrigin,
   ArtifactSnapshot,
+  ArtifactKind,
+  IArtifactFile,
+  BuildArtifact,
   LeanArtifact,
   AllMethods,
   AppConfig,
@@ -44,6 +46,7 @@ import type {
 } from './input';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
+import type { ArtifactBuilder } from './builder';
 import type { ArtifactStore } from './store';
 import type { ReportInput } from './report';
 import { assertArtifactAllowed, assertArtifactSourcesAllowed } from './filter';
@@ -51,6 +54,7 @@ import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { buildSettingsOf } from './builder';
 import { reportSettingsOf } from './report';
 
 const MB = 1024 * 1024;
@@ -82,6 +86,8 @@ export interface ArtifactCall {
   /** Names this one call. Repeating it returns what it made the first time. */
   key?: string;
   origin: ArtifactOrigin;
+  /** Ends a build that nobody waits for any more. What is being stored is finished. */
+  signal?: AbortSignal;
 }
 
 /** `replayed`: the same call had made this version before. */
@@ -130,6 +136,7 @@ export interface ArtifactServiceDeps {
   >;
   store: Pick<ArtifactStore, 'createReserver' | 'read'>;
   check: CheckArtifactAccess;
+  builder: ArtifactBuilder;
   /** Tells who manages artifacts: they may archive and delete one without a grant on it. */
   hasCapability: HasCapabilityFn;
   grantPermission: (grant: {
@@ -226,6 +233,8 @@ function failed(error: ArtifactFailure, permissions: number): ArtifactFailed {
   return { ok: false, error };
 }
 
+const isSource = ({ built }: IArtifactFile): boolean => !built;
+
 const BY_PERSON: ArtifactOrigin = { by: 'person' };
 
 export const settingsOf = ({ config }: ArtifactCaller): TExhibitsConfig =>
@@ -296,6 +305,46 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     return store.read({ storage, tenantId }, config, signal);
   }
 
+  /**
+   * Builds the kind that cannot be shown as it is written. The database calls it when access, the
+   * limits and repeats of the same call have been dealt with, so nothing is built in vain.
+   */
+  function builderFor(
+    caller: ArtifactCaller,
+    kind: ArtifactKind,
+    { artifactId, signal }: { artifactId?: string; signal?: AbortSignal },
+  ): BuildArtifact | undefined {
+    if (kind !== 'react') {
+      return undefined;
+    }
+    return async ({ entry, files }) => {
+      if (!buildSettingsOf(caller.config).enabled) {
+        return { ok: false, error: { code: 'build_unavailable' } };
+      }
+      const stored = files.flatMap((file) => ('blobId' in file ? [file] : []));
+      const kept =
+        artifactId === undefined ? new Map() : await readFiles(caller, artifactId, stored, signal);
+      const limit = createConcurrencyLimiter(settingsOf(caller).uploadConcurrency);
+      const sources = await Promise.all(
+        files.map(async (file): Promise<ArtifactFileInput | null> => {
+          const { path } = file;
+          if ('content' in file) {
+            return { path, content: file.content };
+          }
+          const content = 'load' in file ? await limit(file.load) : kept.get(path);
+          return content === undefined ? null : { path, content };
+        }),
+      );
+      /** Always in one order, so that the same sources are the same input. */
+      const found = sources
+        .filter((source) => source !== null)
+        .sort((a, b) => (a.path < b.path ? -1 : 1));
+      return found.length < files.length
+        ? { ok: false, error: { code: 'version_not_found' } }
+        : deps.builder.build(caller, { entry, files: found }, signal);
+    };
+  }
+
   const reserver = ({ user, config }: ArtifactCaller) =>
     store.createReserver({ config, userId: user.id, tenantId: user.tenantId });
 
@@ -308,6 +357,40 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     await db.purgeArtifact(hidden).catch((error) => {
       logger.error('[exhibit] Deletion will be finished later', getSafeErrorMetadata(error));
     });
+  }
+
+  /** Contents by path, without those whose version has been removed meanwhile. */
+  async function readFiles(
+    caller: ArtifactCaller,
+    artifactId: string,
+    files: readonly IArtifactFile[],
+    signal?: AbortSignal,
+  ): Promise<Map<string, Buffer>> {
+    signal?.throwIfAborted();
+    const blobs = await db.getArtifactBlobs(
+      artifactId,
+      files.map(({ blobId }) => blobId),
+    );
+    signal?.throwIfAborted();
+    const limit = createConcurrencyLimiter(settingsOf(caller).uploadConcurrency);
+    const contents = new Map(
+      await Promise.all(
+        blobs.map((blob) =>
+          limit(
+            async (): Promise<[string, Buffer]> => [
+              blob._id.toString(),
+              await load(blob, caller.config, signal),
+            ],
+          ),
+        ),
+      ),
+    );
+    return new Map(
+      files.flatMap(({ path, blobId }): [string, Buffer][] => {
+        const content = contents.get(blobId.toString());
+        return content ? [[path, content]] : [];
+      }),
+    );
   }
 
   const mayRemove = (permissions: number): boolean => (permissions & PermissionBits.DELETE) !== 0;
@@ -399,9 +482,17 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     input: CreateInput,
     call?: ArtifactCall,
   ): Outcome<ArtifactChange> {
-    const { title, description, files } = input;
+    const { title, description, files, kind } = input;
     const texts = [description, call?.origin.reason];
     assertArtifactAllowed(caller.config.filters, { names: [title], texts, files });
+    /** Looked up first only where making it again is expensive. */
+    const done =
+      kind === 'react' && call?.key !== undefined
+        ? await db.findCreatedArtifact(caller.user.id, call.key)
+        : null;
+    if (done) {
+      return reopen(caller, done);
+    }
     return (await hasRoom(caller, call?.key)) ? make(caller, input, call) : fail('artifact_limit');
   }
 
@@ -423,7 +514,13 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const { user } = caller;
     const origin = call?.origin ?? BY_PERSON;
     const created = await db.createArtifact(
-      { ...input, author: user.id, origin, callKey: call?.key },
+      {
+        ...input,
+        author: user.id,
+        origin,
+        callKey: call?.key,
+        build: builderFor(caller, input.kind, { signal: call?.signal }),
+      },
       limitsOf(caller),
       reserver(caller),
     );
@@ -448,9 +545,10 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     return { ok: true, value: toDetail(created.value, OWNER_BITS) };
   }
 
-  /** The files of a version: what the database holds at once, the rest to be loaded one by one. */
+  /** Files of a version: what the database holds at once, the rest to be loaded one by one. */
   async function collect(
-    { artifactId, files }: LeanArtifactVersion,
+    artifactId: string,
+    files: readonly IArtifactFile[],
     config: AppConfig,
   ): Promise<{ inline: ArtifactFileInput[]; stored: ArtifactFileSource[] }> {
     const blobIds = files.map(({ blobId }) => blobId);
@@ -504,7 +602,17 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const name = title ?? artifact.title;
     const texts = [description, call?.origin.reason];
     try {
-      const { inline, stored } = await collect(version, config);
+      const { files, toolchain } = version;
+      const [{ inline, stored }, built] = await Promise.all([
+        collect(id, files.filter(isSource), config),
+        toolchain === undefined
+          ? undefined
+          : collect(
+              id,
+              files.filter((file) => !isSource(file)),
+              config,
+            ),
+      ]);
       assertArtifactAllowed(config.filters, { names: [name], texts, files: inline });
       return await make(
         caller,
@@ -514,6 +622,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
           title: name,
           entry: version.entry,
           files: [...inline, ...stored],
+          ...(toolchain !== undefined &&
+            built && { bundle: { toolchain, files: [...built.inline, ...built.stored] } }),
           copiedFrom: { artifactId: id, number },
           screen: () => assertArtifactSourcesAllowed(config.filters, stored),
         },
@@ -646,9 +756,16 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const origin = call?.origin ?? BY_PERSON;
     const names = [title, newLabel];
     assertArtifactAllowed(caller.config.filters, { names, texts: [origin.reason], files });
-    const { permissions } = opened.value;
+    const { artifact, permissions } = opened.value;
     const published = await db.publishArtifact(
-      { ...input, artifactId: id, user: caller.user.id, origin, callKey: call?.key },
+      {
+        ...input,
+        artifactId: id,
+        user: caller.user.id,
+        origin,
+        callKey: call?.key,
+        build: builderFor(caller, artifact.kind, { artifactId: id, signal: call?.signal }),
+      },
       limitsOf(caller),
       reserver(caller),
     );
@@ -779,7 +896,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (!snapshot) {
       return fail('not_found');
     }
-    const file = snapshot.version.files.find((entry) => entry.path === path);
+    const file = snapshot.version.files.find((entry) => isSource(entry) && entry.path === path);
     const [access, blob] = await Promise.all([
       check(user, snapshot.artifact._id.toString(), 'content'),
       file ? db.getArtifactBlob(id, file.blobId) : null,
@@ -826,36 +943,14 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       paths: readonly string[],
       signal?: AbortSignal,
     ): Promise<Map<string, Buffer>> => {
-      signal?.throwIfAborted();
       const wanted = new Set(paths);
-      const files = snapshot.version?.files.filter((file) => wanted.has(file.path)) ?? [];
-      const blobs = await db.getArtifactBlobs(
-        id,
-        files.map(({ blobId }) => blobId),
-      );
-      signal?.throwIfAborted();
-      const limit = createConcurrencyLimiter(settingsOf({ user, config }).uploadConcurrency);
-      const contents = new Map(
-        await Promise.all(
-          blobs.map((blob) =>
-            limit(
-              async (): Promise<[string, Buffer]> => [
-                blob._id.toString(),
-                await load(blob, config, signal),
-              ],
-            ),
-          ),
-        ),
-      );
-      return new Map(
-        files.map(({ path, blobId }) => {
-          const content = contents.get(blobId.toString());
-          if (!content) {
-            throw new Error('[exhibit] Content of a version is missing');
-          }
-          return [path, content];
-        }),
-      );
+      const files =
+        snapshot.version?.files.filter((file) => isSource(file) && wanted.has(file.path)) ?? [];
+      const contents = await readFiles({ user, config }, id, files, signal);
+      if (contents.size < files.length) {
+        throw new Error('[exhibit] Content of a version is missing');
+      }
+      return contents;
     };
     return {
       ok: true,

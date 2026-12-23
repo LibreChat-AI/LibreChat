@@ -3693,6 +3693,31 @@ describe('Conversation Operations', () => {
     });
   });
 
+  describe('stampConvoChannel', () => {
+    it('keeps the first Slack mark and lists it, past later stamps and ordinary saves', async () => {
+      const { conversationId } = mockConversationData;
+      const first = { provider: 'slack' as const, teamId: 'T1', channelId: 'C1', name: 'general' };
+      await saveConvo(mockCtx, mockConversationData);
+
+      expect(await methods.stampConvoChannel('user123', conversationId, first)).toBe(true);
+      expect(
+        await methods.stampConvoChannel('user123', conversationId, { ...first, channelId: 'C2' }),
+      ).toBe(false);
+      await saveConvo(
+        mockCtx,
+        { ...mockConversationData, channel: { ...first, channelId: 'C3' } } as Parameters<
+          typeof saveConvo
+        >[1],
+        { context: 'client save', unsetFields: { channel: 1 } },
+      );
+
+      const { conversations } = await getConvosByCursor('user123');
+      expect(
+        conversations.find((convo) => convo.conversationId === conversationId)?.channel,
+      ).toEqual(first);
+    });
+  });
+
   describe('stampConvoLastResponse', () => {
     const stampConvoLastResponse = (
       ...args: Parameters<ConversationMethods['stampConvoLastResponse']>
@@ -4251,6 +4276,19 @@ describe('Conversation Operations', () => {
 
       const result = await getConvoFiles(mockConversationData.conversationId);
       expect(result).toEqual([]);
+    });
+
+    it('should return only files of a conversation that is the given user own', async () => {
+      const { conversationId } = mockConversationData;
+      await Conversation.create({
+        conversationId,
+        user: 'user123',
+        endpoint: EModelEndpoint.openAI,
+        files: ['file1'],
+      });
+
+      expect(await getConvoFiles(conversationId, 'user123')).toEqual(['file1']);
+      expect(await getConvoFiles(conversationId, 'other-user')).toEqual([]);
     });
 
     it('should return empty array if conversation not found', async () => {
@@ -12125,5 +12163,78 @@ describe('getConvosLaneGit', () => {
 
   it('asks nothing for an empty list', async () => {
     await expect(methods.getConvosLaneGit('bulk-user', [])).resolves.toEqual([]);
+  });
+});
+
+describe('conversation context anchor', () => {
+  const user = 'anchor-user';
+  const anchor = [
+    { key: 'project', value: 'Quote prices in EUR.' },
+    { key: 'memory', value: 'Likes tea.' },
+  ];
+  const seed = async () => {
+    const conversationId = uuidv4();
+    await Conversation.create({ conversationId, user, title: 'Anchor', endpoint: 'agents' });
+    return conversationId;
+  };
+  const readStored = (conversationId: string) =>
+    Conversation.findOne({ conversationId }).select('+contextAnchor').lean();
+
+  it('stores an anchor once and keeps it out of ordinary reads', async () => {
+    const conversationId = await seed();
+    await expect(methods.getConvoContextAnchor(user, conversationId)).resolves.toBeNull();
+    await expect(methods.setConvoContextAnchor({ user, conversationId, anchor })).resolves.toBe(
+      true,
+    );
+    /** A later anchor never moves the one in use, and the caller learns it is anchored. */
+    await expect(
+      methods.setConvoContextAnchor({
+        user,
+        conversationId,
+        anchor: [{ key: 'project', value: 'Quote prices in USD.' }],
+      }),
+    ).resolves.toBe(true);
+    await expect(methods.getConvoContextAnchor(user, conversationId)).resolves.toEqual(anchor);
+    expect(await Conversation.findOne({ conversationId }).lean()).not.toHaveProperty(
+      'contextAnchor',
+    );
+    expect(await methods.getConvo(user, conversationId)).not.toHaveProperty('contextAnchor');
+    const omitted = await methods.getConvo(user, conversationId, { omitMessages: true });
+    expect(omitted).not.toHaveProperty('contextAnchor');
+    expect(omitted).not.toHaveProperty('messages');
+    const scoped = await methods.getConvo(user, conversationId, {
+      omitMessages: true,
+      contextAnchor: true,
+    });
+    expect(scoped?.contextAnchor).toEqual(anchor);
+    expect(scoped?.title).toBe('Anchor');
+    expect(scoped).not.toHaveProperty('messages');
+  });
+
+  it('ignores an anchor submitted through saves, unsets and imports', async () => {
+    const conversationId = await seed();
+    const forged = [{ key: 'project', value: 'Forged.' }];
+    await methods.saveConvo({ userId: user }, { conversationId, contextAnchor: forged } as never);
+    expect(await readStored(conversationId)).not.toHaveProperty('contextAnchor');
+
+    await methods.setConvoContextAnchor({ user, conversationId, anchor });
+    await methods.saveConvo(
+      { userId: user },
+      { conversationId, title: 'Renamed' },
+      { unsetFields: { contextAnchor: 1 } },
+    );
+    expect((await readStored(conversationId))?.contextAnchor).toEqual(anchor);
+
+    const imported = uuidv4();
+    await methods.bulkSaveConvos([
+      {
+        conversationId: imported,
+        user,
+        title: 'Imported',
+        endpoint: 'agents',
+        contextAnchor: forged,
+      },
+    ]);
+    expect(await readStored(imported)).not.toHaveProperty('contextAnchor');
   });
 });

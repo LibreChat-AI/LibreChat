@@ -1,8 +1,8 @@
-import React from 'react';
-import { EModelEndpoint } from 'librechat-data-provider';
 import { useFormContext, Controller } from 'react-hook-form';
+import type { EModelEndpoint } from 'librechat-data-provider';
 import InputWithLabel from './InputWithLabel';
 import { useLocalize } from '~/hooks';
+import { required } from './utils';
 
 const BedrockConfig = ({
   userProvideAccessKeyId,
@@ -20,92 +20,78 @@ const BedrockConfig = ({
   const { control } = useFormContext();
   const localize = useLocalize();
 
-  const renderFields = () => {
-    const fields: React.ReactNode[] = [];
+  const accessFields = [
+    userProvideAccessKeyId && {
+      name: 'bedrockAccessKeyId',
+      label: localize('com_endpoint_config_bedrock_access_key_id'),
+      secret: false,
+    },
+    userProvideSecretAccessKey && {
+      name: 'bedrockSecretAccessKey',
+      label: localize('com_endpoint_config_bedrock_secret_access_key'),
+      secret: true,
+    },
+    userProvideSessionToken && {
+      name: 'bedrockSessionToken',
+      label: localize('com_endpoint_config_bedrock_session_token'),
+      secret: true,
+    },
+  ].filter((field) => !!field);
+  const bearerLabel = localize('com_endpoint_config_bedrock_bearer_token');
+  const requiredMessage = (label: string) =>
+    localize('com_endpoint_config_required_field', { 0: label });
 
-    if (userProvideAccessKeyId) {
-      fields.push(
-        <Controller
-          key="bedrockAccessKeyId"
-          name="bedrockAccessKeyId"
-          control={control}
-          render={({ field }) => (
-            <InputWithLabel
-              id="bedrockAccessKeyId"
-              {...field}
-              label={localize('com_endpoint_config_bedrock_access_key_id')}
-              labelClassName="mb-1"
-              inputClassName="mb-2"
-            />
-          )}
-        />,
-      );
-    }
-
-    if (userProvideSecretAccessKey) {
-      if (fields.length > 0) fields.push(<div key="spacer1" className="mt-3" />);
-      fields.push(
-        <Controller
-          key="bedrockSecretAccessKey"
-          name="bedrockSecretAccessKey"
-          control={control}
-          render={({ field }) => (
-            <InputWithLabel
-              id="bedrockSecretAccessKey"
-              {...field}
-              label={localize('com_endpoint_config_bedrock_secret_access_key')}
-              labelClassName="mb-1"
-              inputClassName="mb-2"
-            />
-          )}
-        />,
-      );
-    }
-
-    if (userProvideSessionToken) {
-      if (fields.length > 0) fields.push(<div key="spacer2" className="mt-3" />);
-      fields.push(
-        <Controller
-          key="bedrockSessionToken"
-          name="bedrockSessionToken"
-          control={control}
-          render={({ field }) => (
-            <InputWithLabel
-              id="bedrockSessionToken"
-              {...field}
-              label={localize('com_endpoint_config_bedrock_session_token')}
-              labelClassName="mb-1"
-              inputClassName="mb-2"
-            />
-          )}
-        />,
-      );
-    }
-
-    if (userProvideBearerToken) {
-      if (fields.length > 0) fields.push(<div key="spacer3" className="mt-3" />);
-      fields.push(
-        <Controller
-          key="bedrockBearerToken"
-          name="bedrockBearerToken"
-          control={control}
-          render={({ field }) => (
-            <InputWithLabel
-              id="bedrockBearerToken"
-              {...field}
-              label={localize('com_endpoint_config_bedrock_bearer_token')}
-              labelClassName="mb-1"
-              inputClassName="mb-2"
-            />
-          )}
-        />,
-      );
-    }
-
-    return <>{fields}</>;
-  };
-
-  return <form className="flex-wrap">{renderFields()}</form>;
+  return (
+    <div>
+      {accessFields.map(({ name, label, secret }) => (
+        <div key={name}>
+          <Controller
+            name={name}
+            control={control}
+            rules={{
+              /** A Bedrock API key replaces the access keys. */
+              validate: (value, values) =>
+                (userProvideBearerToken && !!values.bedrockBearerToken.trim()) ||
+                required(requiredMessage(label))(value),
+            }}
+            render={({ field, fieldState }) => (
+              <InputWithLabel
+                id={name}
+                {...field}
+                label={label}
+                secret={secret}
+                labelClassName="mb-1"
+                error={fieldState.error?.message}
+              />
+            )}
+          />
+        </div>
+      ))}
+      {userProvideBearerToken && (
+        <div>
+          <Controller
+            name="bedrockBearerToken"
+            control={control}
+            rules={
+              accessFields.length > 0
+                ? { deps: accessFields.map(({ name }) => name) }
+                : { validate: required(requiredMessage(bearerLabel)) }
+            }
+            render={({ field, fieldState }) => (
+              <InputWithLabel
+                id="bedrockBearerToken"
+                {...field}
+                label={bearerLabel}
+                secret
+                labelClassName="mb-1"
+                error={fieldState.error?.message}
+              />
+            )}
+          />
+        </div>
+      )}
+    </div>
+  );
 };
 
 export default BedrockConfig;

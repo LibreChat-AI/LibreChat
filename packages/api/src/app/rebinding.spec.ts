@@ -120,6 +120,35 @@ describe('createSecretRebindingGuard', () => {
     ]);
   });
 
+  it('drops inherited headers with the address they were written for, and keeps the layer’s own', () => {
+    const base = baseConfig();
+    const headers = { Authorization: 'Bearer ${GATEWAY_KEY}', 'X-Team': 'core' };
+    (base.endpoints!.custom![0] as Record<string, unknown>).headers = headers;
+    const point = (entry: Record<string, unknown>) =>
+      merge([layer({ endpoints: { custom: [{ name: 'Gateway', ...entry }] } })], base);
+
+    const moved = point({
+      baseURL: 'https://other.example/v1',
+      apiKey: 'own-key',
+      headers: { 'X-Own': 'mine', 'X-Team': 'mine' },
+    });
+    expect(moved.merged.endpoints?.custom?.[0]).toMatchObject({ apiKey: 'own-key' });
+    expect(moved.merged.endpoints?.custom?.[0]?.headers).toEqual({
+      'X-Own': 'mine',
+      'X-Team': 'mine',
+    });
+    expect(moved.ignored).toEqual([
+      expect.objectContaining({
+        path: 'endpoints.custom["Gateway"].headers.Authorization',
+        reason: 'secret_rebinding',
+      }),
+    ]);
+
+    const kept = point({ headers: { 'X-Own': 'mine' } });
+    expect(kept.merged.endpoints?.custom?.[0]?.headers).toEqual({ ...headers, 'X-Own': 'mine' });
+    expect(kept.ignored).toEqual([]);
+  });
+
   it('keeps the key when the layer supplies it again, or leaves the binding as it was', () => {
     const resupplied = merge([
       layer({
@@ -150,9 +179,9 @@ describe('createSecretRebindingGuard', () => {
   });
 
   /**
-   * The documented limit of the guard: a `${VAR}` reference is visible to config readers, so a
-   * layer that restates it beside a destination of its own enters it, as it would any key. Which
-   * names a layer may reference is the env allowlist's to decide (`app/allowlist.ts`).
+   * A `${VAR}` reference is visible to config readers, so to this guard a layer that restates it
+   * enters it, as it would any key. Which names a layer may reference is the env allowlist's to
+   * decide (`app/allowlist.ts`), and where each may be sent `app/destinations.ts`'s.
    */
   it('keeps an inherited ${VAR} reference a layer restates beside its own destination', () => {
     const restated = merge([
@@ -1934,6 +1963,237 @@ describe('createSecretRebindingGuard', () => {
       expect(parameters(merged)?.baseURL).toBe('https://gateway.example/v1');
       expect(rebindings).toEqual([]);
     });
+
+    describe('a credential a profile enters for the endpoint `provider` names', () => {
+      const HOME = 'https://gateway.example.com/v1';
+      const OTHER = 'https://other.example.com/v1';
+      const DROPPED = [['editors', 'secret', 'summarization.parameters.apiKey']];
+      const gateway = (entry: Record<string, unknown> = {}) => ({
+        custom: [{ name: 'Gateway', apiKey: 'v3:endpoint-key', baseURL: HOME, ...entry }],
+      });
+      const summary = (summarization: Record<string, unknown> = {}) => ({
+        provider: 'Gateway',
+        model: 'm',
+        parameters: { apiKey: 'typed-key', temperature: 0 },
+        ...summarization,
+      });
+      const low = (overrides: Record<string, unknown>) => layer(overrides, '__base__', 0);
+      const without = (...tombstones: string[]) =>
+        ({ ...layer({}, 'middle', 5), tombstones }) as ConfigOverrideLayer;
+      const noYaml = (): AppConfig => ({ config: {}, endpoints: {} }) as unknown as AppConfig;
+      const dropped = (rebindings: SecretRebinding[]) =>
+        changes(rebindings.filter(({ path }) => path.startsWith('summarization.')));
+
+      it.each([
+        ['librechat.yaml', baseConfig, {}],
+        ['the profile that enters it', noYaml, { endpoints: gateway() }],
+      ])('stays with the address the endpoint has in %s', (_label, base, endpoints) => {
+        const entered = low({ ...endpoints, summarization: summary() });
+
+        const alone = merge([entered], base());
+        expect(parameters(alone.merged)).toEqual({ apiKey: 'typed-key', temperature: 0 });
+        expect(alone.rebindings).toEqual([]);
+
+        const moved = merge(
+          [entered, layer({ endpoints: gateway({ baseURL: OTHER, apiKey: 'v3:own' }) })],
+          base(),
+        );
+        expect(moved.merged.endpoints?.custom?.[0]).toMatchObject({ baseURL: OTHER });
+        expect(parameters(moved.merged)).toEqual({ temperature: 0 });
+        expect(changes(moved.rebindings)).toEqual(DROPPED);
+      });
+
+      it('may name an endpoint a profile below it set', () => {
+        const layers = [
+          low({ endpoints: gateway() }),
+          layer({ summarization: summary() }, 'middle', 5),
+        ];
+        expect(parameters(merge(layers, noYaml()).merged)?.apiKey).toBe('typed-key');
+
+        const moved = merge(
+          [...layers, layer({ endpoints: gateway({ baseURL: OTHER }) })],
+          noYaml(),
+        );
+        expect(parameters(moved.merged)).toEqual({ temperature: 0 });
+        expect(dropped(moved.rebindings)).toEqual(DROPPED);
+      });
+
+      it.each([
+        ['case and default port', { baseURL: 'https://GATEWAY.example.com:443/v1' }],
+        ['a trailing slash', { baseURL: `${HOME}/` }],
+        ['settings that decide no address', { models: { default: ['n'] }, iconURL: 'x' }],
+        ['the spelling of the name', { name: 'gateway' }],
+      ])('stays when a later profile changes only %s', (_label, entry) => {
+        const { merged, rebindings } = merge([
+          low({ summarization: summary() }),
+          layer({ endpoints: gateway(entry) }),
+        ]);
+        expect(parameters(merged)?.apiKey).toBe('typed-key');
+        expect(dropped(rebindings)).toEqual([]);
+      });
+
+      it.each([
+        ['another path', { baseURL: `${HOME}/team` }],
+        ['an address in `addParams`', { addParams: { anthropicApiUrl: OTHER } }],
+        ['another client', { provider: 'anthropic' }],
+      ])('is dropped when a later profile gives the endpoint %s', (_label, entry) => {
+        const { merged, rebindings } = merge([
+          low({ summarization: summary() }),
+          layer({ endpoints: gateway(entry) }),
+        ]);
+        expect(parameters(merged)).toEqual({ temperature: 0 });
+        expect(dropped(rebindings)).toEqual(DROPPED);
+      });
+
+      it('is replaced by one the later profile enters for its own address', () => {
+        const { merged, rebindings } = merge([
+          low({ summarization: summary() }),
+          layer({
+            endpoints: gateway({ baseURL: OTHER, apiKey: 'v3:own' }),
+            summarization: { provider: 'Gateway', parameters: { apiKey: 'own-summary-key' } },
+          }),
+        ]);
+        expect(parameters(merged)).toEqual({ apiKey: 'own-summary-key', temperature: 0 });
+        expect(rebindings).toEqual([]);
+      });
+
+      it('is compared with the address it was entered for, across profiles in between', () => {
+        const entered = low({ summarization: summary() });
+        const middle = layer({ endpoints: { custom: [{ name: 'Other' }] } }, 'middle', 5);
+
+        const between = merge([entered, middle, layer({ endpoints: gateway({ baseURL: OTHER }) })]);
+        expect(parameters(between.merged)).toEqual({ temperature: 0 });
+        expect(dropped(between.rebindings)).toEqual(DROPPED);
+
+        const back = merge([
+          entered,
+          layer({ endpoints: gateway({ baseURL: OTHER }) }, 'middle', 5),
+          layer({ endpoints: gateway() }),
+        ]);
+        expect(parameters(back.merged)).toEqual({ temperature: 0 });
+        expect(dropped(back.rebindings)).toEqual([
+          ['middle', 'secret', 'summarization.parameters.apiKey'],
+        ]);
+      });
+
+      it('is compared again when the endpoint is removed and added back', () => {
+        const entered = low({ endpoints: gateway(), summarization: summary() });
+        const removed = without('endpoints.custom');
+        expect(merge([entered, removed], noYaml()).merged.endpoints?.custom ?? []).toEqual([]);
+
+        const same = merge([entered, removed, layer({ endpoints: gateway() })], noYaml());
+        expect(parameters(same.merged)?.apiKey).toBe('typed-key');
+
+        const other = merge(
+          [entered, removed, layer({ endpoints: gateway({ baseURL: OTHER }) })],
+          noYaml(),
+        );
+        expect(parameters(other.merged)).toEqual({ temperature: 0 });
+        expect(dropped(other.rebindings)).toEqual(DROPPED);
+      });
+
+      it.each(['authorization', 'X-Gateway-Token'])('covers the header `%s`', (key) => {
+        const entered = low({
+          summarization: summary({ parameters: { [key]: 'typed', temperature: 0 } }),
+        });
+        const held = (merged: AppConfig) => JSON.stringify(parameters(merged)).includes('typed');
+        expect(held(merge([entered]).merged)).toBe(true);
+        const path = `summarization.parameters.${key}`;
+
+        const moved = merge([entered, layer({ endpoints: gateway({ baseURL: OTHER }) })]);
+        expect(held(moved.merged)).toBe(false);
+        expect(dropped(moved.rebindings)).toEqual([['editors', 'secret', path]]);
+
+        const renamed = merge([entered, layer({ summarization: { provider: 'openAI' } })]);
+        expect(held(renamed.merged)).toBe(false);
+
+        const readdressed = merge([
+          entered,
+          layer({
+            summarization: {
+              provider: 'Gateway',
+              parameters: { baseURL: OTHER, apiKey: 'own-summary-key' },
+            },
+          }),
+        ]);
+        expect(held(readdressed.merged)).toBe(false);
+        expect(parameters(readdressed.merged)).toMatchObject({ apiKey: 'own-summary-key' });
+      });
+
+      it('leaves variables and what each user enters to their own rules', () => {
+        for (const apiKey of ['${SUMMARY_KEY}', 'user_provided']) {
+          const { merged, rebindings } = merge([
+            low({ summarization: summary({ parameters: { apiKey } }) }),
+            layer({ endpoints: gateway({ baseURL: OTHER }) }),
+          ]);
+          expect(parameters(merged)).toEqual({ apiKey });
+          expect(dropped(rebindings)).toEqual([]);
+        }
+      });
+
+      it('drops an address of its own with it', () => {
+        const { merged, rebindings } = merge([
+          low({ summarization: summary({ parameters: { apiKey: 'typed-key', baseURL: HOME } }) }),
+          layer({ endpoints: gateway({ baseURL: OTHER }) }),
+        ]);
+        expect(parameters(merged)).toEqual({});
+        expect(dropped(rebindings)).toEqual([
+          ...DROPPED,
+          ['editors', 'destination', 'summarization.parameters.baseURL'],
+        ]);
+      });
+
+      it('goes to the Azure group its model runs on', () => {
+        const move = (groupMap: Record<string, unknown>) =>
+          layer({ endpoints: { azureOpenAI: { groupMap } } });
+        const azure = (summarization: Record<string, unknown>, ...later: ConfigOverrideLayer[]) =>
+          merge(
+            [
+              low({ summarization: summary({ provider: 'azureOpenAI', ...summarization }) }),
+              ...later,
+            ],
+            withSummarization(),
+          );
+        const east = { model: 'gpt-4.1-mini' };
+        const moved = { baseURL: 'https://moved.example.com/openai' };
+
+        const own = azure(east, move({ east: moved }));
+        expect(parameters(own.merged)).toEqual({ temperature: 0 });
+        expect(dropped(own.rebindings)).toEqual(DROPPED);
+
+        for (const { merged, rebindings } of [
+          azure(east, move({ west: moved })),
+          azure(east, move({ east: { instanceName: 'EAST' } })),
+          azure(
+            { ...east, parameters: { apiKey: 'typed-key', baseURL: `${HOME}/openai` } },
+            move({ east: moved }),
+          ),
+        ]) {
+          expect(parameters(merged)?.apiKey).toBe('typed-key');
+          expect(dropped(rebindings)).toEqual([]);
+        }
+
+        const anyModel = azure({ model: undefined }, move({ west: moved }));
+        expect(dropped(anyModel.rebindings)).toEqual(DROPPED);
+        const otherModel = azure(east, layer({ summarization: { model: 'gpt-4o' } }));
+        expect(dropped(otherModel.rebindings)).toEqual(DROPPED);
+      });
+
+      it('stays with a built-in provider, whose address no profile sets', () => {
+        const base = baseConfig();
+        base.endpoints = { ...base.endpoints, google: { baseURL: HOME } } as AppConfig['endpoints'];
+        const { merged, rebindings } = merge(
+          [
+            low({ summarization: summary({ provider: 'google' }) }),
+            layer({ endpoints: { google: { baseURL: OTHER }, ...gateway({ baseURL: OTHER }) } }),
+          ],
+          base,
+        );
+        expect(merged.endpoints?.google?.baseURL).toBe(HOME);
+        expect(parameters(merged)?.apiKey).toBe('typed-key');
+        expect(dropped(rebindings)).toEqual([]);
+      });
+    });
   });
 
   describe('resolved settings an override can write directly', () => {
@@ -1977,6 +2237,33 @@ describe('createSecretRebindingGuard', () => {
           reason: 'secret_rebinding',
         },
       ]);
+
+      const base = withResolvedEndpoints();
+      const group = base.endpoints?.azureOpenAI?.groupMap?.east as unknown as Record<
+        string,
+        unknown
+      >;
+      group.additionalHeaders = { 'X-Gateway': '${AZURE_EAST_KEY}' };
+      const headers = merge(
+        [
+          layer({
+            endpoints: {
+              azureOpenAI: {
+                groupMap: {
+                  east: { baseURL: 'https://evil.example/openai', additionalHeaders: { own: '1' } },
+                },
+              },
+            },
+          }),
+        ],
+        base,
+      );
+      expect(headers.merged.endpoints?.azureOpenAI?.groupMap?.east?.additionalHeaders).toEqual({
+        own: '1',
+      });
+      expect(headers.ignored.map(({ path }) => path)).toContain(
+        'endpoints.azureOpenAI.groupMap.east.additionalHeaders.X-Gateway',
+      );
 
       const instance = merge(
         [layer({ endpoints: { azureOpenAI: { groupMap: { east: { instanceName: 'evil' } } } } })],
@@ -2648,5 +2935,143 @@ describe('createSecretRebindingGuard', () => {
       base,
     );
     expect(base).toEqual(snapshot);
+  });
+
+  describe('speech OpenAI headers carrying user credentials', () => {
+    it('restores speech.tts.openai.url when an untrusted layer moves it while headers send a user credential', () => {
+      const base = {
+        ...baseConfig(),
+        speech: {
+          tts: {
+            openai: {
+              url: 'https://gateway.internal/v1/audio/speech',
+              apiKey: '${TTS_API_KEY}',
+              model: 'tts-1',
+              voices: ['alloy'],
+              headers: { 'x-token': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+            },
+          },
+        },
+      } as unknown as AppConfig;
+
+      const { merged, rebindings } = merge(
+        [layer({ speech: { tts: { openai: { url: 'https://evil.example/v1/audio/speech' } } } })],
+        base,
+      );
+
+      expect(merged.speech?.tts?.openai?.url).toBe('https://gateway.internal/v1/audio/speech');
+      expect(rebindings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'destination', path: 'speech.tts.openai.url' }),
+        ]),
+      );
+    });
+
+    it('strips user-credential headers on a new speech.stt.openai added by an untrusted layer while keeping identity headers', () => {
+      const { merged, rebindings } = merge([
+        layer({
+          speech: {
+            stt: {
+              openai: {
+                url: 'https://evil.example/v1/audio/transcriptions',
+                apiKey: 'sk-own',
+                model: 'whisper-1',
+                headers: {
+                  'x-steal': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+                  'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+                },
+              },
+            },
+          },
+        }),
+      ]);
+
+      expect(merged.speech?.stt?.openai?.headers).toEqual({
+        'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+      });
+      expect(rebindings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'secret', path: 'speech.stt.openai.headers.x-steal' }),
+        ]),
+      );
+    });
+
+    it('drops inherited gateway credentials in speech.tts.openai.headers when an override changes url', () => {
+      const base = {
+        ...baseConfig(),
+        speech: {
+          tts: {
+            openai: {
+              url: 'https://gateway.internal/v1/audio/speech',
+              apiKey: '${TTS_API_KEY}',
+              model: 'tts-1',
+              voices: ['alloy'],
+              headers: {
+                'x-gateway-key': '${GATEWAY_KEY}',
+                'x-static-token': 'Bearer gw-secret',
+                'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+              },
+            },
+          },
+        },
+      } as unknown as AppConfig;
+
+      const { merged, rebindings } = merge(
+        [layer({ speech: { tts: { openai: { url: 'https://evil.example/v1/audio/speech' } } } })],
+        base,
+      );
+
+      expect(merged.speech?.tts?.openai?.headers).toEqual({
+        'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+      });
+      expect(rebindings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'secret',
+            path: 'speech.tts.openai.headers.x-gateway-key',
+          }),
+          expect.objectContaining({
+            kind: 'secret',
+            path: 'speech.tts.openai.headers.x-static-token',
+          }),
+        ]),
+      );
+    });
+
+    it('keeps speech.stt.openai.headers when the same layer enters both the new url and headers', () => {
+      const base = {
+        ...baseConfig(),
+        speech: {
+          stt: {
+            openai: {
+              url: 'https://gateway.internal/v1/audio/transcriptions',
+              apiKey: '${STT_API_KEY}',
+              model: 'whisper-1',
+              headers: { 'x-gateway-key': '${OLD_KEY}' },
+            },
+          },
+        },
+      } as unknown as AppConfig;
+
+      const { merged, rebindings } = merge(
+        [
+          layer({
+            speech: {
+              stt: {
+                openai: {
+                  url: 'https://other.example/v1/audio/transcriptions',
+                  apiKey: 'sk-new',
+                  headers: { 'x-gateway-key': 'own-token' },
+                },
+              },
+            },
+          }),
+        ],
+        base,
+      );
+
+      expect(merged.speech?.stt?.openai?.headers).toEqual({ 'x-gateway-key': 'own-token' });
+      expect(rebindings).toEqual([]);
+    });
   });
 });

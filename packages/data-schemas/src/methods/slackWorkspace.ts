@@ -91,6 +91,8 @@ export interface SlackWorkspaceStorage {
   remove(workspaceId: string, expectedRevision: string): Promise<boolean>;
   /** Trusted routing metadata, read only after authenticating the Slack request. */
   route(appId: string, teamId: string): Promise<SlackWorkspaceMetadata | null>;
+  /** Records that an event from this active team arrived, unless one was recorded within `intervalMs`. */
+  markEvent(workspaceId: string, at: Date, intervalMs: number): Promise<void>;
 }
 
 function metadata(record: SlackWorkspaceRecord): SlackWorkspaceMetadata {
@@ -199,7 +201,11 @@ export function createSlackWorkspaceStorage(
     const names = new Map(apps.map((app) => [app.appId, app.name]));
     return records.map((record) => {
       const appName = names.get(record.appId);
-      return { ...metadata(record), ...(appName ? { appName } : {}) };
+      return {
+        ...metadata(record),
+        ...(appName ? { appName } : {}),
+        ...(record.lastEventAt ? { lastEventAt: record.lastEventAt.toISOString() } : {}),
+      };
     });
   }
 
@@ -824,6 +830,21 @@ export function createSlackWorkspaceStorage(
           .lean();
         return record ? metadata(record) : null;
       });
+    },
+    async markEvent(workspaceId, at, intervalMs) {
+      await workspaces.updateOne(
+        {
+          workspaceId,
+          tenantId: tenant() ?? null,
+          status: 'active',
+          $or: [
+            { lastEventAt: { $exists: false } },
+            { lastEventAt: { $lt: new Date(at.getTime() - intervalMs) } },
+          ],
+        },
+        { $set: { lastEventAt: at } },
+        { timestamps: false },
+      );
     },
   };
 }

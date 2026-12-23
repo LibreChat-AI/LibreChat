@@ -997,6 +997,49 @@ it('persists mcpServerName on stored responses and turn intents without leaking 
     expect(read.body.output[0]).not.toHaveProperty('mcpServerName');
   }));
 
+it.each([
+  ['the time its prompts are dated by', '2026-08-25T10:00:00.123Z'],
+  ['now, without one', undefined],
+])('saves a new conversation as started at %s', (_label, conversationCreatedAt) =>
+  scoped(async () => {
+    const response = buildAggregatedResponse(
+      createResponseContext({ model: 'agent', input: 'input', store: true }, responseId),
+      createResponseAggregator(),
+    );
+    const persistence = createResponsePersistence(
+      {
+        request: { user: { id: owner.userId }, conversationCreatedAt },
+        conversationId,
+        agentId: 'agent',
+        agent: { id: 'agent', name: 'Agent' },
+        messages: [],
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+      },
+      {
+        saveConvo: db.saveConvo,
+        saveMessage: jest.fn(),
+        announceReply: jest.fn(),
+        resolveTitle: () => 'Title',
+        traceFields: jest.fn().mockResolvedValue({}),
+      },
+    );
+    const before = Date.now();
+    await persistence.saveConversation();
+    await persistence.saveConversation();
+    const saved = await mongoose.models.Conversation.findOne({ conversationId }).lean<{
+      createdAt: Date;
+      updatedAt: Date;
+    }>();
+    if (conversationCreatedAt) expect(saved?.createdAt.toISOString()).toBe(conversationCreatedAt);
+    else expect(saved?.createdAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(saved?.updatedAt.getTime()).toBeGreaterThanOrEqual(before);
+    /** A recovery that stores the conversation instead reads the same time. */
+    expect(JSON.parse(await persistence.prepare(response)).conversationCreatedAt).toBe(
+      conversationCreatedAt,
+    );
+  }),
+);
+
 it('preserves an authorized document on the retained owner row and rechecks trash before replay', async () => {
   await scoped(async () => {
     const expiredAt = new Date(Date.now() + 3600000);

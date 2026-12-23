@@ -48,6 +48,8 @@ describe('resolveProviderId', () => {
     expect(resolveProviderId('CLōD')).toBe(ProviderId.clod);
     expect(resolveProviderId('clod')).toBe(ProviderId.clod);
     expect(resolveProviderId('Lemonade Server')).toBe(ProviderId.lemonade);
+    expect(resolveProviderId('Scaleway')).toBe(ProviderId.scaleway);
+    expect(resolveProviderId('Scaleway AI')).toBe(ProviderId.scaleway);
   });
 
   it('returns null for empty and unknown input', () => {

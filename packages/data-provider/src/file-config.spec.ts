@@ -31,6 +31,27 @@ import { canToolResourceConsume, resolveDefaultLLMDeliveryPath } from './resolve
 import { EToolResources } from './types/tools';
 import { EModelEndpoint } from './schemas';
 
+describe('opt-in document containers', () => {
+  it.each([
+    ['.zfo', 'application/vnd.software602.filler.form-xml-zip'],
+    ['.asice', 'application/vnd.etsi.asic-e+zip'],
+    ['.asics', 'application/vnd.etsi.asic-s+zip'],
+  ])('recognizes %s but only allows it when configured', (ext, mimeType) => {
+    expect(inferMimeType(`document${ext}`, '')).toBe(mimeType);
+    expect(inferMimeType(`document${ext.toUpperCase()}`, 'application/octet-stream')).toBe(
+      mimeType,
+    );
+    expect(getDocumentFileExtension(mimeType)).toBe(ext);
+    expect(baseFileConfig.checkType(mimeType)).toBe(false);
+
+    const escaped = mimeType.replace(/[.+]/g, '\\$&');
+    const optedIn = convertStringsToRegex([`^${escaped}$`]);
+    expect(baseFileConfig.checkType(mimeType, optedIn)).toBe(true);
+    const accept = getConfiguredMimeAccept(optedIn, { categories: ['document'] });
+    expect(new Set(accept?.split(','))).toEqual(new Set([ext, mimeType]));
+  });
+});
+
 describe('inferMimeType', () => {
   it('should normalize text/x-python-script to text/x-python', () => {
     expect(inferMimeType('test.py', 'text/x-python-script')).toBe('text/x-python');
@@ -451,6 +472,13 @@ describe('defaultOCRMimeTypes', () => {
     'application/vnd.oasis.opendocument.graphics',
     'application/vnd.openxmlformats-officedocument.presentationml.template',
   ])('matches configured OCR type: %s', (mimeType) => {
+    expect(checkOCRType(mimeType)).toBe(true);
+  });
+
+  it.each([
+    'application/msword', // legacy .doc
+    'application/vnd.ms-powerpoint', // legacy .ppt
+  ])('matches legacy Office type for OCR: %s', (mimeType) => {
     expect(checkOCRType(mimeType)).toBe(true);
   });
 });

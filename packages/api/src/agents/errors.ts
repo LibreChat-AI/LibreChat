@@ -11,6 +11,8 @@ import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { getRunRefusal } from '~/stream/admission';
+import { SdkAgentRuntimeError } from './sdk';
+import { A2ARunError } from './a2a/errors';
 
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
 export const AGENT_ATTACHMENT_LIMIT_EXCEEDED = 'AGENT_ATTACHMENT_LIMIT_EXCEEDED';
@@ -51,6 +53,24 @@ export class AgentNotFoundError extends Error {
   }
 }
 
+/**
+ * A current-turn spreadsheet was uploaded for Code Interpreter without extracted text,
+ * and Run Code is disabled so its contents cannot be sent to the model.
+ */
+export class CodeInterpreterSpreadsheetUnavailableError extends Error {
+  readonly status = 400;
+  readonly statusCode = 400;
+  readonly code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE =
+    ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE;
+
+  constructor() {
+    super(
+      'An attached spreadsheet was uploaded for Code Interpreter without extracted text. Enable Run Code or reattach the file with Run Code disabled.',
+    );
+    this.name = 'CodeInterpreterSpreadsheetUnavailableError';
+  }
+}
+
 const FATAL_AGENT_INITIALIZATION_CODES = new Set(
   [
     AGENT_ATTACHMENT_LIMIT_EXCEEDED,
@@ -58,6 +78,7 @@ const FATAL_AGENT_INITIALIZATION_CODES = new Set(
     ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
     ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
     ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+    ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
   ].filter((code): code is string => typeof code === 'string'),
 );
 
@@ -104,6 +125,8 @@ export function isFatalAgentInitializationError(
     error instanceof RunGrantPolicyError ||
     // A strict run refused because an MCP server it needs did not load.
     error instanceof PreflightError ||
+    // What the agent is bound to was refused, and an answer without it would look like its own.
+    error instanceof SdkAgentRuntimeError ||
     isMCPInitializationError(error, options.signal) ||
     FATAL_AGENT_INITIALIZATION_CODES.has(code as string) ||
     (code === AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE && options.allowExpectedMCPFallback !== true)
@@ -409,6 +432,14 @@ export function isStepLimitError(error: unknown): boolean {
   return false;
 }
 
+/** The refusals that are not about what the server has set up. */
+const RUNTIME_STATUS: Partial<Record<SdkAgentRuntimeError['code'], number>> = {
+  sdk_runtime_forbidden: 403,
+  sdk_runtime_policy_unsupported: 400,
+  sdk_runtime_tools_unsupported: 400,
+  sdk_runtime_composition_unsupported: 400,
+};
+
 /** Outward metadata shared by UI generation failures and both remote agent APIs. */
 export function getAgentErrorMetadata(
   error: unknown,
@@ -426,6 +457,16 @@ export function getAgentErrorMetadata(
   }
   if (error instanceof AgentRunBalanceError) {
     return { status: error.status, code: error.code, type: error.type };
+  }
+  // Fixed host refusal code; names no submitted content so a content policy keeps it.
+  if (error instanceof CodeInterpreterSpreadsheetUnavailableError) {
+    return { status: error.status, code: error.code };
+  }
+  if (error instanceof SdkAgentRuntimeError) {
+    return { status: RUNTIME_STATUS[error.code] ?? 503, code: error.code };
+  }
+  if (error instanceof A2ARunError) {
+    return { status: error.status, code: error.code };
   }
   // The code names the servers' state, never anything submitted, so a content policy keeps it.
   if (error instanceof PreflightError) {

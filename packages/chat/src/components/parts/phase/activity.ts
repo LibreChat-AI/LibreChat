@@ -1,8 +1,10 @@
 import {
   Constants,
   ContentTypes,
+  A2A_STEP_TOOL,
   isOpaqueReasoning,
   readableReasoning,
+  resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type { Agents, TAttachment, PartMetadata, StoredContentPart } from 'librechat-data-provider';
 import type { TOptions } from 'i18next';
@@ -90,7 +92,10 @@ export const getStandardToolCall = (part: StoredContentPart): LiveToolCall | und
     return undefined;
   }
   const toolCall = part[ContentTypes.TOOL_CALL];
-  return toolCall != null && 'args' in toolCall ? (toolCall as LiveToolCall) : undefined;
+  /** A dispatcher call is named and counted as the tool it ran. */
+  return toolCall != null && 'args' in toolCall
+    ? resolveDisplayToolCall(toolCall as LiveToolCall)
+    : undefined;
 };
 
 /**
@@ -134,11 +139,11 @@ function toolCallLine(
   span: SpanSummary,
 ): ToolLine {
   const intent = getToolCallIntent(toolCall.args);
-  const label = getToolDisplayLabel(toolCall.name ?? '', localize, serverNames);
   /** The verdict comes from the resolver the group header uses, so a collapsed
    *  row can never read as a success while the card it hides shows a failure
    *  or a stop — whichever channel reported it. */
   const meta = span.metaOf(part);
+  const label = meta?.label ?? getToolDisplayLabel(toolCall.name ?? '', localize, serverNames);
   if (meta?.cancelled === true) {
     return { text: localize('com_ui_cancelled'), generic: false };
   }
@@ -189,6 +194,9 @@ function toolCallLine(
   }
   if (!label) {
     return { text: localize('com_ui_running_action'), generic: true };
+  }
+  if (meta?.unreported === true) {
+    return { text: label, generic: true };
   }
   return {
     text: localize(meta?.hasOutput === true ? 'com_ui_completed_function' : 'com_ui_running_var', {
@@ -497,7 +505,8 @@ export function getLiveActivity(
 export type FailedLine = {
   /** The row's own failed label: `Failed: <intent or tool>`. */
   text: string;
-  /** The first line of what the tool returned, with the error prefix removed. */
+  /** The first line of what the tool returned, with the error prefix removed. A remote agent's
+   *  step has none, as on its card: those words are not ours. */
   detail: string;
   iconName: string;
   /** The failure time, if the host recorded it. Detached tasks use settlement, not dispatch. */
@@ -533,13 +542,14 @@ export function getFailedLines(
     const parsed = parseToolName(toolCall.name ?? '', serverNames);
     const subject =
       getToolCallIntent(toolCall.args) ??
+      meta.label ??
       (parsed.mcpServer ? parsed.toolName : getToolDisplayLabel(parsed.raw, localize, serverNames));
     const failedAt =
       toolCall.backgroundTask?.settledAt ??
       (meta.background != null || toolCall.backgrounded ? undefined : toolCall.runStepClosedAt);
     lines.push({
       text: subject ? localize('com_ui_failed_subject', { 0: subject }) : localize('com_ui_failed'),
-      detail: firstErrorLine(toolCall.output),
+      detail: toolCall.name === A2A_STEP_TOOL ? '' : firstErrorLine(toolCall.output),
       iconName: meta.iconName,
       ...(failedAt != null && { failedAt }),
     });

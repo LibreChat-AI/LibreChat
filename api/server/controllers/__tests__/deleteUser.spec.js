@@ -58,11 +58,14 @@ jest.mock('librechat-data-provider', () => ({
   CacheKeys: {},
   Constants: { mcp_delimiter: '::', mcp_prefix: 'mcp_' },
   FileSources: { text: 'text' },
+  PrincipalType: { USER: 'user' },
   getCodeEnvRefs: jest.fn(() => []),
 }));
 
 jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
+  deleteStoredAvatar: jest.fn(),
+  getAvatarFileStrategy: jest.fn(() => 'local'),
   isRagEnabled: jest.fn(() => false),
   createEmailChangeService: jest.fn(() => ({
     requestEmailChange: jest.fn(),
@@ -102,6 +105,10 @@ jest.mock('@librechat/api', () => ({
   })),
 }));
 
+jest.mock('~/server/services/Files/strategies', () => ({
+  getStrategyFunctions: jest.fn(),
+}));
+
 jest.mock('~/models', () => ({
   deleteAllUserSessions: (...args) => mockDeleteAllUserSessions(...args),
   deletePasskeysByUser: (...args) => mockDeletePasskeysByUser(...args),
@@ -133,6 +140,10 @@ jest.mock('~/models', () => ({
   deleteAllAgentApiKeys: jest.fn(),
   deleteLegacyAssistants: jest.fn(),
   deleteHandoffs: jest.fn(),
+  deleteAllAgentKeyRuns: jest.fn(),
+  deleteGrantsForPrincipal: jest.fn(),
+  deleteUserSkillUploadIntents: jest.fn(),
+  deleteConfig: jest.fn(),
   deleteConversationTags: jest.fn(),
   deleteAllUserMemories: jest.fn(),
   deleteActions: jest.fn(),

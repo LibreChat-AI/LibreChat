@@ -473,6 +473,9 @@ describe('reconciling a token connection webhooks', () => {
     // The new leader removes: nothing to delete yet, so it keeps a tombstone.
     await open(github, tokens).reconcile(ID);
     expect(saved.finished).toBe(false);
+    // A concurrent disconnect must not finish the tombstone during its grace period.
+    await open(github, tokens).reconcile(ID, undefined, 30_000);
+    expect(saved.finished).toBe(false);
     // The old leader's create lands late.
     await github.fetch('https://api.github.com/repos/octo/widgets/hooks', {
       method: 'POST',

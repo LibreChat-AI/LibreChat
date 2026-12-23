@@ -2,7 +2,12 @@ import { ContentTypes, ToolCallTypes } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { ExportableContentPart, MessageContentExport } from '../format';
 import type { LocalizeFunction } from '~/common';
-import { formatMessageText, formatMessageContent, handledExportContentTypes } from '../format';
+import {
+  formatMessageCSVText,
+  formatMessageText,
+  formatMessageContent,
+  handledExportContentTypes,
+} from '../format';
 
 const translations: Record<string, string> = {
   com_endpoint_thinking: 'Thinking',
@@ -269,6 +274,50 @@ describe('formatMessageText', () => {
 
     expect(formatMessageText({ message, format: 'md', localize })).toBe(
       '**DeepInfra**\n<details>\n<summary>Thinking</summary>\n\nHidden chain\n</details>\n\n\n**DeepInfra**\nFinal answer',
+    );
+  });
+});
+
+describe('formatMessageCSVText', () => {
+  it('returns plain message.text when content parts are absent or empty', () => {
+    expect(
+      formatMessageCSVText({
+        message: { sender: 'User', text: 'Hello world' },
+        localize,
+      }),
+    ).toBe('Hello world');
+
+    expect(
+      formatMessageCSVText({
+        message: { sender: 'User', text: 'Fallback text', content: [] },
+        localize,
+      }),
+    ).toBe('Fallback text');
+  });
+
+  it('extracts assistant reply text from content parts when message.text is empty', () => {
+    const message = {
+      sender: 'Assistant',
+      text: '',
+      content: [{ type: ContentTypes.TEXT, text: 'Echo: hello' }],
+    } as Partial<TMessage>;
+
+    expect(formatMessageCSVText({ message, localize })).toBe('Echo: hello');
+  });
+
+  it('joins multiple content parts and preserves distinct labels for non-sender parts', () => {
+    const message = {
+      sender: 'Assistant',
+      text: '',
+      content: [
+        { type: ContentTypes.THINK, think: 'Step 1' },
+        contentByType[ContentTypes.IMAGE_URL],
+        { type: ContentTypes.TEXT, text: 'Final answer' },
+      ],
+    } as Partial<TMessage>;
+
+    expect(formatMessageCSVText({ message, localize })).toBe(
+      'Thinking:\nStep 1\n\nImage: https://example.com/image.png\n\nFinal answer',
     );
   });
 });

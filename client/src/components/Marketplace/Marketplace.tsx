@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Search, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
@@ -26,12 +26,12 @@ import {
   useListingsInfiniteQuery,
   usePromotedListingsQuery,
 } from '~/data-provider';
+import { useReportedListingsQuery, useReviewQueueQuery } from '~/data-provider/Marketplace/review';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
-import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
+import { usePageTitle, useHasAccess, useLocalize } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
-import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import SearchBar from '~/components/Agents/SearchBar';
 import AgentGrid from '~/components/Agents/AgentGrid';
 import PageError, { usePageRetry } from './PageError';
@@ -39,6 +39,36 @@ import Listings, { Featured } from './Listings';
 import Filters, { ALL } from './Filters';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
+
+function ReviewDot() {
+  const localize = useLocalize();
+  const pending = useReviewQueueQuery(true);
+  const reported = useReportedListingsQuery(true);
+  const waiting = [pending, reported].some(
+    (query) =>
+      query.isSuccess &&
+      query.fetchStatus === 'idle' &&
+      query.data.pages.some((page) => page.items.length > 0),
+  );
+
+  // Clearing already completed approvals can leave an empty page before pending items.
+  const { data, fetchNextPage, fetchStatus, isSuccess, hasNextPage } = pending;
+  useEffect(() => {
+    if (!waiting && isSuccess && fetchStatus === 'idle' && hasNextPage) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [waiting, isSuccess, fetchStatus, hasNextPage, data, fetchNextPage]);
+
+  return waiting ? (
+    <>
+      <span
+        className="bg-text-primary absolute top-0 right-0 size-1.5 translate-x-1/2 -translate-y-1/2 rounded-full"
+        aria-hidden="true"
+      />
+      <span className="sr-only">{localize('com_marketplace_review_waiting')}</span>
+    </>
+  ) : null;
+}
 
 /** Synthetic entries of the legacy list: they are views, not categories a listing can carry. */
 const SYSTEM_CATEGORIES = new Set(['all', 'promoted']);
@@ -74,7 +104,7 @@ export default function Marketplace() {
   const small = useDrawerViewport();
   /** Carried to a listing, so its Back returns to this exact search. */
   const origin = useMemo(() => ({ from: search }), [search]);
-  useDocumentTitle(`${localize('com_marketplace_title')} | ${DEFAULT_APP_TITLE}`);
+  usePageTitle(localize('com_marketplace_title'));
 
   const q = params.get('q') ?? '';
   const kindParam = params.get('kind');
@@ -228,9 +258,10 @@ export default function Marketplace() {
             <MarketplaceAdminSettings />
             {moderator && (
               <Button asChild variant="outline">
-                <Link to={MARKETPLACE_REVIEW_PATH}>
+                <Link to={MARKETPLACE_REVIEW_PATH} className="relative">
                   <ClipboardCheck className="size-4 shrink-0" aria-hidden="true" />
                   {localize('com_marketplace_review')}
+                  <ReviewDot />
                 </Link>
               </Button>
             )}

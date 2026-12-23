@@ -1,6 +1,7 @@
 jest.mock(
   'librechat-data-provider',
   () => ({
+    ...jest.requireActual('librechat-data-provider'),
     actionDelimiter: '_action_',
     actionDomainSeparator: '---',
     Constants: {

@@ -135,7 +135,8 @@ jest.mock('~/Providers', () => ({
 }));
 jest.mock('@librechat/client', () => ({
   Spinner: () => <span />,
-  Button: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+  RetryableError:
+    jest.requireActual<typeof import('@librechat/client')>('@librechat/client').RetryableError,
   useToastContext: () => ({ showToast: jest.fn() }),
 }));
 jest.mock('~/utils', () => {
@@ -158,30 +159,17 @@ jest.mock('~/utils', () => {
     logger: { log: jest.fn() },
   };
 });
+jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/components/Chat/ChatView', () => ({
   __esModule: true,
-  default: ({
-    historyReady,
-    startFailed,
-    onRetryStart,
-  }: {
-    historyReady: boolean;
-    startFailed: boolean;
-    onRetryStart: () => void;
-  }) => (
+  default: ({ historyReady }: { historyReady: boolean }) => (
     <div data-testid="composer" data-history-ready={historyReady}>
       {mockConversation?.conversationId}
       <input aria-label="Draft" />
       <button type="button" onClick={() => mockSend(mockConversation)}>
         {'Send'}
       </button>
-      {startFailed && (
-        <p role="alert">
-          <button type="button" onClick={onRetryStart}>
-            {'com_ui_retry'}
-          </button>
-        </p>
-      )}
     </div>
   ),
 }));
@@ -483,7 +471,21 @@ it('allows retry after a failed history load without replacing the departing dra
   await screen.findByRole('alert');
   expect(mockConversation?.conversationId).toBe('chat-a');
   expect(screen.getByTestId('composer')).not.toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+  let finish: (value: Partial<TConversation>) => void = () => {};
+  mockFetchConversation.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+  retry.focus();
+  fireEvent.click(retry);
+  /** The same button reports the progress, so a keyboard reader is not dropped. */
+  await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'true'));
+  expect(retry).toHaveFocus();
+  expect(screen.getByRole('status')).toHaveTextContent('com_agents_error_retrying');
+  await act(async () => finish({ conversationId: 'chat-b' }));
   await waitFor(() => expect(screen.getByTestId('composer')).toBeVisible());
   expect(mockConversation?.conversationId).toBe('chat-b');
   expect(consoleError).toHaveBeenCalledWith(new Error('offline'));
@@ -601,6 +603,7 @@ it.each([
     setup([path], 0, false);
 
     await screen.findByRole('alert');
+    expect(screen.getByTestId('composer')).not.toBeVisible();
     expect(mockGetRole).toHaveBeenCalledTimes(1);
     expect(mockNewConversation).not.toHaveBeenCalled();
 

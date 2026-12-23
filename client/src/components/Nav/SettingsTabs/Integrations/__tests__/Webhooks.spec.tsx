@@ -270,6 +270,7 @@ describe('Webhooks', () => {
     fireEvent.change(await screen.findByLabelText('com_ui_name'), { target: { value: 'CI' } });
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_add' }));
     expect(await screen.findByDisplayValue('whsec_made')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('https://x.test/hook/s2')).toHaveFocus();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await act(async () => {
       jest.advanceTimersByTime(10);

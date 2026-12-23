@@ -1,7 +1,7 @@
 import { useState, useRef, useMemo, useEffect, useContext, useCallback } from 'react';
 import { cn, useLocalize } from '@librechat/client';
-import { Tools, Constants, ContentTypes } from 'librechat-data-provider';
 import { ListChecks, MessageCircleQuestion, TriangleAlert, Users } from 'lucide-react';
+import { Tools, Constants, ContentTypes, resolveDisplayToolCall } from 'librechat-data-provider';
 import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import type { ToolMeta } from '../../core/parts/outcome';
@@ -185,6 +185,7 @@ export default function ToolCallGroup({
     let taskCheckCount = 0;
     let failedCount = 0;
     let cancelledCount = 0;
+    let unreportedCount = 0;
     let preparingCount = 0;
     let executingCount = 0;
 
@@ -213,10 +214,13 @@ export default function ToolCallGroup({
       if (tool.cancelled) {
         cancelledCount++;
       }
+      if (tool.unreported) {
+        unreportedCount++;
+      }
       if (!tool.name) {
         continue;
       }
-      const label = getToolDisplayLabel(tool.name, localize, mcpServerNames);
+      const label = tool.label ?? getToolDisplayLabel(tool.name, localize, mcpServerNames);
       toolLabels.add(label);
     }
 
@@ -234,6 +238,7 @@ export default function ToolCallGroup({
       taskCheckCount,
       failedCount,
       cancelledCount,
+      unreportedCount,
       preparingCount,
       executingCount,
       toolNameSummary,
@@ -291,9 +296,9 @@ export default function ToolCallGroup({
           return true;
         }
         const toolCall = part[ContentTypes.TOOL_CALL] as
-          | { name?: string; id?: string; output?: string | null }
+          | { name?: string; id?: string; args?: unknown; output?: string | null }
           | undefined;
-        if (toolCall?.name !== ASK_USER_QUESTION) {
+        if (toolCall == null || resolveDisplayToolCall(toolCall).name !== ASK_USER_QUESTION) {
           return true;
         }
         return (
@@ -321,7 +326,8 @@ export default function ToolCallGroup({
     toolMetadata[0]?.name != null &&
     parseToolName(toolMetadata[0].name, mcpServerNames).friendlyKey === 'com_ui_tool_name_code';
   const singleToolLabel = useMemo(() => {
-    const raw = getToolDisplayLabel(toolMetadata[0]?.name ?? '', localize, mcpServerNames);
+    const [tool] = toolMetadata;
+    const raw = tool?.label ?? getToolDisplayLabel(tool?.name ?? '', localize, mcpServerNames);
     return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : '';
   }, [toolMetadata, localize, mcpServerNames]);
 
@@ -573,9 +579,13 @@ export default function ToolCallGroup({
       }
       return singleToolLabel || localize('com_ui_used_one_tool');
     }
-    return localize(groupDone ? 'com_ui_ran_n_actions' : 'com_ui_running_n_actions', {
-      0: String(count),
-    });
+    if (!groupDone) {
+      return localize('com_ui_running_n_actions', { 0: String(count) });
+    }
+    return localize(
+      activitySummary.unreportedCount > 0 ? 'com_ui_n_actions' : 'com_ui_ran_n_actions',
+      { 0: String(count) },
+    );
   };
   /** The generated line wins over the generic category verb — but only once
    *  it exists. An unfilled label part leaves the block rendering exactly as
@@ -609,6 +619,16 @@ export default function ToolCallGroup({
           ? 'com_ui_one_action_cancelled'
           : 'com_ui_n_actions_cancelled',
         { 0: String(activitySummary.cancelledCount) },
+      ),
+    );
+  }
+  if (groupDone && count > 1 && activitySummary.unreportedCount > 0) {
+    groupDetailParts.push(
+      localize(
+        activitySummary.unreportedCount === 1
+          ? 'com_ui_one_action_unreported'
+          : 'com_ui_n_actions_unreported',
+        { 0: String(activitySummary.unreportedCount) },
       ),
     );
   }

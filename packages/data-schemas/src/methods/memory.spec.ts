@@ -110,6 +110,37 @@ describe('memory partitions', () => {
     expect(missingDelete.ok).toBe(false);
   });
 
+  it.each(['key', 'id'])('removes every stored copy of a memory deleted by %s', async (by) => {
+    const copy = { userId, key: 'context', value: 'personal', tokenCount: 1 };
+    const [stored] = await MemoryEntry.create([
+      copy,
+      copy,
+      { ...copy, key: 'other' },
+      { ...copy, value: 'agent a', agentId },
+    ]);
+
+    const result =
+      by === 'key'
+        ? await methods.deleteMemory({ userId, key: 'context' })
+        : await methods.deleteMemoryById({ userId, id: stored._id.toString() });
+
+    expect(result.ok).toBe(true);
+    expect((await methods.getUserMemories({ userId })).map(({ key }) => key)).toEqual(['other']);
+    expect(await methods.getUserMemories({ userId, agentId })).toHaveLength(1);
+  });
+
+  it('keeps a newer entry of the same key when the id is outdated', async () => {
+    await methods.setMemory({ userId, key: 'context', value: 'old', tokenCount: 1 });
+    const [old] = await methods.getUserMemories({ userId });
+    await methods.deleteMemory({ userId, key: 'context' });
+    await methods.setMemory({ userId, key: 'context', value: 'new', tokenCount: 1 });
+
+    const result = await methods.deleteMemoryById({ userId, id: old._id.toString() });
+
+    expect(result.ok).toBe(false);
+    expect((await methods.getUserMemories({ userId })).map(({ value }) => value)).toEqual(['new']);
+  });
+
   it('updates by opaque id only for the owning user and selected partition', async () => {
     await methods.setMemory({
       userId,

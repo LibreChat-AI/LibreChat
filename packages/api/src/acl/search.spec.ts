@@ -403,6 +403,24 @@ describe('createPrincipalSearch', () => {
     });
   });
 
+  it('lists groups with one address separately unless they share a directory id', async () => {
+    const shared = { type: GROUP, name: 'Design', email: 'design@example.test' } as const;
+    const stored = principal({ ...shared, idOnTheSource: 'stored-1' });
+    const linked = principal({ ...shared, source: 'entra', idOnTheSource: 'directory-1' });
+    const other = principal({ ...shared, source: 'entra', idOnTheSource: 'directory-2' });
+    const test = setupSearch({
+      types: [GROUP],
+      entraEnabled: true,
+      localResults: [stored, linked],
+      entraResults: [principal({ ...linked }), other],
+    });
+    await test.run();
+
+    expect(test.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ results: [stored, linked, other], count: 3 }),
+    );
+  });
+
   it('falls back to local results when Entra ID search fails', async () => {
     const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
     const local = principal({ name: 'Alice' });

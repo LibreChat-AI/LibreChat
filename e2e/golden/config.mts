@@ -1,9 +1,12 @@
+import path from 'node:path';
 import type { Setup } from './server.mts';
 
 /** The model endpoint; its provider is scripted (`provider.mts`). */
 export const PROVIDER = 'Golden';
 /** The same provider behind Anthropic's protocol. */
 export const NATIVE = 'Golden Messages';
+/** The same provider again, which wants the reasoning of earlier tool calls back. */
+export const THINKING = 'Golden Thinking';
 
 /** A word that the content filter keeps from the model, where a setup has one. */
 export const BLOCKED = 'BLOCKED';
@@ -20,6 +23,7 @@ export const MODELS = {
   native: 'golden-native',
   /** What an agent on the native protocol is changed to. */
   successor: 'golden-native-successor',
+  thinker: 'golden-thinker',
 } as const;
 
 /**
@@ -36,7 +40,19 @@ export const COUNTED = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, audited, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
+  {
+    approvalSeconds,
+    audited,
+    limited,
+    filtered,
+    delegated,
+    exhibits,
+    shown,
+    counted,
+    code,
+    hook,
+    stable,
+  }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -128,13 +144,27 @@ export function createConfig(
           ...(code ? ['execute_code'] : []),
         ],
         fileSharing: { enabled: true },
+        ...(stable && { promptCache: { stableContext: true } }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: {
           background: { enabled: true },
           ...(delegated && { integrations: { mode: 'delegated' } }),
         },
         /* With approvals on, the results of a batch are passed on together. */
-        toolApproval: { enabled: !exhibits, mode: 'bypass', ask: ['mcp:plain:guarded'] },
+        toolApproval: {
+          enabled: !exhibits,
+          mode: 'bypass',
+          ask: ['mcp:plain:guarded'],
+          ...(hook && {
+            hooks: [
+              {
+                module: path.join(import.meta.dirname, 'hook.cjs'),
+                matcher: '^echo_mcp_plain$',
+                options: { file: hook },
+              },
+            ],
+          }),
+        },
       },
       custom: [
         {
@@ -153,6 +183,15 @@ export function createConfig(
           models: { default: [MODELS.native, MODELS.successor], fetch: false },
           titleConvo: false,
           modelDisplayLabel: NATIVE,
+        },
+        {
+          name: THINKING,
+          apiKey: 'golden-provider-key',
+          baseURL: urls.provider,
+          models: { default: [MODELS.thinker], fetch: false },
+          titleConvo: false,
+          modelDisplayLabel: THINKING,
+          customParams: { includeReasoningHistory: true },
         },
       ],
     },

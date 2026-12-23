@@ -13,7 +13,8 @@ export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
 export { isArtifactCursor } from './methods/exhibit/read';
-export { ARTIFACT_TITLE_MAX_LENGTH } from './schema/exhibit';
+export { isSafeArtifactPath } from './methods/exhibit/manifest';
+export { ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_BUNDLE_ENTRY } from './schema/exhibit';
 export {
   createSearchSourceStorage,
   createSearchOwnerReader,
@@ -125,6 +126,7 @@ export type {
   ConnectionView,
   TokenDraft,
   HeldToken,
+  StoredToken,
   LinkedIntegration,
 } from './methods/connection';
 export { createIntegrationAccounts } from './methods/integrationAccount';
@@ -255,6 +257,8 @@ export {
   MAX_LISTING_JOB_ATTEMPTS,
   COUNTED_INSTALL_STATES,
   parseAvailableProjectFilesCursor,
+  parseProjectChatCursor,
+  projectChatRoot,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
   createMCPAuthorityBootRevision,
@@ -269,6 +273,7 @@ export {
   MAX_EXCLUDED_FILES,
   MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS,
   MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH,
+  MAX_A2A_ID_LENGTH,
   MAX_AGENT_EVENT_ACTOR_SKILLS,
   MAX_AGENT_EVENT_ACTOR_SUMMARY_LENGTH,
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
@@ -395,6 +400,14 @@ export type { SlackWorkspaceIdentityMigrationResult } from './migrations/slackWo
 export { SLACK_WORKSPACE_IDENTITY_INDEX } from './models/channelIdentity';
 
 export { repairAuthorizationDuplicates } from './migrations/authorization';
+export { CodeUploadRecoveryError, recoverStuckCodeUploads } from './migrations/codeUploads';
+export type {
+  CodeUploadClassification,
+  CodeUploadRecoveryOptions,
+  CodeUploadRecoveryResult,
+  CodeUploadRecoveryTenantSummary,
+  StuckCodeUploadRecord,
+} from './migrations/codeUploads';
 
 export type {
   ConversationMetadata,

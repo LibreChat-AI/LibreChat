@@ -1041,3 +1041,42 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
     expect(cleanupUncommitted).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Slack provenance on advance', () => {
+  it.each([
+    ['completed', 'Here you go', true],
+    ['cancelled', 'Partial answer', true],
+    ['cancelled', '', false],
+  ] as const)('a %s first reply with text %p stamps the mark: %p', async (status, text, marked) => {
+    const run = failedRun({ state: 'executing', snapshot: undefined, leaseOwner: 'worker-1' });
+    const marks: string[] = [];
+    const storage = {
+      read: jest.fn(async () => run),
+      prepareExecution: jest.fn(async () => run),
+      saveSnapshot: jest.fn(async (_tenant, _fence, snapshot) => ({ ...run, snapshot })),
+    } as unknown as ChannelRunStorage;
+    const handlers = createChannelRunHandlers({
+      storage,
+      guard: (handler) => (req, res, next) => {
+        Promise.resolve(
+          handler(req, res, channel, channelConfigSchema.parse({ enabled: true })),
+        ).catch(next);
+      },
+      resolvePrincipal: async () => principal,
+      advance: async () => ({ snapshot: { status, text, elapsedMs: 5 } }),
+      retireForAuthorityLoss: jest.fn(),
+      stampProvenance: async (stamped) => {
+        marks.push(stamped.runId);
+      },
+      now: () => 5000,
+    });
+    const app = express();
+    app.use(express.json());
+    app.post('/runs/:runId/advance', handlers.advance);
+    await request(app)
+      .post(`/runs/${run.runId}/advance`)
+      .send({ fence: { runId: run.runId, owner: 'worker-1', epoch: 1 } })
+      .expect(200);
+    expect(marks).toEqual(marked ? [run.runId] : []);
+  });
+});

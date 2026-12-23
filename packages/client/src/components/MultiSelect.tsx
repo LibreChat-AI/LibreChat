@@ -156,7 +156,7 @@ export default function MultiSelect<T extends string>({
           data-state={isPopoverOpen ? 'open' : 'closed'}
           className={cn(
             'flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm',
-            'bg-surface-tertiary text-text-primary hover:bg-surface-hover shadow-xs hover:cursor-pointer',
+            'bg-surface-tertiary text-text-primary hover:bg-surface-hover popup-open:bg-surface-hover shadow-xs hover:cursor-pointer',
             'disabled:hover:bg-surface-tertiary disabled:cursor-not-allowed disabled:opacity-60',
             disabledFillClasses,
             'focus-visible:ring-focus-control outline-hidden focus-visible:ring-2 focus-visible:outline-hidden',

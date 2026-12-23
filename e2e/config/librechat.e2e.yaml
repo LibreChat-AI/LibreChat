@@ -63,6 +63,8 @@ rateLimits:
 # `localhost` to this machine. exhibit.spec.ts opens one in a chat.
 exhibits:
   enabled: true
+  react:
+    enabled: true
   publicLinks:
     enabled: true
   origin:
@@ -80,6 +82,8 @@ mcpSettings:
     # __E2E_MCP_APPS_ALLOWED_DOMAIN__
     # __E2E_DYNAMIC_MCP_ALLOWED_DOMAIN__
   allowedAddresses:
+    # The fixture has deployment permission to use loopback, but still needs an allowed domain.
+    - 127.0.0.1:8765
     - 127.0.0.1:8767
     # __E2E_MCP_ALLOWED_ADDRESSES__
 
@@ -87,6 +91,10 @@ actions:
   allowedDomains:
     - example.com
     - example.org
+  # Saving an Action looks up its host; exempt hosts keep the suite independent of DNS.
+  allowedAddresses:
+    - example.com:443
+    - example.org:443
 
 mcpServers:
   e2e-memory:
@@ -247,6 +255,28 @@ endpoints:
           secret: e2e-remote-sdk-fixture-secret-not-a-production-key
           recovery: {}
         roles: [ADMIN, USER]
+      # Started by e2e/specs/mock/scenarios/a2a-agent.spec.ts
+      a2a-example:
+        label: Travel desk
+        a2a:
+          card: http://127.0.0.1:8815/card.json
+          allowedAddresses: ['127.0.0.1:8815']
+          sendFiles: true
+        roles: [ADMIN, USER]
+      # Nothing answers there.
+      a2a-offline:
+        label: Night desk
+        a2a:
+          card: http://127.0.0.1:8816/card.json
+          allowedAddresses: ['127.0.0.1:8816']
+        roles: [ADMIN, USER]
+      # For a role that no user of the suite has.
+      a2a-staff:
+        label: Staff desk
+        a2a:
+          card: http://127.0.0.1:8815/card.json
+          allowedAddresses: ['127.0.0.1:8815']
+        roles: [STAFF]
       e2e-sdk:
         module: ./e2e/setup/sdk-runtime.cjs
         roles: [ADMIN]

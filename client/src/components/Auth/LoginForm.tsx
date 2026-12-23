@@ -1,22 +1,14 @@
 import React, { useState, useContext } from 'react';
 import { useForm } from 'react-hook-form';
 import { Turnstile } from '@marsidev/react-turnstile';
-import {
-  ThemeContext,
-  FieldMessage,
-  SecretInput,
-  Spinner,
-  Button,
-  Input,
-  isDark,
-  floatingLabel,
-} from '@librechat/client';
+import { ThemeContext, FieldMessage, Spinner, Button, isDark } from '@librechat/client';
 import type { TLoginUser, TStartupConfig } from 'librechat-data-provider';
 import type { TAuthContext } from '~/common';
 import { AUTH_EMAIL_MAX_LENGTH, getLoginError, validateEmail } from '~/utils';
 import { useGetStartupConfig } from '~/data-provider';
 import { withBasePath } from '~/utils/redirect';
 import { useLocalize } from '~/hooks';
+import AuthField from './AuthField';
 
 type TLoginFormProps = {
   onSubmit: (data: TLoginUser) => void | Promise<void>;
@@ -70,60 +62,50 @@ const LoginForm: React.FC<TLoginFormProps> = ({ onSubmit, startupConfig, error }
       onSubmit={handleSubmit((data) => onSubmit(data))}
     >
       <div>
-        <div className="relative">
-          <Input
-            colorTransition
-            type="text"
-            id="email"
-            autoComplete={emailAutoComplete}
-            aria-label={localize('com_auth_email')}
-            {...register('email', {
-              required: localize('com_auth_email_required'),
-              maxLength: {
-                value: AUTH_EMAIL_MAX_LENGTH,
-                message: localize('com_auth_email_max_length_limit', {
-                  0: AUTH_EMAIL_MAX_LENGTH,
-                }),
-              },
-              validate: useUsernameLogin
-                ? undefined
-                : (value) => validateEmail(value, localize('com_auth_email_pattern')),
-            })}
-            aria-invalid={!!errors.email}
-            aria-describedby={errors.email ? 'email-error' : undefined}
-            variant="floating"
-            placeholder=" "
-          />
-          <label htmlFor="email" className={floatingLabel}>
-            {useUsernameLogin
+        <AuthField
+          type="text"
+          id="email"
+          autoComplete={emailAutoComplete}
+          aria-label={useUsernameLogin ? undefined : localize('com_auth_email')}
+          {...register('email', {
+            required: localize('com_auth_email_required'),
+            maxLength: {
+              value: AUTH_EMAIL_MAX_LENGTH,
+              message: localize('com_auth_email_max_length_limit', {
+                0: AUTH_EMAIL_MAX_LENGTH,
+              }),
+            },
+            validate: useUsernameLogin
+              ? undefined
+              : (value) => validateEmail(value, localize('com_auth_email_pattern')),
+          })}
+          aria-invalid={!!errors.email}
+          aria-describedby={errors.email ? 'email-error' : undefined}
+          label={
+            useUsernameLogin
               ? localize('com_auth_username').replace(/ \(.*$/, '')
-              : localize('com_auth_email_address')}
-          </label>
-        </div>
+              : localize('com_auth_email_address')
+          }
+        />
         {renderError('email')}
       </div>
       <div>
-        <div className="relative">
-          <SecretInput
-            colorTransition
-            id="password"
-            autoComplete="current-password"
-            aria-label={localize('com_auth_password')}
-            {...register('password', {
-              required: localize('com_auth_password_required'),
-              minLength: {
-                value: startupConfig?.minPasswordLength || 8,
-                message: localize('com_auth_password_min_length'),
-              },
-              maxLength: { value: 128, message: localize('com_auth_password_max_length') },
-            })}
-            aria-invalid={!!errors.password || rejected}
-            aria-describedby={errors.password ? 'password-error' : undefined}
-            variant="floating"
-            placeholder=" "
-            label={localize('com_auth_password')}
-          />
-        </div>
+        <AuthField
+          type="password"
+          id="password"
+          autoComplete="current-password"
+          {...register('password', {
+            required: localize('com_auth_password_required'),
+            minLength: {
+              value: startupConfig?.minPasswordLength || 8,
+              message: localize('com_auth_password_min_length'),
+            },
+            maxLength: { value: 128, message: localize('com_auth_password_max_length') },
+          })}
+          aria-invalid={!!errors.password || rejected}
+          aria-describedby={errors.password ? 'password-error' : undefined}
+          label={localize('com_auth_password')}
+        />
         {renderError('password')}
       </div>
       {startupConfig.passwordResetEnabled && (
@@ -161,7 +143,11 @@ const LoginForm: React.FC<TLoginFormProps> = ({ onSubmit, startupConfig, error }
           size="auth"
           className="w-full"
         >
-          {isSubmitting ? <Spinner /> : localize('com_auth_continue')}
+          {isSubmitting ? (
+            <Spinner aria-label={localize('com_ui_submitting')} />
+          ) : (
+            localize('com_auth_continue')
+          )}
         </Button>
       </div>
     </form>

@@ -1575,7 +1575,7 @@ it('uses production validation for a real retained question and rejects changed 
       storage,
       jobs: manager,
       authorize: async () => config,
-      isExhausted: async () => false,
+      hold: async () => ({ ok: true, release: async () => undefined }),
       validate: validation.validateDecision,
       enqueue: async (record) => {
         enqueued.push(record.resume!.intentId);

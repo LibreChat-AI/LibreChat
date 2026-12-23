@@ -33,6 +33,7 @@ import type { SteerRequestUser } from './steering/refs';
 import { buildOwnerFilter, collectFileIds, toSteerFileRef } from './steering/refs';
 import { createQueuedTurnDeliveryReservation } from './queuedTurns';
 import { sanitizeFileForTransmit } from '../utils/message';
+import { sealQueuedSession } from './queuedSession';
 import { getReferencedQuotes } from '~/utils';
 
 const MAX_QUEUED_TURN_LENGTH = MAX_AGENT_QUEUED_TURN_TEXT_LENGTH;
@@ -53,6 +54,8 @@ interface QueuedTurnHttpMethods extends AgentQueuedTurnMethods {
 export interface AgentQueuedTurnHttpDeps {
   /** Internal-only exact target captured by the session approval. */
   sessionTarget?: Parameters<AgentQueuedTurnMethods['enqueueAgentQueuedTurn']>[0]['sessionTarget'];
+  getKey?: () => string | undefined;
+  sealSession?: (conversationId: string, clientRequestId: string) => string | undefined;
   protocolVersion?: 2;
   methods: QueuedTurnHttpMethods;
   lifecycle: Pick<AgentQueuedTurnLifecycle, 'schedule' | 'cancel'>;
@@ -433,6 +436,7 @@ export async function handleAgentQueuedTurnEnqueue(
     };
     const queued = await deps.methods.enqueueAgentQueuedTurn({
       ...enqueueInput,
+      openidSession: deps.sealSession?.(input.conversationId, input.clientRequestId),
       ...((input.codeApprovalMode != null ||
         ephemeralRun != null ||
         deps.sessionTarget != null) && {
@@ -561,8 +565,11 @@ export function createAgentQueuedTurnEnqueueHandlers(
     (protocolVersion?: 2): RequestHandler =>
     async (req, res) => {
       try {
+        const deps = getDependencies(req);
         const result = await handleAgentQueuedTurnEnqueue(req.user ?? {}, req.body ?? {}, {
-          ...getDependencies(req),
+          ...deps,
+          sealSession: (conversationId, clientRequestId) =>
+            sealQueuedSession(req, deps.getKey?.(), conversationId, clientRequestId),
           protocolVersion,
         });
         res.status(result.status).json(result.body);

@@ -10,6 +10,7 @@ const Image = ({
   source = FileSources.local,
   removeLabel,
   removeDisabled,
+  alt,
 }: {
   imageBase64?: string;
   url?: string;
@@ -18,6 +19,8 @@ const Image = ({
   source?: FileSources;
   removeLabel?: string;
   removeDisabled?: boolean;
+  /** The file's name, so one thumbnail can be told from the next. */
+  alt?: string;
 }): React.JSX.Element => {
   return (
     <div className="group text-text-secondary relative inline-block text-sm">
@@ -25,7 +28,13 @@ const Image = ({
           descender space added ~5px under every thumbnail, which is what left
           them sitting higher than the file cards beside them. */}
       <div className="border-border-medium relative flex overflow-hidden rounded-2xl border">
-        <ImagePreview source={source} imageBase64={imageBase64} url={url} progress={progress} />
+        <ImagePreview
+          alt={alt}
+          source={source}
+          imageBase64={imageBase64}
+          url={url}
+          progress={progress}
+        />
       </div>
       <RemoveFile onRemove={onDelete} label={removeLabel} disabled={removeDisabled} />
     </div>

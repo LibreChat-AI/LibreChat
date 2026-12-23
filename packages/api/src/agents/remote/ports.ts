@@ -6,6 +6,13 @@ import type {
 import type { Agent, ResourceType, TAttachment, TFile } from 'librechat-data-provider';
 import type { AppConfig, UserMethods } from '@librechat/data-schemas';
 import type {
+  RemoteRunAgents,
+  RemoteHandoffDeps,
+  RemoteHandoffParams,
+  RemoteSubagentsDeps,
+  RemoteSubagentsParams,
+} from './discovery';
+import type {
   ResponseStageInput,
   loadForegroundResponseHistory,
   ResponsePersistenceDependencies,
@@ -29,7 +36,7 @@ import type {
   createResponseExecutionRuntime,
 } from '../responses/runtime';
 import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/provision/callback';
-import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
+import type { DiscoverConnectedAgentsDeps, DiscoverConnectedAgentsResult } from '../discovery';
 import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
 import type { ChatRunFileBindings, createChatRunFileBindings } from '../files/binding';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
@@ -45,7 +52,6 @@ import type { ResponseStreamFailure } from '../responses/service';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
-import type { DiscoverConnectedAgentsDeps } from '../discovery';
 import type { ChatCompletionResponse } from '../openai/types';
 import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
@@ -53,6 +59,7 @@ import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { buildInlineMemoryContext } from '../memory';
+import type { PreparedTools, ToolBatch } from '../batch';
 import type { AgentExecutionContext } from '../runtime';
 import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
@@ -93,34 +100,13 @@ export interface RemoteToolDefinitionsParams
   jobCreatedAt?: number;
 }
 
-/** What an agent's preparation found out about its tools, needed again to run one of them. */
-type PreparedTools = Pick<
-  InitializedAgent,
-  | 'toolRegistry'
-  | 'tool_resources'
-  | 'actionsEnabled'
-  | 'userMCPAuthMap'
-  | 'intentToolNames'
-  | 'mcpAvailableTools'
-  | 'backgroundToolNames'
-  | 'requestScopedConnections'
-  | 'accessibleMcpServerNames'
->;
-
 /** What a run asks the host's tool loader for when the model calls tools. */
-export interface RemoteToolExecutionParams extends PreparedTools {
+export interface RemoteToolExecutionParams extends ToolBatch<RemoteToolContext> {
   agent: Agent;
   agentResourceType: ResourceType.REMOTE_AGENT;
-  toolNames: string[];
   unattended: boolean;
   conversationId: string;
   requestBody: AgentExecutionContext['requestBody'];
-  callerCapabilityProjection?: Parameters<ToolExecuteOptions['loadTools']>[3];
-  provisionContext?: RemoteToolContext;
-  provisionContexts?: ReadonlyMap<string, RemoteToolContext>;
-  /** The code session of an agent that works on shared files, in place of its usual one. */
-  runFileCodeExecutionContext?: ReturnType<RemoteRunFiles['getCodeExecutionContext']>;
-  signal?: AbortSignal;
   streamId?: string | null;
   jobCreatedAt?: number;
 }
@@ -136,7 +122,10 @@ export interface RemoteToolEndOptions {
 /** What a run's conversation turned out to be, for every later step and for the helpers that
  *  read it from the request. A field that is given is recorded, even as `undefined`. */
 export type RemoteTurnFacts = Partial<
-  Pick<AgentExecutionContext, 'turnStartedAt' | 'resolvedConversation' | 'chatProjectContext'>
+  Pick<
+    AgentExecutionContext,
+    'turnStartedAt' | 'conversationCreatedAt' | 'resolvedConversation' | 'chatProjectContext'
+  >
 >;
 
 type SkillMethods = Required<
@@ -219,9 +208,8 @@ export interface RemoteRunDb
  * found. The plain database lookup is left out on purpose, so that no step of a run can use it.
  */
 export interface RemoteAgentDeps
-  extends Required<
-      Pick<DiscoverConnectedAgentsDeps, 'getAgent' | 'getVersionedAgent' | 'getAppConfig'>
-    >,
+  extends Pick<DiscoverConnectedAgentsDeps, 'getAgent'>,
+    Pick<RemoteSubagentsDeps<RemoteToolContext>, 'getVersionedAgent' | 'getAppConfig'>,
     Pick<SkillAccessDeps<SkillId>, 'findAccessibleResources' | 'withDeploymentSkillIds'>,
     Pick<FileInputHost, 'getStrategyFunctions'>,
     GetRemoteAgentPermissionsDeps {
@@ -282,6 +270,7 @@ export interface RemoteAgentServices
   openRecord(run: Parameters<KeyRunRecorder['open']>[1]): ReturnType<KeyRunRecorder['open']>;
   readonly balance: {
     admit(params: AgentRunAdmission): Promise<BalanceReservation | undefined>;
+    takeDecision(): Promise<BalanceReservation | undefined>;
   };
 
   prepareGrant(params: Pick<KeyInput, 'executionContext' | 'signal'>): Promise<void>;
@@ -298,7 +287,7 @@ export interface RemoteAgentServices
       'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
-  getEndpointModels: RemoteDiscoveryParams['getEndpointModels'];
+  getEndpointModels: RemoteHandoffParams['getEndpointModels'];
   getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
 
   loadToolDefinitions(
@@ -308,9 +297,13 @@ export interface RemoteAgentServices
   enrichTools(params: { result: LoadedTools; ctx: object }): LoadedTools;
   provisionFiles(params: GeneratedFileQueueDeps): NonNullable<ToolExecuteOptions['provisionFiles']>;
 
-  discover<TContext>(
-    params: WithoutHttp<RemoteDiscoveryParams>,
-    deps: RemoteDiscoveryDeps<TContext>,
+  discoverConnectedAgents(
+    params: WithoutHttp<RemoteHandoffParams>,
+    deps: RemoteHandoffDeps,
+  ): Promise<DiscoverConnectedAgentsResult>;
+  resolveSubagents<TContext>(
+    params: WithoutHttp<RemoteSubagentsParams<TContext>>,
+    deps: RemoteSubagentsDeps<TContext>,
   ): Promise<RemoteRunAgents<TContext>>;
   buildScopedContext(
     params: WithoutHttp<Parameters<typeof buildAgentScopedContext>[0]>,

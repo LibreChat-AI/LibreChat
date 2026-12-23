@@ -4,6 +4,7 @@ const { Strategy: PassportLocalStrategy } = require('passport-local');
 const {
   isEnabled,
   comparePassword,
+  hasLocalPassword,
   grandfatherLegacyEmailVerification,
   compareSecret,
 } = require('@librechat/api');
@@ -32,8 +33,8 @@ async function passportLogin(req, email, password, done) {
       return done(null, false, { message: 'Email does not exist.' });
     }
 
-    if (!user.password) {
-      logError('Passport Local Strategy - User has no password', { email });
+    if (!hasLocalPassword(user)) {
+      logError('Passport Local Strategy - User has no local password', { email });
       logger.error(`[Login] [Login failed] [Username: ${email}] [Request-IP: ${req.ip}]`);
       return done(null, false, { message: 'Email does not exist.' });
     }

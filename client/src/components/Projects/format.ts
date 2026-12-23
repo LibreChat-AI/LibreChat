@@ -1,6 +1,13 @@
 import { isSameDay, startOfDay, subDays } from 'date-fns';
 import type { TChatProject, TConversation } from 'librechat-data-provider';
+import type { LocalizeFunction } from '~/common';
 import { getResponseStatus } from '~/utils/errors';
+
+/** Who shares a project with the person, or only that it is shared while the name is not known. */
+export const formatSharedBy = (localize: LocalizeFunction, owner?: string): string =>
+  owner
+    ? localize('com_ui_project_shared_by', { name: owner })
+    : localize('com_ui_project_shared_with_you');
 
 export type ResolvedTimestamp = {
   raw: string;

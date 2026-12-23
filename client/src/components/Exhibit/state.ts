@@ -106,8 +106,7 @@ export const followExhibitAtom = atom(
       set(draftArgsAtom, args);
       return;
     }
-    const hasPreview = kind !== undefined && kind !== 'react';
-    if (!mayOpen || !hasPreview || !mayOpenByItself(get)) {
+    if (!mayOpen || kind === undefined || !mayOpenByItself(get)) {
       return;
     }
     set(openedByRun, get(activeRunFamily(0)));

@@ -9,13 +9,7 @@ import {
   useGetStartupConfig,
   useMCPToolsQuery,
 } from '~/data-provider';
-import {
-  useMCPServerManager,
-  useGetAgentsConfig,
-  activateCatalog,
-  useCatalogReady,
-  useLocalize,
-} from '~/hooks';
+import { useMCPServerManager, useGetAgentsConfig, activateCatalog, useCatalogReady } from '~/hooks';
 import { isMCPServerReadyForAgent } from '~/components/MCP/mcpServerUtils';
 import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -44,7 +38,6 @@ export function AgentPanelProvider({
   observeToolAuthorization?: boolean;
   initialAgentId?: string;
 }) {
-  const localize = useLocalize();
   const location = useLocation();
   const revealChat = useRevealChat();
   /** The panel stays mounted while the sidebar is hidden (collapsed, mobile
@@ -120,8 +113,7 @@ export function AgentPanelProvider({
         const serverConfig = availableMCPServersMap?.[serverName];
         const serverStatus = connectionStatus?.[serverName];
         const displayName = serverConfig?.title || serverName;
-        const displayDescription =
-          serverConfig?.description || `${localize('com_ui_tool_collection_prefix')} ${serverName}`;
+        const displayDescription = serverConfig?.description?.trim() ?? '';
 
         const metadata = {
           name: displayName,
@@ -172,9 +164,7 @@ export function AgentPanelProvider({
       const serverConfig = availableMCPServersMap?.[mcpServerName];
       const serverStatus = connectionStatus?.[mcpServerName];
       const displayName = serverConfig?.title || mcpServerName;
-      const displayDescription =
-        serverConfig?.description ||
-        `${localize('com_ui_tool_collection_prefix')} ${mcpServerName}`;
+      const displayDescription = serverConfig?.description?.trim() ?? '';
 
       const metadata = {
         icon: serverConfig?.iconPath || '',
@@ -204,14 +194,7 @@ export function AgentPanelProvider({
     }
 
     return serversMap;
-  }, [
-    mcpData,
-    localize,
-    mcpServerNames,
-    connectionStatus,
-    connectionViews,
-    availableMCPServersMap,
-  ]);
+  }, [mcpData, mcpServerNames, connectionStatus, connectionViews, availableMCPServersMap]);
 
   const value: AgentPanelContextType = {
     revealChat,

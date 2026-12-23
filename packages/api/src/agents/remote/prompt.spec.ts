@@ -64,7 +64,6 @@ describe('prepareOpenAIRunPrompt', () => {
         mcpManager: {} as never,
       },
       {
-        buildAgentContextAttachmentsByAgentId: jest.fn().mockReturnValue(new Map()),
         buildAgentScopedContext: jest.fn().mockResolvedValue(new Map()),
         buildInlineMemoryContext: jest.fn().mockResolvedValue(''),
         applyContextToAgent: applyContextToAgent as never,
@@ -124,7 +123,6 @@ describe('prepareOpenAIRunPrompt', () => {
         mcpManager: {} as never,
       },
       {
-        buildAgentContextAttachmentsByAgentId: jest.fn().mockReturnValue(new Map()),
         buildAgentScopedContext: jest.fn().mockResolvedValue(new Map()),
         buildInlineMemoryContext: jest.fn().mockResolvedValue(''),
         applyContextToAgent: jest.fn().mockResolvedValue(undefined) as never,

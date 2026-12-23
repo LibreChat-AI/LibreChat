@@ -13,6 +13,7 @@ import InstallDialog from '../InstallDialog';
 import Marketplace from '../Marketplace';
 import Detail from '../Detail';
 
+let mockModerator = false;
 let mockCanShare = false;
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -21,6 +22,8 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       listListings: jest.fn(),
+      getReviewQueue: jest.fn(),
+      getReportedListings: jest.fn(),
       installListing: jest.fn(),
       getPromotedListings: jest.fn(),
       getListing: jest.fn(),
@@ -42,7 +45,7 @@ jest.mock('~/hooks', () => ({
     getServerStatusIconProps: () => ({ hasCustomUserVars: true }),
   }),
   useDebounce: (value: unknown) => value,
-  useDocumentTitle: jest.fn(),
+  usePageTitle: jest.fn(),
   useHasAccess: () => true,
   useAuthContext: () => ({ user: { id: 'me' } }),
   useResourcePermissions: () => ({ hasPermission: () => mockCanShare }),
@@ -64,7 +67,7 @@ jest.mock('~/components/Sharing', () => ({
 jest.mock('~/data-provider', () => ({
   ...jest.requireActual('~/data-provider'),
   useMCPServersQuery: () => ({}),
-  useGetStartupConfig: () => ({ data: { marketplaceModerator: false } }),
+  useGetStartupConfig: () => ({ data: { marketplaceModerator: mockModerator } }),
 }));
 jest.mock('~/components/Agents/MarketplaceAdminSettings', () => ({
   __esModule: true,
@@ -92,6 +95,8 @@ const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => 
 });
 
 const mockService = dataService as unknown as Record<
+  | 'getReviewQueue'
+  | 'getReportedListings'
   | 'listListings'
   | 'installListing'
   | 'getPromotedListings'
@@ -120,12 +125,28 @@ const wrap = (ui: React.ReactElement) => {
 describe('Marketplace browse', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockModerator = false;
     mockService.getPromotedListings.mockResolvedValue({ items: [] });
     /* The install leaves the skill explicitly off on the server. */
     mockService.getSkillStates.mockResolvedValue({ 'skill-1': false });
     mockService.updateSkillStates.mockResolvedValue({ 'skill-1': true });
     mockService.getStartupConfig.mockResolvedValue({});
     mockService.getAgentCategories.mockResolvedValue([]);
+  });
+
+  it('announces waiting reviews beyond an empty pending page', async () => {
+    mockModerator = true;
+    mockService.listListings.mockResolvedValue({ items: [], nextCursor: null });
+    mockService.getReportedListings.mockResolvedValue({ items: [], nextCursor: null });
+    mockService.getReviewQueue
+      .mockResolvedValueOnce({ items: [], nextCursor: 'next' })
+      .mockResolvedValueOnce({ items: [{ versionId: 'v1' }], nextCursor: null });
+
+    wrap(<Marketplace />);
+    expect(screen.getByRole('link', { name: en.com_marketplace_review })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('link', { name: /Review queue Items awaiting review/ }),
+    ).toBeInTheDocument();
   });
 
   it('asks for one kind when it is chosen and shows what comes back', async () => {

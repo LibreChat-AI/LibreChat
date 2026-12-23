@@ -8,6 +8,7 @@ import type { TurnCaller } from '~/agents/scope';
 import { spreadsheetToText } from './spreadsheet';
 import { assertSafeZipSize } from './zipSafety';
 import { contentToText } from './odt';
+import { pptxToText } from './pptx';
 import { docxToText } from './docx';
 
 type FileParseFn = (file: Express.Multer.File) => Promise<string>;
@@ -77,6 +78,9 @@ function getParserForMimeType(
   if (mimetype === 'application/vnd.oasis.opendocument.text') {
     return odtToText;
   }
+  if (mimetype === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
+    return slidesToText;
+  }
   return undefined;
 }
 
@@ -116,6 +120,13 @@ async function wordDocToText(file: Express.Multer.File): Promise<string> {
 /** Parses OpenDocument Text (.odt), returns text inside, with each table as CSV rows. */
 async function odtToText(file: Express.Multer.File): Promise<string> {
   return contentToText(await extractOdtContentXml(file.path));
+}
+
+/** Parses PowerPoint presentation, returns the text on each slide. */
+async function slidesToText(file: Express.Multer.File): Promise<string> {
+  const buffer = await fs.promises.readFile(file.path);
+  await assertSafeZipSize(buffer, { name: file.originalname ?? 'pptx' });
+  return pptxToText(buffer);
 }
 
 /**

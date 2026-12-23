@@ -13,14 +13,42 @@ jest.mock('@librechat/data-schemas', () => ({
   decryptV2: jest.fn(),
 }));
 
-jest.mock('~/models', () => ({ consumeBackupCode: jest.fn() }));
+jest.mock('~/models', () => ({ consumeBackupCode: jest.fn(), consumeTOTPStep: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
   generateTwoFactorLoginChallengeToken: jest.fn(),
   ...jest.requireActual('../../../packages/api/src/auth/recovery'),
+  ...jest.requireActual('../../../packages/api/src/auth/totp'),
 }));
 
-const { generateTOTP, verifyTOTP, generateTOTPSecret } = require('./twoFactorService');
+const { consumeTOTPStep } = require('~/models');
+const {
+  generateTOTP,
+  verifyTOTP,
+  generateTOTPSecret,
+  verifyOTPOrBackupCode,
+} = require('./twoFactorService');
+
+describe('verifyOTPOrBackupCode', () => {
+  it('refuses a code that was already accepted with the reply a wrong code gets', async () => {
+    let last = 0;
+    consumeTOTPStep.mockImplementation(async (_userId, _secret, step) => {
+      const later = step > last;
+      last = Math.max(last, step);
+      return later;
+    });
+    const user = { _id: 'user-1', totpSecret: generateTOTPSecret() };
+    const token = await generateTOTP(user.totpSecret);
+
+    await expect(verifyTOTP(user.totpSecret, token)).resolves.toBe(true);
+    await expect(verifyOTPOrBackupCode({ user, token })).resolves.toEqual({ verified: true });
+    await expect(verifyOTPOrBackupCode({ user, token })).resolves.toEqual({
+      verified: false,
+      status: 401,
+      message: 'Invalid token or backup code',
+    });
+  });
+});
 
 describe('verifyTOTP', () => {
   it('keeps existing 80-bit TOTP enrollments valid', async () => {

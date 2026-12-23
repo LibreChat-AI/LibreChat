@@ -26,7 +26,7 @@ export interface FormSelection {
   code_files: Array<[string, unknown]>;
 }
 
-const KIND_ORDER: AgentItemKind[] = ['builtin', 'mcp', 'tool', 'skill', 'action'];
+export const KIND_ORDER: AgentItemKind[] = ['builtin', 'mcp', 'tool', 'skill', 'action'];
 const MCP_PREFIX = 'mcp_';
 
 /**

@@ -22,6 +22,7 @@ jest.mock('@librechat/api', () => ({
   generateCheckAccess: () => mockPass,
   createMessageFilterPii: () => mockFollowingMiddleware,
   createOpenIDTokenRefresh: () => mockPass,
+  createQueuedSessionMiddleware: () => mockPass,
 }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),
@@ -33,6 +34,7 @@ jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
 jest.mock('~/server/middleware', () => ({
   moderateText: (...args) => mockPass(...args),
   validateConvoAccess: (...args) => mockPass(...args),
+  validateChatConvoAccess: (...args) => mockPass(...args),
   buildEndpointOption: (...args) => mockPass(...args),
   canAccessAgentFromBody: () => mockPass,
 }));
@@ -48,9 +50,9 @@ jest.mock('~/models', () => ({ getFiles: jest.fn(), getRoleByName: jest.fn() }))
 const mockAdmitResume = jest.fn((_req, _res, next) => next());
 jest.mock('~/server/services/Agents/balance', () => ({
   admitResume:
-    () =>
-    (...args) =>
-      mockAdmitResume(...args),
+    ({ resume }) =>
+    (req, res, next) =>
+      mockAdmitResume(req, res, () => resume(req, res, next)),
 }));
 jest.mock('~/server/controllers/agents/request', () => jest.fn());
 jest.mock(

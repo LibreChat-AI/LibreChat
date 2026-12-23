@@ -112,6 +112,8 @@ describe('resolveEndpointProviderId', () => {
     ['https://team.cognitiveservices.azure.com/openai/v1', ProviderId.azure],
     ['https://generativelanguage.googleapis.com/v1beta', ProviderId.google],
     ['https://aiplatform.googleapis.com/v1', ProviderId.google],
+    ['https://api.scaleway.ai/v1', ProviderId.scaleway],
+    ['https://api.scaleway.ai/12345678-1234-1234-1234-123456789abc/v1', ProviderId.scaleway],
   ])('brands %s from its host alone', (baseURL, expected) => {
     expect(resolveEndpointProviderId({ name: 'Team Gateway', baseURL })).toBe(expected);
   });

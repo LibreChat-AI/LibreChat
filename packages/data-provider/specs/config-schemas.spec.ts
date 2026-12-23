@@ -10,6 +10,7 @@ import {
   isAllDataRetention,
   isForcedTemporaryRetention,
   configSchema,
+  BASE_ONLY_CONFIG_SECTIONS,
   balanceSchema,
   interfaceSchema,
   fileStorageSchema,
@@ -2445,6 +2446,19 @@ describe('resolveLocalizedString', () => {
   });
 });
 
+describe('configSchema envDestinations', () => {
+  const parse = (envDestinations: unknown) =>
+    configSchema.safeParse({ version: '1.3.19', envDestinations }).success;
+
+  it('lists addresses by variable name, and is set by librechat.yaml alone', () => {
+    expect(parse({ GATEWAY_KEY: ['https://gateway.example.com/v1', '${GATEWAY_URL}'] })).toBe(true);
+    expect(parse({ '${GATEWAY_KEY}': ['https://gateway.example.com'] })).toBe(false);
+    expect(parse({ GATEWAY_KEY: [] })).toBe(false);
+    expect(parse({ GATEWAY_KEY: 'https://gateway.example.com' })).toBe(false);
+    expect(BASE_ONLY_CONFIG_SECTIONS).toContain('envDestinations');
+  });
+});
+
 describe('configSchema langfuse', () => {
   it('accepts tenant Langfuse connection config', () => {
     const result = configSchema.safeParse({
@@ -2484,6 +2498,14 @@ describe('configSchema langfuse', () => {
     });
 
     expect(result.success).toBe(true);
+  });
+
+  it('preserves supported trace scopes and rejects unknown values', () => {
+    const config = (scope: string) => ({ version: '1.3.7', langfuse: { trace: { scope } } });
+    for (const scope of ['all', 'agents']) {
+      expect(configSchema.parse(config(scope)).langfuse?.trace?.scope).toBe(scope);
+    }
+    expect(configSchema.safeParse(config('approved')).success).toBe(false);
   });
 
   it('accepts trace identity and metadata allowlists', () => {

@@ -289,6 +289,7 @@ async function commit(
   }
   const saved = await writers.saveConvo(writes.context, writes.conversation, {
     initialAgentId: writes.initialAgentId,
+    ...(writes.createdAtOnInsert && { createdAtOnInsert: writes.createdAtOnInsert }),
     appendMessageIds: refs,
     context: 'Responses API - commit canonical turn',
     responsePublication: parent

@@ -129,9 +129,10 @@ describe('workspace chats page', () => {
     );
   });
 
-  it('starts a chat from a button named New chat', () => {
+  it('starts a chat from a button named New chat and omits New project', () => {
     mount();
     expect(screen.getByRole('button', { name: 'com_ui_new_chat' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
   });
 
   it('fetches the next page from the list and does not offer Load more', () => {

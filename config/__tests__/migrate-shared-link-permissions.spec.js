@@ -64,6 +64,21 @@ describe('migrate-shared-link-permissions', () => {
     return link;
   }
 
+  test('gives a chat shared with a project no grant', async () => {
+    const { _id } = await SharedLink.create({
+      projectId: 'p-1',
+      author: testUserId.toString(),
+      conversationId: 'convo1',
+      shareId: 'never-sent-to-anyone',
+      messages: [],
+    });
+
+    const result = await migrateSharedLinkPermissions({ dryRun: false, batchSize: 100 });
+
+    expect(result.errors).toBe(0);
+    expect(await AclEntry.countDocuments({ resourceId: _id })).toBe(0);
+  });
+
   test('removes isPublic from all links on success', async () => {
     const link1 = await createLegacyLink(true);
     const link2 = await createLegacyLink(true);

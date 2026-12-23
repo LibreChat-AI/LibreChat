@@ -89,6 +89,8 @@ export interface SharedFileMetadataPolicyInput {
   readonly filters?: FiltersConfig;
   readonly messages: readonly SerializedSharedMessage[];
   readonly shareId?: string;
+  /** Where the files are served from, when that is not the link `shareId` names. */
+  readonly root?: string;
   /** Creation/update preflights use `false` because their file objects have
    * not yet been projected onto share-scoped locators; canonical file policy
    * is enforced separately on that exact durable snapshot. */
@@ -101,6 +103,8 @@ export interface ShareContentPreflightInput {
   readonly title?: string;
   readonly messages: readonly ShareContentPreflightMessage[];
   readonly shareId?: string;
+  /** Where the files are served from, when that is not the link `shareId` names. */
+  readonly root?: string;
 }
 
 export interface ShareContentPreflightOptions {
@@ -155,7 +159,7 @@ export function createShareContentPreflight(
   }
 
   const inspectSharedContent = async (
-    { title, messages, shareId }: ShareContentPreflightInput,
+    { title, messages, shareId, root }: ShareContentPreflightInput,
     context?: Parameters<ShareContentPreflight>[1],
   ): Promise<void> => {
     const inspectSharedFileMetadata = options.sharedFileMetadata === true;
@@ -188,6 +192,7 @@ export function createShareContentPreflight(
       filters: filters ?? undefined,
       messages: omitFilesFromMetadata ? messagesWithoutUnsharedFiles : messages,
       shareId,
+      root,
       ...(options.sharedFileMetadataFiles === false && { includeFiles: false }),
     });
   };
@@ -1392,15 +1397,15 @@ function extractNestedSerializedPayloadFragments(
 
 function projectPolicyMetadata(
   files: readonly SerializedSharedFile[],
-  shareId: string | undefined,
+  root: string | undefined,
 ): SerializedSharedFile[] {
   return files.map((file) => {
     const metadata = { ...file };
     const fileId = metadata.file_id;
-    if (typeof fileId !== 'string' || typeof shareId !== 'string') {
+    if (typeof fileId !== 'string' || root == null) {
       return metadata;
     }
-    const sharedFileRoute = `/api/share/${shareId}/files/${encodeURIComponent(fileId)}`;
+    const sharedFileRoute = `${root}/files/${encodeURIComponent(fileId)}`;
     const hasSharedFileRoute = SERIALIZED_LOCATOR_KEYS.some(
       (key) => metadata[key] === sharedFileRoute,
     );
@@ -1582,6 +1587,7 @@ export function assertSharedFileMetadataAllowed({
   filters,
   messages,
   shareId,
+  root = typeof shareId === 'string' ? `/api/share/${shareId}` : undefined,
   includeFiles = true,
 }: SharedFileMetadataPolicyInput): void {
   if (filters == null) {
@@ -1657,6 +1663,6 @@ export function assertSharedFileMetadataAllowed({
       : files;
   assertModelBoundContent({
     filters,
-    files: projectOpaqueLocatorAliases(projectPolicyMetadata(policyFiles, shareId)),
+    files: projectOpaqueLocatorAliases(projectPolicyMetadata(policyFiles, root)),
   });
 }

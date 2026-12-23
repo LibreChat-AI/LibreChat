@@ -236,7 +236,11 @@ function SkillDialogForm({
           aria-label={f.saveLabel}
           aria-keyshortcuts="Control+S Meta+S"
         >
-          {saving ? <Spinner className="size-4" /> : f.saveLabel}
+          {saving ? (
+            <Spinner className="size-4" aria-label={localize('com_ui_saving')} />
+          ) : (
+            f.saveLabel
+          )}
         </Button>
       }
     />
