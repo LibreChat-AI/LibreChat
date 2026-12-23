@@ -1825,7 +1825,10 @@ class AgentClient extends BaseClient {
           modelLabel: this.options.modelLabel,
           resendFiles: this.options.resendFiles,
           imageDetail: this.options.imageDetail,
-          maxContextTokens: this.maxContextTokens,
+          /** The limit the request asked for, never `this.maxContextTokens`: that one is worked
+           *  out for this model, and saved it would hold for every model the chat moves to. */
+          maxContextTokens:
+            this.options.req.body.endpointOption?.model_parameters?.maxContextTokens,
           codeApprovalMode,
           ...persistedCodeEnvironmentDecision,
         },

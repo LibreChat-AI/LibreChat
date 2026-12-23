@@ -110,7 +110,6 @@
         "lastResponseAt": "<time>",
         "lastResponseMessageId": "<id:4>",
         "lastSeenAt": "<time>",
-        "maxContextTokens": 30400,
         "messages": ["<object:1>", "<object:2>"],
         "resendFiles": true,
         "tags": [],
