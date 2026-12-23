@@ -1,8 +1,10 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { Readable } from 'node:stream';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
+import { tool } from '@langchain/core/tools';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { FileContext, FileSources } from 'librechat-data-provider';
 import { createModels, createMethods, runAsSystem } from '@librechat/data-schemas';
@@ -44,6 +46,23 @@ const env = { ...process.env };
 /** The run that was opened last, and the files that its tools save. */
 let runId = '';
 let saveFiles: () => ReturnType<typeof saveFile>[] = () => [];
+/** Whether the model runs one command before it answers. */
+let command = false;
+/** The files each command was given, by name. */
+let commandFiles: string[][] = [];
+
+const bashTool = tool(
+  async (_args, config) => {
+    const { _injected_files: files = [] } = config.toolCall as { _injected_files?: object[] };
+    commandFiles.push(files.map((file) => (file as { name: string }).name));
+    return 'done';
+  },
+  {
+    name: 'bash_tool',
+    description: 'Runs a command',
+    schema: { type: 'object', properties: { command: { type: 'string' } } },
+  },
+);
 const methods = () => createMethods(mongoose);
 
 /** Stores a file as code execution does, and gives back what a run gets for it. */
@@ -107,6 +126,12 @@ beforeAll(async () => {
         );
       chunk({ role: 'assistant', content: 'Hello from ' });
       if (failure === 'cut') return setTimeout(() => res.destroy(), 50);
+      if (command && !messages.some(({ role }: { role: string }) => role === 'tool')) {
+        const call = { name: 'bash_tool', arguments: '{"command":"ls"}' };
+        chunk({ tool_calls: [{ index: 0, id: 'call_bash', type: 'function', function: call }] });
+        chunk({}, 'tool_calls');
+        return res.end('data: [DONE]\n\n');
+      }
       chunk({ content: 'the model.' });
       chunk({}, 'stop', { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 });
       res.end('data: [DONE]\n\n');
@@ -151,7 +176,8 @@ beforeAll(async () => {
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => undefined,
-    loadTools: async () => ({ loadedTools: [] }),
+    loadTools: async () => ({ loadedTools: command ? [bashTool] : [] }),
+    enrichTools: async ({ result }: { result: object }) => result,
     provisionFiles: () => async () => undefined,
     toolEnd: collectFiles,
     streamToolEnd: collectFiles,
@@ -160,8 +186,27 @@ beforeAll(async () => {
     getSkillToolDeps: () => ({
       getSkillByName: db.getSkillByName,
       listSkillFiles: db.listSkillFiles,
+      getStrategyFunctions: () => ({
+        getDownloadStream: async () => Readable.from(Buffer.from('print')),
+      }),
+      batchUploadCodeEnvFiles: async ({
+        id,
+        files,
+      }: {
+        id: string;
+        files: { filename: string }[];
+      }) => ({
+        storage_session_id: `session-${id}`,
+        files: files.map(({ filename }) => ({ fileId: `uploaded-${id}`, filename })),
+      }),
     }),
-    buildAgentToolContext: ({ agent }: { agent: object }) => ({ agent }),
+    buildAgentToolContext: ({
+      agent,
+      config,
+    }: {
+      agent: object;
+      config: { toolDefinitions?: object[] };
+    }) => ({ agent, toolDefinitions: config.toolDefinitions }),
     resolveMemoryAvailability: () => false,
     getLinkedInstructionsResolver: () => async () => undefined,
     findAccessibleResources: async () => visible,
@@ -186,6 +231,8 @@ beforeEach(() => {
   failure = undefined;
   visible = [];
   saveFiles = () => [];
+  command = false;
+  commandFiles = [];
   GenerationJobManager.configure({
     jobStore: new InMemoryJobStore(),
     eventTransport: new InMemoryEventTransport(),
@@ -627,6 +674,83 @@ describe('the skills of a run whose caller has a role with or without them', () 
       manual: sent.includes(texts.manual),
       always: sent.includes(texts.always),
     }).toEqual(expected);
+  });
+});
+
+describe('the bundled files of the skills a run loads itself', () => {
+  const agents = { capabilities: ['skills', 'execute_code'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  let skillIds: object[] = [];
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const owned = { author: user.id, authorName: 'Owner', tenantId: TENANT };
+      const skills = await mongoose.models.Skill.create(
+        ['sign-letter', 'house-style'].map((name) => ({
+          ...owned,
+          name,
+          description: `Use ${name}`,
+          body: 'Run scripts/run.py',
+          alwaysApply: name === 'house-style',
+          fileCount: 1,
+        })),
+      );
+      skillIds = skills.map((skill: { _id: object }) => skill._id);
+      await mongoose.models.SkillFile.create(
+        skills.map((skill: { _id: object }) => ({
+          ...owned,
+          skillId: skill._id,
+          relativePath: 'scripts/run.py',
+          file_id: `file-${skill._id}`,
+          filename: 'run.py',
+          filepath: `/storage/${skill._id}/run.py`,
+          source: 'local',
+          mimeType: 'text/x-python',
+          bytes: 5,
+        })),
+      );
+      await mongoose.models.Role.create({
+        name: 'CODER',
+        tenantId: TENANT,
+        permissions: { SKILLS: { USE: true }, RUN_CODE: { USE: true } },
+      });
+      await mongoose.models.Agent.create({
+        id: 'agent_coder',
+        name: 'Coder',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        tools: ['execute_code'],
+        skills_enabled: true,
+      });
+    }),
+  );
+
+  it.each([
+    ['/chat', { messages: [{ role: 'user', content: 'Run it' }] }],
+    ['/responses', { input: 'Run it', store: false }],
+  ])('are there for the first command on %s', async (path, input) => {
+    visible = skillIds;
+    command = true;
+    const caller = user;
+    user = { ...user, role: 'CODER' } as RemoteRequest['user'];
+    try {
+      await request(createApp(config))
+        .post(path)
+        .send({ model: 'agent_coder', manualSkills: ['sign-letter'], ...input })
+        .expect(200);
+    } finally {
+      user = caller;
+    }
+
+    expect(commandFiles).toHaveLength(1);
+    expect(commandFiles[0]).toEqual(
+      expect.arrayContaining([
+        'skills/sign-letter/scripts/run.py',
+        'skills/house-style/scripts/run.py',
+      ]),
+    );
   });
 });
 

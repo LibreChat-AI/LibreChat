@@ -280,11 +280,17 @@ export interface RemoteAgentServices
   checkMCPLoad(): ReturnType<typeof checkMCPLoad>;
   resolveToolRoleGrants(): Promise<ToolRoleGrants>;
   canCreateSkill(): Promise<boolean>;
-  /** Loads the skills that earlier turns used, as far as the caller may still see them. */
+  /** Loads the skills that this turn and earlier turns use, as far as the caller may still see
+   *  them, and puts their bundled files where code runs. */
   primeSkills(
     params: Pick<
       PrimeInvokedSkillsForProfilesDeps,
-      'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
+      | 'payload'
+      | 'signal'
+      | 'skillNames'
+      | 'resolvedSkills'
+      | 'accessibleSkillIds'
+      | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
   getEndpointModels: RemoteHandoffParams['getEndpointModels'];
