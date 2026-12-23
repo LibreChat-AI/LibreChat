@@ -116,6 +116,8 @@ export default function Conversations({
           onClear={() => setInput('')}
           value={input}
           containerClassName="w-full @xl/insights:w-72"
+          resultCount={loading || query.isError ? undefined : rows.length}
+          hasMoreResults={pages > 1}
         />
       }
       actionClassName="w-full @xl/insights:w-auto"

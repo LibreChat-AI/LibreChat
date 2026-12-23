@@ -136,6 +136,7 @@ export default function SavedMemories() {
             label={localize('com_ui_memories_filter')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            resultCount={isLoading || isError ? undefined : filteredMemories.length}
           />
         </div>
         {partition}
