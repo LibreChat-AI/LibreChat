@@ -1,9 +1,14 @@
-import { agentsEndpointSchema } from 'librechat-data-provider';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { Run, Providers, GraphEvents, FakeChatModel } from '@librechat/agents';
+import { a2aRuntimeSchema, agentsEndpointSchema } from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { RunConfig } from '@librechat/agents';
-import { createSdkAgentRun, resolveSdkAgentBinding, applySdkAgentBindingWrite } from './sdk';
+import {
+  createSdkAgentRun,
+  resolveSdkAgentBinding,
+  applySdkAgentBindingWrite,
+  answersWithConfiguredModel,
+} from './sdk';
 import { agentManagementCreateSchema, projectAgentManagementResponse } from './management';
 import { createAgentUsage } from '~/insights/runs';
 import { createRun } from './run';
@@ -287,4 +292,41 @@ test('refuses native file-enabled runtimes in callers without a file host', asyn
       },
     }),
   ).rejects.toMatchObject({ code: 'sdk_runtime_unavailable' });
+});
+
+describe('whether the configured model answers', () => {
+  const roles = ['ADMIN'];
+  const remote = {
+    url: 'wss://worker/sdk',
+    secret: 'secret',
+    connectTimeoutMs: 10000,
+    rpcTimeoutMs: 60000,
+    maxFrameBytes: 1048576,
+    maxBufferedBytes: 4194304,
+    maxRunMs: 600000,
+  };
+  const endpoint: Parameters<typeof answersWithConfiguredModel>[1] = {
+    sdkRuntimes: {
+      module: { module: './approved.cjs', roles },
+      own: { remote, roles },
+      ours: { remote: { ...remote, hostModel: true }, roles },
+      partner: { a2a: a2aRuntimeSchema.parse({ card: 'https://partner.example/card' }), roles },
+    },
+  };
+
+  it.each([
+    ['module', true],
+    ['own', false],
+    ['ours', true],
+    ['partner', false],
+    ['removed', false],
+    ['constructor', false],
+  ])('for the runtime %s: %s', (id, expected) => {
+    const sdk_runtime = { id, protocolVersion: 1 as const };
+    expect(answersWithConfiguredModel({ sdk_runtime }, endpoint)).toBe(expected);
+  });
+
+  it('for an agent without a runtime', () => {
+    expect(answersWithConfiguredModel({}, endpoint)).toBe(true);
+  });
 });

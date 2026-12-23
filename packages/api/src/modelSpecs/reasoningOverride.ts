@@ -237,6 +237,23 @@ async function loadCapabilitiesFor(
     : undefined;
 }
 
+/** Checks a level against what the target takes, loading its catalog entry where that decides. */
+export async function resolveLoadedReasoningOverride(
+  input: Omit<ReasoningOverrideInput, 'reasoningCapabilities'>,
+  load?: (endpoint: string) => Promise<ReasoningCapabilityResult>,
+): Promise<ReasoningOverrideResult> {
+  const { reasoningOverride, endpointOption, ...target } = input;
+  return resolveReasoningOverride({
+    ...input,
+    reasoningCapabilities: await loadCapabilitiesFor(
+      reasoningOverride,
+      endpointOption,
+      target,
+      load,
+    ),
+  });
+}
+
 export type RequestReasoningOverrideInput = Omit<
   ReasoningOverrideInput,
   'reasoningOverride' | 'endpointOption' | 'reasoningOverrideBase' | 'reasoningCapabilities'
@@ -410,18 +427,15 @@ export async function applyRequestReasoningOverride<T extends EndpointOption>(
       input.endpointsConfig = await loadEndpointConfig(provider);
     }
   }
-  const resolution = await resolveReasoningOverride({
-    ...input,
-    reasoningCapabilities: await loadCapabilitiesFor(
+  const resolution = await resolveLoadedReasoningOverride(
+    {
+      ...input,
       reasoningOverride,
-      req.body.endpointOption,
-      input,
-      loadReasoningCapabilities,
-    ),
-    reasoningOverride,
-    endpointOption: req.body.endpointOption,
-    reasoningOverrideBase: req.reasoningOverrideBase,
-  });
+      endpointOption: req.body.endpointOption,
+      reasoningOverrideBase: req.reasoningOverrideBase,
+    },
+    loadReasoningCapabilities,
+  );
   /* An inherited level the target no longer takes (a model switch, an enforced spec, an
      unknown catalog) is skipped rather than refused: the user asked for nothing this turn. */
   if (!resolution.ok) {
