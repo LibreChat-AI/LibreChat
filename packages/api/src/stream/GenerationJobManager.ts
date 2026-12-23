@@ -9590,7 +9590,10 @@ class GenerationJobManagerClass {
       )
         return false;
     }
-    return this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId);
+    if (await this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId))
+      return true;
+    // The worker and a reader may release together: the first one removes the job.
+    return (await this.jobStore.getJob(streamId)) == null;
   }
 
   async claimConversation(
