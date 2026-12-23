@@ -1824,6 +1824,34 @@ describe('createSubagentUsageSink', () => {
     });
   });
 
+  it.each<[string, SubagentUsageEvent['usage'], SubagentUsageEvent['responseMetadata']]>([
+    [
+      'cache writes by lifetime',
+      {
+        input_tokens: 1000,
+        output_tokens: 10,
+        total_tokens: 1010,
+        input_token_details: { cache_creation: 900 },
+      },
+      { usage: { cache_creation: { ephemeral_1h_input_tokens: 900 } } },
+    ],
+    [
+      'cached tokens and a doubled total',
+      { input_tokens: 1000, output_tokens: 10, total_tokens: 2020 },
+      { usage: { total_tokens: 1010, prompt_cache_hit_tokens: 900 } },
+    ],
+  ])('counts %s like a call of the main agent', (_case, usage, responseMetadata) => {
+    const collectedUsage: UsageMetadata[] = [];
+    createSubagentUsageSink(collectedUsage)(makeEvent({ usage, responseMetadata }));
+
+    const primary = getModelEndUsage({
+      usage_metadata: usage,
+      response_metadata: responseMetadata,
+    });
+    expect(primary).not.toEqual(usage);
+    expect(collectedUsage).toEqual([expect.objectContaining({ ...primary })]);
+  });
+
   it('omits model/provider tags when the event carries none', () => {
     const collectedUsage: UsageMetadata[] = [];
     const sink = createSubagentUsageSink(collectedUsage);

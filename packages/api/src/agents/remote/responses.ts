@@ -91,6 +91,7 @@ import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
+import { incompleteResponse } from '../responses/segments';
 import { stripUnusableSummaryParts } from '../compaction';
 import { waitForAgentExecutionWrites } from './lifecycle';
 import { announceReply } from '~/conversations/announce';
@@ -903,13 +904,12 @@ export async function runRemoteResponse(
           },
           services,
         );
-        await execute();
-        return run;
+        return { run, ending: await execute() };
       };
 
       /** Stores the turn and hands its answer to the host, which publishes it on settlement. */
       const stage = (
-        run: Awaited<ReturnType<typeof runGraph>>,
+        run: Awaited<ReturnType<typeof runGraph>>['run'],
         response: Response,
         { usage, mcpServerNames }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
@@ -955,17 +955,19 @@ export async function runRemoteResponse(
           emitClientToolDeferral,
         } = helpers.createResponsesEventHandlers(handlerConfig);
         failStream = fail;
-        const run = await runGraph(
+        const { run, ending } = await runGraph(
           handlers,
           output.streamToolEnd({ tracker, artifactPromises, queueGeneratedFile }),
           () => output.streamAttachments({ tracker, runId: responseId, conversationId }),
           emitClientToolDeferral,
         );
 
-        const response = prepareStreamResponse(
+        const whole = prepareStreamResponse(
           helpers.buildResponsesUsage(collectedUsage),
           snapshotAccounting(),
+          ending && 'incomplete',
         );
+        const response = ending ? incompleteResponse(whole, ending) : whole;
         reasonState.append(response, handlerConfig);
         await stage(run, response, tracker, output.transport({ finalize: finalizeStream, fail }));
 
@@ -982,7 +984,7 @@ export async function runRemoteResponse(
         defaultAgentId: primaryConfig.id,
         clientToolNames: clientTools.clientToolNames,
       });
-      const run = await runGraph(
+      const { run, ending } = await runGraph(
         handlers,
         output.toolEnd({
           artifactPromises,
@@ -998,12 +1000,13 @@ export async function runRemoteResponse(
         artifactWritesCovered = true;
       }
 
-      const response = helpers.buildAggregatedResponse(
+      const whole = helpers.buildAggregatedResponse(
         context,
         aggregator,
         helpers.buildResponsesUsage(collectedUsage),
         snapshotAccounting(),
       );
+      const response = ending ? incompleteResponse(whole, ending) : whole;
       reasonState.append(response);
       await stage(run, response, aggregator, output.transport());
 

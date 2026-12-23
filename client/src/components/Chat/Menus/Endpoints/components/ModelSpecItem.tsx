@@ -25,7 +25,7 @@ interface ModelSpecItemProps {
 export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpecItemProps) {
   const localize = useLocalize();
   const lang = useLocale();
-  const { handleSelectSpec, endpointsConfig, agentsMap } = useModelSelectorContext();
+  const { handleSelectSpec, endpointsConfig, agentsMap, viewerName } = useModelSelectorContext();
   const { isFavoriteSpec, toggleFavoriteSpec } = useFavorites();
   const { showIconInMenu = true } = spec;
   const agentAvatarURL = getSpecAgentAvatarURL(spec, agentsMap);
@@ -78,7 +78,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
               <span data-overflow-target="" dir="auto" className="max-w-full truncate">
                 {label}
               </span>
-              <SpecDescription description={description} />
+              <SpecDescription description={description} viewerName={viewerName} />
             </div>
           </div>
           <button

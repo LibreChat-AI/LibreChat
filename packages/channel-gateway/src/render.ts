@@ -10,6 +10,7 @@ import type {
   ChannelRunView,
   ChannelRunUsage,
   ChannelRunFailureCode,
+  ChannelRunIncomplete,
   ChannelRunSummary,
   ChannelDeliveryPart,
   ChannelDeliveryPlan,
@@ -904,8 +905,7 @@ function appendFooter(parts: RenderedMessage[], run: ChannelRunView): void {
 }
 
 /** Its own block, not more text: the answer may have stopped inside a code block. */
-function appendStopped(parts: RenderedMessage[], notice: string): void {
-  const line = 'Stopped.' + notice;
+function appendEnding(parts: RenderedMessage[], line: string): void {
   let last = parts[parts.length - 1];
   if (
     !last?.blocks?.length ||
@@ -1055,6 +1055,13 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   start_refused: `${notStarted} Open LibreChat to check your account, or ask your administrator.`,
 };
 
+/** Ends an answer that is not whole. */
+const INCOMPLETE_NOTICES: Record<ChannelRunIncomplete, string> = {
+  max_output_tokens: 'The reply stops here because it reached the model’s length limit.',
+  max_tool_calls: 'The agent stopped here because it reached its step limit.',
+  content_filter: 'The reply stops here because the model provider’s content filter ended it.',
+};
+
 export function makeSlackPlan(
   run: ChannelRunView,
   native = false,
@@ -1072,23 +1079,26 @@ export function makeSlackPlan(
   if (snapshot.status === 'completed' && !snapshot.responseId) {
     throw new Error('Completed snapshot has no response cursor');
   }
-  const empty = snapshot.status === 'completed' && !snapshot.text.trim();
-  // A stopped run keeps what it had written; a run that stored nothing only says it was cancelled.
-  const kept = snapshot.status === 'cancelled' ? withoutOpenPresentation(snapshot.text) : '';
-  const stopped = Boolean(kept.trim());
-  let answer = snapshot.text;
-  if (stopped) {
-    answer = kept;
-  } else if (snapshot.status === 'failed') {
+  const incomplete = snapshot.incomplete && INCOMPLETE_NOTICES[snapshot.incomplete];
+  // A run that ended early keeps what it had written, without a view it had only begun.
+  let answer =
+    incomplete || snapshot.status === 'cancelled'
+      ? withoutOpenPresentation(snapshot.text)
+      : snapshot.text;
+  const empty = snapshot.status === 'completed' && !answer.trim();
+  // A cancelled run that stored nothing only says it was cancelled.
+  const stopped = snapshot.status === 'cancelled' && Boolean(answer.trim());
+  const ending = stopped ? 'Stopped.' : !empty && incomplete;
+  if (snapshot.status === 'failed') {
     answer =
       (snapshot.failureCode && FAILURE_CODE_MESSAGES[snapshot.failureCode]) ||
       'Something went wrong while generating a reply. Please try again.';
-  } else if (snapshot.status === 'cancelled') {
+  } else if (snapshot.status === 'cancelled' && !stopped) {
     answer = 'This request was cancelled.';
   }
   if (empty) {
     answer =
-      'The Agent finished without a text reply.' +
+      (incomplete || 'The Agent finished without a text reply.') +
       (snapshot.artifacts?.length
         ? ' Attachments are subject to this channel’s delivery limits.'
         : '');
@@ -1097,11 +1107,11 @@ export function makeSlackPlan(
     ? '\n\nAttachments are unavailable. The answer is preserved.'
     : '';
   let messages: RenderedMessage[];
-  if (snapshot.status === 'completed') messages = renderRichAnswer(answer, native, notice);
-  else if (stopped) {
+  if (ending) {
     messages = renderRichAnswer(answer, native);
-    appendStopped(messages, notice);
-  } else
+    appendEnding(messages, ending + notice);
+  } else if (snapshot.status === 'completed') messages = renderRichAnswer(answer, native, notice);
+  else
     messages = native ? renderAgentAnswer(answer + notice) : renderSlackDocument(answer + notice);
   let lossy = messages.some((message) => message.degraded);
   let hidden = messages.filter((message) => message.view).length;
@@ -1131,7 +1141,7 @@ export function makeSlackPlan(
         ? `\n\n<${escapeSlackText(continueUrl)}|${escapeSlackText(label)}>`
         : '';
     const shortNotice =
-      (stopped ? '\n\nStopped.' : '') +
+      (ending ? `\n\n${ending}` : '') +
       '\n\nReply shortened to fit this channel’s delivery limit.' +
       (showContinue ? '' : ' The full answer remains in the saved execution.');
     const reserved = Buffer.byteLength(shortNotice) + Buffer.byteLength(continueFallback);
@@ -1302,6 +1312,7 @@ export function streamFinalization(
   if (
     !snapshot ||
     snapshot.status !== 'completed' ||
+    snapshot.incomplete ||
     !snapshot.text.trim() ||
     parts.filter((part) => part.required).length !== 1
   )

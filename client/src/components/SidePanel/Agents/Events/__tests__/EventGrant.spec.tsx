@@ -20,22 +20,25 @@ jest.mock('librechat-data-provider', () => ({
     confirmAgentEventSubscriptionGrant: jest.fn(),
   },
 }));
+let mockNoMachines = false;
 jest.mock('~/components/Chat/Input/CodeWorkspaceMenu', () => () => null);
 jest.mock('~/hooks/Agents/useCodeWorkspace', () => (draft: TConversation | null) => ({
-  required: true,
-  visible: true,
+  required: !mockNoMachines,
+  visible: !mockNoMachines,
   mode: 'attached',
   selections: draft?.codeWorkspaces ?? [{ environmentId: 'byom', workspaceId: 'librechat' }],
-  environments: [
-    {
-      environment: {
-        id: 'byom',
-        configSchema: { workspaces: { allowAdditionalWorkspaces: true } },
-      },
-      state: 'ready',
-      workspaces: [{ id: 'librechat' }, { id: 'agents', name: 'ClickHouse/Agents' }],
-    },
-  ],
+  environments: mockNoMachines
+    ? []
+    : [
+        {
+          environment: {
+            id: 'byom',
+            configSchema: { workspaces: { allowAdditionalWorkspaces: true } },
+          },
+          state: 'ready',
+          workspaces: [{ id: 'librechat' }, { id: 'agents', name: 'ClickHouse/Agents' }],
+        },
+      ],
 }));
 
 const service = jest.mocked(dataService);
@@ -99,6 +102,7 @@ const save = () =>
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockNoMachines = false;
   service.getAgentEventSubscriptionGrant.mockResolvedValue(active);
 });
 
@@ -185,4 +189,22 @@ it('does not offer workspace changes on a server that lacks subscription workspa
   expect(
     screen.queryByRole('region', { name: 'com_ui_events_workspaces' }),
   ).not.toBeInTheDocument();
+});
+
+it('shows no section that has nothing in it: no workspaces, and no MCP server', async () => {
+  mockNoMachines = true;
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    everything: false,
+    tools: { offered: ['web_search'], allowed: ['web_search'] },
+    offer: { digest: 'offer-3', maxLifetimeHours: 168 },
+  });
+  show();
+  await screen.findByRole('group', { name: 'com_ui_schedule_consent_other_tools' });
+  expect(
+    screen.queryByRole('region', { name: 'com_ui_events_workspaces' }),
+  ).not.toBeInTheDocument();
+  for (const list of screen.getAllByRole('list')) {
+    expect(within(list).queryAllByRole('listitem')).not.toHaveLength(0);
+  }
 });

@@ -123,6 +123,7 @@ jest.mock('~/server/routes/files/multer', () => ({
   createMulterInstance: mockCreateMulterInstance,
 }));
 jest.mock('~/server/routes/files/files', () => ({ handleFileUpload: jest.fn() }));
+jest.mock('~/server/services/Files/process', () => ({ deleteAgentWithFiles: jest.fn() }));
 jest.mock('~/server/services/Config', () => ({
   checkCapability: mockCheckCapability,
   getEndpointsConfig: mockGetEndpointsConfig,

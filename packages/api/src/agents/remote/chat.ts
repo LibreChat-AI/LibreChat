@@ -649,16 +649,18 @@ export async function runRemoteChat(
         },
         services,
       );
-      await completeOpenAIToolCalls(projection, run.execute);
+      const ending = await completeOpenAIToolCalls(projection, run.execute);
+      /** The protocol has no reason of its own for the steps of an agent. */
+      const finish = ending === 'step_limit' ? 'length' : (ending ?? 'stop');
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(usage);
+      const result = await completion.complete(usage, finish);
 
       // Finalize response
       const duration = Date.now() - receivedAt;
       if (tracker) {
-        helpers.sendFinalChunk({ writer: output.writer, context, tracker }, 'stop', usage, true);
+        helpers.sendFinalChunk({ writer: output.writer, context, tracker }, finish, usage, true);
         output.end();
         logger.debug(`${LOG_PREFIX} Response ${responseId} completed in ${duration}ms (streaming)`);
 

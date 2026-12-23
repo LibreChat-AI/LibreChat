@@ -7,6 +7,7 @@ import type { MorphOffset } from './morph';
 import { computeCardOffset, MORPH_CLOSE_MS, ZERO_MORPH_OFFSET } from './morph';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import AgentDetailContent from './AgentDetailContent';
+import { useAuthContext } from '~/hooks';
 import AgentCard from './AgentCard';
 
 const isAgentUnavailableError = (error: unknown): boolean => {
@@ -72,6 +73,7 @@ export default function VirtualizedAgentGrid({
   const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
   const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState({ columns: 1, width: 0, gap: 20, margin: 0, estimate: 300 });
+  const viewerName = useAuthContext().user?.name;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
@@ -496,6 +498,7 @@ export default function VirtualizedAgentGrid({
                   >
                     <AgentCard
                       agent={agent}
+                      viewerName={viewerName}
                       onSelect={handleSelect}
                       expanded={selected && selection.phase === 'open'}
                       ref={selected ? selectedTriggerRef : undefined}
@@ -534,6 +537,7 @@ export default function VirtualizedAgentGrid({
         <AgentDetailContent
           key={selectedAgent.id}
           agent={selectedAgent}
+          viewerName={viewerName}
           morph={selection.phase}
           originOffset={selection.origin}
           actionsUnavailable={selectedAgentUnavailable}

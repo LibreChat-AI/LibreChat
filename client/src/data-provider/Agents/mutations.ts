@@ -4,12 +4,14 @@ import {
   MutationKeys,
   PermissionBits,
   QueryKeys,
+  DynamicQueryKeys,
   hasSubagentReference,
   pruneSubagentReferences,
 } from 'librechat-data-provider';
 import type { QueryClient, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
 import { getAgentListQueryData, setAgentListQueryData } from './queries';
+import { invalidateRecentFiles } from '~/utils/files';
 
 /**
  * AGENTS
@@ -235,6 +237,12 @@ export const useDeleteAgentMutation = (
 
         queryClient.removeQueries([QueryKeys.agent, variables.agent_id]);
         queryClient.removeQueries([QueryKeys.agent, variables.agent_id, 'expanded']);
+        /** The server moved this agent's unused uploads to Trash. The file list does not refetch
+         *  on mount, so it is refetched even while the Files panel is closed. */
+        queryClient.removeQueries({ queryKey: DynamicQueryKeys.agentFiles(variables.agent_id) });
+        queryClient.invalidateQueries({ queryKey: [QueryKeys.files], refetchType: 'all' });
+        invalidateRecentFiles(queryClient);
+        queryClient.invalidateQueries({ queryKey: [QueryKeys.trashedFiles], refetchType: 'all' });
         /** Mirror server cleanup while affected agent details refetch. */
         queryClient.invalidateQueries({
           queryKey: [QueryKeys.agent],

@@ -127,6 +127,7 @@ if (cacheConfig.USE_REDIS) {
       client: ioredisClient,
       intervalMs: cacheConfig.REDIS_PING_INTERVAL * 1000,
       timeoutMs: cacheConfig.REDIS_PING_TIMEOUT,
+      connectTimeoutMs: cacheConfig.REDIS_CONNECT_TIMEOUT,
       label: 'ioredis client',
     });
   }

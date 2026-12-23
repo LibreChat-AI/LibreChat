@@ -25,15 +25,16 @@ import {
   useListingReviewsQuery,
   invalidateListings,
 } from '~/data-provider';
+import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import ModerationActions, { JobStatus } from './Review/Actions';
 import { KINDS, STATES, errorCode, formatCount } from './meta';
-import { useLocalize, useResourcePermissions } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { usePublishAccess } from './Publish';
 import InstallDialog from './InstallDialog';
+import { viewerSummary } from './Listings';
 import { Payload } from './Review/Content';
 import Dependencies from './Dependencies';
 import ReportDialog from './ReportDialog';
@@ -123,6 +124,7 @@ function Body({ detail }: { detail: TListingDetail }) {
   const [reporting, setReporting] = useState(false);
   const { data: config } = useGetStartupConfig();
   const moderator = config?.marketplaceModerator === true;
+  const { user } = useAuthContext();
   const status = useListingInstallQuery(listing.id, undefined, listing.kind);
   const installed = status.data?.installed === true;
   /** Any install record, usable or not (disabled by a takedown, orphaned, pending), can be removed. */
@@ -262,7 +264,9 @@ function Body({ detail }: { detail: TListingDetail }) {
       )}
       <Section id="marketplace-overview" title={localize('com_marketplace_overview')}>
         <div className="flex flex-col gap-3">
-          <p className="text-text-primary text-sm break-words">{listing.card.summary}</p>
+          <p className="text-text-primary text-sm break-words">
+            {viewerSummary(listing, user?.name)}
+          </p>
           {version != null && listing.state !== 'removed' && (
             <p className="text-text-secondary flex items-center gap-1 text-xs">
               <span>{localize('com_marketplace_third_party_label')}</span>

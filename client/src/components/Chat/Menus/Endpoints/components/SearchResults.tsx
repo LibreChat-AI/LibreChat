@@ -165,8 +165,14 @@ interface SearchResultsProps {
 
 export function SearchResults({ results, localize, searchValue }: SearchResultsProps) {
   const lang = useLocale();
-  const { selectedValues, handleSelectSpec, handleSelectEndpoint, endpointsConfig, agentsMap } =
-    useModelSelectorContext();
+  const {
+    selectedValues,
+    handleSelectSpec,
+    handleSelectEndpoint,
+    endpointsConfig,
+    agentsMap,
+    viewerName,
+  } = useModelSelectorContext();
   const { modelSpec: selectedSpec, endpoint: selectedEndpoint } = selectedValues;
   const preparedResults = useMemo(
     () => (results ? prepareSearchResults(results, localize, searchValue) : []),
@@ -249,7 +255,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                       <span data-overflow-target="" dir="auto" className="max-w-full truncate">
                         {label}
                       </span>
-                      <SpecDescription description={description} />
+                      <SpecDescription description={description} viewerName={viewerName} />
                     </div>
                   </div>
                   {selectedSpec === spec.name && (

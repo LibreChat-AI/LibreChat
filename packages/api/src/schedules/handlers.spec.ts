@@ -1572,6 +1572,19 @@ describe('Run Now admission', () => {
   );
 });
 
+describe('Run Now while a run is being started', () => {
+  it('refuses with the same skipped code as a run that is already going', async () => {
+    const deps = makeCreateDeps({ fireNow: async () => null });
+    jest.mocked(deps.methods.getScheduleById).mockResolvedValue(fullScheduleDoc());
+    const req = makeCreateReq();
+    req.params = { id: 'sched-1' };
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).runScheduleNow(req, res);
+    expect(captured.status).toBe(409);
+    expect(captured.body).toMatchObject({ skipped: 'overlap' });
+  });
+});
+
 describe('Run Now MCP failures', () => {
   it.each([
     ['mcp_unavailable', 503],

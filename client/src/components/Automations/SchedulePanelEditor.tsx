@@ -463,7 +463,9 @@ function SchedulePanelBody({
           )}
           {!isNew && actions.disabledLabel != null && (
             <div>
-              <Chip tone="error">{localize(actions.disabledLabel)}</Chip>
+              <Chip tone="error" wrap={true}>
+                {localize(actions.disabledLabel)}
+              </Chip>
             </div>
           )}
 

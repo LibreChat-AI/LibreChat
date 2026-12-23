@@ -13,6 +13,7 @@ import { projectStoredResponseMessage } from './foreground';
 import { projectResponseInputContent } from './persistence';
 import { readBackgroundFileRequest } from './fileRequest';
 import { convertInputToMessages } from './service';
+import { storedFinishReason } from './segments';
 
 function isServerNameMap(value: unknown): value is Record<string, string> {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -123,7 +124,7 @@ export function projectCanonicalResponseTurn(
         sender: 'Agent',
         endpoint: EModelEndpoint.agents,
         model: record.agentId,
-        finish_reason: response.status === 'completed' ? 'stop' : response.status,
+        finish_reason: storedFinishReason(response),
         tokenCount: intent.visibleOutputTokens ?? response.usage?.output_tokens,
         ...(intent.attachments && { attachments: intent.attachments }),
       },
