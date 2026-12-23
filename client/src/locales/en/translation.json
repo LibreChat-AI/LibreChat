@@ -1636,6 +1636,7 @@
   "com_nav_confirm_clear": "Confirm Clear",
   "com_nav_control_panel": "Control Panel",
   "com_nav_apply_speech_input_preset": "Apply preset",
+  "com_nav_follow_response": "Follow new text while a response is written",
   "com_nav_speech_input_preset": "Speech input preset",
   "com_nav_speech_input_preset_applied": "Speech input preset applied",
   "com_nav_info_slider_default": "Double-click the slider to reset it to {{0}}.",
