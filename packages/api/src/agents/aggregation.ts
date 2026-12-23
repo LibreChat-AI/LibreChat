@@ -1,6 +1,6 @@
-import { GraphEvents } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { Constants, ContentTypes } from 'librechat-data-provider';
+import { GraphEvents, createContentAggregator } from '@librechat/agents';
 import type {
   Agents,
   TSkillLearningStamp,
@@ -8,9 +8,9 @@ import type {
   TSteerAppliedEvent,
   TMessageContentParts,
 } from 'librechat-data-provider';
-import type { createContentAggregator } from '@librechat/agents';
 import type { SubagentActivityUpdateEvent } from './subagentActivity';
 import type { ToolTimingAdapter } from './toolTiming';
+import { captureSubagentIdentity } from './subagentIdentity';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 type SubagentAggregator = ReturnType<typeof createContentAggregator>;
@@ -23,6 +23,9 @@ export type SubagentBuffer = Pick<SubagentAggregator, 'contentParts'> & {
   settled?: TMessageContentParts[];
 };
 
+/** What the children of a run did, by the id of the call that started each. */
+export type SubagentBuffers = Map<string, SubagentAggregator & SubagentBuffer>;
+
 type SubagentCall = {
   id?: string;
   name?: string;
@@ -30,7 +33,10 @@ type SubagentCall = {
   subagent_content?: TMessageContentParts[];
 };
 
-const callOf = (part: TMessageContentParts): SubagentCall | undefined =>
+/** A part of an answer, as far as finding the calls among them needs it. */
+type AnswerPart = { type?: string; [ContentTypes.TOOL_CALL]?: SubagentCall };
+
+const callOf = (part: AnswerPart): SubagentCall | undefined =>
   part.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
 
 /**
@@ -84,7 +90,7 @@ function collectActivity(content: readonly (TMessageContentParts | undefined)[] 
  * activity from before the pause is taken from there.
  */
 export function attachSubagentContent(
-  content: readonly (TMessageContentParts | undefined)[] | undefined,
+  content: readonly (AnswerPart | undefined)[] | undefined,
   buffers: Map<string, SubagentBuffer> | undefined,
   onError?: (toolCallId: string, error: unknown) => void,
   before?: readonly (TMessageContentParts | undefined)[],
@@ -93,7 +99,7 @@ export function attachSubagentContent(
   if (!Array.isArray(content) || (!buffers?.size && former.size === 0)) {
     return;
   }
-  const pending: (readonly (TMessageContentParts | undefined)[])[] = [content];
+  const pending: (readonly (AnswerPart | undefined)[])[] = [content];
   for (let index = 0; index < pending.length; index++) {
     for (const part of pending[index]) {
       const call = part && callOf(part);
@@ -131,6 +137,44 @@ export function attachSubagentContent(
     }
   }
   buffers?.clear();
+}
+
+/** Everything a buffer holds, in order: what finished from before a pause comes first. */
+const bufferedParts = ({ settled = [], contentParts }: SubagentBuffer): TMessageContentParts[] => [
+  ...settled,
+  ...(contentParts.filter((part) => part != null) as TMessageContentParts[]),
+];
+
+/** A copy of what the children did so far, without the state that is only needed while they run. */
+export function copySubagentBuffers(
+  buffers: ReadonlyMap<string, SubagentBuffer>,
+): Map<string, SubagentBuffer> {
+  const copies = new Map<string, SubagentBuffer>();
+  for (const [callId, buffer] of buffers) {
+    const { subagentIdentity } = buffer;
+    const contentParts = structuredClone(bufferedParts(buffer));
+    copies.set(callId, { ...(subagentIdentity && { subagentIdentity }), contentParts });
+  }
+  return copies;
+}
+
+/** Adds what the children did after a pause to what they had done before it. */
+export function joinSubagentBuffers(
+  before: ReadonlyMap<string, SubagentBuffer>,
+  after: ReadonlyMap<string, SubagentBuffer>,
+): Map<string, SubagentBuffer> {
+  const joined = copySubagentBuffers(before);
+  for (const [callId, buffer] of copySubagentBuffers(after)) {
+    const former = joined.get(callId);
+    joined.set(callId, {
+      ...former,
+      ...buffer,
+      contentParts: former
+        ? continueContent(bufferedParts(former), bufferedParts(buffer))
+        : buffer.contentParts,
+    });
+  }
+  return joined;
 }
 
 type PausedContent = { aggregatedContent?: (TMessageContentParts | undefined)[] };
@@ -327,5 +371,53 @@ export function feedSubagentAggregator(
     ) {
       target.mcpServerName = source.mcpServerName;
     }
+  }
+}
+
+/** Names the MCP server of each call that an update of a child brings, as its own agent knows it. */
+export function nameSubagentServers(
+  event: SubagentActivityUpdateEvent | null | undefined,
+  resolveServer?: ((toolName: string, agentId?: string) => string | undefined) | null,
+): void {
+  const member = event?.memberAgentId;
+  const agentId =
+    typeof member === 'string' && member.trim() !== '' ? member : event?.subagentAgentId;
+  const data = event?.data as
+    | { stepDetails?: { tool_calls?: (UpdatedCall | null | undefined)[] } }
+    | undefined;
+  for (const call of data?.stepDetails?.tool_calls ?? []) {
+    const name = call?.name ?? call?.function?.name;
+    if (call == null || typeof name !== 'string') continue;
+    call.name ??= name;
+    const server = resolveServer?.(name, agentId);
+    if (server) call.mcpServerName = server;
+  }
+}
+
+type UpdatedCall = { name?: string; function?: { name?: string }; mcpServerName?: string };
+
+/** Adds an update of a child to the buffer of the call that started it. Must not throw: the answer
+ *  goes on without it. */
+export function bufferSubagentUpdate(
+  buffers: SubagentBuffers,
+  event: SubagentActivityUpdateEvent | null | undefined,
+  applyChildTiming: ToolTimingAdapter['child'],
+  run?: { skillCalls?: SkillCalls } | null,
+): void {
+  const callId = event?.parentToolCallId;
+  if (!event || !callId) return;
+  let buffer = buffers.get(callId);
+  if (!buffer) {
+    buffer = createContentAggregator();
+    buffers.set(callId, buffer);
+  }
+  try {
+    captureSubagentIdentity(buffer, event);
+    feedSubagentAggregator(buffer, event, applyChildTiming, run);
+  } catch (error) {
+    logger.warn(
+      `[ON_SUBAGENT_UPDATE] Failed to aggregate phase "${event.phase}" for tool_call ${callId}`,
+      getSafeErrorMetadata(error),
+    );
   }
 }

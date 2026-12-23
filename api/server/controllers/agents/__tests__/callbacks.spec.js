@@ -56,8 +56,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createMCPStreamAttachmentEmitter(...args),
   createMCPResponsesAttachmentEmitter: (...args) =>
     jest.requireActual('@librechat/api').createMCPResponsesAttachmentEmitter(...args),
-  captureSubagentIdentity: jest.requireActual('@librechat/api').captureSubagentIdentity,
-  feedSubagentAggregator: jest.requireActual('@librechat/api').feedSubagentAggregator,
+  nameSubagentServers: jest.requireActual('@librechat/api').nameSubagentServers,
+  bufferSubagentUpdate: jest.requireActual('@librechat/api').bufferSubagentUpdate,
   createToolTimingAdapter: jest.requireActual('@librechat/api').createToolTimingAdapter,
   stampCommandExecutor: jest.requireActual('@librechat/api').stampCommandExecutor,
   stampSkillId: jest.requireActual('@librechat/api').stampSkillId,

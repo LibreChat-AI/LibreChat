@@ -24,6 +24,7 @@ import type {
   Usage,
 } from './types';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
+import type { SubagentBuffers } from '../aggregation';
 import { getRemoteAgentFileUrl } from '~/files/remote';
 import { DEFAULT_RESPONSE_SETTINGS } from './settings';
 import { writeGuarded } from '~/utils/events';
@@ -61,6 +62,8 @@ export interface ResponseTracker {
   accumulatedArguments: Map<string, string>;
   /** Server-resolved MCP server names by call_id for canonical persistence */
   mcpServerNames: Map<string, string>;
+  /** What the run's subagents did, by the call_id that started each, for canonical persistence */
+  subagents: SubagentBuffers;
   /** Token usage */
   usage: {
     inputTokens: number;
@@ -91,6 +94,7 @@ export function createResponseTracker(): ResponseTracker {
     accumulatedReasoningText: '',
     accumulatedArguments: new Map(),
     mcpServerNames: new Map(),
+    subagents: new Map(),
     usage: {
       inputTokens: 0,
       outputTokens: 0,

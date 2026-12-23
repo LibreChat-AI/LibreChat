@@ -285,7 +285,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').prepareRemoteResponsePrompt(...args),
   createFileProvisionRecovery: () =>
     jest.requireActual('@librechat/api').createFileProvisionRecovery(),
-  ...jest.requireActual('../../../../../packages/api/src/agents/responses/persistence'),
+  ResponsePersistenceError: jest.requireActual('@librechat/api').ResponsePersistenceError,
   createResponseExecutionRuntime: (...args) =>
     jest.requireActual('@librechat/api').createResponseExecutionRuntime(...args),
   GenerationJobManager: jest.requireActual('@librechat/api').GenerationJobManager,
@@ -468,6 +468,7 @@ jest.mock('@librechat/api', () => ({
   handleResponseReasoningFailure: (...args) =>
     jest.requireActual('@librechat/api').handleResponseReasoningFailure(...args),
   createResponseTracker: jest.fn().mockReturnValue({
+    subagents: new Map(),
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
   setupStreamingResponse: jest.fn(),
@@ -495,6 +496,7 @@ jest.mock('@librechat/api', () => ({
   })),
   createApplicationBillingQuote: jest.fn(),
   createResponseAggregator: jest.fn().mockReturnValue({
+    subagents: new Map(),
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
   sendResponsesErrorResponse: jest.fn(),

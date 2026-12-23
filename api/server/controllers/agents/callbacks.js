@@ -11,12 +11,7 @@ const {
   getRunStepDurationMs,
   getRunStepCloseMetadata,
 } = require('librechat-data-provider');
-const {
-  GraphEvents,
-  GraphNodeKeys,
-  createContentAggregator,
-  summarizeEvent,
-} = require('@librechat/agents');
+const { GraphEvents, GraphNodeKeys, summarizeEvent } = require('@librechat/agents');
 const {
   sendEvent,
   getModelEndUsage,
@@ -38,8 +33,8 @@ const {
   recordModelTruncation,
   shouldSignalSandboxStart,
   getToolInputValidationDetails,
-  captureSubagentIdentity,
-  feedSubagentAggregator,
+  nameSubagentServers,
+  bufferSubagentUpdate,
   getAttachmentOwnership,
   getProviderImage,
   getImageAttachmentContent,
@@ -681,35 +676,14 @@ function getDefaultHandlers({
        * consistent "don't record" rule for subagent traces.
        */
       if (!visible) return;
-      const memberAgentId =
-        typeof data?.memberAgentId === 'string' && data.memberAgentId.trim() !== ''
-          ? data.memberAgentId
-          : data?.subagentAgentId;
-      for (const toolCall of data?.data?.stepDetails?.tool_calls ?? []) {
-        const toolName = toolCall?.name ?? toolCall?.function?.name;
-        if (toolCall?.name == null && typeof toolName === 'string') {
-          toolCall.name = toolName;
-        }
-        const serverName = resolveMcpServerName?.(toolName, memberAgentId);
-        if (serverName) {
-          toolCall.mcpServerName = serverName;
-        }
-      }
-      if (subagentAggregatorsByToolCallId && data?.parentToolCallId) {
-        const key = data.parentToolCallId;
-        let aggregator = subagentAggregatorsByToolCallId.get(key);
-        if (!aggregator) {
-          aggregator = createContentAggregator();
-          subagentAggregatorsByToolCallId.set(key, aggregator);
-        }
-        try {
-          captureSubagentIdentity(aggregator, data);
-          feedSubagentAggregator(aggregator, data, toolTiming.child, toolExecuteOptions);
-        } catch (err) {
-          logger.warn(
-            `[ON_SUBAGENT_UPDATE] Failed to aggregate phase "${data?.phase}" for tool_call ${key}: ${err?.message ?? err}`,
-          );
-        }
+      nameSubagentServers(data, resolveMcpServerName);
+      if (subagentAggregatorsByToolCallId) {
+        bufferSubagentUpdate(
+          subagentAggregatorsByToolCallId,
+          data,
+          toolTiming.child,
+          toolExecuteOptions,
+        );
       }
       await emitForJob({ event, data });
     },

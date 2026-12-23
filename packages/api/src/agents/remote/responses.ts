@@ -22,6 +22,7 @@ import type { ClientToolHandoff } from '../responses/clientTools';
 import type { RemoteFailureAgent } from '../failures/remote';
 import type { ResponsesRunEnvelope } from '../envelope';
 import type { OpenAIRunContextParams } from './prompt';
+import type { SubagentBuffers } from '../aggregation';
 import type { Response } from '../responses/types';
 import type { RemoteRunStep } from './run';
 import {
@@ -80,6 +81,7 @@ import { createResponseAccountingSnapshot } from '../responses/accounting';
 import { getMessageFilterPii, createApiModelCallbacks } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
+import { responseSubagents, responseSummary } from '../responses/types';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
 import { resolveA2ARequestTurn, toA2ARequestMessages } from '../a2a';
 import { createRemoteExecutionContext } from '../authority/context';
@@ -98,7 +100,7 @@ import { announceReply } from '~/conversations/announce';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { responseSummary } from '../responses/types';
+import { copySubagentBuffers } from '../aggregation';
 import { getTransactionsConfig } from '~/app/config';
 import { answersWithConfiguredModel } from '../sdk';
 import { collectTurnSkills } from '../skillFiles';
@@ -845,6 +847,7 @@ export async function runRemoteResponse(
         toolEndCallback: ReturnType<RemoteResponsesOutput['toolEnd']>,
         openAttachments: () => RunFileInputs['emitAttachment'],
         onDeferral: Parameters<ClientToolHandoff['wrapToolExecute']>[1],
+        subagents: SubagentBuffers,
       ) => {
         runFiles = runFileTurn?.bind({
           contexts: agentToolContexts,
@@ -914,6 +917,7 @@ export async function runRemoteResponse(
             processRun: responseRuntime.processRun,
             settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
             preview: responseRuntime.answerPreview?.(execution),
+            ...(request.store === true && { subagents }),
           },
           services,
         );
@@ -924,7 +928,7 @@ export async function runRemoteResponse(
       const stage = (
         { run, summary }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
-        { usage, mcpServerNames }: ResponseTracker | ResponseAggregator,
+        { usage, mcpServerNames, subagents }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
       ) =>
         turn.stage(
@@ -932,7 +936,11 @@ export async function runRemoteResponse(
             ...turnInput,
             run,
             execution,
-            response: summary ? { ...response, [responseSummary]: summary } : response,
+            response: {
+              ...response,
+              ...(summary && { [responseSummary]: summary }),
+              ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),
+            },
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
             transport,
@@ -973,6 +981,7 @@ export async function runRemoteResponse(
           output.streamToolEnd({ tracker, artifactPromises, queueGeneratedFile }),
           () => output.streamAttachments({ tracker, runId: responseId, conversationId }),
           emitClientToolDeferral,
+          tracker.subagents,
         );
 
         const whole = prepareStreamResponse(
@@ -1006,6 +1015,7 @@ export async function runRemoteResponse(
         }),
         () => output.attachments(responseRuntime.toolContext(execution)),
         (callId, answer) => aggregator.toolOutputs.set(callId, answer),
+        aggregator.subagents,
       );
 
       if (artifactPromises.length > 0) {
