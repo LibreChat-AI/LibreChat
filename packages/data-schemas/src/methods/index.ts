@@ -946,3 +946,5 @@ export type { CursorSortField, DecodedFileCursor } from './fileCursor';
 export type { ListFilesPageOptions } from './file';
 export type { ListTrashedFilesOptions } from './fileTrash';
 export { createToolFavoriteMethods } from './favorite';
+export { defaultAgentCategories } from './agentCategory';
+export type { AgentCategoryCount, DefaultAgentCategory } from './agentCategory';

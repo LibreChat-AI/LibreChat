@@ -538,6 +538,21 @@ interface:
     roles: true
   marketplace:
     use: false
+    # Agent categories for the marketplace and the Agent Builder's category picker.
+    # Read on each request and never written to the database.
+    # categories:
+    #   # false hides the built-in categories, except `general` (the fallback for new
+    #   # agents) and those still used by an agent the user can open. Default: true.
+    #   enableDefaultCategories: true
+    #   # Shown after the built-in ones, in this order. A category removed from the list
+    #   # stays visible to users who can open an agent that still uses it.
+    #   list:
+    #     # `label` defaults to `value`; a label starting with `com_` is a translation key.
+    #     - value: 'Education'
+    #       description: 'Agents for teaching and learning.'
+    #     # The value of a built-in category changes that category in place.
+    #     - value: 'aftersales'
+    #       label: 'Customer Success'
   fileCitations: true
   # Show the thumbs up/thumbs down feedback buttons on responses (default: true)
   feedback: true
