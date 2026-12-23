@@ -183,6 +183,8 @@ export const BASE_PRINCIPAL_CONFIG_SECTIONS = ['langfuse', 'marketplace'] as con
  * `GET /api/admin/config/meta` reports. */
 export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.sdkRuntimes',
+  // Opens an address of the deployment to other systems, with one set of limits for all of it.
+  'endpoints.agents.remoteApi.a2a',
   'endpoints.agents.pullRequests.provider',
   'endpoints.agents.pullRequests.host',
   'endpoints.agents.pullRequests.oauth',

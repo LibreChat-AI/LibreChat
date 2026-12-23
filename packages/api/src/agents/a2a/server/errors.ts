@@ -59,6 +59,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   concurrent_runs_exceeded: 'Too many tasks are running. Try again when one has ended.',
   insufficient_quota: "The balance of the key's owner does not cover this message.",
   moderation_unavailable: 'The message could not be checked. Try again later.',
+  background_sign_in_required: "The account's owner has to sign in to LibreChat again.",
   content_policy_violation: 'The message was refused by the content check.',
 };
 

@@ -465,6 +465,8 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
     };
     if (message.taskId) Object.assign(exchange, await readAnswer(req, call, message.taskId));
     else exchange.record = await findRepeated(owner, call);
+    if (!deps.responses.isReady() && (exchange.answer || !exchange.record)) throw unavailable();
+    if (call.reply !== 'now') hold(req, res);
     if (exchange.record && !exchange.answer) return reply(req, res, next);
     if (!exchange.record) {
       request.background = true;
@@ -472,8 +474,6 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       if (message.contextId)
         request.previous_response_id = await findPrevious(owner, message.contextId);
     }
-    if (!deps.responses.isReady()) throw unavailable();
-    if (call.reply !== 'now') hold(req, res);
     // The checks before a run read a request of the Responses API, and so does the run.
     req.body = request;
     translateRefusals(req, res);

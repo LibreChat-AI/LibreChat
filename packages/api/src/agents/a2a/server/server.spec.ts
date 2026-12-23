@@ -488,7 +488,7 @@ it('bounds the open calls of a key, and frees the place of a client that leaves'
   const client = await connect(key.key);
   const open = held();
   state.generate = open.generate;
-  const task = await send(client, 'Hello', { now: true });
+  const task = await send(client, 'Hello', { now: true, messageId: 'open' });
   const subscribe = { jsonrpc: '2.0', id: 1, method: 'SubscribeToTask', params: { id: task.id } };
   const left = new AbortController();
   const stream = await fetch(address(), {
@@ -503,6 +503,12 @@ it('bounds the open calls of a key, and frees the place of a client that leaves'
   });
   expect(stream.headers.get('content-type')).toContain('text/event-stream');
   const second = await call(key.key, subscribe);
+  const repeated = await call(key.key, {
+    ...subscribe,
+    method: 'SendStreamingMessage',
+    params: SendMessageRequest.toJSON(say('Hello', { messageId: 'open' })),
+  });
+  expect(repeated.text).toContain('TOO_MANY_STREAMS');
   expect(JSON.parse(second.text).error.data[0].reason).toBe('TOO_MANY_STREAMS');
   expect((await read(client, task.id)).id).toBe(task.id);
   left.abort();
