@@ -45,9 +45,8 @@ export const FRAME_SANDBOX = 'allow-scripts allow-forms';
 export const CONNECTIONS = '(response-origin)';
 
 /**
- * Stands on the first line of every script file of a live version and takes away what opens peer
- * connections, for browsers that do not know the header above. The file cannot undo it: `this` is
- * no name that it could declare itself. `with` makes a browser refuse the file as a module, where
+ * Stands on the first line of every script file of a live version: its page has no peer
+ * connections. The file cannot undo it: `this` is no name that it could declare itself. `with` makes a browser refuse the file as a module, where
  * `this` would be missing.
  */
 export const GUARD: string = [

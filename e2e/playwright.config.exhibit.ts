@@ -14,6 +14,10 @@ export default defineConfig({
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
     /** The installed Chrome. `Connection-Allowlist` needs version 152, and the bundled one is older. */
-    { name: 'chrome', grep: /by peer/, use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
+    {
+      name: 'chrome',
+      grep: /by peer|child frame/,
+      use: { ...devices['Desktop Chrome'], channel: 'chrome' },
+    },
   ],
 });

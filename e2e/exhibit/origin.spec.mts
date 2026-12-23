@@ -3,7 +3,7 @@ import type { FrameLocator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import type { Listener } from './leaks.mts';
 import type { Fixture } from './versions.mts';
-import { leakFiles, leakPage, listen, returnFiles, RETURNS, ROUTES } from './leaks.mts';
+import { childFiles, leakFiles, leakPage, listen, returnFiles, RETURNS, ROUTES } from './leaks.mts';
 import { startExhibitServer } from './server.mts';
 import { fixtures } from './versions.mts';
 
@@ -109,14 +109,12 @@ test.beforeAll(async () => {
         },
       },
       ...Object.fromEntries(
-        RETURNS.flatMap(({ script }, i) => {
-          const attempt = { ...page(''), files: returnFiles(script, listener.url) };
-          return [
-            [`return-${i}`, { ...attempt, live: { links: [] } }],
-            [`return-${i}-open`, attempt],
-          ];
-        }),
+        RETURNS.map(({ script }, i) => [
+          `return-${i}`,
+          { ...page(''), files: returnFiles(script, listener.url), live: { links: [] } },
+        ]),
       ),
+      children: { ...page(''), files: childFiles, live: { links: [] } },
       ...Object.fromEntries(
         ROUTES.map((route) => [
           `live-${route}`,
@@ -248,9 +246,7 @@ test('has no origin, storage, cookies or access to the pages around it', async (
 test.describe('another server', () => {
   for (const route of ROUTES) {
     test(`is not reached by ${route}`, async ({ page: tab, context }, { project }) => {
-      const isPeer = route === 'peer';
-      const hasHeader = project.name === 'chrome';
-      test.skip(isPeer && !/^chrom/.test(project.name), 'Connects to no address of this machine');
+      test.skip(route === 'peer' && project.name !== 'chrome', 'Needs Connection-Allowlist');
       /** In a tab of its own, which may still be on its way to the other server when we go on. */
       const control = await context.newPage();
       await control.goto(`${listener.url}/control/${route}`);
@@ -260,14 +256,8 @@ test.describe('another server', () => {
       }
       /** A connection to a peer sends more than once. */
       listener.take();
-      const live = await context.newPage();
-      await open(live, `live-${route}`);
-      await expect(state(live)).not.toHaveText('loading');
-      /** Only the header keeps a page that is not live from this. */
-      if (!isPeer || hasHeader) {
-        await open(tab, `leak-${route}`);
-        await expect(state(tab)).not.toHaveText('loading');
-      }
+      await open(tab, `leak-${route}`);
+      await expect(state(tab)).not.toHaveText('loading');
       await tab.waitForTimeout(SETTLE_MS);
       expect(listener.take()).toEqual([]);
     });
@@ -282,22 +272,39 @@ test.describe('another server', () => {
 });
 
 test.describe('a live page', () => {
-  for (const [i, { name, never }] of RETURNS.entries()) {
-    test(`gets no peer connection back through ${name}`, async ({ page: tab, browserName }) => {
-      test.skip(browserName === 'webkit', 'This build has none');
-      const out = (await open(tab, `return-${i}`)).locator('#out');
-      await expect(out).toContainText('tried');
-      const opened = await tab.context().newPage();
-      const control = (await open(opened, `return-${i}-open`)).locator('#out');
-      await expect(control).toContainText('tried');
-      if (!never) {
-        await expect(control).toContainText('opened');
-      }
-      await tab.waitForTimeout(SETTLE_MS);
-      await expect(out).not.toContainText('opened');
+  for (const route of ROUTES) {
+    test(`reaches no other server by ${route}`, async ({ page: tab }) => {
       listener.take();
+      await open(tab, `live-${route}`);
+      await expect(state(tab)).not.toHaveText('loading');
+      await tab.waitForTimeout(SETTLE_MS);
+      expect(listener.take()).toEqual([]);
     });
   }
+
+  for (const [i, { name }] of RETURNS.entries()) {
+    test(`has no peer connections through ${name}`, async ({ page: tab }) => {
+      const out = (await open(tab, `return-${i}`)).locator('#out');
+      await expect(out).toContainText('tried');
+      await tab.waitForTimeout(SETTLE_MS);
+      await expect(out).not.toContainText('opened');
+    });
+  }
+
+  test('cannot use the window of a child frame', async ({ page: tab }) => {
+    const artifact = await open(tab, 'children');
+    const found = artifact.locator('output');
+    await expect(found).not.toBeEmpty({ timeout: 15_000 });
+    expect(JSON.parse(await found.innerText())).toEqual({
+      'its own': true,
+      'no address': false,
+      'about:blank': false,
+      srcdoc: false,
+      'srcdoc, asking for the same origin': false,
+      'no address, asking for the same origin': false,
+      'a page of the artifact': false,
+    });
+  });
 
   test('runs its script files only, and gets no answer to a call yet', async ({ page: tab }) => {
     const artifact = await open(tab, 'calls');

@@ -81,19 +81,15 @@ const use = (from) => {
   say('opened');
 };`;
 
-/**
- * What a page can try to get peer connections back after our line has taken them away. Without the
- * line and the policy of a live version they work, except those with `never`.
- */
-export const RETURNS: { name: string; script: string; never?: true }[] = [
+/** Ways in which a live page can look for peer connections. None may find any. */
+export const RETURNS: { name: string; script: string }[] = [
   { name: 'names of its own for the window', script: 'function globalThis() {} use(window);' },
   { name: 'strict mode', script: "'use strict'; use(window);" },
   {
     name: 'the prototype of the window',
     script: 'use(Object.getPrototypeOf(window));',
-    never: true,
   },
-  { name: 'an empty frame', script: 'use(add({}).contentWindow);', never: true },
+  { name: 'an empty frame', script: 'use(add({}).contentWindow);' },
   {
     name: 'a frame of text with a script inside',
     script: "add({ srcdoc: '<script>' + PEER + 'use(window)</' + 'script>' });",
@@ -109,7 +105,6 @@ export const RETURNS: { name: string; script: string; never?: true }[] = [
   {
     name: 'a frame that loads a page of the artifact',
     script: "add({ src: files + 'other.html' });",
-    never: true,
   },
   {
     name: 'a script made from text',
@@ -142,6 +137,48 @@ export function returnFiles(script: string, target: string): Record<string, stri
       say('tried');`,
   };
 }
+
+/**
+ * A live page that makes child frames and tries to use their windows, at once and after they have
+ * loaded. It writes down which it could use. The first entry is its own window, which it can.
+ */
+export const childFiles: Record<string, string> = {
+  'index.html': '<!doctype html><body><output></output><script src="children.js"></script></body>',
+  'other.html': '<!doctype html><p>Other</p>',
+  'children.js': `
+    const usable = (get) => {
+      try { return Boolean(get()); } catch { return false; }
+    };
+    const reached = (from) =>
+      usable(() => from.document) || usable(() => from.eval) || usable(() => from.RTCPeerConnection);
+    const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+    const kinds = {
+      'no address': {},
+      'about:blank': { src: 'about:blank' },
+      'srcdoc': { srcdoc: '<p>Text</p>' },
+      'srcdoc, asking for the same origin': {
+        sandbox: 'allow-scripts allow-same-origin', srcdoc: '<p>Text</p>' },
+      'no address, asking for the same origin': { sandbox: 'allow-scripts allow-same-origin' },
+      'a page of the artifact': { src: 'other.html' },
+    };
+    const found = { 'its own': reached(window) };
+    const run = async ([name, fields]) => {
+      const frame = document.createElement('iframe');
+      for (const [key, value] of Object.entries(fields)) frame.setAttribute(key, value);
+      const loaded = new Promise((done) => { frame.onload = done; });
+      document.body.append(frame);
+      const child = frame.contentWindow;
+      const look = () => reached(child) || reached(frame.contentWindow) ||
+        usable(() => frame.contentDocument) || reached(frames[frames.length - 1]);
+      const early = look();
+      await Promise.race([loaded, wait(1500)]);
+      found[name] = child ? early || look() : 'no window';
+    };
+    (async () => {
+      for (const kind of Object.entries(kinds)) await run(kind);
+      document.querySelector('output').textContent = JSON.stringify(found);
+    })();`,
+};
 
 /** Another server. It also serves the pages without our policy, to show that they do work. */
 export async function listen(): Promise<Listener> {

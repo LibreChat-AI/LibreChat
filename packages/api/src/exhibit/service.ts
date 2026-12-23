@@ -249,8 +249,7 @@ export const displayWaitOf = (caller: ArtifactCaller): number =>
   settingsOf(caller).tools.displayWaitMs ?? exhibitsConfigSchema.parse({}).tools.displayWaitMs;
 
 /**
- * Why this person may not give an artifact calls. One that has them keeps them either way: without
- * them its next version would be served by the looser policy.
+ * Why this person may not give an artifact calls. One that has them keeps them either way.
  */
 function refuseLive(caller: ArtifactCaller, kind: ArtifactKind): ArtifactFailed | undefined {
   /** A server of an earlier release may have left a configuration without this in the cache. */

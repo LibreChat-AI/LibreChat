@@ -27,7 +27,7 @@ interface VersionGrant {
   tenantId?: string;
   /**
    * Set for a live version. It changes nothing for a server that knows such versions. One that does
-   * not would serve the page with the looser policy, and refuses the address because of this.
+   * not refuses the address because of this.
    */
   live?: true;
 }
