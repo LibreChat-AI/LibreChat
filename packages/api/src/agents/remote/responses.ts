@@ -576,8 +576,11 @@ export async function runRemoteResponse(
       });
 
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
+      // The stored messages end before this turn, so a resumed one adds those it called itself.
+      const { skillNames, resolvedSkills } = collectTurnSkills(primaryConfig);
       const primedSkills = await services.primeSkills({
-        ...collectTurnSkills(primaryConfig),
+        resolvedSkills,
+        skillNames: [...skillNames, ...responseRuntime.pausedSkills()],
         payload: previousMessages,
         signal: execution.signal,
         accessibleSkillIds,
@@ -813,6 +816,8 @@ export async function runRemoteResponse(
           services,
           deps,
         );
+        const toolHandler = helpers.createToolExecuteHandler(toolExecuteOptions);
+        responseRuntime.keepAuthoredSkills(toolHandler);
         const handlers = reasonState.wrapHandlers({
           on_message_delta: source.on_message_delta,
           on_reasoning_delta: source.on_reasoning_delta,
@@ -836,10 +841,7 @@ export async function runRemoteResponse(
           on_custom_event: ignored,
           /** The deferral answer is emitted as the call's `function_call_output`,
            *  so a caller can tell an answered call from one handed back to it. */
-          on_tool_execute: clientTools.wrapToolExecute(
-            helpers.createToolExecuteHandler(toolExecuteOptions),
-            onDeferral,
-          ),
+          on_tool_execute: clientTools.wrapToolExecute(toolHandler, onDeferral),
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });

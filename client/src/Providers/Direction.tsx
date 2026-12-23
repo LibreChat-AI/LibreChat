@@ -1,6 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import * as RadixToast from '@radix-ui/react-toast';
-import { DirectionProvider, useDirection } from '@radix-ui/react-direction';
+import { DirectionProvider } from '@radix-ui/react-direction';
 import type { ReactNode } from 'react';
 
 /**
@@ -11,14 +10,4 @@ import type { ReactNode } from 'react';
 export default function Direction({ children }: { children: ReactNode }) {
   const { i18n } = useTranslation();
   return <DirectionProvider dir={i18n.dir()}>{children}</DirectionProvider>;
-}
-
-/** Swiping a toast away runs toward the inline end, which is the left edge in a right-to-left UI. */
-export function ToastSwipeProvider({ children }: { children: ReactNode }) {
-  const dir = useDirection();
-  return (
-    <RadixToast.Provider swipeDirection={dir === 'rtl' ? 'left' : 'right'}>
-      {children}
-    </RadixToast.Provider>
-  );
 }

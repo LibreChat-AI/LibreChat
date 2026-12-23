@@ -1,6 +1,8 @@
-import { RecoilRoot, useRecoilValue } from 'recoil';
+import { RecoilRoot } from 'recoil';
+import { useAtomValue } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { render, screen } from 'test/layout-test-utils';
+import { decibelValueAtom } from '~/store/speech';
 import DecibelSelector from '../DecibelSelector';
 import store from '~/store';
 
@@ -8,10 +10,26 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-const Stored = () => <output>{String(useRecoilValue(store.decibelValue))}</output>;
+const Stored = () => <output>{String(useAtomValue(decibelValueAtom))}</output>;
 
 describe('DecibelSelector', () => {
   beforeEach(() => localStorage.clear());
+
+  /* `undefined` is what the number field stored before it read its value correctly. */
+  it.each([
+    ['-60', '-60'],
+    ['undefined', '-45'],
+  ])('loads a saved %s as %s', (saved, loaded) => {
+    localStorage.setItem('decibelValue', saved);
+
+    render(
+      <RecoilRoot>
+        <DecibelSelector />
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByRole('spinbutton')).toHaveValue(loaded);
+  });
 
   it('stores the threshold typed into the number field', async () => {
     render(

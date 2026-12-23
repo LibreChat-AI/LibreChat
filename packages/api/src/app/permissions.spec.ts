@@ -283,6 +283,39 @@ describe('updateInterfacePermissions - permissions', () => {
     }
   });
 
+  it.each([
+    ['only categories', { categories: { list: [{ value: 'legal' }] } }, undefined],
+    ['use: true', { use: true, categories: { list: [] } }, true],
+    ['use: false', { use: false }, false],
+  ])('applies marketplace access from a block with %s', async (_name, marketplace, expected) => {
+    /** The stored access is the opposite of what would be written, so a reset is visible. */
+    mockGetRoleByName.mockImplementation(async (name: string) => ({
+      name,
+      permissions: {
+        ...roleDefaults[name as SystemRoles.USER].permissions,
+        [PermissionTypes.MARKETPLACE]: {
+          [Permissions.USE]: !(expected ?? false),
+          [Permissions.PUBLISH]: false,
+        },
+      },
+    }));
+    const config = { interface: { marketplace } };
+    const configDefaults = { interface: {} } as TConfigDefaults;
+    const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
+
+    await updateInterfacePermissions({
+      appConfig: { config, interfaceConfig } as unknown as AppConfig,
+      getRoleByName: mockGetRoleByName,
+      updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
+    });
+
+    const written = mockUpdateAccessPermissions.mock.calls.find(
+      ([role]) => role === SystemRoles.USER,
+    )?.[1];
+    expect(written?.[PermissionTypes.MARKETPLACE]?.[Permissions.USE]).toBe(expected);
+  });
+
   it('should call updateAccessPermissions with false when permission types are false', async () => {
     const config = {
       interface: {

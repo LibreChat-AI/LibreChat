@@ -2,6 +2,7 @@ import { LocalStorageKeys, isRetiredEndpoint } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import { PRODUCT_SESSION_END_EVENT, PRODUCT_SESSION_KEY_PREFIX } from './productSession';
 import { FILE_SEARCH_CHOICE_PREFIX, clearFileSearchChoices } from './choices';
+import { VIEWED_BRANCHES_PREFIX } from './branch';
 
 export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
 /** The account whose choices and last conversation this browser's storage holds. */
@@ -16,6 +17,7 @@ const ACCOUNT_CHOICE_PREFIXES = [
   LocalStorageKeys.LAST_AGENT_PROVIDER,
   LocalStorageKeys.LAST_AGENT_MODEL,
   LocalStorageKeys.LAST_PROMPT_CATEGORY,
+  VIEWED_BRANCHES_PREFIX,
 ];
 
 export function getLocalStorageItems() {
@@ -142,6 +144,7 @@ export function clearAllConversationStorage() {
       key.startsWith(LocalStorageKeys.TEXT_DRAFT) ||
       key.startsWith(LocalStorageKeys.AGENT_ID_PREFIX) ||
       key.startsWith(LocalStorageKeys.LAST_CONVO_SETUP) ||
+      key.startsWith(VIEWED_BRANCHES_PREFIX) ||
       key === LocalStorageKeys.LAST_SPEC ||
       key === LocalStorageKeys.LAST_MODEL ||
       key === LocalStorageKeys.LAST_TOOLS

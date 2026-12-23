@@ -12,6 +12,7 @@ import { useChatContext, useAgentsMapContext } from '~/Providers';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ConvoIcon from '~/components/Endpoints/ConvoIcon';
 import { announceGreetingSettled } from './welcome';
+import { insertUserName } from '~/utils/name';
 
 const containerClassName =
   'relative flex h-full items-center justify-center rounded-full bg-presentation text-text-primary';
@@ -158,10 +159,10 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
     return margin;
   }, [lineCount, description, textHasMultipleLines, contentHeight]);
 
-  const resolvedWelcome =
-    customWelcome != null && user?.name
-      ? customWelcome.replace(/{{user.name}}/g, user.name)
-      : customWelcome;
+  /* A welcome that was only the placeholder, with no name to fill it, leaves the default. */
+  const resolvedWelcome = customWelcome
+    ? insertUserName(customWelcome, user?.name) || undefined
+    : customWelcome;
 
   const defaultGreeting = awaitingConfig ? '' : scheduledGreeting;
 
@@ -246,6 +247,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
         <Description
           allowMedia
           description={description}
+          viewer={{ name: user?.name }}
           className={
             descriptionIsHTML
               ? 'animate-fadeIn text-text-primary mt-4 flex max-w-full min-w-0 flex-wrap items-center justify-center gap-2 text-center text-sm font-normal wrap-anywhere sm:max-w-md [&_img]:inline-block [&_img]:h-4 [&_img]:w-4'

@@ -31,6 +31,7 @@ import type {
 import type { SkillBlobReservation } from './reservation';
 import type { SkillRepoDownload } from './githubImport';
 import type { SkillUploadIntentDeps } from './intent';
+import type { ParsedSkillMarkdown } from './parse';
 import type { ImportLimits } from './limits';
 import {
   inspectContent,
@@ -104,6 +105,27 @@ export function parseFrontmatter(raw: string): {
     result.alwaysApply = parsed.alwaysApply;
   }
   return result;
+}
+
+const INVOCATION_FLAGS = ['user-invocable', 'disable-model-invocation'] as const;
+
+/**
+ * `createSkill` reads these flags from the frontmatter bag only. An empty `key:` line
+ * declares nothing, and a value that is not a boolean is passed on for it to reject.
+ */
+function getInvocationFrontmatter(
+  frontmatter: ParsedSkillMarkdown['frontmatter'],
+): Record<string, unknown> {
+  const flags: Record<string, unknown> = {};
+  for (const key of INVOCATION_FLAGS) {
+    const value = frontmatter?.[key];
+    if (value == null) {
+      continue;
+    }
+    const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    flags[key] = text === 'true' || text === 'false' ? text === 'true' : value;
+  }
+  return flags;
 }
 
 function sendFrontmatterParseError(res: Response, parseError: string) {
@@ -500,6 +522,7 @@ async function handleMarkdown(
     name: inferredName,
     description: description || inferredName,
     body: content,
+    frontmatter: getInvocationFrontmatter(frontmatter),
     author: authorId,
     authorName,
     alwaysApply,
@@ -1207,6 +1230,7 @@ async function importArchive(
     name: inferredName,
     description: description || inferredName,
     body: skillMdContent,
+    frontmatter: getInvocationFrontmatter(frontmatter),
     author: authorId,
     authorName,
     alwaysApply,

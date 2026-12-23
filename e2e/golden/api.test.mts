@@ -119,10 +119,17 @@ for (const entry of ENTRIES) {
     }
     const stream = await remote.open(route, question);
     /* The picture is saved beside the run, so the answer waits for it to keep one order. */
-    await arrived(stream, '/images/');
+    await arrived(stream, '_img_');
     saved.open();
     await stream.ended;
-    return { answer: received(stream) };
+    const answer = received(stream);
+    if (route !== 'responses') return { answer };
+    const event = stream.frames.find((frame) => frame.event === 'librechat:attachment');
+    const token = harness.owner.key;
+    const { status, type } = await harness.client.send(text(event, 'data', 'attachment', 'url'), {
+      token,
+    });
+    return { answer, download: { status, type } };
   });
 
   golden(harness, name('error-before-first-token'), async (run) => {

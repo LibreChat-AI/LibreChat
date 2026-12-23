@@ -20,6 +20,7 @@ const mockAreAllToolsBackground = jest.fn((): boolean => false);
 const mockCapabilities = {
   codeEnabled: false,
   deferredToolsEnabled: false,
+  defaultDeferLoadingEnabled: false,
   programmaticToolsEnabled: false,
   backgroundToolsEnabled: false,
   toolIntentsEnabled: false,
@@ -230,6 +231,7 @@ describe('McpSection', () => {
     mockCodeInterpreterSelected.mockReturnValue(false);
     mockCapabilities.codeEnabled = false;
     mockCapabilities.deferredToolsEnabled = false;
+    mockCapabilities.defaultDeferLoadingEnabled = false;
     mockCapabilities.programmaticToolsEnabled = false;
     mockCapabilities.backgroundToolsEnabled = false;
     mockCapabilities.toolIntentsEnabled = false;
@@ -398,6 +400,19 @@ describe('McpSection', () => {
     expect(mockSetValue).toHaveBeenCalledWith(
       'tools',
       ['sys__server__sys_mcp_srv'],
+      expect.objectContaining({ shouldDirty: true }),
+    );
+  });
+
+  test('starts only newly added tools deferred when the admin default is on', () => {
+    mockCapabilities.defaultDeferLoadingEnabled = true;
+    mockGetValues.mockImplementation(((name: string) =>
+      name === 'tools' ? ['mcp:srv:a'] : undefined) as never);
+    render(<McpSection item={item} />);
+    fireEvent.click(screen.getByTestId('tool-mcp:srv:b'));
+    expect(mockSetValue).toHaveBeenCalledWith(
+      'tool_options',
+      { 'mcp:srv:b': { defer_loading: true } },
       expect.objectContaining({ shouldDirty: true }),
     );
   });
