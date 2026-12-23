@@ -31,6 +31,8 @@ function createMatchMedia(initial: boolean) {
 
   return {
     list,
+    /** The stubbed preference answers its own query; the screen is never printing. */
+    query: (query: string) => (query === 'print' ? ({ matches: false } as MediaQueryList) : list),
     setMatches(next: boolean) {
       matches = next;
       for (const listener of listeners) {
@@ -176,7 +178,7 @@ describe('PixelCard reduced motion', () => {
 
   it('draws a settled progress frame synchronously without scheduling requestAnimationFrame under reduced motion', () => {
     const media = createMatchMedia(true);
-    window.matchMedia = jest.fn(() => media.list) as unknown as typeof window.matchMedia;
+    window.matchMedia = jest.fn(media.query) as unknown as typeof window.matchMedia;
 
     const { container, rerender } = render(<PixelCard progress={0.5} colors="#123456" />);
     const canvas = container.querySelector('canvas') as HTMLCanvasElement;
@@ -198,7 +200,7 @@ describe('PixelCard reduced motion', () => {
 
   it('renders and clears static artwork on hover and focus under reduced motion without rAF', () => {
     const media = createMatchMedia(true);
-    window.matchMedia = jest.fn(() => media.list) as unknown as typeof window.matchMedia;
+    window.matchMedia = jest.fn(media.query) as unknown as typeof window.matchMedia;
 
     const { container } = render(<PixelCard colors="#123456" />);
     const card = container.querySelector('canvas')?.parentElement as HTMLElement;
@@ -231,7 +233,7 @@ describe('PixelCard reduced motion', () => {
 
   it('cancels an active rAF loop when reduced motion turns on and resumes when it turns off', () => {
     const media = createMatchMedia(false);
-    window.matchMedia = jest.fn(() => media.list) as unknown as typeof window.matchMedia;
+    window.matchMedia = jest.fn(media.query) as unknown as typeof window.matchMedia;
 
     render(<PixelCard progress={0.6} colors="#123456" />);
     expect(rafSpy).toHaveBeenCalled();

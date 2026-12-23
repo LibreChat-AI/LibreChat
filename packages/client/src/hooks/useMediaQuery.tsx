@@ -24,9 +24,20 @@ export default function useMediaQuery(query: string): boolean {
     if (media.matches !== matches) {
       setMatches(media.matches);
     }
-    const listener = () => setMatches(media.matches);
+    /** A print lays the page out at the paper's width, which is not the reader's viewport:
+     *  following it would close a sidebar or dock a panel behind the print dialog. A real
+     *  change made meanwhile is read once the print is over. */
+    const listener = () => {
+      if (!window.matchMedia('print').matches) {
+        setMatches(media.matches);
+      }
+    };
     media.addEventListener('change', listener);
-    return () => media.removeEventListener('change', listener);
+    window.addEventListener('afterprint', listener);
+    return () => {
+      media.removeEventListener('change', listener);
+      window.removeEventListener('afterprint', listener);
+    };
   }, [matches, query]);
 
   return matches;

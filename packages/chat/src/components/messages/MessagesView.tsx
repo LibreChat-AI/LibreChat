@@ -271,6 +271,7 @@ export default function MessagesView({
                   ref={primary ? screenshotTargetRef : undefined}
                   data-conversation-id={treeConversationId}
                   data-testid={primary ? 'screenshot-target' : undefined}
+                  data-print-thread={primary ? '' : undefined}
                 >
                   <RowMountProvider mountWindow={mountWindow} gates={gates}>
                     <OffscreenRowsProvider observe={observeRow}>
