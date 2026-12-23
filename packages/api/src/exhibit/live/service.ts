@@ -381,9 +381,10 @@ export function createLiveService({
         : { name, call, code: 'not_allowed' as const };
     };
     const described = await Promise.all([...calls].map(describe));
-    /** Also from other versions of this publisher. The latest answer counts. */
-    const known = (consent?.answers ?? []).flatMap((given) => given.calls);
-    const answer = consent?.answers.find((given) => given.page === live.page);
+    const answers = consent?.answers ?? [];
+    const answer = answers.find((given) => given.page === live.page);
+    /** What `run` goes by, and only without it the latest answer for another page. */
+    const known = (answer ? [answer] : answers).flatMap((given) => given.calls);
     const authors = described.flatMap((entry) => entry.server?.authorId ?? []);
     const names = await db.getUserNames([makerId, publisher, ...authors]);
 

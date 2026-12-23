@@ -937,6 +937,22 @@ describe('consent', () => {
     expect(server.received).toHaveLength(1);
   });
 
+  it('is shown as it holds for the version that is asked about', async () => {
+    const { viewer, page } = await setUp({ run_report: reads(), stock: reads() });
+    const stock = { ...report, tool: 'stock', params: {} };
+    await publish(page, { sales: report, stock });
+    await agree(viewer, page, { version: 2, allow: [] });
+    expect((await ask(viewer, page)).body).toMatchObject({
+      offers: [{ name: 'sales', isAllowed: true }],
+      isAnswered: true,
+    });
+    expect(await run(viewer, page)).toEqual(['ok']);
+    expect((await ask(viewer, page, 2)).body).toMatchObject({
+      offers: [{ isAllowed: false }, { isAllowed: false }],
+      isAnswered: true,
+    });
+  });
+
   it('is not brought back by an answer that began before it was taken back', async () => {
     const { viewer, page } = await setUp();
     const { body: seen } = await ask(viewer, page);

@@ -4,12 +4,12 @@ const { logger } = require('@librechat/data-schemas');
 const { createMCPAppsController } = require('@librechat/api');
 const { resolveMCPAppCspLimits } = require('librechat-data-provider');
 const { getMCPManager, getMCPServersRegistry } = require('~/config');
-const { createMCPSessionDependencies } = require('~/server/services/MCPSession');
+const mcpSession = require('~/server/services/MCPSession');
 const { getAppConfig } = require('~/server/services/Config');
 const { recordItemUsage, findPluginAuthsByKeys } = require('~/models');
 
 module.exports = createMCPAppsController({
-  ...createMCPSessionDependencies(),
+  ...mcpSession,
   logger,
   recordItemUsage,
   usageKey: process.env.CREDS_KEY,
