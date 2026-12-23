@@ -9,9 +9,10 @@ about 20 seconds; restart the server after a change.
 | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `npm run e2e:exhibit:serve`            | Gallery on `http://localhost:4280`, artifacts on `http://artifacts.localhost:4280`               |
 | `npm run e2e:exhibit:capture [folder]` | One screenshot per case, light and dark, and `run.json`. Default folder: `e2e/exhibit/.captures` |
-| `npm run e2e:exhibit`                  | Isolation tests in Chromium, Firefox and WebKit                                                  |
+| `npm run e2e:exhibit`                  | Isolation tests in Chromium, Firefox and WebKit, and one in Chrome                               |
 
-`EXHIBIT_PORT` changes the port. The tests need `npx playwright install chromium firefox webkit`.
+`EXHIBIT_PORT` changes the port. The tests need `npx playwright install chromium firefox webkit`
+and an installed Chrome.
 Add `-- --project=chromium` to run them in one browser.
 
 ## Cases
@@ -42,9 +43,10 @@ browser process is killed, the run goes on, and the exit code is 1. To try it:
 
 ## What the isolation tests prove
 
-For twelve ways of reaching another server, such as `fetch`, a form, a popup or a navigation, the
+For thirteen ways of reaching another server, such as `fetch`, a form, a popup or a navigation, the
 test first opens the page without our policy and requires the request to arrive. It then opens the
-same page as an artifact and requires that nothing arrives.
+same page as an artifact and requires that nothing arrives. Peer connections are refused through the `Connection-Allowlist`
+header, so that one is tested in Chrome 152 or later. Firefox and Safari ignore the header.
 
 Documents and diagrams are shown by our own reader page (`client/src/exhibit/reader`). One test gives
 it a document and a diagram that try to run scripts and to load from another server, and requires
