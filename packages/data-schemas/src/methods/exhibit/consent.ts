@@ -36,25 +36,26 @@ export function createExhibitConsentMethods(
   async function getArtifactConsent(key: ArtifactConsentKey): Promise<ArtifactConsent | null> {
     const Consent: Model<IArtifactConsent> = mongoose.models.ArtifactConsent;
     /** The database removes an ended row with a delay. */
-    const filter = { ...keyOf(key, 'getArtifactConsent'), expiresAt: { $gt: new Date() } };
+    const now = new Date();
+    const filter = { ...keyOf(key, 'getArtifactConsent'), expiresAt: { $gt: now } };
     const found = await Consent.findOne(filter)
-      .select('answers revision expiresAt -_id')
+      .select('answers revision -_id')
       .lean<ArtifactConsent>();
     if (!found) {
       return null;
     }
-    const { answers, revision, expiresAt } = found;
-    return { answers, revision, expiresAt };
+    const { answers, revision } = found;
+    return { answers: answers.filter(({ expiresAt }) => expiresAt > now), revision };
   }
 
   async function saveArtifactConsent({
     answers,
     revision,
-    expiresAt,
     ...key
   }: ArtifactConsentKey & NewConsent): Promise<string | null> {
     const Consent: Model<IArtifactConsent> = mongoose.models.ArtifactConsent;
     const next = randomUUID();
+    const expiresAt = new Date(Math.max(...answers.map((answer) => answer.expiresAt.getTime())));
     /** An ended row can still be there and counts as none. */
     const replaced = revision ? { revision } : { expiresAt: { $lte: new Date() } };
     await ensureIndexes();

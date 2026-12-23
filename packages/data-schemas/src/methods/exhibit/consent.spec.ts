@@ -9,10 +9,13 @@ import logger from '~/config/winston';
 const methods = createExhibitConsentMethods(mongoose);
 const key = { artifactId: 'sales', user: new mongoose.Types.ObjectId().toString() };
 const soon = () => new Date(Date.now() + 60_000);
-const consent = (...calls: string[]) => ({
-  answers: [{ page: 'page', calls: calls.map((call) => ({ call, seen: call, isAllowed: true })) }],
-  expiresAt: soon(),
+const answer = (page: string, expiresAt: Date, ...calls: string[]) => ({
+  page,
+  expiresAt,
+  calls: calls.map((call) => ({ call, seen: call, isAllowed: true })),
 });
+const end = soon();
+const consent = (...calls: string[]) => ({ answers: [answer('page', end, ...calls)] });
 const first = (...calls: string[]) =>
   methods.saveArtifactConsent({ ...key, ...consent(...calls), revision: null });
 
@@ -64,11 +67,18 @@ describe('consent to the calls of an artifact', () => {
   });
 
   it('ends at its time, before the database has removed it', async () => {
-    const ended = { ...key, ...consent('a'), revision: null, expiresAt: new Date(0) };
-    await methods.saveArtifactConsent(ended);
+    const answers = [answer('page', new Date(0), 'a')];
+    await methods.saveArtifactConsent({ ...key, answers, revision: null });
     expect(await methods.getArtifactConsent(key)).toBeNull();
     expect(await first('b')).toEqual(expect.any(String));
     expect(await Consent.countDocuments({})).toBe(1);
+  });
+
+  it('ends for each page at its own time', async () => {
+    const [ended, lasting] = [answer('old', new Date(0), 'a'), answer('new', end, 'b')];
+    await methods.saveArtifactConsent({ ...key, answers: [lasting, ended], revision: null });
+    expect((await methods.getArtifactConsent(key))?.answers).toEqual([lasting]);
+    expect((await Consent.findOne().lean())?.expiresAt).toEqual(end);
   });
 
   it('says whether there was anything to take back', async () => {

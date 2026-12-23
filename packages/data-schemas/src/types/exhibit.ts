@@ -224,6 +224,8 @@ export interface ArtifactConsentAnswer {
   /** Digest of who publishes the page and of all calls it declares. */
   page: string;
   calls: ArtifactAnsweredCall[];
+  /** When they are asked again. Answering for another page does not change it. */
+  expiresAt: Date;
 }
 
 /** What one person allows the pages of an artifact to do for them. */
@@ -232,11 +234,11 @@ export interface ArtifactConsent {
   answers: ArtifactConsentAnswer[];
   /** Another one each time it is saved. */
   revision: string;
-  /** When they are asked again. */
-  expiresAt: Date;
 }
 
 export interface IArtifactConsent extends ArtifactConsent {
+  /** The end of the answer that lasts longest. */
+  expiresAt: Date;
   artifactId: string;
   user: Types.ObjectId;
   tenantId?: string;

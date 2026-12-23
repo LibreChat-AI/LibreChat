@@ -246,6 +246,7 @@ export const artifactConsentSchema: Schema<IArtifactConsent> = new Schema<IArtif
               isAllowed: { type: Boolean, required: true },
             },
           ],
+          expiresAt: { type: Date, required: true },
         },
       ],
       required: true,

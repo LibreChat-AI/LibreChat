@@ -531,6 +531,7 @@ export function createLiveService({
         seen,
         isAllowed: chosen.has(name),
       }));
+      const expiresAt = new Date(Date.now() + settings.consentDays * DAY_MS);
       const others = (consent?.answers ?? []).filter((given) => given.page !== page);
       /** First, because without the entry nothing may be allowed where the log is required. */
       await audit({
@@ -550,9 +551,8 @@ export function createLiveService({
       const revision = await db.saveArtifactConsent({
         artifactId: artifact.artifactId,
         user: session.user.id,
-        answers: [{ page, calls }, ...others].slice(0, MAX_ANSWERS),
+        answers: [{ page, calls, expiresAt }, ...others].slice(0, MAX_ANSWERS),
         revision: consent?.revision ?? null,
-        expiresAt: new Date(Date.now() + settings.consentDays * DAY_MS),
       });
       /** They have answered elsewhere or taken their consent back while this was looked at. */
       if (!revision) {

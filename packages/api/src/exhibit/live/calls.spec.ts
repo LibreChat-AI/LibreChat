@@ -953,6 +953,19 @@ describe('consent', () => {
     expect(await run(viewer, page)).toEqual(['declined']);
   });
 
+  it('is not made longer by an answer for another version', async () => {
+    const { viewer, page } = await setUp();
+    const { ArtifactConsent } = mongoose.models;
+    const soon = new Date(Date.now() + 1500);
+    await ArtifactConsent.updateMany({}, { $set: { 'answers.0.expiresAt': soon } });
+    await publish(page, { sales: { ...report, params: {} } });
+    await agree(viewer, page, { version: 2, allow: [] });
+    const kept = await ArtifactConsent.findOne().lean<{ answers: { expiresAt: Date }[] }>();
+    expect(kept?.answers.map(({ expiresAt }) => expiresAt > soon)).toEqual([true, false]);
+    await wait(soon.getTime() - Date.now() + 10);
+    expect(await run(viewer, page)).toEqual(['declined']);
+  });
+
   it('can be changed in the dialog that has just kept it', async () => {
     const { viewer, page } = await setUp();
     const { body: seen } = await ask(viewer, page);

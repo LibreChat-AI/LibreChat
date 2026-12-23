@@ -136,7 +136,8 @@ describe('/api/artifacts', () => {
     const { body } = await call('post', '', page);
     const { artifactId } = body.artifact;
     const expiresAt = new Date(Date.now() + 60_000);
-    await db.saveArtifactConsent({ artifactId, user, answers: [], revision: null, expiresAt });
+    const answers = [{ page: 'one', calls: [], expiresAt }];
+    await db.saveArtifactConsent({ artifactId, user, answers, revision: null });
     mockExhibits = undefined;
     await allow({ [Permissions.USE]: false });
     const response = await call('delete', `/${artifactId}/consent`);
