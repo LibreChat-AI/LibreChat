@@ -111,6 +111,8 @@ test.describe('Agent Builder footer', () => {
 
     try {
       await context.addCookies([{ name: 'lang', value: 'lv-LV', url: baseURL! }]);
+      /** The default panel width, whichever device profile runs this. */
+      await page.setViewportSize(VIEWPORTS[0]);
       await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
       const name = uniqueAgentName('E2E Footer');
       agentId = (await createAgent(page, await getAccessToken(page), name)).id;
