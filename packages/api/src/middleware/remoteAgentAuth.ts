@@ -385,27 +385,6 @@ async function updateResolvedUser(
 }
 
 /**
- * Factory for Remote Agent API auth middleware.
- *
- * Validates Bearer tokens against configured OIDC issuer via JWKS,
- * falling back to API key auth when enabled. Stateless — no session dependency.
- *
- * ```yaml
- * endpoints:
- *   agents:
- *     remoteApi:
- *       auth:
- *         apiKey:
- *           enabled: false
- *         oidc:
- *           enabled: true
- *           issuer: <issuer>
- *           jwksUri: <jwksUri>
- *           audience: <audience>
- *           scope: <scope>
- * ```
- */
-/**
  * Signs in with an agent API key alone, by the operator's and the tenant's rules for such keys.
  * Tokens of an identity provider are refused, also where `createRemoteAgentAuth` takes them.
  */
@@ -427,6 +406,27 @@ export function createRemoteAgentKeyAuth({
   };
 }
 
+/**
+ * Factory for Remote Agent API auth middleware.
+ *
+ * Validates Bearer tokens against configured OIDC issuer via JWKS,
+ * falling back to API key auth when enabled. Stateless — no session dependency.
+ *
+ * ```yaml
+ * endpoints:
+ *   agents:
+ *     remoteApi:
+ *       auth:
+ *         apiKey:
+ *           enabled: false
+ *         oidc:
+ *           enabled: true
+ *           issuer: <issuer>
+ *           jwksUri: <jwksUri>
+ *           audience: <audience>
+ *           scope: <scope>
+ * ```
+ */
 export function createRemoteAgentAuth({
   apiKeyMiddleware,
   findUser,

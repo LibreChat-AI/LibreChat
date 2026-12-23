@@ -225,6 +225,9 @@ endpoints:
     remoteApi:
       background:
         enabled: true
+      a2a:
+        enabled: true
+        provider: { organization: LibreChat E2E, url: https://example.com }
       integrations:
         # The API-key grant e2e needs an offer to accept; `owner`, the default, has none.
         mode: delegated
@@ -262,6 +265,15 @@ endpoints:
           card: http://127.0.0.1:8815/card.json
           allowedAddresses: ['127.0.0.1:8815']
           sendFiles: true
+        roles: [ADMIN, USER]
+      # This server's own agents, through the gateway of
+      # e2e/specs/mock/scenarios/a2a-serving.spec.ts
+      a2a-self:
+        label: Own desk
+        a2a:
+          card: http://127.0.0.1:8817/card.json
+          allowedAddresses: ['127.0.0.1:8817']
+          cardTtlMs: 1000
         roles: [ADMIN, USER]
       # Nothing answers there.
       a2a-offline:

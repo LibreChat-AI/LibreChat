@@ -171,12 +171,12 @@ function readStatus(record: StoredResponseRecord, response?: Response): TaskStat
 
 /** The text a task was started with. */
 export function readTaskText(record: StoredResponseRecord): string {
-  const { input } = JSON.parse(record.requestJSON) as ResponseRequest;
+  const { input }: ResponseRequest = JSON.parse(record.requestJSON);
   return typeof input === 'string' ? input : '';
 }
 
 function readHistory(record: StoredResponseRecord): Message[] {
-  const { metadata } = JSON.parse(record.requestJSON) as ResponseRequest;
+  const { metadata }: ResponseRequest = JSON.parse(record.requestJSON);
   return [
     {
       messageId: String(metadata?.[MESSAGE_ID_KEY] ?? `${record.responseId}-message`),
