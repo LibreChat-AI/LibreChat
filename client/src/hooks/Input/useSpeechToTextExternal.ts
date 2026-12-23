@@ -230,6 +230,10 @@ const useSpeechToTextExternal = (
     audioContextRef.current = audioContext;
     const audioStreamSource = audioContext.createMediaStreamSource(stream);
     const analyser = audioContext.createAnalyser();
+    /* A floor at or above the ceiling (-30 dB unless moved) throws, ending the take. */
+    if (minDecibels >= analyser.maxDecibels) {
+      analyser.maxDecibels = minDecibels + 1;
+    }
     analyser.minDecibels = minDecibels;
     audioStreamSource.connect(analyser);
 
