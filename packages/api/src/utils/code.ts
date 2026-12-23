@@ -481,7 +481,7 @@ export function withCodeApiUploadRecovery<S, T>(params: {
 
 /** Best-effort disposal for the stream shapes accepted by upload adapters: a
  * single readable or a batch of `{ stream }` entries. */
-function disposeCodeApiUploadSource(source: unknown): void {
+export function disposeCodeApiUploadSource(source: unknown): void {
   try {
     if (Array.isArray(source)) {
       source.forEach(disposeCodeApiUploadSource);

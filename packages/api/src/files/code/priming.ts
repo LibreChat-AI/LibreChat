@@ -19,6 +19,14 @@ import type { CodeExecutionContext } from '~/agents/execution';
 import type { TurnCaller } from '~/agents/scope';
 import type { CodeObjectInfo } from './receipt';
 import {
+  codeServerHttpAgent,
+  codeServerHttpsAgent,
+  createCodeApiUploadRegistry,
+  disposeCodeApiUploadSource,
+  isCodeApiPayloadTooLargeError,
+  withCodeApiUploadSlot,
+} from '~/utils/code';
+import {
   claimCodeDestination,
   createCodeDestinationSet,
   reserveCodeDestination,
@@ -26,13 +34,6 @@ import {
   getCodeFileDestination,
   planCodeSnapshotMounts,
 } from './destinations';
-import {
-  codeServerHttpAgent,
-  codeServerHttpsAgent,
-  createCodeApiUploadRegistry,
-  isCodeApiPayloadTooLargeError,
-  withCodeApiUploadSlot,
-} from '~/utils/code';
 import { checkCodeFileActive, getSnapshotReceipt, provesStoredContent } from './receipt';
 import { getAgentResourceFileIds, getCodeEnvScope, isCodeRefInScope } from './scope';
 import { getCodeEnvUploadFilename, getUploadedCodeEnvFilename } from './form';
@@ -544,7 +545,7 @@ export async function openCodeFileSource<T>(
         await once(source, 'readable', signal ? { signal } : undefined);
       } catch (error) {
         /* The caller never receives this stream, so nothing else can close it. */
-        source.destroy();
+        disposeCodeApiUploadSource(source);
         throw error;
       }
     }
