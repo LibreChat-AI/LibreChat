@@ -35,14 +35,18 @@ import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
-import LinkAccount from '../links/LinkAccount';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
 import Connect from './Connect';
 import Reveal from './Reveal';
 
-type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
+type Registration = {
+  data?: DiscordRegistrationStatus;
+  isLoading: boolean;
+  isError: boolean;
+  isFetching: boolean;
+};
 
 export default function DiscordSettings({ showLink = true }: { showLink?: boolean }) {
   const { agentsConfig } = useGetAgentsConfig();
@@ -715,6 +719,16 @@ function Management({
     );
   }
 
+  /* Only a bot shown as ready answers /link: a usable token, its commands and a server. */
+  const connected = applications.some((app) => status(app)[1] === 'success');
+  /** Every app and server has been read, so none ready means none connected. */
+  const settled =
+    !query.hasNextPage &&
+    (applications.length === 0 ||
+      (guilds.isSuccess &&
+        !guilds.hasNextPage &&
+        registrations.every((result) => !result.isFetching && !result.isError)));
+
   let content: ReactNode = null;
   if (phase !== 'closed' && !query.isSuccess && !query.isError) content = <Loading />;
   else if (phase !== 'closed' && query.isSuccess) {
@@ -757,6 +771,11 @@ function Management({
             })}
           </ul>
         )}
+        {showLink && connected && (
+          <p className="text-text-secondary text-sm">
+            {localize('com_ui_channel_link_hint_discord')}
+          </p>
+        )}
         {guildError(6)}
         {/* Servers left by a removed app have no bot view, so they stay here to be disconnected. */}
         {orphans.length > 0 && (
@@ -787,7 +806,7 @@ function Management({
             <Button
               id="discord-add-app"
               type="button"
-              variant="outline"
+              variant={!connected && settled ? 'default' : 'outline'}
               disabled={registering}
               onClick={() => setForm({ value: 'new', open: true })}
             >
@@ -843,7 +862,6 @@ function Management({
           }}
           main={
             <>
-              {showLink && top === 'list' && enabled && <LinkAccount provider="discord" />}
               {top === 'list' && failure}
               {content}
               {botDialog}
