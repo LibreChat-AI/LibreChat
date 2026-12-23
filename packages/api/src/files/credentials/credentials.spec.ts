@@ -134,7 +134,7 @@ describe('Content Credentials on generated images', () => {
       edited: false,
     });
 
-    await expect(readRecord(image.buffer, 'image/webp')).resolves.toEqual({
+    await expect(readRecord(image.buffer, 'image/webp')).resolves.toMatchObject({
       state: 'Valid',
       actions: ['c2pa.opened', 'c2pa.edited', 'c2pa.transcoded'],
       sourceType: undefined,
