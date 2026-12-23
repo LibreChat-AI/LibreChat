@@ -4,7 +4,11 @@ import type {
   RestoredServerConfig,
   PruneRestoredFiles,
 } from './restore';
-import { authorizeAgentRestore, resolveRestoredMCPServerNames } from './restore';
+import {
+  authorizeAgentRestore,
+  getAgentRestoreErrorStatus,
+  resolveRestoredMCPServerNames,
+} from './restore';
 
 const mcpTool = (serverName: string): string => `search${Constants.mcp_delimiter}${serverName}`;
 
@@ -389,5 +393,20 @@ describe('authorizeAgentRestore', () => {
       getPermissions: jest.fn(),
     });
     expect(plan.tool_resources).toBeUndefined();
+  });
+});
+
+describe('getAgentRestoreErrorStatus', () => {
+  it.each([409, 413])('keeps the status of a refused restore (%i)', (statusCode) => {
+    expect(getAgentRestoreErrorStatus(Object.assign(new Error('refused'), { statusCode }))).toBe(
+      statusCode,
+    );
+  });
+
+  it('answers 500 for anything else, whatever status it carries', () => {
+    expect(
+      getAgentRestoreErrorStatus(Object.assign(new Error('upstream'), { statusCode: 404 })),
+    ).toBe(500);
+    expect(getAgentRestoreErrorStatus(null)).toBe(500);
   });
 });

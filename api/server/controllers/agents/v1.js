@@ -47,6 +47,7 @@ const {
   mapMarketplaceListError,
   instructionsContentForScan,
   authorizeAgentRestore,
+  getAgentRestoreErrorStatus,
   applySdkAgentBindingWrite,
   authorizeAgentTools,
   prepareDuplicateMCP,
@@ -1304,10 +1305,7 @@ const revertAgentVersionHandler = async (req, res) => {
     return res.json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     logger.error('[/agents/:id/revert] Error reverting Agent version', error);
-    if (error?.statusCode === 409 || error?.statusCode === 413) {
-      return res.status(error.statusCode).json({ error: error.message });
-    }
-    res.status(getSdkAgentWriteErrorStatus(error)).json({ error: error.message });
+    res.status(getAgentRestoreErrorStatus(error)).json({ error: error.message });
   }
 };
 /**

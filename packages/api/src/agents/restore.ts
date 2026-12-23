@@ -11,6 +11,7 @@ import type { AgentToolResources } from 'librechat-data-provider';
 import type { AgentMCPGrant } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
 import { normalizeToolResourceFiles } from './orphans';
+import { getSdkAgentWriteErrorStatus } from './sdk';
 import { retainAgentMCPGrants } from './grants';
 import { isUserSourced } from '~/mcp/utils';
 
@@ -316,4 +317,15 @@ export async function authorizeAgentRestore({
       ? { mcpServerGrants: grants }
       : {}),
   };
+}
+
+/** Refusals a restore answers with their own status: the agent moved, or the write does not fit. */
+const RESTORE_REFUSALS: ReadonlySet<unknown> = new Set([409, 413]);
+
+export function getAgentRestoreErrorStatus(error: unknown): number {
+  if (typeof error === 'object' && error !== null && 'statusCode' in error) {
+    const { statusCode } = error;
+    if (typeof statusCode === 'number' && RESTORE_REFUSALS.has(statusCode)) return statusCode;
+  }
+  return getSdkAgentWriteErrorStatus(error);
 }
