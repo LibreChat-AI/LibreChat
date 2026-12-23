@@ -86,6 +86,21 @@ describe('MCP tools-changed dispatch', () => {
     ).not.toBe(generation);
   });
 
+  it.each(['headers', 'requestHeaders'])(
+    'sees an edit to an entry of %s that uses an optional user variable',
+    (field) => {
+      const generation = (mode: string) =>
+        getMCPAppToolsPublicationGeneration({
+          type: 'streamable-http',
+          url: 'https://mcp.example.com/mcp',
+          [field]: { 'X-Mode': `${mode} {{TOKEN}}` },
+          customUserVars: { TOKEN: { title: 'Token', description: '', optional: true } },
+        } as ParsedServerConfig);
+
+      expect(generation('write')).not.toBe(generation('read'));
+    },
+  );
+
   it('rotates the declared identity when a chat override of the catalog API key changes', () => {
     const config: ParsedServerConfig = {
       type: 'streamable-http',
