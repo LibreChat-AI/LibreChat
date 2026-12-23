@@ -2,13 +2,10 @@ import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useToastContext } from '@librechat/client';
 import { isFocusedChatPane } from '@librechat/chat';
 import type { TAskFunction } from '~/common';
-import useGetAudioSettings from './useGetAudioSettings';
 import { useChatFormContext } from '~/Providers';
 import useSpeechToText from './useSpeechToText';
 import { globalAudioId } from '~/common';
 import useLocalize from '../useLocalize';
-
-const isExternalSTT = (speechToTextEndpoint: string) => speechToTextEndpoint === 'external';
 
 /** How the in-flight transcription should be spent once recording ends. */
 type StopMode = 'compose' | 'send' | 'cancel';
@@ -75,7 +72,6 @@ export default function useDictation({
   const { setValue, reset, getValues } = methods;
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const { speechToTextEndpoint } = useGetAudioSettings();
   /** The Auto Send Text setting, which submits a plain recording once its
    * transcript settles. A stop that was never asked to send still honours it. */
   const autoSendEnabled = autoSendText > -1;
@@ -163,11 +159,8 @@ export default function useDictation({
         return;
       }
 
-      /** For external STT, append existing text to the transcription */
-      const finalText =
-        isExternalSTT(speechToTextEndpoint) && existingTextRef.current
-          ? `${existingTextRef.current} ${text}`
-          : text;
+      /* Both engines report only the dictated words, not the draft before them. */
+      const finalText = existingTextRef.current ? `${existingTextRef.current} ${text}` : text;
 
       if (mode === 'compose' && !autoSendEnabled) {
         if (finalText) {
@@ -179,7 +172,7 @@ export default function useDictation({
 
       submit(finalText);
     },
-    [autoSendEnabled, reset, setValue, submit, speechToTextEndpoint],
+    [autoSendEnabled, reset, setValue, submit],
   );
 
   const setText = useCallback(
