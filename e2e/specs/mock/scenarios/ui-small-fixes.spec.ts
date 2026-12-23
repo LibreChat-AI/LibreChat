@@ -39,7 +39,8 @@ const sampleFiles: TFile[] = [
 ];
 
 async function mockFileLibrary(page: Page, records: TFile[]) {
-  await page.route('**/api/files*', (route) => {
+  /** `*` in a glob stops at a slash, so it would leave the trash to the real server. */
+  await page.route(/\/api\/files(?:\/trash)?(?:\?|$)/, (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/files/trash') {
       return route.fulfill({ json: { files: [], nextCursor: null, total: 0 } });
