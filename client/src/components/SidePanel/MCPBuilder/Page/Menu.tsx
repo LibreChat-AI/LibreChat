@@ -80,7 +80,11 @@ export default function Menu({
               aria-live="polite"
               aria-label={deleting ? localize('com_ui_deleting') : localize('com_ui_delete')}
             >
-              {deleting ? <Spinner /> : localize('com_ui_delete')}
+              {deleting ? (
+                <Spinner aria-label={localize('com_ui_deleting')} />
+              ) : (
+                localize('com_ui_delete')
+              )}
             </Button>
           }
         />

@@ -337,7 +337,11 @@ function ChatGroupItem({
           main={<Label>{localize('com_ui_prompt_delete_confirm', { 0: group.name })}</Label>}
           selection={
             <Button onClick={handleDelete} variant="destructive" disabled={deleteGroup.isLoading}>
-              {deleteGroup.isLoading ? <Spinner /> : localize('com_ui_delete')}
+              {deleteGroup.isLoading ? (
+                <Spinner aria-label={localize('com_ui_deleting')} />
+              ) : (
+                localize('com_ui_delete')
+              )}
             </Button>
           }
         />

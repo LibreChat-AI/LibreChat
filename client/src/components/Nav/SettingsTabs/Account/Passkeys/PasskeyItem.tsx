@@ -315,7 +315,11 @@ function PasskeyItem({
               variant="destructive"
               disabled={isBusy || (showPasswordField && password === '')}
             >
-              {isBusy ? <Spinner className="h-4 w-4" /> : localize('com_ui_delete')}
+              {isBusy ? (
+                <Spinner className="h-4 w-4" aria-label={localize('com_ui_deleting')} />
+              ) : (
+                localize('com_ui_delete')
+              )}
             </Button>
           </AlertDialogFooter>
         </form>

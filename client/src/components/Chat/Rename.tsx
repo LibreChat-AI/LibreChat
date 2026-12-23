@@ -103,7 +103,11 @@ function RenameContent({
             </Button>
           </OGDialogClose>
           <Button type="submit" variant="submit" disabled={updateMutation.isLoading}>
-            {updateMutation.isLoading ? <Spinner /> : localize('com_ui_save')}
+            {updateMutation.isLoading ? (
+              <Spinner aria-label={localize('com_ui_saving')} />
+            ) : (
+              localize('com_ui_save')
+            )}
           </Button>
         </div>
       </form>
