@@ -1,7 +1,7 @@
 import { DndProvider } from 'react-dnd';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
+import { QueryKeys, dataService } from 'librechat-data-provider';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TConversationTag } from 'librechat-data-provider';
@@ -96,6 +96,13 @@ const renderPanel = (bookmarks: TConversationTag[]) => {
       rerender(app(false));
       rerender(app(true));
     },
+    /** Renames a bookmark on the server and in the cache, as saving the edit dialog does. */
+    rename: async (from: string, to: string) => {
+      stored = stored.map((item) => (item.tag === from ? { ...item, tag: to } : item));
+      client.setQueryData([QueryKeys.conversationTags], [...stored]);
+      /* The panel hears of it a tick later. */
+      await new Promise((resolve) => setTimeout(resolve));
+    },
   };
 };
 
@@ -138,6 +145,17 @@ it('puts a bookmark back, with its grip still focused, when the move is not save
   expect(mockToast).toHaveBeenCalledWith(
     expect.objectContaining({ message: 'com_ui_bookmarks_move_error' }),
   );
+});
+
+it('shows a rename made while a move that then fails was waiting', async () => {
+  let fail = (_error: Error) => {};
+  update.mockImplementation(() => new Promise((_resolve, reject) => (fail = reject)));
+  const { rename } = renderPanel(gapped());
+  await move('gamma', 'com_ui_move_to_top');
+  await act(() => rename('alpha', 'renamed'));
+
+  await act(async () => fail(new Error('unavailable')));
+  await waitFor(() => expect(order()).toEqual(['renamed', 'beta', 'gamma']));
 });
 
 it('stores the order on screen when bookmarks are moved faster than they are saved', async () => {

@@ -144,11 +144,18 @@ export default function useBookmarkMoves(bookmarks: TConversationTag[]): Bookmar
           },
     );
     queue.failed = false;
-    /* A panel opened before the list is read again shows what was saved. */
+    /* The list takes the places that were saved, and the panel whatever else changed in the list
+       while it waited: a rename, or a bookmark added or deleted. */
     const positions = new Map(queue.saved.map((row) => [row._id, row.position]));
-    queryClient.setQueryData<TConversationTag[]>([QueryKeys.conversationTags], (tags) =>
-      tags?.map((tag) => ({ ...tag, position: positions.get(tag._id) ?? tag.position })),
+    const tags = queryClient.setQueryData<TConversationTag[]>(
+      [QueryKeys.conversationTags],
+      (current) =>
+        current?.map((tag) => ({ ...tag, position: positions.get(tag._id) ?? tag.position })),
     );
+    if (tags) {
+      queue.saved = orderConversationTags(tags);
+      show(queue, queue.saved);
+    }
     queryClient.invalidateQueries([QueryKeys.conversationTags]);
   };
 
