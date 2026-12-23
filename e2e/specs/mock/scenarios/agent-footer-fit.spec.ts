@@ -57,6 +57,9 @@ async function overflow(button: Locator, panel: Locator) {
 }
 
 test.describe('Agent Builder footer', () => {
+  /** Each test signs in its own admin and loads the app once per layout. */
+  test.describe.configure({ timeout: 90_000 });
+
   test('keeps every action inside the side panel @scenario:agent-builder-footer-fits', async ({
     browser,
     baseURL,
