@@ -329,6 +329,7 @@ const ChatForm = memo(function ChatForm({
     // swap to the answer's own key, and the conversation draft is restored
     // when the question resolves.
     draftId: answerMode.draftId,
+    hasField: !!endpoint,
   });
 
   const {

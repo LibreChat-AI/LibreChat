@@ -22,6 +22,7 @@ import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
 import { startupConfigKey } from '~/data-provider';
+import { getDraft } from '~/utils/drafts';
 import ChatForm from '../ChatForm';
 
 jest.mock('react-i18next', () => {
@@ -266,5 +267,18 @@ describe('ChatForm startup DraftField geometry', () => {
       targetPending: false,
     });
     await waitFor(() => expect(screen.getByTestId('send-button')).toBeEnabled());
+  });
+
+  it('restores the first words typed after a cold load of a new chat when it reloads at once', async () => {
+    const user = userEvent.setup();
+    const { rerenderWith, unmount } = renderComposer({ conversationId: 'new', endpoint: null });
+    rerenderWith({ endpoint: EModelEndpoint.openAI });
+    await user.type(await screen.findByTestId('text-input'), 'First words');
+    window.dispatchEvent(new Event('pagehide'));
+    expect(getDraft('new')).toBe('First words');
+    unmount();
+
+    renderComposer({ conversationId: 'new', endpoint: EModelEndpoint.openAI });
+    await waitFor(() => expect(screen.getByTestId('text-input')).toHaveValue('First words'));
   });
 });
