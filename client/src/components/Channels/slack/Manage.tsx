@@ -19,7 +19,6 @@ import { useSlackWorkspaces } from '../useSlackWorkspaces';
 import { useLocalize } from '~/hooks';
 import Workspace from './Workspace';
 import Loading from '../Loading';
-import { cn } from '~/utils';
 import App from './App';
 import Add from './Add';
 
@@ -101,7 +100,6 @@ export default function Manage({
     first != null && workspaces.some((workspace) => !notice(workspace, first.configured));
   const addable = first?.canManage === true && first.configured;
   const empty = addable && workspaces.length === 0 && !status.hasNextPage;
-  const primary = !connected && !status.hasNextPage;
   const current =
     view.kind === 'workspace' || (view.kind === 'app' && view.id)
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
@@ -291,12 +289,9 @@ export default function Manage({
                   {addable && (
                     <Button
                       type="button"
-                      variant={primary ? 'default' : 'ghost'}
-                      size={primary ? 'default' : 'compact'}
-                      className={cn(
-                        empty ? 'self-center' : 'self-start',
-                        primary && !empty && 'mt-2',
-                      )}
+                      variant={empty ? 'default' : 'ghost'}
+                      size={empty ? 'default' : 'compact'}
+                      className={empty ? 'self-center' : 'self-start'}
                       disabled={locked}
                       onClick={() => go({ kind: 'add' })}
                     >

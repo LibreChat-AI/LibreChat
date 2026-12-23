@@ -41,12 +41,7 @@ import Loading from '../Loading';
 import Connect from './Connect';
 import Reveal from './Reveal';
 
-type Registration = {
-  data?: DiscordRegistrationStatus;
-  isLoading: boolean;
-  isError: boolean;
-  isFetching: boolean;
-};
+type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 
 export default function DiscordSettings({ showLink = true }: { showLink?: boolean }) {
   const { agentsConfig } = useGetAgentsConfig();
@@ -721,13 +716,8 @@ function Management({
 
   /* Only a bot shown as ready answers /link: a usable token, its commands and a server. */
   const connected = applications.some((app) => status(app)[1] === 'success');
-  /** Every app and server has been read, so none ready means none connected. */
-  const settled =
-    !query.hasNextPage &&
-    (applications.length === 0 ||
-      (guilds.isSuccess &&
-        !guilds.hasNextPage &&
-        registrations.every((result) => !result.isFetching && !result.isError)));
+  /* With pages left to read, a later one may still hold an app. */
+  const empty = applications.length === 0 && !query.hasNextPage;
 
   let content: ReactNode = null;
   if (phase !== 'closed' && !query.isSuccess && !query.isError) content = <Loading />;
@@ -737,7 +727,7 @@ function Management({
     content = (
       <div className="flex flex-col gap-6">
         {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
-        {applications.length === 0 && !query.hasNextPage && (
+        {empty && (
           <EmptyState
             icon={MessageSquare}
             title={localize('com_ui_discord_empty')}
@@ -806,7 +796,7 @@ function Management({
             <Button
               id="discord-add-app"
               type="button"
-              variant={!connected && settled ? 'default' : 'outline'}
+              variant={empty ? 'default' : 'outline'}
               disabled={registering}
               onClick={() => setForm({ value: 'new', open: true })}
             >
