@@ -381,9 +381,10 @@ export async function runRemoteResponse(
   }
 
   let failureAgents: readonly RemoteFailureAgent[] = [];
+  let hasVideo = false;
   const responseRuntime = output.createRuntime({
     generateResponseId: helpers.generateResponseId,
-    describeFailure: (error) => failure.describe(error, failureAgents),
+    describeFailure: (error) => failure.describe(error, failureAgents, hasVideo),
   });
   const { responseId, background } = responseRuntime;
   const executionContext = helpers.createRemoteExecutionContext({
@@ -454,7 +455,11 @@ export async function runRemoteResponse(
     handleExecutionError: (error, signal) =>
       handleResponseReasoningFailure(error, output.error, () => {
         failure.log(error, signal);
-        return output.executionError(error, failure.describe(error, failureAgents), failStream);
+        return output.executionError(
+          error,
+          failure.describe(error, failureAgents, hasVideo),
+          failStream,
+        );
       }),
     balance: services.balance,
     execute: async (execution, scope) => {
@@ -714,6 +719,7 @@ export async function runRemoteResponse(
           reportLocatorTraversalFailure,
         },
       );
+      hasVideo = prompt.hasVideo;
 
       const {
         formattedMessages,
@@ -804,6 +810,12 @@ export async function runRemoteResponse(
           resolveEndpointTokenConfig,
         },
       });
+
+      /** A conversation that nobody goes on with would start a sandbox of its own for each request,
+       *  even if the model runs no code. */
+      if (keepsConversation) {
+        services.prewarmCode({ conversationId, agents: runAgents });
+      }
 
       const step: RemoteRunStep = {
         runId: responseId,

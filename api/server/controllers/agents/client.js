@@ -202,13 +202,10 @@ const {
   resolveScopedTurnAttachments,
   buildSkillPrimeContentParts,
   buildInitialToolSessions,
-  hasUrlContextTool,
-  hasYouTubeVideoParts,
-  appendYouTubeVideoParts,
+  addYouTubeVideos,
   resolveGoogleVideoError,
   getUserFacingRequestError,
   hasGenerationContentProtection,
-  resolveYouTubeInjectionConfig,
   decrementPendingRequest,
   maybePrewarmCodeSandbox,
   assertModelBoundContent,
@@ -278,7 +275,6 @@ const {
 const {
   Run,
   Callback,
-  Providers,
   formatAgentMessages,
   createMetadataAggregator,
 } = require('@librechat/agents');
@@ -2551,27 +2547,20 @@ class AgentClient extends BaseClient {
      * the memory copy and persisted message are untouched.
      */
     const latestOrdered = orderedMessages[orderedMessages.length - 1];
-    const provider = this.options.agent?.provider;
-    if (
-      latestOrdered?.isCreatedByUser === true &&
-      (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) &&
-      hasUrlContextTool(this.options.agent?.tools)
-    ) {
-      const latestFormatted = formattedMessages[formattedMessages.length - 1];
-      /** Use the resolved run model (model_parameters override) rather than the saved base model. */
-      const resolvedModel =
-        this.options.agent?.model_parameters?.model ?? this.options.agent?.model;
-      const { max, mimeType } = resolveYouTubeInjectionConfig({
-        provider,
-        model: resolvedModel,
-      });
-      latestFormatted.content = appendYouTubeVideoParts({
-        enabled: true,
-        text: latestOrdered.text,
-        content: latestFormatted.content,
-        max,
-        mimeType,
-      });
+    const latestFormatted = formattedMessages[formattedMessages.length - 1];
+    const videoContent =
+      latestOrdered?.isCreatedByUser === true
+        ? addYouTubeVideos({
+            agent: this.options.agent,
+            text: latestOrdered.text,
+            content: latestFormatted.content,
+          })
+        : undefined;
+    /** Google rejects an unusable video with a generic `INVALID_ARGUMENT` that names no cause,
+     *  so `#sendCompletion` can only attribute one by knowing this turn carried a video. */
+    this.injectedYouTubeVideo = videoContent != null;
+    if (videoContent) {
+      latestFormatted.content = videoContent;
       /** The provider-native `fileData.fileUri` parts are injected after the
        * earlier canonical-message preflight. Reinspect the exact transformed
        * user payload so strict file policy cannot be skipped by a late media
@@ -2583,9 +2572,6 @@ class AgentClient extends BaseClient {
         submittedMessages: [{ role: 'user', content: latestFormatted.content }],
         privateTextTokens: getPrivateTextInspectionTokens([latestOrdered]),
       });
-      /** Google rejects an unusable video with a generic `INVALID_ARGUMENT` that names no cause,
-       *  so `#sendCompletion` can only attribute one by knowing this turn carried a video. */
-      this.injectedYouTubeVideo = hasYouTubeVideoParts(latestFormatted.content);
     }
 
     payload = formattedMessages;

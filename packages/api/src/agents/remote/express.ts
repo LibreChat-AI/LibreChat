@@ -51,6 +51,7 @@ import { checkMCPLoad, resolveMCPStrict } from './mcp';
 import { resolveCallerParameters } from './parameters';
 import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
+import { maybePrewarmCodeSandbox } from '../prewarm';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
@@ -267,6 +268,7 @@ function bindServices(
     canCreateSkill: () => wiring.canCreateSkill({ req }),
     primeSkills: (params) =>
       helpers.primeInvokedSkillsForProfiles({ ...wiring.getSkillToolDeps(), ...params, req }),
+    prewarmCode: (params) => maybePrewarmCodeSandbox({ ...params, req }),
     getEndpointModels: (...args) => wiring.getEndpointModels(req, ...args),
     resolveParameters: (params) =>
       resolveCallerParameters(params, {

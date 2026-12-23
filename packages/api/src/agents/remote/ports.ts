@@ -59,6 +59,7 @@ import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { resolveCallerParameters } from './parameters';
+import type { maybePrewarmCodeSandbox } from '../prewarm';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { buildInlineMemoryContext } from '../memory';
 import type { PreparedTools, ToolBatch } from '../batch';
@@ -298,6 +299,8 @@ export interface RemoteAgentServices
       | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
+  /** Starts the sandboxes that the agents' code runs in, while the model writes. */
+  prewarmCode(params: Omit<Parameters<typeof maybePrewarmCodeSandbox>[0], 'req'>): void;
   getEndpointModels: RemoteHandoffParams['getEndpointModels'];
   /** The agent's model parameters with those its caller asks for and may change; nothing when all
    *  of the agent's own stay. */
