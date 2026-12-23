@@ -323,6 +323,37 @@ describe('missing history on an already selected route', () => {
     );
   });
 
+  it.each([100, 300])(
+    'orders inactive verification against cached activity at %i',
+    async (askedAt) => {
+      const { client } = setup();
+      const statusKey = ['streamStatus', id];
+      const cached = { active: true, askedAt };
+      const fresh = { active: false, askedAt: 200 };
+      client.setQueryData(statusKey, cached);
+      mockFetchStreamStatus.mockResolvedValueOnce(fresh);
+      await failHistory(client);
+      await verifyHistory();
+
+      expect(client.getQueryData(statusKey)).toEqual(askedAt > fresh.askedAt ? cached : fresh);
+      expect(mockNewConversation).toHaveBeenCalledTimes(askedAt > fresh.askedAt ? 0 : 1);
+    },
+  );
+
+  it('retries both history and failed endpoints on one click', async () => {
+    mockEndpointsQuery = { ...mockEndpointsQuery, isError: true };
+    const { client } = setup();
+    const read = jest.fn().mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce([]);
+    await act(async () => {
+      await client.fetchQuery(queryKey, read).catch(() => undefined);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    });
+    expect(mockRefetchEndpoints).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('waits for the project before replacing a verified missing route', async () => {
     const projectId = '507f1f77bcf86cd799439011';
     let resolveProject!: (project: { _id: string }) => void;

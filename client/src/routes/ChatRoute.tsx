@@ -506,6 +506,8 @@ export default function ChatRoute() {
   const historyBlocked = missingHistory.failed || missingHistory.retrying;
   const waiting = routeState.pending || routeState.retried || startFailed || historyBlocked;
   const retryRoute = () => {
+    if (missingHistory.failed) missingHistory.retry();
+    if (!routeFailure) return;
     setRouteState({ ...routeState, retried: true });
     if (initialConvoQuery.isError) void initialConvoQuery.refetch();
     if (startupQuery.isError) void startupQuery.refetch();
@@ -519,7 +521,7 @@ export default function ChatRoute() {
         <Pending
           failed={routeFailure || missingHistory.failed}
           retrying={routeState.retried || missingHistory.retrying}
-          onRetry={historyBlocked && !routeFailure ? missingHistory.retry : retryRoute}
+          onRetry={retryRoute}
         />
       )}
       <div hidden={waiting} className={waiting ? 'hidden' : 'contents'}>

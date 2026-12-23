@@ -85,17 +85,10 @@ export default function useMissingHistory(conversationId: string, enabled: boole
           readStatus(),
         ]);
         if (!isCurrent()) return;
-        const latest = client.getQueryData<StreamStatusResponse>(statusKey);
-        if (status.active === true) {
-          client.setQueryData(statusKey, (current: StreamStatusResponse | undefined) =>
-            (current?.askedAt ?? 0) > (status.askedAt ?? 0) ? current : status,
-          );
-        }
-        if (
-          record === null &&
-          !hasRecoverableRun(status) &&
-          (!latest || !hasRecoverableRun(latest))
-        ) {
+        const latest = client.setQueryData<StreamStatusResponse>(statusKey, (current) =>
+          (current?.askedAt ?? 0) > (status.askedAt ?? 0) ? current : status,
+        );
+        if (record === null && !hasRecoverableRun(status) && latest && !hasRecoverableRun(latest)) {
           setVerified({ id: conversationId, error });
         }
       } catch {
