@@ -1,7 +1,7 @@
 import { renderHook, act } from '@testing-library/react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import type { AgentToolType } from 'librechat-data-provider';
-import useMCPToolOptions from '../useMCPToolOptions';
+import useMCPToolOptions, { withDeferDefault } from '../useMCPToolOptions';
 
 jest.mock('react-hook-form', () => ({
   useFormContext: jest.fn(),
@@ -26,6 +26,22 @@ describe('useMCPToolOptions', () => {
     });
     (useWatch as jest.Mock).mockReturnValue(undefined);
     mockGetValues.mockReturnValue({});
+  });
+
+  describe('with the admin Defer Loading default', () => {
+    it('stores an opt-out as false, so adding the tool again leaves it off', () => {
+      mockGetValues.mockReturnValue({ tool1: { defer_loading: true } });
+      const { result } = renderHook(() => useMCPToolOptions({ deferByDefault: true }));
+
+      act(() => result.current.toggleToolDefer('tool1'));
+
+      const saved = mockSetValue.mock.calls[0][1];
+      expect(saved).toEqual({ tool1: { defer_loading: false } });
+      expect(withDeferDefault(saved, ['tool1', 'tool2'])).toEqual({
+        tool1: { defer_loading: false },
+        tool2: { defer_loading: true },
+      });
+    });
   });
 
   describe('isToolDeferred', () => {

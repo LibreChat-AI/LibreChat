@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { useAtomValue } from 'jotai';
 import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useSpeechToTextMutation } from '~/data-provider';
+import { decibelValueAtom } from '~/store/speech';
 import useLocalize from '../useLocalize';
 import { isSilent } from './silence';
 import { logger } from '~/utils';
@@ -75,7 +77,7 @@ const useSpeechToTextExternal = (
   const [isListening, setIsListening] = useState(false);
   const [isRequestBeingMade, setIsRequestBeingMade] = useState(false);
 
-  const [minDecibels] = useRecoilState(store.decibelValue);
+  const minDecibels = useAtomValue(decibelValueAtom);
   const [languageSTT] = useRecoilState<string>(store.languageSTT);
   const [speechToText] = useRecoilState<boolean>(store.speechToText);
   const [autoTranscribeAudio] = useRecoilState<boolean>(store.autoTranscribeAudio);

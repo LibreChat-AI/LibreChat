@@ -213,6 +213,48 @@ describe('useMessageScrolling resize reconciliation', () => {
     expect(scrollable.scrollTop).toBe(800);
   });
 
+  it('leaves the view where it is while a response grows with following off', () => {
+    renderScrolling({ contextOverrides: { followResponse: false }, messagesTree: [message] });
+
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 700;
+
+    act(() => {
+      MockResizeObserver.last()?.trigger();
+    });
+
+    expect(scrollable.scrollTop).toBe(700);
+  });
+
+  it('brings a sent message into view with following off, once it is drawn', () => {
+    const inputs = createContextValue({ followResponse: false });
+    const view = (sentMessageId: string | null) => (
+      <ScrollingInputsContext.Provider value={{ ...inputs, sentMessageId }}>
+        <ScrollingHarness messagesTree={[{ ...message }]} />
+      </ScrollingInputsContext.Provider>
+    );
+    const { rerender } = render(view(null));
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTo = jest.fn();
+    scrollable.scrollTop = 100;
+
+    rerender(view('sent-message'));
+    expect(scrollable.scrollTo).not.toHaveBeenCalled();
+
+    const row = document.createElement('div');
+    row.id = 'sent-message';
+    screen.getByTestId('content').appendChild(row);
+    rerender(view('sent-message'));
+    rerender(view('sent-message'));
+
+    expect(scrollable.scrollTo).toHaveBeenCalledTimes(1);
+    expect(scrollable.scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' });
+  });
+
   it('reconciles message layout after an explicit scroll to bottom', () => {
     renderScrolling();
 

@@ -285,7 +285,7 @@ test.describe('project file workspace UI', () => {
       filenames.push(acceptedName, excessName);
 
       await expect(
-        page.getByRole('status').filter({
+        page.getByRole('region', { name: 'Notifications (F8)' }).getByRole('listitem').filter({
           hasText: 'Could not add 1 selected file(s) because the project is at its file limit.',
         }),
       ).toBeVisible();

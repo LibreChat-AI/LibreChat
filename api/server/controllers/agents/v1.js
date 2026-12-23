@@ -23,6 +23,7 @@ const {
   replaceEdgeSourceId,
   mergeDeploymentSkillIds,
   getAgentListAccess,
+  listAgentCategories,
   getAgentUploadTools,
   getAgentChatParameters,
   getAgentListAvatarRefreshKey,
@@ -1481,38 +1482,23 @@ const revertAgentVersionHandler = async (req, res) => {
 /**
  * Get all agent categories with counts
  *
- * @param {Object} _req - Express request object (unused)
+ * @param {Object} req - Express request object
  * @param {Object} res - Express response object
  */
-const getAgentCategories = async (_req, res) => {
+const getAgentCategories = async (req, res) => {
   try {
-    const [categories, promotedCount] = await Promise.all([
-      db.getCategoriesWithCounts(),
-      db.countPromotedAgents(),
-    ]);
-    const formattedCategories = categories.map((category) => ({
-      value: category.value,
-      label: category.label,
-      count: category.agentCount,
-      description: category.description,
-    }));
-
-    if (promotedCount > 0) {
-      formattedCategories.unshift({
-        value: 'promoted',
-        label: 'Promoted',
-        count: promotedCount,
-        description: 'Our recommended agents',
-      });
-    }
-
-    formattedCategories.push({
-      value: 'all',
-      label: 'All',
-      description: 'All available agents',
-    });
-
-    res.status(200).json(formattedCategories);
+    const categories = await listAgentCategories(
+      req.user,
+      req.config?.interfaceConfig?.marketplace?.categories,
+      {
+        hasCapability,
+        findAccessibleResources,
+        countPromotedAgents: db.countPromotedAgents,
+        countAgentCategories: db.countAgentCategories,
+        getCategoriesWithCounts: db.getCategoriesWithCounts,
+      },
+    );
+    res.status(200).json(categories);
   } catch (error) {
     logger.error('[/Agents/Marketplace] Error fetching agent categories:', error);
     res.status(500).json({
