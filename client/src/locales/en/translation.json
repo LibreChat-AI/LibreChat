@@ -489,7 +489,7 @@
   "com_ui_channel_link_revoke": "Disconnect",
   "com_ui_channels_add_slack": "Add Slack channel",
   "com_ui_channels_app_id_example": "A0123456789",
-  "com_ui_channels_bot_token_example": "xoxb-0000000000-xxxxxxxxxxxx",
+  "com_ui_channels_bot_token_example": "xoxb-<workspace>-<token>",
   "com_ui_channels_catalog_empty": "No channels match your search.",
   "com_ui_channels_catalog_search": "Search channels",
   "com_ui_channels_kind_messaging": "Messaging",
