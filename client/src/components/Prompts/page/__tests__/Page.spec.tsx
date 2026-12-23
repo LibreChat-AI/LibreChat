@@ -199,6 +199,7 @@ describe('PromptPage', () => {
     await waitFor(() =>
       expect(mockMakeProduction).toHaveBeenCalledWith({
         id: 'p3',
+        deployment: 'automatic',
         groupId: 'g1',
         productionPrompt: { prompt: 'new text' },
       }),
@@ -231,6 +232,7 @@ describe('PromptPage', () => {
     expect(mockAddPrompt).toHaveBeenCalledTimes(1);
     expect(mockMakeProduction).toHaveBeenLastCalledWith({
       id: 'p3',
+      deployment: 'automatic',
       groupId: 'g1',
       productionPrompt: { prompt: 'new text' },
     });
@@ -251,6 +253,7 @@ describe('PromptPage', () => {
     );
     expect(mockMakeProduction).toHaveBeenCalledWith({
       id: 'p1',
+      deployment: 'explicit',
       groupId: 'g1',
       productionPrompt: { prompt: 'Older text' },
     });

@@ -5,6 +5,7 @@ import type {
   TResolvedPromptResponse,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { usePromptOpened } from '~/hooks/Prompts/usePromptTracking';
 import PromptDetails from '../display/PromptDetails';
 import { useLocalize } from '~/hooks';
 
@@ -37,6 +38,7 @@ const PreviewPrompt = ({
   headerLinks?: ReactNode;
 }) => {
   const localize = useLocalize();
+  usePromptOpened('preview', open, group._id);
   return (
     <OGDialog open={open} onOpenChange={onOpenChange}>
       <OGDialogContent

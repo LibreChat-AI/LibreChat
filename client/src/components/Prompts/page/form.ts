@@ -124,7 +124,12 @@ export default function usePromptForm({
       }
       if (pendingDeploy.current != null) {
         const { id, prompt } = pendingDeploy.current;
-        await makeProduction.mutateAsync({ id, groupId, productionPrompt: { prompt } });
+        await makeProduction.mutateAsync({
+          id,
+          deployment: 'automatic',
+          groupId,
+          productionPrompt: { prompt },
+        });
         pendingDeploy.current = null;
       }
       const kept = rebaseForm(methods, data, { ...data, name: data.name.trim() });
