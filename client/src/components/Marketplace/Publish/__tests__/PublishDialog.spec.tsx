@@ -10,6 +10,7 @@ const mockGrant = jest.fn();
 const mockPeoplePicker = { current: true };
 
 jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: undefined }),
   useLocalize: () => (key: string) => key,
   useShareScopes: () => ({ types: mockPeoplePicker.current ? ['user'] : [] }),
   useHasAccess: ({ permission }: { permission: string }) =>
