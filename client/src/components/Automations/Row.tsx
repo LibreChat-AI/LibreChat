@@ -5,8 +5,11 @@ import { Clock, Ellipsis, Pause, Pencil, Play, ShieldCheck, Trash, Zap } from 'l
 import type { MenuItemProps } from '@librechat/client';
 import type { ButtonHTMLAttributes } from 'react';
 import type { AutomationItem } from './items';
+import {
+  scheduleMCPErrorMessage,
+  scheduleRunErrorMessage,
+} from '~/components/SidePanel/Schedules/errors';
 import { useRunScheduleNowMutation, useUpdateScheduleMutation } from '~/data-provider';
-import { scheduleMCPErrorMessage } from '~/components/SidePanel/Schedules/errors';
 import { eventErrorMessage } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { statusDot } from '~/components/SidePanel/Agents/ChannelStatus';
@@ -132,7 +135,7 @@ export default function Row({
         announcePolite({ message });
       },
       onError: (error) => {
-        const message = scheduleMCPErrorMessage(error, localize) ?? localize('com_ui_error');
+        const message = scheduleRunErrorMessage(error, localize);
         onError(message);
         announceAssertive({ message });
       },
