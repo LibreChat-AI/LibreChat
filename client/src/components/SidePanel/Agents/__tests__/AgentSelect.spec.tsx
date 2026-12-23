@@ -160,6 +160,24 @@ describe('AgentSelect resetAgentForm', () => {
     expect(methods?.getValues('text_only')).toBe(textOnly);
   });
 
+  it.each([false, undefined])('loads what callers may change as %s', async (allowed) => {
+    let methods: UseFormReturn<AgentForm> | undefined;
+    const other = { allow_parameter_overrides: true, allow_caller_instructions: true };
+    const switches = { allow_parameter_overrides: allowed, allow_caller_instructions: allowed };
+
+    render(
+      <Harness
+        agent={createAgent(switches)}
+        defaultValues={other}
+        onMethods={(m) => (methods = m)}
+      />,
+    );
+
+    await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+    expect(methods?.getValues('allow_parameter_overrides')).toBe(allowed);
+    expect(methods?.getValues('allow_caller_instructions')).toBe(allowed);
+  });
+
   it('maps an agent with no link to Inline mode with a null prompt', async () => {
     let methods: UseFormReturn<AgentForm> | undefined;
 

@@ -133,6 +133,7 @@ describe('MCPConnection.fetchTools pagination', () => {
     await expect(requested).resolves.toEqual({
       tools: [makeTool('current')],
       complete: true,
+      silent: true,
     });
   });
 

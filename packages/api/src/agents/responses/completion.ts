@@ -312,7 +312,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
         if (outcome == null) return record;
         const response = JSON.parse(prepared.responseJSON) as Record<string, unknown>;
         const cancelled = outcome === 'aborted' || record.cancellationRequestedAt != null;
-        const failed = outcome === 'error' && prepared.status === 'completed';
+        const failed = outcome === 'error' && ['completed', 'incomplete'].includes(prepared.status);
         let status = prepared.status;
         if (cancelled) status = 'cancelled';
         else if (failed) status = 'failed';
@@ -322,6 +322,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
             : JSON.stringify({
                 ...response,
                 status,
+                incomplete_details: null,
                 completed_at: Math.floor(Date.now() / 1000),
                 error: cancelled
                   ? null

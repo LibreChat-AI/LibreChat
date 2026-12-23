@@ -1385,6 +1385,12 @@ export const AUDIT_ACTIONS = [
   'artifact_link.replaced',
   'artifact_link.withdrawn',
   /**
+   * What a person lets the pages of an artifact do for them; target `{ type: 'artifact', id }`.
+   * Names servers and tools and no arguments. The calls themselves are not in this log.
+   */
+  'artifact_consent.given',
+  'artifact_consent.withdrawn',
+  /**
    * A person's decision on a tool call that waited for approval, when `audit.toolDecisions` is on;
    * target `{ type: 'tool_call', id, name }`. No entry holds arguments, results or written text.
    */
@@ -1464,6 +1470,8 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'artifact_link.updated': 'acl',
   'artifact_link.replaced': 'acl',
   'artifact_link.withdrawn': 'acl',
+  'artifact_consent.given': 'approval',
+  'artifact_consent.withdrawn': 'approval',
   'tool_call.approved': 'approval',
   'tool_call.rejected': 'approval',
   'tool_call.edited': 'approval',

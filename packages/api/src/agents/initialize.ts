@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
+  callerMay,
   Tools,
   resolveSubagents,
   Constants,
@@ -1092,6 +1093,9 @@ export interface InitializeAgentParams {
   isInitialAgent?: boolean;
   /** Enables authoritative ChatProject guidance/resources for conversation graph agents. */
   useChatProjectContext?: boolean;
+  /** `false` when the first agent of the run does not use a project's instructions, which then
+   *  reach none of the others. The project's files stay available. */
+  useProjectInstructions?: boolean;
   /** Accessible skill IDs for this user (pre-computed by the caller via ACL query) */
   accessibleSkillIds?: import('mongoose').Types.ObjectId[];
   /** Whether skill file authoring should be exposed even before a user has viewable skills. */
@@ -1346,7 +1350,12 @@ export async function initializeAgent(
     ? { userId: requestFileOwnerId, tenantId: user?.tenantId }
     : undefined;
 
-  if (shouldUseChatProjectContext && runtime.chatProjectContext?.instructions.trim()) {
+  if (
+    shouldUseChatProjectContext &&
+    params.useProjectInstructions !== false &&
+    callerMay(agent, 'instructions') &&
+    runtime.chatProjectContext?.instructions.trim()
+  ) {
     assertChatProjectInstructions({
       context: runtime.chatProjectContext,
       filters: appConfig?.filters,

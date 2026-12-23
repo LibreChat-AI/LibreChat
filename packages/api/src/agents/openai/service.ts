@@ -1,6 +1,7 @@
 import { ErrorTypes } from 'librechat-data-provider';
 import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
+  ChatCompletionChoice,
   ChatCompletionResponse,
   ConvertedChatMessage,
   OpenAIResponseContext,
@@ -15,6 +16,7 @@ import type { ServerToolResultFields } from './types';
 import type { DocumentBlock } from '~/types';
 import { requiresAssistantProtection } from '../../protection/assistant';
 import { describeInvalidCodeDecision } from '~/code/decision';
+import { describeInvalidParameter } from '../remote/ranges';
 import { readChatToolHistory } from './toolHistory';
 import { MAX_STORED_CHAT_INPUTS } from './limits';
 import { validateChatIncludes } from './results';
@@ -294,6 +296,12 @@ export function validateRequest(
     }
   }
 
+  const parameterError = describeInvalidParameter(request, {
+    limits: ['max_completion_tokens', 'max_tokens'],
+    effort: { name: 'reasoning_effort', value: request.reasoning_effort },
+  });
+  if (parameterError) return { valid: false, error: parameterError };
+
   const history = readChatToolHistory(request.messages as ChatMessage[]);
   if (typeof history === 'string') return { valid: false, error: history };
 
@@ -333,10 +341,12 @@ export function buildNonStreamingResponse(
   /** True when the map contains only accepted client-owned calls, not legacy run-step history. */
   acceptedToolCallsOnly = false,
   results?: ServerToolResultFields,
+  /** Why the text ends, for an answer that calls no tool. */
+  textFinish: ChatCompletionChoice['finish_reason'] = 'stop',
 ): ChatCompletionResponse {
   const toolCallsArray = Array.from(toolCalls.values());
   const finishReason =
-    toolCallsArray.length > 0 && (acceptedToolCallsOnly || !text) ? 'tool_calls' : 'stop';
+    toolCallsArray.length > 0 && (acceptedToolCallsOnly || !text) ? 'tool_calls' : textFinish;
 
   return {
     id: context.requestId,

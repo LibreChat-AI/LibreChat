@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { ResourceType, PermissionBits, EModelEndpoint } from 'librechat-data-provider';
+import { callerMay, ResourceType, PermissionBits, EModelEndpoint } from 'librechat-data-provider';
 import type { Agent, GraphEdge, AgentSubagentGraph } from 'librechat-data-provider';
 import type { Response as ServerResponse } from 'express';
 import type {
@@ -323,6 +323,7 @@ export async function initializeLoadedAgent(
         modelSpec: spec,
         allowedProviders: params.allowedProviders,
         useChatProjectContext: params.useChatProjectContext,
+        useProjectInstructions: callerMay(params.primaryConfig, 'instructions'),
         accessibleSkillIds: scopedSkillIds,
         skillAuthoringAvailable: params.computeSkillAuthoringAvailable?.(agent, scopedSkillIds),
         skillStates: params.skillStates,

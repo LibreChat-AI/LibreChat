@@ -4006,6 +4006,29 @@ describe('Agent Methods', () => {
       expect(revertedAgent.text_only).toBeUndefined();
     });
 
+    test('clears what callers may change when the restored version predates it', async () => {
+      const agentId = `agent_${uuidv4()}`;
+
+      await createAgent({
+        id: agentId,
+        name: 'Closed Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      const closed = await updateAgent(
+        { id: agentId },
+        { allow_parameter_overrides: false, allow_caller_instructions: false },
+      );
+      expect(closed?.allow_parameter_overrides).toBe(false);
+      expect(closed?.allow_caller_instructions).toBe(false);
+
+      const revertedAgent = await revertAgentVersion({ id: agentId }, 0);
+
+      expect(revertedAgent.allow_parameter_overrides).toBeUndefined();
+      expect(revertedAgent.allow_caller_instructions).toBeUndefined();
+    });
+
     test('renews a code environment reference until the guarded write settles', async () => {
       const environmentId = `environment_${uuidv4()}`;
       await mongoose.models.CodeEnvironment.create({
@@ -6287,6 +6310,18 @@ describe('Support Contact Field', () => {
         model: 'gpt-4',
         author: userA,
       });
+    });
+
+    test('tells which runtime an agent is bound to only when asked', async () => {
+      const sdk_runtime = { id: 'secret-runtime', protocolVersion: 1 };
+      await Agent.updateOne({ id: agentA1.id }, { sdk_runtime });
+      const listed = await getListAgentsByAccess({ accessibleIds: null });
+      expect(JSON.stringify(listed.data)).not.toMatch(/sdk_runtime|secret-runtime/);
+      const { data } = await getListAgentsByAccess({ accessibleIds: null, includeRuntime: true });
+      const bound = data.filter((agent) => agent.sdk_runtime != null);
+      expect(bound).toEqual([
+        expect.objectContaining({ id: agentA1.id, sdk_runtime: { id: 'secret-runtime' } }),
+      ]);
     });
 
     test('unrestricted listing still applies filters and paginates without overlap', async () => {

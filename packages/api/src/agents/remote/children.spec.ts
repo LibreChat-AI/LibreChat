@@ -3,6 +3,7 @@ import {
   ResourceType,
   PermissionBits,
   resolveSubagents,
+  agentsEndpointSchema,
   AgentCapabilities,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_GRAPH_NODES,
@@ -74,19 +75,18 @@ interface Case {
   prepareSelectedAgent?: (agent: { id: string }) => Promise<void>;
   /** Told of each agent whose machine is chosen. */
   place?: (agentId: string) => void;
+  sdkRuntimes?: object;
 }
 
 async function setUp(
   { req, res, rootConfigs, primaryConfig, skippedAgentIds = new Set(), ...shared }: Run,
-  { getAgent, checkPermission, prepareSelectedAgent, place }: Case,
+  { getAgent, checkPermission, prepareSelectedAgent, place, sdkRuntimes }: Case,
 ) {
   const agentToolContexts = new Map<string, object>(rootConfigs.map(({ id }) => [id, {}]));
   const capabilities = [AgentCapabilities.subagents, AgentCapabilities.subagent_graphs];
   /** As `initializeAgent` leaves them. */
   for (const root of rootConfigs) root.subagents = resolveSubagents(root.subagents, capabilities);
-  const agents = {
-    capabilities,
-  };
+  const agents = { ...agentsEndpointSchema.parse({ sdkRuntimes }), capabilities };
   const params = {
     req: { ...req, config: { ...req.config, endpoints: { agents } } },
     res,
@@ -243,6 +243,86 @@ describe('the subagents of an API run', () => {
       expect(auth).toEqual({ B: { token: 'B' } });
     },
   );
+
+  describe('that run outside LibreChat', () => {
+    const a2a = { card: 'https://travel.example.com/card.json' };
+    const sdkRuntimes = {
+      travel: { roles: ['USER'], a2a },
+      payroll: { roles: ['ADMIN'], a2a },
+    };
+    const bind = (agent: Agent, id: string): Agent => ({
+      ...agent,
+      sdk_runtime: { id, protocolVersion: 1 },
+    });
+    const store = (id: string): Agent => {
+      if (id === 'remote') return bind(makeAgent(id), 'travel');
+      if (id === 'forbidden') return bind(makeAgent(id), 'payroll');
+      if (id === 'gone') return bind(makeAgent(id), 'removed');
+      return makeAgent(id);
+    };
+    const root = (subagents: Partial<Agent['subagents']>): GraphSubagentHostConfig => ({
+      ...makeConfig('A'),
+      subagents: { enabled: true, allowSelf: false, ...subagents },
+    });
+
+    it('are offered to a role that may use their runtime, and need no setup', async () => {
+      const config = root({ agent_ids: ['remote', 'forbidden', 'gone', 'local'] });
+      const { loaded } = await setUp(directParams(config), {
+        sdkRuntimes,
+        getAgent: async ({ id }) => store(id),
+        checkPermission: async () => true,
+      });
+      expect(config.lazySubagentConfigs?.map(({ id }) => id)).toEqual(['remote', 'local']);
+      const [remote] = config.lazySubagentConfigs ?? [];
+      expect(remote.a2a).toMatchObject({ runtimeId: 'travel', options: a2a });
+      const context = { signal: new AbortController().signal } as SubagentResolveContext;
+      await expect(remote.resolve(context)).resolves.toMatchObject({ id: 'remote' });
+      expect(mockInitializeAgent).not.toHaveBeenCalled();
+      expect(loaded()).toEqual([]);
+    });
+
+    it.each([
+      ['their sharing ended', undefined, false],
+      ['they were bound to another agent', 'payroll', true],
+    ])('are checked again at the call: %s', async (_name, runtime, shared) => {
+      const config = root({ agent_ids: ['remote'] });
+      let listed = false;
+      await setUp(directParams(config), {
+        sdkRuntimes,
+        getAgent: async ({ id }) => (listed && runtime ? bind(makeAgent(id), runtime) : store(id)),
+        checkPermission: async () => !listed || shared,
+      });
+      listed = true;
+      const [remote] = config.lazySubagentConfigs ?? [];
+      const context = { signal: new AbortController().signal } as SubagentResolveContext;
+      await expect(remote.resolve(context)).rejects.toThrow();
+    });
+
+    it('leave out a team that they are part of, and the run goes on', async () => {
+      const config = root({
+        agent_ids: ['local'],
+        graphsEnabled: true,
+        graphs: [
+          {
+            type: 'team',
+            name: 'Team',
+            description: 'A team',
+            agent_ids: ['remote', 'local'],
+            edges: [{ from: 'local', to: 'remote', edgeType: 'direct' }],
+            entry_agent_id: 'local',
+            result_agent_id: 'remote',
+          },
+        ],
+      });
+      await setUp(directParams(config), {
+        sdkRuntimes,
+        getAgent: async ({ id }) => store(id),
+        checkPermission: async () => true,
+      });
+      expect(config.subagentGraphConfigs).toEqual([]);
+      expect(config.lazySubagentConfigs?.map(({ id }) => id)).toEqual(['local']);
+    });
+  });
 
   it('keeps the healthy sibling usable and fails closed when the selected child requires unavailable MCP tools', async () => {
     const root: GraphSubagentHostConfig = {

@@ -45,6 +45,7 @@ export interface A2AQuestion {
 export const MAX_QUESTION_CHARS = 2000;
 const MAX_DESCRIPTION_CHARS = 4000;
 const MAX_NAME_CHARS = 200;
+const MAX_HEADER_CHARS = 80;
 export const DONE = 'done';
 export const CANCEL = 'cancel';
 const APPROVE = 'approve';
@@ -88,8 +89,15 @@ function askToConfirm(text: string, { data }: A2AStep, host: string): Card {
   };
 }
 
-/** The card for a question of the remote agent. Its words are content, and are cut to size. */
-export function createCard({ text: said, call, pause }: A2AQuestion, host: string): Card {
+/**
+ * The card for a question of the remote agent. Its words are content, and are cut to size. `asker`
+ * names a subagent, on the one card that does not say where the question comes from.
+ */
+export function createCard(
+  { text: said, call, pause }: A2AQuestion,
+  host: string,
+  asker?: string,
+): Card {
   const text = said.trim();
   /** ADK wants the credential itself, which stays with the user. */
   if (call?.name === ADK_CREDENTIAL) throw new A2ARunError(ErrorTypes.A2A_QUESTION_UNSUPPORTED);
@@ -120,6 +128,7 @@ export function createCard({ text: said, call, pause }: A2AQuestion, host: strin
   }
   return {
     id: A2AQuestions.REPLY,
+    ...(asker && { header: clip(`${asker} (${host})`, MAX_HEADER_CHARS) }),
     question: clip(asked, MAX_QUESTION_CHARS),
     ...describe(show(details)),
   };

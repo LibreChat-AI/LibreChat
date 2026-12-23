@@ -43,6 +43,14 @@ describe('getLazySubagentConfigId', () => {
     expect(changed).not.toBe(original);
   });
 
+  it('changes with what the agent runs on, and stays what it was for one that runs here', () => {
+    const own = getLazySubagentConfigId(agent);
+    const bind = (id: string) =>
+      getLazySubagentConfigId({ ...agent, sdk_runtime: { id, protocolVersion: 1 } });
+    expect(new Set([own, bind('one'), bind('two')]).size).toBe(3);
+    expect(getLazySubagentConfigId({ ...agent, sdk_runtime: null })).toBe(own);
+  });
+
   it('changes when model-advertised identity changes', () => {
     expect(getLazySubagentConfigId({ ...agent, name: 'Renamed child' })).not.toBe(
       getLazySubagentConfigId(agent),
@@ -141,6 +149,12 @@ describe('getLazySubagentConfigId', () => {
 
   it('changes when the text-only switch changes', () => {
     expect(getLazySubagentConfigId({ ...agent, text_only: true })).not.toBe(
+      getLazySubagentConfigId(agent),
+    );
+  });
+
+  it('changes when the owner changes what callers may add', () => {
+    expect(getLazySubagentConfigId({ ...agent, allow_caller_instructions: false })).not.toBe(
       getLazySubagentConfigId(agent),
     );
   });

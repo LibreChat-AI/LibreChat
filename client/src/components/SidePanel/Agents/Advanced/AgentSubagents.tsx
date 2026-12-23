@@ -4,7 +4,13 @@ import { EmptyState, Switch } from '@librechat/client';
 import { isSubagentGraphsEnabled } from 'librechat-data-provider';
 import type { ControllerRenderProps } from 'react-hook-form';
 import type { AgentForm } from '~/common';
-import { StaticAgentRow, AddAgentSelect, ListMeta, useSelectableAgents } from './AgentList';
+import {
+  ListMeta,
+  getRuntime,
+  AddAgentSelect,
+  StaticAgentRow,
+  useSelectableAgents,
+} from './AgentList';
 import { setSubagentsEnabled } from '../Tools/items/orchestration';
 import OrchestrationPattern from './OrchestrationPattern';
 import { useLocalize } from '~/hooks';
@@ -34,7 +40,11 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
   const agentIds = useMemo(() => value.agent_ids ?? [], [value.agent_ids]);
   const graphCount = isSubagentGraphsEnabled(value, capabilities) ? (value.graphs?.length ?? 0) : 0;
 
-  const { options, getAgent } = useSelectableAgents({ currentAgentId, exclude: agentIds });
+  const { options, getAgent } = useSelectableAgents({
+    currentAgentId,
+    exclude: agentIds,
+    a2a: true,
+  });
 
   const setEnabled = useCallback(
     (next: boolean) => {
@@ -159,6 +169,11 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
                   key={agentId}
                   agent={details}
                   name={details?.name ?? agentId}
+                  note={
+                    getRuntime(details) === 'a2a'
+                      ? localize('com_ui_agent_subagents_remote')
+                      : undefined
+                  }
                   onRemove={() => removeAgentAt(idx)}
                   removeLabel={localize('com_ui_agent_subagents_remove', {
                     0: details?.name ?? agentId,

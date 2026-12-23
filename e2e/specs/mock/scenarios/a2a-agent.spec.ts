@@ -175,7 +175,47 @@ async function withAgent(page: Page, run: (id: string, token: string) => Promise
   }
 }
 
-const answer = (page: Page, words: string) => messagesView(page).getByText(words).last();
+/** An agent of ours, answered by the mock model, that has the remote agent as its subagent. */
+async function withParent(
+  page: Page,
+  run: (
+    childId: string,
+    name: string,
+    parent: { id: string; name: string },
+    token: string,
+  ) => Promise<void>,
+) {
+  await page.goto(NEW_CHAT_PATH);
+  const token = await getAccessToken(page);
+  const create = (body: Record<string, unknown>) =>
+    requestJson<{ id: string; name: string }>(page, {
+      token,
+      method: 'POST',
+      path: '/api/agents',
+      body: { instructions: 'SECRET INSTRUCTIONS', ...body },
+    });
+  const child = await create({
+    name: uniqueAgentName('A2A child'),
+    provider: 'openAI',
+    model: 'gpt-4o',
+    sdk_runtime: { id: 'a2a-example', protocolVersion: 1 },
+  });
+  const parent = await create({
+    name: uniqueAgentName('A2A parent'),
+    provider: MOCK_ENDPOINTS[0].label,
+    model: MOCK_ENDPOINTS[0].model,
+    subagents: { enabled: true, allowSelf: false, agent_ids: [child.id] },
+  });
+  try {
+    await page.goto(`${NEW_CHAT_PATH}?agent_id=${parent.id}`);
+    await run(child.id, child.name, parent, token);
+  } finally {
+    await cleanupAgent(page, parent.id);
+    await cleanupAgent(page, child.id);
+  }
+}
+
+const answer = (page: Page, words: string | RegExp) => messagesView(page).getByText(words).last();
 const stopButton = (page: Page) => page.getByTestId('stop-generation-button');
 
 test('streams, remembers the context, and sends only the message @scenario:a2a-agent', async ({
@@ -678,5 +718,127 @@ test.describe('in the agent builder', () => {
       },
     });
     expect(refused.status()).toBe(400);
+  });
+});
+
+test('works for one of our agents, and gets only its task @scenario:a2a-subagent', async ({
+  page,
+}, info) => {
+  await withParent(page, async (childId, name) => {
+    await sendMessage(page, `E2E_SUBAGENT_TASK:${childId}:Find a hotel`);
+    await expect(answer(page, /The parent was told: .*Remote turn 1: Find a hotel/s)).toBeVisible();
+    await expect(messagesView(page).getByText(name).first()).toBeVisible();
+    await page.screenshot({ path: info.outputPath('a2a-subagent.png') });
+    const sent = server.requests.filter(({ call }) => call === 'SendStreamingMessage');
+    expect(sent).toHaveLength(1);
+    const { parts } = JSON.parse(sent[0].body).params.message;
+    expect(parts.map((part: { text: string }) => part.text)).toEqual(['Find a hotel']);
+    expect(JSON.stringify(server.requests)).not.toMatch(/SECRET INSTRUCTIONS|E2E_SUBAGENT_TASK/);
+  });
+});
+
+test('is marked in the list of subagents as one that runs elsewhere @scenario:a2a-subagent', async ({
+  page,
+}, info) => {
+  await withParent(page, async (_childId, name, parent) => {
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.evaluate((theme) => localStorage.setItem('color-theme', theme), scheme);
+      await page.goto(`${NEW_CHAT_PATH}?agent_id=${parent.id}`);
+      const builder = await openAgentBuilder(page);
+      await builder.getByRole('combobox', { name: 'Agent', exact: true }).click();
+      await page.getByRole('option', { name: parent.name }).click();
+      const item = builder
+        .getByRole('listitem')
+        .filter({ has: page.getByText('Subagents', { exact: true }) });
+      await item.hover();
+      await item.getByRole('button', { name: 'Configure', exact: true }).click();
+      const list = page.getByRole('dialog').getByRole('region', { name: 'Subagents', exact: true });
+      await expect(list.getByText(name)).toBeVisible();
+      await expect(
+        list.getByText('Runs outside LibreChat and receives what this agent writes to it.'),
+      ).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`a2a-subagent-builder-${scheme}.png`) });
+      await page.keyboard.press('Escape');
+    }
+  });
+});
+
+test('asks the user while it works for one of our agents @scenario:a2a-subagent', async ({
+  page,
+}, info) => {
+  await withParent(page, async (childId, name) => {
+    await sendMessage(page, `E2E_SUBAGENT_TASK:${childId}:Please ask me`);
+    const chat = messagesView(page);
+    const field = chat.getByRole('textbox', { name: /Which city should it be/ });
+    await expect(field).toBeVisible();
+    await expect(chat.getByText(`${name} (127.0.0.1:${PORT})`).first()).toBeVisible();
+    await page.reload();
+    await field.fill('Lisbon');
+    await page.screenshot({ path: info.outputPath('a2a-subagent-question.png') });
+    await field.press('Enter');
+    await expect(answer(page, /The parent was told: .*Booked for Lisbon\./s)).toBeVisible();
+    await expect(stopButton(page)).toBeHidden();
+    await page.reload();
+    await expect(answer(page, /The parent was told: .*Booked for Lisbon\./s)).toBeVisible();
+    await page.locator('[data-subagent-tool-call]').first().click();
+    const panel = page.getByRole('region', { name: 'Child agent activity' });
+    await expect(panel.getByText('Which city should it be?').first()).toBeVisible();
+    await expect(panel.getByText('Lisbon', { exact: true }).first()).toBeVisible();
+    await expect(panel.getByText('Booked for Lisbon.').first()).toBeVisible();
+    await page.screenshot({ path: info.outputPath('a2a-subagent-answered.png') });
+  });
+});
+
+test('is cancelled with the run of our agent @scenario:a2a-subagent', async ({ page }) => {
+  await withParent(page, async (childId) => {
+    await sendMessage(page, `E2E_SUBAGENT_TASK:${childId}:Please wait`);
+    await expect.poll(countSent).toBe(1);
+    await expect.poll(() => server.calls()).toContain('SendStreamingMessage');
+    await stopButton(page).click();
+    await expect(stopButton(page)).toBeHidden();
+    await expect.poll(() => server.calls()).toContain('CancelTask');
+  });
+});
+
+test('works for one of our agents over the API, which cannot wait for an answer @scenario:a2a-subagent', async ({
+  page,
+  request,
+}) => {
+  await withParent(page, async (childId, _name, { id: model }, token) => {
+    const headers = { Authorization: `Bearer ${token}` };
+    const created = await request.post('/api/api-keys', { headers, data: { name: model } });
+    expect(created.status(), await created.text()).toBe(201);
+    const { id, key } = (await created.json()) as { id: string; key: string };
+    const caller = { Authorization: `Bearer ${key}` };
+    const responses = '/api/agents/v1/responses';
+    const ask = (path: string, task: string, data: object = {}) => {
+      const text = `E2E_SUBAGENT_TASK:${childId}:${task}`;
+      const said =
+        path === responses ? { input: text } : { messages: [{ role: 'user', content: text }] };
+      return request.post(path, { headers: caller, data: { model, ...said, ...data } });
+    };
+    try {
+      const answers = await Promise.all([
+        ask('/api/agents/v1/chat/completions', 'One').then((response) => response.text()),
+        ask(responses, 'Two').then((response) => response.text()),
+      ]);
+      expect(answers[0]).toContain('Remote turn 1: One');
+      expect(answers[1]).toContain('Remote turn 1: Two');
+      const streamed = await (await ask(responses, 'Three', { stream: true })).text();
+      expect(streamed).toContain('Remote turn 1: Three');
+
+      const queued = await ask(responses, 'Four', { background: true, store: true });
+      const { id: responseId } = (await queued.json()) as { id: string };
+      const read = async () =>
+        (await request.get(`${responses}/${responseId}`, { headers: caller })).text();
+      await expect.poll(read, { timeout: 60_000 }).toContain('Remote turn 1: Four');
+
+      const asked = await (await ask(responses, 'Please ask me')).text();
+      expect(asked).toContain('The parent was told:');
+      expect(asked).not.toContain('Booked');
+      await expect.poll(() => server.calls()).toContain('CancelTask');
+    } finally {
+      await request.delete(`/api/api-keys/${id}`, { headers });
+    }
   });
 });

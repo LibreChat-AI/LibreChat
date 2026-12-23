@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useToastContext } from '@librechat/client';
-import type { TSchedule, ScheduleDisabledReason } from 'librechat-data-provider';
+import type { TSchedule } from 'librechat-data-provider';
 import type { ImmediateScheduleMCPFailure } from './errors';
 import type { TranslationKeys } from '~/hooks';
 import {
@@ -9,24 +9,12 @@ import {
   scheduleLastRunKey,
   scheduleMCPCardOutcomes,
   scheduleDisabledMCPLabel,
+  scheduleRunErrorMessage,
+  DISABLED_REASON_LABELS,
 } from './errors';
 import { useUpdateScheduleMutation, useRunScheduleNowMutation } from '~/data-provider';
 import { useLiveAnnouncer } from '~/Providers';
 import { useLocalize } from '~/hooks';
-
-const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationKeys> = {
-  mcp_reauth_required: 'com_ui_schedule_disabled_mcp_reauth',
-  mcp_configuration_missing: 'com_ui_schedule_disabled_mcp_configuration',
-  mcp_permission_denied: 'com_ui_schedule_disabled_mcp_permission',
-  too_many_failures: 'com_ui_schedule_disabled_too_many_failures',
-  agent_deleted: 'com_ui_schedule_disabled_agent_deleted',
-  invalid_schedule: 'com_ui_schedule_disabled_invalid',
-  permission_revoked: 'com_ui_schedule_disabled_permission_revoked',
-  insufficient_balance: 'com_ui_schedule_disabled_insufficient_balance',
-  project_deleted: 'com_ui_schedule_disabled_project_deleted',
-  project_required: 'com_ui_schedule_disabled_project_required',
-  sign_in_required: 'com_ui_schedule_disabled_sign_in_required',
-};
 
 /** What can be done to a stored schedule without opening its editor: switch it on or off
  *  and run it now. Shared by the sidebar card and the page, so both meet the same failures
@@ -101,10 +89,7 @@ export default function useScheduleActions(
         onError: (error) => {
           const failures = scheduleMCPErrorOutcomes(error);
           setImmediateMCPFailure(failures.length > 0 ? { outcomes: failures, lastRunKey } : null);
-          showToast({
-            message: scheduleMCPErrorMessage(error, localize) ?? localize('com_ui_error'),
-            status: 'error',
-          });
+          showToast({ message: scheduleRunErrorMessage(error, localize), status: 'error' });
         },
       });
     },

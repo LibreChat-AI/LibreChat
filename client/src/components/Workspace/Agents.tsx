@@ -26,6 +26,7 @@ import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
+import { insertUserName } from '~/utils/name';
 import { TileGrid, Tile } from './Tile';
 import { cn } from '~/utils';
 
@@ -203,7 +204,7 @@ export default function Agents() {
                       icon={SectionIcons.agents}
                       image={agent.avatar?.filepath}
                       title={agent.name ?? ''}
-                      description={agent.description ?? undefined}
+                      description={insertUserName(agent.description ?? '', user?.name) || undefined}
                       onClick={() => setParams({ agent: agent.id })}
                     />
                   ))}

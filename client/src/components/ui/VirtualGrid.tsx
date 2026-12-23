@@ -147,6 +147,8 @@ export interface VirtualGridProps {
   initialMeasurements?: GridMeasurements;
   /** Called with the row sizes whenever they change, for the caller to keep. */
   onMeasure?: (measurements: GridMeasurements) => void;
+  /** Scrolls to the item at this index each time a new object is passed. */
+  reveal?: { index: number };
 }
 
 /**
@@ -173,6 +175,7 @@ export default function VirtualGrid({
   initialOffset = 0,
   initialMeasurements,
   onMeasure,
+  reveal,
 }: VirtualGridProps) {
   const columns = useTileColumns(tiles);
   const { rows, count: itemCount } = toRows(Children.toArray(children), columns);
@@ -256,6 +259,20 @@ export default function VirtualGrid({
   useEffect(() => {
     onMeasure?.(sizes);
   }, [sizes, onMeasure]);
+
+  const revealed = useRef(reveal);
+  useEffect(() => {
+    if (reveal == null || revealed.current === reveal) {
+      return;
+    }
+    revealed.current = reveal;
+    const row = rows.findIndex(
+      ({ first, items }) => reveal.index >= first && reveal.index < first + items.length,
+    );
+    if (row >= 0) {
+      virtualizer.scrollToIndex(row);
+    }
+  }, [reveal, rows, virtualizer]);
 
   const lastRow = virtualRows[virtualRows.length - 1]?.index ?? -1;
   const canLoad = hasMore && !loading && !disabled && onLoadMore != null;

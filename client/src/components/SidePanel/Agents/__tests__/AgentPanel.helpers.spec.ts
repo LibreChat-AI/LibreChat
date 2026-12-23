@@ -291,6 +291,19 @@ describe('composeAgentUpdatePayload', () => {
     expect(payload.text_only).toBe(textOnly);
   });
 
+  it.each([true, false, undefined])('sends what callers may change as %s', (allowed) => {
+    const form = createForm();
+    form.allow_parameter_overrides = allowed;
+    form.allow_caller_instructions = allowed;
+
+    const { payload } = composeAgentUpdatePayload(form, 'agent_123', undefined, {
+      instructionsPromptChanged: false,
+    });
+
+    expect(payload.allow_parameter_overrides).toBe(allowed);
+    expect(payload.allow_caller_instructions).toBe(allowed);
+  });
+
   it('persists standalone skill authoring separately from catalog access', () => {
     const form = createForm();
     form.skills = [];

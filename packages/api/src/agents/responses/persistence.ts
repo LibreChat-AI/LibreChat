@@ -22,6 +22,8 @@ export interface StoredResponseOutputLayout {
   textParts?: number;
   citations?: CitationReceipt[];
   pendingClientTool?: boolean;
+  /** Set on the item that an answer was cut off in. Every other item is complete. */
+  status?: 'incomplete';
 }
 
 export function pendingResponseCalls(response: Response): Set<string> {
@@ -43,7 +45,8 @@ export function pendingResponseCalls(response: Response): Set<string> {
 
 /** Keep canonical tool content, including caller-owned calls awaiting a result. */
 export function projectResponseMessage(
-  response: Pick<Response, 'output'> & Partial<Pick<Response, 'status' | 'tools'>>,
+  response: Pick<Response, 'output'> &
+    Partial<Pick<Response, 'status' | 'tools' | 'incomplete_details'>>,
   mcpServerNames?: Readonly<Record<string, string>>,
 ): {
   text: string;
@@ -113,7 +116,11 @@ export function projectResponseMessage(
     content,
     ...(response.status == null
       ? {}
-      : { unfinished: ['in_progress', 'queued', 'cancelled'].includes(response.status) }),
+      : {
+          unfinished:
+            ['in_progress', 'queued', 'cancelled'].includes(response.status) ||
+            response.incomplete_details?.reason === 'max_tool_calls',
+        }),
   };
 }
 

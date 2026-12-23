@@ -65,6 +65,74 @@ export type TLiveCall = {
 /** The calls that the page of a version may make, by the name that the page uses for each. */
 export type TArtifactLive = { calls: Record<string, TLiveCall> };
 
+/** Why a page gets no result. This is all that it learns. */
+export type TLiveCode =
+  /** Live artifacts are switched off. */
+  | 'off'
+  /** No such call, tool or server for this person, or a rule of the deployment is against it. */
+  | 'not_allowed'
+  /** The person has not agreed to this call. */
+  | 'declined'
+  /** The person has to sign in to the server, or to give it a value. */
+  | 'needs_connection'
+  /** Too many calls. Trying again later helps. */
+  | 'busy'
+  | 'timeout'
+  | 'too_large'
+  | 'invalid_params'
+  | 'failed';
+
+/** What a page gets of a tool's result. */
+export type TLiveResult = {
+  content: { type: 'text'; text: string }[];
+  structuredContent?: Record<string, unknown>;
+};
+
+/** Calls of one page that are sent together. */
+export type TLiveRequest = { calls: { name: string; params?: Record<string, unknown> }[] };
+
+export type TLiveAnswer = { ok: true; result: TLiveResult } | { ok: false; code: TLiveCode };
+
+/**
+ * The answer to a `TLiveRequest`, one JSON text in each line: first whose data it is, then the
+ * answers by their place in the request, in the order in which they are ready.
+ */
+export type TLiveLine = { user: string } | ({ index: number } & TLiveAnswer);
+
+/** One call that a person can agree to, with everything there is to know about it. */
+export type TLiveOffer = Pick<TLiveCall, 'server' | 'tool' | 'arguments' | 'params'> & {
+  /** What the page calls it. */
+  name: string;
+  /** `other`: somebody else can decide what the server does. */
+  owner: 'deployment' | 'viewer' | 'other';
+  /** Who made the server, when it is `other` and somebody else made it. */
+  ownerName?: string;
+  /** The server does not know who asks: all people use it with the same account. */
+  isShared: boolean;
+  /** `silent`: the server does not tell of any of its tools whether it only reads. */
+  kind: 'reads' | 'silent';
+  /** Whether the person has agreed to exactly this before. */
+  isAllowed: boolean;
+};
+
+/** What a person is asked before the page of a version may call anything. */
+export type TLiveQuestion = {
+  /** Who made the artifact, and who published this version of it. Without a name if unknown. */
+  maker: { id: string; name?: string };
+  publisher: { id: string; name?: string };
+  publishedAt: string;
+  offers: TLiveOffer[];
+  /** Calls that cannot be made now, whatever the person answers. */
+  missing: { name: string; server: string; code: TLiveCode }[];
+  /** Whether nothing is left to ask: the person has answered for this publisher and these calls. */
+  isAnswered: boolean;
+  /** Stands for everything above. An answer to anything else is refused. */
+  stamp: string;
+};
+
+/** The person's answer. `allow` has the names of the calls they agree to. */
+export type TLiveConsent = { stamp: string; allow: string[] };
+
 export type TArtifactFileInput = {
   path: string;
   content: string;
@@ -268,6 +336,9 @@ export type TArtifactErrorCode =
   | 'live_disabled'
   /** The calls of a live artifact are not written as they should be, or its kind has none. */
   | 'invalid_live'
+  /** What a person was asked about has changed since. */
+  | 'live_changed'
+  | 'too_many_calls'
   | 'server_error';
 
 /** One reason why the sources of an artifact do not build. Its texts repeat the sources. */
@@ -291,6 +362,8 @@ export type TArtifactError = {
     current?: TArtifactView;
     /** Set on `link_conflict`: the link as it is now, or null when it was withdrawn. */
     link?: TArtifactLink | null;
+    /** Set on `live_changed`: what there is to answer now. */
+    question?: TLiveQuestion;
     /** Set on `build_failed` and `invalid_live`. */
     errors?: TArtifactBuildError[];
     /** Set on `invalid_end`: the most days a link may last. */

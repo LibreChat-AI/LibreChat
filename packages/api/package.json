@@ -82,7 +82,7 @@
     "@types/multer": "^1.4.13",
     "@types/node": "^24.12.4",
     "@types/node-fetch": "^2.6.13",
-    "@types/sanitize-html": "^2.16.1",
+    "@types/sanitize-html": "^2.16.2",
     "@types/supertest": "^7.2.0",
     "@types/yauzl": "^2.10.3",
     "@typescript/native": "npm:typescript@^7.1.2",

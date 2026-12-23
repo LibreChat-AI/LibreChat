@@ -194,6 +194,25 @@ describe('prepareSubagents', () => {
     );
   });
 
+  it.each([
+    [undefined, true],
+    [false, false],
+  ])(
+    "gives a child the project's instructions as the first agent allows (%s)",
+    async (allowed, useProjectInstructions) => {
+      const { run, deps, primaryConfig } = setup();
+      primaryConfig.allow_caller_instructions = allowed;
+      await prepareSubagents(run, deps);
+
+      const [descriptor] = primaryConfig.lazySubagentConfigs ?? [];
+      await descriptor.resolve(call(descriptor));
+
+      expect(deps.initializeAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ useProjectInstructions }),
+      );
+    },
+  );
+
   it('leaves out a child the user cannot view', async () => {
     const { run, deps, primaryConfig } = setup({ canView: false });
 

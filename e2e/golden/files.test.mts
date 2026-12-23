@@ -397,3 +397,35 @@ for (const route of ['web chat', 'background responses'] as const) {
     assert.match(JSON.stringify(messages.slice(messages.indexOf(results[2]))), /Wave three times/);
   });
 }
+
+test('background responses: what the owner stops allowing is gone after an approval', async () => {
+  const current = begin();
+  const agent = await current.agent('main', {
+    tools: ['guarded_mcp_plain'],
+    instructions: 'Be brief.',
+    model_parameters: { temperature: 0.2 },
+  });
+  current.script('main', { tools: [guarded] }, { text: ['Done'] });
+  const message = (role: string, content: string) => ({ type: 'message', role, content });
+
+  await APPROVED['background responses']({
+    agent,
+    stops: 1,
+    extra: {
+      temperature: 0.9,
+      instructions: 'Answer in French.',
+      input: [message('system', 'Use rhymes.'), message('user', 'Go on')],
+    },
+    waiting: () =>
+      current.change(agent, { allow_parameter_overrides: false, allow_caller_instructions: false }),
+  });
+
+  const { attempts, temperatures } = harness.provider;
+  const system = attempts.map(({ messages }) =>
+    JSON.stringify(messages.filter((sent) => at(sent, 'role') === 'system')),
+  );
+  assert.deepEqual(temperatures, [0.9, 0.2]);
+  assert.match(system[0], /Be brief.*Answer in French.*Use rhymes/);
+  assert.match(system[1], /Be brief/);
+  assert.doesNotMatch(system[1], /French|rhymes/);
+});

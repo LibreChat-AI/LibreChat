@@ -76,6 +76,21 @@ interface TrashDependencies extends PurgeDependencies {
   restoreFile: (target: Target, now: Date) => Promise<boolean>;
 }
 
+/** Moves each file to Trash under the configured retention and write concurrency. */
+export function trashFiles(
+  trashFile: TrashDependencies['trashFile'],
+  scope: Scope,
+  fileIds: string[],
+  config?: AppConfig,
+  now: Date = new Date(),
+): Promise<PromiseSettledResult<boolean>[]> {
+  const deadline = new Date(now.getTime() + (config?.fileTrashRetentionDays ?? 30) * 86_400_000);
+  const limit = createConcurrencyLimiter(config?.fileTrashWriteConcurrency ?? 4);
+  return Promise.allSettled(
+    fileIds.map((fileId) => limit(() => trashFile({ ...scope, fileId }, now, deadline))),
+  );
+}
+
 type Handler = (req: TrashRequest, res: Response) => Promise<void>;
 export function createTrashHandlers(
   deps: TrashDependencies,
@@ -100,24 +115,16 @@ export function createTrashHandlers(
         return void res.status(413).json({ maxFiles });
       }
       const now = new Date();
-      const deadline = new Date(
-        now.getTime() + (req.config?.fileTrashRetentionDays ?? 30) * 86_400_000,
-      );
       const changed: string[] = [];
       const failed: string[] = [];
       try {
         const ids = [...new Set<string>(input)];
         const limit = createConcurrencyLimiter(req.config?.fileTrashWriteConcurrency ?? 4);
-        const results = await Promise.allSettled(
-          ids.map((fileId) =>
-            limit(() => {
-              const target = { ...scope, fileId };
-              return restore
-                ? deps.restoreFile(target, now)
-                : deps.trashFile(target, now, deadline);
-            }),
-          ),
-        );
+        const results = restore
+          ? await Promise.allSettled(
+              ids.map((fileId) => limit(() => deps.restoreFile({ ...scope, fileId }, now))),
+            )
+          : await trashFiles(deps.trashFile, scope, ids, req.config, now);
         for (const [index, result] of results.entries()) {
           if (result.status === 'rejected') {
             if (single) throw result.reason;

@@ -1,16 +1,17 @@
 import { logger } from '@librechat/data-schemas';
 import { isFailedToolOutput } from 'librechat-data-provider';
 import type {
+  ChannelRunIncomplete,
+  ChannelRunSnapshot,
+  ChannelRunLiveTask,
+  ChannelRunLive,
+} from 'librechat-data-provider';
+import type {
   ChannelRunRecord,
   ChannelRunStorage,
   ResponseStorage,
   ResponseOwner,
 } from '@librechat/data-schemas';
-import type {
-  ChannelRunSnapshot,
-  ChannelRunLiveTask,
-  ChannelRunLive,
-} from 'librechat-data-provider';
 import type { FunctionCallOutputItem, Response } from '~/agents/responses/types';
 import type { BackgroundResponseResult } from '~/agents/responses/background';
 import type { GenerationJobMetadata } from '~/types';
@@ -113,14 +114,21 @@ function retryableFailure(response: Response): boolean {
   return false;
 }
 
+/** The limit that ended an answer early. Such a run is answered: a retry would end there again. */
+function reachedLimit(response: Response): ChannelRunIncomplete | undefined {
+  const reason = response.status === 'incomplete' && response.incomplete_details?.reason;
+  return reason && reason !== 'other' ? reason : undefined;
+}
+
 function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
   switch (response.status) {
     case 'completed':
       return 'completed';
     case 'cancelled':
       return 'cancelled';
-    case 'failed':
     case 'incomplete':
+      return reachedLimit(response) ? 'completed' : 'failed';
+    case 'failed':
       return 'failed';
     default:
       return response.required_action ? 'requires_action' : 'running';
@@ -224,6 +232,7 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
         ? await live(response.id, owner, stored.generationCreatedAt)
         : undefined;
     const tasks = terminal ? responseTasks(response) : undefined;
+    const incomplete = reachedLimit(response);
     return {
       generationCreatedAt: stored.generationCreatedAt,
       ...(preview ? { live: preview } : {}),
@@ -231,6 +240,7 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       snapshot: {
         responseId: response.id,
         status,
+        ...(incomplete && { incomplete }),
         ...(status === 'failed' && retryableFailure(response) ? { retryable: true } : {}),
         ...(response.recovery ? { recovery: response.recovery } : {}),
         text: terminal ? responseOutputText(response) : '',

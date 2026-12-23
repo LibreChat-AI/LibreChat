@@ -64,9 +64,9 @@ describe('the turn of a chat', () => {
     expect(history).not.toContain('First');
   });
 
-  it('is prepared for a bound agent alone', () => {
+  it('is prepared for a bound agent alone, and the files and steps of its subagents for any', () => {
     const input = { rows, onContext: jest.fn() };
-    expect(createA2ARunOptions({ ...options, agent: {} }, input)).toEqual({});
+    expect(createA2ARunOptions({ ...options, agent: {} }, input)).toEqual({ a2aSteps: true });
     expect(createA2ARunOptions(options, input).a2aTurn).toBeDefined();
     expect(createA2ARunOptions(options, { onContext: jest.fn() }).a2aTurn).toBeUndefined();
   });

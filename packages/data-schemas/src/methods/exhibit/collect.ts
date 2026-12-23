@@ -5,6 +5,7 @@ import type {
   LeanArtifactBlob,
   IArtifactVersion,
   IArtifactReport,
+  IArtifactConsent,
   IArtifactBlob,
   IArtifactLink,
   LeanArtifact,
@@ -152,16 +153,21 @@ export function createExhibitCollectMethods(
   }
 
   /** Names the tenant, because the sweep runs outside of any and an id is unique in its own only. */
-  async function purgeReportsAndLinks(artifacts: PurgedArtifact[]): Promise<void> {
+  async function purgeCompanions(artifacts: PurgedArtifact[]): Promise<void> {
     const tenants = new Map<string | null, string[]>();
     for (const { artifactId, tenantId = null } of artifacts) {
       tenants.set(tenantId, [...(tenants.get(tenantId) ?? []), artifactId]);
     }
     const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
     const ArtifactLink: Model<IArtifactLink> = mongoose.models.ArtifactLink;
+    const ArtifactConsent: Model<IArtifactConsent> = mongoose.models.ArtifactConsent;
     for (const [tenantId, ids] of tenants) {
       const filter = { artifactId: { $in: ids }, tenantId };
-      await Promise.all([ArtifactLink.deleteMany(filter), ArtifactReport.deleteMany(filter)]);
+      await Promise.all([
+        ArtifactLink.deleteMany(filter),
+        ArtifactReport.deleteMany(filter),
+        ArtifactConsent.deleteMany(filter),
+      ]);
     }
   }
 
@@ -170,7 +176,7 @@ export function createExhibitCollectMethods(
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
     await ArtifactVersion.deleteMany({ artifactId });
-    await purgeReportsAndLinks(artifacts);
+    await purgeCompanions(artifacts);
     /** A pending blob keeps its lease: its upload may still be running and would outlive the row. */
     await ArtifactBlob.updateMany(
       { artifactId, state: { $in: ['ready', 'condemned'] } },
@@ -260,10 +266,12 @@ export function createExhibitCollectMethods(
     const user = new mongoose.Types.ObjectId(userId);
     const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
     const ArtifactLink: Model<IArtifactLink> = mongoose.models.ArtifactLink;
+    const ArtifactConsent: Model<IArtifactConsent> = mongoose.models.ArtifactConsent;
     const [owned, ungranted] = await Promise.all([
       deps.getSoleOwnedResourceIds(user, ResourceType.ARTIFACT),
       findUngranted(user),
       ArtifactReport.deleteMany({ user }),
+      ArtifactConsent.deleteMany({ user }),
       ArtifactLink.deleteMany({ publishedBy: user }),
     ]);
     const ids = [...owned, ...ungranted];

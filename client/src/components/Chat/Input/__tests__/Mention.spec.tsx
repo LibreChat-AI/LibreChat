@@ -39,6 +39,7 @@ jest.mock('~/data-provider', () => ({
     };
   },
 }));
+jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: undefined }) }));
 jest.mock('~/hooks/Agents/specs', () => ({ __esModule: true, default: () => mockSpecs }));
 jest.mock('~/hooks/useCatalogWarmup', () => ({ useCatalogReady: () => true }));
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => true }));

@@ -12,6 +12,23 @@ export type CreateTrigger = 'schedule' | ConnectionProvider;
 
 const EVENT_PROVIDERS: readonly ConnectionProvider[] = ['github', 'linear', 'webhook'];
 
+/** The event providers the menu lists: connected ones, and the rest where the viewer can
+ *  connect them. Shared with the empty state, which names only what the menu offers. */
+export function offeredProviders({
+  canEvents,
+  canSetup,
+  connections,
+  hideUnconnected = false,
+}: Pick<CreateMenuProps, 'canEvents' | 'canSetup' | 'connections' | 'hideUnconnected'>) {
+  if (!canEvents) {
+    return [];
+  }
+  return EVENT_PROVIDERS.filter(
+    (provider) =>
+      connections.some((choice) => choice.provider === provider) || (!hideUnconnected && canSetup),
+  );
+}
+
 interface CreateMenuProps {
   canSchedule: boolean;
   atScheduleLimit: boolean;
@@ -75,28 +92,28 @@ export default function CreateMenu({
         onClick: () => onPick('schedule'),
       });
     }
-    if (canEvents) {
-      for (const provider of EVENT_PROVIDERS) {
-        const connected = connectedProviders.has(provider);
-        if (!connected && (hideUnconnected || !canSetup)) {
-          continue;
-        }
-        const providerName = localize(sourceLabels[provider]);
-        entries.push({
-          id: `${menuId}-${provider}`,
-          label: connected
-            ? providerName
-            : localize('com_ui_automations_connect_provider', { 0: providerName }),
-          icon: <ProviderIcon provider={provider} />,
-          onClick: () => {
-            if (connected) {
-              onPick(provider);
-            } else {
-              onConnect(provider);
-            }
-          },
-        });
-      }
+    for (const provider of offeredProviders({
+      canEvents,
+      canSetup,
+      connections,
+      hideUnconnected,
+    })) {
+      const connected = connectedProviders.has(provider);
+      const providerName = localize(sourceLabels[provider]);
+      entries.push({
+        id: `${menuId}-${provider}`,
+        label: connected
+          ? providerName
+          : localize('com_ui_automations_connect_provider', { 0: providerName }),
+        icon: <ProviderIcon provider={provider} />,
+        onClick: () => {
+          if (connected) {
+            onPick(provider);
+          } else {
+            onConnect(provider);
+          }
+        },
+      });
     }
     return entries;
   }, [
@@ -105,6 +122,7 @@ export default function CreateMenu({
     atScheduleLimit,
     canEvents,
     canSetup,
+    connections,
     hideUnconnected,
     connectedProviders,
     localize,

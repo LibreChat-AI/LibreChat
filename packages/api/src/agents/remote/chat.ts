@@ -377,9 +377,25 @@ export async function runRemoteChat(
         parentMessageId: mcpParentMessageId,
       });
 
+      const { temperature, top_p, presence_penalty, frequency_penalty } = request;
+      const limits = [request.max_completion_tokens, request.max_tokens].filter(
+        (limit) => limit != null,
+      );
+      const modelParameters = await services.resolveParameters({
+        agent,
+        caller: {
+          top_p,
+          temperature,
+          presence_penalty,
+          frequency_penalty,
+          max_tokens: limits.length > 0 ? Math.min(...limits) : undefined,
+          effort: request.reasoning_effort,
+        },
+      });
       const setup = await helpers.setUpRemoteAgentRun(
         {
           agent,
+          modelParameters,
           runtime,
           envelope,
           executionContext,
@@ -633,16 +649,18 @@ export async function runRemoteChat(
         },
         services,
       );
-      await completeOpenAIToolCalls(projection, run.execute);
+      const ending = await completeOpenAIToolCalls(projection, run.execute);
+      /** The protocol has no reason of its own for the steps of an agent. */
+      const finish = ending === 'step_limit' ? 'length' : (ending ?? 'stop');
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(usage);
+      const result = await completion.complete(usage, finish);
 
       // Finalize response
       const duration = Date.now() - receivedAt;
       if (tracker) {
-        helpers.sendFinalChunk({ writer: output.writer, context, tracker }, 'stop', usage, true);
+        helpers.sendFinalChunk({ writer: output.writer, context, tracker }, finish, usage, true);
         output.end();
         logger.debug(`${LOG_PREFIX} Response ${responseId} completed in ${duration}ms (streaming)`);
 

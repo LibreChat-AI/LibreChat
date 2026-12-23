@@ -5,10 +5,15 @@ const {
   generateCheckAccess,
   createArtifactReportLimiter,
   createLinkLimiters,
+  createLiveLimiter,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
-const { artifactHandlers: handlers, linkHandlers } = require('~/server/services/Exhibits');
+const {
+  artifactHandlers: handlers,
+  linkHandlers,
+  liveHandlers,
+} = require('~/server/services/Exhibits');
 const { requireJwtAuth, checkBan, strictConfigMiddleware } = require('~/server/middleware');
 const { getRoleByName } = require('~/models');
 
@@ -18,6 +23,7 @@ const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
 const limitWrites = [fileUploadIpLimiter, fileUploadUserLimiter];
 const limitReports = createArtifactReportLimiter({ limiterCache, removePorts });
 const { changes: limitLinks } = createLinkLimiters({ limiterCache, removePorts });
+const limitLive = createLiveLimiter({ limiterCache, removePorts });
 const checkUse = generateCheckAccess({
   permissionType: PermissionTypes.ARTIFACTS,
   permissions: [Permissions.USE],
@@ -33,6 +39,8 @@ router.use(requireJwtAuth);
 router.use(checkBan);
 /** A failed lookup must not bring back the base config: an override may switch this off. */
 router.use(strictConfigMiddleware);
+/** Before the checks below, so that people can take back consent when they may use nothing any more. */
+router.delete('/:id/consent', liveHandlers.withdraw);
 router.use(handlers.requireEnabled);
 router.use(checkUse);
 
@@ -52,6 +60,9 @@ router.post('/:id/versions', limitWrites, handlers.publish);
 router.get('/:id/versions/:number', handlers.getVersion);
 router.get('/:id/versions/:number/view', handlers.view);
 router.post('/:id/versions/:number/report', limitReports, handlers.report);
+router.post('/:id/versions/:number/calls', limitLive, liveHandlers.run);
+router.get('/:id/versions/:number/consent', limitLive, liveHandlers.ask);
+router.post('/:id/versions/:number/consent', limitLive, liveHandlers.answer);
 router.patch('/:id/versions/:number', limitWrites, handlers.label);
 router.get('/:id/versions/:number/files/*path', handlers.getFile);
 

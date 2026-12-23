@@ -24,6 +24,7 @@ import type { ResponseTitleHost } from '../responses/title';
 import type { ServerRequest } from '~/types/http';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { createStoredForegroundResponseReader } from '../responses/stored';
 import { createChatCompletionOutput } from '../openai/output';
 import { createCodeApiUploadRegistry } from '~/utils/code';
 import { createRemoteAgentExecutor } from './executor';
@@ -52,6 +53,8 @@ let asked: {
 let sent: object[] = [];
 /** What the model does instead of answering. */
 let failure: 'refuse' | 'cut' | undefined;
+/** Why the provider says that an answer ended. */
+let finish = 'stop';
 /** How the title model answers; `hang` never does. */
 let naming: 'answer' | 'refuse' | 'hang' = 'answer';
 /** Titles the conversations of the runs, for the tests that turn it on. */
@@ -67,6 +70,8 @@ let saveFiles: () => ReturnType<typeof saveFile>[] = () => [];
 let command = false;
 /** When the next request arrives, for the tests of what a prompt is dated by. */
 let now: number | undefined;
+/** Whether the model never stops asking for another command. */
+let loops = false;
 /** The files each command was given, by name. */
 let commandFiles: string[][] = [];
 
@@ -126,7 +131,7 @@ beforeAll(async () => {
     req.on('end', () => {
       const { messages, model: name, stream, system, tools = [], ...settings } = JSON.parse(body);
       sent.push(settings);
-      asked.push({ messages, name, stream, ...(system && { system }) });
+      const turn = asked.push({ messages, name, stream, ...(system && { system }) });
       if (req.url?.endsWith('/messages')) {
         res.writeHead(400, { 'content-type': 'application/json' });
         const error = { type: 'invalid_request_error', message: 'Only the prompt matters' };
@@ -156,7 +161,8 @@ beforeAll(async () => {
       const chunk = (delta: object, finish_reason: string | null = null, usage?: object) =>
         res.write(
           `data: ${JSON.stringify({
-            id: 'completion',
+            /** The graph takes a second answer with the same id for a new version of the first. */
+            id: `completion-${turn}`,
             object: 'chat.completion.chunk',
             created: 1,
             model: name,
@@ -166,7 +172,8 @@ beforeAll(async () => {
         );
       chunk({ role: 'assistant', content: 'Hello from ' });
       if (failure === 'cut') return setTimeout(() => res.destroy(), 50);
-      if (command && !messages.some(({ role }: { role: string }) => role === 'tool')) {
+      const answered = messages.some(({ role }: { role: string }) => role === 'tool');
+      if (command && (loops || !answered)) {
         const delegates = tools.some(
           (entry: { function: { name: string } }) => entry.function.name === 'subagent',
         );
@@ -174,12 +181,21 @@ beforeAll(async () => {
         const call = delegates
           ? { name: 'subagent', arguments: JSON.stringify(task) }
           : { name: 'bash_tool', arguments: '{"command":"ls"}' };
-        chunk({ tool_calls: [{ index: 0, id: 'call_bash', type: 'function', function: call }] });
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: `call_bash_${turn}`,
+              type: 'function',
+              function: call,
+            },
+          ],
+        });
         chunk({}, 'tool_calls');
         return res.end('data: [DONE]\n\n');
       }
       chunk({ content: 'the model.' });
-      chunk({}, 'stop', { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 });
+      chunk({}, finish, { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 });
       res.end('data: [DONE]\n\n');
     });
   });
@@ -291,6 +307,8 @@ afterAll(async () => {
 
 beforeEach(() => {
   asked = [];
+  finish = 'stop';
+  loops = false;
   sent = [];
   failure = undefined;
   naming = 'answer';
@@ -346,7 +364,7 @@ function createServices(): RemoteAgentServices {
     canCreateSkill: async () => false,
     primeSkills: async () => ({}),
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
-    resolveReasoning: async () => undefined,
+    resolveParameters: async () => undefined,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => null,
     loadTools: unused,
@@ -613,6 +631,16 @@ describe('what a Responses caller asks of the model', () => {
       .post('/responses')
       .send({ model, input: 'Hi', store: false, ...payload });
   const system = () => asked.map(({ messages }) => messages[0].content);
+  /** What the owner of the agent allows, until the end of the test. */
+  const close = (switches: object) =>
+    mongoose.models.Agent.updateOne({ id: 'agent_plain' }, { $set: switches });
+
+  afterEach(() =>
+    mongoose.models.Agent.updateOne(
+      { id: 'agent_plain' },
+      { $unset: { allow_parameter_overrides: 1, allow_caller_instructions: 1 } },
+    ),
+  );
 
   beforeAll(() =>
     runAsSystem(() =>
@@ -695,21 +723,87 @@ describe('what a Responses caller asks of the model', () => {
     }
   });
 
-  it('reports the settings that the agent used, not those that the caller sent', async () => {
+  it('uses the parameters of the caller, but no higher limit, and reports what was used', async () => {
     await mongoose.models.Agent.updateOne(
       { id: 'agent_plain' },
       { $set: { model_parameters: { temperature: 0.2, max_tokens: 500 } } },
     );
     try {
-      const { body } = await ask({ temperature: 0.9, top_p: 0.5 }).expect(200);
-      expect(sent).toEqual([expect.objectContaining({ temperature: 0.2 })]);
-      expect(body).toMatchObject({ temperature: 0.2, top_p: 1, max_output_tokens: 500 });
+      const asks = { temperature: 0.9, top_p: 0.5, max_output_tokens: 900 };
+      const used = { temperature: 0.9, top_p: 0.5, max_output_tokens: 500 };
+      expect((await ask(asks).expect(200)).body).toMatchObject(used);
+
+      await close({ allow_parameter_overrides: false });
+      const own = { temperature: 0.2, top_p: 1, max_output_tokens: 500 };
+      expect((await ask(asks).expect(200)).body).toMatchObject(own);
+      expect(sent).toEqual([
+        expect.objectContaining({ temperature: 0.9, top_p: 0.5, max_tokens: 500 }),
+        expect.objectContaining({ temperature: 0.2, max_tokens: 500 }),
+      ]);
+      expect(sent[1]).not.toHaveProperty('top_p');
     } finally {
       await mongoose.models.Agent.updateOne(
         { id: 'agent_plain' },
         { $unset: { model_parameters: 1 } },
       );
     }
+  });
+
+  describe('of an agent that takes no instructions of others', () => {
+    const input = [
+      { type: 'message', role: 'system', content: 'Use capitals.' },
+      { type: 'message', role: 'user', content: 'Hi' },
+      { type: 'message', role: 'developer', content: 'Use rhymes.' },
+      { type: 'message', role: 'user', content: 'Go' },
+    ];
+    const roles = (messages: { role: string }[]) => messages.map(({ role }) => role);
+
+    beforeEach(() => close({ allow_caller_instructions: false }));
+
+    it('leaves them out, says so, and reads system messages as those of the person', async () => {
+      const { body } = await ask({ instructions: 'Answer in French.', input }).expect(200);
+      expect(body.instructions).toBeNull();
+      const [{ messages }] = asked;
+      expect(messages[0].content).toBe('Answer briefly.');
+      expect(roles(messages)).not.toContain('developer');
+      expect(roles(messages).lastIndexOf('system')).toBe(0);
+      expect(JSON.stringify(messages.slice(1))).toMatch(/Use capitals.*Hi.*Use rhymes.*Go/);
+    });
+
+    it('does the same with a system message that an earlier response stored', async () => {
+      await close({ allow_caller_instructions: true });
+      const first = await ask({ input, store: true }).expect(200);
+      await close({ allow_caller_instructions: false });
+      await ask({ previous_response_id: first.body.id, store: true }).expect(200);
+      expect(system()).toEqual(['Answer briefly.\n\nUse capitals.', 'Answer briefly.']);
+      expect(roles(asked[1].messages).lastIndexOf('system')).toBe(0);
+      expect(JSON.stringify(asked[1].messages)).toContain('Use capitals.');
+    });
+
+    it('does the same in Chat Completions', async () => {
+      const messages = input.map(({ role, content }) => ({ role, content }));
+      await request(createApp()).post('/chat').send({ model: 'agent_plain', messages }).expect(200);
+      expect(system()).toEqual(['Answer briefly.']);
+      expect(roles(asked[0].messages).lastIndexOf('system')).toBe(0);
+      expect(JSON.stringify(asked[0].messages)).toMatch(/Use capitals.*Hi.*Use rhymes.*Go/);
+    });
+  });
+
+  it('applies the parameters of a Chat Completions caller, the lower limit of two', async () => {
+    const send = (model: string, asks: object) =>
+      request(createApp())
+        .post('/chat')
+        .send({ model, messages: [{ role: 'user', content: 'Hi' }], ...asks });
+    await send('agent_plain', {
+      temperature: 0.9,
+      max_tokens: 90,
+      max_completion_tokens: 80,
+    }).expect(200);
+    await send('agent_thinker', { reasoning_effort: 'high' }).expect(200);
+    expect(sent).toEqual([
+      expect.objectContaining({ temperature: 0.9, max_tokens: 80 }),
+      expect.objectContaining({ reasoning_effort: 'high' }),
+    ]);
   });
 });
 
@@ -1038,6 +1132,160 @@ describe('the bundled files of the skills a run loads itself', () => {
     }
 
     expect(commandFiles).toEqual([['skills/house-style/scripts/run.py']]);
+  });
+});
+
+describe('a run that ends early', () => {
+  /** An agent with a command it may repeat until its steps are used up. */
+  const config = {
+    endpoints: { agents: { capabilities: ['execute_code'], recursionLimit: 5 } },
+    transactions: { enabled: true },
+  } as unknown as AppConfig;
+  const read = async (path: string, payload: object, status = 200) => {
+    const caller = user;
+    user = { ...user, role: 'CODER' } as RemoteRequest['user'];
+    try {
+      return await request(createApp(config)).post(path).send(payload).expect(status);
+    } finally {
+      user = caller;
+    }
+  };
+  const frames = (text: string) =>
+    text
+      .split('\n')
+      .filter((line) => line.startsWith('data: {'))
+      .map((line) => JSON.parse(line.slice('data: '.length)));
+  const respond = async (payload: object) => {
+    const { body, text } = await read('/responses', { input: 'Run it', ...payload });
+    await settled;
+    if (!('stream' in payload) || !payload.stream) return { body, types: [], items: [] };
+    const events = frames(text);
+    return {
+      body: events[events.length - 1].response,
+      types: events.map(({ type }) => type),
+      /** The items a caller was told of, each with what it heard about it last. */
+      items: events
+        .filter(({ type }) => type === 'response.output_item.added')
+        .map(({ item }) => events.filter((event) => event.item?.id === item.id).pop()),
+    };
+  };
+  const complete = async (payload: object) => {
+    const { body, text } = await read('/chat', {
+      messages: [{ role: 'user', content: 'Run it' }],
+      ...payload,
+    });
+    if (!('stream' in payload) || !payload.stream) return body.choices[0].finish_reason;
+    return frames(text)
+      .flatMap(({ choices }) => choices.map((choice: { finish_reason: string }) => choice))
+      .map(({ finish_reason }) => finish_reason)
+      .filter(Boolean);
+  };
+
+  describe.each([
+    ['length', 'max_output_tokens', 'length'],
+    ['content_filter', 'content_filter', 'content_filter'],
+  ])('because of the model (%s)', (reason, incomplete, expected) => {
+    beforeEach(() => {
+      finish = reason;
+    });
+
+    it('says so on /chat', async () => {
+      const model = 'agent_plain';
+      expect(await complete({ model })).toBe(expected);
+      expect(await complete({ model, stream: true })).toEqual([expected]);
+    });
+
+    it.each([false, true])('says so on /responses (stream: %s)', async (stream) => {
+      const { body, types } = await respond({ model: 'agent_plain', store: true, stream });
+      expect(body).toMatchObject({
+        status: 'incomplete',
+        completed_at: null,
+        incomplete_details: { reason: incomplete },
+        usage: { input_tokens: 11, output_tokens: 4 },
+        output: [{ type: 'message', status: 'incomplete' }],
+      });
+      if (stream) {
+        expect(types[types.length - 1]).toBe('response.incomplete');
+        expect(types).not.toContain('response.completed');
+      }
+      const reply = await methods().getMessage({ user: user.id, messageId: runId });
+      expect(reply).toMatchObject({ finish_reason: expected, text: 'Hello from the model.' });
+      expect(reply?.unfinished).toBe(false);
+    });
+
+    it('still says so when the stored response is read', async () => {
+      const { body } = await respond({ model: 'agent_plain', store: true });
+      const { getConvo, getMessage, getMessages } = methods();
+      const app = express();
+      app.use((req, _res, next) => {
+        Object.assign(req, { user });
+        next();
+      });
+      const deps = { getConvo, getMessage, getMessages, logger };
+      app.get('/responses/:id', createStoredForegroundResponseReader(deps));
+      const read = await request(app).get(`/responses/${body.id}`).expect(200);
+      expect(read.body).toMatchObject({
+        status: 'incomplete',
+        completed_at: null,
+        incomplete_details: { reason: incomplete },
+      });
+      expect(read.body.output).toEqual(body.output);
+    });
+  });
+
+  describe('because its agent used up its steps', () => {
+    beforeEach(() => {
+      command = true;
+      loops = true;
+    });
+    const charges = () =>
+      mongoose.models.Transaction.find({ user: user.id, messageId: runId }).lean<
+        { tokenType: string }[]
+      >();
+
+    it('says so on /chat', async () => {
+      const model = 'agent_coder';
+      expect(await complete({ model })).toBe('length');
+      expect(await complete({ model, stream: true })).toEqual(['length']);
+    });
+
+    it.each([false, true])(
+      'keeps its work, and is charged once, on /responses (stream: %s)',
+      async (stream) => {
+        const { body, items } = await respond({ model: 'agent_coder', store: true, stream });
+        for (const { type, item } of items) {
+          expect(type).toBe('response.output_item.done');
+          const kept = body.output.some(({ id }: { id: string }) => id === item.id);
+          expect(item.status).toBe(kept ? 'completed' : 'incomplete');
+        }
+        expect(items.length > body.output.length).toBe(stream);
+        expect(body).toMatchObject({
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_tool_calls' },
+          error: null,
+        });
+        const calls = body.output.filter(({ type }: { type: string }) => type === 'function_call');
+        const results = body.output.filter(
+          ({ type }: { type: string }) => type === 'function_call_output',
+        );
+        expect(calls.length).toBeGreaterThan(0);
+        expect(results.map(({ call_id }: { call_id: string }) => call_id)).toEqual(
+          calls.map(({ call_id }: { call_id: string }) => call_id),
+        );
+
+        const reply = await methods().getMessage({ user: user.id, messageId: runId });
+        expect(reply).toMatchObject({ unfinished: true, finish_reason: 'tool_call_limit' });
+        expect(reply?.content).toEqual(
+          expect.arrayContaining([expect.objectContaining({ type: 'tool_call' })]),
+        );
+        const spent = await charges();
+        expect(spent.map(({ tokenType }) => tokenType).sort()).toEqual(['completion', 'prompt']);
+
+        loops = false;
+        const next = await respond({ model: 'agent_coder', previous_response_id: runId });
+        expect(next.body.status).toBe('completed');
+      },
+    );
   });
 });
 

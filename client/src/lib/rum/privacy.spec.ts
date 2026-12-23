@@ -468,6 +468,8 @@ it.each([
   '/api/artifacts/artifact-123/versions/2/view',
   '/api/artifacts/artifact-123/versions/2/report',
   '/chat/api/artifacts/artifact-123/versions/2/report/',
+  '/api/artifacts/artifact-123/versions/2/calls',
+  '/chat/api/artifacts/artifact-123/versions/2/consent/',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
   '/proxy/api/app/oauth/openid/callback',

@@ -46,8 +46,8 @@ export const CONNECTIONS = '(response-origin)';
 
 /**
  * Stands on the first line of every script file of a live version: its page has no peer
- * connections. The file cannot undo it: `this` is no name that it could declare itself. `with` makes a browser refuse the file as a module, where
- * `this` would be missing.
+ * connections. The file cannot undo it: `this` is no name that it could declare itself. `with`
+ * makes a browser refuse the file as a module, where `this` would be missing.
  */
 export const GUARD: string = [
   'with({}){}',

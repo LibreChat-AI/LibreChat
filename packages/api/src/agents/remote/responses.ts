@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { callerMay } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
@@ -90,6 +91,7 @@ import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
+import { incompleteResponse } from '../responses/segments';
 import { stripUnusableSummaryParts } from '../compaction';
 import { waitForAgentExecutionWrites } from './lifecycle';
 import { announceReply } from '~/conversations/announce';
@@ -492,10 +494,24 @@ export async function runRemoteResponse(
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
       const isResume = turn.hooks.resume != null;
 
-      const effort = request.reasoning?.effort;
-      // An effort that the model does not take leaves the agent's own, which the answer reports.
-      const modelParameters =
-        effort == null ? undefined : await services.resolveReasoning({ agent, effort });
+      if (!callerMay(agent, 'instructions')) {
+        context.instructions = undefined;
+      }
+
+      // What the caller may not change, or the model does not take, stays the agent's own, which
+      // the answer reports.
+      const { temperature, top_p, presence_penalty, frequency_penalty } = request;
+      const modelParameters = await services.resolveParameters({
+        agent,
+        caller: {
+          top_p,
+          temperature,
+          presence_penalty,
+          frequency_penalty,
+          max_tokens: request.max_output_tokens,
+          effort: request.reasoning?.effort,
+        },
+      });
 
       const previousMessages = request.previous_response_id
         ? await loadForegroundResponseHistory(
@@ -888,13 +904,12 @@ export async function runRemoteResponse(
           },
           services,
         );
-        await execute();
-        return run;
+        return { run, ending: await execute() };
       };
 
       /** Stores the turn and hands its answer to the host, which publishes it on settlement. */
       const stage = (
-        run: Awaited<ReturnType<typeof runGraph>>,
+        run: Awaited<ReturnType<typeof runGraph>>['run'],
         response: Response,
         { usage, mcpServerNames }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
@@ -940,17 +955,19 @@ export async function runRemoteResponse(
           emitClientToolDeferral,
         } = helpers.createResponsesEventHandlers(handlerConfig);
         failStream = fail;
-        const run = await runGraph(
+        const { run, ending } = await runGraph(
           handlers,
           output.streamToolEnd({ tracker, artifactPromises, queueGeneratedFile }),
           () => output.streamAttachments({ tracker, runId: responseId, conversationId }),
           emitClientToolDeferral,
         );
 
-        const response = prepareStreamResponse(
+        const whole = prepareStreamResponse(
           helpers.buildResponsesUsage(collectedUsage),
           snapshotAccounting(),
+          ending && 'incomplete',
         );
+        const response = ending ? incompleteResponse(whole, ending) : whole;
         reasonState.append(response, handlerConfig);
         await stage(run, response, tracker, output.transport({ finalize: finalizeStream, fail }));
 
@@ -967,7 +984,7 @@ export async function runRemoteResponse(
         defaultAgentId: primaryConfig.id,
         clientToolNames: clientTools.clientToolNames,
       });
-      const run = await runGraph(
+      const { run, ending } = await runGraph(
         handlers,
         output.toolEnd({
           artifactPromises,
@@ -983,12 +1000,13 @@ export async function runRemoteResponse(
         artifactWritesCovered = true;
       }
 
-      const response = helpers.buildAggregatedResponse(
+      const whole = helpers.buildAggregatedResponse(
         context,
         aggregator,
         helpers.buildResponsesUsage(collectedUsage),
         snapshotAccounting(),
       );
+      const response = ending ? incompleteResponse(whole, ending) : whole;
       reasonState.append(response);
       await stage(run, response, aggregator, output.transport());
 

@@ -2681,6 +2681,26 @@ function subagentResultResponses(text) {
 }
 
 /**
+ * `E2E_SUBAGENT_TASK:<childId>:<task>`: the parent gives the child that task, word for word, and
+ * repeats what came back. The child answers by itself: nothing here speaks for it. Read from the
+ * messages of the call, so that it goes on after a pause.
+ */
+function subagentTaskInvocationResponse(messages) {
+  const [, childId, task] =
+    getLatestUserText(messages).match(/E2E_SUBAGENT_TASK:([^:\s]+):([^\n]+)/) ?? [];
+  if (!task) {
+    return null;
+  }
+  const id = 'call_e2e_subagent_task';
+  const result = findToolMessage(messages, id);
+  if (result) {
+    return { response: `The parent was told: ${getContentText(result.content)}` };
+  }
+  const args = { description: task, subagent_type: childId };
+  return { response: '', toolCalls: [{ id, name: 'subagent', args, type: 'tool_call' }] };
+}
+
+/**
  * `E2E_SUBAGENT_CHAIN:<relayId>:<childId>:<label>`: the parent calls the relay agent, the relay
  * calls the child from inside its own run, and the child's streamed answer comes back through both.
  */
@@ -4999,6 +5019,7 @@ module.exports = function fakeModelHook(run, context) {
         runManager,
       }) ??
       deferredOAuthInvocationResponse(streamMessages) ??
+      subagentTaskInvocationResponse(streamMessages) ??
       signInToolInvocationResponse({
         graph,
         messages: streamMessages,

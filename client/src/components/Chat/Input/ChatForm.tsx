@@ -62,6 +62,7 @@ import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
+import useProjectNotice from '~/hooks/Input/useProjectNotice';
 import { useTargetContext } from '~/Providers/TargetContext';
 import useAttachTarget from '~/hooks/Input/useAttachTarget';
 import { handedComposerFilesFamily } from '~/store/handoff';
@@ -383,6 +384,7 @@ const ChatForm = memo(function ChatForm({
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
   const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
+  const projectNotice = useProjectNotice(conversation, addedConvo);
   const workspaceInSession =
     routed &&
     !isNewConversation &&
@@ -740,9 +742,14 @@ const ChatForm = memo(function ChatForm({
         />
       }
       contextRail={
-        project || composerWorkspace ? (
+        project || composerWorkspace || projectNotice.length > 0 ? (
           <>
             {project ? <ProjectLandingChip project={project} /> : null}
+            {projectNotice.map((line) => (
+              <p key={line} role="status" className="text-text-secondary min-w-0 px-2.5 text-xs">
+                {line}
+              </p>
+            ))}
             {composerWorkspace ? (
               <div className="min-w-0">
                 <Suspense fallback={null}>
@@ -1053,6 +1060,7 @@ function ChatFormWrapper({
       conversation?.endpoint,
       conversation?.endpointType,
       conversation?.agent_id,
+      conversation?.chatProjectId,
       conversation?.spec,
       conversation?.useResponsesApi,
       conversation?.model,

@@ -191,3 +191,14 @@ it('accounts for descendants that start after a successful foreground invocation
     { id: 'agent_delegate', failed: false },
   ]);
 });
+
+it('blames a failed run on its own agent, not on a remote one that it called', () => {
+  const { usage, uses } = turn();
+  usage.sdk('agent_root');
+  usage.sdk('agent_remote', true);
+  usage.finish(true);
+  expect(uses).toEqual([
+    { id: 'agent_root', failed: true },
+    { id: 'agent_remote', failed: false },
+  ]);
+});

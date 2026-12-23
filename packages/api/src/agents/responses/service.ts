@@ -1,5 +1,6 @@
 import type { DocumentBlock } from '~/types';
 import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
+import { describeInvalidParameter } from '../remote/ranges';
 /**
  * Open Responses API Service
  *
@@ -7,7 +8,7 @@ import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
  * Handles input conversion, message formatting, and request validation.
  */
 import { createHash } from 'node:crypto';
-import { ContentTypes, ReasoningEffort } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
 import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
@@ -22,6 +23,7 @@ import type {
   InputContent,
   ModelContent,
   InputItem,
+  ItemStatus,
   Response,
   ResponseAccounting,
   ResponseError,
@@ -122,9 +124,6 @@ function accumulateResponseUsage(
  * REQUEST VALIDATION
  * ============================================================================= */
 
-/** The efforts a caller may name. Whether one is applied depends on the agent's model. */
-const EFFORTS: string[] = Object.values(ReasoningEffort).filter(Boolean);
-
 /**
  * Validate a request body
  */
@@ -185,29 +184,18 @@ export function validateResponseRequest(
         'Stored Responses require document URLs without query strings, credentials or fragments.',
     };
   }
-  if (request.temperature != null) {
-    const temp = request.temperature;
-    if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
-      return { valid: false, error: 'temperature must be a number between 0 and 2' };
-    }
-  }
-
   const { reasoning } = request;
-  const effort =
-    reasoning != null && typeof reasoning === 'object' ? Reflect.get(reasoning, 'effort') : null;
-  if (effort != null && !EFFORTS.includes(effort)) {
-    return { valid: false, error: `reasoning.effort must be one of ${EFFORTS.join(', ')}` };
-  }
-
-  if (request.max_output_tokens != null) {
-    if (
-      typeof request.max_output_tokens !== 'number' ||
-      !Number.isInteger(request.max_output_tokens) ||
-      request.max_output_tokens < 1
-    ) {
-      return { valid: false, error: 'max_output_tokens must be a positive integer or null' };
-    }
-  }
+  const parameterError = describeInvalidParameter(request, {
+    limits: ['max_output_tokens'],
+    effort: {
+      name: 'reasoning.effort',
+      value:
+        reasoning != null && typeof reasoning === 'object'
+          ? Reflect.get(reasoning, 'effort')
+          : undefined,
+    },
+  });
+  if (parameterError) return { valid: false, error: parameterError };
 
   if (
     request.previous_response_id !== undefined &&
@@ -919,7 +907,12 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   handlers: Record<string, { handle: (event: string, data: unknown, metadata?: unknown) => void }>;
   state: StreamState;
   finalizeStream: (usage?: Usage, accounting?: ResponseAccounting, response?: Response) => void;
-  prepareStreamResponse: (usage?: Usage, accounting?: ResponseAccounting) => Response;
+  /** `openItems`: how the items that are still open end, `completed` when left out. */
+  prepareStreamResponse: (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    openItems?: ItemStatus,
+  ) => Response;
   failStream: (failure: ResponseStreamFailure) => void;
   emitClientToolDeferral: (callId: string, output: string) => void;
 } {
@@ -1088,9 +1081,22 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   };
 
   /**
+   * End the calls that a run left without a result when it ended early. The response leaves them
+   * out, so a caller that was told of one has to hear that it is over. Their arguments may be cut
+   * off and are never announced as done.
+   */
+  const closeUnfinishedCalls = (): void => {
+    for (const [callId, { status }] of config.tracker.functionCalls) {
+      if (status !== 'in_progress') continue;
+      state.completedToolCalls.add(callId);
+      emitFunctionCallItemDone(config, callId, 'incomplete');
+    }
+  };
+
+  /**
    * Close any open content streams
    */
-  const closeOpenStreams = (): void => {
+  const closeOpenStreams = (status?: ItemStatus): void => {
     // Close message content if open
     if (state.messageContentStarted) {
       for (const [index, part] of config.tracker.currentMessage!.content.entries()) {
@@ -1106,7 +1112,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
     // Close message item if open
     if (state.messageStarted) {
-      emitMessageItemDone(config);
+      emitMessageItemDone(config, status);
       state.messageStarted = false;
     }
 
@@ -1119,7 +1125,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
     // Close reasoning item if open
     if (state.reasoningStarted) {
-      emitReasoningItemDone(config);
+      emitReasoningItemDone(config, status);
       state.reasoningStarted = false;
     }
   };
@@ -1334,11 +1340,16 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   /**
    * Finalize the stream - close open items and emit completed
    */
-  const prepareStreamResponse = (usage?: Usage, accounting?: ResponseAccounting): Response => {
-    closeOpenStreams();
+  const prepareStreamResponse = (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    openItems?: ItemStatus,
+  ): Response => {
+    closeOpenStreams(openItems);
     for (const [callId, output] of pendingClientToolDeferrals ?? []) {
       deliverClientToolDeferral(callId, output);
     }
+    if (openItems === 'incomplete') closeUnfinishedCalls();
     // A later step can announce a sibling before its arguments or deferral
     // are settled. Only terminate handoffs after the run has completed.
     closeOpenClientToolCalls();
