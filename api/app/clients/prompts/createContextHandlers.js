@@ -5,6 +5,7 @@ const {
   logAxiosError,
   createRagContextHandlers,
 } = require('@librechat/api');
+const { getResourcePermissionsMap } = require('~/server/services/PermissionService');
 const { getAgents } = require('~/models');
 
 function createContextHandlers(req, userMessageContent) {
@@ -18,6 +19,7 @@ function createContextHandlers(req, userMessageContent) {
     generateToken: generateRagToken,
     logAxiosError,
     getAgents,
+    getResourcePermissionsMap,
   });
 }
 

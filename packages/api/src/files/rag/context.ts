@@ -1,10 +1,11 @@
 import type { TFile } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
 import type axios from 'axios';
-import type { EntityFile, TGetFileSearchAgents } from './entity';
+import type { EntityFile, EntityResolverDeps } from './entity';
 import type { logAxiosError } from '~/utils/axios';
 import type { isEnabled } from '~/utils/common';
 import { getOutboundTimeoutMs, outboundRequestBudget } from '~/utils/timeouts';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { createEntityResolver } from './entity';
 
 type ContextFile = EntityFile & Partial<Pick<TFile, 'embedded' | 'type'>>;
@@ -16,16 +17,15 @@ interface SearchHit {
 type SearchResults = [SearchHit, number][];
 type ContextResponse = AxiosResponse<string | SearchResults>;
 
-interface RagContextOptions {
-  req: { user: { id: string }; config?: { timeouts?: { ragMs?: number } } };
+interface RagContextOptions extends EntityResolverDeps {
+  req: { user: { id: string; role?: string }; config?: { timeouts?: { ragMs?: number } } };
   userMessageContent?: string;
   ragApiUrl?: string;
   fullContextSetting?: string;
   httpClient: Pick<typeof axios, 'get' | 'post'>;
-  generateToken: (userId: string) => string;
+  generateToken: (userId: string, entityId?: string) => string;
   isEnabled: typeof isEnabled;
   logAxiosError: typeof logAxiosError;
-  getAgents?: TGetFileSearchAgents;
 }
 
 const footer = `Use the context as your learned knowledge to better answer the user.
@@ -47,6 +47,7 @@ export function createRagContextHandlers({
   isEnabled,
   logAxiosError,
   getAgents,
+  getResourcePermissionsMap,
 }: RagContextOptions):
   | {
       processFile: (file: ContextFile) => Promise<void>;
@@ -60,24 +61,22 @@ export function createRagContextHandlers({
   const queryPromises: Array<Promise<ContextResponse>> = [];
   const processedFiles: ContextFile[] = [];
   const processedIds = new Set<string>();
-  const jwtToken = generateToken(req.user.id);
   const useFullContext = isEnabled(fullContextSetting);
   const canSemanticSearch =
     typeof userMessageContent === 'string' && userMessageContent.trim().length > 0;
 
   const timeout = getOutboundTimeoutMs(req.config, 'ragMs');
-  const candidatesFor = createEntityResolver({
+  const scopesFor = createEntityResolver({
+    user: req.user,
     getAgents,
-    onLookupError: (error) =>
-      logAxiosError({ message: 'Error resolving the RAG namespaces of agent files', error }),
+    getResourcePermissionsMap,
   });
 
   const request = (file: ContextFile, entity_id?: string): Promise<ContextResponse> => {
+    const Authorization = `Bearer ${generateToken(req.user.id, entity_id)}`;
     if (useFullContext) {
       return httpClient.get<string>(`${ragApiUrl}/documents/${file.file_id}/context`, {
-        headers: {
-          Authorization: `Bearer ${jwtToken}`,
-        },
+        headers: { Authorization },
         ...(entity_id ? { params: { entity_id } } : {}),
         ...outboundRequestBudget(timeout, 'ragMs'),
       });
@@ -93,7 +92,7 @@ export function createRagContextHandlers({
       },
       {
         headers: {
-          Authorization: `Bearer ${jwtToken}`,
+          Authorization,
           'Content-Type': 'application/json',
         },
         ...outboundRequestBudget(timeout, 'ragMs'),
@@ -105,27 +104,30 @@ export function createRagContextHandlers({
     Array.isArray(data) ? data.length > 0 : Boolean(data);
 
   /**
-   * RAG refuses a query unless the token's user or `entity_id` owns the top-ranked chunk, so
-   * each candidate namespace is tried with the real request before the plain one. A refusal
-   * is an empty answer; the first failed request is raised if no later request has content.
+   * Reads the file in each scope that may hold its vectors until one answers. A scope without
+   * them answers with nothing or, for the full document, with a 404. Any other failure is raised
+   * at once, so an unreachable RAG API costs one timeout however many scopes there are. When no
+   * scope answers, the outcome is that of the user's own.
    */
   const query = async (file: ContextFile): Promise<ContextResponse> => {
-    let failure: { error: unknown } | undefined;
-    for (const entity_id of await candidatesFor(file)) {
+    let own: Promise<ContextResponse> | undefined;
+    for await (const entity_id of scopesFor(file)) {
+      const pending = request(file, entity_id);
+      if (entity_id == null) {
+        own = pending;
+      }
       try {
-        const response = await request(file, entity_id);
+        const response = await pending;
         if (hasContent(response)) {
           return response;
         }
       } catch (error) {
-        failure ??= { error };
+        if (getSafeErrorMetadata(error).status !== 404) {
+          throw error;
+        }
       }
     }
-    const response = await request(file);
-    if (failure && !hasContent(response)) {
-      throw failure.error;
-    }
-    return response;
+    return own ?? request(file);
   };
 
   const processFile = async (file: ContextFile): Promise<void> => {
