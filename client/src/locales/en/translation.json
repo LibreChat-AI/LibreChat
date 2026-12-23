@@ -1751,6 +1751,8 @@
   "com_nav_latex_parsing": "Parsing LaTeX in messages (may affect performance)",
   "com_nav_log_out": "Log out",
   "com_nav_long_audio_warning": "Longer texts will take longer to process.",
+  "com_nav_skip_to_composer": "Skip to message input",
+  "com_nav_skip_to_content": "Skip to main content",
   "com_nav_sidebar_content": "Open sidebar sections as pages",
   "com_nav_sidebar_labels": "Show sidebar labels",
   "com_nav_sidebar_enforced": "Your administrator set this for the whole deployment, so it cannot be changed here.",
