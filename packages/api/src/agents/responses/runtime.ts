@@ -4,9 +4,9 @@ import {
   responseReviewDecisionSchema,
 } from 'librechat-data-provider';
 import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
+import type { EventHandler, Run, IState } from '@librechat/agents';
 import type { Request, Response as HttpResponse } from 'express';
 import type { Agents, TMessage } from 'librechat-data-provider';
-import type { Run, IState } from '@librechat/agents';
 import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/host';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
@@ -49,10 +49,15 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
+import {
+  getRunDiscoveredTools,
+  getRunMCPToolAliases,
+  extractInvokedSkillsFromPayload,
+} from '../run';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
+import { captureAuthoredSkills, restoreAuthoredSkills } from '../authored';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { buildAggregatedOutput, generateResponseId } from './service';
-import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
 import { PreflightError, refusedMCP } from '../authority/readiness';
 import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
@@ -167,6 +172,11 @@ export interface ResponseExecutionRuntime {
     },
     complete: () => Promise<T>,
   ) => Promise<T | undefined>;
+  /** The skills that the model called in this turn before it paused; none for a new turn. */
+  pausedSkills: () => string[];
+  /** Call with the run's own tool handler, not a wrapped one: the skills that the agent writes stay
+   *  known to it after a pause. */
+  keepAuthoredSkills: (handler: EventHandler) => void;
   /** A rebuilt graph restores messages from its checkpoint, not from a fresh input turn. */
   graphMessages: <T>(messages: T[]) => T[];
   /** Publishes the answer so far on the run's job, for a channel that shows it while it is
@@ -267,6 +277,7 @@ export function createResponseExecutionRuntime(
   let rememberedTools: string[] = [];
   let responseParentMessageId: string | undefined;
   let prefix: Response | undefined;
+  let toolHandler: EventHandler | undefined;
   const seeded = new WeakSet<ResponseAggregator>();
   let live: ResponseAggregator | undefined;
   let finishedCalls: ReadonlySet<string> | undefined;
@@ -874,6 +885,7 @@ export function createResponseExecutionRuntime(
                 resumeContext: {
                   ...pickResumeContext(request.body, request.reasoningOverrideBase),
                   discoveredToolNames: getRunDiscoveredTools(input.run),
+                  authoredSkills: captureAuthoredSkills(toolHandler),
                   responseParentMessageId,
                 },
                 heldCredits: readChatTurnState(request).heldCredits,
@@ -885,6 +897,23 @@ export function createResponseExecutionRuntime(
       if (!paused && !input.execution.signal.aborted)
         throw new Error('Response interrupt could not be retained');
       return undefined;
+    },
+    pausedSkills() {
+      const content = previous()?.output.flatMap((item) =>
+        item.type === 'function_call'
+          ? [{ type: 'tool_call', tool_call: { name: item.name, args: item.arguments } }]
+          : [],
+      );
+      return content ? [...extractInvokedSkillsFromPayload([{ role: 'assistant', content }])] : [];
+    },
+    keepAuthoredSkills(handler) {
+      toolHandler = handler;
+      if (!admission?.resume) return;
+      const action: Agents.PendingAction = JSON.parse(
+        admission.record.review?.pendingActionJSON ?? 'null',
+      );
+      const authored = action?.resumeContext?.authoredSkills;
+      if (Array.isArray(authored)) restoreAuthoredSkills(handler, authored);
     },
     graphMessages: (messages) => (admission?.resume ? [] : messages),
     async processRun(run, input, config, options) {

@@ -160,6 +160,8 @@ type Approve = (options: {
   agent: string;
   stops: number;
   parent?: Turn;
+  /** More fields for the request that starts the turn. */
+  extra?: Json;
   /** Runs while the turn waits. */
   waiting?: () => Promise<unknown>;
 }) => Promise<void>;
@@ -187,10 +189,11 @@ async function asked(read: () => Promise<unknown>, last: unknown): Promise<unkno
 }
 
 const APPROVED: Record<'web chat' | 'background responses', Approve> = {
-  'web chat': async ({ agent, stops, parent, waiting }) => {
-    const extra: Json = parent
-      ? { conversationId: parent.conversation, parentMessageId: parent.id }
-      : {};
+  'web chat': async ({ agent, stops, parent, extra: more, waiting }) => {
+    const extra: Json = {
+      ...more,
+      ...(parent && { conversationId: parent.conversation, parentMessageId: parent.id }),
+    };
     const started = await chat.start(chat.turn(agent, 'Go on', extra));
     const stream = await chat.follow(started);
     let pending: unknown;
@@ -209,8 +212,9 @@ const APPROVED: Record<'web chat' | 'background responses', Approve> = {
     await stream.ended;
     await harness.store.settled(() => chat.idle());
   },
-  'background responses': async ({ agent, stops, parent, waiting }) => {
+  'background responses': async ({ agent, stops, parent, extra, waiting }) => {
     const body = ask('responses', agent, 'Go on', {
+      ...extra,
       store: true,
       background: true,
       ...(parent && { previous_response_id: parent.id }),
@@ -279,5 +283,117 @@ for (const route of ['web chat', 'background responses'] as const) {
 
     const inputs = (await harness.code.inputs()).slice(before);
     assert.deepEqual(inputs.at(-1)?.sort(), [named(one), named(three)].sort());
+  });
+}
+
+/** Makes a skill; with a script, its files are what the code tool is given once it is loaded. */
+async function skill(body: string, script?: string): Promise<{ id: string; name: string }> {
+  const name = `golden-${label()}`;
+  const { token } = harness.owner;
+  const made = await harness.client.expect('/api/skills', {
+    token,
+    body: { name, description: 'How to greet', body },
+  });
+  const id = text(made, '_id');
+  if (script) {
+    const form = new FormData();
+    form.set('relativePath', script);
+    form.set('file', new Blob(['echo hi']), 'run.sh');
+    const { origin } = harness.server;
+    const added = await fetch(`${origin}/api/skills/${id}/files`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'User-Agent': 'Mozilla/5.0 Chrome/140.0.0.0' },
+      body: form,
+    });
+    assert.ok(added.ok, `${added.status} ${await added.text()}`);
+  }
+  return { id, name };
+}
+
+for (const [route, turn] of Object.entries(ROUTES)) {
+  test(`${route}: code finds the files of a skill that an earlier turn called`, async () => {
+    const current = begin();
+    const called = await skill('Greet twice.', 'scripts/called.sh');
+    const agent = await current.agent('main', {
+      tools: ['execute_code'],
+      skills_enabled: true,
+      skills: [called.id],
+    });
+    current.script(
+      'main',
+      { tools: [{ name: 'skill', args: { skillName: called.name } }] },
+      { text: ['Done'] },
+    );
+    const first = await turn(agent);
+    const second = await take(current, turn, read, agent, first);
+
+    assert.deepEqual(second.files, ['SKILL.md', 'called.sh']);
+  });
+}
+
+const ALWAYS = '---\nalways-apply: true\n---\n\n';
+
+for (const route of ['web chat', 'background responses'] as const) {
+  test(`${route}: code finds the files of the turn's skills after an approval`, async () => {
+    const current = begin();
+    const called = await skill('Greet twice.', 'scripts/called.sh');
+    const always = await skill(`${ALWAYS}Greet softly.`, 'scripts/always.sh');
+    const picked = await skill('Greet slowly.', 'scripts/picked.sh');
+    const agent = await current.agent('main', {
+      tools: ['execute_code', 'guarded_mcp_plain'],
+      skills_enabled: true,
+      skills: [called.id, always.id, picked.id],
+    });
+    const before = (await harness.code.inputs()).length;
+    current.script(
+      'main',
+      { tools: [{ name: 'skill', args: { skillName: called.name } }] },
+      { tools: [read] },
+      { tools: [guarded] },
+      { tools: [read] },
+      { text: ['Done'] },
+    );
+
+    await APPROVED[route]({ agent, stops: 1, extra: { manualSkills: [picked.name] } });
+
+    const [first, second] = (await harness.code.inputs())
+      .slice(before)
+      .map((files) => files.sort());
+    assert.deepEqual(first, ['SKILL.md', 'always.sh', 'called.sh', 'picked.sh']);
+    assert.deepEqual(second, first);
+  });
+
+  test(`${route}: a skill that the turn wrote can be used after two approvals`, async () => {
+    const current = begin();
+    const listed = await skill('Greet twice.');
+    const agent = await current.agent('main', {
+      tools: ['guarded_mcp_plain'],
+      skills_enabled: true,
+      skills: [listed.id],
+    });
+    const name = `golden-${label()}`;
+    const content = `---\nname: ${name}\ndescription: How to leave\n---\n\nWave three times.`;
+    current.script(
+      'main',
+      {
+        tools: [
+          {
+            name: 'create_file',
+            args: { path: `skills/${name}/SKILL.md`, content, title: 'Write' },
+          },
+        ],
+      },
+      { tools: [guarded] },
+      { tools: [guarded] },
+      { tools: [{ name: 'skill', args: { skillName: name } }] },
+      { text: ['Done'] },
+    );
+
+    await APPROVED[route]({ agent, stops: 2 });
+
+    const { messages } = harness.provider.attempts.at(-1) ?? assert.fail('The model was asked');
+    const results = messages.filter((message) => at(message, 'role') === 'tool');
+    assert.doesNotMatch(JSON.stringify(results.at(-1)), /not found|not available|error/i);
+    assert.match(JSON.stringify(messages.slice(messages.indexOf(results[2]))), /Wave three times/);
   });
 }
