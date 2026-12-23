@@ -48,8 +48,9 @@ Object.defineProperty(window, 'matchMedia', {
 
 /* jsdom has no layout, so it lacks these; Ariakit calls them when a popup opens. */
 Element.prototype.scrollIntoView ??= () => undefined;
+/* No answer, rather than `false`: the theme checks then fall back to their own patterns. */
 window.CSS ??= {} as typeof CSS;
-window.CSS.supports ??= () => false;
+window.CSS.supports ??= jest.fn();
 const isShown = (element: Element | null): boolean =>
   element == null ||
   (getComputedStyle(element).display !== 'none' && isShown(element.parentElement));

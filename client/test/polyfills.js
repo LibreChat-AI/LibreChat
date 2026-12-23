@@ -23,8 +23,9 @@ if (typeof globalThis.Request === 'undefined') {
 /* jsdom has no layout, so it lacks these; Ariakit calls them when a popup opens. */
 if (typeof window !== 'undefined') {
   window.Element.prototype.scrollIntoView ??= () => undefined;
+  /* No answer, rather than `false`: the theme checks then fall back to their own patterns. */
   window.CSS ??= {};
-  window.CSS.supports ??= () => false;
+  window.CSS.supports ??= () => undefined;
   const isShown = (element) =>
     element == null ||
     (window.getComputedStyle(element).display !== 'none' && isShown(element.parentElement));

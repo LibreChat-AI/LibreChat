@@ -31,8 +31,9 @@ if (typeof window !== 'undefined') {
   });
   /* Ariakit calls these when a popup opens. */
   window.Element.prototype.scrollIntoView ??= () => undefined;
+  /* No answer, rather than `false`: the theme checks then fall back to their own patterns. */
   window.CSS ??= {};
-  window.CSS.supports ??= () => false;
+  window.CSS.supports ??= () => undefined;
   const isShown = (element) =>
     element == null ||
     (window.getComputedStyle(element).display !== 'none' && isShown(element.parentElement));
