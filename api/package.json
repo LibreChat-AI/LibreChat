@@ -39,6 +39,7 @@
     "@azure/identity": "^4.14.0",
     "@azure/search-documents": "^12.0.0",
     "@azure/storage-blob": "^12.30.0",
+    "@contentauth/c2pa-wasm": "0.15.5",
     "@google/genai": "^2.8.0",
     "@keyv/redis": "5.1.6",
     "@librechat/agents": "^4.2.35",
