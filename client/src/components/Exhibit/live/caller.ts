@@ -38,12 +38,17 @@ export interface Caller {
 /** Of all pages that are open, so that the same artifact in two places asks once. */
 const running = new Map<string, Running>();
 
+/** Counts what people have allowed or taken back here, so that nothing older is used afterwards. */
+let era = 0;
+export const beginEra = (): void => void era++;
+
 /** Makes the calls of one page: from memory, together with an equal one, or with others at once. */
 export function createCaller({ page, memory, maxAgeOf, onEnd }: CallerDeps): Caller {
   let collected: Running[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function send(entries: Running[]): Promise<void> {
+    const started = era;
     const controller = new AbortController();
     const open = new Set(entries);
     const settle = (entry: Running, answer: TLiveAnswer) => {
@@ -64,9 +69,8 @@ export function createCaller({ page, memory, maxAgeOf, onEnd }: CallerDeps): Cal
     try {
       end = await requestCalls(page, calls, controller.signal, (index, answer, size) => {
         const entry = entries[index];
-        /** Kept only while somebody waits: consent may have been taken back since. */
         if (entry && open.has(entry)) {
-          if (answer.ok && maxAgeOf(entry.call.name) > 0) {
+          if (era === started && answer.ok && maxAgeOf(entry.call.name) > 0) {
             memory.keep(entry.key, answer.result, size);
           }
           settle(entry, answer);
@@ -92,8 +96,7 @@ export function createCaller({ page, memory, maxAgeOf, onEnd }: CallerDeps): Cal
     }
   }
 
-  function begin(call: PageCall, key: ResultKey): Running {
-    const id = JSON.stringify(key);
+  function begin(call: PageCall, key: ResultKey, id: string): Running {
     const end = () => {
       if (running.get(id) === entry) {
         running.delete(id);
@@ -126,8 +129,8 @@ export function createCaller({ page, memory, maxAgeOf, onEnd }: CallerDeps): Cal
       if (kept) {
         return { answer: { ok: true, result: kept.result }, at: kept.at };
       }
-      const id = JSON.stringify(key);
-      const entry = running.get(id) ?? begin(call, key);
+      const id = JSON.stringify([era, key]);
+      const entry = running.get(id) ?? begin(call, key, id);
       return new Promise((resolve, reject) => {
         const finish = (answer: TLiveAnswer) => {
           signal.removeEventListener('abort', leave);

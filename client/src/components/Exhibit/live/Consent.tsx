@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -11,11 +11,13 @@ import {
   OGDialogDescription,
 } from '@librechat/client';
 import type { TLiveQuestion } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { LiveSession, LiveState } from './session';
 import { useGetUserQuery } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
-import reveal, { visible } from './reveal';
 import useOwnFocus from '../useOwnFocus';
+import reveal from './reveal';
 import Offer from './Offer';
 
 /** So that a click meant for the page below does not allow anything. */
@@ -30,29 +32,45 @@ const TROUBLES = {
   kept: 'com_ui_exhibit_live_withdraw_error',
 } as const;
 
-/** Who is behind the page. Whoever published it last has written what it does. */
+/**
+ * Who is behind the page. Whoever published it last has written what it does. Title and names stand
+ * by themselves, because inside a sentence they could pretend to be the rest of it.
+ */
 function Makers({ question, title }: { question: TLiveQuestion; title: string }) {
   const localize = useLocalize();
   const { data: user } = useGetUserQuery();
   const { maker, publisher, publishedAt } = question;
-  const unknown = localize('com_ui_exhibit_live_somebody');
   const day = new Date(publishedAt).toLocaleDateString(undefined, { dateStyle: 'long' });
-  const isOwn = maker.id === user?.id;
-  const name = visible(title);
-  const nameOf = (person: TLiveQuestion['maker']) =>
-    person.name === undefined ? unknown : visible(person.name);
+  const isOwn = (person: TLiveQuestion['maker']) => person.id === user?.id;
+  const nameOf = (person: TLiveQuestion['maker']) => {
+    if (isOwn(person)) {
+      return localize('com_user_message');
+    }
+    return person.name === undefined ? localize('com_ui_unknown') : reveal(person.name);
+  };
+  const rows: [TranslationKeys, ReactNode][] = [
+    ['com_ui_exhibit_live_page', reveal(title)],
+    ['com_ui_exhibit_live_maker', nameOf(maker)],
+    ['com_ui_exhibit_live_published', day],
+  ];
+  if (publisher.id !== maker.id) {
+    rows.splice(2, 0, ['com_ui_exhibit_live_publisher', nameOf(publisher)]);
+  }
   return (
     <>
       <p>
-        {isOwn
-          ? localize('com_ui_exhibit_live_made_own', { 0: name })
-          : localize('com_ui_exhibit_live_made', { 0: name, 1: nameOf(maker) })}
+        {localize(isOwn(maker) ? 'com_ui_exhibit_live_made_own' : 'com_ui_exhibit_live_made_other')}
       </p>
-      <p>
-        {publisher.id === user?.id
-          ? localize('com_ui_exhibit_live_published_own', { 0: day })
-          : localize('com_ui_exhibit_live_published', { 0: nameOf(publisher), 1: day })}
-      </p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5">
+        {rows.map(([label, value]) => (
+          <Fragment key={label}>
+            <dt>{localize(label)}</dt>
+            <dd className="text-text-primary line-clamp-3 font-medium wrap-anywhere">
+              <bdi>{value}</bdi>
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
     </>
   );
 }
@@ -64,6 +82,49 @@ const suggest = ({ offers }: TLiveQuestion, isPage: boolean): Set<string> =>
       .filter(({ isAllowed, kind }) => isAllowed || (isPage && kind === 'reads'))
       .map(({ name }) => name),
   );
+
+/**
+ * Whether the button can be used: only after the question was in front for a moment. The page can
+ * have a question about a link put over this one, and the click for that must not land here.
+ */
+function useArmed(stamp: string | undefined) {
+  const box = useRef<HTMLDivElement>(null);
+  const [isArmed, setArmed] = useState(false);
+  useEffect(() => {
+    if (stamp === undefined) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let isAway = false;
+    const stop = () => {
+      isAway = true;
+      clearTimeout(timer);
+      setArmed(false);
+    };
+    const start = () => {
+      isAway = false;
+      setArmed(false);
+      clearTimeout(timer);
+      timer = setTimeout(() => setArmed(true), ARM_MS);
+    };
+    const look = ({ target }: FocusEvent) => {
+      if (!(target instanceof Node) || !box.current?.contains(target)) {
+        stop();
+      } else if (isAway) {
+        start();
+      }
+    };
+    start();
+    window.addEventListener('blur', stop);
+    document.addEventListener('focusin', look);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('blur', stop);
+      document.removeEventListener('focusin', look);
+    };
+  }, [stamp]);
+  return { box, isArmed };
+}
 
 /** Whether there is more below what can be seen of a box that scrolls. */
 function useMore() {
@@ -108,25 +169,18 @@ export default function Consent({
   const [isPage] = useState(dialog === 'page');
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [trouble, setTrouble] = useState<Trouble | null>(null);
-  const [isArmed, setArmed] = useState(false);
   const [isBusy, setBusy] = useState(false);
   const { hasMore, look, setBox } = useMore();
   const heading = useOwnFocus<HTMLSpanElement>(dialog !== undefined);
   const stamp = question?.stamp;
+  const { box, isArmed } = useArmed(stamp);
 
   /** Each question is looked at anew, also one that takes the place of another. */
   const [shown, setShown] = useState<string>();
   if (question && stamp !== shown) {
     setShown(stamp);
     setChosen(suggest(question, isPage));
-    setArmed(false);
   }
-  useEffect(() => {
-    if (stamp !== undefined) {
-      const timer = setTimeout(() => setArmed(true), ARM_MS);
-      return () => clearTimeout(timer);
-    }
-  }, [stamp]);
 
   const load = useCallback(async () => {
     setTrouble(null);
@@ -168,6 +222,7 @@ export default function Consent({
   return (
     <OGDialog open onOpenChange={(isOpen) => !isOpen && !isBusy && session.dismiss()}>
       <OGDialogContent
+        ref={box}
         showCloseButton={false}
         className="flex max-h-[90dvh] w-11/12 max-w-xl flex-col gap-4 p-5"
         /** The page decides when this appears, so no button may take a key already on its way. */
@@ -231,7 +286,7 @@ export default function Consent({
                   <ul className="list-disc ps-5">
                     {missing.map(({ name, server, code }) => (
                       <li key={name} className="wrap-anywhere">
-                        {reveal(server)}
+                        <code dir="ltr">{reveal(server)}</code>
                         {code === 'needs_connection' &&
                           ` (${localize('com_ui_exhibit_live_sign_in_first')})`}
                       </li>
@@ -261,6 +316,7 @@ export default function Consent({
               variant="destructive-soft"
               disabled={isBusy}
               onClick={() => void withdraw()}
+              className="me-auto"
             >
               {localize('com_ui_exhibit_live_withdraw')}
             </Button>

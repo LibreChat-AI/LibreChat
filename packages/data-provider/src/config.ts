@@ -6907,7 +6907,8 @@ const exhibitsLiveSchema = z
         parallelPerServer: z.number().int().min(1).max(10).default(4),
         /**
          * Calls of all people together to one server at the same time, in one process of LibreChat.
-         * Without it, half of what the process does at once, so that a slow server leaves room.
+         * Without it, half of what the process does at once, so that a slow server leaves room. One
+         * person gets at most half of these.
          */
         maxActivePerServer: z.number().int().min(1).max(1_000).optional(),
         /**

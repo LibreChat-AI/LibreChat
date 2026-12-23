@@ -319,11 +319,14 @@ export function createLiveService({
     const { maxActive, maxActivePerUser = Math.ceil(maxActive / 2) } = limitsOf(caller);
     const { maxActivePerServer = Math.ceil(maxActive / 2) } = mcp;
     const person = ['user', caller.user.tenantId ?? '', caller.user.id];
+    const place = ['server', caller.user.tenantId ?? '', server.id];
     const needs: Need[] = [
       ['all', maxActive],
       [JSON.stringify(person), maxActivePerUser],
       /** One server that is slow for everybody must not take the places of all others. */
-      [JSON.stringify(['server', caller.user.tenantId ?? '', server.id]), maxActivePerServer],
+      [JSON.stringify(place), maxActivePerServer],
+      /** Nor may one person take all places of a server, with several artifacts. */
+      [JSON.stringify([...person, ...place]), Math.ceil(maxActivePerServer / 2)],
       [
         JSON.stringify([...person, artifact.artifactId, purpose, server.name]),
         mcp.parallelPerServer,
@@ -418,7 +421,12 @@ export function createLiveService({
       });
     }
     const nameOf = (id: string) => ({ id, ...(names.has(id) && { name: names.get(id) }) });
-    const about = { maker: nameOf(makerId), publisher: nameOf(publisher), missing };
+    const about = {
+      user: session.user.id,
+      maker: nameOf(makerId),
+      publisher: nameOf(publisher),
+      missing,
+    };
     const stampFor = (revision: string | null) => stampOf(version.number, about, offered, revision);
     const isAnswered = (seen: string) => answer?.calls.some((given) => given.seen === seen);
     return {

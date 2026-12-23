@@ -101,6 +101,19 @@ export const liveFixtures: Record<string, Fixture> = {
       },
     }),
   ]),
+  /** Asks for data at a click, and then to open a link over the question. */
+  'live-double': {
+    ...live([offer('sales')]),
+    live: { links: ['mailto:a@example.com'], calls: { offers: [offer('sales')] } },
+    files: {
+      'index.html':
+        '<!doctype html><button>Start</button><a href="mailto:a@example.com">Write</a><script src="app.js"></script>',
+      'app.js': `document.querySelector('button').addEventListener('click', () => {
+        librechat.call('sales', {});
+        setTimeout(() => document.querySelector('a').click(), 1200);
+      });`,
+    },
+  },
   'live-busy': live([offer('sales')], { codes: { sales: 'busy' } }),
   'live-failed': live([offer('sales'), offer('stock')], { codes: { stock: 'failed' } }),
   'live-connect': live([offer('sales')], {
@@ -126,6 +139,7 @@ export function createLiveRoutes(find: (id: string) => LiveCalls | undefined): L
   const questionOf = (id: string, { offers, missing = [] }: LiveCalls): TLiveQuestion => {
     const known = allowed.get(id);
     return {
+      user: 'ana',
       maker: { id: 'alex', name: 'Alex Kim' },
       publisher: { id: 'alex', name: 'Alex Kim' },
       publishedAt: '2026-12-12T09:00:00.000Z',

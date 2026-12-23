@@ -136,6 +136,20 @@ test.describe('in Chrome', REAL, () => {
     }
   });
 
+  test('does not take the click on another question for a yes', async ({ page: tab }) => {
+    await open(tab, 'live-double');
+    await artifact(tab).getByRole('button').click();
+    await expect(dialog(tab)).toBeVisible();
+    const link = tab.getByRole('dialog', { name: 'Open this link?' });
+    await expect(link).toBeVisible();
+    /** The one below has been there for longer than its button waits. */
+    await tab.waitForTimeout(1_200);
+    await link.getByRole('button', { name: 'Cancel' }).click();
+    const yes = dialog(tab).getByRole('button', { name: 'Allow' });
+    await expect(yes).toBeDisabled({ timeout: 900 });
+    await expect(yes).toBeEnabled();
+  });
+
   test('says why a link was not opened', async ({ page: tab }) => {
     await open(tab, 'live-allowed');
     await allow(tab);
@@ -154,7 +168,9 @@ test.describe('in Chrome', REAL, () => {
     await allow(tab);
     await expect(bar(tab)).toHaveText('Too many requests at the moment. Refresh in a minute.');
     await open(tab, 'live-missing');
-    await expect(bar(tab)).toHaveText('This page needs servers that you cannot use here: crm');
+    await expect(bar(tab)).toHaveText(
+      'This page asks for data from servers that you cannot use here.',
+    );
     await expect(tab.getByRole('dialog')).toHaveCount(0);
   });
 });

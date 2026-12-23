@@ -4,7 +4,7 @@ import type { TLiveOffer, TLiveParam } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import useLocalize from '~/hooks/useLocalize';
-import reveal, { visible } from './reveal';
+import reveal from './reveal';
 
 const OWNERS: Record<TLiveOffer['owner'], TranslationKeys> = {
   deployment: 'com_ui_exhibit_live_owner_deployment',
@@ -82,11 +82,15 @@ export default function Offer({
         </div>
         <div id={`${id}-about`} className="text-text-secondary flex flex-col gap-1 text-xs">
           <p>
-            {ownerName
-              ? localize('com_ui_exhibit_live_owner_named', { 0: visible(ownerName) })
-              : localize(OWNERS[owner])}
+            {localize(OWNERS[owner])}
             {isShared && ` ${localize('com_ui_exhibit_live_account')}`}
           </p>
+          {ownerName && (
+            <p>
+              {localize('com_ui_exhibit_live_owner_name')}{' '}
+              <bdi className="text-text-primary font-medium wrap-anywhere">{reveal(ownerName)}</bdi>
+            </p>
+          )}
           {kind === 'silent' && (
             <p className="text-status-warning">{localize('com_ui_exhibit_live_silent')}</p>
           )}

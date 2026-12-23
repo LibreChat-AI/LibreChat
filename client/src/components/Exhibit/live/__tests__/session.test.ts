@@ -59,6 +59,7 @@ const no = (code: Extract<TLiveAnswer, { ok: false }>['code']): TLiveAnswer => (
 });
 
 const question = (change: Partial<TLiveQuestion> = {}): TLiveQuestion => ({
+  user: 'ana',
   maker: { id: 'alex' },
   publisher: { id: 'alex' },
   publishedAt: '2026-12-01T09:00:00.000Z',
@@ -174,6 +175,25 @@ describe('calls of a page', () => {
     expect(await refreshOf('often')).toBe(60);
     answers.often = no('not_allowed');
     expect(await refreshOf('often')).toBeUndefined();
+  });
+
+  it('are refused at once when the version does not declare them', async () => {
+    const session = start();
+    for (const name of ['other', 'toString', '__proto__']) {
+      expect(await ask(session, name)).toEqual(no('not_allowed'));
+    }
+    expect(mockRun).not.toHaveBeenCalled();
+    expect(session.read().problems.size).toBe(0);
+  });
+
+  it('bring data after the check of the browser has succeeded the second time', async () => {
+    mockBrowser = 'unproven';
+    const session = start();
+    expect(await ask(session, 'sales')).toEqual(no('off'));
+    mockBrowser = 'able';
+    await session.checkAgain();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(await ask(session, 'sales')).toEqual(ok(1));
   });
 
   it('end when nobody waits for any of them', async () => {
@@ -310,6 +330,46 @@ describe('consent', () => {
     expect(await ask(session, 'sales')).toEqual(no('declined'));
     expect(session.read().dialog).toBeUndefined();
     expect(getQuestion).not.toHaveBeenCalled();
+  });
+
+  it('is known to be saved when only the answer to it was lost', async () => {
+    declined();
+    const session = start();
+    const waiting = ask(session, 'sales');
+    await until(() => session.read().dialog === 'page');
+    answers.sales = ok(1);
+    answerQuestion.mockRejectedValue(new Error('down'));
+    expect(await session.allow(['sales'])).toBe('failed');
+    expect(session.read().dialog).toBe('page');
+    getQuestion.mockResolvedValue(allowing(['sales']));
+    expect(await session.allow(['sales'])).toBe('saved');
+    expect(await waiting).toEqual(ok(1));
+  });
+
+  it('is not shown to, or given by, another person who has signed in', async () => {
+    const session = start();
+    await ask(session, 'sales');
+    getQuestion.mockResolvedValue(question({ user: 'ben' }));
+    session.review();
+    expect(await session.ask()).toBe('failed');
+    expect(session.read()).toMatchObject({ end: 'foreign', question: undefined });
+    expect(session.read().dialog).toBeUndefined();
+    expect(createMemory(client).forget()).toBe(0);
+  });
+
+  it('keeps no result of a request from before it was taken back', async () => {
+    let release = () => {};
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const [one, other] = [start(), start()];
+    const waiting = ask(one, 'sales');
+    await until(() => requests.length === 1);
+    withdraw.mockResolvedValue({ withdrawn: true });
+    await other.withdraw();
+    release();
+    await waiting;
+    expect(createMemory(client).forget()).toBe(0);
   });
 
   it('stays when taking it back has failed', async () => {

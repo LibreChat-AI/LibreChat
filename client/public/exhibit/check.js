@@ -9,15 +9,17 @@
     if (source !== parent || !hosts.includes(origin) || data?.method !== 'exhibit/check') {
       return;
     }
-    const isReached = await fetch(`${origin}/exhibit/check`, {
-      mode: 'no-cors',
-      cache: 'no-store',
-      credentials: 'omit',
-    }).then(
-      () => true,
-      () => false,
-    );
-    ports[0]?.postMessage({ isReached });
+    const reach = () =>
+      fetch(`${origin}/exhibit/check`, {
+        mode: 'no-cors',
+        cache: 'no-store',
+        credentials: 'omit',
+      }).then(
+        () => true,
+        () => false,
+      );
+    /** Twice, as one request can also fail by chance, which would look like the header at work. */
+    ports[0]?.postMessage({ isReached: (await reach()) || (await reach()) });
   });
   parent.postMessage({ method: 'exhibit/hello' }, '*');
 })();

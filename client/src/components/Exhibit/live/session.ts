@@ -4,7 +4,7 @@ import type { AnswerCall, PageReply } from './desk';
 import type { BrowserAnswer } from './browser';
 import type { Memory } from './memory';
 import { artifactError } from '~/data-provider/Exhibits/errors';
-import { createCaller, FRESH_MS } from './caller';
+import { beginEra, createCaller, FRESH_MS } from './caller';
 import { checkBrowser } from './browser';
 
 /** Repeating these brings nothing until the person or the page has changed something. */
@@ -60,7 +60,7 @@ export interface LiveSession {
   ask: () => Promise<'asked' | 'off' | 'failed'>;
   /** `changed`: something is different now, and the new question has to be looked at first. */
   allow: (names: string[]) => Promise<'saved' | 'changed' | 'failed'>;
-  /** Closes the dialog. Calls that waited for it are refused. */
+  /** Closes the dialog, if there is one. Calls that waited for it are refused. */
   dismiss: () => void;
   withdraw: () => Promise<boolean>;
 }
@@ -77,6 +77,10 @@ function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
     work.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
   });
 }
+
+/** Whether exactly these calls are allowed. */
+const isSame = ({ offers }: TLiveQuestion, names: string[]): boolean =>
+  offers.every(({ name, isAllowed }) => isAllowed === names.includes(name));
 
 const refuse = (code: TLiveCode): PageReply => ({ answer: { ok: false, code } });
 
@@ -109,7 +113,7 @@ export function createSession({
     set({ browser });
     return browser;
   };
-  const browser = settings && lookAtBrowser();
+  let browser = settings && lookAtBrowser();
 
   /** Names that are refused without asking the server again. */
   const refused = new Set<string>();
@@ -120,8 +124,15 @@ export function createSession({
   let asking: Promise<void> | undefined;
   let closed: (() => void) | undefined;
 
+  /** Nothing of this person is shown to the one who has signed in since, nor decided by them. */
+  const leaveToOther = () => {
+    memory.forget();
+    set({ end: 'foreign' });
+    close();
+  };
+
   const refreshOf = (name: string): number | undefined => {
-    const refresh = Object.hasOwn(calls, name) ? calls[name].refresh : undefined;
+    const { refresh } = calls[name];
     return refresh && Math.max(refresh, settings?.minRefreshSeconds ?? 0);
   };
 
@@ -134,16 +145,16 @@ export function createSession({
       if (end.ok || end.code !== 'off') {
         return;
       }
-      const isForeign = 'isForeign' in end;
-      memory.forget(isForeign ? undefined : artifactId);
-      set({ end: isForeign ? 'foreign' : 'off' });
+      if ('isForeign' in end) {
+        leaveToOther();
+        return;
+      }
+      memory.forget(artifactId);
+      set({ end: 'off' });
     },
   });
 
   const note = (name: string, code?: TLiveCode, readAt = 0) => {
-    if (!Object.hasOwn(calls, name)) {
-      return;
-    }
     const problems = new Map(state.problems);
     if (code) {
       problems.set(name, code);
@@ -155,6 +166,10 @@ export function createSession({
 
   const load = async (): Promise<TLiveQuestion> => {
     const question = await dataService.getArtifactQuestion(artifactId, version);
+    if (question.user !== page.userId) {
+      leaveToOther();
+      throw new Error('Another person is signed in');
+    }
     set({ question });
     return question;
   };
@@ -210,6 +225,9 @@ export function createSession({
         return refuse('off');
       }
       const { name } = call;
+      if (!Object.hasOwn(calls, name)) {
+        return refuse('not_allowed');
+      }
       for (;;) {
         if (asking) {
           await orAborted(asking, signal);
@@ -265,7 +283,8 @@ export function createSession({
 
     async checkAgain() {
       set({ browser: 'checking' });
-      if ((await lookAtBrowser(true)) === 'able') {
+      browser = lookAtBrowser(true);
+      if ((await browser) === 'able') {
         restart();
       }
     },
@@ -290,31 +309,38 @@ export function createSession({
       if (!question) {
         return 'failed';
       }
+      let saved: TLiveQuestion;
       try {
-        const saved = await dataService.answerArtifactQuestion(artifactId, version, {
+        saved = await dataService.answerArtifactQuestion(artifactId, version, {
           stamp: question.stamp,
           allow: names,
         });
-        hasAsked = true;
-        round++;
-        learn(saved);
-        set({ question: saved });
-        close();
-        if (dialog === 'person') {
-          /** What was allowed before may be shown on the page. */
-          memory.forget(artifactId);
-          set({ problems: new Map() });
-          reload();
-        }
-        return 'saved';
       } catch (error) {
         const { code, question: next } = artifactError(error) ?? {};
-        if (code !== 'live_changed' || !next) {
+        if (code === 'live_changed' && next?.user === page.userId) {
+          set({ question: next });
+          return 'changed';
+        }
+        /** It may have been saved all the same, and the person must not be told otherwise. */
+        const now = await load().catch(() => undefined);
+        if (!now?.isAnswered || !isSame(now, names)) {
           return 'failed';
         }
-        set({ question: next });
-        return 'changed';
+        saved = now;
       }
+      hasAsked = true;
+      round++;
+      beginEra();
+      learn(saved);
+      set({ question: saved });
+      close();
+      if (dialog === 'person') {
+        /** What was allowed before may be shown on the page. */
+        memory.forget(artifactId);
+        set({ problems: new Map() });
+        reload();
+      }
+      return 'saved';
     },
 
     dismiss() {
@@ -330,6 +356,7 @@ export function createSession({
       } catch {
         return false;
       }
+      beginEra();
       memory.forget(artifactId);
       /** They have just said no, so the page that loads again must not ask at once. */
       hasAsked = true;

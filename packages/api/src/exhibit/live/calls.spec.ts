@@ -795,6 +795,7 @@ describe('consent', () => {
     await request(app).delete(`/${page.id}/consent`).set('x-user', viewer).expect(200);
     const { body } = await ask(viewer, page).expect(200);
     expect(body).toEqual({
+      user: viewer,
       maker: { id: author, name: 'author' },
       publisher: { id: author, name: 'author' },
       publishedAt: expect.any(String),
@@ -1169,12 +1170,14 @@ describe('limits', () => {
     expect(server.most).toBe(2);
   });
 
-  it('leaves places for other servers when one is slow for everybody', async () => {
-    live = { enabled: true, mcp: { maxActivePerServer: 1 } };
-    const { server, viewer, page } = await setUp({
+  it('gives one person at most half of the places of a server, with several artifacts', async () => {
+    live = { enabled: true, mcp: { maxActivePerServer: 2 } };
+    const { server, author, viewer, page } = await setUp({
       run_report: reads({ run: async () => (await wait(30), text('done')) }),
     });
-    const answers = await Promise.all([run(viewer, page, many(3)), run(viewer, page, many(3))]);
+    const other = await make(author, { sales: report }, viewer);
+    await agree(viewer, other);
+    const answers = await Promise.all([run(viewer, page, many(3)), run(viewer, other, many(3))]);
     expect(answers.flat()).toEqual(Array(6).fill('ok'));
     expect(server.most).toBe(1);
   });

@@ -10,6 +10,7 @@ import { lazyWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
 import { createSession } from './session';
 import { createMemory } from './memory';
+import { visible } from './reveal';
 
 const Consent = lazyWithRecovery(() => import('./Consent'));
 const Connection = lazyWithRecovery(() => import('./Connection'));
@@ -72,18 +73,17 @@ function useLine(
   if (server !== undefined) {
     return {
       tone: 'warning',
-      text: localize('com_ui_exhibit_live_connect_info', { 0: server }),
+      text: localize('com_ui_exhibit_live_connect_info', { 0: visible(server) }),
       action: { label: localize('com_ui_exhibit_live_connect'), run: () => connect(server) },
     };
   }
   if (has('declined')) {
-    const absent = state.question?.missing.map((entry) => entry.server) ?? [];
+    const { offers = [], missing = [] } = state.question ?? {};
+    const isMissing = missing.length > 0 && offers.every(({ isAllowed }) => isAllowed);
     return {
       tone: 'warning',
-      text:
-        absent.length > 0 && state.question?.offers.every(({ isAllowed }) => isAllowed)
-          ? localize('com_ui_exhibit_live_missing', { 0: [...new Set(absent)].join(', ') })
-          : localize('com_ui_exhibit_live_declined'),
+      /** Which servers is in the dialog: the author may have written anything for a name. */
+      text: localize(isMissing ? 'com_ui_exhibit_live_missing' : 'com_ui_exhibit_live_declined'),
     };
   }
   if (has('busy')) {
@@ -214,6 +214,7 @@ export default function Live({
   live,
   origin,
   desk,
+  isHidden,
   onReload,
 }: {
   artifactId: string;
@@ -223,6 +224,8 @@ export default function Live({
   /** The origin that artifacts are served from. */
   origin: string;
   desk: Desk;
+  /** Something else is shown in place of the page. Its calls wait. */
+  isHidden: boolean;
   /** Loads the page again. */
   onReload: () => void;
 }) {
@@ -247,6 +250,12 @@ export default function Live({
         : undefined,
     [artifactId, version, calls, origin, settings, isKnown, userId, client, onReload],
   );
-  useEffect(() => session && desk.serve(session.answer), [desk, session]);
+  useEffect(() => {
+    if (session && !isHidden) {
+      return desk.serve(session.answer);
+    }
+  }, [desk, session, isHidden]);
+  /** Calls that wait for an answer to the dialog must not wait for one that is gone. */
+  useEffect(() => session?.dismiss, [session]);
   return session ? <Bar session={session} title={title} calls={calls} /> : null;
 }

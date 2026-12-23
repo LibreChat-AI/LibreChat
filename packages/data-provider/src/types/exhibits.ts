@@ -117,6 +117,8 @@ export type TLiveOffer = Pick<TLiveCall, 'server' | 'tool' | 'arguments' | 'para
 
 /** What a person is asked before the page of a version may call anything. */
 export type TLiveQuestion = {
+  /** Who is asked. Another account can have signed in since the page was opened. */
+  user: string;
   /** Who made the artifact, and who published this version of it. Without a name if unknown. */
   maker: { id: string; name?: string };
   publisher: { id: string; name?: string };

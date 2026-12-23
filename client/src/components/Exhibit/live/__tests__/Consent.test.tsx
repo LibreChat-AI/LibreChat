@@ -2,8 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { RecoilRoot } from 'recoil';
 import { QueryKeys } from 'librechat-data-provider';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { TLiveOffer, TLiveQuestion } from 'librechat-data-provider';
 import type { LiveSession, LiveState } from '../session';
 import Consent from '../Consent';
@@ -22,6 +22,7 @@ const offer = (name: string, change: Partial<TLiveOffer> = {}): TLiveOffer => ({
 });
 const question = (offers: TLiveOffer[], change: Partial<TLiveQuestion> = {}): TLiveQuestion => ({
   offers,
+  user: 'ana',
   missing: [],
   stamp: 'one',
   isAnswered: false,
@@ -91,8 +92,9 @@ it('says whose page it is and shows everything a call will send', () => {
     ]),
   });
   const dialog = screen.getByRole('dialog', { name: 'Let this page read data for you?' });
-  expect(dialog).toHaveTextContent('"Sales" was made by Alex Kim, not by LibreChat.');
-  expect(dialog).toHaveTextContent('Sam [U+202E]eel last changed it on');
+  expect(dialog).toHaveTextContent('Another person made this page. It is not from LibreChat.');
+  const names = [...dialog.querySelectorAll('bdi')].map(({ textContent }) => textContent);
+  expect(names.slice(0, 3)).toEqual(['Sales', 'Alex Kim', 'Sam U+202Eeel']);
   const [report, tickets] = within(dialog)
     .getAllByRole('checkbox')
     .map((box) => box.closest('li'));
@@ -103,8 +105,9 @@ it('says whose page it is and shows everything a call will send', () => {
   }
   expect(report).toHaveTextContent('a number from 1 to 50');
   expect(report).toHaveTextContent('yes or no');
-  expect(tickets).toHaveTextContent('Server shared by Lee, who can change it.');
+  expect(tickets).toHaveTextContent('Another person has shared this server and can change it.');
   expect(tickets).toHaveTextContent('one account for everybody');
+  expect(tickets).toHaveTextContent('Shared by: Lee');
   expect(tickets).toHaveTextContent('LibreChat cannot tell whether this only reads');
 });
 
@@ -123,6 +126,22 @@ it('ticks what only reads, waits a moment, and sends what is chosen', async () =
   await userEvent.click(tick(/tickets/));
   await userEvent.click(button('Allow'));
   expect(session.allow).toHaveBeenCalledWith(['tickets']);
+});
+
+it('cannot be allowed by the second click on a question that was in front of it', async () => {
+  setup({ dialog: 'page', question: question([offer('report')]) });
+  await armed();
+  const link = document.body.appendChild(document.createElement('button'));
+  act(() => {
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+  });
+  expect(button('Allow')).toBeDisabled();
+  link.remove();
+  act(() => {
+    tick(/report/).dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+  });
+  expect(button('Allow')).toBeDisabled();
+  await armed();
 });
 
 it('has to be looked at again when something has changed', async () => {

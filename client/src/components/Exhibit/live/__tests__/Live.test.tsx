@@ -34,6 +34,7 @@ const getQuestion = jest.mocked(dataService.getArtifactQuestion);
 const call = (server: string) => ({ server, tool: 'read', arguments: {}, params: {} });
 const live = { calls: { sales: call('warehouse'), crm: call('crm') } };
 const question: TLiveQuestion = {
+  user: 'ana',
   offers: [],
   missing: [{ name: 'crm', server: 'crm', code: 'not_allowed' }],
   stamp: 'one',
@@ -50,7 +51,7 @@ const open = new AbortController().signal;
 const ask = (name: string) =>
   act(() => desk.take({ name, params: {}, isFresh: false }, open).then(() => {}));
 
-function show(isOn = true) {
+function show(isOn = true, isHidden = false) {
   const client = new QueryClient();
   const element = (
     <RecoilRoot>
@@ -61,6 +62,7 @@ function show(isOn = true) {
           version={1}
           title="Sales"
           artifactId="one"
+          isHidden={isHidden}
           onReload={onReload}
           origin="https://artifacts.example.com"
         />
@@ -112,6 +114,15 @@ it('answers calls that came before it was there, and says when that was', async 
   expect(onReload).not.toHaveBeenCalled();
 });
 
+it('leaves calls waiting while something else is shown in place of the page', async () => {
+  show(true, true);
+  const answered = jest.fn();
+  void desk.take({ name: 'sales', params: {}, isFresh: false }, open).then(answered);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(answered).not.toHaveBeenCalled();
+  expect(mockRun).not.toHaveBeenCalled();
+});
+
 it.each<[TLiveCode, string]>([
   ['busy', 'Too many requests at the moment. Refresh in a minute.'],
   ['failed', 'Some data could not be loaded: sales'],
@@ -135,11 +146,11 @@ it('has the way to sign in, and loads the page again after it', async () => {
   await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
 });
 
-it('names the servers that a person cannot use', async () => {
+it('says that a person cannot use a server, without what the author calls it', async () => {
   codes = { crm: 'declined' };
   show();
   await ask('crm');
-  await says('This page needs servers that you cannot use here: crm');
+  await says('This page asks for data from servers that you cannot use here.');
   expect(getQuestion).toHaveBeenCalledTimes(1);
 });
 

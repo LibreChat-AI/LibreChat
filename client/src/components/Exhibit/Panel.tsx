@@ -206,6 +206,7 @@ export default function Panel({
                   <Live
                     key={`${artifactId}:${data.version.number}`}
                     desk={desk}
+                    isHidden={isCode}
                     live={live}
                     artifactId={artifactId}
                     version={data.version.number}

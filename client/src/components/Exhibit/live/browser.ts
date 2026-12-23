@@ -71,12 +71,11 @@ async function check(origin: string): Promise<BrowserAnswer> {
 }
 
 /** Once for each time LibreChat is loaded: neither browser nor header changes meanwhile. */
-let known: Promise<BrowserAnswer> | undefined;
+const known = new Map<string, Promise<BrowserAnswer>>();
 
 /** `again` asks once more, after a check that did not succeed. */
 export function checkBrowser(origin: string, again = false): Promise<BrowserAnswer> {
-  if (!known || again) {
-    known = check(origin);
-  }
-  return known;
+  const checked = (!again && known.get(origin)) || check(origin);
+  known.set(origin, checked);
+  return checked;
 }
