@@ -165,7 +165,13 @@ function PluginAuthForm({
                 >
                   {config.label}
                 </Label>
-                {config.description && <InfoHoverCard side={ESide.Top} text={config.description} />}
+                {config.description && (
+                  <InfoHoverCard
+                    side={ESide.Top}
+                    text={config.description}
+                    contentClassName="break-words"
+                  />
+                )}
               </div>
               {config.sensitive === false ? (
                 <Input type="text" autoComplete="off" {...sharedProps} />
