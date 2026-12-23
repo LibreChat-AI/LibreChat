@@ -1,7 +1,13 @@
+import os from 'node:os';
 import sharp from 'sharp';
 import path from 'node:path';
-import type { SignRequest } from './signer';
-import { createTestIdentity } from './certificate.helper';
+import { promises as fs } from 'node:fs';
+import { createServer } from 'node:http';
+import { generateKeyPairSync } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import type { ImageSigner, SignRequest } from './signer';
+import { createTestIdentity, createTestStamp } from './certificate.helper';
+import { createIdentityStore } from './identity';
 import { createImageSigner } from './signer';
 import { readRecord } from './record.helper';
 
@@ -80,32 +86,82 @@ describe('built signing worker', () => {
     'files/credentials/signing-worker.cjs',
   );
   const { key, chain } = createTestIdentity();
+  let signer: ImageSigner;
+  afterEach(() => signer.close());
+
+  const sign = async (extra: Partial<SignRequest> = {}) => {
+    const image = await sharp({
+      create: { width: 64, height: 64, channels: 3, background: '#4080c0' },
+    })
+      .png()
+      .toBuffer();
+    const result = await signer.sign(
+      { ...request(QUICK), image, original: image, originalType: 'image/png', ...extra },
+      10_000,
+    );
+    if (!result.ok) {
+      throw new Error(result.code);
+    }
+    return result;
+  };
 
   it('signs an image so that any later change shows', async () => {
-    const signer = createImageSigner(built, async () => ({ ...identity, key, chain }));
-    try {
-      const image = await sharp({
-        create: { width: 64, height: 64, channels: 3, background: '#4080c0' },
-      })
-        .png()
-        .toBuffer();
-      const result = await signer.sign(
-        { ...request(QUICK), image, original: image, originalType: 'image/png' },
-        10_000,
-      );
-      if (!result.ok) {
-        throw new Error(result.code);
-      }
-      await expect(readRecord(result.image)).resolves.toMatchObject({
-        state: 'Valid',
-        actions: ['c2pa.created'],
-      });
+    signer = createImageSigner(built, async () => ({ ...identity, key, chain }));
+    const { image } = await sign();
+    await expect(readRecord(image)).resolves.toMatchObject({
+      state: 'Valid',
+      actions: ['c2pa.created'],
+    });
 
-      const damaged = Buffer.from(result.image);
-      damaged[damaged.length - 20] ^= 1;
-      await expect(readRecord(damaged)).resolves.toMatchObject({ state: 'Invalid' });
+    const damaged = Buffer.from(image);
+    damaged[damaged.length - 20] ^= 1;
+    await expect(readRecord(damaged)).resolves.toMatchObject({ state: 'Invalid' });
+  });
+
+  it('signs with an RSA key', async () => {
+    const leaf = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const rsa = createTestIdentity(-1, 90, { leaf });
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'rsa-'));
+    try {
+      const paths = {
+        key: path.join(folder, 'private.key'),
+        chain: path.join(folder, 'chain.pem'),
+      };
+      await fs.writeFile(paths.key, rsa.key);
+      await fs.writeFile(paths.chain, rsa.chain);
+      signer = createImageSigner(built, createIdentityStore(() => paths).load);
+      const { image } = await sign();
+
+      await expect(readRecord(image)).resolves.toMatchObject({
+        state: 'Valid',
+        algorithm: 'Ps256',
+      });
     } finally {
-      await signer.close();
+      await fs.rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('puts the time from the time stamp server into the record', async () => {
+    const at = Math.floor(Date.now() / 1000) * 1000 - 3_600_000;
+    const server = createServer(async (req, res) => {
+      const query: Buffer[] = [];
+      for await (const chunk of req) {
+        query.push(chunk);
+      }
+      res.end(createTestStamp(Buffer.concat(query), at));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      signer = createImageSigner(built, async () => ({ ...identity, key, chain }));
+      const { image, stamp } = await sign({ timestampUrl: `http://127.0.0.1:${port}` });
+
+      expect(stamp).toBe(true);
+      const record = await readRecord(image);
+      expect(record.state).toBe('Valid');
+      expect(Date.parse(record.stampedAt ?? '')).toBe(at);
+    } finally {
+      server.close();
     }
   });
 });
