@@ -103,6 +103,24 @@ describe('MCPServerInspector', () => {
       }
     });
 
+    it('leaves allowedDomains to the connection when a user or request value sets the host', async () => {
+      const inspect = (host: string) =>
+        MCPServerInspector.inspect(
+          'test_server',
+          {
+            type: 'streamable-http',
+            url: `https://${host}/mcp`,
+            requiresOAuth: false,
+            customUserVars: { HOST: { title: 'Host', description: 'Your host' } },
+          },
+          undefined,
+          ['team.vendor.example'],
+        );
+      await expect(inspect('{{HOST}}')).resolves.toMatchObject({ url: 'https://{{HOST}}/mcp' });
+      await expect(inspect('{{LIBRECHAT_USER_USERNAME}}')).resolves.toBeDefined();
+      await expect(inspect('other.example')).rejects.toThrow('is not allowed');
+    });
+
     it('should process env and fetch all metadata for non-OAuth stdio server with serverInstructions=true', async () => {
       const rawConfig: t.MCPOptions = {
         type: 'stdio',

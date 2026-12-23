@@ -6,6 +6,7 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPOAuthTokens } from './types';
 import { getMCPAppToolsPublicationGeneration } from '~/mcp/toolsChanged';
 import { getMCPOAuthLeaseId, MCPTokenStorage } from './tokens';
+import { assertCredentialHosts } from '~/mcp/hosts';
 import { MCPOAuthHandler } from './handler';
 import { isOAuthServer } from '~/mcp/utils';
 
@@ -651,6 +652,10 @@ async function cleanupMCPServerOAuthWithFenceHeld({
       : undefined,
   };
   const oauthHeaders = serverConfig.oauth_headers ?? {};
+  /** A configured client pins its endpoints; a dynamic one found them through the server's URL. */
+  const oauth = storedClientSource === 'configured' ? serverConfig.oauth : undefined;
+  const serverUrl = 'url' in serverConfig ? serverConfig.url : undefined;
+  const revocationTemplate = oauth?.revocation_endpoint ?? oauth?.token_url ?? serverUrl;
   const allowedDomains = appConfig?.mcpSettings?.allowedDomains;
   const allowedAddresses = appConfig?.mcpSettings?.allowedAddresses;
   const revocationFailures: string[] = [];
@@ -662,6 +667,15 @@ async function cleanupMCPServerOAuthWithFenceHeld({
       continue;
     }
     try {
+      assertCredentialHosts({
+        serverName,
+        allowedDomains,
+        definition: {
+          oauth_headers: oauthHeaders,
+          oauth: { client_secret: oauth?.client_secret, revocation_endpoint: revocationTemplate },
+        },
+        destinations: { oauth: { revocation_endpoint: clientMetadata.revocation_endpoint } },
+      });
       await dependencies.oauthHandler.revokeOAuthToken(
         serverName,
         token,
