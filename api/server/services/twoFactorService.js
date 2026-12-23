@@ -6,7 +6,7 @@ const {
   createBackupCodeGenerator,
   createBackupCodeVerifier,
   createTOTPStepMatcher,
-  acceptTOTP,
+  createTwoFactorVerifier,
 } = require('@librechat/api');
 const { consumeBackupCode, consumeTOTPStep } = require('~/models');
 
@@ -89,40 +89,6 @@ const matchTOTPStep = createTOTPStepMatcher(generateTOTP);
 const verifyTOTP = async (secret, token) => (await matchTOTPStep(secret, token)) !== null;
 
 /**
- * Verifies a user's identity via TOTP token or backup code. A TOTP token is accepted once.
- * @param {Object} params
- * @param {Object} params.user - The user document (must include totpSecret and backupCodes).
- * @param {string} [params.token] - A 6-digit TOTP token.
- * @param {string} [params.backupCode] - A recovery code (legacy or current format).
- * @param {boolean} [params.persistBackupUse=true] - Whether to mark the backup code as used in the DB.
- * @returns {Promise<{ verified: boolean, status?: number, message?: string }>}
- */
-const verifyOTPOrBackupCode = async ({ user, token, backupCode, persistBackupUse = true }) => {
-  if (!token && !backupCode) {
-    return { verified: false, status: 400 };
-  }
-
-  if (token) {
-    const secret = await getTOTPSecret(user.totpSecret);
-    if (!secret) {
-      return { verified: false, status: 400, message: '2FA secret is missing or corrupted' };
-    }
-    const ok = await acceptTOTP(
-      { matchTOTPStep, consumeTOTPStep },
-      { userId: String(user._id), storedSecret: user.totpSecret, secret, token },
-    );
-    return ok
-      ? { verified: true }
-      : { verified: false, status: 401, message: 'Invalid token or backup code' };
-  }
-
-  const ok = await verifyBackupCode({ user, backupCode, persist: persistBackupUse });
-  return ok
-    ? { verified: true }
-    : { verified: false, status: 401, message: 'Invalid token or backup code' };
-};
-
-/**
  * Retrieves and decrypts a stored TOTP secret.
  * - Uses decryptV3 if the secret has a "v3:" prefix.
  * - Falls back to decryptV2 for colon-delimited values.
@@ -145,6 +111,13 @@ const getTOTPSecret = async (storedSecret) => {
   }
   return storedSecret;
 };
+
+const verifyOTPOrBackupCode = createTwoFactorVerifier({
+  getTOTPSecret,
+  matchTOTPStep,
+  consumeTOTPStep,
+  verifyBackupCode,
+});
 
 /**
  * Generates a temporary JWT token for 2FA verification that expires in 5 minutes.
