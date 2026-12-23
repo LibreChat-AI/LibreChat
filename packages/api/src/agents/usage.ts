@@ -1648,7 +1648,8 @@ export type SubagentUsageEvent = AgentsSubagentUsageEvent;
  * Builds the host-side `subagentUsageSink` for `Run.create`. Subagent child
  * graphs execute outside the run's `streamEvents` loop, so their model calls
  * never reach the `CHAT_MODEL_END` handler (`ModelEndHandler`) — the SDK
- * reports them through this sink instead. Each event is tagged
+ * reports them through this sink instead. Each event is normalized by
+ * `getModelEndUsage` like a call of the main agent and tagged
  * `usage_type: 'subagent'` with the child's model/provider. Foreground child
  * calls join the parent `collectedUsage` batch. Detached calls are recognized
  * through their task-local context, billed immediately through
@@ -1661,10 +1662,14 @@ export function createSubagentUsageSink(
   recordDetachedUsage?: (usage: UsageMetadata) => void | Promise<void>,
 ): (event: SubagentUsageEvent) => void | Promise<void> {
   return (event) => {
-    if (event?.usage == null) {
+    const reported = getModelEndUsage({
+      usage_metadata: event?.usage,
+      response_metadata: event?.responseMetadata,
+    });
+    if (reported == null) {
       return;
     }
-    const usage: UsageMetadata = { ...event.usage, usage_type: 'subagent' };
+    const usage: UsageMetadata = { ...reported, usage_type: 'subagent' };
     if (event.model != null && event.model !== '') {
       usage.model = event.model;
     }
