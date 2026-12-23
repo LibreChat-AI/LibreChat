@@ -383,13 +383,13 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       } catch (error) {
         const saved = await deps.storage.read(owner, responseId);
         if (!saved && (await cleanupRetiredAttempt())) return;
+        // The worker may have saved its own end of this run since the read above. That one counts.
         if (
           !saved ||
           saved.generationCreatedAt !== epoch ||
           (!terminal(saved) &&
             saved.preparedTerminal?.providerExecutionId !== receipt.providerExecutionId &&
-            (saved.pendingTerminal?.providerExecutionId !== receipt.providerExecutionId ||
-              saved.pendingTerminal.responseJSON !== receipt.responseJSON))
+            saved.pendingTerminal?.providerExecutionId !== receipt.providerExecutionId)
         )
           throw error;
       }
