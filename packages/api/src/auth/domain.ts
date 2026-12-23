@@ -216,6 +216,7 @@ function hasRecognizedProtocol(domain: string): boolean {
  *   - `https://example.com:443` (https only, port 443)
  *   - `wss://ws.example.com` (secure WebSocket only)
  *   - `*.example.com` (wildcard subdomain)
+ *   - `https://*.example.com:8443` (wildcard subdomain, https only, port 8443)
  * @param domain - Domain specification string
  * @returns ParsedDomainSpec or null if invalid
  */
@@ -231,9 +232,6 @@ function parseDomainSpec(domain: string): ParsedDomainSpec | null {
     if (emptyProtocols.includes(normalizedDomain)) {
       return null;
     }
-
-    // Check for wildcard prefix before parsing
-    const isWildcard = normalizedDomain.startsWith('*.');
 
     // Check if it has a recognized protocol (http, https, ws, wss)
     const hasProtocol = hasRecognizedProtocol(normalizedDomain);
@@ -263,7 +261,8 @@ function parseDomainSpec(domain: string): ParsedDomainSpec | null {
       protocol: hasProtocol ? (url.protocol as SupportedProtocol) : null,
       port: port ? normalizePort(port) : null,
       explicitPort: port != null,
-      isWildcard,
+      /** From the parsed hostname, past any scheme. A bare `*.` names no domain to sit under. */
+      isWildcard: /^\*\.[^.]/.test(url.hostname),
     };
   } catch {
     return null;
