@@ -493,8 +493,10 @@ export function createAgentErrorResponse(error: CreateAgentError): {
       return { status: error.details.status, body: error.details.body };
     case 'edge_agents_missing':
     case 'edge_agents_forbidden':
+    case 'edge_agents_remote':
     case 'subagent_agents_missing':
     case 'subagent_agents_forbidden':
+    case 'subagent_agents_remote':
       return agentReferenceErrorResponse(error);
     case ErrorTypes.CONTENT_FILTER_BLOCK:
     case 'content_filter_uninspectable':

@@ -26,6 +26,34 @@ type SubagentCall = {
   subagent_content?: TMessageContentParts[];
 };
 
+const callOf = (part: TMessageContentParts): SubagentCall | undefined =>
+  part.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
+
+/**
+ * Adds what a child did after its run was resumed to what it had done before the pause. A call
+ * that was open then and is reported again keeps its place, and whatever the new report leaves
+ * out: its arguments, the answer it was given, and the activity of a child of its own.
+ */
+function continueContent(
+  before: TMessageContentParts[],
+  after: TMessageContentParts[],
+): TMessageContentParts[] {
+  const parts = [...before];
+  for (const part of after) {
+    const call = callOf(part);
+    const open = call?.id ? before.map(callOf).find((former) => former?.id === call.id) : undefined;
+    if (call == null || open == null) {
+      parts.push(part);
+      continue;
+    }
+    Object.assign(
+      open,
+      Object.fromEntries(Object.entries(call).filter(([, value]) => value != null && value !== '')),
+    );
+  }
+  return parts;
+}
+
 /**
  * Moves each buffered child onto the `subagent` call that started it, as `subagentIdentity` and
  * `subagent_content`, so a reload shows who ran and what they did. A child's own content can hold
@@ -53,6 +81,7 @@ export function attachSubagentContent(
       }
       const buffer = buffers.get(call.id);
       if (buffer == null) {
+        if (Array.isArray(call.subagent_content)) pending.push(call.subagent_content);
         continue;
       }
       buffers.delete(call.id);
@@ -65,8 +94,12 @@ export function attachSubagentContent(
           ? (buffer.contentParts.filter((entry) => entry != null) as TMessageContentParts[])
           : [];
         if (parts.length > 0) {
-          call.subagent_content = parts;
-          pending.push(parts);
+          call.subagent_content = Array.isArray(call.subagent_content)
+            ? continueContent(call.subagent_content, parts)
+            : parts;
+        }
+        if (Array.isArray(call.subagent_content)) {
+          pending.push(call.subagent_content);
         }
       } catch (error) {
         onError?.(call.id, error);

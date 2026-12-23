@@ -77,6 +77,34 @@ describe('attachSubagentContent', () => {
     expect(callOf(content[1]).subagent_content).toEqual([text('kept')]);
   });
 
+  it('goes on after a pause with what the child had done, at any depth', () => {
+    const asked = { id: 'ask', name: 'ask_user_question', args: '"Day?"', output: 'Monday' };
+    const part = (tool_call: object) =>
+      ({ type: ContentTypes.TOOL_CALL, tool_call }) as unknown as TMessageContentParts;
+    const inner = { ...callOf(call('inner')), subagent_content: [text('looked'), part(asked)] };
+    const outer = { ...callOf(call('outer')), subagent_content: [text('started'), part(inner)] };
+    const content = [part(outer)];
+    const buffers = new Map([
+      ['inner', buffer([part({ id: 'ask', name: 'ask_user_question', args: '' }), text('booked')])],
+      ['outer', buffer([part({ ...callOf(call('inner')), output: 'booked' }), text('done')])],
+    ]);
+
+    attachSubagentContent(content, buffers);
+
+    expect(callOf(content[0]).subagent_content).toEqual([
+      text('started'),
+      part({
+        ...callOf(call('inner')),
+        output: 'booked',
+        subagent_content: [text('looked'), part(asked), text('booked')],
+      }),
+      text('done'),
+    ]);
+    attachSubagentContent(content, new Map([['inner', buffer([text('later')])]]));
+    const [, below] = callOf(content[0]).subagent_content ?? [];
+    expect(callOf(below).subagent_content).toHaveLength(4);
+  });
+
   it('attaches a buffer once when a transcript names its own call, and drops what has no call', () => {
     const content = [call('outer')];
     const buffers = new Map([

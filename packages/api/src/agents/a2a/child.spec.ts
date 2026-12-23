@@ -131,7 +131,7 @@ async function build(harness: Harness, input: Partial<RunInput> = {}) {
       description: `Books with ${id}`,
       provider: EModelEndpoint.openAI,
       model: 'gpt-stale',
-      sdk_runtime: { id, protocolVersion: 1 },
+      sdk_runtime: { id, protocolVersion: 1 as const },
     };
     return {
       ...child,
@@ -222,7 +222,7 @@ async function converse(harness: Harness, answer: (who: string) => string) {
     const payload = current.run.getInterrupt()?.payload;
     if (payload?.type !== 'ask_user_question') throw new Error('Not a question');
     const who = payload.subagent?.agent_id ?? '';
-    const [question] = 'questions' in payload ? payload.questions : [];
+    const [question] = payload.questions ?? [];
     asked.push({ who, header: question?.header });
     current = await build(harness, { sessionStartSource: 'resume' });
     await current.resume(answer(who));
@@ -239,7 +239,7 @@ describe('A2A subagent', () => {
       { agentUsage: agentUsage as unknown as RunInput['agentUsage'] },
     );
     await start();
-    expect(results).toEqual([[expect.stringMatching(/^The following is .+\n\nBooked\.$/s)]]);
+    expect(results).toEqual([[expect.stringMatching(/^The following is .+\n\nBooked\.$/)]]);
     const [sent, ...rest] = server.requests.filter(({ call }) => call.startsWith('Send'));
     expect(rest).toEqual([]);
     expect(JSON.parse(sent.body).params.message).toEqual({
@@ -460,7 +460,7 @@ describe('A2A subagent', () => {
     await start();
     expect(a2aFiles.getInputs).not.toHaveBeenCalled();
     expect(a2aFiles.read).not.toHaveBeenCalled();
-    expect(results[0][0]).toMatch(/Here\.\n\n.+\nticket\.pdf$/s);
+    expect(results[0][0]).toMatch(/Here\.\n\n.+\nticket\.pdf$/);
     const [end, ...rest] = toolEnds.filter(({ data }) =>
       JSON.stringify(data).includes(A2A_FILES_TOOL),
     );

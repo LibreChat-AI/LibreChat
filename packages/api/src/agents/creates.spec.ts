@@ -381,7 +381,11 @@ describe('createAgent service', () => {
 
   it('refuses a handoff to an agent that runs outside LibreChat', async () => {
     const deps = makeDeps({
-      classifyAgentReferences: async (remote) => ({ missing: [], unauthorized: [], remote }),
+      classifyAgentReferences: async (ids) => ({
+        missing: [],
+        unauthorized: [],
+        remote: [...ids].filter((id) => id === 'agent_remote'),
+      }),
     });
     const edges = [{ from: '', to: 'agent_remote', edgeType: 'handoff' as const }];
     const { error, response } = expectRefusal(
