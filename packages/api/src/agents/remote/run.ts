@@ -404,6 +404,7 @@ export async function createRemoteRun(
     agentUsage: turnUsage?.agents,
     tokenCounter,
     sdkModelHost: services.sdkModelHost,
+    productTrackingRequest: services.turn,
     sdkFiles,
     runFiles: runFiles?.session,
     agents: runAgents,

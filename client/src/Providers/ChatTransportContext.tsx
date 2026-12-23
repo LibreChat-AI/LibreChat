@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo } from 'react';
 import { createSSETransport } from '@librechat/chat';
+import { getProductTrackingHeaders } from 'librechat-data-provider';
 import type { Transport } from '~/hooks/Chat/contract';
 import { useAuthContext } from '~/hooks/AuthContext';
 import * as requests from '~/data-provider';
@@ -11,8 +12,11 @@ import * as requests from '~/data-provider';
  */
 export const defaultChatTransport: Transport = {
   stream: ({ token }) => createSSETransport({ token }),
-  start: ({ server, payload }, options) =>
-    requests.postGenerationRequest<unknown>(server, payload, options),
+  start: ({ server, payload, productTrackingContext }, options) =>
+    requests.postGenerationRequest<unknown>(server, payload, {
+      ...options,
+      headers: getProductTrackingHeaders(productTrackingContext),
+    }),
   abort: (params) => requests.abortStream(params),
   steer: (params) => requests.steerMessage(params),
   cancelSteer: (params) => requests.cancelSteerMessage(params),
