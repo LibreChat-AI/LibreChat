@@ -137,7 +137,7 @@
   },
   "devDependencies": {
     "@babel/preset-env": "^7.29.5",
-    "@types/sanitize-html": "^2.16.1",
+    "@types/sanitize-html": "^2.16.2",
     "ajv": "8.18.0",
     "ajv-formats": "3.0.1",
     "jest": "^30.2.0",
