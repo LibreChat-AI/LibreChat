@@ -211,7 +211,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
           draggable={false}
           data-conversation-link=""
           className={cn(
-            'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+            'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
             'items-center rounded-lg',
             spacingClass,
             !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
