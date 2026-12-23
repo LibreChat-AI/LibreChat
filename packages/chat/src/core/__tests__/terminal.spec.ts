@@ -205,15 +205,34 @@ describe('reconcileGenerationLifecycle', () => {
     );
   });
 
-  it('reports an error when history could not be read for a completed run', async () => {
-    const { ctx, fetchStatus, host } = setup();
-    (host.cache.fetchMessages as jest.Mock).mockRejectedValue(new Error('offline'));
-    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
-    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
-    expect(host.steers.convertLocalToQueued).not.toHaveBeenCalled();
-    expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: 'error' }),
-    );
+  it('reports an error after exhausting history retries for a completed run', async () => {
+    jest.useFakeTimers();
+    try {
+      const { ctx, clock, fetchStatus, host } = setup();
+      const fetchMessages = jest.mocked(host.cache.fetchMessages);
+      fetchMessages.mockRejectedValue(new Error('offline'));
+      fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+
+      const reconciled = reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMessages).toHaveBeenCalledTimes(1);
+
+      clock.advance(30_000);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMessages).toHaveBeenCalledTimes(2);
+      expect(host.pane.publishRunEnd).not.toHaveBeenCalled();
+
+      clock.advance(30_000);
+      await reconciled;
+      expect(fetchMessages).toHaveBeenCalledTimes(3);
+      expect(clock.pending()).toBe(0);
+      expect(host.steers.convertLocalToQueued).not.toHaveBeenCalled();
+      expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'error' }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('ignores a frame for a different epoch', async () => {
