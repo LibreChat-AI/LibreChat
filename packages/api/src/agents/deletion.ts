@@ -88,7 +88,11 @@ export async function deleteAgentWithFiles(
   deps: AgentFileDeletionDeps,
 ): Promise<IAgent | null> {
   const agent = await deps.deleteAgent(search);
-  await trashAgentUploads(req, collectToolResourceFileIds(agent?.tool_resources), deps);
+  /** Its saved versions go with it, so what only they still list is its own unused file too. */
+  const listed = [agent, ...(agent?.versions ?? [])].flatMap((state) =>
+    collectToolResourceFileIds(state?.tool_resources),
+  );
+  await trashAgentUploads(req, [...new Set(listed)], deps);
   return agent;
 }
 

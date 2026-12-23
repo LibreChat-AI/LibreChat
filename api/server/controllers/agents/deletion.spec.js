@@ -55,15 +55,23 @@ describe('DELETE agent file cleanup', () => {
     return file_id;
   };
 
-  const deleteAgentListing = async (file_ids) => {
+  const listing = (file_ids) => ({ [EToolResources.file_search]: { file_ids } });
+
+  const deleteAgentListing = async (file_ids, earlier) => {
     const agent = await db.createAgent({
       id: `agent_${uuidv4()}`,
       name: 'Agent',
       provider: 'openai',
       model: 'gpt-4',
       author: owner,
-      tool_resources: { [EToolResources.file_search]: { file_ids } },
+      tool_resources: listing(file_ids),
     });
+    if (earlier) {
+      await mongoose.models.Agent.updateOne(
+        { id: agent.id },
+        { $push: { versions: { tool_resources: listing(earlier) } } },
+      );
+    }
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
     await deleteAgent({ params: { id: agent.id }, user: { id: owner.toString() } }, res);
     expect(res.json).toHaveBeenCalledWith({ message: 'Agent deleted' });
@@ -87,6 +95,14 @@ describe('DELETE agent file cleanup', () => {
     );
     expect(restored).toBe(true);
     expect(await isTrashed(file_id)).toBe(false);
+  });
+
+  it('moves a file that only an earlier version of the agent listed', async () => {
+    const file_id = await upload();
+
+    await deleteAgentListing([], [file_id]);
+
+    expect(await isTrashed(file_id)).toBe(true);
   });
 
   it('leaves a file someone else uploaded to the agent', async () => {
