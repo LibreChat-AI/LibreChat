@@ -284,6 +284,7 @@ export async function runRemoteChat(
   const artifactPromises: RemoteToolEndOptions['artifactPromises'] = [];
   let artifactWritesCovered = false;
   let failureAgents: readonly RemoteFailureAgent[] = [];
+  let hasVideo = false;
   let sdkFiles: RemoteSdkFileTurn | undefined;
   let runFileTurn: RemoteRunFileTurn | undefined;
   const waitForArtifacts = () =>
@@ -320,7 +321,7 @@ export async function runRemoteChat(
     },
     handleExecutionError: (error, signal) => {
       failure.log(error, signal);
-      return output.executionError(error, failure.describe(error, failureAgents));
+      return output.executionError(error, failure.describe(error, failureAgents, hasVideo));
     },
     balance: services.balance,
     execute: async (execution, scope) => {
@@ -448,16 +449,18 @@ export async function runRemoteChat(
 
       sdkFiles = services.openSdkFiles(agent);
       runFileTurn = services.openRunFiles(agent);
-      const { formattedMessages, initialSummary, indexTokenCountMap, applyContext } =
+      const { formattedMessages, initialSummary, indexTokenCountMap, applyContext, ...prompt } =
         await prepareRemoteChatPrompt(
           {
             messages: request.messages,
             onSkillPrimed: setup.turnUsage?.skill,
             primaryConfig,
             handoffAgents: handoffAgentConfigs.values(),
+            appConfig: { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
             logger,
           },
           {
+            assertModelBoundContent: helpers.assertModelBoundContent,
             convertMessages: helpers.convertMessages,
             files: services.files({
               signal: execution.signal,
@@ -475,6 +478,7 @@ export async function runRemoteChat(
             injectSkillPrimes: helpers.injectSkillPrimes,
           },
         );
+      hasVideo = prompt.hasVideo;
 
       const mcpManager = deps.getMCPManager();
       const configServers: OpenAIRunContextParams['configServers'] =

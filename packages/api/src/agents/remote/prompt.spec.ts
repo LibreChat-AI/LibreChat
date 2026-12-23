@@ -613,3 +613,111 @@ describe('PDF pages in one request', () => {
     await expect(responses([asks(first, second)])).rejects.toMatchObject(refusal);
   });
 });
+
+describe('YouTube links', () => {
+  const FIRST = 'https://youtu.be/dQw4w9WgXcQ';
+  const SECOND = 'https://youtu.be/jNQXAC9IVRw';
+  const video = (id: string) => ({
+    type: 'media',
+    fileUri: `https://www.youtube.com/watch?v=${id}`,
+  });
+  const gemini: RemotePromptAgent = {
+    id: 'agent_1',
+    provider: Providers.GOOGLE,
+    model: 'gemini-2.5-flash',
+    tools: [{ urlContext: {} }],
+  };
+  type Turn = { role: 'user' | 'assistant'; content: string };
+  const prompts = {
+    chat: (primaryConfig: RemotePromptAgent, messages: Turn[], check?: () => void) =>
+      prepareOpenAIRunPrompt(
+        { primaryConfig, messages, handoffAgents: [] },
+        { assertModelBoundContent: check },
+      ),
+    responses: (primaryConfig: RemotePromptAgent, messages: Turn[], check?: () => void) =>
+      prepareResponseRunPrompt(
+        {
+          primaryConfig,
+          handoffAgents: [],
+          modelBoundAgents: [primaryConfig],
+          previousMessages: messages.slice(0, -1),
+          submitted: messages.slice(-1),
+          inputMessages: messages.slice(-1),
+        },
+        { assertModelBoundContent: check },
+      ),
+  };
+  const turns: Turn[] = [
+    { role: 'user', content: `What is ${FIRST}` },
+    { role: 'assistant', content: 'A song.' },
+    { role: 'user', content: `And ${SECOND}` },
+  ];
+
+  describe.each(['chat', 'responses'] as const)('%s', (api) => {
+    it('gives Gemini the video of the newest message only', () => {
+      const { formattedMessages, hasVideo } = prompts[api](gemini, turns);
+      const [first, , last] = formattedMessages.map(({ content }) => content);
+      expect(JSON.stringify(first)).toContain(FIRST);
+      expect(JSON.stringify(first)).not.toContain('media');
+      expect(last).toEqual([
+        { type: 'text', text: 'And' },
+        expect.objectContaining(video('jNQXAC9IVRw')),
+      ]);
+      expect(hasVideo).toBe(true);
+    });
+
+    it.each([
+      ['an agent without url_context', { tools: [{ googleSearch: {} }] }],
+      ['another provider', { provider: Providers.OPENAI, model: 'gpt-4o' }],
+    ])('leaves the link as text for %s', (_case, change) => {
+      const { formattedMessages, hasVideo } = prompts[api]({ ...gemini, ...change }, turns);
+      expect(JSON.stringify(formattedMessages[2].content)).toContain(SECOND);
+      expect(JSON.stringify(formattedMessages)).not.toContain('media');
+      expect(hasVideo).toBe(false);
+    });
+
+    it('lets the content policy see the video', () => {
+      const check = jest.fn();
+      prompts[api](gemini, turns, check);
+      expect(check.mock.calls[0][0].submittedMessages).toEqual([
+        {
+          role: 'user',
+          content: expect.arrayContaining([expect.objectContaining(video('jNQXAC9IVRw'))]),
+        },
+      ]);
+    });
+  });
+
+  it('keeps the video when a tool of the caller has answered since', () => {
+    const call = {
+      id: 'call_1',
+      type: 'function' as const,
+      function: { name: 'look', arguments: '{}' },
+    };
+    const { formattedMessages } = prepareOpenAIRunPrompt({
+      primaryConfig: gemini,
+      handoffAgents: [],
+      messages: [
+        turns[2],
+        { role: 'assistant', content: null, tool_calls: [call] },
+        { role: 'tool', tool_call_id: 'call_1', content: 'Seen.' },
+      ],
+    });
+    expect(formattedMessages[0].content).toEqual(
+      expect.arrayContaining([expect.objectContaining(video('jNQXAC9IVRw'))]),
+    );
+  });
+
+  it('does not take a link from the text of a file', async () => {
+    const file = { type: 'file' as const, file: { filename: 'links.txt', file_data: 'x' } };
+    const { hasVideo } = prepareOpenAIRunPrompt(
+      {
+        primaryConfig: gemini,
+        handoffAgents: [],
+        messages: [{ role: 'user', content: [file] }],
+      },
+      { convertMessages: () => [{ role: 'user', content: [{ type: 'text', text: SECOND }] }] },
+    );
+    expect(hasVideo).toBe(false);
+  });
+});

@@ -299,6 +299,7 @@ describe('configured replay limits', () => {
         modelBoundFiles: [],
         initialSummary: undefined,
         indexTokenCountMap: undefined,
+        hasVideo: false,
       },
       {
         principal: owner,

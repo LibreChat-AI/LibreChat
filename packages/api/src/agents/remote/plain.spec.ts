@@ -364,6 +364,7 @@ function createServices(): RemoteAgentServices {
     canCreateSkill: async () => false,
     primeSkills: async () => ({}),
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    prewarmCode: () => undefined,
     resolveParameters: async () => undefined,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => null,
@@ -555,6 +556,29 @@ describe('a remote agent run without Express', () => {
         .map((frame) => stable(JSON.parse(frame.slice('data: '.length))));
     expect(events(http.text).length).toBeGreaterThan(2);
     expect(events(frames.join(''))).toEqual(events(http.text));
+  });
+
+  it.each([
+    ['kept', true],
+    ['not kept', false],
+  ])('starts the sandbox early for a conversation that is %s: %s', async (_case, store) => {
+    const prewarmCode = jest.fn();
+    const envelope: ResponsesRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'responses',
+      payload: { ...responses, store },
+    });
+
+    await createRemoteAgentExecutor(ports.deps).responses(envelope, {
+      services: { ...createServices(), prewarmCode },
+      output: responsesOutput().output,
+    });
+
+    const run = {
+      conversationId: 'conversation-plain',
+      agents: [expect.objectContaining({ id: responses.model })],
+    };
+    expect(prewarmCode.mock.calls).toEqual(store ? [[run]] : []);
   });
 
   it('answers Responses as the route does', async () => {

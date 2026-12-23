@@ -62,6 +62,15 @@ describe('createRemoteRunFailure', () => {
       );
     });
 
+    it.each([false, true])('names the video when Google refuses it (policy: %s)', (policy) => {
+      const { failure, fail } = setup({ protectionEnabled: policy });
+      const error = fail(refusal('[400 Bad Request] Request contains an invalid argument.'));
+      expect(failure.describe(error, [], true)).toMatch(/^Google could not use a YouTube video/);
+      expect(failure.describe(error, [])).not.toContain('YouTube');
+      const other = fail(refusal('Quota exceeded', 429));
+      expect(failure.describe(other, [], true)).not.toContain('YouTube');
+    });
+
     it('reads the status the AWS SDK keeps in its metadata', () => {
       const { failure, fail } = setup();
       const error = Object.assign(new Error('Too many stop sequences'), {

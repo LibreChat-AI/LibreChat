@@ -1,6 +1,5 @@
 import { Providers } from '@librechat/agents';
 import { ContentTypes } from 'librechat-data-provider';
-import type { MessageContentComplex } from '@librechat/agents';
 
 /**
  * Native YouTube -> Gemini video-understanding support for the Google `url_context` param.
@@ -20,7 +19,7 @@ export const DEFAULT_MAX_YOUTUBE_PARTS = 5;
 const YOUTUBE_WATCH_PREFIX = 'https://www.youtube.com/watch?v=';
 
 /** A Gemini video-understanding content block (becomes a `fileData` part downstream). */
-export interface YouTubeVideoPart {
+export type YouTubeVideoPart = {
   type: 'media';
   /**
    * Always present as a key so the agents `messageContentMedia` `'mimeType' in content` guard
@@ -29,7 +28,7 @@ export interface YouTubeVideoPart {
    */
   mimeType?: string;
   fileUri: string;
-}
+};
 
 const GEMINI_VERSION_REGEX = /gemini-(\d+)(?:\.(\d+))?/i;
 
@@ -216,46 +215,46 @@ export function hasUrlContextTool(tools: unknown): boolean {
   return tools.some((tool) => tool != null && typeof tool === 'object' && 'urlContext' in tool);
 }
 
+function isYouTubeVideoPart(part: unknown): part is YouTubeVideoPart {
+  if (part == null || typeof part !== 'object' || !('fileUri' in part)) {
+    return false;
+  }
+  return typeof part.fileUri === 'string' && part.fileUri.startsWith(YOUTUBE_WATCH_PREFIX);
+}
+
+/** The video parts that `appendYouTubeVideoParts` put into a message. */
+export function getYouTubeVideoParts(content: string | unknown[]): YouTubeVideoPart[] {
+  return Array.isArray(content) ? content.filter(isYouTubeVideoPart) : [];
+}
+
 /**
  * True when a formatted message carries a YouTube video part produced by
  * `appendYouTubeVideoParts`. Read after injection so a provider rejection can be attributed to the
  * video rather than reported as a generic failure — Google returns the same opaque
  * `INVALID_ARGUMENT` for an over-length or otherwise unreadable video as for unrelated bad input.
  */
-export function hasYouTubeVideoParts(content: string | MessageContentComplex[]): boolean {
-  if (!Array.isArray(content)) {
-    return false;
-  }
-  return content.some((part) => {
-    if (part == null || typeof part !== 'object') {
-      return false;
-    }
-    const { fileUri } = part as { fileUri?: unknown };
-    return typeof fileUri === 'string' && fileUri.startsWith(YOUTUBE_WATCH_PREFIX);
-  });
+export function hasYouTubeVideoParts(content: string | unknown[]): boolean {
+  return getYouTubeVideoParts(content).length > 0;
 }
 
-function toBaseParts(content: string | MessageContentComplex[]): MessageContentComplex[] {
+function toBaseParts(content: string | unknown[]): unknown[] {
   if (Array.isArray(content)) {
     return content;
   }
   if (typeof content === 'string' && content.length > 0) {
-    return [{ type: ContentTypes.TEXT, text: content } as MessageContentComplex];
+    return [{ type: ContentTypes.TEXT, text: content }];
   }
   return [];
 }
 
-function stripYouTubeFromTextParts(
-  parts: MessageContentComplex[],
-  injectedIds: Set<string>,
-): MessageContentComplex[] {
-  const result: MessageContentComplex[] = [];
+function stripYouTubeFromTextParts(parts: unknown[], injectedIds: Set<string>): unknown[] {
+  const result: unknown[] = [];
   for (const part of parts) {
     const record = part as Record<string, unknown>;
     if (record != null && record.type === ContentTypes.TEXT && typeof record.text === 'string') {
       const stripped = stripYouTubeUrls(record.text, injectedIds);
       if (stripped.length > 0) {
-        result.push({ ...record, text: stripped } as MessageContentComplex);
+        result.push({ ...record, text: stripped });
       }
       continue;
     }
@@ -264,7 +263,7 @@ function stripYouTubeFromTextParts(
   return result;
 }
 
-function collectFileUris(parts: MessageContentComplex[]): Set<string> {
+function collectFileUris(parts: unknown[]): Set<string> {
   const uris = new Set<string>();
   for (const part of parts) {
     if (part == null || typeof part !== 'object') {
@@ -293,10 +292,10 @@ function collectFileUris(parts: MessageContentComplex[]): Set<string> {
 export function appendYouTubeVideoParts(params: {
   enabled: boolean;
   text?: string | null;
-  content: string | MessageContentComplex[];
+  content: string | unknown[];
   max?: number;
   mimeType?: string;
-}): string | MessageContentComplex[] {
+}): string | unknown[] {
   const { enabled, text, content, max, mimeType } = params;
   if (!enabled) {
     return content;
@@ -311,7 +310,7 @@ export function appendYouTubeVideoParts(params: {
   const existing = collectFileUris(baseParts);
   const newParts = urls
     .filter((url) => !existing.has(url))
-    .map((fileUri) => ({ type: 'media', mimeType, fileUri }) as MessageContentComplex);
+    .map((fileUri) => ({ type: 'media', mimeType, fileUri }));
 
   if (newParts.length === 0) {
     return content;
@@ -322,4 +321,40 @@ export function appendYouTubeVideoParts(params: {
     urls.map((url) => new URL(url).searchParams.get('v')).filter((id): id is string => id != null),
   );
   return [...stripYouTubeFromTextParts(baseParts, injectedIds), ...newParts];
+}
+
+/** What decides whether an agent's model watches the YouTube videos that a message links to. */
+export interface YouTubeAgent {
+  provider?: string | null;
+  model?: string | null;
+  model_parameters?: { model?: string | null } | null;
+  tools?: unknown;
+}
+
+/**
+ * The content of the newest user message with the videos it links to, for an agent that runs on
+ * Gemini with `url_context` on. `undefined` when there is nothing to add. `text` is what the
+ * person wrote, since `content` may also hold the text of attached files.
+ */
+export function addYouTubeVideos({
+  agent,
+  text,
+  content,
+}: {
+  agent?: YouTubeAgent | null;
+  text?: string | null;
+  content: string | unknown[];
+}): unknown[] | undefined {
+  const provider = agent?.provider;
+  if (
+    (provider !== Providers.GOOGLE && provider !== Providers.VERTEXAI) ||
+    !hasUrlContextTool(agent?.tools)
+  ) {
+    return undefined;
+  }
+  /** The run uses the model in `model_parameters` before the one saved on the agent. */
+  const model = agent?.model_parameters?.model ?? agent?.model ?? undefined;
+  const { max, mimeType } = resolveYouTubeInjectionConfig({ provider, model });
+  const result = appendYouTubeVideoParts({ enabled: true, text, content, max, mimeType });
+  return Array.isArray(result) && hasYouTubeVideoParts(result) ? result : undefined;
 }
