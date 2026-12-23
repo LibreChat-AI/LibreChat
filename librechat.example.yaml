@@ -2318,6 +2318,19 @@ endpoints:
 #       text: "AI-generated" # Visible pill text (1-64 chars, default: "AI-generated")
 #       position: "bottom-right" # top-left | top-right | bottom-left | bottom-right (default: "bottom-right")
 #       includeMcp: false # Also label MCP tool image outputs when true (default: false; built-in image tools only)
+#     # Sign generated images with C2PA Content Credentials as the last step before saving. Off by default.
+#     # Needs a key and certificate: set IMAGE_SIGNING_KEY_PATH and IMAGE_SIGNING_CERT_PATH in .env.
+#     # Public viewers show the signer as unknown unless the certificate comes from an authority on the
+#     # C2PA trust list. An image that cannot be signed is saved unsigned with a warning in the log.
+#     # Has no effect with keepOriginal: true, which stores the bytes untouched.
+#     contentCredentials:
+#       enabled: false
+#       includeMcp: false # Also sign MCP tool image outputs; they are never stated to be made by AI
+#       # RFC 3161 time stamp server, asked once per image with a hash only. Without a time stamp, images
+#       # show as invalid once the certificate expires. Read from this file at startup; overrides are ignored.
+#       timestampUrl: "https://timestamp.example.com"
+#       timeoutMs: 10000 # Longest wait per image, queue included, before it is saved unsigned (1000-60000)
+#       maxSizeMB: 50 # Largest original whose own Content Credentials are carried along (1-100)
 #   # Client-side image resizing to prevent upload errors
 #   # Users can toggle this in Settings > Chat. Setting `enabled` here overrides
 #   # that choice for everyone and locks the toggle; omit it to leave users in control.
