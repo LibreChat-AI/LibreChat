@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { Suspense, useCallback, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { parseDraft } from '@librechat/chat/react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
@@ -17,7 +17,9 @@ import {
 } from '~/data-provider/Exhibits';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import { lazyWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
+import { createDesk } from './live/desk';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
@@ -33,6 +35,8 @@ import Sharing from './Sharing';
 import Drawing from './Drawing';
 import Viewer from './Viewer';
 import Code from './Code';
+
+const Live = lazyWithRecovery(() => import('./live/Live'));
 
 function addressOf(data: TArtifactAddress | undefined, error: unknown): ArtifactAddress {
   if (error) {
@@ -140,6 +144,15 @@ export default function Panel({
   }, [isPruned, findNewest, onShow, refetch]);
 
   const { findings, take } = useFindings(artifactId, data?.version);
+  /** Only a version with calls has these, and only for it the rest is loaded. */
+  const live = data?.version.live;
+  const number = data?.version.number;
+  const desk = useMemo(
+    () => (live && number !== undefined ? createDesk() : undefined),
+    [live, number],
+  );
+  const [round, setRound] = useState(0);
+  const reload = useCallback(() => setRound((count) => count + 1), []);
   const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
   const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
@@ -182,8 +195,28 @@ export default function Panel({
         absent={absent}
         onRenew={load}
         onFindings={take}
+        onCall={desk?.take}
+        round={round}
         footer={
-          address.status === 'ready' && findings && <Problems findings={findings} onFix={ask} />
+          address.status === 'ready' && (
+            <>
+              {findings && <Problems findings={findings} onFix={ask} />}
+              {data && live && desk && (
+                <Suspense fallback={null}>
+                  <Live
+                    key={`${artifactId}:${data.version.number}`}
+                    desk={desk}
+                    live={live}
+                    artifactId={artifactId}
+                    version={data.version.number}
+                    title={known?.title ?? title}
+                    origin={new URL(data.url).origin}
+                    onReload={reload}
+                  />
+                </Suspense>
+              )}
+            </>
+          )
         }
         cover={draft && <Drawing draft={draft} title={title} />}
         code={

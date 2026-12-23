@@ -1,0 +1,383 @@
+import { AxiosError, AxiosHeaders } from 'axios';
+import { QueryClient } from '@tanstack/react-query';
+import { dataService } from 'librechat-data-provider';
+import type {
+  TArtifactError,
+  TLiveAnswer,
+  TLiveCall,
+  TLiveQuestion,
+} from 'librechat-data-provider';
+import type { LiveSession, SessionDeps } from '../session';
+import type { BrowserAnswer } from '../browser';
+import { createMemory, resultKey } from '../memory';
+import { createSession } from '../session';
+
+/** What is used of a response. jsdom has none of its own. */
+interface Answer extends Pick<Response, 'ok' | 'status'> {
+  body: { getReader: () => object; cancel: () => Promise<void> };
+}
+const mockRun = jest.fn<Promise<Answer>, Parameters<typeof dataService.runArtifactCalls>>();
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  const replaced = {
+    runArtifactCalls: (...call: Parameters<typeof mockRun>) => mockRun(...call),
+    getArtifactQuestion: jest.fn(),
+    answerArtifactQuestion: jest.fn(),
+    withdrawArtifactConsent: jest.fn(),
+  };
+  return { ...actual, dataService: { ...actual.dataService, ...replaced } };
+});
+let mockBrowser: BrowserAnswer;
+jest.mock('../browser', () => ({ checkBrowser: async () => mockBrowser }));
+
+const getQuestion = jest.mocked(dataService.getArtifactQuestion);
+const answerQuestion = jest.mocked(dataService.answerArtifactQuestion);
+const withdraw = jest.mocked(dataService.withdrawArtifactConsent);
+
+const declared = (server: string, refresh?: number): TLiveCall => ({
+  server,
+  tool: 'read',
+  arguments: {},
+  params: {},
+  ...(refresh && { refresh }),
+});
+const calls = { sales: declared('warehouse', 90), crm: declared('crm') };
+
+/** What the server knows: who asks, and how each call ends. */
+let user: string;
+let answers: Record<string, TLiveAnswer>;
+let requests: string[][];
+let httpStatus: number;
+let gate: Promise<unknown>;
+const ok = (total: number): TLiveAnswer => ({
+  ok: true,
+  result: { content: [], structuredContent: { total } },
+});
+const no = (code: Extract<TLiveAnswer, { ok: false }>['code']): TLiveAnswer => ({
+  ok: false,
+  code,
+});
+
+const question = (change: Partial<TLiveQuestion> = {}): TLiveQuestion => ({
+  maker: { id: 'alex' },
+  publisher: { id: 'alex' },
+  publishedAt: '2026-12-01T09:00:00.000Z',
+  offers: ['sales', 'crm'].map((name) => ({
+    name,
+    tool: 'read',
+    params: {},
+    arguments: {},
+    server: name,
+    kind: 'reads' as const,
+    owner: 'deployment' as const,
+    isShared: false,
+    isAllowed: false,
+  })),
+  missing: [],
+  isAnswered: false,
+  stamp: 'one',
+  ...change,
+});
+const allowing = (names: string[]): TLiveQuestion => {
+  const { offers } = question();
+  return question({
+    isAnswered: true,
+    stamp: 'two',
+    offers: offers.map((offer) => ({ ...offer, isAllowed: names.includes(offer.name) })),
+  });
+};
+
+const open = new AbortController().signal;
+const ask = async (session: LiveSession, name: string, params = {}, signal = open) =>
+  (await session.answer({ name, params, isFresh: false }, signal)).answer;
+
+let client: QueryClient;
+const reload = jest.fn();
+const start = (change: Partial<SessionDeps> = {}) =>
+  createSession({
+    calls,
+    reload,
+    origin: 'https://artifacts.example.com',
+    memory: createMemory(client),
+    settings: { cacheSeconds: 60, minRefreshSeconds: 60 },
+    page: { userId: 'ana', artifactId: 'one', version: 1 },
+    ...change,
+  });
+const until = async (isTrue: () => boolean) => {
+  for (let i = 0; i < 100 && !isTrue(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(isTrue()).toBe(true);
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  client = new QueryClient();
+  mockBrowser = 'able';
+  user = 'ana';
+  httpStatus = 200;
+  requests = [];
+  gate = Promise.resolve();
+  answers = { sales: ok(1), crm: ok(2) };
+  mockRun.mockImplementation(async (_id, _number, payload, signal) => {
+    const names = payload.calls.map(({ name }) => name);
+    requests.push(names);
+    await gate;
+    signal.throwIfAborted();
+    const lines = [
+      { user },
+      ...names.map((name, index) => ({ index, ...(answers[name] ?? no('not_allowed')) })).reverse(),
+    ];
+    const text = lines.map((line) => `${JSON.stringify(line)}\n`).join('');
+    const bytes = new TextEncoder().encode(text);
+    /** In two parts, cut where no line ends. */
+    const parts = [bytes.slice(0, 25), bytes.slice(25)];
+    const read = async () => ({ done: parts.length === 0, value: parts.shift() });
+    const body = { getReader: () => ({ read, cancel: async () => {} }), cancel: async () => {} };
+    return { ok: httpStatus === 200, status: httpStatus, body };
+  });
+});
+afterEach(() => client.clear());
+
+describe('calls of a page', () => {
+  it('go out together, once for each, and are used again', async () => {
+    const session = start();
+    const all = [ask(session, 'sales'), ask(session, 'crm'), ask(session, 'sales')];
+    expect(await Promise.all(all)).toEqual([ok(1), ok(2), ok(1)]);
+    answers.sales = ok(9);
+    expect(await ask(session, 'sales')).toEqual(ok(1));
+    expect(await ask(session, 'sales', { region: 'EU' })).toEqual(ok(9));
+    expect(requests).toEqual([['sales', 'crm'], ['sales']]);
+    expect(getQuestion).not.toHaveBeenCalled();
+    expect(session.read().problems.size).toBe(0);
+    expect(session.read().readAt).toEqual(expect.any(Number));
+  });
+
+  it('are not used again for another person, version or without memory', async () => {
+    await ask(start(), 'sales');
+    await ask(start({ page: { userId: 'ana', artifactId: 'one', version: 2 } }), 'sales');
+    await ask(start({ settings: { cacheSeconds: 0, minRefreshSeconds: 60 } }), 'crm');
+    await ask(start({ settings: { cacheSeconds: 0, minRefreshSeconds: 60 } }), 'crm');
+    user = 'ben';
+    await ask(start({ page: { userId: 'ben', artifactId: 'one', version: 1 } }), 'sales');
+    expect(requests).toEqual([['sales'], ['sales'], ['crm'], ['crm'], ['sales']]);
+  });
+
+  it('are told when to ask again, not more often than allowed, and not after a final answer', async () => {
+    const session = start({
+      calls: { sales: declared('warehouse', 90), often: declared('warehouse', 5) },
+    });
+    const refreshOf = async (name: string) =>
+      (await session.answer({ name, params: {}, isFresh: false }, open)).refresh;
+    answers.often = no('busy');
+    expect(await refreshOf('sales')).toBe(90);
+    expect(await refreshOf('often')).toBe(60);
+    answers.often = no('not_allowed');
+    expect(await refreshOf('often')).toBeUndefined();
+  });
+
+  it('end when nobody waits for any of them', async () => {
+    gate = new Promise(() => {});
+    const session = start();
+    const [first, second] = [new AbortController(), new AbortController()];
+    const waiting = [
+      ask(session, 'sales', {}, first.signal),
+      ask(session, 'crm', {}, second.signal),
+    ].map((call) => call.catch(() => 'left'));
+    await until(() => requests.length === 1);
+    const signal = mockRun.mock.calls[0][3];
+    first.abort();
+    expect(signal.aborted).toBe(false);
+    second.abort();
+    expect(signal.aborted).toBe(true);
+    expect(await Promise.all(waiting)).toEqual(['left', 'left']);
+  });
+
+  it('bring nothing where the browser cannot keep them, or live data is off', async () => {
+    mockBrowser = 'other';
+    expect(await ask(start(), 'sales')).toEqual(no('off'));
+    mockBrowser = 'unproven';
+    expect(await ask(start(), 'sales')).toEqual(no('off'));
+    mockBrowser = 'able';
+    const session = start({ settings: undefined });
+    expect(await ask(session, 'sales')).toEqual(no('off'));
+    expect(session.read().end).toBe('off');
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('stop and forget when another person has signed in', async () => {
+    const session = start();
+    await ask(session, 'crm');
+    user = 'ben';
+    expect(await ask(session, 'sales')).toEqual(no('off'));
+    expect(session.read().end).toBe('foreign');
+    expect(await ask(session, 'crm')).toEqual(no('off'));
+    expect(createMemory(client).forget()).toBe(0);
+  });
+
+  it('stop when live data is switched off, and wait when there are too many', async () => {
+    httpStatus = 429;
+    const session = start();
+    expect(await ask(session, 'sales')).toEqual(no('busy'));
+    expect(session.read().problems.get('sales')).toBe('busy');
+    httpStatus = 403;
+    expect(await ask(session, 'sales')).toEqual(no('off'));
+    expect(session.read().end).toBe('off');
+  });
+});
+
+describe('consent', () => {
+  const declined = () => {
+    answers = { sales: no('declined'), crm: no('declined') };
+    getQuestion.mockResolvedValue(question());
+  };
+
+  it('is asked once for all calls, which wait for it', async () => {
+    declined();
+    const session = start();
+    const waiting = [ask(session, 'sales'), ask(session, 'crm')];
+    await until(() => session.read().dialog === 'page');
+    answers.sales = ok(1);
+    answerQuestion.mockResolvedValue(allowing(['sales']));
+    expect(await session.allow(['sales'])).toBe('saved');
+    expect(await Promise.all(waiting)).toEqual([ok(1), no('declined')]);
+    expect(answerQuestion).toHaveBeenCalledWith('one', 1, { stamp: 'one', allow: ['sales'] });
+    expect(getQuestion).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual([['sales', 'crm'], ['sales']]);
+    expect(session.read().dialog).toBeUndefined();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('is not asked again after "Not now", also not by a page that keeps calling', async () => {
+    declined();
+    const session = start();
+    const waiting = ask(session, 'sales');
+    await until(() => session.read().dialog === 'page');
+    session.dismiss();
+    expect(await waiting).toEqual(no('declined'));
+    expect(await ask(session, 'sales', { region: 'EU' })).toEqual(no('declined'));
+    expect(await ask(session, 'crm')).toEqual(no('declined'));
+    session.refresh();
+    expect(await ask(session, 'crm')).toEqual(no('declined'));
+    expect(requests).toHaveLength(1);
+    expect(session.read().dialog).toBeUndefined();
+  });
+
+  it('shows no dialog when there is nothing to allow', async () => {
+    declined();
+    const missing = [{ name: 'crm', server: 'crm', code: 'not_allowed' as const }];
+    getQuestion.mockResolvedValue(question({ offers: [], missing, isAnswered: true }));
+    const session = start();
+    const before = Date.now();
+    expect(await ask(session, 'crm')).toEqual(no('declined'));
+    expect(Date.now() - before).toBeGreaterThan(900);
+    expect(session.read().dialog).toBeUndefined();
+    expect(session.read().question?.missing).toEqual(missing);
+  });
+
+  it('shows what has changed since it was asked', async () => {
+    declined();
+    const session = start();
+    void ask(session, 'sales');
+    await until(() => session.read().dialog === 'page');
+    const config = { headers: new AxiosHeaders() };
+    const next = question({ stamp: 'later' });
+    const data: TArtifactError = { error: { code: 'live_changed', question: next } };
+    answerQuestion.mockRejectedValueOnce(
+      new AxiosError('changed', undefined, config, undefined, {
+        data,
+        config,
+        status: 409,
+        headers: {},
+        statusText: '',
+      }),
+    );
+    expect(await session.allow(['sales'])).toBe('changed');
+    expect(session.read()).toMatchObject({ dialog: 'page', question: { stamp: 'later' } });
+    session.dismiss();
+  });
+
+  it('can be taken back, which empties the memory and does not ask at once', async () => {
+    const session = start();
+    await ask(session, 'sales');
+    withdraw.mockResolvedValue({ withdrawn: true });
+    session.review();
+    expect(session.read().dialog).toBe('person');
+    expect(await session.withdraw()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(createMemory(client).forget()).toBe(0);
+    declined();
+    expect(await ask(session, 'sales')).toEqual(no('declined'));
+    expect(session.read().dialog).toBeUndefined();
+    expect(getQuestion).not.toHaveBeenCalled();
+  });
+
+  it('stays when taking it back has failed', async () => {
+    const session = start();
+    withdraw.mockRejectedValue(new Error('down'));
+    expect(await session.withdraw()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('refresh', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('reads again what is older than a moment, and else says so', async () => {
+    const session = start();
+    await ask(session, 'sales');
+    expect(session.refresh()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+    const now = Date.now();
+    jest.spyOn(Date, 'now').mockReturnValue(now + 11_000);
+    expect(session.refresh()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+    await ask(session, 'sales');
+    expect(requests).toHaveLength(2);
+  });
+
+  it('gives a page that asks for it a new result, but not at every moment', async () => {
+    const session = start();
+    const fresh = () => session.answer({ name: 'sales', params: {}, isFresh: true }, open);
+    await fresh();
+    await fresh();
+    expect(requests).toHaveLength(1);
+    const now = Date.now();
+    jest.spyOn(Date, 'now').mockReturnValue(now + 11_000);
+    await fresh();
+    expect(requests).toHaveLength(2);
+  });
+
+  it('is there at once after something has failed', async () => {
+    answers.sales = no('failed');
+    const session = start();
+    await ask(session, 'sales');
+    expect(session.refresh()).toBe(true);
+    expect(session.read().problems.size).toBe(0);
+  });
+});
+
+describe('memory', () => {
+  it('has room for so much, and lets go what was not used for longest', () => {
+    const memory = createMemory(client);
+    const key = (name: string) =>
+      resultKey({ userId: 'ana', artifactId: 'one', version: 1 }, name, {});
+    const result = { content: [] };
+    const now = jest.spyOn(Date, 'now');
+    const at = (ms: number) => now.mockReturnValue(1_000_000 + ms);
+    at(0);
+    memory.keep(key('a'), result, 4_000_000);
+    at(1);
+    memory.keep(key('b'), result, 4_000_000);
+    at(2);
+    memory.read(key('a'), 60_000);
+    at(3);
+    memory.keep(key('c'), result, 4_000_000);
+    expect(['a', 'b', 'c'].map((name) => memory.read(key(name), 60_000) !== undefined)).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    now.mockRestore();
+  });
+});

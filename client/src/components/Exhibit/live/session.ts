@@ -1,0 +1,343 @@
+import { dataService } from 'librechat-data-provider';
+import type { TArtifactLive, TLiveCode, TLiveQuestion } from 'librechat-data-provider';
+import type { AnswerCall, PageReply } from './desk';
+import type { BrowserAnswer } from './browser';
+import type { Memory } from './memory';
+import { artifactError } from '~/data-provider/Exhibits/errors';
+import { createCaller, FRESH_MS } from './caller';
+import { checkBrowser } from './browser';
+
+/** Repeating these brings nothing until the person or the page has changed something. */
+const FINAL = new Set<TLiveCode>([
+  'off',
+  'declined',
+  'not_allowed',
+  'invalid_params',
+  'needs_connection',
+  'too_large',
+]);
+/** So that a page cannot tell quickly that a person has none of the servers. */
+const NOTHING_TO_ASK_MS = 1_000;
+
+export interface LiveState {
+  browser: 'checking' | BrowserAnswer;
+  /** `foreign`: another person has signed in meanwhile, in another tab. */
+  end?: 'off' | 'foreign';
+  /** The calls that had no result the last time, by name. */
+  problems: ReadonlyMap<string, TLiveCode>;
+  /** When the newest result on the page was read. */
+  readAt?: number;
+  /** What there is to allow, once somebody had to know. */
+  question?: TLiveQuestion;
+  /** `page`: calls are waiting for the answer. `person`: they want to see what they have allowed. */
+  dialog?: 'page' | 'person';
+}
+
+export interface SessionDeps {
+  page: { userId: string; artifactId: string; version: number };
+  /** The origin that artifacts are served from. */
+  origin: string;
+  calls: TArtifactLive['calls'];
+  /** Left out where live data is switched off. */
+  settings?: { cacheSeconds: number; minRefreshSeconds: number };
+  memory: Memory;
+  /** Loads the page again. */
+  reload: () => void;
+}
+
+export interface LiveSession {
+  answer: AnswerCall;
+  subscribe: (listener: () => void) => () => void;
+  read: () => LiveState;
+  /** Loads the page with new data. `false`: everything on it was read a moment ago. */
+  refresh: () => boolean;
+  /** After something has changed outside, such as a new connection: begins from the start. */
+  restart: () => void;
+  checkAgain: () => Promise<void>;
+  /** Opens the dialog for the person, whatever the page does. */
+  review: () => void;
+  /** Reads again what there is to allow. */
+  ask: () => Promise<'asked' | 'off' | 'failed'>;
+  /** `changed`: something is different now, and the new question has to be looked at first. */
+  allow: (names: string[]) => Promise<'saved' | 'changed' | 'failed'>;
+  /** Closes the dialog. Calls that waited for it are refused. */
+  dismiss: () => void;
+  withdraw: () => Promise<boolean>;
+}
+
+/** The result, or the end of the signal, whichever is first. */
+function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const leave = () => reject(signal.reason);
+    if (signal.aborted) {
+      leave();
+      return;
+    }
+    signal.addEventListener('abort', leave, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+  });
+}
+
+const refuse = (code: TLiveCode): PageReply => ({ answer: { ok: false, code } });
+
+/**
+ * One display of a live artifact: answers what its page asks for, and knows what the person has to
+ * be told or asked. The page learns a code and nothing else.
+ */
+export function createSession({
+  page,
+  origin,
+  calls,
+  settings,
+  memory,
+  reload,
+}: SessionDeps): LiveSession {
+  const { artifactId, version } = page;
+  const listeners = new Set<() => void>();
+  let state: LiveState = {
+    browser: 'checking',
+    problems: new Map(),
+    ...(!settings && { end: 'off' }),
+  };
+  const set = (change: Partial<LiveState>) => {
+    state = { ...state, ...change };
+    listeners.forEach((listener) => listener());
+  };
+
+  const lookAtBrowser = async (again?: boolean): Promise<BrowserAnswer> => {
+    const browser = await checkBrowser(origin, again);
+    set({ browser });
+    return browser;
+  };
+  const browser = settings && lookAtBrowser();
+
+  /** Names that are refused without asking the server again. */
+  const refused = new Set<string>();
+  /** One dialog for each display: a page cannot open it again and again. */
+  let hasAsked = false;
+  /** Counts what the person has allowed. A call from before that was decided by the old consent. */
+  let round = 0;
+  let asking: Promise<void> | undefined;
+  let closed: (() => void) | undefined;
+
+  const refreshOf = (name: string): number | undefined => {
+    const refresh = Object.hasOwn(calls, name) ? calls[name].refresh : undefined;
+    return refresh && Math.max(refresh, settings?.minRefreshSeconds ?? 0);
+  };
+
+  const caller = createCaller({
+    page,
+    memory,
+    maxAgeOf: (name) =>
+      1_000 * Math.min(settings?.cacheSeconds ?? 0, refreshOf(name) ?? Number.MAX_SAFE_INTEGER),
+    onEnd: (end) => {
+      if (end.ok || end.code !== 'off') {
+        return;
+      }
+      const isForeign = 'isForeign' in end;
+      memory.forget(isForeign ? undefined : artifactId);
+      set({ end: isForeign ? 'foreign' : 'off' });
+    },
+  });
+
+  const note = (name: string, code?: TLiveCode, readAt = 0) => {
+    if (!Object.hasOwn(calls, name)) {
+      return;
+    }
+    const problems = new Map(state.problems);
+    if (code) {
+      problems.set(name, code);
+    } else {
+      problems.delete(name);
+    }
+    set({ problems, readAt: Math.max(readAt, state.readAt ?? 0) || undefined });
+  };
+
+  const load = async (): Promise<TLiveQuestion> => {
+    const question = await dataService.getArtifactQuestion(artifactId, version);
+    set({ question });
+    return question;
+  };
+
+  const refuseAll = () => Object.keys(calls).forEach((name) => refused.add(name));
+
+  /** What was not allowed, or could not be, is not asked for again. */
+  const learn = ({ offers, missing }: TLiveQuestion) => {
+    refused.clear();
+    offers.filter(({ isAllowed }) => !isAllowed).forEach(({ name }) => refused.add(name));
+    missing.forEach(({ name }) => refused.add(name));
+  };
+
+  /** Asks the person once, and resolves when they have answered or there is nothing to ask. */
+  const askOnce = async (): Promise<void> => {
+    const question = await load();
+    hasAsked = true;
+    if (question.isAnswered) {
+      learn(question);
+      await new Promise((resolve) =>
+        setTimeout(resolve, question.offers.length === 0 ? NOTHING_TO_ASK_MS : 0),
+      );
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      closed = resolve;
+      set({ dialog: 'page' });
+    });
+  };
+
+  const close = () => {
+    set({ dialog: undefined });
+    closed?.();
+    closed = undefined;
+  };
+
+  const restart = () => {
+    hasAsked = false;
+    refused.clear();
+    set({ problems: new Map(), question: undefined, end: settings ? undefined : 'off' });
+    reload();
+  };
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    read: () => state,
+
+    async answer(call, signal) {
+      if (!browser || (await orAborted(browser, signal)) !== 'able') {
+        return refuse('off');
+      }
+      const { name } = call;
+      for (;;) {
+        if (asking) {
+          await orAborted(asking, signal);
+        }
+        if (state.end) {
+          return refuse('off');
+        }
+        if (refused.has(name)) {
+          note(name, 'declined');
+          return refuse('declined');
+        }
+        const before = round;
+        const { answer, at } = await caller.call(call, signal);
+        const code = answer.ok ? undefined : answer.code;
+        if (code === 'declined' && round !== before) {
+          continue;
+        }
+        if (code === 'declined' && (!hasAsked || asking)) {
+          asking ??= askOnce().finally(() => {
+            asking = undefined;
+          });
+          try {
+            await orAborted(asking, signal);
+          } catch {
+            signal.throwIfAborted();
+            note(name, 'failed');
+            return refuse('failed');
+          }
+          continue;
+        }
+        if (code === 'declined') {
+          refused.add(name);
+        }
+        note(name, code, at);
+        const refresh = code && FINAL.has(code) ? undefined : refreshOf(name);
+        return { answer, ...(refresh && { refresh }) };
+      }
+    },
+
+    refresh() {
+      const { problems, readAt } = state;
+      const gone = memory.forget(artifactId, FRESH_MS);
+      const isRecent = readAt !== undefined && Date.now() - readAt < FRESH_MS;
+      if (gone === 0 && isRecent && problems.size === 0) {
+        return false;
+      }
+      set({ problems: new Map(), ...(state.end === 'off' && settings && { end: undefined }) });
+      reload();
+      return true;
+    },
+
+    restart,
+
+    async checkAgain() {
+      set({ browser: 'checking' });
+      if ((await lookAtBrowser(true)) === 'able') {
+        restart();
+      }
+    },
+
+    review() {
+      if (!state.dialog) {
+        set({ dialog: 'person', question: undefined });
+      }
+    },
+
+    async ask() {
+      try {
+        await load();
+        return 'asked';
+      } catch (error) {
+        return artifactError(error)?.code === 'live_disabled' ? 'off' : 'failed';
+      }
+    },
+
+    async allow(names) {
+      const { question, dialog } = state;
+      if (!question) {
+        return 'failed';
+      }
+      try {
+        const saved = await dataService.answerArtifactQuestion(artifactId, version, {
+          stamp: question.stamp,
+          allow: names,
+        });
+        hasAsked = true;
+        round++;
+        learn(saved);
+        set({ question: saved });
+        close();
+        if (dialog === 'person') {
+          /** What was allowed before may be shown on the page. */
+          memory.forget(artifactId);
+          set({ problems: new Map() });
+          reload();
+        }
+        return 'saved';
+      } catch (error) {
+        const { code, question: next } = artifactError(error) ?? {};
+        if (code !== 'live_changed' || !next) {
+          return 'failed';
+        }
+        set({ question: next });
+        return 'changed';
+      }
+    },
+
+    dismiss() {
+      if (state.dialog === 'page') {
+        refuseAll();
+      }
+      close();
+    },
+
+    async withdraw() {
+      try {
+        await dataService.withdrawArtifactConsent(artifactId);
+      } catch {
+        return false;
+      }
+      memory.forget(artifactId);
+      /** They have just said no, so the page that loads again must not ask at once. */
+      hasAsked = true;
+      refuseAll();
+      close();
+      set({ problems: new Map(), question: undefined });
+      reload();
+      return true;
+    },
+  };
+}

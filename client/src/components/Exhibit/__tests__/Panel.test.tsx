@@ -44,11 +44,17 @@ jest.mock('librechat-data-provider', () => {
 /** The address is loaded by a frame, which `Viewer.test.tsx` covers. */
 jest.mock('../Frame', () => ({
   __esModule: true,
-  default: ({ url, onFindings }: FrameProps) => {
+  default: ({ url, onFindings, onCall }: FrameProps) => {
     mockTell = (findings) => onFindings(findings, 'display');
-    return <div data-testid="frame">{url}</div>;
+    return (
+      <div data-testid="frame" data-live={onCall !== undefined}>
+        {url}
+      </div>
+    );
   },
 }));
+/** What answers the calls of a live page, which `Live.test.tsx` covers. */
+jest.mock('../live/Live', () => ({ __esModule: true, default: () => <p>{'Live bar'}</p> }));
 jest.mock('~/components/Sharing', () => ({
   GenericGrantAccessDialog: ({ resourceDbId }: { resourceDbId: string }) => (
     <button type="button">{`Share ${resourceDbId}`}</button>
@@ -174,6 +180,29 @@ it('shows the title it was given, then the artifact with its own title', async (
   expect(screen.getByRole('heading')).toHaveTextContent('Garden report');
   expect(button('Show the newest version')).toBeNull();
   expect(list).not.toHaveBeenCalled();
+});
+
+it('has the live bar only for a version with calls', async () => {
+  view.mockImplementation(async (_id, number) => ({
+    artifact: artifact(),
+    version: {
+      ...version(number === 'live' ? newest : number),
+      ...(number === 3 && {
+        live: { calls: { sales: { server: 'a', tool: 'b', arguments: {}, params: {} } } },
+      }),
+    },
+    url: `https://view.example/${number}`,
+    expiresAt: '2026-12-01T11:00:00.000Z',
+  }));
+  const { unmount } = open(2);
+  await frame(2);
+  expect(screen.getByTestId('frame')).toHaveAttribute('data-live', 'false');
+  expect(screen.queryByText('Live bar')).toBeNull();
+  unmount();
+  open(3);
+  await frame(3);
+  expect(screen.getByTestId('frame')).toHaveAttribute('data-live', 'true');
+  expect(await screen.findByText('Live bar')).toBeInTheDocument();
 });
 
 it('offers a copy of the version on screen, also to a person who may only view it', async () => {
