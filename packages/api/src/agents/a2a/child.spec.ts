@@ -6,12 +6,15 @@ import { ChatGenerationChunk } from '@langchain/core/outputs';
 import { FakeListChatModel } from '@langchain/core/utils/testing';
 import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
 import { A2AQuestions, agentsEndpointSchema, EModelEndpoint } from 'librechat-data-provider';
+import type { UsageMetadata } from '@librechat/agents/langchain/messages';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { TFile } from 'librechat-data-provider';
 import type { A2AServer, Script } from './server.helper';
 import type { A2AFileHost } from './files';
+import { createSubagentUsageSink, getModelEndUsage } from '../usage';
 import { mark, startA2AServer, text } from './server.helper';
+import { createAgentUsage } from '~/insights/runs';
 import { resolveA2AChild } from './child';
 import { A2A_FILES_TOOL } from './files';
 import { createRun } from '../run';
@@ -72,7 +75,15 @@ interface Harness {
   conversationId?: string;
   /** Tasks that the parent hands out, by the id of the agent. One for each remote by default. */
   calls?: Array<[id: string, task: string]>;
+  /** Adds a subagent of ours, which reports the tokens it uses. */
+  local?: boolean;
 }
+
+const tokens = (input: number, output: number): UsageMetadata => ({
+  input_tokens: input,
+  output_tokens: output,
+  total_tokens: input + output,
+});
 
 const configure = ({ remotes }: Harness): AppConfig => {
   const sdkRuntimes = Object.fromEntries(
@@ -103,10 +114,11 @@ async function build(harness: Harness, input: Partial<RunInput> = {}) {
     const done = messages.filter((message) => message.getType() === 'tool');
     if (done.length > 0) {
       results.push(done.map((message) => message.text));
-      return new AIMessageChunk({ content: 'All done.' });
+      return new AIMessageChunk({ content: 'All done.', usage_metadata: tokens(20, 2) });
     }
     return new AIMessageChunk({
       content: '',
+      usage_metadata: tokens(10, 1),
       tool_call_chunks: calls.map(([id, description], index) => ({
         index,
         name: 'subagent',
@@ -120,6 +132,17 @@ async function build(harness: Harness, input: Partial<RunInput> = {}) {
     const { graphConfig } = config;
     if ('agents' in graphConfig && Array.isArray(graphConfig.agents)) {
       graphConfig.agents[0].createModel = () => new Scripted(reply);
+      for (const child of graphConfig.agents[0].subagentConfigs ?? []) {
+        const { resolveAgentInputs } = child;
+        if (child.type !== 'agent_local' || !resolveAgentInputs) continue;
+        child.resolveAgentInputs = async (...args) => ({
+          ...(await resolveAgentInputs(...args)),
+          createModel: () =>
+            new Scripted(
+              () => new AIMessageChunk({ content: 'Local.', usage_metadata: tokens(5, 5) }),
+            ),
+        });
+      }
     }
     return createSdkRun(config);
   });
@@ -146,6 +169,23 @@ async function build(harness: Harness, input: Partial<RunInput> = {}) {
         }) as unknown as RunInput['agents'][number],
     };
   });
+  if (harness.local) {
+    const child = {
+      id: 'agent_local',
+      name: 'Local',
+      description: 'Works here',
+      provider: EModelEndpoint.openAI,
+      model: 'gpt-local',
+      model_parameters: { model: 'gpt-local' },
+      tools: [],
+    };
+    children.push({
+      ...child,
+      configId: 'local',
+      recursion_limit: undefined,
+      resolve: async () => child as unknown as RunInput['agents'][number],
+    });
+  }
   const parent = {
     id: 'agent_parent',
     name: 'Parent',
@@ -251,6 +291,58 @@ describe('A2A subagent', () => {
       /SECRET|Ada|user-7|agent_|response-1|conversation-1|gpt-|ask_user_question/,
     );
     expect(agentUsage.sdk.mock.calls).toEqual([['agent_travel', true]]);
+  });
+
+  it('counts as one use over a question, and adds no tokens to those of our own agents', async () => {
+    const server = await serve(asking('travel'));
+    const harness: Harness = {
+      remotes: { travel: { server } },
+      conversationId: 'conversation-count',
+      calls: [
+        ['agent_travel', 'Task for travel'],
+        ['agent_local', 'Task for local'],
+      ],
+      local: true,
+    };
+    const main: Array<number | undefined> = [];
+    const children: Parameters<typeof createSubagentUsageSink>[0] = [];
+    const uses: Array<[id: string, failed: boolean]> = [];
+    const leg = async (input?: Partial<RunInput>) => {
+      const agentUsage = createAgentUsage((id, failed) => void uses.push([id, failed]));
+      const built = await build(harness, {
+        agentUsage,
+        messages: [new HumanMessage('SECRET HISTORY')],
+        subagentUsageSink: createSubagentUsageSink(children),
+        customHandlers: {
+          on_chat_model_end: {
+            handle: (_event: string, data: Parameters<typeof reportEnd>[0]) => reportEnd(data),
+          },
+        } as unknown as RunInput['customHandlers'],
+        ...input,
+      });
+      return { ...built, agentUsage };
+    };
+    const reportEnd = (data?: { output?: Parameters<typeof getModelEndUsage>[0] }) => {
+      const usage = getModelEndUsage(data?.output);
+      if (usage) main.push(usage.total_tokens);
+    };
+
+    const first = await leg();
+    await first.start();
+    expect(first.run.getInterrupt()?.payload).toMatchObject({ type: 'ask_user_question' });
+    first.agentUsage.finish(false);
+    const second = await leg({ sessionStartSource: 'resume' });
+    await second.resume('Monday');
+    second.agentUsage.finish(false);
+
+    expect(second.results).toEqual([
+      [expect.stringContaining('travel booked for Monday'), expect.stringContaining('Local.')],
+    ]);
+    expect(main).toEqual([11, 22]);
+    expect(children.map(({ agentId, total_tokens }) => [agentId, total_tokens])).toEqual([
+      ['agent_local', 10],
+    ]);
+    expect(uses.filter(([id]) => id === 'agent_travel')).toEqual([['agent_travel', false]]);
   });
 
   it('gives every call a remote conversation of its own', async () => {
