@@ -3,10 +3,10 @@ import { HatGlasses } from 'lucide-react';
 import { easings } from '@react-spring/web';
 import { EModelEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import { BirthdayIcon, TooltipAnchor, SplitText, useRemScale } from '@librechat/client';
-import { useLocalize, useAuthContext, useGreeting, useLocalizedConfig } from '~/hooks';
 import AgentContact, { resolveAgentContact } from '~/components/Agents/AgentContact';
 import Description, { isHtmlDescription } from '~/components/ui/Description';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { useLocalize, useAuthContext, useGreeting } from '~/hooks';
 import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
 import { useChatContext, useAgentsMapContext } from '~/Providers';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
@@ -45,7 +45,6 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const { data: endpointsConfig } = useGetEndpointsQuery();
   const { user } = useAuthContext();
   const localize = useLocalize();
-  const getLocalizedValue = useLocalizedConfig();
   const remScale = useRemScale();
   const { isTemporary, lang } = useChatSettings();
 
@@ -104,7 +103,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const customWelcome =
     typeof configuredWelcome === 'string'
       ? configuredWelcome
-      : getLocalizedValue(configuredWelcome) || undefined;
+      : resolveLocalizedString(configuredWelcome, lang) || undefined;
 
   const scheduledGreeting = useGreeting(user?.name);
 

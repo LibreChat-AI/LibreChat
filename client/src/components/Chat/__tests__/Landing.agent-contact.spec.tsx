@@ -3,7 +3,6 @@ import { RecoilRoot } from 'recoil';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
-import store from '~/store/language';
 import Landing from '../Landing';
 
 let mockConversation: Record<string, unknown> | null = null;
@@ -43,11 +42,6 @@ jest.mock('~/Providers', () => ({
   useAgentsMapContext: () => mockAgentsMap,
 }));
 
-jest.mock('~/store', () => ({
-  __esModule: true,
-  default: jest.requireActual('~/store/language').default,
-}));
-
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => mockStartupQuery ?? { data: { interface: mockInterfaceConfig } },
   useGetEndpointsQuery: () => ({ data: {} }),
@@ -56,7 +50,6 @@ jest.mock('~/data-provider', () => ({
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
   useGreeting: () => 'Welcome',
-  useLocalizedConfig: jest.requireActual('~/hooks/useLocalizedConfig').default,
   useLocalize: () => (key: string) => {
     const translations: Record<string, string> = {
       com_agents_contact: 'Contact',
@@ -99,7 +92,7 @@ function renderLanding({
   lang,
 }: { isTemporary?: boolean; lang?: string } = {}) {
   return render(
-    <RecoilRoot initializeState={({ set }) => lang != null && set(store.lang, lang)}>
+    <RecoilRoot>
       <ChatSettingsContext.Provider value={{ ...defaultChatSettings, isTemporary, lang }}>
         <Landing centerFormOnLanding={false} />
       </ChatSettingsContext.Provider>
