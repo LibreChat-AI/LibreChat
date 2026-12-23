@@ -88,6 +88,9 @@ export const knownAnthropicParams: Set<string> = new Set([
   'anthropicVersion',
   'anthropicApiUrl',
   'defaultHeaders',
+  // A client-level option like the google param set's: it must never land in
+  // the request body, where a Bedrock-backed proxy rejects it (#20965).
+  'streamUsage',
 ]);
 
 /**
