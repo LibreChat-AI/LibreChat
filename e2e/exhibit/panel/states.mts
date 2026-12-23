@@ -30,5 +30,11 @@ export const opened: Record<
   faulty: { label: 'Problems', id: 'shelved-faulty', version: 1 },
   undrawn: { label: 'Problem in a diagram', id: 'shelved-broken', version: 1 },
   empty: { label: 'Shows nothing', id: 'shelved-blank', version: 1 },
+  live: { label: 'Live data', id: 'shelved-live', version: 1 },
+  'live-hidden': { label: 'Live, hidden text', id: 'shelved-live-hidden', version: 1 },
+  'live-busy': { label: 'Live, too many', id: 'shelved-live-busy', version: 1 },
+  'live-failed': { label: 'Live, one fails', id: 'shelved-live-failed', version: 1 },
+  'live-connect': { label: 'Live, not connected', id: 'shelved-live-connect', version: 1 },
+  'live-missing': { label: 'Live, no server', id: 'shelved-live-missing', version: 1 },
   contested: { label: 'Someone else changes it', id: 'contested', version: 3 },
 };
