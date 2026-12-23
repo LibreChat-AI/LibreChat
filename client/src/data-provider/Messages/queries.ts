@@ -223,6 +223,20 @@ export async function loadConversationMessages(
     id,
     findConvoInAllQueries(queryClient, id)?.lastResponseAt,
   );
+  /** Canceling restores the cache from before the request, so a turn written since is kept here. */
+  const cache = queryClient.getQueryCache();
+  const query = cache.find<t.TMessage[]>(queryKey);
+  let written: t.TMessage[] | undefined;
+  const unsubscribe = cache.subscribe((event) => {
+    if (
+      event.type === 'updated' &&
+      event.query === query &&
+      event.action.type === 'success' &&
+      event.action.manual === true
+    ) {
+      written = query?.state.data;
+    }
+  });
   let result: t.TMessage[];
   try {
     result = await fetchConversationMessages(id, signal);
@@ -230,6 +244,9 @@ export async function loadConversationMessages(
   } catch (error) {
     if (signal?.aborted) {
       completeMessagesReplyFetch(queryClient, id, request, false);
+      if (written != null && cache.find(queryKey) === query) {
+        queryClient.setQueryData<t.TMessage[]>(queryKey, written);
+      }
       throw error;
     }
     const currentMessages = queryClient.getQueryData<t.TMessage[]>(queryKey);
@@ -263,6 +280,8 @@ export async function loadConversationMessages(
 
     completeMessagesReplyFetch(queryClient, id, request, false);
     throw error;
+  } finally {
+    unsubscribe();
   }
 
   const currentMessages = queryClient.getQueryData<t.TMessage[]>(queryKey);

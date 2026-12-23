@@ -1374,3 +1374,68 @@ describe('early session reply proof', () => {
     expect(hasServerFetchedReply(queryClient, conversationId, stamp)).toBe(false);
   });
 });
+
+describe('leaving a conversation while its history loads', () => {
+  const conversationId = 'left-convo';
+  const queryKey = [QueryKeys.messages, conversationId];
+  const mockGet = jest.mocked(dataService.getMessagesByConvoId);
+  const row = (messageId: string) => message({ conversationId, messageId });
+
+  function view(client: QueryClient) {
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(MemoryRouter, { initialEntries: [`/c/${conversationId}`] }, children),
+      );
+    return renderHook(
+      () => useGetMessagesByConvoId(conversationId, { refetchOnMount: refetchMessagesOnMount }),
+      { wrapper },
+    );
+  }
+
+  async function leaveDuringLoad(client: QueryClient, duringLoad: () => void) {
+    mockGet.mockReset().mockImplementation(
+      (_id, options) =>
+        new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => reject(new Error('canceled')));
+        }),
+    );
+    const { unmount } = view(client);
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    act(duringLoad);
+    unmount();
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  it.each([
+    ['a warm cache', [row('old')]],
+    ['a first load', undefined],
+  ])('keeps a turn written during %s, and reloads on return', async (_label, cached) => {
+    const client = new QueryClient();
+    if (cached) client.setQueryData(queryKey, cached);
+    const sent = [...(cached ?? []), row('sent')];
+    await leaveDuringLoad(client, () => client.setQueryData(queryKey, sent));
+    expect(client.getQueryData(queryKey)).toEqual(sent);
+
+    const saved = [row('older'), ...sent, row('reply')];
+    mockGet.mockReset().mockResolvedValue(saved);
+    const { result, unmount } = view(client);
+    await waitFor(() => expect(result.current.data).toEqual(saved));
+    unmount();
+    client.clear();
+  });
+
+  it('does not bring back a conversation removed before the reader left', async () => {
+    const client = new QueryClient();
+    client.setQueryData(queryKey, [row('old')]);
+    await leaveDuringLoad(client, () => {
+      client.setQueryData(queryKey, [row('old'), row('sent')]);
+      client.removeQueries(queryKey);
+    });
+    expect(client.getQueryData(queryKey)).toBeUndefined();
+    client.clear();
+  });
+});
