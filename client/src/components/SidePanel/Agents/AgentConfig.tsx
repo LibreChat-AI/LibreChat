@@ -1,7 +1,7 @@
 import { SlidersHorizontal } from 'lucide-react';
-import { Button, Input, Label, TextareaAutosize } from '@librechat/client';
 import { getEndpointField } from 'librechat-data-provider';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
+import { Button, Input, Label, TextareaAutosize } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { AgentForm, StringOption } from '~/common';
@@ -174,11 +174,8 @@ export default function AgentConfig({
           minRows={1}
           maxRows={6}
           variant="field"
-          /* One row is as tall as the single-line field it sits under. */
-          className={cn(
-            'resize-none',
-            workspace ? 'min-h-theme-field max-md:min-h-11' : 'min-h-9 py-1.5',
-          )}
+          /* On the page, one row is as tall as the single-line field it sits under. */
+          className={cn('resize-none', workspace && 'min-h-10 max-md:min-h-11')}
           id="description"
           placeholder={localize('com_agents_description_placeholder')}
           aria-label={localize('com_ui_agent_description')}
