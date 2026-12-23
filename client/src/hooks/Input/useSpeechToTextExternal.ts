@@ -3,6 +3,7 @@ import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useSpeechToTextMutation } from '~/data-provider';
 import useLocalize from '../useLocalize';
+import { isSilent } from './silence';
 import { logger } from '~/utils';
 import store from '~/store';
 
@@ -50,6 +51,8 @@ const useSpeechToTextExternal = (
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 
   const audioChunksRef = useRef<Blob[]>([]);
+  /** What the silence monitor heard during the take; `null` until it has looked. */
+  const soundRef = useRef<boolean | null>(null);
   /** Read by the recorder's `stop` handler, which fires a tick after the call
    *  that ended capture and cannot otherwise tell an abort from a stop. */
   const abortedRef = useRef(false);
@@ -131,6 +134,42 @@ const useSpeechToTextExternal = (
     }
   };
 
+  const transcribe = (audioBlob: Blob, takeId?: number) => {
+    const formData = new FormData();
+    formData.append('audio', audioBlob, `audio.${getFileExtension(audioBlob.type)}`);
+    if (languageSTT) {
+      formData.append('language', languageSTT);
+    }
+    processAudio(formData, {
+      onSuccess: (data) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        const extractedText = data.text;
+        setText(extractedText, takeId);
+        setIsRequestBeingMade(false);
+        onTranscriptionSettled(takeId);
+        if (autoSendText > -1 && speechToText && extractedText.length > 0) {
+          if (autoSendTimerRef.current != null) {
+            clearTimeout(autoSendTimerRef.current);
+            autoSendTimerRef.current = null;
+          }
+          autoSendTimerRef.current = setTimeout(() => {
+            autoSendTimerRef.current = null;
+            onTranscriptionComplete(extractedText, takeId);
+          }, autoSendText * 1000);
+        }
+      },
+      /* The server answers a provider failure, an empty transcript and audio too
+         short to transcribe with the same bare 500, so the toast names no cause. */
+      onError: () => {
+        showToast({ message: localize('com_ui_speech_transcription_failed'), status: 'error' });
+        setIsRequestBeingMade(false);
+        onTranscriptionSettled(takeId);
+      },
+    });
+  };
+
   const handleStop = (recorder: MediaRecorder) => {
     if (abortedRef.current) {
       abortedRef.current = false;
@@ -151,45 +190,31 @@ const useSpeechToTextExternal = (
 
     if (audioChunksRef.current.length > 0) {
       const audioBlob = new Blob(audioChunksRef.current, { type: audioMimeTypeRef.current });
-      const fileExtension = getFileExtension(audioMimeTypeRef.current);
-
       audioChunksRef.current = [];
-
-      const formData = new FormData();
-      formData.append('audio', audioBlob, `audio.${fileExtension}`);
-      if (languageSTT) {
-        formData.append('language', languageSTT);
-      }
       setIsRequestBeingMade(true);
       cleanup();
+
       const takeId = recordingTakeIdRef.current;
-      processAudio(formData, {
-        onSuccess: (data) => {
-          if (!isMountedRef.current) {
-            return;
-          }
-          const extractedText = data.text;
-          setText(extractedText, takeId);
+      if (soundRef.current !== false) {
+        transcribe(audioBlob, takeId);
+        return;
+      }
+
+      /* The monitor's threshold sits above soft speech, so hearing nothing is only grounds
+         to look: the recording itself decides whether there is anything to transcribe. */
+      void isSilent(audioBlob).then((silent) => {
+        /* Dropped, or the composer left, while the recording was being read. */
+        if (abortedRef.current) {
           setIsRequestBeingMade(false);
-          onTranscriptionSettled(takeId);
-          if (autoSendText > -1 && speechToText && extractedText.length > 0) {
-            if (autoSendTimerRef.current != null) {
-              clearTimeout(autoSendTimerRef.current);
-              autoSendTimerRef.current = null;
-            }
-            autoSendTimerRef.current = setTimeout(() => {
-              autoSendTimerRef.current = null;
-              onTranscriptionComplete(extractedText, takeId);
-            }, autoSendText * 1000);
-          }
-        },
-        /* The server answers a provider failure, an empty transcript and audio too
-           short to transcribe with the same bare 500, so the toast names no cause. */
-        onError: () => {
-          showToast({ message: localize('com_ui_speech_transcription_failed'), status: 'error' });
-          setIsRequestBeingMade(false);
-          onTranscriptionSettled(takeId);
-        },
+          return;
+        }
+        if (!silent) {
+          transcribe(audioBlob, takeId);
+          return;
+        }
+        showToast({ message: localize('com_ui_speech_no_speech'), status: 'warning' });
+        setIsRequestBeingMade(false);
+        onTranscriptionSettled(takeId);
       });
     } else {
       showToast({ message: localize('com_ui_speech_too_short'), status: 'warning' });
@@ -215,6 +240,7 @@ const useSpeechToTextExternal = (
     const detectSound = () => {
       analyser.getByteFrequencyData(domainData);
       const isSoundDetected = domainData.some((value) => value > 0);
+      soundRef.current = soundRef.current === true || isSoundDetected;
 
       if (isSoundDetected) {
         lastSoundTime = Date.now();
@@ -282,6 +308,7 @@ const useSpeechToTextExternal = (
       try {
         audioChunksRef.current = [];
         abortedRef.current = false;
+        soundRef.current = null;
         const bestMimeType = getBestSupportedMimeType();
         audioMimeTypeRef.current = bestMimeType;
 
@@ -396,7 +423,8 @@ const useSpeechToTextExternal = (
     externalStopRecording,
     externalAbortRecording,
     externalStartRecording,
-    isLoading: isProcessing,
+    /* Also covers the read of a recording before it is uploaded. */
+    isLoading: isProcessing || isRequestBeingMade,
   };
 };
 

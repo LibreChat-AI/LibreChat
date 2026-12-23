@@ -490,6 +490,91 @@ describe('useSpeechToTextExternal', () => {
     ]);
   });
 
+  /* A provider answers near-silence with a confident phrase, which lands as a message
+     nobody spoke. The monitor's threshold sits above soft speech, so a take it heard
+     nothing in is judged by what the recording holds. */
+  describe('a take the silence monitor heard nothing in', () => {
+    const tone = (amplitude: number) =>
+      Float32Array.from({ length: 22050 }, (_, index) => amplitude * Math.sin(index / 10));
+
+    const decodeAs = (decode: () => Promise<Float32Array>) => {
+      global.OfflineAudioContext = class {
+        async decodeAudioData() {
+          const samples = await decode();
+          return {
+            length: samples.length,
+            sampleRate: 22050,
+            numberOfChannels: 1,
+            getChannelData: () => samples,
+          };
+        }
+      } as unknown as typeof OfflineAudioContext;
+    };
+
+    const recordUnheard = async (hook: ReturnType<typeof setup>['result']) => {
+      let frame: FrameRequestCallback = () => undefined;
+      window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
+        frame = callback;
+        return 1;
+      });
+      await start(hook.current.externalStartRecording);
+      act(() => frame(0));
+      const take = new Blob(['take'], { type: 'audio/webm' });
+      act(() => FakeMediaRecorder.instances[0].emitData(take));
+    };
+
+    beforeAll(() => {
+      Blob.prototype.arrayBuffer ??= () => Promise.resolve(new ArrayBuffer(4));
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(globalThis, 'OfflineAudioContext');
+    });
+
+    it('is not sent when the recording is silent', async () => {
+      decodeAs(async () => tone(0.001));
+      const { result, onTranscriptionSettled } = setup();
+      await recordUnheard(result);
+
+      await act(async () => result.current.externalStopRecording());
+
+      expect(mockProcessAudio).not.toHaveBeenCalled();
+      expect(onTranscriptionSettled).toHaveBeenCalledTimes(1);
+      expect(result.current.isLoading).toBe(false);
+      expect(toastsShown()).toEqual([
+        { message: textOf('com_ui_speech_no_speech'), status: 'warning' },
+      ]);
+    });
+
+    it.each([
+      ['holds soft speech', async () => tone(0.01)],
+      ['cannot be decoded', () => Promise.reject(new Error('EncodingError'))],
+    ])('is still sent when the recording %s', async (_name, decode) => {
+      decodeAs(decode);
+      const { result } = setup();
+      await recordUnheard(result);
+
+      await act(async () => result.current.externalStopRecording());
+
+      expect(mockProcessAudio).toHaveBeenCalledTimes(1);
+      expect(toastsShown()).toEqual([]);
+    });
+
+    it('is not sent when it is dropped while the recording is being read', async () => {
+      decodeAs(async () => tone(0.01));
+      const { result } = setup();
+      await recordUnheard(result);
+
+      await act(async () => {
+        result.current.externalStopRecording();
+        result.current.externalAbortRecording();
+      });
+
+      expect(mockProcessAudio).not.toHaveBeenCalled();
+      expect(result.current.isLoading).toBe(false);
+    });
+  });
+
   /* A key the UI language has no translation for yet reads as English, never as the key. */
   it('shows its toasts in the UI language, in English where it has no translation', async () => {
     await act(async () => {
