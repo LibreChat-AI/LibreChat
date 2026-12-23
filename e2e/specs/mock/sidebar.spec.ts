@@ -244,3 +244,31 @@ test.describe('sidebar conversation grouping', () => {
     }
   });
 });
+
+test.describe('sidebar rail', () => {
+  test('draws the whole focus ring around a rail button reached by keyboard', async ({ page }) => {
+    await page.goto('/c/new', { timeout: 10000 });
+    await expect(page.getByTestId('nav-panel-conversations')).toBeVisible();
+    await page.getByTestId('new-chat-button').focus();
+    /* The next stop is the first button of the rail's scrolling list. */
+    await page.keyboard.press('Tab');
+    await expect(page.locator('[data-testid^="nav-"]:focus-visible')).toHaveCount(1);
+
+    /* The ring is painted 4px outside the button, so every clipping box around it needs that room. */
+    const clipped = await page.locator(':focus-visible').evaluate((element) => {
+      const ring = 4;
+      const box = element.getBoundingClientRect();
+      for (let node = element.parentElement; node; node = node.parentElement) {
+        if (getComputedStyle(node).overflowX === 'visible') {
+          continue;
+        }
+        const clip = node.getBoundingClientRect();
+        if (box.left - ring < clip.left || box.right + ring > clip.right) {
+          return true;
+        }
+      }
+      return false;
+    });
+    expect(clipped).toBe(false);
+  });
+});
