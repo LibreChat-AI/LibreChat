@@ -157,11 +157,14 @@ const AlertDialogAction: React.ForwardRefExoticComponent<
 > = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Action>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Action>
->(({ className = '', ...props }, ref) => (
+>(({ className = '', asChild, ...props }, ref) => (
   <AlertDialogPrimitive.Action
     ref={ref}
+    asChild={asChild}
     className={cn(
-      'bg-surface-inverted text-text-inverted hover:bg-surface-inverted-hover focus-visible:ring-focus-control h-theme-button inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
+      /** An `asChild` button owns its fill: these would merge after its variant and replace it. */
+      !asChild && 'bg-surface-inverted text-text-inverted hover:bg-surface-inverted-hover',
+      'focus-visible:ring-focus-control h-theme-button inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
       disabledFillClasses,
       className,
     )}
