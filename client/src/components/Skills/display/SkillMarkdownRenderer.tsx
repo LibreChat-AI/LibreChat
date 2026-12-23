@@ -15,8 +15,10 @@ import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComp
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { skillHref } from '~/components/Skills/utils/links';
+import remarkLang from '~/components/Skills/utils/lang';
 
 const MARKDOWN_COMPONENTS = { code: codeNoExecution };
+const REMARK_PLUGINS = [remarkLang, ...MATH_REMARK];
 const URI_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
 const TEL_PROTOCOL_PATTERN = /^tel:/i;
 
@@ -149,7 +151,7 @@ function SkillMarkdownRenderer({
   return (
     <ReactMarkdown
       /** @ts-ignore - PluggableList vs Pluggable[] shape drift */
-      remarkPlugins={MATH_REMARK}
+      remarkPlugins={REMARK_PLUGINS}
       /** @ts-ignore - PluggableList vs Pluggable[] shape drift */
       rehypePlugins={rehypePlugins}
       components={components as unknown as Record<string, React.ElementType>}
