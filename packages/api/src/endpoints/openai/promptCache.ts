@@ -634,6 +634,9 @@ const agentInputDispositions: Record<keyof AgentInputs, PromptCacheDisposition> 
   providerReasoningReplay: excluded(
     'Replays signed reasoning from history, which is conversation.',
   ),
+  toolNameAliases: excluded(
+    'Shorter tool names read back from the response. The request carries only the full names.',
+  ),
   vision: excluded('Replaces images in the history with a text marker; no effect on the prefix.'),
 };
 
