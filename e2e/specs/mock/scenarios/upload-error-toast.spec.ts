@@ -131,11 +131,14 @@ test('a delayed upload notice does not replace an open upload error toast @scena
     await attachFile(page, emptyFile);
     await expect(toast).toContainText(EMPTY_FILE_REASON);
 
-    /** Past the notice's delay, which fires while the error toast is open. */
+    /** The notice joins the open error, then runs out and leaves it in place. */
+    const notice = toast.filter({ hasText: UPLOAD_DELAY_NOTICE });
     await page.clock.runFor(6_000);
-    await page.waitForTimeout(500);
+    await expect(notice).toHaveCount(1);
+    await expect(toast.filter({ hasText: EMPTY_FILE_REASON })).toHaveCount(1);
+    await page.clock.runFor(11_000);
+    await expect(notice).toHaveCount(0);
     await expect(toast).toContainText(EMPTY_FILE_REASON);
-    await expect(page.getByText(UPLOAD_DELAY_NOTICE)).toHaveCount(0);
   } finally {
     releaseUpload();
   }

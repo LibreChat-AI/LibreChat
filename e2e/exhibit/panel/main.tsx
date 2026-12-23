@@ -1,12 +1,11 @@
 import '~/polyfills/regeneratorRuntime';
 import { useCallback, useEffect, useState } from 'react';
 import { createStore, Provider } from 'jotai';
-import { Toast, ToastProvider, ToastViewport } from '@librechat/client';
+import { Toaster, ToastProvider } from '@librechat/client';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ArtifactAddress } from '~/components/Exhibit/Viewer';
 import type { Source } from './states.mts';
-import { ToastSwipeProvider } from '~/Providers/Direction';
 import {
   draftAtom,
   draftArgsAtom,
@@ -167,13 +166,10 @@ if (root) {
   createRoot(root).render(
     <QueryClientProvider client={new QueryClient()}>
       <Provider store={store}>
-        <ToastSwipeProvider>
-          <ToastProvider>
-            <App cases={cases} />
-            <Toast />
-            <ToastViewport />
-          </ToastProvider>
-        </ToastSwipeProvider>
+        <ToastProvider>
+          <App cases={cases} />
+          <Toaster />
+        </ToastProvider>
       </Provider>
     </QueryClientProvider>,
   );
