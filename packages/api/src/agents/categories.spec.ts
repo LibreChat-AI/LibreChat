@@ -25,7 +25,7 @@ async function addAgent(owner: string, category: string) {
 
 const list = (user: string, config?: TAgentCategoriesConfig) =>
   listAgentCategories({ id: user }, config, {
-    hasCapability: async () => false,
+    hasCapability: async ({ id }) => id === 'manager',
     findAccessibleResources: async ({ userId }) => access[userId] ?? [],
     getCategoriesWithCounts: methods.getCategoriesWithCounts,
     countAgentCategories: methods.countAgentCategories,
@@ -98,5 +98,13 @@ describe('listAgentCategories', () => {
     expect(await values('bob', config)).toEqual(['general', 'legal', 'sales', 'all']);
     expect(await values('stranger', config)).toEqual(['general', 'legal', 'all']);
     expect(await mongoose.models.Agent.countDocuments({ category: 'Education' })).toBe(1);
+  });
+
+  it('keeps an unlisted category for a user who may manage all agents', async () => {
+    await addAgent('ann', 'Education');
+    const config = { enableDefaultCategories: false, list: [{ value: 'legal' }] };
+
+    expect(await values('manager', config)).toEqual(['general', 'legal', 'Education', 'all']);
+    expect(await values('stranger', config)).toEqual(['general', 'legal', 'all']);
   });
 });
