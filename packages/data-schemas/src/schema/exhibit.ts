@@ -8,6 +8,7 @@ import type {
   ArtifactReport,
   ArtifactStorage,
   IArtifactBlob,
+  ArtifactLive,
   IArtifactFile,
   IArtifact,
 } from '~/types/exhibit';
@@ -85,6 +86,12 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
     fileCount: { type: Number, required: true },
     totalSize: { type: Number, required: true },
     toolchain: { type: String },
+    live: {
+      type: new Schema<ArtifactLive>(
+        { calls: { type: String, required: true }, links: { type: [String], required: true } },
+        { _id: false },
+      ),
+    },
     label: { type: String, maxlength: ARTIFACT_LABEL_MAX_LENGTH },
     linkedAt: { type: Date },
     published: { type: Boolean, required: true, default: false },

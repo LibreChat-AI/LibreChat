@@ -11,6 +11,7 @@ import type {
   ArtifactBundle,
   IArtifactFile,
   ArtifactKind,
+  ArtifactLive,
 } from '~/types/exhibit';
 import {
   ARTIFACT_LABEL_MAX_LENGTH,
@@ -35,6 +36,7 @@ export interface Manifest {
   totalSize: number;
   /** What built the built files among these. Without it there are none. */
   toolchain?: string;
+  live?: ArtifactLive;
 }
 
 type SourceInput = ArtifactFileInput | ArtifactFileSource;

@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import type { ArtifactStorage, ArtifactKind } from '~/types/exhibit';
+import type { ArtifactStorage, ArtifactKind, ArtifactLive } from '~/types/exhibit';
 import type { ExhibitReadMethods } from './read';
 import { ARTIFACT_BUNDLE_ENTRY } from '~/schema/exhibit';
 
@@ -22,6 +22,8 @@ export interface ServedArtifact {
   kind: ArtifactKind;
   entry: string;
   files: ServedArtifactFile[];
+  /** Set for a live version, whose page gets a stricter policy. */
+  live?: Pick<ArtifactLive, 'links'>;
 }
 
 /** Small content itself, or where large content is stored. */
@@ -58,6 +60,7 @@ export function createExhibitServeMethods(
       files: version.files
         .filter(({ built = false }) => built === isBuilt)
         .map(({ path, sha256, blobId }) => ({ path, sha256, contentId: blobId.toString() })),
+      ...(version.live && { live: { links: version.live.links } }),
     };
   }
 

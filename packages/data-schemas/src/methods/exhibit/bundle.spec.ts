@@ -345,3 +345,45 @@ describe('the collector', () => {
     expect(live && (await shown(live))).toBe('App.tsx=three;lib/data.ts=data');
   });
 });
+
+describe('a version with calls', () => {
+  const calls = '{"sales":{}}';
+  const live = { calls, links: ['https://example.com/'] };
+  const findLinks = jest.fn(async ({ files }: ArtifactSources) => ({
+    ok: true as const,
+    value: files.map(({ path }) => path).sort(),
+  }));
+
+  beforeEach(() => findLinks.mockClear());
+
+  it('looks at all sources again for each version, and never at built files', async () => {
+    const made = await create({ live });
+    expect(made.version.live).toEqual(live);
+    const next = await publish(made, 1, { ...app('two'), findLinks });
+    expect(next.version.live).toEqual({ calls, links: ['App.tsx', 'lib/data.ts'] });
+    const renamed = await publish(made, 2, { title: 'Sales', findLinks });
+    expect(renamed.version.live).toEqual(next.version.live);
+    expect(renamed.version.toolchain).toBe('tools-1');
+  });
+
+  it('is not saved without its links, nor when they cannot be read', async () => {
+    const made = await create({ live });
+    await expect(tryPublish(made, 1, app('two'))).rejects.toThrow('links');
+    const gone = async () => ({
+      ok: false as const,
+      error: { code: 'version_not_found' as const },
+    });
+    expect(await tryPublish(made, 1, { ...app('two'), findLinks: gone })).toMatchObject({
+      error: { code: 'version_conflict' },
+    });
+    expect(await ArtifactVersion.countDocuments()).toBe(1);
+  });
+
+  it('looks for nothing in a version without calls', async () => {
+    const made = await create();
+    const next = await publish(made, 1, { ...app('two'), findLinks });
+    expect(next.version.live).toBeUndefined();
+    await publish(made, 2, { ...app('three'), calls: null, findLinks });
+    expect(findLinks).not.toHaveBeenCalled();
+  });
+});

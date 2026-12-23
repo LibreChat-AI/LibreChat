@@ -10,6 +10,8 @@ export interface Fixture {
   unreadable?: true;
   /** Milliseconds before any file is answered. */
   delay?: number;
+  /** A live version, with the addresses that its page may ask to open. */
+  live?: { links: string[] };
 }
 
 const css = `

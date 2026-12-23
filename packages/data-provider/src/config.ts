@@ -6940,6 +6940,16 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .default({ enabled: false, timeoutMs: 30_000 }),
+    /**
+     * Pages that show current data: a version lists the calls of MCP tools that its page may make.
+     * No server answers calls yet, so such a page is shown without them. Turn this on once every
+     * server runs a release that knows it. An older one cannot open these versions and drops the
+     * calls when it saves the next one.
+     */
+    live: z
+      .object({ enabled: z.boolean().default(false) })
+      .strict()
+      .default({ enabled: false }),
     /** What the panel found out when it displayed an artifact, kept for the agent of that person. */
     reports: z
       .object({

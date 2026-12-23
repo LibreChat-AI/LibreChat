@@ -59,6 +59,18 @@ describe('createViewTokens', () => {
     }
   });
 
+  it('marks a live version in every form of address', () => {
+    const tokens = create(key);
+    for (const one of [grant, linkGrant, chatGrant]) {
+      const { token } = tokens.sign({ ...one, live: true });
+      expect(tokens.verify(token)).toEqual({ ...one, live: true });
+      expect(token).not.toBe(tokens.sign(one).token);
+      expect(token.length).toBeLessThan(1024);
+    }
+    const named = { userId: 'viewer_1', credentials: 5, artifactId: 'live', version: 1 };
+    expect(tokens.verify(tokens.sign(named).token)).toEqual(named);
+  });
+
   it('gives back what was signed, with and without a tenant', () => {
     const tokens = create(key);
     expect(tokens.verify(tokens.sign(grant).token)).toEqual(grant);

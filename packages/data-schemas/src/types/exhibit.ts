@@ -77,6 +77,14 @@ export interface ArtifactOrigin {
   reason?: string;
 }
 
+/** What makes a version a live one: its page may make calls, and is served more strictly. */
+export interface ArtifactLive {
+  /** The calls as JSON text, because names in it can hold characters that a field cannot. */
+  calls: string;
+  /** The addresses in its files. Its page may ask to open these and no others. */
+  links: string[];
+}
+
 export interface IArtifactVersion {
   artifactId: string;
   /** Unique per artifact and increasing, with gaps where a writer lost a race. */
@@ -89,6 +97,7 @@ export interface IArtifactVersion {
   totalSize: number;
   /** What built the files marked `built`. */
   toolchain?: string;
+  live?: ArtifactLive;
   /** Labelled versions are never pruned. */
   label?: string;
   /** When a public link was made for this version. It is not pruned while the link names it. */
@@ -262,7 +271,7 @@ export type LeanArtifactReport = IArtifactReport & { _id: Types.ObjectId };
 export type LeanArtifact = IArtifact & { _id: Types.ObjectId };
 export type LeanArtifactVersion = IArtifactVersion & { _id: Types.ObjectId };
 export type LeanArtifactBlob = IArtifactBlob & { _id: Types.ObjectId };
-export type ArtifactVersionSummary = Omit<LeanArtifactVersion, 'files'>;
+export type ArtifactVersionSummary = Omit<LeanArtifactVersion, 'files' | 'live'>;
 
 export interface ArtifactSnapshot {
   artifact: LeanArtifact;
@@ -388,6 +397,7 @@ export interface CreateArtifactInput {
   build?: BuildArtifact;
   /** Built files that come along from another version, with what built them. */
   bundle?: { toolchain: string; files: (ArtifactFileInput | ArtifactFileSource)[] };
+  live?: ArtifactLive;
   /**
    * Looks at content that is still to be loaded. Runs once the input is known to fit the limits,
    * before anything is written. What it throws ends the call.
@@ -415,6 +425,15 @@ export interface PublishArtifactInput {
   label?: string;
   title?: string;
   build?: BuildArtifact;
+  /**
+   * The calls of a live version. Null takes them away. Left out, they are those of the version
+   * that this one starts from.
+   */
+  calls?: string | null;
+  /** Finds `ArtifactLive.links`. Runs like `build`, and only for a version that has calls. */
+  findLinks?: (
+    sources: ArtifactSources,
+  ) => Promise<ArtifactResult<string[], { code: 'version_not_found' }>>;
   /** See `CreateArtifactInput`. */
   callKey?: string;
   origin?: ArtifactOrigin;

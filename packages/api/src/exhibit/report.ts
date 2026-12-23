@@ -14,6 +14,25 @@ import { createLimiter } from '~/middleware/limiter';
 /** Not a setting: `readArtifactFindings`, which the panel uses as well, leaves less than this. */
 const MAX_BYTES = 16 * 1024;
 
+/** The parts of the policy that a page can run into, as browsers name them. */
+const DIRECTIVES: ReadonlySet<string> = new Set([
+  'script-src',
+  'script-src-elem',
+  'script-src-attr',
+  'style-src',
+  'style-src-elem',
+  'style-src-attr',
+  'img-src',
+  'font-src',
+  'media-src',
+  'connect-src',
+  'worker-src',
+  'frame-src',
+  'object-src',
+  'base-uri',
+  'form-action',
+]);
+
 const renderSchema = z.object({
   renderId: z.string().regex(/^[\w-]{1,64}$/),
   declined: z.literal(true).optional(),
@@ -37,6 +56,32 @@ export function parseReport(body: unknown): Parsed<ReportInput> {
   return render.success && report
     ? { ok: true, value: { renderId: render.data.renderId, report } }
     : { ok: false, error: { code: 'invalid_request' } };
+}
+
+/**
+ * Without the words of the page. A live page has read data that its author cannot see, and a report
+ * goes to an agent. What is left are numbers, and the names of files that the version has.
+ */
+export function withoutWords(
+  { errors, failedRequests, violations, ...rest }: ArtifactReport,
+  files: readonly { path: string }[],
+): ArtifactReport {
+  const known = new Set(files.map(({ path }) => path));
+  return {
+    ...rest,
+    errors: errors.map(({ path, line }) => ({
+      message: 'A script failed. Its message is left out, because this page can show live data.',
+      ...(path !== undefined && known.has(path) && { path }),
+      ...(line !== undefined && { line }),
+    })),
+    failedRequests: failedRequests
+      .filter(({ url }) => known.has(url))
+      .map(({ url }) => ({ url, reason: 'failed' })),
+    violations: violations.map(({ directive, url }) => ({
+      directive: DIRECTIVES.has(directive) ? directive : 'unknown',
+      url: known.has(url) || url === 'inline' || url === 'eval' ? url : '',
+    })),
+  };
 }
 
 /** A server of an earlier release may have left a configuration without this part in the cache. */
