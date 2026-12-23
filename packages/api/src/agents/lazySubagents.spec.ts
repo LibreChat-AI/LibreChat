@@ -145,6 +145,12 @@ describe('getLazySubagentConfigId', () => {
     );
   });
 
+  it('changes when the owner changes what callers may add', () => {
+    expect(getLazySubagentConfigId({ ...agent, allow_caller_instructions: false })).not.toBe(
+      getLazySubagentConfigId(agent),
+    );
+  });
+
   it('changes when the persisted skill catalog scope changes', () => {
     expect(
       getLazySubagentConfigId({

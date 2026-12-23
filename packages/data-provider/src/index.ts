@@ -158,6 +158,7 @@ export * from './subagentGraphs';
 export * from './codeSetup';
 
 export * from './agents/references';
+export * from './agents/callers';
 
 export * from './compactionHistory';
 export * from './playground';

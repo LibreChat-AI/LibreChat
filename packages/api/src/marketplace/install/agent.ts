@@ -203,6 +203,8 @@ const OPTIONAL_FIELDS = [
   'recursion_limit',
   'hide_sequential_outputs',
   'end_after_tools',
+  'allow_parameter_overrides',
+  'allow_caller_instructions',
 ] as const;
 
 /** Holds the actions' metadata and generated functions to the filters the action routes apply. */
@@ -241,6 +243,8 @@ function fieldsOf(payload: AgentPayload, resolved: Resolved): Record<string, unk
     recursion_limit: payload.recursion_limit,
     hide_sequential_outputs: payload.hide_sequential_outputs,
     end_after_tools: payload.end_after_tools,
+    allow_parameter_overrides: payload.allow_parameter_overrides,
+    allow_caller_instructions: payload.allow_caller_instructions,
   };
   return {
     name: payload.name,

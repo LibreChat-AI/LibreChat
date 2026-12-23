@@ -39,6 +39,8 @@ type VersionedAgent = Pick<
   | 'end_after_tools'
   | 'hide_sequential_outputs'
   | 'text_only'
+  | 'allow_parameter_overrides'
+  | 'allow_caller_instructions'
   | 'subagents'
   | 'memory_scope'
   | 'instructionsPrompt'
@@ -116,6 +118,8 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     end_after_tools,
     hide_sequential_outputs,
     text_only,
+    allow_parameter_overrides,
+    allow_caller_instructions,
     subagents,
     memory_scope,
     actions,
@@ -152,6 +156,8 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     end_after_tools,
     hide_sequential_outputs,
     text_only,
+    allow_parameter_overrides,
+    allow_caller_instructions,
     subagents,
     memory_scope,
     actions,

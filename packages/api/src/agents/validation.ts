@@ -314,6 +314,8 @@ type AgentBaseShape = {
   skill_authoring_enabled: z.ZodOptional<z.ZodBoolean>;
   skills_scope: z.ZodOptional<z.ZodEnum<typeof SkillsScope>>;
   text_only: z.ZodOptional<z.ZodBoolean>;
+  allow_parameter_overrides: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+  allow_caller_instructions: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
   /** @deprecated Use edges instead */
   agent_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
@@ -353,6 +355,9 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   skill_authoring_enabled: z.boolean().optional(),
   skills_scope: z.nativeEnum(SkillsScope).optional(),
   text_only: z.boolean().optional(),
+  /** `null` goes back to the default of the deployment. */
+  allow_parameter_overrides: z.boolean().nullable().optional(),
+  allow_caller_instructions: z.boolean().nullable().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
   /** @deprecated Use edges instead */
   agent_ids: z.array(z.string()).optional(),

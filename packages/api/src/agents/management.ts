@@ -308,6 +308,8 @@ export function projectAgentManagementResponse(
     skill_authoring_enabled: source.skill_authoring_enabled,
     skills_scope: source.skills_scope,
     text_only: source.text_only,
+    allow_parameter_overrides: source.allow_parameter_overrides,
+    allow_caller_instructions: source.allow_caller_instructions,
     memory_scope: source.memory_scope,
     agent_ids: source.agent_ids,
     edges: source.edges,

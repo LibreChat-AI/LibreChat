@@ -50,6 +50,8 @@ export interface IAgent extends Omit<Document, 'model'> {
   hide_sequential_outputs?: boolean;
   end_after_tools?: boolean;
   text_only?: boolean;
+  allow_parameter_overrides?: boolean | null;
+  allow_caller_instructions?: boolean | null;
   stateful_code_sessions?: boolean;
   stateful_code_environment?: 'user' | 'agent-user' | 'conversation';
   code_environment_id?: string;

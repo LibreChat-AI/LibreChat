@@ -4006,6 +4006,29 @@ describe('Agent Methods', () => {
       expect(revertedAgent.text_only).toBeUndefined();
     });
 
+    test('clears what callers may change when the restored version predates it', async () => {
+      const agentId = `agent_${uuidv4()}`;
+
+      await createAgent({
+        id: agentId,
+        name: 'Closed Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      const closed = await updateAgent(
+        { id: agentId },
+        { allow_parameter_overrides: false, allow_caller_instructions: false },
+      );
+      expect(closed?.allow_parameter_overrides).toBe(false);
+      expect(closed?.allow_caller_instructions).toBe(false);
+
+      const revertedAgent = await revertAgentVersion({ id: agentId }, 0);
+
+      expect(revertedAgent.allow_parameter_overrides).toBeUndefined();
+      expect(revertedAgent.allow_caller_instructions).toBeUndefined();
+    });
+
     test('renews a code environment reference until the guarded write settles', async () => {
       const environmentId = `environment_${uuidv4()}`;
       await mongoose.models.CodeEnvironment.create({

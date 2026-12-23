@@ -97,6 +97,12 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
     text_only: {
       type: Boolean,
     },
+    allow_parameter_overrides: {
+      type: Boolean,
+    },
+    allow_caller_instructions: {
+      type: Boolean,
+    },
     stateful_code_sessions: {
       type: Boolean,
     },
