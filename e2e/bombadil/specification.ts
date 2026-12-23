@@ -193,7 +193,7 @@ const ui = extract((state: State) => {
   const parallelColumnCounts = Array.from(
     state.document.querySelectorAll('.sibling-content-group'),
   ).map((group) => group.children.length);
-  const modelTrigger = state.document.querySelector('button[aria-label="Select a model"]');
+  const modelTrigger = state.document.querySelector('button[data-testid="model-selector-button"]');
   const conversationElements = Array.from(
     state.document.querySelectorAll('[data-testid="convo-item"]'),
   );
@@ -222,7 +222,7 @@ const ui = extract((state: State) => {
     modelLabel: modelTrigger?.textContent?.trim() ?? '',
     activeConversationIndexes,
     activeConversationTitle: activeConversation?.textContent?.trim() ?? '',
-    modelOptionsOpen: state.document.querySelector('[role="option"]') !== null,
+    modelOptionsOpen: state.document.querySelector('[role="option"], [role="treeitem"]') !== null,
     hasAddedConversation:
       state.document.querySelector('button[aria-label="Close added conversation"]') !== null,
     isSubmitting: state.document.querySelector('button[aria-label="Stop generating"]') !== null,
@@ -230,12 +230,12 @@ const ui = extract((state: State) => {
     loginEmail: target(state, '#email', 'Login email'),
     loginPassword: target(state, '#password', 'Login password'),
     loginSubmit: target(state, '[data-testid="login-button"]', 'Login'),
-    modelTrigger: target(state, 'button[aria-label="Select a model"]', 'Model selector'),
-    providerA: target(state, '[role="option"]', 'Mock Provider A', 'Mock Provider A'),
-    providerB: target(state, '[role="option"]', 'Mock Provider B', 'Mock Provider B'),
+    modelTrigger: target(state, 'button[data-testid="model-selector-button"]', 'Model selector'),
+    providerA: target(state, '[role="treeitem"]', 'Mock Provider A', 'Mock Provider A'),
+    providerB: target(state, '[role="treeitem"]', 'Mock Provider B', 'Mock Provider B'),
     modelA: target(state, '[role="option"]', 'mock-model-a', 'mock-model-a'),
     modelB: target(state, '[role="option"]', 'mock-model-b', 'mock-model-b'),
-    starterSpec: target(state, '[role="option"]', 'E2E Starters', 'E2E Starters'),
+    starterSpec: target(state, '[role="treeitem"]', 'E2E Starters', 'E2E Starters'),
     composer: target(state, '#prompt-textarea', 'Message input'),
     addMultiConversation: target(
       state,

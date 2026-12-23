@@ -472,6 +472,7 @@ function Conversation({
         />
       ) : (
         <ConvoLink
+          href={withBasePath(`/c/${conversationId ?? Constants.NEW_CONVO}`)}
           isActiveConvo={isActiveConvo}
           isPopoverActive={isPopoverActive}
           isHovered={isHovered}

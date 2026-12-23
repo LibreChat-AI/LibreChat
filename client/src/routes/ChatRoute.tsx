@@ -51,6 +51,7 @@ import {
   useProjectsAccess,
 } from '~/hooks';
 import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
+import useChatTitle from '~/hooks/Conversations/useChatTitle';
 import { rememberedModel } from '~/utils/buildDefaultConvo';
 import { applyDraftApproval } from '~/utils/draftApproval';
 import { hasRetiredSavedSpec } from '~/utils/convos';
@@ -133,6 +134,7 @@ export default function ChatRoute() {
     }
   }, [routeState.pending, started, conversationId, setSubmission]);
   useAppStartup({ startupConfig, user });
+  useChatTitle({ conversationId, conversation, appTitle: startupConfig?.appTitle });
   const { newConversation } = useNewConvo();
   const { showToast } = useToastContext();
   const localize = useLocalize();

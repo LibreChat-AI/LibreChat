@@ -29,10 +29,9 @@ import {
 import { useReportedListingsQuery, useReviewQueueQuery } from '~/data-provider/Marketplace/review';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
-import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
+import { usePageTitle, useHasAccess, useLocalize } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
-import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import SearchBar from '~/components/Agents/SearchBar';
 import AgentGrid from '~/components/Agents/AgentGrid';
 import PageError, { usePageRetry } from './PageError';
@@ -105,7 +104,7 @@ export default function Marketplace() {
   const small = useDrawerViewport();
   /** Carried to a listing, so its Back returns to this exact search. */
   const origin = useMemo(() => ({ from: search }), [search]);
-  useDocumentTitle(`${localize('com_marketplace_title')} | ${DEFAULT_APP_TITLE}`);
+  usePageTitle(localize('com_marketplace_title'));
 
   const q = params.get('q') ?? '';
   const kindParam = params.get('kind');

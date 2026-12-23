@@ -79,10 +79,13 @@ describe('model selector trigger', () => {
     render(<ModelSelectorContent field={{ id: 'provider' }} />);
 
     expect(screen.queryByTestId('tooltip')).toBeNull();
-    expect(screen.getByRole('button', { name: 'com_ui_select_model' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'deepseek-chat, com_ui_select_model' }),
+    ).toBeInTheDocument();
   });
 
-  it('keeps its tooltip, shortcut and name in the chat header', () => {
+  /** The name starts with the visible text, so the button answers to it by voice. */
+  it('keeps its tooltip and shortcut in the chat header, and says which model is active', () => {
     render(<ModelSelectorContent />);
 
     expect(screen.getByTestId('tooltip')).toHaveAttribute(
@@ -90,7 +93,7 @@ describe('model selector trigger', () => {
       'com_ui_select_model (Ctrl+M)',
     );
     const trigger = screen.getByTestId('model-selector-button');
-    expect(trigger).toHaveAttribute('aria-label', 'com_ui_select_model');
+    expect(trigger).toHaveAccessibleName('deepseek-chat, com_ui_select_model');
     expect(trigger).toHaveAttribute('aria-keyshortcuts', 'Control+M');
     expect(trigger).not.toHaveAttribute('aria-labelledby');
   });

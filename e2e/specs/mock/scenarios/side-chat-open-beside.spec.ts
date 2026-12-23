@@ -220,7 +220,7 @@ test('an unread conversation opened beside the chat is caught up with @scenario:
   await page.reload();
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
-  const link = row.getByRole('button').first();
+  const link = row.getByRole('link');
   await expect(link).toHaveAccessibleName(/Unread/);
 
   /** Reading it beside the chat is reading it: the reply is acknowledged and the dot goes. */

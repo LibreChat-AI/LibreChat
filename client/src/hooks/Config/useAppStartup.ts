@@ -40,15 +40,15 @@ export default function useAppStartup({
     cleanupTimestampedStorage();
   }, []);
 
-  /** Set the app title */
+  /** Set the app title. Keyed on the title alone: a refetched config must not rename the tab. */
+  const appTitle = startupConfig?.appTitle ?? '';
   useEffect(() => {
-    const appTitle = startupConfig?.appTitle ?? '';
     if (!appTitle) {
       return;
     }
     setDocumentTitle(appTitle, true);
     localStorage.setItem(LocalStorageKeys.APP_TITLE, appTitle);
-  }, [startupConfig]);
+  }, [appTitle]);
 
   /** Set the default spec's preset as default, unless the user pinned a saved preset */
   useEffect(() => {

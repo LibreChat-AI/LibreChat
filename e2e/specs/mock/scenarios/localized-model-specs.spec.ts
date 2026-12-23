@@ -74,13 +74,14 @@ test.describe('localized model specs', () => {
     await expect(trigger).toBeVisible({ timeout: 15_000 });
     await trigger.click();
 
-    const localizedOption = page.getByRole('option', { name: /Intelligenter Assistent/ });
-    await expect(localizedOption).toBeVisible();
-    await expect(localizedOption).toContainText('Ideal für komplexe Denkaufgaben');
-    await expect(page.getByRole('option', { name: /Plain Assistant/ })).toBeVisible();
+    const localizedRow = page.getByRole('treeitem', { name: /Intelligenter Assistent/ });
+    await expect(localizedRow).toBeVisible();
+    await expect(localizedRow).toContainText('Ideal für komplexe Denkaufgaben');
+    await expect(page.getByRole('treeitem', { name: /Plain Assistant/ })).toBeVisible();
 
     const search = page.locator('#model-search');
     await search.fill('Smart');
+    const localizedOption = page.getByRole('option', { name: /Intelligenter Assistent/ });
     await expect(localizedOption).toBeVisible();
     await expect(localizedOption).toContainText('Ideal für komplexe Denkaufgaben');
 
@@ -105,7 +106,7 @@ test.describe('localized model specs', () => {
     const triggerAfter = page.getByTestId('model-selector-button').first();
     await expect(triggerAfter).toBeVisible({ timeout: 15_000 });
     await triggerAfter.click();
-    const englishOption = page.getByRole('option', { name: /Smart Assistant/ });
+    const englishOption = page.getByRole('treeitem', { name: /Smart Assistant/ });
     await expect(englishOption).toBeVisible();
     await expect(englishOption).toContainText('Best for complex reasoning tasks');
     await englishOption.click();

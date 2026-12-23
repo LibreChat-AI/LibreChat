@@ -72,6 +72,7 @@ const granted = {
 const mockAccess = jest.fn((): Record<string, unknown> => granted);
 
 jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: undefined, isSuccess: false, isError: false }),
   useInsightsAccessQuery: () => mockAccess(),
   useInsightsQuery: (params: TInsightsParams) => mockInsightsQuery(params),
   useInsightsConversationsQuery: () => mockConversations(),
@@ -81,6 +82,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
     values?.count != null ? `${key}:${values.count}` : key,
   useAuthContext: () => ({ user: { id: 'admin', role: 'ADMIN' } }),
+  usePageTitle: jest.requireActual('~/hooks/useDocumentTitle').usePageTitle,
 }));
 
 jest.mock('react-i18next', () => ({
