@@ -859,6 +859,16 @@ describe('consent', () => {
     expect((await withdraw()).body).toEqual({ withdrawn: false });
   });
 
+  it('is not taken back for another person, who has signed in meanwhile', async () => {
+    const { author, viewer, page } = await setUp();
+    const withdraw = (user: unknown) =>
+      request(app).delete(`/${page.id}/consent`).set('x-user', viewer).send({ user });
+    await withdraw(author).expect(200, { withdrawn: false, isForeign: true });
+    await withdraw(7).expect(400);
+    expect(await run(viewer, page)).toEqual(['ok']);
+    await withdraw(viewer).expect(200, { withdrawn: true });
+  });
+
   it('is only that of the person who gave it', async () => {
     const { author, server, page } = await setUp();
     expect(await run(author, page)).toEqual(['declined']);

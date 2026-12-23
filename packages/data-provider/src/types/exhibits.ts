@@ -135,6 +135,9 @@ export type TLiveQuestion = {
 /** The person's answer. `allow` has the names of the calls they agree to. */
 export type TLiveConsent = { stamp: string; allow: string[] };
 
+/** `isForeign`: somebody else is signed in than the request was meant for. Nothing has changed. */
+export type TLiveWithdrawal = { withdrawn: boolean; isForeign?: true };
+
 export type TArtifactFileInput = {
   path: string;
   content: string;

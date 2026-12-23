@@ -3,8 +3,8 @@ import type { TArtifactLive, TLiveCode, TLiveQuestion } from 'librechat-data-pro
 import type { AnswerCall, PageReply } from './desk';
 import type { BrowserAnswer } from './browser';
 import type { Memory } from './memory';
+import { beginEra, createCaller, currentEra, FRESH_MS } from './caller';
 import { artifactError } from '~/data-provider/Exhibits/errors';
-import { beginEra, createCaller, FRESH_MS } from './caller';
 import { checkBrowser } from './browser';
 
 /** Repeating these brings nothing until the person or the page has changed something. */
@@ -126,10 +126,17 @@ export function createSession({
   const unknown = new Map<string, TLiveCode>();
   /** One dialog for each display: a page cannot open it again and again. */
   let hasAsked = false;
-  /** Counts what the person has allowed. A call from before that was decided by the old consent. */
-  let round = 0;
   let asking: Promise<void> | undefined;
   let closed: (() => void) | undefined;
+
+  /**
+   * The person has decided something, or it is not known whether that has arrived. What was read
+   * before is not used again, and calls on their way are made anew, so that the server decides.
+   */
+  const startOver = () => {
+    beginEra();
+    memory.forget(artifactId);
+  };
 
   /** Nothing of this person is shown to the one who has signed in since, nor decided by them. */
   const leaveToOther = () => {
@@ -157,8 +164,7 @@ export function createSession({
         leaveToOther();
         return;
       }
-      beginEra();
-      memory.forget(artifactId);
+      startOver();
       set({ end: 'off' });
     },
   });
@@ -182,9 +188,15 @@ export function createSession({
     return question;
   };
   const load = async (): Promise<TLiveQuestion> => {
-    const question = await inquire();
-    set({ question });
-    return question;
+    for (;;) {
+      const before = currentEra();
+      const question = await inquire();
+      /** Else the person has decided meanwhile, and it may be from before that. */
+      if (currentEra() === before) {
+        set({ question });
+        return question;
+      }
+    }
   };
 
   const refuseAll = () => {
@@ -208,6 +220,10 @@ export function createSession({
   /** Asks the person once, and resolves when they have answered or there is nothing to ask. */
   const askOnce = async (): Promise<void> => {
     const question = await load();
+    /** They have answered in the other dialog while this was read. */
+    if (hasAsked) {
+      return;
+    }
     hasAsked = true;
     if (question.isAnswered) {
       learn(question);
@@ -263,16 +279,17 @@ export function createSession({
           note(name, unknown.get(name) ?? 'declined');
           return refuse('declined');
         }
-        const before = round;
+        const before = currentEra();
         const { answer, at } = await caller.call(call, signal);
         /** Another request has found out meanwhile that nothing more may be shown. */
         if (state.end) {
           return refuse('off');
         }
-        const code = answer.ok ? undefined : answer.code;
-        if (code === 'declined' && round !== before) {
+        /** Decided by an older consent. The newest one counts, also for a result that is here. */
+        if (currentEra() !== before) {
           continue;
         }
+        const code = answer.ok ? undefined : answer.code;
         if (code === 'declined' && (!hasAsked || asking)) {
           asking ??= askOnce().finally(() => {
             asking = undefined;
@@ -350,6 +367,7 @@ export function createSession({
           allow: names,
         });
       } catch (error) {
+        startOver();
         const { code, question: next } = artifactError(error) ?? {};
         if (code === 'live_changed' && next?.user === page.userId) {
           set({ question: next });
@@ -364,14 +382,14 @@ export function createSession({
         saved = now;
       }
       hasAsked = true;
-      round++;
-      beginEra();
-      /** What was allowed before may be left out now, in either dialog. */
-      memory.forget(artifactId);
+      startOver();
       learn(saved);
       set({ question: saved });
       close();
-      if (dialog === 'person') {
+      const isLess = question.offers.some(
+        ({ name, isAllowed }) => isAllowed && !names.includes(name),
+      );
+      if (dialog === 'person' || isLess) {
         /** What was allowed before may be shown on the page. */
         set({ problems: new Map() });
         reload();
@@ -388,12 +406,16 @@ export function createSession({
 
     async withdraw() {
       try {
-        await dataService.withdrawArtifactConsent(artifactId);
+        const { isForeign } = await dataService.withdrawArtifactConsent(artifactId, page.userId);
+        if (isForeign) {
+          leaveToOther();
+          return false;
+        }
       } catch {
         return false;
+      } finally {
+        startOver();
       }
-      beginEra();
-      memory.forget(artifactId);
       /** They have just said no, so the page that loads again must not ask at once. */
       hasAsked = true;
       refuseAll();

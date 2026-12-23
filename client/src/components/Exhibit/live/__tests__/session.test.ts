@@ -96,6 +96,15 @@ function changedTo(next: TLiveQuestion): AxiosError {
   return new AxiosError('changed', undefined, config, undefined, response);
 }
 
+/** Requests from now on wait for the function that this returns. */
+function hold(): () => void {
+  let release = () => {};
+  gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return release;
+}
+
 const open = new AbortController().signal;
 const ask = async (session: LiveSession, name: string, params = {}, signal = open) =>
   (await session.answer({ name, params, isFresh: false }, signal)).answer;
@@ -131,11 +140,13 @@ beforeEach(() => {
   mockRun.mockImplementation(async (_id, _number, payload, signal) => {
     const names = payload.calls.map(({ name }) => name);
     requests.push(names);
+    /** Decided when it arrives, also when the answer takes long. */
+    const known = { ...answers };
     await gate;
     signal.throwIfAborted();
     const lines = [
       { user },
-      ...names.map((name, index) => ({ index, ...(answers[name] ?? no('not_allowed')) })).reverse(),
+      ...names.map((name, index) => ({ index, ...(known[name] ?? no('not_allowed')) })).reverse(),
     ];
     const text = lines.map((line) => `${JSON.stringify(line)}\n`).join('');
     const bytes = new TextEncoder().encode(text);
@@ -459,16 +470,111 @@ describe('consent', () => {
     expect(createMemory(client).forget()).toBe(0);
   });
 
-  it('keeps no result of a request from before it was taken back', async () => {
-    let release = () => {};
-    gate = new Promise<void>((resolve) => {
-      release = resolve;
+  describe('that is given while a call is on its way', () => {
+    /** One call waits for the server, and another has made the dialog open. */
+    async function setOff() {
+      const release = hold();
+      const session = start();
+      const slow = ask(session, 'sales');
+      await until(() => requests.length === 1);
+      gate = Promise.resolve();
+      answers.crm = no('declined');
+      const [sales, crm] = question().offers;
+      getQuestion.mockResolvedValue(question({ offers: [{ ...sales, isAllowed: true }, crm] }));
+      const other = ask(session, 'crm');
+      await until(() => session.read().dialog === 'page');
+      return { session, slow, other, release };
+    }
+
+    it('decides about its result as well, and clears what the page shows', async () => {
+      const { session, slow, other, release } = await setOff();
+      answerQuestion.mockResolvedValue(allowing(['crm']));
+      answers.crm = ok(2);
+      expect(await session.allow(['crm'])).toBe('saved');
+      release();
+      expect(await slow).toEqual(no('declined'));
+      expect(await other).toEqual(ok(2));
+      expect(requests.flat().filter((name) => name === 'sales')).toHaveLength(1);
+      expect(createMemory(client).forget()).toBe(1);
+      expect(reload).toHaveBeenCalledTimes(1);
     });
+
+    it('lets the server decide again when it is not known what was saved', async () => {
+      const { session, slow, release } = await setOff();
+      answerQuestion.mockRejectedValue(new Error('offline'));
+      getQuestion.mockRejectedValue(new Error('offline'));
+      expect(await session.allow(['crm'])).toBe('failed');
+      answers.sales = no('declined');
+      release();
+      session.dismiss();
+      expect(await slow).toEqual(no('declined'));
+    });
+
+    it('holds for the same page in another place', async () => {
+      const release = hold();
+      const [one, other] = [start(), start()];
+      const slow = ask(one, 'sales');
+      await until(() => requests.length === 1);
+      withdraw.mockResolvedValue({ withdrawn: true });
+      await other.withdraw();
+      declined();
+      release();
+      getQuestion.mockResolvedValue(allowing([]));
+      expect(await slow).toEqual(no('declined'));
+    });
+  });
+
+  it('leaves nothing in memory when it is not known whether it has arrived', async () => {
+    const session = start();
+    await ask(session, 'sales');
+    withdraw.mockRejectedValue(new Error('offline'));
+    expect(await session.withdraw()).toBe(false);
+    expect(createMemory(client).forget()).toBe(0);
+    await ask(session, 'sales');
+    getQuestion.mockResolvedValueOnce(allowing(['sales']));
+    await session.ask();
+    answerQuestion.mockRejectedValue(new Error('offline'));
+    getQuestion.mockRejectedValue(new Error('offline'));
+    expect(await session.allow([])).toBe('failed');
+    expect(createMemory(client).forget()).toBe(0);
+  });
+
+  it('is not hidden by a question from before it', async () => {
+    let give = (_question: TLiveQuestion) => {};
+    const session = start();
+    getQuestion.mockReturnValueOnce(
+      new Promise((resolve) => {
+        give = resolve;
+      }),
+    );
+    session.review();
+    const asking = session.ask();
+    withdraw.mockResolvedValue({ withdrawn: true });
+    await start().withdraw();
+    getQuestion.mockResolvedValue(question());
+    give(allowing(['sales']));
+    expect(await asking).toBe('asked');
+    expect(session.read().question).toEqual(question());
+  });
+
+  it('is not taken back for another person who has signed in', async () => {
+    const session = start();
+    withdraw.mockResolvedValue({ withdrawn: false, isForeign: true });
+    session.review();
+    expect(await session.withdraw()).toBe(false);
+    expect(withdraw).toHaveBeenCalledWith('one', 'ana');
+    expect(session.read()).toMatchObject({ end: 'foreign', dialog: undefined });
+  });
+
+  it('keeps no result of a request from before it was taken back', async () => {
+    const release = hold();
     const [one, other] = [start(), start()];
     const waiting = ask(one, 'sales');
     await until(() => requests.length === 1);
     withdraw.mockResolvedValue({ withdrawn: true });
     await other.withdraw();
+    declined();
+    getQuestion.mockResolvedValue(allowing([]));
     release();
     await waiting;
     expect(createMemory(client).forget()).toBe(0);

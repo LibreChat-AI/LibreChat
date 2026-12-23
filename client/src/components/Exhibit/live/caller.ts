@@ -38,9 +38,13 @@ export interface Caller {
 /** Of all pages that are open, so that the same artifact in two places asks once. */
 const running = new Map<string, Running>();
 
-/** Counts what people have allowed or taken back here, so that nothing older is used afterwards. */
+/**
+ * Counts what people have decided here, for all pages that are open. Whatever began before a
+ * decision is not used after it.
+ */
 let era = 0;
 export const beginEra = (): void => void era++;
+export const currentEra = (): number => era;
 
 /** Makes the calls of one page: from memory, together with an equal one, or with others at once. */
 export function createCaller({ page, memory, maxAgeOf, onEnd }: CallerDeps): Caller {

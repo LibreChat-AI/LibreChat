@@ -2448,9 +2448,9 @@ export function answerArtifactQuestion(
   return request.post(endpoints.artifactQuestion(id, number), payload);
 }
 
-/** Takes back everything the person has allowed the pages of this artifact. */
-export function withdrawArtifactConsent(id: string): Promise<{ withdrawn: boolean }> {
-  return request.delete(endpoints.artifactConsent(id));
+/** Takes back everything the person has allowed the pages of this artifact, if they are `user`. */
+export function withdrawArtifactConsent(id: string, user: string): Promise<ex.TLiveWithdrawal> {
+  return request.deleteWithOptions(endpoints.artifactConsent(id), { data: { user } });
 }
 
 /** Null when the artifact has no public link. */

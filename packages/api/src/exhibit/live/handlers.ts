@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { EXHIBITS_CONFIG_KEY, exhibitsConfigSchema } from 'librechat-data-provider';
-import type { TArtifactError, TLiveLine } from 'librechat-data-provider';
+import type { TArtifactError, TLiveLine, TLiveWithdrawal } from 'librechat-data-provider';
 import type { RateLimitRequestHandler } from 'express-rate-limit';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { Response } from 'express';
@@ -39,6 +39,9 @@ const runSchema = z
 const answerSchema = z
   .object({ stamp: z.string().min(1).max(128), allow: z.array(NAME).max(MAX_NAMES) })
   .strict();
+
+/** Whose consent it is, if the client says so: another person can have signed in meanwhile. */
+const withdrawSchema = z.object({ user: z.string().min(1).max(128).optional() }).strict();
 
 type LiveRequest = ServerRequest & { params: Record<string, string | undefined> };
 type Connect = LiveSession['connect'];
@@ -197,8 +200,19 @@ export function createLiveHandlers({
     }),
 
     withdraw: handle('withdrawing consent to a live artifact', async (req, res) => {
+      const parsed = withdrawSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        sendFailure(res, { code: 'invalid_request' });
+        return;
+      }
+      const session = open(req, res);
+      const { user = session.user.id } = parsed.data;
+      if (user !== session.user.id) {
+        res.status(200).json({ withdrawn: false, isForeign: true } satisfies TLiveWithdrawal);
+        return;
+      }
       const audit: LiveAudit = (event) => note(req, event);
-      res.status(200).json(await service.withdraw(open(req, res), req.params.id ?? '', audit));
+      res.status(200).json(await service.withdraw(session, req.params.id ?? '', audit));
     }),
 
     run: handle('calls of a live artifact', async (req, res, signal) => {

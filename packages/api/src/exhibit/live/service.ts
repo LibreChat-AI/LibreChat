@@ -14,6 +14,7 @@ import type {
   TLiveConsent,
   TLiveRequest,
   TLiveQuestion,
+  TLiveWithdrawal,
   TArtifactLive,
   TExhibitsConfig,
 } from 'librechat-data-provider';
@@ -100,11 +101,7 @@ export interface LiveService {
     output: { audit: LiveAudit; signal: AbortSignal },
   ) => Promise<ArtifactOutcome<TLiveQuestion>>;
   /** Also while live artifacts are switched off, and for an artifact they may not see any more. */
-  withdraw: (
-    caller: ArtifactCaller,
-    id: string,
-    audit: LiveAudit,
-  ) => Promise<{ withdrawn: boolean }>;
+  withdraw: (caller: ArtifactCaller, id: string, audit: LiveAudit) => Promise<TLiveWithdrawal>;
   /**
    * Makes the calls of a page. `begin` comes before the first answer and not at all after a
    * failure; `emit` gets each answer when it is ready.
