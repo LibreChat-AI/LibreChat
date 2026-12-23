@@ -10,7 +10,7 @@ import {
   PermissionTypes,
   InstructionsPromptErrorCode,
 } from 'librechat-data-provider';
-import type { AgentInstructionsPrompt, AgentSubagentsConfig } from 'librechat-data-provider';
+import type { AgentInstructionsPrompt } from 'librechat-data-provider';
 import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
@@ -28,7 +28,6 @@ import {
   createAgentErrorResponse,
   createAgentPanelCreateHandler,
   getAgentReferenceErrorResponse,
-  selectRemoteTeamMembers,
   createAgentManagementCreateHandler,
 } from './creates';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
@@ -399,18 +398,6 @@ describe('createAgent service', () => {
         agent_ids: ['agent_remote'],
       },
     });
-  });
-
-  it('counts a remote agent as a team member only in a team', () => {
-    const graph = { agent_ids: ['agent_remote', 'agent_local'] };
-    const subagents = { enabled: true, agent_ids: ['agent_other'], graphs: [graph] };
-    expect(
-      selectRemoteTeamMembers(subagents as unknown as AgentSubagentsConfig, [
-        'agent_remote',
-        'agent_other',
-      ]),
-    ).toEqual(['agent_remote']);
-    expect(selectRemoteTeamMembers(undefined, ['agent_other'])).toEqual([]);
   });
 
   it('returns subagent codes and allows the new agent id as a missing reference', async () => {

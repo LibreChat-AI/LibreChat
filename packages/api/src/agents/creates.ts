@@ -132,18 +132,6 @@ export function getAgentReferenceError(
   return null;
 }
 
-/**
- * The agents among `remote` that a team of these subagents would need. On its own, one of them is
- * a subagent like any other. The members of a team share one graph, which runs only our models.
- */
-export function selectRemoteTeamMembers(
-  subagents: AgentSubagentsConfig | undefined,
-  remote: readonly string[] = [],
-): string[] {
-  const members = new Set(subagents?.graphs?.flatMap((graph) => graph.agent_ids ?? []));
-  return remote.filter((id) => members.has(id));
-}
-
 /** Maps a refused agent reference to the HTTP status and body the agent routes send. */
 export function agentReferenceErrorResponse(error: AgentReferenceError): {
   status: 400 | 403;

@@ -13,13 +13,11 @@ const {
   createAgentUpdateHandler,
   createAgentPanelCreateHandler,
   getAgentReferenceErrorResponse,
-  selectRemoteTeamMembers,
+  createAgentReferences,
   isCodeInterpreterCapabilityEnabled,
   agentSubagentsSchema,
   resolveAvatarRefresh,
   applyCachedAvatarUrl,
-  collectEdgeAgentIds,
-  validateHandoffReferences,
   replaceEdgeSourceId,
   mergeDeploymentSkillIds,
   getAgentListAccess,
@@ -57,8 +55,6 @@ const {
   removeStagedUpload,
 } = require('@librechat/api');
 const {
-  resolveSubagents,
-  hasSubagentCapability,
   Tools,
   SkillsScope,
   CacheKeys,
@@ -175,93 +171,10 @@ const sanitizeViewerSkillScope = (agent, accessibleSkillSet) => {
   return agent;
 };
 
-/**
- * Looks up each referenced agent id in Mongo, splits them into three
- * buckets the caller needs for validation: ids that don't exist at all,
- * ids the user lacks VIEW permission on, and ids that are fully
- * accessible. Missing ids are intentionally NOT treated as unauthorized
- * — for `edges`, a self-referential `from` can legitimately name the
- * agent being created (no DB record yet); callers that should reject
- * missing ids (like the subagent path) read the `missing` bucket
- * instead.
- * @param {Iterable<string>} agentIds
- * @param {string} userId
- * @param {string} userRole
- * @returns {Promise<{ missing: string[], unauthorized: string[], remote?: string[] }>}
- */
-const classifyAgentReferences = async (agentIds, userId, userRole) => {
-  const ids = [...new Set(agentIds)];
-  if (ids.length === 0) return { missing: [], unauthorized: [] };
-
-  const agents = await db.getAgents({ id: { $in: ids } });
-  const foundIds = new Set(agents.map((a) => a.id));
-  const missing = ids.filter((id) => !foundIds.has(id));
-
-  if (agents.length === 0) return { missing, unauthorized: [] };
-
-  const permissionsMap = await getResourcePermissionsMap({
-    userId,
-    role: userRole,
-    resourceType: ResourceType.AGENT,
-    resourceIds: agents.map((a) => a._id),
-  });
-
-  const unauthorized = agents
-    .filter((a) => {
-      const bits = permissionsMap.get(a._id.toString()) ?? 0;
-      return (bits & PermissionBits.VIEW) === 0;
-    })
-    .map((a) => a.id);
-  const remote = agents.filter((a) => a.sdk_runtime != null).map((a) => a.id);
-
-  return { missing, unauthorized, remote };
-};
-
-/**
- * Validates that every agent referenced in `edges` exists and is viewable.
- * The create path may allow its newly generated self id because that agent
- * has not been inserted yet; all other missing references are invalid.
- * @param {GraphEdge[]} edges
- * @param {string} userId
- * @param {string} userRole
- * @param {Set<string>} [allowedMissingIds]
- * @returns {Promise<{ missing: string[], unauthorized: string[] }>}
- */
-const validateEdgeAgentReferences = (
-  edges,
-  userId,
-  userRole,
-  allowedMissingIds = new Set(),
-  specs,
-) =>
-  validateHandoffReferences({
-    edges,
-    specs,
-    allowedMissingIds,
-    classifySavedReferences: (ids) => classifyAgentReferences(ids, userId, userRole),
-  });
-
-/**
- * Collects every saved agent referenced by a spawn target. Graph edge
- * endpoints are included defensively even though request validation requires
- * them to be declared in the graph's `agent_ids` list.
- * @param {import('librechat-data-provider').AgentSubagentsConfig | undefined} subagents
- * @returns {string[]}
- */
-const collectSubagentAgentIds = (subagents) => {
-  const ids = new Set(subagents?.agent_ids ?? []);
-  for (const graph of subagents?.graphs ?? []) {
-    for (const agentId of graph.agent_ids ?? []) {
-      ids.add(agentId);
-    }
-    for (const edge of graph.edges ?? []) {
-      for (const agentId of collectEdgeAgentIds([edge])) {
-        ids.add(agentId);
-      }
-    }
-  }
-  return [...ids];
-};
+const references = createAgentReferences({
+  getAgents: (ids) => db.getAgents({ id: { $in: ids } }),
+  getResourcePermissionsMap,
+});
 
 /**
  * Rewrites a duplicated agent's self-references inside saved graph spawn
@@ -295,78 +208,21 @@ const replaceSubagentGraphAgentId = (subagents, sourceAgentId, targetAgentId) =>
 const replaceAndValidateSubagentGraphAgentId = (subagents, sourceAgentId, targetAgentId) =>
   agentSubagentsSchema.parse(replaceSubagentGraphAgentId(subagents, sourceAgentId, targetAgentId));
 
-/**
- * Validates saved-agent spawn targets more strictly than top-level edges: both
- * missing AND unauthorized ids are errors. Spawn targets
- * can't self-reference (subagents spawn *other* agents), so a
- * missing id is always a typo or a reference to a deleted agent —
- * `initializeClient` would silently drop it at runtime, leaving the
- * persisted config out of sync with actual spawn targets (Codex P2).
- * Returning the split lets the caller report each bucket with the
- * appropriate status.
- */
-const validateSubagentReferences = async (
-  subagents,
-  userId,
-  userRole,
-  allowedMissingIds = new Set(),
-) => {
-  const { missing, unauthorized, remote } = await classifyAgentReferences(
-    collectSubagentAgentIds(subagents),
-    userId,
-    userRole,
-  );
-  return {
-    missing: missing.filter((id) => !allowedMissingIds.has(id)),
-    unauthorized,
-    remote: selectRemoteTeamMembers(subagents, remote),
-  };
-};
+const checkEdgeReferences = (edges, req, allowedMissingIds) =>
+  references.checkEdges({
+    edges,
+    user: req.user,
+    specs: req.config?.modelSpecs?.list,
+    allowedMissingIds,
+  });
 
-/**
- * Returns true when the agents-endpoint `subagents` capability is
- * enabled in this request's resolved app config. When disabled,
- * `initializeClient` already strips the `subagents` block at runtime
- * so persisted `agent_ids` are inert — gating the ACL check on this
- * keeps stale references in legacy records from blocking unrelated
- * edits after a capability-off rollback (Codex P2).
- * @param {Express.Request} req
- */
-const isSubagentsCapabilityEnabled = (req) => {
-  const capabilities = req.config?.endpoints?.[EModelEndpoint.agents]?.capabilities;
-  if (!Array.isArray(capabilities)) return false;
-  return hasSubagentCapability(capabilities);
-};
-
-/**
- * Returns `null` when the request needs no subagent reference check.
- * @param {import('librechat-data-provider').AgentSubagentsConfig | undefined} subagents
- * @param {Express.Request} req
- * @returns {Promise<{ missing: string[], unauthorized: string[] } | null>}
- */
-const checkSubagentReferences = async (subagents, req, allowedMissingIds = new Set()) => {
-  subagents = resolveSubagents(subagents, req.config?.endpoints?.agents?.capabilities ?? []);
-  if (
-    !isSubagentsCapabilityEnabled(req) ||
-    subagents?.enabled !== true ||
-    collectSubagentAgentIds(subagents).length === 0
-  ) {
-    return null;
-  }
-
-  return validateSubagentReferences(subagents, req.user.id, req.user.role, allowedMissingIds);
-};
-
-/**
- * @param {import('librechat-data-provider').AgentSubagentsConfig | undefined} subagents
- * @param {Express.Request} req
- * @returns {Promise<{ status: number, body: { error: string, agent_ids: string[] } } | null>}
- */
-const getSubagentReferenceError = async (subagents, req, allowedMissingIds = new Set()) =>
-  getAgentReferenceErrorResponse(
-    'subagent',
-    await checkSubagentReferences(subagents, req, allowedMissingIds),
-  );
+const checkSubagentReferences = (subagents, req, allowedMissingIds) =>
+  references.checkSubagents({
+    subagents,
+    user: req.user,
+    capabilities: req.config?.endpoints?.agents?.capabilities,
+    allowedMissingIds,
+  });
 
 const filterAuthorizedTools = (params) =>
   authorizeAgentTools(params, {
@@ -468,8 +324,7 @@ const createAgentForRequest = (req, input, fixed) =>
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
-      classifyAgentReferences: (agentIds) =>
-        classifyAgentReferences(agentIds, req.user.id, req.user.role),
+      classifyAgentReferences: (agentIds) => references.classify(agentIds, req.user),
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
@@ -641,8 +496,7 @@ const updateAgentForRequest = (req, authorized, input) => {
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
-      classifyAgentReferences: (agentIds) =>
-        classifyAgentReferences(agentIds, req.user.id, req.user.role),
+      classifyAgentReferences: (agentIds) => references.classify(agentIds, req.user),
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
@@ -672,7 +526,7 @@ const updateAgentHandler = createAgentUpdateHandler({
  */
 const duplicateAgentHandler = async (req, res) => {
   const { id } = req.params;
-  const { id: userId, role: userRole } = req.user;
+  const { id: userId } = req.user;
   const sensitiveFields = ['api_key', 'oauth_client_id', 'oauth_client_secret'];
 
   try {
@@ -755,31 +609,18 @@ const duplicateAgentHandler = async (req, res) => {
     );
 
     if (newAgentData.edges?.length) {
-      const { missing, unauthorized } = await validateEdgeAgentReferences(
-        newAgentData.edges,
-        userId,
-        userRole,
-        new Set([newAgentId]),
-        req.config?.modelSpecs?.list,
+      const edgeReferenceError = getAgentReferenceErrorResponse(
+        'edge',
+        await checkEdgeReferences(newAgentData.edges, req, new Set([newAgentId])),
       );
-      if (missing.length > 0) {
-        return res.status(400).json({
-          error: 'One or more agents referenced in edges do not exist',
-          agent_ids: missing,
-        });
-      }
-      if (unauthorized.length > 0) {
-        return res.status(403).json({
-          error: 'You do not have access to one or more agents referenced in edges',
-          agent_ids: unauthorized,
-        });
+      if (edgeReferenceError) {
+        return res.status(edgeReferenceError.status).json(edgeReferenceError.body);
       }
     }
 
-    const subagentReferenceError = await getSubagentReferenceError(
-      newAgentData.subagents,
-      req,
-      new Set([newAgentId]),
+    const subagentReferenceError = getAgentReferenceErrorResponse(
+      'subagent',
+      await checkSubagentReferences(newAgentData.subagents, req, new Set([newAgentId])),
     );
     if (subagentReferenceError) {
       return res.status(subagentReferenceError.status).json(subagentReferenceError.body);
@@ -1336,28 +1177,19 @@ const revertAgentVersionHandler = async (req, res) => {
       Array.isArray(edge.from) ? edge.from.includes('') : edge.from === '',
     );
     if (revertEdges.length > 0) {
-      const { missing, unauthorized } = await validateEdgeAgentReferences(
-        revertEdges,
-        req.user.id,
-        req.user.role,
-        undefined,
-        req.config?.modelSpecs?.list,
+      const edgeReferenceError = getAgentReferenceErrorResponse(
+        'edge',
+        await checkEdgeReferences(revertEdges, req),
       );
-      if (missing.length > 0) {
-        return res.status(400).json({
-          error: 'One or more agents referenced in edges do not exist',
-          agent_ids: missing,
-        });
-      }
-      if (unauthorized.length > 0) {
-        return res.status(403).json({
-          error: 'You do not have access to one or more agents referenced in edges',
-          agent_ids: unauthorized,
-        });
+      if (edgeReferenceError) {
+        return res.status(edgeReferenceError.status).json(edgeReferenceError.body);
       }
     }
 
-    const subagentReferenceError = await getSubagentReferenceError(revertVersion.subagents, req);
+    const subagentReferenceError = getAgentReferenceErrorResponse(
+      'subagent',
+      await checkSubagentReferences(revertVersion.subagents, req),
+    );
     if (subagentReferenceError) {
       return res.status(subagentReferenceError.status).json(subagentReferenceError.body);
     }

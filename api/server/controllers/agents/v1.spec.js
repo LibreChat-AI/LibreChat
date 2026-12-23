@@ -6019,6 +6019,83 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const persisted = await Agent.findOne({ id: agentId }).lean();
       expect(persisted.name).toBe('Current Router');
     });
+
+    describe('with a handoff to an agent that now runs outside LibreChat', () => {
+      const refusal = {
+        error: 'Agents that run outside LibreChat cannot be part of handoffs',
+      };
+
+      beforeEach(async () => {
+        await Agent.updateOne(
+          { id: targetAgent.id },
+          { $set: { sdk_runtime: { id: 'booking', protocolVersion: 1 } } },
+        );
+        getResourcePermissionsMap.mockResolvedValueOnce(
+          new Map([[targetAgent._id.toString(), PermissionBits.VIEW]]),
+        );
+        mockReq.body = {};
+      });
+
+      test('duplicateAgentHandler should return 400 and create nothing', async () => {
+        const agentId = `agent_${nanoid()}`;
+        await Agent.create({
+          id: agentId,
+          author: mockReq.user.id,
+          name: 'Router',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          edges: [{ from: agentId, to: targetAgent.id, edgeType: 'handoff' }],
+        });
+        const before = await Agent.countDocuments();
+        mockReq.params = { id: agentId };
+
+        await duplicateAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(mockRes.json).toHaveBeenCalledWith({ ...refusal, agent_ids: [targetAgent.id] });
+        expect(await Agent.countDocuments()).toBe(before);
+      });
+
+      test('revertAgentVersionHandler should return 400 and restore nothing', async () => {
+        const agentId = `agent_${nanoid()}`;
+        await Agent.create({
+          id: agentId,
+          author: mockReq.user.id,
+          name: 'Current Router',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          versions: [
+            {
+              name: 'Historical Router',
+              provider: 'openai',
+              model: 'gpt-4',
+              tools: [],
+              edges: [{ from: agentId, to: targetAgent.id, edgeType: 'handoff' }],
+            },
+          ],
+        });
+        // The version names its own agent too, so both have to be viewable.
+        const source = await Agent.findOne({ id: agentId }).lean();
+        getResourcePermissionsMap.mockReset().mockResolvedValue(new Map());
+        getResourcePermissionsMap.mockResolvedValueOnce(
+          new Map([
+            [source._id.toString(), PermissionBits.VIEW],
+            [targetAgent._id.toString(), PermissionBits.VIEW],
+          ]),
+        );
+        mockReq.params = { id: agentId };
+        mockReq.body = { version_index: 0 };
+
+        await revertAgentVersionHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(mockRes.json).toHaveBeenCalledWith({ ...refusal, agent_ids: [targetAgent.id] });
+        const persisted = await Agent.findOne({ id: agentId }).lean();
+        expect(persisted.name).toBe('Current Router');
+      });
+    });
   });
 
   describe('instructionsPrompt access control', () => {
