@@ -1,5 +1,10 @@
 import { thinkReplayHash, splitProviderItems } from '@librechat/data-schemas';
-import { Tools, Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
+import {
+  Tools,
+  Constants,
+  ContentTypes,
+  MAX_FILE_TEXT_PREVIEW_LENGTH,
+} from 'librechat-data-provider';
 import type { TFile, TMessage, TAttachment } from 'librechat-data-provider';
 import {
   sanitizeMessageForTransmit,
@@ -1219,4 +1224,34 @@ describe('provider items and signed reasoning wire/history helpers', () => {
     expect(withoutForkPrivateFields({ metadata: { mode: 'x' } }).metadata).toEqual({ mode: 'x' });
     expect(withoutForkPrivateFields({ messageId: 'f2' })).not.toHaveProperty('metadata');
   });
+});
+
+it('persists owner-hydrated original refs independently of model admission', () => {
+  const originals = [
+    { file_id: 'omit', filename: 'original.csv', text: 'private body' },
+    { file_id: 'keep', filename: 'keep.csv', text: 'other body' },
+  ];
+  const admitted = [originals[1]];
+  expect(buildMessageFiles(originals, admitted, originals)).toEqual([
+    { file_id: 'omit', filename: 'original.csv' },
+    { file_id: 'keep', filename: 'keep.csv' },
+  ]);
+  expect(buildMessageFiles(originals, admitted)).toEqual([
+    { file_id: 'keep', filename: 'keep.csv' },
+  ]);
+});
+
+it('collects tool replay references from steers through the shared reference selector', () => {
+  const result = getThreadData(
+    [
+      {
+        messageId: 'response',
+        content: [
+          { type: ContentTypes.STEER, steer: 'read', files: [{ file_id: 'steer-upload' }] },
+        ],
+      },
+    ],
+    'response',
+  );
+  expect(result.fileIds).toEqual(['steer-upload']);
 });

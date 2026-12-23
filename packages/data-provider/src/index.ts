@@ -16,6 +16,7 @@ export * from './resolve-llm-delivery-path';
 export * from './messages';
 export * from './previews';
 export * from './command';
+export * from './attachmentReplay';
 export * from './errors';
 /* run steps */
 export * from './runSteps';

@@ -11,12 +11,12 @@ import type { FileRecord, IMongoFile } from '@librechat/data-schemas';
 import type { TextCaller } from '~/files/context';
 import type { TokenCountFn } from '~/utils/text';
 import type { TurnCaller } from '~/agents/scope';
+import { AttachmentSizeError, isAttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { AGENT_ATTACHMENT_LIMIT_EXCEEDED } from './errors';
-import { AttachmentSizeError } from '~/files/encode/utils';
 import { readChatTurnState } from '~/agents/chat/state';
+import { extractFileContext } from '~/files/context';
 import { countTokens } from '~/utils/tokenizer';
-import { extractFileContext } from '~/files';
 
 type FileWithId = {
   file_id?: string | null;
@@ -184,6 +184,27 @@ function getExplicitEndpointFileLimit(
   );
 }
 
+/** Reject an impossible agent message upload before storing it or enabling Send. */
+export function assertAgentUploadTextLimits({
+  endpoint,
+  messageAttachment,
+  text,
+  req,
+}: {
+  endpoint?: string;
+  messageAttachment: boolean;
+  text: string;
+  req?: AgentAttachmentLimitRequest;
+}): void {
+  if (endpoint !== EModelEndpoint.agents || !messageAttachment) return;
+  assertAgentAttachmentLimits({
+    attachments: [{ text }],
+    req,
+    enforceAttachmentCount: false,
+    useGlobalContextSizeLimit: true,
+  });
+}
+
 export type AgentAttachmentLimit = 'count' | 'bytes' | 'extracted_text';
 
 export interface AgentAttachmentStats {
@@ -208,6 +229,7 @@ export class AgentAttachmentLimitError extends Error {
     readonly limitType: AgentAttachmentLimit,
     readonly observed: number,
     readonly limit: number,
+    readonly rejectedFileIds: string[] = [],
   ) {
     const labels: Record<AgentAttachmentLimit, string> = {
       count: 'attachment count',
@@ -386,7 +408,12 @@ export function assertAgentAttachmentLimits({
 
   for (const [limitType, observed, limit] of limits) {
     if (limit != null && limit > 0 && observed > limit) {
-      throw new AgentAttachmentLimitError(limitType, observed, limit);
+      throw new AgentAttachmentLimitError(
+        limitType,
+        observed,
+        limit,
+        stats.files.flatMap((file) => (file.fileId ? [file.fileId] : [])),
+      );
     }
   }
 
@@ -1063,5 +1090,19 @@ export function readAgentFiles(
     endpoint: getTurnScopeEndpoint(scope),
     endpointType: scope.endpointType,
     endpointsByAgentId,
+  });
+}
+
+/** Stable failure metadata is shared by preflight errors and failures inside a run. */
+export function serializeAttachmentRejection(error: unknown): string {
+  if (isAttachmentObjectNotFoundError(error)) return error.message;
+  if (!isAgentAttachmentLimitError(error)) return 'An attachment could not be processed.';
+  return JSON.stringify({
+    status: error.status,
+    code: error.code,
+    error: error.message,
+    ...(error instanceof AgentAttachmentLimitError && error.rejectedFileIds.length > 0
+      ? { rejectedFileIds: error.rejectedFileIds }
+      : {}),
   });
 }

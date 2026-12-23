@@ -1570,7 +1570,7 @@
   "com_error_attachment_limit": "LibreChat's attachment limit was exceeded. Remove some attachments or use smaller files and try again.",
   "com_error_attachments_both_info": "Retry without files resends only your last message without its files. Branch without files copies the conversation into a new chat with no files at all. Your original conversation is kept.",
   "com_error_attachments_branch_info": "Branch without files copies this conversation into a new chat with no files. Your original conversation is kept.",
-  "com_error_attachments_cause": "The files in this conversation are likely causing this, and every new message sends them again.",
+  "com_error_attachments_cause": "One or more files may have caused this response to fail.",
   "com_error_attachments_count_cause": "This message carries more files than one message can, so the files from earlier messages are not the cause.",
   "com_error_attachments_older_info": "Retry without older files stops sending the files from earlier messages and sends your last message again with its own. Nothing is deleted: any of them can be switched back on under Files in the Session panel.",
   "com_error_attachments_retry_info": "Retry without files sends your message again without its files. Your original message is kept.",
@@ -6510,5 +6510,11 @@
   "com_ui_slack_dm_route": "Direct message ({{0}})",
   "com_ui_slack": "Slack",
   "com_ui_slack_origin_named": "Slack · #{{0}}",
-  "com_ui_open_in_slack": "Open in Slack"
+  "com_ui_open_in_slack": "Open in Slack",
+  "com_error_attachment_text_limit": "“{{filename}}” contains too much text to send. Split it into smaller files or upload only the relevant rows.",
+  "com_ui_attachment_exclude": "Exclude from future messages",
+  "com_ui_attachment_include": "Include in future messages",
+  "com_ui_attachment_excluded": "Excluded from future messages. The original file is still available.",
+  "com_ui_attachment_rejected": "Skipped after a size rejection. Upload a smaller file or choose which files to include.",
+  "com_ui_attachment_update_failed": "Could not change the attachment. Please try again."
 }

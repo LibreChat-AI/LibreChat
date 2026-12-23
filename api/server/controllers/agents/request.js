@@ -3254,7 +3254,11 @@ async function continueRequest({
         }
 
         if (req.body.files && Array.isArray(client.options.attachments)) {
-          const files = buildMessageFiles(req.body.files, client.options.attachments);
+          const files = buildMessageFiles(
+            req.body.files,
+            client.options.attachments,
+            client.options.messageFiles,
+          );
           if (files.length > 0) {
             userMessage.files = files;
           }

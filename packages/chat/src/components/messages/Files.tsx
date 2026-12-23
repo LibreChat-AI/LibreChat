@@ -1,7 +1,7 @@
 import { Fragment, memo, useMemo, useRef, useState, useCallback } from 'react';
 import { useLocalize } from '@librechat/client';
+import type { MouseEvent, NamedExoticComponent, ReactNode } from 'react';
 import type { TFile, TMessage } from 'librechat-data-provider';
-import type { MouseEvent, NamedExoticComponent } from 'react';
 import { hydrateFileDeliveryMetadata, usesImagePreview } from '../../core/files';
 import { renderImage as defaultRenderImage } from '../renderers';
 import { parseImageDimensions } from '../../core/dimensions';
@@ -11,12 +11,14 @@ import { useMessagePartsHost } from '../../react/host';
 
 type FilesProps = {
   files?: TMessage['files'];
+  renderFileActions?: (file: Partial<TFile>) => ReactNode;
   onOpen?: (file: Partial<TFile>, event: MouseEvent<HTMLButtonElement>) => void;
 };
 
 const MessageFiles: NamedExoticComponent<FilesProps> = memo(function MessageFiles({
   files,
   onOpen,
+  renderFileActions,
 }: FilesProps) {
   const localize = useLocalize();
   const {
@@ -47,20 +49,22 @@ const MessageFiles: NamedExoticComponent<FilesProps> = memo(function MessageFile
   return (
     <>
       {otherFiles.map((file) => (
-        <FileContainer
-          key={file.file_id}
-          file={file}
-          buttonClassName="border-surface-user-message max-w-full bg-transparent"
-          containerClassName="max-w-full"
-          onClick={(event) => {
-            if (onOpen) {
-              onOpen(file, event);
-              return;
-            }
-            trigger.current = event.currentTarget;
-            setSelectedFile(file);
-          }}
-        />
+        <Fragment key={file.file_id}>
+          <FileContainer
+            file={file}
+            buttonClassName="border-surface-user-message max-w-full bg-transparent"
+            containerClassName="max-w-full"
+            onClick={(event) => {
+              if (onOpen) {
+                onOpen(file, event);
+                return;
+              }
+              trigger.current = event.currentTarget;
+              setSelectedFile(file);
+            }}
+          />
+          {renderFileActions?.(file)}
+        </Fragment>
       ))}
       {imageFiles.map((file) => {
         const dims = parseImageDimensions(file.width, file.height);
@@ -79,6 +83,7 @@ const MessageFiles: NamedExoticComponent<FilesProps> = memo(function MessageFile
               width: dims?.width,
               altText: file.filename ?? localize('com_ui_attached_image'),
             })}
+            {renderFileActions?.(file)}
           </Fragment>
         );
       })}

@@ -1,6 +1,7 @@
 export * from './announce';
 export * from './approval';
 export * from './archive';
+export * from './attachments';
 export * from './chatgpt';
 export * from './defaults';
 export * from './exclusion';

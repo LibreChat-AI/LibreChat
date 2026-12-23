@@ -13,6 +13,7 @@ const {
   sendHistoryReadError,
   handleMessageEdit,
   GenerationJobManager,
+  createMessageFileExclusionHandler,
   countTokens,
   exportBrowserFeedback,
   mergeQuotedTextForCount,
@@ -545,6 +546,12 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
 
 router.get('/:conversationId/:messageId/parts/:partIndex', readToolCallPart);
 router.get('/:conversationId/:messageId/subagent-calls', readSubagentAttachmentCalls);
+router.patch(
+  '/:conversationId/:messageId/files/:fileId',
+  validateMessageReq,
+  configMiddleware,
+  createMessageFileExclusionHandler({ ...db, rejectSubagentThreadWrite: rejectConversationWrite }),
+);
 
 const messageEditDeps = {
   getMessages: db.getMessages,

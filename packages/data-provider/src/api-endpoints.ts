@@ -1125,3 +1125,5 @@ export const sharePointDownload = (driveId: string, itemId: string) =>
   `${BASE_URL}/api/auth/sharepoint-download?${new URLSearchParams({ driveId, itemId })}`;
 
 export const resetToolApprovalGrants = (): string => `${BASE_URL}/api/agents/tools/approvals/reset`;
+export const messageFileExclusion = (conversationId: string, messageId: string, fileId: string) =>
+  `${messagesRoot}/${encodeURIComponent(conversationId)}/${encodeURIComponent(messageId)}/files/${encodeURIComponent(fileId)}`;

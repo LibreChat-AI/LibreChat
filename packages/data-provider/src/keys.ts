@@ -10,6 +10,7 @@ export enum QueryKeys {
   slackWorkspaceRoutes = 'slackWorkspaceRoutes',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
   agentChannelWorkspaceTarget = 'agentChannelWorkspaceTarget',
+  attachmentReplay = 'attachmentReplay',
   messages = 'messages',
   playground = 'playground',
   /* Full content of one tool-call part, fetched when its preview is not enough */
@@ -266,6 +267,7 @@ export enum MutationKeys {
   revokeChannelProviderLink = 'revokeChannelProviderLink',
   revokeChannelProviderLinks = 'revokeChannelProviderLinks',
   resetToolApprovalGrants = 'resetToolApprovalGrants',
+  setMessageFileExcluded = 'setMessageFileExcluded',
   subagentControl = 'subagentControl',
   cancelBackgroundTasks = 'cancelBackgroundTasks',
   setFileExclusion = 'setFileExclusion',

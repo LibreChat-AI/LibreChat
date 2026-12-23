@@ -192,6 +192,7 @@ const {
   assertAgentAttachmentTopology,
   isModelBoundAttachmentFile,
   isAgentAttachmentLimitError,
+  serializeAttachmentRejection,
   isAttachmentObjectNotFoundError,
   buildAgentScopedContext,
   buildAgentScopedAttachmentMap,
@@ -4649,7 +4650,8 @@ class AgentClient extends BaseClient {
           this.modelBoundCurrentFiles = [];
           this.contentParts.push({
             type: ContentTypes.ERROR,
-            [ContentTypes.ERROR]: assistantFailureNotice(appConfig) ?? err.message,
+            [ContentTypes.ERROR]:
+              assistantFailureNotice(appConfig) ?? serializeAttachmentRejection(err),
           });
         } else if (isAgentRunCancellation(err, abortController.signal)) {
           logger.debug(
