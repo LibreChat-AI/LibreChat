@@ -30,6 +30,7 @@ import type {
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
 import type { TextContentFragment } from '~/protection/types';
+import { DEFAULT_RESPONSE_SETTINGS } from './settings';
 import {
   writeDone,
   writeEvent,
@@ -1515,12 +1516,8 @@ export function buildAggregatedResponse(
     truncation: 'disabled',
     parallel_tool_calls: true,
     text: { format: { type: 'text' } },
-    temperature: 1,
-    top_p: 1,
-    presence_penalty: 0,
-    frequency_penalty: 0,
+    ...(context.settings ?? DEFAULT_RESPONSE_SETTINGS),
     top_logprobs: 0,
-    reasoning: null,
     user: null,
     usage: usageOverride ?? {
       input_tokens: aggregator.usage.inputTokens,
@@ -1529,7 +1526,6 @@ export function buildAggregatedResponse(
       input_tokens_details: { cached_tokens: aggregator.usage.cachedTokens },
       output_tokens_details: { reasoning_tokens: aggregator.usage.reasoningTokens },
     },
-    max_output_tokens: null,
     max_tool_calls: null,
     store: context.stored === true,
     background: false,

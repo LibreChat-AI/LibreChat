@@ -87,6 +87,7 @@ import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { injectSkillPrimes, extractManualSkills } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
+import { readResponseSettings } from '../responses/settings';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { stripUnusableSummaryParts } from '../compaction';
@@ -486,6 +487,20 @@ export async function runRemoteResponse(
         );
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
+      const isResume = turn.hooks.resume != null;
+
+      const effort = request.reasoning?.effort;
+      const modelParameters =
+        effort == null ? undefined : await services.resolveReasoning({ agent, effort });
+      // A run that was accepted and paused goes on without it, as in web chat.
+      if (effort != null && !modelParameters && !isResume) {
+        return output.error(
+          400,
+          "The agent's model does not support this value of reasoning.effort",
+          'invalid_request',
+          'unsupported_value',
+        );
+      }
 
       const previousMessages = request.previous_response_id
         ? await loadForegroundResponseHistory(
@@ -524,7 +539,8 @@ export async function runRemoteResponse(
 
       const setup = await helpers.setUpRemoteAgentRun(
         {
-          isResume: turn.hooks.resume != null,
+          isResume,
+          modelParameters,
           agent,
           runtime,
           envelope,
@@ -556,6 +572,10 @@ export async function runRemoteResponse(
         resolveEndpointTokenConfig,
       } = setup;
       failureAgents = modelBoundAgents;
+      context.settings = readResponseSettings(
+        primaryConfig.model_parameters,
+        modelParameters && { effort },
+      );
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
@@ -650,6 +670,7 @@ export async function runRemoteResponse(
           submitted,
           skills: primedSkills.skills,
           input: request.input,
+          instructions: request.instructions,
           chain: inputChain.messages,
           store: request.store,
           background,

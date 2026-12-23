@@ -42,7 +42,9 @@ let user: RemoteRequest['user'];
 /** The skills that the caller may see. */
 let visible: object[] = [];
 /** What the model was asked, without what only names the run. */
-let asked: object[] = [];
+let asked: { messages: { content: unknown }[]; name: string; stream?: boolean }[] = [];
+/** The other fields of each model request. */
+let sent: object[] = [];
 /** What the model does instead of answering. */
 let failure: 'refuse' | 'cut' | undefined;
 /** How the title model answers; `hang` never does. */
@@ -115,7 +117,8 @@ beforeAll(async () => {
       body += chunk;
     });
     req.on('end', () => {
-      const { messages, model: name, stream, tools = [] } = JSON.parse(body);
+      const { messages, model: name, stream, tools = [], ...settings } = JSON.parse(body);
+      sent.push(settings);
       asked.push({ messages, name, stream });
       if (name === TITLE_MODEL && naming === 'hang') return;
       if (name === TITLE_MODEL && naming === 'answer') {
@@ -207,7 +210,8 @@ beforeAll(async () => {
     balance: { admit: async () => undefined, takeDecision: async () => undefined },
     prepareGrant: async () => undefined,
     canCreateSkill: async () => false,
-    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini', 'gpt-5'] }),
+    getEndpointsConfig: async () => ({ openAI: { userProvide: false, order: 0 } }),
     getEffectivePermissions: async () => PermissionBits.VIEW,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => undefined,
@@ -264,6 +268,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   asked = [];
+  sent = [];
   failure = undefined;
   naming = 'answer';
   visible = [];
@@ -317,6 +322,7 @@ function createServices(): RemoteAgentServices {
     canCreateSkill: async () => false,
     primeSkills: async () => ({}),
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    resolveReasoning: async () => undefined,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => null,
     loadTools: unused,
@@ -572,6 +578,88 @@ describe('a streamed Responses run that fails', () => {
         content: [expect.objectContaining({ type: 'output_text', text: 'Hello from ' })],
       }),
     ]);
+  });
+});
+
+describe('what a Responses caller asks of the model', () => {
+  const ask = (payload: object, model = 'agent_plain') =>
+    request(createApp())
+      .post('/responses')
+      .send({ model, input: 'Hi', store: false, ...payload });
+  const system = () => asked.map(({ messages }) => messages[0].content);
+
+  beforeAll(() =>
+    runAsSystem(() =>
+      mongoose.models.Agent.create({
+        id: 'agent_thinker',
+        name: 'Thinker',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-5',
+        model_parameters: { reasoning_effort: 'low' },
+      }),
+    ),
+  );
+
+  it.each([false, true])(
+    'adds its instructions to those of the agent (stream: %s)',
+    async (stream) => {
+      await ask({ instructions: 'Answer in French.', stream }).expect(200);
+      expect(system()).toEqual(['Answer briefly.\n\nAnswer in French.']);
+    },
+  );
+
+  it('puts them before a system message in the input', async () => {
+    const input = [
+      { type: 'message', role: 'system', content: 'Use capitals.' },
+      { type: 'message', role: 'user', content: 'Hi' },
+    ];
+    await ask({ instructions: 'Answer in French.', input }).expect(200);
+    expect(system()).toEqual(['Answer briefly.\n\nAnswer in French.\n\nUse capitals.']);
+  });
+
+  it('does not keep them for the next response, as the official API does not', async () => {
+    const first = await ask({ instructions: 'Answer in French.', store: true }).expect(200);
+    await ask({ previous_response_id: first.body.id, store: true }).expect(200);
+    expect(system()).toEqual(['Answer briefly.\n\nAnswer in French.', 'Answer briefly.']);
+  });
+
+  it('uses its reasoning effort in place of the one of the agent, and reports it', async () => {
+    const { body } = await ask({ reasoning: { effort: 'high' } }, 'agent_thinker').expect(200);
+    expect(sent).toEqual([expect.objectContaining({ reasoning_effort: 'high' })]);
+    expect(body.reasoning).toEqual({ effort: 'high' });
+  });
+
+  it('keeps the effort of the agent when it asks for none', async () => {
+    await ask({ reasoning: { summary: 'auto' } }, 'agent_thinker').expect(200);
+    expect(sent).toEqual([expect.objectContaining({ reasoning_effort: 'low' })]);
+  });
+
+  it.each([
+    ['a model without reasoning', 'agent_plain', 'high'],
+    ['an unknown effort', 'agent_thinker', 'enormous'],
+  ])('refuses %s before the model is called', async (_, model, effort) => {
+    const { body } = await ask({ reasoning: { effort } }, model).expect(400);
+    expect(body.error).toMatchObject({ type: 'invalid_request', code: 'unsupported_value' });
+    expect(asked).toEqual([]);
+  });
+
+  it('reports the settings that the agent used, not those that the caller sent', async () => {
+    await mongoose.models.Agent.updateOne(
+      { id: 'agent_plain' },
+      { $set: { model_parameters: { temperature: 0.2, max_tokens: 500 } } },
+    );
+    try {
+      const { body } = await ask({ temperature: 0.9, top_p: 0.5 }).expect(200);
+      expect(sent).toEqual([expect.objectContaining({ temperature: 0.2 })]);
+      expect(body).toMatchObject({ temperature: 0.2, top_p: 1, max_output_tokens: 500 });
+    } finally {
+      await mongoose.models.Agent.updateOne(
+        { id: 'agent_plain' },
+        { $unset: { model_parameters: 1 } },
+      );
+    }
   });
 });
 

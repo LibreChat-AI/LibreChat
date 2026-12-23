@@ -26,6 +26,8 @@ export interface RemoteSetupParams
     Pick<InitializeAgentParams, 'manualSkills'>,
     Pick<RemoteSubagentsParams, 'getClientToolNames' | 'onMCPLoad'> {
   envelope: AgentRunEnvelope;
+  /** Used in place of the agent's own, when the caller changes one of them for this run. */
+  modelParameters?: Record<string, unknown>;
   isResume?: boolean;
   executionContext: ExecutionContext;
   conversationId: string;
@@ -72,6 +74,7 @@ export async function setUpRemoteAgentRun(
     parentMessageId,
     requestBody,
     manualSkills,
+    modelParameters,
     signal,
     job,
     getMCP,
@@ -156,7 +159,7 @@ export async function setUpRemoteAgentRun(
         parentMessageId,
         endpointOption: {
           endpoint: agent.provider,
-          model_parameters: agent.model_parameters ?? {},
+          model_parameters: modelParameters ?? agent.model_parameters ?? {},
         },
       }),
       skills: {
