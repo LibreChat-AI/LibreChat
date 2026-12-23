@@ -1761,9 +1761,57 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
 
           expect(result.documents).toHaveLength(0);
           expect(result.files).toHaveLength(0);
+          expect(result.omitted).toBeUndefined();
           expect(mockedGetFileStream).not.toHaveBeenCalled();
         },
       );
+
+      it('reports an unreadable upload but not a generated file of the same type', async () => {
+        const req = createMockRequest(30) as ServerRequest;
+        const zip = 'application/zip';
+        const upload = createMockDocFile(1, zip, 'upload.zip');
+        const generated = {
+          ...createMockDocFile(1, zip, 'output.zip'),
+          context: FileContext.execute_code_snapshot,
+        };
+
+        const result = await encodeAndFormatDocuments(
+          req,
+          [upload, generated],
+          { provider: Providers.ANTHROPIC, model: 'claude-sonnet-4-5' },
+          mockStrategyFunctions,
+        );
+
+        expect(result.documents).toHaveLength(0);
+        expect(result.omitted).toEqual([
+          expect.objectContaining({ filename: 'upload.zip', reason: 'unsupported_type' }),
+        ]);
+      });
+
+      it('skips a generated binary for Gemini behind a gateway even when the endpoint lists it', async () => {
+        const zip = 'application/zip';
+        const req = {
+          body: {},
+          config: {
+            fileConfig: { endpoints: { [Providers.OPENAI]: { supportedMimeTypes: [zip] } } },
+          },
+        } as unknown as ServerRequest;
+        const file = {
+          ...createMockDocFile(1, zip, 'output.zip'),
+          context: FileContext.execute_code_snapshot,
+        };
+
+        const result = await encodeAndFormatDocuments(
+          req,
+          [file],
+          { provider: Providers.OPENAI, endpoint: Providers.OPENAI, model: 'gemini-2.5-flash' },
+          mockStrategyFunctions,
+        );
+
+        expect(result.documents).toHaveLength(0);
+        expect(result.omitted).toBeUndefined();
+        expect(mockedGetFileStream).not.toHaveBeenCalled();
+      });
 
       it.each([FileContext.execute_code_snapshot, FileContext.run_artifact])(
         'still sends a generated PDF (%s) as a file part to OpenAI Chat Completions',

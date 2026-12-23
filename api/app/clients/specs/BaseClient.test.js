@@ -4728,6 +4728,19 @@ describe('BaseClient', () => {
         });
       };
 
+      test('leaves out a generated archive on the current turn without rejecting it', async () => {
+        withSupportedMimeTypes(undefined);
+        const zip = {
+          ...providerFile('output.zip', 'application/zip'),
+          context: 'execute_code_snapshot',
+        };
+        const message = {};
+
+        await expect(TestClient.processAttachments(message, [zip])).resolves.toEqual([]);
+        expect(TestClient.addDocuments).not.toHaveBeenCalled();
+        expect(message.documents).toBeUndefined();
+      });
+
       test('rejects a current-turn archive the endpoint does not list, naming the file', async () => {
         withSupportedMimeTypes(undefined);
         const sql = providerFile('query.sql', 'application/sql');
@@ -5500,7 +5513,12 @@ describe('BaseClient', () => {
       await TestClient.processAttachments(message, [png, zip, pdf]);
 
       expect(TestClient.addImageURLs).toHaveBeenCalledWith(message, [png], undefined);
-      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf], undefined);
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(
+        message,
+        [pdf],
+        undefined,
+        expect.any(Array),
+      );
       expect(message.image_urls).toEqual(['encoded-image']);
       expect(message.documents).toEqual([{ type: 'file' }]);
 

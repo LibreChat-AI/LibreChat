@@ -329,6 +329,22 @@ describe('createRunFileMessageEncoder', () => {
     },
   );
 
+  it('leaves out a generated archive routed to the provider without rejecting the share', async () => {
+    const harness = setup();
+    const archive: TFile = {
+      ...pdf,
+      file_id: 'generated-zip',
+      filename: 'output.zip',
+      type: 'application/zip',
+      text: undefined,
+      context: FileContext.execute_code_snapshot,
+      metadata: { destinationChosen: true },
+    };
+
+    await expect(harness.encode([archive], 'child')).resolves.toEqual([]);
+    expect(harness.encodeDocuments).not.toHaveBeenCalled();
+  });
+
   it('keeps legacy extracted text while excluding legacy tool-provisioned native bytes', async () => {
     const harness = setup({
       fileConfig: {

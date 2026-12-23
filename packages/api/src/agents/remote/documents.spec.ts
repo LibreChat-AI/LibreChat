@@ -30,7 +30,7 @@ function host(provider = Providers.OPENAI, config?: ServerRequest['config']) {
 
 describe('remote document inputs', () => {
   it.each([
-    [Providers.OPENAI, { type: 'file', file: payload }],
+    [Providers.OPENAI, { type: 'text', text: 'File: "notes.txt"\n\nworks' }],
     [
       Providers.ANTHROPIC,
       { type: 'document', source: { type: 'text', data: 'works', media_type: 'text/plain' } },

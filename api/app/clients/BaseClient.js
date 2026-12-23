@@ -14,6 +14,7 @@ const {
   getTransactionsConfig,
   encodeAndFormatDocuments,
   replayMessageAttachments,
+  isGeneratedFile,
   isProviderDocumentCandidate,
   AgentAttachmentUnsupportedError,
   getLangfuseTraceMessageFields,
@@ -1869,7 +1870,7 @@ class BaseClient {
       ) {
         categorizedAttachments.documents.push(file);
         allFiles.push(file);
-      } else if (deliveryPath === 'provider') {
+      } else if (deliveryPath === 'provider' && !isGeneratedFile(file)) {
         omissions.push({
           ...(file.file_id && { file_id: file.file_id }),
           filename: file.filename,

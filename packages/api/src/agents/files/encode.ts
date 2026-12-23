@@ -27,8 +27,9 @@ import {
 } from '../attachments';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
-import { isGeneratedFileContext } from '~/files/upload/routing';
 import { isProviderDocumentCandidate } from '~/files/encode/utils';
+import { isGeneratedFileContext } from '~/files/upload/routing';
+import { isGeneratedFile } from '~/files/encode/document';
 import { countTokens } from '~/utils/tokenizer';
 
 type ContentBlock = Exclude<BaseMessage['content'], string>[number];
@@ -184,7 +185,7 @@ export function createRunFileMessageEncoder(
         isProviderDocumentCandidate(file.type, fileConfig, endpointConfig.supportedMimeTypes)
       ) {
         documents.push(file);
-      } else if (deliveryPath === 'provider') {
+      } else if (deliveryPath === 'provider' && !isGeneratedFile(file)) {
         unsupported.push({
           ...(file.file_id && { file_id: file.file_id }),
           filename: file.filename,

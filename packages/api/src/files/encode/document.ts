@@ -86,16 +86,15 @@ export type DocumentInputFile = Pick<
 };
 
 /** Whether this file was produced by code execution or another tool rather than uploaded. */
-function isGeneratedFile(file: DocumentInputFile): boolean {
+export function isGeneratedFile(file: {
+  context?: string | null;
+  metadata?: object | null;
+}): boolean {
   if (isGeneratedFileContext(file.context)) {
     return true;
   }
   const metadata = file.metadata as
-    | (IMongoFile['metadata'] & {
-        codeOutput?: unknown;
-        runFile?: unknown;
-        mcpFileTransfer?: unknown;
-      })
+    | { codeOutput?: unknown; runFile?: unknown; mcpFileTransfer?: unknown }
     | null
     | undefined;
   return (
@@ -870,7 +869,8 @@ function getBase64DecodedByteCount(content: string): number {
  * - **Decoded text**: Bounded by `fileTokenLimit` per file and `fileContextCharLimit`
  *   across the request.
  *
- * Skipped files are returned in `omitted`, so the caller can reject or report them.
+ * Skipped uploads are returned in `omitted`, so the caller can reject or report them. A
+ * generated file of a type the model cannot read is skipped without a report.
  */
 export async function encodeAndFormatDocuments(
   req: TextCaller,
@@ -941,8 +941,11 @@ export async function encodeAndFormatDocuments(
     isOptedIn,
     useResponsesApi,
   );
-  if (skipped.length) {
-    result.omitted = skipped.map((file) => toOmittedAttachment(file, 'unsupported_type'));
+  /* The user did not attach a generated file, so one the model cannot read is left out without
+   * failing the turn. */
+  const unreadable = skipped.filter((file) => !isGeneratedFile(file));
+  if (unreadable.length) {
+    result.omitted = unreadable.map((file) => toOmittedAttachment(file, 'unsupported_type'));
   }
   const processableFiles = filterSharedDocumentFiles(processable, formats);
 
