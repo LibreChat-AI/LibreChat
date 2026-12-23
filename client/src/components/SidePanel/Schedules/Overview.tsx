@@ -93,7 +93,9 @@ export default function Overview({
       </Rows>
       {disabledLabel != null && (
         <div className="mt-2">
-          <Chip tone="error">{localize(disabledLabel)}</Chip>
+          <Chip tone="error" wrap={true}>
+            {localize(disabledLabel)}
+          </Chip>
         </div>
       )}
       <div className="mt-2">

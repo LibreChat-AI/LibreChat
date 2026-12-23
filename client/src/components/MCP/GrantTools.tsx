@@ -461,7 +461,7 @@ export default function GrantTools({
           {localize('com_ui_schedule_consent_ask_note')}
         </p>
       )}
-      {!(choosing && everything) && (
+      {!(choosing && everything) && data.targets.length > 0 && (
         <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
           {data.targets.map((target) => (
             <li

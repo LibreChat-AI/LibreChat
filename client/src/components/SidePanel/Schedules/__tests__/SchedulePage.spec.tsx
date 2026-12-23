@@ -62,6 +62,8 @@ jest.mock('../ScheduleMCPRecovery', () => ({
   ),
 }));
 
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => () => ({ visible: false, environments: [] }));
+
 jest.mock('../Authorize', () => ({
   __esModule: true,
   default: ({ onChange, scope }: { onChange: (next: unknown) => void; scope?: string }) => (
