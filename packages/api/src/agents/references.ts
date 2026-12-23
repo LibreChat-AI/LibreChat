@@ -9,11 +9,13 @@ import type {
   GraphEdge,
   TModelSpec,
   DeepPartial,
+  TAgentsEndpoint,
   AgentSubagentsConfig,
 } from 'librechat-data-provider';
 import type { GetResourcePermissionsMap } from './instructions/access';
 import type { AgentReferenceCheck } from './creates';
 import { validateHandoffReferences } from './specs';
+import { getRuntimeKind } from './a2a/context';
 import { collectEdgeAgentIds } from './edges';
 
 export interface AgentReferencesDeps {
@@ -30,9 +32,19 @@ export interface AgentReferencesUser {
   role: string;
 }
 
+/** Tells the kinds of runtime apart, and whether subagents are on. */
+type AgentsEndpoint = Partial<Pick<NonNullable<TAgentsEndpoint>, 'sdkRuntimes' | 'capabilities'>>;
+
 export interface AgentReferences {
-  /** An id without a saved agent is `missing`, never `unauthorized`: it may be the new agent. */
-  classify: (ids: Iterable<string>, user: AgentReferencesUser) => Promise<AgentReferenceCheck>;
+  /**
+   * An id without a saved agent is `missing`, never `unauthorized`: it may be the new agent.
+   * `runtime` holds every agent on a runtime of its own, and `a2a` those of them on a remote one.
+   */
+  classify: (
+    ids: Iterable<string>,
+    user: AgentReferencesUser,
+    endpoint?: AgentsEndpoint,
+  ) => Promise<Omit<AgentReferenceCheck, 'team'> & { a2a?: string[] }>;
   checkEdges: (params: {
     edges: GraphEdge[];
     user: AgentReferencesUser;
@@ -43,7 +55,7 @@ export interface AgentReferences {
   checkSubagents: (params: {
     subagents: AgentSubagentsConfig | undefined;
     user: AgentReferencesUser;
-    capabilities?: readonly string[];
+    endpoint?: AgentsEndpoint;
     allowedMissingIds?: Set<string>;
   }) => Promise<AgentReferenceCheck | null>;
 }
@@ -58,24 +70,12 @@ export function collectSubagentAgentIds(subagents: AgentSubagentsConfig | undefi
   return [...ids];
 }
 
-/**
- * The agents among `remote` that a team of these subagents would need. On its own, one of them is
- * a subagent like any other. The members of a team share one graph, which runs only our models.
- */
-export function selectRemoteTeamMembers(
-  subagents: AgentSubagentsConfig | undefined,
-  remote: readonly string[] = [],
-): string[] {
-  const members = new Set(collectSubagentAgentIds({ ...subagents, agent_ids: [] }));
-  return remote.filter((id) => members.has(id));
-}
-
 /** Checks the agents that an agent names, for every route that saves one. */
 export function createAgentReferences({
   getAgents,
   getResourcePermissionsMap,
 }: AgentReferencesDeps): AgentReferences {
-  const classify: AgentReferences['classify'] = async (agentIds, user) => {
+  const classify: AgentReferences['classify'] = async (agentIds, user, endpoint) => {
     const ids = [...new Set(agentIds)];
     if (ids.length === 0) return { missing: [], unauthorized: [] };
 
@@ -91,12 +91,14 @@ export function createAgentReferences({
       resourceIds: agents.map((agent) => agent._id.toString()),
     });
     const canView = (id: string) => ((permissions.get(id) ?? 0) & PermissionBits.VIEW) !== 0;
+    const kinds = agents.map((agent) => ({ id: agent.id, kind: getRuntimeKind(agent, endpoint) }));
     return {
       missing,
       unauthorized: agents
         .filter((agent) => !canView(agent._id.toString()))
         .map((agent) => agent.id),
-      remote: agents.filter((agent) => agent.sdk_runtime != null).map((agent) => agent.id),
+      runtime: kinds.filter(({ kind }) => kind != null).map(({ id }) => id),
+      a2a: kinds.filter(({ kind }) => kind === 'a2a').map(({ id }) => id),
     };
   };
 
@@ -109,22 +111,22 @@ export function createAgentReferences({
         allowedMissingIds,
         classifySavedReferences: (ids) => classify(ids, user),
       }),
-    checkSubagents: async ({
-      user,
-      capabilities = [],
-      allowedMissingIds = new Set(),
-      ...params
-    }) => {
+    checkSubagents: async ({ user, endpoint, allowedMissingIds = new Set(), ...params }) => {
+      const capabilities = endpoint?.capabilities ?? [];
       if (!hasSubagentCapability(capabilities)) return null;
       const subagents = resolveSubagents(params.subagents, capabilities);
       const ids = collectSubagentAgentIds(subagents);
       if (subagents?.enabled !== true || ids.length === 0) return null;
 
-      const { missing, unauthorized, remote } = await classify(ids, user);
+      const { missing, unauthorized, runtime = [], a2a = [] } = await classify(ids, user, endpoint);
+      /** A team shares one graph. Alone, a remote agent takes the place of a subagent's model. */
+      const alone = new Set(subagents.agent_ids);
+      const members = new Set(collectSubagentAgentIds({ graphs: subagents.graphs }));
       return {
         missing: missing.filter((id) => !allowedMissingIds.has(id)),
         unauthorized,
-        remote: selectRemoteTeamMembers(subagents, remote),
+        runtime: runtime.filter((id) => alone.has(id) && !a2a.includes(id)),
+        team: runtime.filter((id) => members.has(id)),
       };
     },
   };

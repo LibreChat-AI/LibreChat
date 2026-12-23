@@ -3810,6 +3810,45 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       listSpy.mockRestore();
     });
 
+    test('tells viewers the kind of runtime of an agent, but not which one it is', async () => {
+      const bind = (agent, id) =>
+        Agent.updateOne({ id: agent.id }, { $set: { sdk_runtime: { id, protocolVersion: 1 } } });
+      await Promise.all([
+        bind(agentA1, 'secret-a2a'),
+        bind(agentA2, 'secret-module'),
+        bind(agentA3, 'secret-removed'),
+      ]);
+      mockReq.user = { id: userB.toString(), role: 'USER', idOnTheSource: null };
+      mockReq.config = {
+        endpoints: {
+          agents: {
+            sdkRuntimes: {
+              'secret-a2a': { a2a: { card: 'https://secret.example/card.json' }, roles: ['ADMIN'] },
+              'secret-module': { module: './secret.cjs', roles: ['ADMIN'] },
+            },
+          },
+        },
+      };
+      findAccessibleResources.mockResolvedValue([
+        agentA1._id,
+        agentA2._id,
+        agentA3._id,
+        agentB1._id,
+      ]);
+
+      await getListAgentsHandler(mockReq, mockRes);
+
+      const response = mockRes.json.mock.calls[0][0];
+      const kinds = Object.fromEntries(response.data.map(({ id, runtime }) => [id, runtime]));
+      expect(kinds).toEqual({
+        [agentA1.id]: 'a2a',
+        [agentA2.id]: 'other',
+        [agentA3.id]: 'other',
+        [agentB1.id]: undefined,
+      });
+      expect(JSON.stringify(response)).not.toMatch(/secret|sdk_runtime/);
+    });
+
     test('lets a manage:agents role discover unshared agents by search', async () => {
       await db.grantCapability({
         principalType: PrincipalType.ROLE,
@@ -5401,6 +5440,36 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         }
       });
 
+      test('keeps an agent editable that lists a subagent on a module runtime, but adds none', async () => {
+        await Agent.updateOne(
+          { id: targetAgent.id },
+          { $set: { sdk_runtime: { id: 'inside', protocolVersion: 1 } } },
+        );
+        const subagents = config(targetAgent.id, 'direct');
+        await sharedParent(subagents);
+        const sdkRuntimes = { inside: { module: './runtime.cjs', roles: ['USER'] } };
+        mockReq.config.endpoints.agents.sdkRuntimes = sdkRuntimes;
+        mockReq.body = { name: 'Renamed parent', subagents };
+        await updateAgentHandler(mockReq, mockRes);
+        expect(mockRes.json).toHaveBeenLastCalledWith(
+          expect.objectContaining({ name: 'Renamed parent' }),
+        );
+
+        await sharedParent({ enabled: true });
+        mockReq.config.endpoints.agents.sdkRuntimes = sdkRuntimes;
+        mockReq.body = { subagents };
+        getResourcePermissionsMap.mockResolvedValueOnce(
+          new Map([[targetAgent._id.toString(), PermissionBits.VIEW]]),
+        );
+        await updateAgentHandler(mockReq, mockRes);
+        expect(mockRes.status).toHaveBeenLastCalledWith(400);
+        expect(mockRes.json).toHaveBeenLastCalledWith({
+          error:
+            'Agents that run on a runtime of their own can be subagents only when it is a configured A2A agent',
+          agent_ids: [targetAgent.id],
+        });
+      });
+
       test.each([
         ['add a direct reference', () => ({ enabled: true }), (id) => config(id, 'direct')],
         [
@@ -6020,9 +6089,9 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(persisted.name).toBe('Current Router');
     });
 
-    describe('with a handoff to an agent that now runs outside LibreChat', () => {
+    describe('with a handoff to an agent that now runs on a runtime of its own', () => {
       const refusal = {
-        error: 'Agents that run outside LibreChat cannot be part of handoffs',
+        error: 'Agents that run on a runtime of their own cannot be part of handoffs',
       };
 
       beforeEach(async () => {

@@ -68,17 +68,20 @@ import { replaceEdgeSourceId } from './edges';
 export interface AgentReferenceCheck {
   missing: string[];
   unauthorized: string[];
-  /** Agents that run outside LibreChat, where one of ours has to take its turn. */
-  remote?: string[];
+  /** Agents on a runtime of their own that cannot take this place. */
+  runtime?: string[];
+  /** Agents on a runtime of their own in a team of subagents, where only our models take turns. */
+  team?: string[];
 }
 
 export type AgentReferenceErrorCode =
   | 'edge_agents_missing'
   | 'edge_agents_forbidden'
-  | 'edge_agents_remote'
+  | 'edge_agents_runtime'
   | 'subagent_agents_missing'
   | 'subagent_agents_forbidden'
-  | 'subagent_agents_remote';
+  | 'subagent_agents_runtime'
+  | 'subagent_agents_team';
 
 export interface AgentReferenceError {
   code: AgentReferenceErrorCode;
@@ -97,9 +100,9 @@ const AGENT_REFERENCE_ERRORS: Record<
     status: 403,
     message: 'You do not have access to one or more agents referenced in edges',
   },
-  edge_agents_remote: {
+  edge_agents_runtime: {
     status: 400,
-    message: 'Agents that run outside LibreChat cannot be part of handoffs',
+    message: 'Agents that run on a runtime of their own cannot be part of handoffs',
   },
   subagent_agents_missing: {
     status: 400,
@@ -109,16 +112,21 @@ const AGENT_REFERENCE_ERRORS: Record<
     status: 403,
     message: 'You do not have access to one or more agents referenced in subagents',
   },
-  subagent_agents_remote: {
+  subagent_agents_runtime: {
     status: 400,
-    message: 'Agents that run outside LibreChat cannot be part of a team of subagents',
+    message:
+      'Agents that run on a runtime of their own can be subagents only when it is a configured A2A agent',
+  },
+  subagent_agents_team: {
+    status: 400,
+    message: 'Agents that run on a runtime of their own cannot be part of a team of subagents',
   },
 };
 
-/** Missing references come first, then inaccessible ones, then remote agents. Returns `null` when all resolve. */
+/** Missing references come first, then inaccessible ones, then runtimes. Returns `null` when all resolve. */
 export function getAgentReferenceError(
   kind: 'edge' | 'subagent',
-  { missing, unauthorized, remote = [] }: AgentReferenceCheck,
+  { missing, unauthorized, runtime = [], team = [] }: AgentReferenceCheck,
 ): AgentReferenceError | null {
   if (missing.length > 0) {
     return { code: `${kind}_agents_missing`, details: { agent_ids: missing } };
@@ -126,8 +134,11 @@ export function getAgentReferenceError(
   if (unauthorized.length > 0) {
     return { code: `${kind}_agents_forbidden`, details: { agent_ids: unauthorized } };
   }
-  if (remote.length > 0) {
-    return { code: `${kind}_agents_remote`, details: { agent_ids: remote } };
+  if (runtime.length > 0) {
+    return { code: `${kind}_agents_runtime`, details: { agent_ids: runtime } };
+  }
+  if (team.length > 0) {
+    return { code: 'subagent_agents_team', details: { agent_ids: team } };
   }
   return null;
 }
@@ -481,10 +492,11 @@ export function createAgentErrorResponse(error: CreateAgentError): {
       return { status: error.details.status, body: error.details.body };
     case 'edge_agents_missing':
     case 'edge_agents_forbidden':
-    case 'edge_agents_remote':
+    case 'edge_agents_runtime':
     case 'subagent_agents_missing':
     case 'subagent_agents_forbidden':
-    case 'subagent_agents_remote':
+    case 'subagent_agents_runtime':
+    case 'subagent_agents_team':
       return agentReferenceErrorResponse(error);
     case ErrorTypes.CONTENT_FILTER_BLOCK:
     case 'content_filter_uninspectable':

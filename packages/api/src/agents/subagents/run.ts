@@ -253,11 +253,11 @@ export async function setUpSubagents<TContext>(
     );
   };
 
-  /** Leaves an agent out of the run, unless its error has to stop the run. */
   /** A subagent whose runtime is refused is missing from the run, which can do without it. */
   const isFatal = (error: unknown, callSignal: AbortSignal): boolean =>
     !(error instanceof SdkAgentRuntimeError) &&
     isFatalAgentInitializationError(error, { signal: callSignal });
+  /** Leaves an agent out of the run, unless its error has to stop the run. */
   const leaveOut = (agentId: string, error: unknown): null => {
     if (isFatal(error, signal)) throw error;
     logger.error(`[setUpSubagents] Error loading subagent ${agentId}:`, describeError(error));

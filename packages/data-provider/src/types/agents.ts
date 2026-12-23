@@ -1181,6 +1181,9 @@ export interface A2AAgentSummary {
 
 export type SdkRuntimeBinding = z.infer<typeof sdkRuntimeBindingSchema>;
 
+/** `a2a` is a remote A2A agent. `other` is every other runtime, also one that is configured no more. */
+export type AgentRuntimeKind = 'a2a' | 'other';
+
 export type Agent = {
   _id?: string;
   id: string;
@@ -1269,8 +1272,8 @@ export type Agent = {
   subagents?: AgentSubagentsConfig;
   /** Memory partition: `agent` isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
-  /** In lists only: whether the agent runs outside LibreChat. */
-  remote?: boolean;
+  /** In lists only: what the agent runs on, when that is not a model set up here. */
+  runtime?: AgentRuntimeKind;
 };
 
 export type TAgentsMap = Record<string, Agent | undefined>;

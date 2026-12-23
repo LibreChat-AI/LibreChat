@@ -378,25 +378,48 @@ describe('createAgent service', () => {
     await expect(countAgents()).resolves.toBe(1);
   });
 
-  it('refuses a handoff to an agent that runs outside LibreChat', async () => {
+  it('refuses a handoff to an agent on a runtime of its own', async () => {
     const deps = makeDeps({
       classifyAgentReferences: async (ids) => ({
         missing: [],
         unauthorized: [],
-        remote: [...ids].filter((id) => id === 'agent_remote'),
+        runtime: [...ids].filter((id) => id === 'agent_remote'),
       }),
     });
     const edges = [{ from: '', to: 'agent_remote', edgeType: 'handoff' as const }];
     const { error, response } = expectRefusal(
       await createAgent({ ...validInput, edges }, makeContext(deps)),
     );
-    expect(error.code).toBe('edge_agents_remote');
+    expect(error.code).toBe('edge_agents_runtime');
     expect(response).toEqual({
       status: 400,
       body: {
-        error: 'Agents that run outside LibreChat cannot be part of handoffs',
+        error: 'Agents that run on a runtime of their own cannot be part of handoffs',
         agent_ids: ['agent_remote'],
       },
+    });
+  });
+
+  it.each([
+    [
+      { runtime: ['agent_module'] },
+      'subagent_agents_runtime',
+      'Agents that run on a runtime of their own can be subagents only when it is a configured A2A agent',
+    ],
+    [
+      { team: ['agent_module'] },
+      'subagent_agents_team',
+      'Agents that run on a runtime of their own cannot be part of a team of subagents',
+    ],
+  ])('refuses a subagent whose runtime cannot take its place: %j', async (check, code, message) => {
+    const deps = makeDeps({
+      checkSubagentReferences: async () => ({ missing: [], unauthorized: [], ...check }),
+    });
+    const { error, response } = expectRefusal(await createAgent(validInput, makeContext(deps)));
+    expect(error.code).toBe(code);
+    expect(response).toEqual({
+      status: 400,
+      body: { error: message, agent_ids: ['agent_module'] },
     });
   });
 

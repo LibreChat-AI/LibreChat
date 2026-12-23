@@ -14,6 +14,7 @@ const {
   createAgentPanelCreateHandler,
   getAgentReferenceErrorResponse,
   createAgentReferences,
+  listRuntimeKinds,
   isCodeInterpreterCapabilityEnabled,
   agentSubagentsSchema,
   resolveAvatarRefresh,
@@ -220,7 +221,7 @@ const checkSubagentReferences = (subagents, req, allowedMissingIds) =>
   references.checkSubagents({
     subagents,
     user: req.user,
-    capabilities: req.config?.endpoints?.agents?.capabilities,
+    endpoint: req.config?.endpoints?.agents,
     allowedMissingIds,
   });
 
@@ -324,7 +325,8 @@ const createAgentForRequest = (req, input, fixed) =>
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
-      classifyAgentReferences: (agentIds) => references.classify(agentIds, req.user),
+      classifyAgentReferences: (agentIds) =>
+        references.classify(agentIds, req.user, req.config?.endpoints?.agents),
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
@@ -496,7 +498,8 @@ const updateAgentForRequest = (req, authorized, input) => {
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
-      classifyAgentReferences: (agentIds) => references.classify(agentIds, req.user),
+      classifyAgentReferences: (agentIds) =>
+        references.classify(agentIds, req.user, req.config?.endpoints?.agents),
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
@@ -910,9 +913,10 @@ const getListAgentsHandler = async (req, res) => {
       after: cursor,
       includeSkillConfig: true,
       includeExecutionConfig: true,
+      includeRuntime: true,
       sort: sortMode,
     });
-    const agents = data?.data ?? [];
+    const agents = listRuntimeKinds(data?.data ?? [], req.config?.endpoints?.agents);
 
     const avatarRefresh = req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh;
     const cachedRefresh = await resolveAvatarRefresh({
@@ -931,7 +935,7 @@ const getListAgentsHandler = async (req, res) => {
     });
 
     if (!agents.length) {
-      return res.json({ ...data, data: sanitizeAzureAgents(data.data ?? []) });
+      return res.json({ ...data, data: sanitizeAzureAgents(agents) });
     }
 
     const accessibleSkillSet = canReturnSkillConfig

@@ -27,17 +27,17 @@ export function AgentGlyph({ agent }: { agent?: Agent | ModelSpecHandoffTarget }
   );
 }
 
-/** Whether an agent of the list runs outside LibreChat. */
-export const isRemote = (agent?: Agent | ModelSpecHandoffTarget): boolean =>
-  agent != null && 'remote' in agent && agent.remote === true;
+/** What an agent of the list runs on, when that is not a model set up here. */
+export const getRuntime = (agent?: Agent | ModelSpecHandoffTarget): Agent['runtime'] =>
+  agent != null && 'runtime' in agent ? agent.runtime : undefined;
 
 interface UseSelectableAgentsParams {
   currentAgentId: string;
   /** Agent ids to omit from the options (e.g. already-selected ones). */
   exclude?: string[];
   additionalAgents?: ModelSpecHandoffTarget[];
-  /** Offers only agents that can take a turn in a run of ours, so none that runs elsewhere. */
-  localOnly?: boolean;
+  /** Offers remote A2A agents too. No list offers an agent on another runtime of its own. */
+  a2a?: boolean;
 }
 
 /**
@@ -48,7 +48,7 @@ export function useSelectableAgents({
   currentAgentId,
   exclude,
   additionalAgents,
-  localOnly = false,
+  a2a = false,
 }: UseSelectableAgentsParams) {
   const savedAgents = useAgentsMapContext();
   const agentsMap = useMemo(() => {
@@ -66,7 +66,8 @@ export function useSelectableAgents({
       .filter((agent) => {
         if (!agent?.id) return false;
         if (agent.id === currentAgentId) return false;
-        if (localOnly && isRemote(agent)) return false;
+        const runtime = getRuntime(agent);
+        if (runtime != null && !(a2a && runtime === 'a2a')) return false;
         return !excludeSet.has(agent.id);
       })
       .map(
@@ -78,7 +79,7 @@ export function useSelectableAgents({
           }) as OptionWithIcon,
       );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentsMap, currentAgentId, excludeKey, localOnly]);
+  }, [agentsMap, currentAgentId, excludeKey, a2a]);
 
   const getAgent = (id: string): Agent | ModelSpecHandoffTarget | undefined => agentsMap?.[id];
 

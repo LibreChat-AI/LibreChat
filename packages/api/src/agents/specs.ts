@@ -80,7 +80,7 @@ export function listModelSpecHandoffs(req: ServerRequest, res: Response): void {
   res.json(getModelSpecHandoffTargets(req.config?.modelSpecs?.list));
 }
 
-type ReferenceResult = { missing: string[]; unauthorized: string[]; remote?: string[] };
+type ReferenceResult = { missing: string[]; unauthorized: string[]; runtime?: string[] };
 
 /** Config references are checked against the caller's effective config on every save. */
 export async function validateHandoffReferences({
@@ -111,7 +111,7 @@ export async function validateHandoffReferences({
   return {
     missing: [...missing, ...result.missing.filter((id) => !allowedMissingIds.has(id))],
     unauthorized: result.unauthorized,
-    ...(result.remote && { remote: result.remote }),
+    ...(result.runtime && { runtime: result.runtime }),
   };
 }
 

@@ -1364,6 +1364,8 @@ export function createAgentMethods(
     after?: string | null;
     includeSkillConfig?: boolean;
     includeExecutionConfig?: boolean;
+    /** Adds the id of the runtime an agent is bound to. It is for the server, never for a viewer. */
+    includeRuntime?: boolean;
     sort?: AgentListSortOption;
   }) => Promise<{
     object: string;
@@ -2506,6 +2508,7 @@ export function createAgentMethods(
     after = null,
     includeSkillConfig = false,
     includeExecutionConfig = false,
+    includeRuntime = false,
     sort: sortInput = 'recent',
   }: {
     accessibleIds?: Array<Types.ObjectId | string> | null;
@@ -2515,6 +2518,8 @@ export function createAgentMethods(
     after?: string | null;
     includeSkillConfig?: boolean;
     includeExecutionConfig?: boolean;
+    /** Adds the id of the runtime an agent is bound to. It is for the server, never for a viewer. */
+    includeRuntime?: boolean;
     sort?: AgentListSortOption;
   }): Promise<{
     object: string;
@@ -2560,8 +2565,11 @@ export function createAgentMethods(
       category: 1,
       support_contact: 1,
       is_promoted: 1,
-      'sdk_runtime.id': 1,
     };
+
+    if (includeRuntime) {
+      projection['sdk_runtime.id'] = 1;
+    }
 
     if (includeSkillConfig) {
       projection.skills = 1;
@@ -2596,9 +2604,7 @@ export function createAgentMethods(
       if (agent.author) {
         agent.author = (agent.author as Types.ObjectId).toString();
       }
-      /** Whoever sees the agent may know that it runs elsewhere, but not on what. */
-      const { sdk_runtime: runtime, ...listed } = agent;
-      return runtime == null ? listed : { ...listed, remote: true };
+      return agent;
     };
 
     /** Removes internal sort fields after the mode-specific cursor is built. */

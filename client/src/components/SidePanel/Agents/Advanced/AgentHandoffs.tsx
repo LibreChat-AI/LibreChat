@@ -42,7 +42,6 @@ const AgentHandoffs: React.FC<AgentHandoffsProps> = ({ field, currentAgentId }) 
   const targets = useModelSpecHandoffsQuery();
   const { options, getAgent } = useSelectableAgents({
     currentAgentId,
-    localOnly: true,
     additionalAgents: targets.data,
   });
   const selectedAgentIds = useMemo(
