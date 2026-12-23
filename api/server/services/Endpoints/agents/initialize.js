@@ -10,6 +10,7 @@ const {
   isEnabled,
   initializeAgent,
   withTurnUsage,
+  createSkillFilePrimer,
   primeInvokedSkillsForProfiles,
   validateAgentModel,
   requestRun,
@@ -296,6 +297,7 @@ const initializeClientWithProvider = async ({
         getAccessibleMcpServerNames,
         buildAgentToolContext,
         createProvisionFilesCallback,
+        primeSkillFiles: createSkillFilePrimer({ req, ...getSkillToolDeps() }),
         threadStore: subagentThreadTaskStore,
       },
       skills: {

@@ -30,6 +30,7 @@ import type { MCPStrictDeps } from './mcp';
 import { createResponseExecutionRuntime, retireWorkerResponse } from '../responses/runtime';
 import { toAttachmentData, writeAttachmentEvent, writeDone } from '../responses/handlers';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
+import { createSkillFilePrimer, primeInvokedSkillsForProfiles } from '../skillFiles';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
@@ -37,7 +38,6 @@ import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
-import { primeInvokedSkillsForProfiles } from '../skillFiles';
 import { resolveRequestTenantId } from '~/middleware/tenant';
 import { createMarketplaceAwareAgentLoader } from '../load';
 import { isTemporaryTurn } from '~/conversations/retention';
@@ -274,7 +274,13 @@ function bindServices(
     discoverConnectedAgents: (params, deps) =>
       helpers.discoverRemoteHandoffs({ ...params, req, res }, deps),
     resolveSubagents: (params, deps) =>
-      helpers.resolveRemoteSubagents({ ...params, req, res }, deps),
+      helpers.resolveRemoteSubagents(
+        { ...params, req, res },
+        {
+          ...deps,
+          primeSkillFiles: createSkillFilePrimer({ ...wiring.getSkillToolDeps(), req }),
+        },
+      ),
     buildScopedContext: (params) => helpers.buildAgentScopedContext({ ...params, req }),
     buildMemory: (params) => helpers.buildInlineMemoryContext({ ...params, req }),
     applyContext: (apply, params, deps) => apply({ ...params, req }, deps),

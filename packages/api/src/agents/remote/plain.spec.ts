@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { tool } from '@langchain/core/tools';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { FileContext, FileSources } from 'librechat-data-provider';
+import { FileContext, FileSources, PermissionBits } from 'librechat-data-provider';
 import { createModels, createMethods, logger, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
@@ -115,7 +115,7 @@ beforeAll(async () => {
       body += chunk;
     });
     req.on('end', () => {
-      const { messages, model: name, stream } = JSON.parse(body);
+      const { messages, model: name, stream, tools = [] } = JSON.parse(body);
       asked.push({ messages, name, stream });
       if (name === TITLE_MODEL && naming === 'hang') return;
       if (name === TITLE_MODEL && naming === 'answer') {
@@ -152,7 +152,13 @@ beforeAll(async () => {
       chunk({ role: 'assistant', content: 'Hello from ' });
       if (failure === 'cut') return setTimeout(() => res.destroy(), 50);
       if (command && !messages.some(({ role }: { role: string }) => role === 'tool')) {
-        const call = { name: 'bash_tool', arguments: '{"command":"ls"}' };
+        const delegates = tools.some(
+          (entry: { function: { name: string } }) => entry.function.name === 'subagent',
+        );
+        const task = { description: 'Run it', subagent_type: 'agent_coder' };
+        const call = delegates
+          ? { name: 'subagent', arguments: JSON.stringify(task) }
+          : { name: 'bash_tool', arguments: '{"command":"ls"}' };
         chunk({ tool_calls: [{ index: 0, id: 'call_bash', type: 'function', function: call }] });
         chunk({}, 'tool_calls');
         return res.end('data: [DONE]\n\n');
@@ -202,6 +208,7 @@ beforeAll(async () => {
     prepareGrant: async () => undefined,
     canCreateSkill: async () => false,
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    getEffectivePermissions: async () => PermissionBits.VIEW,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => undefined,
     loadTools: async () => ({ loadedTools: command ? [bashTool] : [] }),
@@ -709,7 +716,7 @@ describe('the skills of a run whose caller has a role with or without them', () 
 });
 
 describe('the bundled files of the skills a run loads itself', () => {
-  const agents = { capabilities: ['skills', 'execute_code'] };
+  const agents = { capabilities: ['skills', 'execute_code', 'subagents'] };
   const config = { endpoints: { agents } } as unknown as AppConfig;
   let skillIds: object[] = [];
 
@@ -755,6 +762,15 @@ describe('the bundled files of the skills a run loads itself', () => {
         tools: ['execute_code'],
         skills_enabled: true,
       });
+      await mongoose.models.Agent.create({
+        id: 'agent_lead',
+        name: 'Lead',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        subagents: { enabled: true, allowSelf: false, agent_ids: ['agent_coder'] },
+      });
     }),
   );
 
@@ -782,6 +798,23 @@ describe('the bundled files of the skills a run loads itself', () => {
         'skills/house-style/scripts/run.py',
       ]),
     );
+  });
+
+  it('are there for the first command of a subagent that always applies them', async () => {
+    visible = skillIds;
+    command = true;
+    const caller = user;
+    user = { ...user, role: 'CODER' } as RemoteRequest['user'];
+    try {
+      await request(createApp(config))
+        .post('/chat')
+        .send({ model: 'agent_lead', messages: [{ role: 'user', content: 'Run it' }] })
+        .expect(200);
+    } finally {
+      user = caller;
+    }
+
+    expect(commandFiles).toEqual([['skills/house-style/scripts/run.py']]);
   });
 });
 
