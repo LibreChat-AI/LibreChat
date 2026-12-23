@@ -985,7 +985,9 @@ export function useMCPServerManager({
   /** Removes everything the user has stored for the server: its values and its sign-in. */
   const disconnectServer = useCallback(
     async (serverName: string, failure: 'disconnect' | 'remove' = 'disconnect') => {
-      if (readServer(serverName).removing) return;
+      const { attempt, removing } = readServer(serverName);
+      /** A save still on its way could be stored after the removal and bring the values back. */
+      if (removing || attempt != null) return;
       forgetConnectResult(serverName);
       updateServerInitState(serverName, { removing: true });
       try {

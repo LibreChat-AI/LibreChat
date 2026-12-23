@@ -904,7 +904,7 @@ describe('useMCPServerManager saved values', () => {
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
       </Provider>
     );
-    return { client, ...renderHook(() => useMCPServerManager(), { wrapper }) };
+    return { client, store, ...renderHook(() => useMCPServerManager(), { wrapper }) };
   }
 
   afterEach(() => {
@@ -943,20 +943,36 @@ describe('useMCPServerManager saved values', () => {
     expect(result.current.getFailure('test-server')).toBeNull();
   });
 
-  it('does not connect with values that were removed while they were being saved', async () => {
+  it('does not remove access while a save could still bring the values back', async () => {
     const { client, result } = setup();
     const save = deferred<unknown>();
     mockSave.mockReturnValueOnce(save.promise).mockResolvedValueOnce({});
+    const actions = () => mockSave.mock.calls.map(([payload]) => payload.action);
 
     act(() => void result.current.connectServer('test-server', { KEY: 'new' }));
     await act(async () => void (await result.current.disconnectServer('test-server')));
-    await act(async () => save.resolve({}));
+    expect(actions()).toEqual(['install']);
 
-    expect(mockReinitialize).not.toHaveBeenCalled();
+    await act(async () => save.resolve({}));
+    await waitFor(() => expect(result.current.isInitializing('test-server')).toBe(false));
+    await act(async () => void (await result.current.disconnectServer('test-server')));
+    expect(actions()).toEqual(['install', 'uninstall']);
     expect(client.getQueryData(key)).toEqual({
       authValueFlags: {},
       authValues: {},
       signedIn: false,
     });
+  });
+
+  it('does not connect when the session ended during the save', async () => {
+    const { result, store } = setup();
+    const save = deferred<unknown>();
+    mockSave.mockReturnValueOnce(save.promise);
+
+    act(() => void result.current.connectServer('test-server', { KEY: 'new' }));
+    act(() => store.set(resetMCPStateAtom));
+    await act(async () => save.resolve({}));
+
+    expect(mockReinitialize).not.toHaveBeenCalled();
   });
 });
