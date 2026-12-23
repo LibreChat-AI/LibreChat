@@ -39,6 +39,8 @@ router.use(requireJwtAuth);
 router.use(checkBan);
 /** A failed lookup must not bring back the base config: an override may switch this off. */
 router.use(strictConfigMiddleware);
+/** Before the checks below, so that people can take back consent when they may use nothing any more. */
+router.delete('/:id/consent', liveHandlers.withdraw);
 router.use(handlers.requireEnabled);
 router.use(checkUse);
 
@@ -51,7 +53,6 @@ router.post('/:id/copy', checkCreate, limitWrites, handlers.copy);
 router.get('/:id/link', linkHandlers.get);
 router.put('/:id/link', limitLinks, linkHandlers.save);
 router.delete('/:id/link', linkHandlers.withdraw);
-router.delete('/:id/consent', liveHandlers.withdraw);
 router.post('/:id/archive', handlers.archive);
 router.delete('/:id/archive', handlers.unarchive);
 router.get('/:id/versions', handlers.listVersions);

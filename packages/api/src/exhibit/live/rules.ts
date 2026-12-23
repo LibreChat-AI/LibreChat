@@ -22,16 +22,17 @@ export type ToolKind = 'reads' | 'silent';
 /**
  * Follows from where the configuration comes from and not from who connects.
  * `isOnlyOf` says whether this person can change the server and nobody else can change or share it.
+ * That is not enough for one that somebody else has made and handed over: it still leads to them.
  */
 export async function ownerOf(
-  config: Pick<ParsedServerConfig, 'source' | 'dbId'>,
+  { source, dbId, author }: Pick<ParsedServerConfig, 'source' | 'dbId' | 'author'>,
   userId: string,
   isOnlyOf: (serverId: string, userId: string) => Promise<boolean>,
 ): Promise<ServerOwner> {
-  if (!isUserSourced(config)) {
+  if (!isUserSourced({ source, dbId })) {
     return 'deployment';
   }
-  return config.dbId && (await isOnlyOf(config.dbId, userId)) ? 'viewer' : 'other';
+  return dbId && author === userId && (await isOnlyOf(dbId, userId)) ? 'viewer' : 'other';
 }
 
 /** Null for a tool that may change something. */

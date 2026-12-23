@@ -160,6 +160,8 @@ let toolApproval: Record<string, unknown> | undefined;
 let mcpConfig: Record<string, MCPOptions>;
 let adjust: (name: string, config: ParsedServerConfig) => ParsedServerConfig;
 let requireAudit: boolean;
+let beforeServer: (name: string) => Promise<unknown>;
+let onAudit: () => Promise<unknown>;
 const audited: AdminAuditEvent[] = [];
 const logged: string[] = [];
 
@@ -204,10 +206,10 @@ async function start(): Promise<void> {
       tokenMethods: db,
       ensureConfigServers: async () => ({}),
       getServerConfig: async (name, userId, configs, role) => {
+        await beforeServer(name);
         const config = await registry.getServerConfig(name, userId, configs, role);
         return config && adjust(name, config);
       },
-      recoverServerConfig: (...args) => registry.recoverServerConfig(...args),
       isAppServerConfig: (...args) => registry.isAppServerConfig(...args),
     }),
   });
@@ -219,6 +221,7 @@ async function start(): Promise<void> {
         throw new Error('no log');
       }
       audited.push(event);
+      await onAudit();
     },
     createUpstreamTokenProvider: () => undefined,
     createOAuthCredentialsChanging: () => async () => async () => undefined,
@@ -269,6 +272,8 @@ beforeEach(async () => {
   mcpConfig = {};
   requireAudit = false;
   adjust = (_name, config) => config;
+  beforeServer = async () => undefined;
+  onAudit = async () => undefined;
   audited.length = 0;
   logged.length = 0;
   resetSingletons();
@@ -891,6 +896,71 @@ describe('consent', () => {
     expect(await run(viewer, page)).toEqual(['ok']);
   });
 
+  it('stays refused for one publisher when the same call is allowed for another', async () => {
+    const { server, viewer, page } = await setUp();
+    await publish(page, { sales: report }, 1, await join('editor'));
+    await agree(viewer, page, { version: 2, allow: [] });
+    expect(await run(viewer, page)).toEqual(['ok']);
+    await agree(viewer, page);
+    server.received.length = 0;
+    expect(await run(viewer, page, [EU], 2)).toEqual(['declined']);
+    expect((await ask(viewer, page, 2)).body).toMatchObject({
+      offers: [{ isAllowed: false }],
+      isAnswered: true,
+    });
+    expect(server.received).toEqual([]);
+  });
+
+  it('is needed for the whole page, so that it cannot find out who has which server', async () => {
+    const { server, viewer, page } = await setUp();
+    const looked: string[] = [];
+    beforeServer = async (name) => looked.push(name);
+    const probe = { ...report, server: 'payroll' };
+    await publish(page, { sales: report, probe });
+    const both = [EU, { ...EU, name: 'probe' }];
+    expect(await run(viewer, page, both, 2)).toEqual(['declined', 'declined']);
+    expect(looked).toEqual([]);
+
+    /** What they have allowed before is marked in the new question. */
+    const question = await agree(viewer, page, { version: 2, allow: [] });
+    expect(question).toMatchObject({
+      offers: [{ name: 'sales', isAllowed: true }],
+      missing: [{ name: 'probe', code: 'not_allowed' }],
+      isAnswered: false,
+    });
+    looked.length = 0;
+    expect(await run(viewer, page, both, 2)).toEqual(['declined', 'declined']);
+    expect(looked).toEqual([]);
+
+    await agree(viewer, page, { version: 2 });
+    expect(await run(viewer, page, both, 2)).toEqual(['ok', 'declined']);
+    expect(server.received).toHaveLength(1);
+  });
+
+  it('is not brought back by an answer that began before it was taken back', async () => {
+    const { viewer, page } = await setUp();
+    const { body: seen } = await ask(viewer, page);
+    const withdraw = () => request(app).delete(`/${page.id}/consent`).set('x-user', viewer);
+    onAudit = async () => {
+      onAudit = async () => undefined;
+      await withdraw().expect(200, { withdrawn: true });
+    };
+    const late = await answer(viewer, page, { stamp: seen.stamp, allow: ['sales'] });
+    expect([late.status, late.body.error.question.offers[0].isAllowed]).toEqual([409, false]);
+    expect(await run(viewer, page)).toEqual(['declined']);
+    /** Nor by one to a question from before, for example in a second tab. */
+    await answer(viewer, page, { stamp: seen.stamp, allow: ['sales'] }).expect(409);
+    expect(await run(viewer, page)).toEqual(['declined']);
+  });
+
+  it('can be changed in the dialog that has just kept it', async () => {
+    const { viewer, page } = await setUp();
+    const { body: seen } = await ask(viewer, page);
+    const kept = await answer(viewer, page, { stamp: seen.stamp, allow: [] }).expect(200);
+    await answer(viewer, page, { stamp: kept.body.stamp, allow: ['sales'] }).expect(200);
+    expect(await run(viewer, page)).toEqual(['ok']);
+  });
+
   it('is asked for again when the server says less about the tool', async () => {
     const { server, viewer, page } = await setUp();
     server.tools = { run_report: {} };
@@ -1022,15 +1092,38 @@ describe('whose server it is', () => {
       offers: [],
       missing: [{ code: 'not_allowed' }, { code: 'not_allowed' }],
     });
-    await agree(viewer, both);
-    const asked = [EU, { ...EU, name: 'theirs' }];
-    expect(await run(viewer, both, asked)).toEqual(['not_allowed', 'not_allowed']);
-
-    /** Also while one of the two cannot be used yet. */
-    await db.deleteAllUserPluginAuths(viewer);
-    expect(await run(viewer, both, asked)).toEqual(['not_allowed', 'not_allowed']);
     expect(server.received).toHaveLength(1);
     expect(warehouse.received).toEqual([]);
+  });
+
+  it('stops both calls when one of two servers becomes that of others', async () => {
+    const { server, warehouse, author, viewer, friend, add } = await setUpOwn();
+    const { name, share } = await add(viewer);
+    const page = await make(author, { sales: report, own: { ...report, server: name } }, viewer);
+    await agree(viewer, page);
+    const asked = [EU, { ...EU, name: 'own' }];
+    expect(await run(viewer, page, asked)).toEqual(['ok', 'ok']);
+    await share(friend, AccessRoleIds.MCPSERVER_EDITOR);
+    expect(await run(viewer, page, asked)).toEqual(['not_allowed', 'not_allowed']);
+
+    /** Also while one of the two cannot be used, because its key is gone or it does not answer. */
+    await db.deleteAllUserPluginAuths(viewer);
+    expect(await run(viewer, page, asked)).toEqual(['not_allowed', 'not_allowed']);
+    adjust = (found, config) => ({ ...config, inspectionFailed: found === name });
+    expect(await run(viewer, page, asked)).toEqual(['not_allowed', 'not_allowed']);
+    expect([server.received.length, warehouse.received.length]).toEqual([1, 1]);
+  });
+
+  it('stays that of whoever made it when they hand it over', async () => {
+    const { author, viewer, friend, add } = await setUpOwn();
+    const { name, share } = await add(friend);
+    await share(viewer, AccessRoleIds.MCPSERVER_OWNER);
+    await mongoose.models.AclEntry.deleteMany({
+      resourceType: ResourceType.MCPSERVER,
+      principalId: new mongoose.Types.ObjectId(friend),
+    });
+    const page = await make(author, { theirs: { ...report, server: name } }, viewer);
+    expect(await ownerFor(viewer, page)).toEqual([['other', 'friend']]);
   });
 });
 
@@ -1042,8 +1135,26 @@ describe('limits', () => {
     const { server, viewer, page } = await setUp({
       run_report: reads({ run: async () => (await wait(30), text('done')) }),
     });
-    expect(await run(viewer, page, many(6))).toEqual(Array(6).fill('ok'));
+    const answers = await Promise.all([run(viewer, page, many(6)), run(viewer, page, many(6))]);
+    expect(answers.flat()).toEqual(Array(12).fill('ok'));
     expect(server.most).toBe(2);
+  });
+
+  it('does not wait for a server that could not be reached before', async () => {
+    const { viewer, page } = await setUp();
+    adjust = (_name, config) => ({ ...config, inspectionFailed: true });
+    expect(await run(viewer, page)).toEqual(['failed']);
+  });
+
+  it('gives finding the servers no more time than a call', async () => {
+    live = { enabled: true, mcp: { callTimeoutMs: 1000 } };
+    const { server, viewer, page } = await setUp();
+    beforeServer = () => wait(3000);
+    const before = Date.now();
+    expect(await run(viewer, page)).toEqual(['timeout']);
+    expect((await ask(viewer, page)).body.missing).toMatchObject([{ code: 'timeout' }]);
+    expect(Date.now() - before).toBeLessThan(2900);
+    expect(server.received).toEqual([]);
   });
 
   it.each([

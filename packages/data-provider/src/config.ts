@@ -6901,7 +6901,7 @@ const exhibitsLiveSchema = z
         callsPerMinuteTotal: z.number().int().min(1).max(10_000).default(60),
         /** Calls of all people together to one server in a minute. Without it there is no limit. */
         callsPerMinutePerServer: z.number().int().min(1).max(100_000).optional(),
-        /** Calls of one page to one server at the same time. */
+        /** Calls of one person from one artifact to one server at the same time. */
         parallelPerServer: z.number().int().min(1).max(10).default(4),
         /**
          * Milliseconds for one call on the server, with waiting for a place and connecting. The time

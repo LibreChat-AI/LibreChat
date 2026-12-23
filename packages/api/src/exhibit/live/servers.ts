@@ -37,7 +37,7 @@ export interface LiveServer {
 export type LiveServerState =
   | { ok: true; server: LiveServer }
   /** The owner is known when the person has the server and only cannot use it yet. */
-  | { ok: false; code: 'not_allowed' | 'needs_connection'; owner?: ServerOwner };
+  | { ok: false; code: 'not_allowed' | 'needs_connection' | 'failed'; owner?: ServerOwner };
 
 export type OpenLiveServers = (
   session: LiveSession,
@@ -47,11 +47,7 @@ export type OpenLiveServers = (
 export interface LiveServerDeps
   extends Pick<
     MCPAppsControllerDependencies,
-    | 'getServerConfig'
-    | 'recoverServerConfig'
-    | 'isAppServerConfig'
-    | 'getFlowManager'
-    | 'tokenMethods'
+    'getServerConfig' | 'isAppServerConfig' | 'getFlowManager' | 'tokenMethods'
   > {
   ensureConfigServers: (
     config: NonNullable<AppConfig['mcpConfig']>,
@@ -70,6 +66,7 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
   return async ({ person, config, connect }, names) => {
     const mcpConfig = config.mcpConfig ?? {};
     const { allowedDomains, allowedAddresses } = config.mcpSettings ?? {};
+    const broken = new Map<string, ParsedServerConfig>();
     const [values, targets] = await Promise.all([
       getUserMCPAuthMap({
         userId: person.id,
@@ -85,7 +82,8 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
             mcpConfig,
             ensureConfigServers: deps.ensureConfigServers,
             getServerConfig: deps.getServerConfig,
-            recoverServerConfig: deps.recoverServerConfig,
+            /** Trying it again would hold up the calls to all other servers of the page. */
+            recoverServerConfig: async (name, found) => void broken.set(name, found),
             isAppServerConfig: deps.isAppServerConfig,
           }),
         ),
@@ -93,6 +91,11 @@ export function createLiveServers(deps: LiveServerDeps): OpenLiveServers {
     ]);
 
     const open = async (name: string, index: number): Promise<LiveServerState> => {
+      const failed = broken.get(name);
+      if (failed) {
+        const owner = await ownerOf(failed, person.id, deps.db.isOnlyMCPServerKeeper);
+        return { ok: false, code: 'failed', owner };
+      }
       const connectionTarget = targets[index];
       const manager = deps.getManager();
       if (!connectionTarget || !manager.isDirectServer(connectionTarget)) {

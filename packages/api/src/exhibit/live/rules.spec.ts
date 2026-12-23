@@ -15,10 +15,17 @@ describe('whose server it is', () => {
   });
 
   it('is the viewer’s only while nobody else can change it', async () => {
-    expect(await ownerOf({ source: 'user', dbId: 'a' }, 'ana', isOnlyOf)).toBe('viewer');
+    const own = { source: 'user', dbId: 'a', author: 'ana' } as const;
+    expect(await ownerOf(own, 'ana', isOnlyOf)).toBe('viewer');
     expect(isOnlyOf).toHaveBeenCalledWith('a', 'ana');
-    expect(await ownerOf({ dbId: 'a' }, 'ana', async () => false)).toBe('other');
-    expect(await ownerOf({ source: 'user' }, 'ana', isOnlyOf)).toBe('other');
+    expect(await ownerOf({ ...own, source: undefined }, 'ana', async () => false)).toBe('other');
+    expect(await ownerOf({ ...own, dbId: undefined }, 'ana', isOnlyOf)).toBe('other');
+  });
+
+  it('is not the viewer’s when somebody else has made it, even if only they can change it now', async () => {
+    const given = { source: 'user', dbId: 'a', author: 'bob' } as const;
+    expect(await ownerOf(given, 'ana', isOnlyOf)).toBe('other');
+    expect(await ownerOf({ ...given, author: undefined }, 'ana', isOnlyOf)).toBe('other');
   });
 });
 

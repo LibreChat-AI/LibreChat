@@ -33,10 +33,10 @@ import type { MCPDirectTool } from '~/mcp/apps';
 import type { CountCall, Need } from './limits';
 import type { ApproveTool } from './approve';
 import { isAuthorizationRequired, toOpenIDReauthError } from '~/mcp/errors';
+import { digestCall, digestPage, digestSeen, stampOf } from './consent';
 import { OAuthPromptUnattendedError } from '~/mcp/oauth/unattended';
 import { findConflict, isAllowed, kindOf } from './rules';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
-import { digestCall, stampOf, trusts } from './consent';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 import { buildArguments } from './arguments';
@@ -47,7 +47,7 @@ import { Places } from './limits';
 const KB = 1024;
 const DAY_MS = 86_400_000;
 /** Only the latest are kept, so that the row cannot grow without end. */
-const MAX_PUBLISHERS = 50;
+const MAX_ANSWERS = 20;
 const KINDS: readonly ToolKind[] = ['reads', 'silent'];
 
 type LiveSettings = TExhibitsConfig['live'];
@@ -58,9 +58,27 @@ interface OpenLive {
   artifact: LeanArtifact;
   version: LeanArtifactVersion;
   calls: Map<string, TLiveCall>;
+  publisher: string;
+  /** Digest of all calls and the publisher, which is what the person answers. */
+  page: string;
   consent: ArtifactConsent | null;
   settings: LiveSettings;
 }
+
+/** A question, and what is kept when it is answered. */
+interface Asked {
+  question: TLiveQuestion;
+  offered: { name: string; call: string; seen: string }[];
+  stampFor: (revision: string | null) => string;
+}
+
+/** When the work for a request ends: because the client has left, or because time is up. */
+interface Ending {
+  signal: AbortSignal;
+  timeout: AbortSignal;
+}
+
+type FindServer = (call: TLiveCall) => { ok: true; server: LiveServer } | Failed;
 
 /** Writes to the audit log what a person has allowed or taken back. */
 export type LiveAudit = (event: AdminAuditEvent) => Promise<void>;
@@ -71,6 +89,7 @@ export interface LiveService {
     session: LiveSession,
     id: string,
     number: number,
+    signal: AbortSignal,
   ) => Promise<ArtifactOutcome<TLiveQuestion>>;
   /** Keeps their answer to exactly the question that `ask` gave. */
   answer: (
@@ -78,7 +97,7 @@ export interface LiveService {
     id: string,
     number: number,
     consent: TLiveConsent,
-    audit: LiveAudit,
+    output: { audit: LiveAudit; signal: AbortSignal },
   ) => Promise<ArtifactOutcome<TLiveQuestion>>;
   /** Also while live artifacts are switched off, and for an artifact they may not see any more. */
   withdraw: (
@@ -228,16 +247,40 @@ export function createLiveService({
     }
     const live: TArtifactLive = version.live ? readCalls(version.live.calls) : { calls: {} };
     const calls = new Map(Object.entries(live.calls));
-    return { ok: true, value: { artifact, version, calls, consent, settings } };
+    const publisher = version.createdBy.user.toString();
+    const page = digestPage(publisher, calls.values());
+    return {
+      ok: true,
+      value: { artifact, version, calls, publisher, page, consent, settings },
+    };
   }
+
+  const limitsOf = ({ config }: ArtifactCaller) =>
+    resolveMCPAppOperationLimits(config.mcpAppSandbox?.operationLimits);
+
+  /** All calls of a request begin together, so they have one end. */
+  const endingOf = (session: LiveSession, { mcp }: LiveSettings, signal: AbortSignal): Ending => {
+    const ms = Math.min(mcp.callTimeoutMs, limitsOf(session).timeoutMs);
+    return { signal, timeout: AbortSignal.timeout(ms) };
+  };
 
   /** The servers of all calls of the version, because they decide together what is allowed. */
   async function openAll(
     session: LiveSession,
     { calls, settings }: Pick<OpenLive, 'calls' | 'settings'>,
-  ): Promise<(call: TLiveCall) => { ok: true; server: LiveServer } | Failed> {
+    { signal, timeout }: Ending,
+  ): Promise<FindServer> {
     const names = [...new Set([...calls.values()].map(({ server }) => server))];
-    const states = await openServers(session, names);
+    let states: Map<string, LiveServerState>;
+    try {
+      const both = AbortSignal.any([signal, timeout]);
+      states = await orAborted(openServers(session, names), both);
+    } catch (error) {
+      if (signal.aborted || !timeout.aborted) {
+        throw error;
+      }
+      return () => refuse('timeout');
+    }
     const owners = new Map<string, ServerOwner>();
     states.forEach((state, name) => {
       const owner = state.ok ? state.server.owner : state.owner;
@@ -262,23 +305,25 @@ export function createLiveService({
   }
 
   /**
-   * Runs one piece of work on a server within the limits of this person. Time begins with the wait
-   * for a place, and a place is given back only when the work has really ended.
+   * Runs one piece of work on a server within the limits of this person. Waiting for a place takes
+   * of the same time, and a place is given back only when the work has really ended.
    */
   async function within<T>(
-    { config, user }: ArtifactCaller,
-    settings: LiveSettings,
-    { page, server, signal }: { page: string; server: LiveServer; signal: AbortSignal },
+    caller: ArtifactCaller,
+    { artifact, settings }: Pick<OpenLive, 'artifact' | 'settings'>,
+    { purpose, server, signal, timeout }: Ending & { purpose: 'ask' | 'run'; server: LiveServer },
     work: (signal: AbortSignal) => Promise<T>,
   ): Promise<{ ok: true; value: T } | Failed> {
-    const limits = resolveMCPAppOperationLimits(config.mcpAppSandbox?.operationLimits);
-    const timeout = AbortSignal.timeout(Math.min(settings.mcp.callTimeoutMs, limits.timeoutMs));
     const both = AbortSignal.any([signal, timeout]);
-    const { maxActive, maxActivePerUser = Math.ceil(maxActive / 2) } = limits;
+    const { maxActive, maxActivePerUser = Math.ceil(maxActive / 2) } = limitsOf(caller);
+    const person = ['user', caller.user.tenantId ?? '', caller.user.id];
     const needs: Need[] = [
       ['all', maxActive],
-      [JSON.stringify(['user', user.tenantId ?? '', user.id]), maxActivePerUser],
-      [JSON.stringify(['page', page, server.name]), settings.mcp.parallelPerServer],
+      [JSON.stringify(person), maxActivePerUser],
+      [
+        JSON.stringify([...person, artifact.artifactId, purpose, server.name]),
+        settings.mcp.parallelPerServer,
+      ],
     ];
     let hasPlace = false;
     try {
@@ -297,15 +342,11 @@ export function createLiveService({
     }
   }
 
-  async function ask(
-    session: LiveSession,
-    { artifact, version, calls, consent, settings }: OpenLive,
-  ): Promise<{ question: TLiveQuestion; digests: Map<string, string> }> {
-    const publisherId = version.createdBy.user.toString();
+  async function ask(session: LiveSession, live: OpenLive, signal: AbortSignal): Promise<Asked> {
+    const { artifact, version, calls, publisher, consent } = live;
     const makerId = artifact.author.toString();
-    const find = await openAll(session, { calls, settings });
-    const { signal } = new AbortController();
-    const page = `${artifact.artifactId}:ask`;
+    const ending = endingOf(session, live.settings, signal);
+    const find = await openAll(session, live, ending);
 
     const describe = async ([name, call]: [string, TLiveCall]) => {
       const found = find(call);
@@ -315,7 +356,8 @@ export function createLiveService({
       const { server } = found;
       const { tool, arguments: fixed, params } = call;
       const samples = Object.entries(params).map(([key, param]) => [key, sampleOf(param)]);
-      const looked = await within(session, settings, { page, server, signal }, async (limit) => {
+      const place = { ...ending, server, purpose: 'ask' as const };
+      const looked = await within(session, live, place, async (limit) => {
         const request = {
           server: server.name,
           tool,
@@ -329,20 +371,26 @@ export function createLiveService({
         return { name, call, code: looked.code };
       }
       return looked.value
-        ? { name, call, server, kind: looked.value, digest: digestCall(call, server, looked.value) }
+        ? {
+            name,
+            call,
+            server,
+            kind: looked.value,
+            seen: digestSeen(publisher, call, server, looked.value),
+          }
         : { name, call, code: 'not_allowed' as const };
     };
     const described = await Promise.all([...calls].map(describe));
-    const known: Pick<ArtifactConsent, 'calls' | 'declined'> = trusts(consent, publisherId)
-      ? consent
-      : { calls: [], declined: [] };
-    const answered = new Set([...known.calls, ...known.declined]);
+    /** Also from other versions of this publisher. The latest answer counts. */
+    const known = (consent?.answers ?? []).flatMap((given) => given.calls);
+    const answer = consent?.answers.find((given) => given.page === live.page);
     const authors = described.flatMap((entry) => entry.server?.authorId ?? []);
-    const names = await db.getUserNames([makerId, publisherId, ...authors]);
+    const names = await db.getUserNames([makerId, publisher, ...authors]);
 
     const missing: TLiveQuestion['missing'] = [];
-    const offers: { offer: TLiveOffer; digest: string }[] = [];
-    for (const { name, call, code, server, kind, digest } of described) {
+    const offers: TLiveOffer[] = [];
+    const offered: Asked['offered'] = [];
+    for (const { name, call, code, server, kind, seen } of described) {
       if (!server) {
         missing.push({ name, server: call.server, code });
         continue;
@@ -350,32 +398,33 @@ export function createLiveService({
       const { owner, authorId, isShared } = server;
       const isTheirs = owner !== 'other' || authorId === session.user.id;
       const ownerName = isTheirs || !authorId ? undefined : names.get(authorId);
+      offered.push({ name, seen, call: digestCall(call) });
       offers.push({
-        digest,
-        offer: {
-          name,
-          server: call.server,
-          tool: call.tool,
-          arguments: call.arguments,
-          params: call.params,
-          owner,
-          ...(ownerName && { ownerName }),
-          isShared,
-          kind,
-          isAllowed: known.calls.includes(digest),
-        },
+        name,
+        server: call.server,
+        tool: call.tool,
+        arguments: call.arguments,
+        params: call.params,
+        owner,
+        ...(ownerName && { ownerName }),
+        isShared,
+        kind,
+        isAllowed: known.find((given) => given.seen === seen)?.isAllowed === true,
       });
     }
     const nameOf = (id: string) => ({ id, ...(names.has(id) && { name: names.get(id) }) });
-    const about = { maker: nameOf(makerId), publisher: nameOf(publisherId), missing };
+    const about = { maker: nameOf(makerId), publisher: nameOf(publisher), missing };
+    const stampFor = (revision: string | null) => stampOf(version.number, about, offered, revision);
+    const isAnswered = (seen: string) => answer?.calls.some((given) => given.seen === seen);
     return {
-      digests: new Map(offers.map(({ offer, digest }) => [offer.name, digest])),
+      offered,
+      stampFor,
       question: {
         ...about,
         publishedAt: version.createdAt.toISOString(),
-        offers: offers.map(({ offer }) => offer),
-        isAnswered: offers.every(({ digest }) => answered.has(digest)),
-        stamp: stampOf(version.number, about, offers),
+        offers,
+        isAnswered: offered.every(({ seen }) => isAnswered(seen)),
+        stamp: stampFor(consent?.revision ?? null),
       },
     };
   }
@@ -383,12 +432,18 @@ export function createLiveService({
   /** One call, from what the page has sent to what it gets. */
   async function call(
     session: LiveSession,
-    { artifact, calls, consent, settings }: OpenLive & { consent: ArtifactConsent },
-    find: Awaited<ReturnType<typeof openAll>>,
+    live: OpenLive,
+    find: () => Promise<FindServer>,
     { name, params = {} }: TLiveRequest['calls'][number],
-    { page, signal }: { page: string; signal: AbortSignal },
+    ending: Ending,
   ): Promise<TLiveAnswer> {
-    const declared = calls.get(name);
+    const { artifact, publisher, settings } = live;
+    const answer = live.consent?.answers.find((given) => given.page === live.page);
+    /** Without one nothing is looked at, so that a page cannot learn who has which server. */
+    if (!answer) {
+      return refuse('declined');
+    }
+    const declared = live.calls.get(name);
     if (!declared) {
       return refuse('not_allowed');
     }
@@ -396,21 +451,29 @@ export function createLiveService({
     if (!args) {
       return refuse('invalid_params');
     }
-    const found = find(declared);
+    const digest = digestCall(declared);
+    const allowed = answer.calls.filter((given) => given.isAllowed && given.call === digest);
+    /** The same for a call that they have left out, or of which they were told that it cannot run. */
+    if (allowed.length === 0) {
+      return refuse('declined');
+    }
+    const found = (await find())(declared);
     if (!found.ok) {
       return found;
     }
     const { server } = found;
     const { tool } = declared;
-    const hasAllowed = (kind: ToolKind) =>
-      consent.calls.includes(digestCall(declared, server, kind));
+    const hasAllowed = (kind: ToolKind) => {
+      const seen = digestSeen(publisher, declared, server, kind);
+      return allowed.some((given) => given.seen === seen);
+    };
     if (!KINDS.some(hasAllowed)) {
       return refuse('declined');
     }
     const done = await within(
       session,
-      settings,
-      { page, server, signal },
+      live,
+      { ...ending, server, purpose: 'run' },
       async (limit): Promise<TLiveAnswer> => {
         if (!(await approveTool(session, { server: server.name, tool, args }, limit))) {
           return refuse('not_allowed');
@@ -444,26 +507,32 @@ export function createLiveService({
   }
 
   return {
-    async ask(session, id, number) {
+    async ask(session, id, number, signal) {
       const opened = await open(session, id, number);
-      return opened.ok ? { ok: true, value: (await ask(session, opened.value)).question } : opened;
+      return opened.ok
+        ? { ok: true, value: (await ask(session, opened.value, signal)).question }
+        : opened;
     },
 
-    async answer(session, id, number, { stamp, allow }, audit) {
+    async answer(session, id, number, { stamp, allow }, { audit, signal }) {
       const opened = await open(session, id, number);
       if (!opened.ok) {
         return opened;
       }
-      const { artifact, version, consent, settings } = opened.value;
-      const { question, digests } = await ask(session, opened.value);
-      if (question.stamp !== stamp || !allow.every((name) => digests.has(name))) {
+      const { artifact, version, publisher, page, consent, settings } = opened.value;
+      const { question, offered, stampFor } = await ask(session, opened.value, signal);
+      const names = new Set(offered.map(({ name }) => name));
+      if (question.stamp !== stamp || !allow.every((name) => names.has(name))) {
         return { ok: false, error: { code: 'live_changed', question } };
       }
       const chosen = new Set(allow);
-      const digestsOf = (isWanted: (name: string) => boolean): string[] =>
-        [...digests].flatMap(([name, digest]) => (isWanted(name) ? [digest] : []));
-      const publisher = question.publisher.id;
-      const others = (consent?.publishers ?? []).filter((known) => known !== publisher);
+      const calls = offered.map(({ name, call, seen }) => ({
+        call,
+        seen,
+        isAllowed: chosen.has(name),
+      }));
+      const others = (consent?.answers ?? []).filter((given) => given.page !== page);
+      /** First, because without the entry nothing may be allowed where the log is required. */
       await audit({
         action: 'artifact_consent.given',
         severity: 'info',
@@ -478,21 +547,29 @@ export function createLiveService({
           ),
         },
       });
-      await db.saveArtifactConsent({
+      const revision = await db.saveArtifactConsent({
         artifactId: artifact.artifactId,
         user: session.user.id,
-        publishers: [publisher, ...others].slice(0, MAX_PUBLISHERS),
-        calls: digestsOf((name) => chosen.has(name)),
-        declined: digestsOf((name) => !chosen.has(name)),
+        answers: [{ page, calls }, ...others].slice(0, MAX_ANSWERS),
+        revision: consent?.revision ?? null,
         expiresAt: new Date(Date.now() + settings.consentDays * DAY_MS),
       });
+      /** They have answered elsewhere or taken their consent back while this was looked at. */
+      if (!revision) {
+        const again = await open(session, id, number);
+        if (!again.ok) {
+          return again;
+        }
+        const now = await ask(session, again.value, signal);
+        return { ok: false, error: { code: 'live_changed', question: now.question } };
+      }
       const offers = question.offers.map((offer) => ({
         ...offer,
         isAllowed: chosen.has(offer.name),
       }));
       return {
         ok: true,
-        value: { ...question, offers, isAnswered: true },
+        value: { ...question, offers, isAnswered: true, stamp: stampFor(revision) },
       };
     },
 
@@ -514,19 +591,15 @@ export function createLiveService({
         return opened;
       }
       begin();
-      const { artifact, version, consent } = opened.value;
-      const publisher = version.createdBy.user.toString();
-      /** Without consent nothing else is looked at, so that a page cannot learn who has what. */
-      if (!trusts(consent, publisher)) {
-        calls.forEach((_call, index) => emit(index, refuse('declined')));
-        return { ok: true, value: null };
-      }
-      const live = { ...opened.value, consent };
-      const find = await openAll(session, live);
-      const page = { page: `${artifact.artifactId}:${crypto.randomUUID()}`, signal };
+      const live = opened.value;
+      const { artifact, version } = live;
+      const ending = endingOf(session, live.settings, signal);
+      /** Once for all calls, and only when one of them needs it. */
+      let servers: Promise<FindServer> | undefined;
+      const find = () => (servers ??= openAll(session, live, ending));
       await Promise.all(
         calls.map(async (asked, index) => {
-          const answer = await call(session, live, find, asked, page).catch((error: unknown) => {
+          const answer = await call(session, live, find, asked, ending).catch((error: unknown) => {
             if (!signal.aborted) {
               logger.error('[exhibit] Live call failed', getSafeErrorMetadata(error));
             }

@@ -233,9 +233,24 @@ export const artifactConsentSchema: Schema<IArtifactConsent> = new Schema<IArtif
   {
     artifactId: { type: String, required: true },
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-    publishers: { type: [String], required: true },
-    calls: { type: [String], required: true },
-    declined: { type: [String], required: true },
+    answers: {
+      type: [
+        {
+          _id: false,
+          page: { type: String, required: true },
+          calls: [
+            {
+              _id: false,
+              call: { type: String, required: true },
+              seen: { type: String, required: true },
+              isAllowed: { type: Boolean, required: true },
+            },
+          ],
+        },
+      ],
+      required: true,
+    },
+    revision: { type: String, required: true },
     expiresAt: { type: Date, required: true },
     tenantId: { type: String },
   },

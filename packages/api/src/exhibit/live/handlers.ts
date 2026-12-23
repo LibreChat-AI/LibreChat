@@ -43,6 +43,8 @@ const answerSchema = z
 type LiveRequest = ServerRequest & { params: Record<string, string | undefined> };
 type Connect = LiveSession['connect'];
 type Handler = (req: LiveRequest, res: Response) => Promise<void>;
+/** The signal ends when the client leaves. */
+type Work = (req: LiveRequest, res: Response, signal: AbortSignal) => Promise<void>;
 
 export interface LiveHandlers {
   /** What the person has to be asked. */
@@ -125,19 +127,25 @@ export function createLiveHandlers({
   }
 
   const handle =
-    (name: string, run: Handler): Handler =>
+    (name: string, run: Work): Handler =>
     async (req, res) => {
       /** `no-transform` also keeps compression from holding back finished lines. */
       res.set('Cache-Control', 'no-store, no-transform');
+      const { signal, dispose } = attachCancellation(req, res);
       try {
-        await run(req, res);
+        await run(req, res, signal);
       } catch (error) {
+        if (signal.aborted) {
+          return;
+        }
         logger.error(`[exhibit] ${name} failed`, getSafeErrorMetadata(error));
         if (!res.headersSent) {
           res.status(500).json({ error: { code: 'server_error' } } satisfies TArtifactError);
         } else if (!res.writableEnded) {
           res.end();
         }
+      } finally {
+        dispose();
       }
     };
 
@@ -152,12 +160,12 @@ export function createLiveHandlers({
   }
 
   return {
-    ask: handle('reading the calls of a live artifact', async (req, res) => {
+    ask: handle('reading the calls of a live artifact', async (req, res, signal) => {
       const version = versionOf(req, res);
       if (!version) {
         return;
       }
-      const outcome = await service.ask(open(req, res), version.id, version.number);
+      const outcome = await service.ask(open(req, res), version.id, version.number, signal);
       if (!outcome.ok) {
         sendFailure(res, outcome.error);
         return;
@@ -165,7 +173,7 @@ export function createLiveHandlers({
       res.status(200).json(outcome.value);
     }),
 
-    answer: handle('keeping consent to a live artifact', async (req, res) => {
+    answer: handle('keeping consent to a live artifact', async (req, res, signal) => {
       const version = versionOf(req, res);
       if (!version) {
         return;
@@ -177,7 +185,10 @@ export function createLiveHandlers({
       }
       const audit: LiveAudit = (event) => announce(req, event);
       const session = open(req, res);
-      const outcome = await service.answer(session, version.id, version.number, parsed.data, audit);
+      const outcome = await service.answer(session, version.id, version.number, parsed.data, {
+        audit,
+        signal,
+      });
       if (!outcome.ok) {
         sendFailure(res, outcome.error);
         return;
@@ -190,7 +201,7 @@ export function createLiveHandlers({
       res.status(200).json(await service.withdraw(open(req, res), req.params.id ?? '', audit));
     }),
 
-    run: handle('calls of a live artifact', async (req, res) => {
+    run: handle('calls of a live artifact', async (req, res, signal) => {
       const version = versionOf(req, res);
       if (!version) {
         return;
@@ -201,31 +212,26 @@ export function createLiveHandlers({
         return;
       }
       const session = open(req, res);
-      const { signal, dispose } = attachCancellation(req, res);
       const write = (line: TLiveLine) => {
         if (!signal.aborted && !res.writableEnded) {
           res.write(`${JSON.stringify(line)}\n`);
         }
       };
-      try {
-        const outcome = await service.run(session, version.id, version.number, parsed.data, {
-          signal,
-          begin: () => {
-            res.status(200);
-            res.set('Content-Type', 'application/x-ndjson; charset=utf-8');
-            res.set('X-Content-Type-Options', 'nosniff');
-            res.set('X-Accel-Buffering', 'no');
-            write({ user: session.user.id });
-          },
-          emit: (index, answer) => write({ index, ...answer }),
-        });
-        if (!outcome.ok) {
-          sendFailure(res, outcome.error);
-        } else if (!res.writableEnded) {
-          res.end();
-        }
-      } finally {
-        dispose();
+      const outcome = await service.run(session, version.id, version.number, parsed.data, {
+        signal,
+        begin: () => {
+          res.status(200);
+          res.set('Content-Type', 'application/x-ndjson; charset=utf-8');
+          res.set('X-Content-Type-Options', 'nosniff');
+          res.set('X-Accel-Buffering', 'no');
+          write({ user: session.user.id });
+        },
+        emit: (index, answer) => write({ index, ...answer }),
+      });
+      if (!outcome.ok) {
+        sendFailure(res, outcome.error);
+      } else if (!res.writableEnded) {
+        res.end();
       }
     }),
   };

@@ -10,11 +10,11 @@ const methods = createExhibitConsentMethods(mongoose);
 const key = { artifactId: 'sales', user: new mongoose.Types.ObjectId().toString() };
 const soon = () => new Date(Date.now() + 60_000);
 const consent = (...calls: string[]) => ({
-  publishers: ['maker'],
-  calls,
-  declined: ['other'],
+  answers: [{ page: 'page', calls: calls.map((call) => ({ call, seen: call, isAllowed: true })) }],
   expiresAt: soon(),
 });
+const first = (...calls: string[]) =>
+  methods.saveArtifactConsent({ ...key, ...consent(...calls), revision: null });
 
 let server: MongoMemoryServer;
 let Consent: mongoose.Model<IArtifactConsent>;
@@ -36,30 +36,43 @@ afterEach(() => mongoose.connection.db?.collection('artifactconsents').deleteMan
 describe('consent to the calls of an artifact', () => {
   it('is what the person has allowed last, for this artifact only', async () => {
     expect(await methods.getArtifactConsent(key)).toBeNull();
-    await methods.saveArtifactConsent({ ...key, ...consent('a') });
+    const revision = await first('a');
     const latest = consent('b', 'c');
-    await methods.saveArtifactConsent({ ...key, ...latest });
-    expect(await methods.getArtifactConsent(key)).toEqual(latest);
+    const next = await methods.saveArtifactConsent({ ...key, ...latest, revision });
+    expect(next).not.toBe(revision);
+    expect(await methods.getArtifactConsent(key)).toEqual({ ...latest, revision: next });
     expect(await methods.getArtifactConsent({ ...key, artifactId: 'other' })).toBeNull();
     const user = new mongoose.Types.ObjectId().toString();
     expect(await methods.getArtifactConsent({ ...key, user })).toBeNull();
   });
 
-  it('is kept once when two answers arrive together', async () => {
-    const answers = ['a', 'b', 'c', 'd'].map((call) =>
-      methods.saveArtifactConsent({ ...key, ...consent(call) }),
-    );
-    await Promise.all(answers);
+  it('is kept once when several answers to the same state arrive together', async () => {
+    const answers = await Promise.all(['a', 'b', 'c', 'd'].map((call) => first(call)));
+    expect(answers.filter(Boolean)).toHaveLength(1);
     expect(await Consent.countDocuments({})).toBe(1);
   });
 
-  it('ends at its time, before the database has removed it', async () => {
-    await methods.saveArtifactConsent({ ...key, ...consent('a'), expiresAt: new Date(0) });
+  it('does not come back through an answer that began before it was taken back', async () => {
+    const revision = await first('a');
+    await methods.deleteArtifactConsent(key);
+    const late = { ...key, ...consent('b'), revision };
+    expect(await methods.saveArtifactConsent(late)).toBeNull();
     expect(await methods.getArtifactConsent(key)).toBeNull();
+    await first('c');
+    expect(await methods.saveArtifactConsent(late)).toBeNull();
+    expect((await methods.getArtifactConsent(key))?.answers).toEqual(consent('c').answers);
+  });
+
+  it('ends at its time, before the database has removed it', async () => {
+    const ended = { ...key, ...consent('a'), revision: null, expiresAt: new Date(0) };
+    await methods.saveArtifactConsent(ended);
+    expect(await methods.getArtifactConsent(key)).toBeNull();
+    expect(await first('b')).toEqual(expect.any(String));
+    expect(await Consent.countDocuments({})).toBe(1);
   });
 
   it('says whether there was anything to take back', async () => {
-    await methods.saveArtifactConsent({ ...key, ...consent('a') });
+    await first('a');
     expect(await methods.deleteArtifactConsent(key)).toBe(true);
     expect(await methods.deleteArtifactConsent(key)).toBe(false);
     expect(await methods.getArtifactConsent(key)).toBeNull();
@@ -68,9 +81,10 @@ describe('consent to the calls of an artifact', () => {
   it('stays within its tenant, also for a request without one', async () => {
     const inTenant = <T>(work: () => Promise<T>) =>
       tenantStorage.run({ tenantId: 'one' }, async () => work());
-    await inTenant(() => methods.saveArtifactConsent({ ...key, ...consent('a') }));
+    await inTenant(() => first('a'));
     expect(await methods.getArtifactConsent(key)).toBeNull();
     expect(await methods.deleteArtifactConsent(key)).toBe(false);
-    expect((await inTenant(() => methods.getArtifactConsent(key)))?.calls).toEqual(['a']);
+    const kept = await inTenant(() => methods.getArtifactConsent(key));
+    expect(kept?.answers).toEqual(consent('a').answers);
   });
 });

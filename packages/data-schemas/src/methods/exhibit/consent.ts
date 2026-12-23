@@ -1,15 +1,21 @@
 import { Types } from 'mongoose';
+import { randomUUID } from 'crypto';
 import type { Model } from 'mongoose';
 import type { ArtifactConsent, ArtifactConsentKey, IArtifactConsent } from '~/types/exhibit';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createChannelIndexGate } from '~/methods/channelIndexes';
 import { isDuplicate } from './report';
 
+type NewConsent = Omit<ArtifactConsent, 'revision'> & { revision: string | null };
+
 export interface ExhibitConsentMethods {
   /** What this person allows now, or null when they have allowed nothing or it has ended. */
   getArtifactConsent: (key: ArtifactConsentKey) => Promise<ArtifactConsent | null>;
-  /** Takes the place of what they allowed before. */
-  saveArtifactConsent: (input: ArtifactConsentKey & ArtifactConsent) => Promise<void>;
+  /**
+   * Takes the place of the consent with this revision, or of none. Resolves with the new revision,
+   * or with null when it has been changed or taken back since, and then keeps nothing.
+   */
+  saveArtifactConsent: (input: ArtifactConsentKey & NewConsent) => Promise<string | null>;
   /** Whether there was anything to take back. */
   deleteArtifactConsent: (key: ArtifactConsentKey) => Promise<boolean>;
 }
@@ -32,38 +38,38 @@ export function createExhibitConsentMethods(
     /** The database removes an ended row with a delay. */
     const filter = { ...keyOf(key, 'getArtifactConsent'), expiresAt: { $gt: new Date() } };
     const found = await Consent.findOne(filter)
-      .select('publishers calls declined expiresAt -_id')
+      .select('answers revision expiresAt -_id')
       .lean<ArtifactConsent>();
     if (!found) {
       return null;
     }
-    const { publishers, calls, declined, expiresAt } = found;
-    return { publishers, calls, declined, expiresAt };
+    const { answers, revision, expiresAt } = found;
+    return { answers, revision, expiresAt };
   }
 
   async function saveArtifactConsent({
-    publishers,
-    calls,
-    declined,
+    answers,
+    revision,
     expiresAt,
     ...key
-  }: ArtifactConsentKey & ArtifactConsent): Promise<void> {
+  }: ArtifactConsentKey & NewConsent): Promise<string | null> {
     const Consent: Model<IArtifactConsent> = mongoose.models.ArtifactConsent;
-    const save = () =>
-      Consent.updateOne(
-        keyOf(key, 'saveArtifactConsent'),
-        { $set: { publishers, calls, declined, expiresAt } },
-        { upsert: true, runValidators: true },
-      );
+    const next = randomUUID();
+    /** An ended row can still be there and counts as none. */
+    const replaced = revision ? { revision } : { expiresAt: { $lte: new Date() } };
     await ensureIndexes();
     try {
-      await save();
+      const { matchedCount, upsertedCount } = await Consent.updateOne(
+        { ...keyOf(key, 'saveArtifactConsent'), ...replaced },
+        { $set: { answers, expiresAt, revision: next } },
+        { upsert: !revision, runValidators: true },
+      );
+      return matchedCount + upsertedCount > 0 ? next : null;
     } catch (error) {
-      if (!isDuplicate(error)) {
-        throw error;
+      if (isDuplicate(error)) {
+        return null;
       }
-      /** Two first answers at once: one made the row, which the other now finds. */
-      await save();
+      throw error;
     }
   }
 
