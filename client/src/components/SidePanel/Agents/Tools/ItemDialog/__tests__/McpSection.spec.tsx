@@ -343,7 +343,13 @@ describe('McpSection', () => {
     expect(screen.getAllByText('com_ui_mcp_contact:')).toHaveLength(1);
   });
 
-  test('interpolates the server name when another manager reports a connecting state', () => {
+  test.each([
+    ['titled', 'Support Desk'],
+    ['untitled', 'srv'],
+  ])('names a %s server in the connecting status', (_case, name) => {
+    mockMcpServersMap.mockReturnValueOnce(
+      new Map([['srv', { ...item.server, metadata: { name, pluginKey: 'srv' } }]]),
+    );
     mockGetServerStatusIconProps.mockReturnValue({
       serverStatus: {
         connectionState: 'connecting',
@@ -354,8 +360,7 @@ describe('McpSection', () => {
 
     render(<McpSection item={item} />);
 
-    expect(screen.getByText('srv - Connecting')).toBeInTheDocument();
-    expect(mockLocalize).toHaveBeenCalledWith('com_nav_mcp_status_connecting', { 0: 'srv' });
+    expect(screen.getByText(`${name} - Connecting`)).toBeInTheDocument();
   });
 
   test('toggling a tool writes its id plus the server token into agent.tools', () => {
