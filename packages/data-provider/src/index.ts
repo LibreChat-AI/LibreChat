@@ -18,6 +18,7 @@ export * from './messages';
 export * from './previews';
 export * from './command';
 export * from './secret';
+export * from './attachmentReplay';
 export * from './errors';
 /* run steps */
 export * from './runSteps';

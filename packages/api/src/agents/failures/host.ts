@@ -13,6 +13,7 @@ import {
   getLangChainErrorCode,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
 } from '../errors';
+import { AgentAttachmentLimitError, isAgentAttachmentLimitError } from '../attachments';
 import { isAttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { getCodeWorkspaceSelectionErrorDetails } from '~/code/errors';
 import { CHAT_PROJECT_CONTEXT_UNAVAILABLE } from '~/projects/context';
@@ -23,7 +24,6 @@ import { ChatProjectResourcesChangedError } from '~/projects/turn';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from '../options';
 import { AttachmentStorageError } from '~/files/encode/image';
-import { isAgentAttachmentLimitError } from '../attachments';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { RunGrantPolicyError } from '../authority/policy';
@@ -163,6 +163,9 @@ export function getChatErrorText(error: unknown, sentence: string): string {
   return JSON.stringify({
     type: ErrorTypes.HOST_ERROR,
     code: getChatErrorCode(error),
+    ...(error instanceof AgentAttachmentLimitError && error.rejectedFileIds.length > 0
+      ? { rejectedFileIds: error.rejectedFileIds }
+      : {}),
     ...getCodeWorkspaceSelectionErrorDetails(error as Error & { reason?: string }),
     message: getOutcomeCode(error) ?? sentence,
   });

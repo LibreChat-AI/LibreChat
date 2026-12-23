@@ -396,6 +396,7 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
           '_id',
           'tenantId',
           '__v',
+          'attachmentReplay',
           'checkpointReservation',
           'generationWriteEpoch',
           'playgroundEdge',
@@ -994,6 +995,20 @@ export interface MessageMethods {
     conversationId: string;
     messageIds: readonly string[];
   }): Promise<PrivateTextRead[]>;
+  setMessageFileExcluded(input: {
+    userId: string;
+    conversationId: string;
+    messageId: string;
+    fileId: string;
+    excluded: boolean;
+    replayAfterMessageId?: string;
+  }): Promise<{
+    messageId: string;
+    fileId: string;
+    excluded: boolean;
+    replayAfterMessageId?: string;
+    attachmentReplay: NonNullable<IMessage['attachmentReplay']>;
+  } | null>;
   saveMessage(
     ctx: {
       userId: string;
@@ -5966,7 +5981,68 @@ export function createMessageMethods(
     );
   }
 
+  async function setMessageFileExcluded(
+    input: Parameters<MessageMethods['setMessageFileExcluded']>[0],
+  ) {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const message = await Message.findOneAndUpdate(
+      {
+        user: input.userId,
+        conversationId: input.conversationId,
+        messageId: input.messageId,
+        isCreatedByUser: true,
+        'files.file_id': input.fileId,
+        endpoint: { $not: /^\s*(?:azure)?assistants\s*$/i },
+      },
+      [
+        {
+          $set: {
+            attachmentReplay: {
+              $concatArrays: [
+                {
+                  $filter: {
+                    input: { $ifNull: ['$attachmentReplay', []] },
+                    as: 'decision',
+                    cond: { $ne: ['$$decision.fileId', { $literal: input.fileId }] },
+                  },
+                },
+                {
+                  $literal: [
+                    {
+                      fileId: input.fileId,
+                      excluded: input.excluded,
+                      ...(!input.excluded && input.replayAfterMessageId
+                        ? { replayAfterMessageId: input.replayAfterMessageId }
+                        : {}),
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      ],
+      {
+        updatePipeline: true,
+        returnDocument: 'after',
+        projection: { messageId: 1, attachmentReplay: 1 },
+      },
+    ).lean();
+    return message == null
+      ? null
+      : {
+          messageId: message.messageId,
+          fileId: input.fileId,
+          excluded: input.excluded,
+          attachmentReplay: message.attachmentReplay ?? [],
+          ...(!input.excluded && input.replayAfterMessageId
+            ? { replayAfterMessageId: input.replayAfterMessageId }
+            : {}),
+        };
+  }
+
   return {
+    setMessageFileExcluded,
     hasPersistedPrivateText,
     getPersistedPrivateTextId,
     getPrivateMessageTexts,

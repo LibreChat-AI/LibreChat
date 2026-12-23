@@ -24,6 +24,7 @@ const {
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   isRagEnabled,
+  assertAgentUploadTextLimits,
   sanitizeFilename,
   getSafeErrorMetadata,
   isMissingStorageError,
@@ -706,6 +707,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     const { fileLabel: extractionFileLabel } = getExtractionLogDetails(undefined);
 
     const storeTextFile = async (text) => {
+      assertAgentUploadTextLimits({ endpoint: metadata.endpoint, messageAttachment, text, req });
       const isImageFile = file.mimetype.startsWith('image');
       const source = getFileStrategy(appConfig, { isImage: isImageFile });
       const { handleFileUpload } = getStrategyFunctions(source);

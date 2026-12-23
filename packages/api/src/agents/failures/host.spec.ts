@@ -4,11 +4,11 @@ import {
   createStatefulCodeEnvironmentPolicyError,
 } from '../errors';
 import { AgentExecutionAdmissionError } from '../remote/lifecycle';
+import { getChatErrorText, getHostErrorMessage } from './host';
 import { MCPAuthenticationRejectedError } from '~/mcp/errors';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { AgentAttachmentLimitError } from '../attachments';
 import { FileInputError } from '../remote/documentUrl';
-import { getHostErrorMessage } from './host';
 
 describe('getHostErrorMessage', () => {
   it.each([
@@ -45,4 +45,16 @@ describe('getHostErrorMessage', () => {
   ])('has no text for %s', (error) => {
     expect(getHostErrorMessage(error)).toBeUndefined();
   });
+});
+
+it('keeps rejected file IDs only on trusted attachment errors', () => {
+  const error = new AgentAttachmentLimitError('count', 2, 1, ['prior-upload']);
+  expect(JSON.parse(getChatErrorText(error, error.message))).toEqual({
+    type: ErrorTypes.HOST_ERROR,
+    code: error.code,
+    message: error.message,
+    rejectedFileIds: ['prior-upload'],
+  });
+  const unrelated = Object.assign(new Error('private payload'), { rejectedFileIds: ['private'] });
+  expect(getChatErrorText(unrelated, 'safe fallback')).toBe('safe fallback');
 });
