@@ -365,6 +365,11 @@
   );
 }
 
+/* The width that goes with that height, for a frame whose container shrinks to its content. */
+.chat-image-fit {
+  width: min(calc(45vh / var(--chat-image-ratio, 1)), 100vw, 512px);
+}
+
 /* The code and logs of a code-interpreter card follow the reader's message font size, with code a
    step smaller, as a reply's code blocks do. */
 .code-analyze-block pre code,

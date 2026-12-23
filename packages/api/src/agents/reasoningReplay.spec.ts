@@ -59,4 +59,22 @@ describe('signed reasoning replay', () => {
       ),
     ).toEqual({});
   });
+
+  it.each([['clientOptions'], ['thinking']])(
+    'does not replay when dropParams removes %s, which replayed blocks need',
+    (param) => {
+      const replayTarget = (dropParams?: string[]) =>
+        getReasoningReplayTarget(ON, {
+          provider: 'anthropic',
+          model_parameters: getAnthropicLLMConfig('test-key', {
+            modelOptions: { model: 'claude-opus-5-6' },
+            reverseProxyUrl: 'https://proxy.test',
+            dropParams,
+          }).llmConfig,
+        });
+
+      expect(replayTarget()).toEqual({ provider: 'anthropic', model: 'claude-opus-5-6' });
+      expect(replayTarget([param])).toBeUndefined();
+    },
+  );
 });

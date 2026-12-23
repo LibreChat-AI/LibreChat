@@ -19,6 +19,7 @@ import { useSlackWorkspaces } from '../useSlackWorkspaces';
 import { useLocalize } from '~/hooks';
 import Workspace from './Workspace';
 import Loading from '../Loading';
+import Hint from '../links/Hint';
 import App from './App';
 import Add from './Add';
 
@@ -45,6 +46,11 @@ export function notice(
   if (!configured) return 'com_ui_slack_unavailable';
   if (workspace.missingScopes?.length) return 'com_ui_slack_needs_attention';
   return undefined;
+}
+
+/** A workspace with a notice cannot answer a mention, so it does not count as connected. */
+export function connected(workspaces: SlackWorkspace[], configured: boolean): boolean {
+  return workspaces.some((workspace) => !notice(workspace, configured));
 }
 
 function Mark() {
@@ -95,9 +101,7 @@ export default function Manage({
   const locked = busy || saving;
   const first = status.data?.pages[0];
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
-  /* A workspace with a notice cannot answer a mention, so it does not count as connected. */
-  const connected =
-    first != null && workspaces.some((workspace) => !notice(workspace, first.configured));
+  const linkable = first != null && connected(workspaces, first.configured);
   const addable = first?.canManage === true && first.configured;
   const empty = addable && workspaces.length === 0 && !status.hasNextPage;
   const current =
@@ -281,11 +285,7 @@ export default function Manage({
                     disabled={status.isError}
                     onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
                   />
-                  {showLink && connected && (
-                    <p className="text-text-secondary py-1 text-sm">
-                      {localize('com_ui_channel_link_hint_slack')}
-                    </p>
-                  )}
+                  {showLink && linkable && <Hint provider="slack" />}
                   {addable && (
                     <Button
                       type="button"

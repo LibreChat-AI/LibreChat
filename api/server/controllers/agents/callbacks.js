@@ -41,6 +41,7 @@ const {
   captureSubagentIdentity,
   feedSubagentAggregator,
   getAttachmentOwnership,
+  getProviderImage,
   getImageAttachmentContent,
   enqueueMCPFileArtifacts,
   createMCPStreamAttachmentEmitter,
@@ -1053,6 +1054,7 @@ function createToolEndCallback({
               endpoint: metadata.provider,
               context: FileContext.image_generation,
               toolName: output.name,
+              provider: getProviderImage(output.artifact),
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;
@@ -1449,6 +1451,7 @@ function createResponsesToolEndCallback({
               endpoint: metadata.provider,
               context: FileContext.image_generation,
               toolName: output.name,
+              provider: getProviderImage(output.artifact),
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;

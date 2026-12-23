@@ -98,10 +98,12 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const selectedAgent =
     isAgent && conversation?.agent_id != null ? agentsMap?.[conversation.agent_id] : undefined;
 
+  const configuredWelcome = startupConfig?.interface?.customWelcome;
+  /* A plain string is taken as written; a map with no usable entry counts as unset. */
   const customWelcome =
-    typeof startupConfig?.interface?.customWelcome === 'string'
-      ? startupConfig.interface.customWelcome
-      : undefined;
+    typeof configuredWelcome === 'string'
+      ? configuredWelcome
+      : resolveLocalizedString(configuredWelcome, lang) || undefined;
 
   const scheduledGreeting = useGreeting(user?.name);
 

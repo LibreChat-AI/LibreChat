@@ -7,9 +7,10 @@ import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import SettingsRow from '~/components/Nav/Settings/Row';
 import { useAuthContext, useLocalize } from '~/hooks';
+import Manage, { connected } from './slack/Manage';
 import ProviderIcon from './links/ProviderIcon';
 import { ErrorCard } from '~/components/ui';
-import Manage from './slack/Manage';
+import Hint from './links/Hint';
 
 type ConnectionAttempt = {
   workspaceId?: string;
@@ -33,14 +34,14 @@ const POPUP_POLL_MS = 500;
 const POPUP_CLOSED_GRACE_MS = 1000;
 
 /** Org installations and personal identity links deliberately have separate ownership. */
-export default function Workspaces({ showLink = true }: { showLink?: boolean }) {
+export default function Workspaces({ hint = 'dialog' }: { hint?: 'dialog' | 'row' }) {
   const { user } = useAuthContext();
   if (!user) return null;
   const principalKey = JSON.stringify([user.tenantId ?? '_', user.id]);
-  return <OwnedWorkspaces showLink={showLink} key={principalKey} principalKey={principalKey} />;
+  return <OwnedWorkspaces hint={hint} key={principalKey} principalKey={principalKey} />;
 }
 
-function OwnedWorkspaces({ principalKey, showLink }: { principalKey: string; showLink: boolean }) {
+function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: 'dialog' | 'row' }) {
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
@@ -304,73 +305,78 @@ function OwnedWorkspaces({ principalKey, showLink }: { principalKey: string; sho
       </Alert>
     );
   return (
-    <section aria-labelledby={`${id}-title`}>
-      <SettingsRow
-        heading="h3"
-        id={`${id}-title`}
-        icon={<ProviderIcon provider="slack" />}
-        label={localize('com_ui_slack_workspaces_title')}
-        description={description}
-      >
-        <Button
-          ref={manageRef}
-          variant="outline"
-          disabled={status.isLoading}
-          onClick={() => setOpen(true)}
-        >
-          {localize(count > 0 || !first?.configured ? 'com_ui_manage' : 'com_ui_slack_setup')}
-        </Button>
-      </SettingsRow>
-      {status.isError && (
-        <ErrorCard
-          message={localize('com_ui_slack_workspaces_error')}
-          action={{ label: localize('com_ui_retry'), onClick: () => void status.refetch() }}
-        />
+    <>
+      {hint === 'row' && first && connected(workspaces, first.configured) && (
+        <Hint provider="slack" />
       )}
-      <Manage
-        open={open}
-        onOpenChange={setOpen}
-        triggerRef={manageRef}
-        principalKey={principalKey}
-        showLink={showLink}
-        busy={busy}
-        onInstall={(workspaceId, appId) => start(workspaceId, appId)}
-      />
-      <OGDialog open={connection !== null} onOpenChange={() => {}} triggerRef={connectionTrigger}>
-        <OGDialogTemplate
-          className="max-w-md"
-          title={localize(connectionTitles[connection ?? 'pending'])}
-          showCloseButton={false}
-          showCancelButton={false}
-          onEscapeKeyDown={(event) => event.preventDefault()}
-          onInteractOutside={(event) => event.preventDefault()}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (connectionTrigger.current?.isConnected) connectionTrigger.current.focus();
-            else manageRef.current?.focus();
-          }}
-          main={connectionBody}
-          selection={
-            <>
-              <Button
-                variant="outline"
-                disabled={connection === 'cancelling'}
-                onClick={() => void dismissConnection()}
-              >
-                {localize('com_ui_cancel')}
-              </Button>
-              {connection === 'failed' && (
-                <Button onClick={() => void retryConnection()}>{localize('com_ui_retry')}</Button>
-              )}
-              {connection === 'closed' && (
-                <Button onClick={() => setConnection('pending')}>
-                  {localize('com_ui_slack_keep_waiting')}
-                </Button>
-              )}
-            </>
-          }
+      <section aria-labelledby={`${id}-title`}>
+        <SettingsRow
+          heading="h3"
+          id={`${id}-title`}
+          icon={<ProviderIcon provider="slack" />}
+          label={localize('com_ui_slack_workspaces_title')}
+          description={description}
+        >
+          <Button
+            ref={manageRef}
+            variant="outline"
+            disabled={status.isLoading}
+            onClick={() => setOpen(true)}
+          >
+            {localize(count > 0 || !first?.configured ? 'com_ui_manage' : 'com_ui_slack_setup')}
+          </Button>
+        </SettingsRow>
+        {status.isError && (
+          <ErrorCard
+            message={localize('com_ui_slack_workspaces_error')}
+            action={{ label: localize('com_ui_retry'), onClick: () => void status.refetch() }}
+          />
+        )}
+        <Manage
+          open={open}
+          onOpenChange={setOpen}
+          triggerRef={manageRef}
+          principalKey={principalKey}
+          showLink={hint === 'dialog'}
+          busy={busy}
+          onInstall={(workspaceId, appId) => start(workspaceId, appId)}
         />
-      </OGDialog>
-    </section>
+        <OGDialog open={connection !== null} onOpenChange={() => {}} triggerRef={connectionTrigger}>
+          <OGDialogTemplate
+            className="max-w-md"
+            title={localize(connectionTitles[connection ?? 'pending'])}
+            showCloseButton={false}
+            showCancelButton={false}
+            onEscapeKeyDown={(event) => event.preventDefault()}
+            onInteractOutside={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (connectionTrigger.current?.isConnected) connectionTrigger.current.focus();
+              else manageRef.current?.focus();
+            }}
+            main={connectionBody}
+            selection={
+              <>
+                <Button
+                  variant="outline"
+                  disabled={connection === 'cancelling'}
+                  onClick={() => void dismissConnection()}
+                >
+                  {localize('com_ui_cancel')}
+                </Button>
+                {connection === 'failed' && (
+                  <Button onClick={() => void retryConnection()}>{localize('com_ui_retry')}</Button>
+                )}
+                {connection === 'closed' && (
+                  <Button onClick={() => setConnection('pending')}>
+                    {localize('com_ui_slack_keep_waiting')}
+                  </Button>
+                )}
+              </>
+            }
+          />
+        </OGDialog>
+      </section>
+    </>
   );
 }

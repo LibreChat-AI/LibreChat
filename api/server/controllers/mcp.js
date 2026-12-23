@@ -11,6 +11,7 @@ const { logger, getTenantId, SystemCapabilities } = require('@librechat/data-sch
 const {
   checkAccess,
   isUserSourced,
+  getUserVarSetup,
   createAuthIdentityContext,
   MCPConnection,
   MCPCatalogCapacityError,
@@ -235,19 +236,7 @@ const getMCPTools = async (req, res) => {
           tools: [],
         };
 
-        // Set authentication config once for the server
-        if (serverConfig?.customUserVars) {
-          const customVarKeys = Object.keys(serverConfig.customUserVars);
-          if (customVarKeys.length > 0) {
-            server.authConfig = Object.entries(serverConfig.customUserVars).map(([key, value]) => ({
-              authField: key,
-              label: value.title || key,
-              description: value.description || '',
-              sensitive: value.sensitive,
-            }));
-            server.authenticated = false;
-          }
-        }
+        Object.assign(server, getUserVarSetup(serverConfig));
 
         // Process tools efficiently - no need for convertMCPToolToPlugin
         if (serverTools) {
