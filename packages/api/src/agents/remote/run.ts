@@ -12,6 +12,7 @@ import type {
   ToolEndEvent,
   MessageDeltaEvent,
   RunStepDeltaEvent,
+  SummarizeCompleteEvent,
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ChannelRunActivity } from 'librechat-data-provider';
@@ -28,6 +29,7 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { AgentRunPrincipal } from '../envelope';
+import type { RunSummary } from '../responses/types';
 import type { RunLoop, RunOutcome } from '../loop';
 import type { AnswerPreview } from './preview';
 import {
@@ -240,6 +242,8 @@ export interface RemoteRun {
   /** Runs the model and its tools to the end, then settles what the run used. Returns why the run
    *  ended early, for one that reached a limit: what it wrote until then is its answer. */
   execute: () => Promise<EarlyEnding | undefined>;
+  /** The newest summary the run made of a conversation too long for its model. */
+  readSummary: () => RunSummary | undefined;
 }
 
 interface RunHelpers {
@@ -262,6 +266,14 @@ function activityOf(event: string, data: AnswerEvent): ChannelRunActivity | unde
     return data.stepDetails.type === StepTypes.TOOL_CALLS ? 'tools' : undefined;
   if ('delta' in data && 'content' in data.delta)
     return data.delta.content?.some((part) => 'text' in part && part.text) ? 'writing' : undefined;
+}
+
+/** The last call an answer has made so far. */
+function lastCallId(parts: ReturnType<typeof createContentAggregator>['contentParts']) {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (part?.type === ContentTypes.TOOL_CALL && part.tool_call?.id) return part.tool_call.id;
+  }
 }
 
 /** The events that write an answer's text and tool calls. */
@@ -294,6 +306,17 @@ function collectAnswer(
       },
     };
   }
+  let summary: RunSummary | undefined;
+  const summarized = handlers?.[GraphEvents.ON_SUMMARIZE_COMPLETE];
+  collecting[GraphEvents.ON_SUMMARIZE_COMPLETE] = {
+    handle: (name, data: SummarizeCompleteEvent | undefined, ...rest) => {
+      if (data?.summary?.content?.length && !data.error) {
+        const afterCallId = lastCallId(contentParts);
+        summary = { part: data.summary, ...(afterCallId && { afterCallId }) };
+      }
+      return summarized?.handle(name, data, ...rest);
+    },
+  };
   const modelEnd = handlers?.[GraphEvents.CHAT_MODEL_END];
   collecting[GraphEvents.CHAT_MODEL_END] = {
     handle: (name, data: ModelEnd | undefined, metadata, ...rest) => {
@@ -362,7 +385,7 @@ function collectAnswer(
       },
     };
   }
-  return { contentParts, handlers: collecting };
+  return { contentParts, handlers: collecting, readSummary: () => summary };
 }
 
 /** Prepares a run of the remote agent API for the run loop. */
@@ -509,5 +532,5 @@ export async function createRemoteRun(
     );
     return ending.read();
   };
-  return { run: loop.run, execute };
+  return { run: loop.run, execute, readSummary: answer.readSummary };
 }

@@ -10,6 +10,7 @@
 
 import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
+import type { SummaryContentBlock } from '@librechat/agents';
 
 export type ResponseResumeAdmissionResult =
   | {
@@ -515,8 +516,19 @@ export interface ResponseReasoningReceipt {
   encrypted_content: string;
 }
 
+/** The summary that a run made of a conversation too long for its model. */
+export interface RunSummary {
+  part: SummaryContentBlock;
+  /** The last tool call before it, whose result it covers; absent when it came first. */
+  afterCallId?: string;
+}
+
+/** Kept with the reply for the next turn, and omitted by JSON serialization: no caller sees it. */
+export const responseSummary: unique symbol = Symbol('responseSummary');
+
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
+  [responseSummary]?: RunSummary;
   /** Null disables partial private reasoning for the rest of an interrupted generation. */
   [responsePrivateReasoning]?: ResponseReasoningReceipt[] | null;
   /** Nonterminal warning: do not infer completion, cancellation or permission to replay work. */

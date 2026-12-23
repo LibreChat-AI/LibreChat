@@ -1,10 +1,11 @@
-import type { ResponseReasoningReceipt, Response } from './types';
-import { responsePrivateReasoning, responseToolRound } from './types';
+import type { ResponseReasoningReceipt, RunSummary, Response } from './types';
+import { responsePrivateReasoning, responseSummary, responseToolRound } from './types';
 
 export interface ResponseTurnProjectionState {
   reasoning?: ResponseReasoningReceipt[];
   reasoningDisabled?: true;
   rounds?: Array<[itemId: string, callId: string, round: string]>;
+  summary?: RunSummary;
 }
 const maxRounds = 4096;
 const maxIdLength = 512;
@@ -15,6 +16,7 @@ export function captureResponseProjectionState(
   response: Response,
 ): ResponseTurnProjectionState | undefined {
   const reasoning = response[responsePrivateReasoning];
+  const summary = response[responseSummary];
   const rounds: NonNullable<ResponseTurnProjectionState['rounds']> = [];
   let roundChars = 0;
   for (const item of response.output) {
@@ -26,14 +28,15 @@ export function captureResponseProjectionState(
       rounds.length >= maxRounds ||
       [item.id, item.call_id, round].some((id) => !id || id.length > maxIdLength)
     )
-      return { reasoningDisabled: true };
+      return { reasoningDisabled: true, ...(summary && { summary }) };
     rounds.push([item.id, item.call_id, round]);
   }
-  if (reasoning === null || reasoning?.length || rounds.length)
+  if (reasoning === null || reasoning?.length || rounds.length || summary)
     return {
       ...(reasoning === null && { reasoningDisabled: true }),
       ...(reasoning?.length && { reasoning }),
       ...(rounds.length && { rounds }),
+      ...(summary && { summary }),
     };
 }
 
@@ -45,13 +48,14 @@ export function readResponseProjectionState(
   if (state === undefined) return [];
   const invalid = () => new Error('Invalid private response turn projection');
   if (!state || typeof state !== 'object' || Array.isArray(state)) throw invalid();
-  const { reasoning = [], rounds = [], reasoningDisabled } = state;
+  const { reasoning = [], rounds = [], reasoningDisabled, summary } = state;
   if (
     !Array.isArray(reasoning) ||
     (reasoningDisabled !== undefined && (reasoningDisabled !== true || reasoning.length > 0)) ||
     reasoning.length > 64 ||
     !Array.isArray(rounds) ||
-    rounds.length > maxRounds
+    rounds.length > maxRounds ||
+    (summary !== undefined && !Array.isArray(summary?.part?.content))
   )
     throw invalid();
   const ids = new Set<string>();
@@ -95,6 +99,7 @@ export function readResponseProjectionState(
   }
   if (reasoningDisabled) response[responsePrivateReasoning] = null;
   else if (reasoning.length) response[responsePrivateReasoning] = reasoning;
+  if (summary) response[responseSummary] = summary;
   return reasoning;
 }
 
@@ -120,4 +125,23 @@ export function composeResponseReasoning(
     result[responsePrivateReasoning] = null;
     if (count > receipts.length) result.output = result.output.filter((item) => !isCarrier(item));
   } else if (receipts.length) result[responsePrivateReasoning] = receipts;
+}
+
+/** The newest summary of a reply written in parts. One that opened a later part covers the calls of
+ *  the part before it. */
+export function composeResponseSummary(
+  previous: Response,
+  current: Response,
+  result: Response,
+): void {
+  const summary = current[responseSummary];
+  if (!summary) {
+    if (previous[responseSummary]) result[responseSummary] = previous[responseSummary];
+    return;
+  }
+  const calls = previous.output.flatMap((item) =>
+    item.type === 'function_call' ? [item.call_id] : [],
+  );
+  const afterCallId = summary.afterCallId ?? calls[calls.length - 1];
+  result[responseSummary] = { ...summary, ...(afterCallId && { afterCallId }) };
 }

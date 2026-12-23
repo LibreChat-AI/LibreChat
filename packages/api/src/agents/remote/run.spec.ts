@@ -490,6 +490,52 @@ describe('createRemoteRun', () => {
     }
   });
 
+  it('hands out the newest summary it made, and after which call', async () => {
+    const forwarded = jest.fn();
+    let handlers: RemoteRunParams['handlers'];
+    const emit = (event: string, data: object) => handlers?.[event].handle(event, data as never);
+    const part = (text: string) => ({ type: 'summary', content: [{ type: 'text', text }] });
+    const run = await createRemoteRun(
+      {
+        ...createStep({}),
+        messages: [new HumanMessage('Hi')],
+        handlers: { on_summarize_complete: { handle: forwarded } },
+        collectedUsage: [],
+        settleUsage: async () => undefined,
+        processRun: async () => {
+          emit('on_summarize_complete', { id: 's1', summary: part('First') });
+          expect(run.readSummary()).toEqual({ part: part('First') });
+          const call = { id: 'call', name: 'search', args: '{}' };
+          emit('on_run_step', {
+            id: 'tool',
+            index: 0,
+            stepDetails: { type: 'tool_calls', tool_calls: [call] },
+          });
+          emit('on_summarize_complete', { id: 's2', summary: part('Second') });
+          emit('on_summarize_complete', { id: 's3', error: 'The model failed' });
+          emit('on_summarize_complete', { id: 's4', summary: { type: 'summary' } });
+          return undefined;
+        },
+      },
+      createServices(),
+      {
+        createRun: async (params) => {
+          handlers = params.customHandlers;
+          return {} as RemoteRun['run'];
+        },
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: async () => () => 7,
+      },
+    );
+    expect(run.readSummary()).toBeUndefined();
+    await run.execute();
+    expect(run.readSummary()).toEqual({ part: part('Second'), afterCallId: 'call' });
+    expect(forwarded).toHaveBeenCalledTimes(4);
+  });
+
   it('stamps failed ON_RUN_STEP_CLOSED status onto collected tool parts and updates preview tasks', async () => {
     let customHandlers: RemoteRunParams['handlers'] | undefined;
     const snapshots: Array<ReturnType<typeof answerTasks>> = [];
