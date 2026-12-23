@@ -358,6 +358,8 @@ export async function runRemoteResponse(
     return output.error(400, 'previous_response_id must be a string', 'invalid_request');
   }
   const agentId = request.model;
+  /** Whether a later turn sees the conversation of this one, and with it when that started. */
+  const keepsConversation = request.store === true || request.previous_response_id != null;
   const manualSkills = helpers.extractManualSkills(request);
   const legacyPii = getMessageFilterPii(appConfig);
   const filterConfig = { filters: appConfig?.filters, messageFilter: { pii: legacyPii } };
@@ -460,7 +462,7 @@ export async function runRemoteResponse(
             request.previous_response_id == null
               ? undefined
               : { conversationId, rejectSubagentThread: true },
-          startedAt: responseRuntime.acceptedAt ?? receivedAt,
+          startedAt: responseRuntime.acceptedAt ?? (keepsConversation ? receivedAt : undefined),
           logPrefix: LOG_PREFIX,
         },
         services,
@@ -775,6 +777,7 @@ export async function runRemoteResponse(
         runId: responseId,
         agent,
         setup,
+        runtime,
         execution,
         principal,
         executionContext,

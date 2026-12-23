@@ -52,7 +52,7 @@ type RunParams = Parameters<typeof createRun>[0];
 export interface RemoteRunStep
   extends Pick<
     RemoteSetupParams,
-    'agent' | 'executionContext' | 'conversationId' | 'requestBody' | 'job'
+    'agent' | 'runtime' | 'executionContext' | 'conversationId' | 'requestBody' | 'job'
   > {
   runId: string;
   principal: AgentRunPrincipal;
@@ -358,6 +358,7 @@ export async function createRemoteRun(
     execution,
     conversationId,
     requestBody,
+    runtime,
     setup: { primaryConfig, runAgents, userMCPAuthMap, turnUsage },
     messages,
     indexTokenCountMap,
@@ -417,6 +418,11 @@ export async function createRemoteRun(
     onSkillPrimed: turnUsage?.skill,
     modelCallbacks,
     requestBody,
+    promptClock: {
+      turnStartedAt: runtime.turnStartedAt,
+      conversationCreatedAt: runtime.conversationCreatedAt,
+      body: runtime.requestBody,
+    },
     user: { ...helpers.createSafeUser(services.user), id: userId },
     traceContext: { endpoint: EModelEndpoint.agents },
     tenantId,
