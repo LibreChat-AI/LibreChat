@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import type { ResponseTaskOwner, ResponseTasks } from './responseTasks';
+import type { ResponseTaskCursor, ResponseTaskOwner, ResponseTasks } from './responseTasks';
 import type { ResponseStorage } from './response';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createResponseTasks } from './responseTasks';
@@ -50,7 +50,8 @@ async function add(
 }
 
 const scoped = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId: 'tenant-a' }, work);
-const idsOf = (records: { responseId: string }[]) => records.map(({ responseId }) => responseId);
+const idsOf = ({ records }: { records: { responseId: string }[] }) =>
+  records.map(({ responseId }) => responseId);
 
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({
@@ -108,14 +109,16 @@ it('pages from the last written to the first, also through tasks written at one 
     expect(all[0]).toBe(written[4]);
     expect(all[4]).toBe(written[0]);
     const paged: string[] = [];
-    let after;
-    for (;;) {
+    const sizes: number[] = [];
+    let after: ResponseTaskCursor | undefined;
+    do {
       const page = await tasks.list(owner, {}, { limit: 2, after });
-      if (page.length === 0) break;
+      sizes.push(page.records.length);
       paged.push(...idsOf(page));
-      after = page[page.length - 1];
-    }
+      after = page.next;
+    } while (after);
     expect(paged).toEqual(all);
+    expect(sizes).toEqual([2, 2, 1]);
   });
 });
 
@@ -142,14 +145,41 @@ it('leaves out a conversation that is being deleted', async () => {
   });
 });
 
+it('says that there is more when a page lost a task that is being deleted', async () => {
+  const oldest = await add({}, { at: 1000 });
+  await add({}, { at: 2000, conversationId: 'closing' });
+  await scoped(async () => {
+    await closeResponseScopes(mongoose, owner, ['closing']);
+    const first = await tasks.list(owner, {}, { limit: 1 });
+    expect(first.records).toEqual([]);
+    const second = await tasks.list(owner, {}, { limit: 1, after: first.next });
+    expect(idsOf(second)).toEqual([oldest]);
+    expect(second.next).toBeUndefined();
+  });
+});
+
+it('marks what an A2A client asked for, and nothing else', async () => {
+  const task = await add();
+  const other = await add({}, { requestKey: 'request-of-the-responses-api' });
+  await runAsSystem(async () => {
+    const { StoredResponse } = mongoose.models;
+    expect(await StoredResponse.findOne({ responseId: task }).lean()).toHaveProperty('a2a', true);
+    expect(await StoredResponse.findOne({ responseId: other }).lean()).not.toHaveProperty('a2a');
+  });
+});
+
+it('filters its index by equality only, which every supported database accepts', () => {
+  const filters = mongoose.models.StoredResponse.schema
+    .indexes()
+    .flatMap(([, { partialFilterExpression: filter }]) => (filter ? [filter] : []));
+  expect(filters).toEqual([{ a2a: true }]);
+});
+
 it('reads tasks from an index that holds nothing but them', async () => {
   await runAsSystem(async () => mongoose.models.StoredResponse.createIndexes());
   await add();
   const explained = await scoped(async () =>
-    mongoose.models.StoredResponse.find({
-      ...owner,
-      requestKey: { $gte: 'a2a:', $lt: 'a2a;' },
-    })
+    mongoose.models.StoredResponse.find({ ...owner, a2a: true })
       .sort({ updatedAt: -1, responseId: -1 })
       .explain('queryPlanner'),
   );

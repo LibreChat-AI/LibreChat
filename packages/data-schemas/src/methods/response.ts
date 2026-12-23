@@ -18,9 +18,9 @@ import {
   isResponseScopeClosed,
   initializeResponseScopes,
 } from './responseScope';
+import { createStoredResponseModel, A2A_TASK_PREFIX } from '~/models/response';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createResponseScopeModel } from '~/models/responseScope';
-import { createStoredResponseModel } from '~/models/response';
 import { publishResponseTurn } from './responsePublication';
 import { activeExpirationFilter } from '~/utils/retention';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -834,6 +834,7 @@ export function createResponseStorage(
       try {
         const created = await model.create({
           ...reservationInput,
+          ...(input.requestKey.startsWith(A2A_TASK_PREFIX) && { a2a: true }),
           ...(dispatch
             ? { dispatchOutbox: { kind: 'create', id: input.responseId, state: 'reserved' } }
             : {}),

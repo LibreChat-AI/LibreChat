@@ -1,9 +1,9 @@
 import type { Model, QueryFilter } from 'mongoose';
 import type { ResponseOwner, StoredResponseRecord, StoredResponseStatus } from '~/models/response';
 import type { IMessage } from '~/types';
-import { createStoredResponseModel, A2A_TASK_KEYS } from '~/models/response';
 import { responseOwnerScope, responseScopeKeys } from './responseScope';
 import { createResponseScopeModel } from '~/models/responseScope';
+import { createStoredResponseModel } from '~/models/response';
 import { activeExpirationFilter } from '~/utils/retention';
 
 /** Whose task it is. A task belongs to the key that started it, with the agent it was given to. */
@@ -27,6 +27,12 @@ export interface ResponseTaskCursor {
   responseId: string;
 }
 
+export interface ResponseTaskPage {
+  records: StoredResponseRecord[];
+  /** Set when there is more. A page can be short, or empty, and still not be the last. */
+  next?: ResponseTaskCursor;
+}
+
 /** Where a file is kept, and what else is known of it, is not read. */
 function readFileNames(attachments: readonly unknown[] = []): string[] {
   const names = attachments.map((file) =>
@@ -46,7 +52,7 @@ export interface ResponseTasks {
     owner: ResponseTaskOwner,
     filter: ResponseTaskFilter,
     page: { limit: number; after?: ResponseTaskCursor },
-  ) => Promise<StoredResponseRecord[]>;
+  ) => Promise<ResponseTaskPage>;
   count: (owner: ResponseTaskOwner, filter: ResponseTaskFilter) => Promise<number>;
   /** Names of the files that the answers with these ids came with. */
   files: (owner: ResponseOwner, responseIds: string[]) => Promise<Map<string, string[]>>;
@@ -65,7 +71,8 @@ export function createResponseTasks(mongoose: typeof import('mongoose')): Respon
       ...responseOwnerScope(owner),
       agentId: owner.agentId,
       sourceKeyId: owner.sourceKeyId,
-      requestKey: requestKey == null ? A2A_TASK_KEYS : { ...A2A_TASK_KEYS, $eq: requestKey },
+      a2a: true,
+      ...(requestKey == null ? {} : { requestKey }),
       ...(responseId == null ? {} : { responseId }),
       ...(conversationId == null ? {} : { conversationId }),
       ...(statuses ? { status: { $in: [...statuses] } } : {}),
@@ -103,19 +110,26 @@ export function createResponseTasks(mongoose: typeof import('mongoose')): Respon
     return records.filter((_record, index) => !keys[index].some((key) => gone.has(key)));
   }
 
-  const list: ResponseTasks['list'] = async (owner, filter, { limit, after }) =>
-    open(
-      owner,
-      await model
-        .find(query(owner, filter, after))
-        .sort({ updatedAt: -1, responseId: -1 })
-        .limit(limit)
-        .lean(),
-    );
+  const read = (owner: ResponseTaskOwner, filter: ResponseTaskFilter, after?: ResponseTaskCursor) =>
+    model
+      .find(query(owner, filter, after))
+      .sort({ updatedAt: -1, responseId: -1 })
+      .lean();
+
+  const list: ResponseTasks['list'] = async (owner, filter, { limit, after }) => {
+    const rows = await read(owner, filter, after).limit(limit + 1);
+    const page = rows.slice(0, limit);
+    const last = rows.length > limit ? page[page.length - 1] : undefined;
+    return {
+      records: await open(owner, page),
+      ...(last && { next: { updatedAt: last.updatedAt, responseId: last.responseId } }),
+    };
+  };
 
   return {
     list,
-    find: async (owner, filter) => (await list(owner, filter, { limit: 1 }))[0] ?? null,
+    find: async (owner, filter) =>
+      (await open(owner, await read(owner, filter).limit(1)))[0] ?? null,
     count: (owner, filter) => model.countDocuments(query(owner, filter)),
     async files({ userId }, responseIds) {
       if (responseIds.length === 0) return new Map();

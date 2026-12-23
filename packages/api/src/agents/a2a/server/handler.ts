@@ -366,16 +366,15 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
       updatedAfter: call.updatedAfter,
       statuses: state == null ? undefined : storedStatuses(state),
     };
-    const [records, totalSize] = await Promise.all([
-      deps.tasks.list(owner, filter, { limit: limit + 1, after }),
+    const [{ records, next }, totalSize] = await Promise.all([
+      deps.tasks.list(owner, filter, { limit, after }),
       deps.tasks.count(owner, filter),
     ]);
-    const page = records.slice(0, limit);
     // Two states share one stored status, so the task itself decides which one it is in.
-    const tasks = (await showTasks(owner, page, { historyLength, artifacts })).filter(
+    const tasks = (await showTasks(owner, records, { historyLength, artifacts })).filter(
       (task) => state == null || task.status?.state === state,
     );
-    const nextPageToken = records.length > limit ? writeCursor(page[page.length - 1]) : '';
+    const nextPageToken = next ? writeCursor(next) : '';
     const list = { tasks, totalSize, nextPageToken, pageSize: tasks.length };
     // The codec leaves out what is empty or zero, but the protocol requires these four.
     sendResult(req, res, Object.assign({ ...list }, ListTasksResponse.toJSON(list)));
@@ -408,7 +407,7 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
 
   /** The answer a new message in a context follows, which is this key's own with this agent. */
   async function findPrevious(owner: ResponseTaskOwner, conversationId: string): Promise<string> {
-    const [latest] = await deps.tasks.list(owner, { conversationId }, { limit: 1 });
+    const latest = await deps.tasks.find(owner, { conversationId });
     if (!latest) throw notFound();
     if (!isEnded(latest)) throw unsupported('A task of this context has not ended yet.');
     const statuses = ['completed', 'incomplete'] as const;
