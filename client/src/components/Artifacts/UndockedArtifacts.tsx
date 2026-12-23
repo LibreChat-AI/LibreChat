@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect } from 'react';
 import { useRecoilValue } from 'recoil';
 import { createPortal } from 'react-dom';
 import { useAtom, useSetAtom } from 'jotai';
-import { Toaster } from '@librechat/client';
 import {
   mirrorDocumentStyles,
   mirrorDocumentTheme,
@@ -10,6 +9,7 @@ import {
   relayFrameMessages,
 } from './undockedWindow';
 import { artifactsPaneFocusRequest, undockedArtifacts } from './state';
+import Notifications from '~/components/Notifications';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -121,7 +121,7 @@ export default function UndockedArtifacts({
       <div hidden={hidden} className={hidden ? 'hidden' : 'contents'}>
         {children}
       </div>
-      <Toaster />
+      <Notifications />
     </>,
     detached.root,
   );
