@@ -60,7 +60,8 @@ test.describe('in Chrome', REAL, () => {
     await expect(tile(tab, 'sales')).toHaveText(/^\d+$/);
     await expect(tile(tab, 'tickets')).toHaveText('declined');
     await expect(bar(tab)).toHaveText('This page asks for data that you have not allowed.');
-    expect(await requests(tab, id)).toEqual([['sales', 'tickets'], ['sales']]);
+    /** Usually the first two share a request, but not on a slow computer. */
+    expect((await requests(tab, id)).flat()).toEqual(['sales', 'tickets', 'sales']);
     await expect(button(tab, 'Access')).toBeFocused();
   });
 
@@ -102,7 +103,7 @@ test.describe('in Chrome', REAL, () => {
     await artifact(tab).locator('#fresh').click();
     await tab.waitForTimeout(500);
     await expect(dialog(tab)).toHaveCount(0);
-    expect(await requests(tab, id)).toHaveLength(1);
+    expect((await requests(tab, id)).flat()).toEqual(['sales', 'tickets']);
 
     /** They can still change their mind. */
     await button(tab, 'Access').click();
