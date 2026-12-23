@@ -248,6 +248,7 @@ export type GitHubSkillSyncDeps = SkillUploadIntentDeps & {
     user?: Types.ObjectId | string;
     tenantId?: string;
   }) => Promise<void>;
+  reconcileSkillSyncSharing?: (params: { skillId: string; groups: string[] }) => Promise<void>;
   grantPermission: (params: {
     principalType: string;
     principalId: string | Types.ObjectId | null;
@@ -795,16 +796,28 @@ async function ensureSourceSharing(
   deps: GitHubSkillSyncDeps,
   skillId: Types.ObjectId,
   source: SkillSyncGitHubSourceConfig,
-  isNew = false,
+  skillPath: string,
 ): Promise<void> {
-  const publicSharing = source.sharePublicly !== false;
-  // Bootstrap administrator discovery only for new/recreated restricted mirrors.
-  // Existing ACLs belong to administrators, including removal of this grant.
-  if (!publicSharing && !isNew) {
-    return;
+  const rule = source.sharingRules?.find((entry) =>
+    entry.paths.some((root) => skillPath === root || skillPath.startsWith(`${root}/`)),
+  );
+  if (rule) {
+    if (!deps.reconcileSkillSyncSharing)
+      throw new SkillSyncError('SKILL_SHARING_UNAVAILABLE', 'Configured sharing unavailable');
+    await deps.reconcileSkillSyncSharing({ skillId: String(skillId), groups: rule.groups });
   }
+  if (source.sharePublicly === false) return;
+  await grantInitialAccess(deps, skillId, PrincipalType.PUBLIC);
+}
+
+async function grantInitialAccess(
+  deps: GitHubSkillSyncDeps,
+  skillId: Types.ObjectId,
+  principalType: PrincipalType.PUBLIC | PrincipalType.ROLE,
+): Promise<void> {
+  const publicSharing = principalType === PrincipalType.PUBLIC;
   await deps.grantPermission({
-    principalType: publicSharing ? PrincipalType.PUBLIC : PrincipalType.ROLE,
+    principalType,
     principalId: publicSharing ? null : SystemRoles.ADMIN,
     resourceType: ResourceType.SKILL,
     resourceId: skillId,
@@ -1886,7 +1899,7 @@ async function syncSource(params: {
       discovered: DiscoveredSkill,
       prepared: PreparedExistingRemoteSkill,
     ): Promise<void> => {
-      await ensureSourceSharing(deps, prepared.existing._id, source);
+      await ensureSourceSharing(deps, prepared.existing._id, source, discovered.rootPath);
       if (canReconcileStaleSkills) {
         const staleConflictCleanup = await deleteNameConflictingStaleSkill({
           deps,
@@ -1949,7 +1962,14 @@ async function syncSource(params: {
             `Skill "${effectivePrepared.existing.name}" was modified during sync`,
           );
         }
-        await ensureSourceSharing(deps, effectivePrepared.existing._id, source);
+        // Apply configured restrictions before either files or body become visible.
+        // A failed audience change must leave replacement content unpublished.
+        await ensureSourceSharing(
+          deps,
+          effectivePrepared.existing._id,
+          source,
+          discovered.rootPath,
+        );
         const previousFiles = await deps.listSkillFiles(effectivePrepared.existing._id);
         const cleanupHoldOwner = crypto.randomUUID();
         const journal: SyncSkillFilesJournal = {
@@ -2046,8 +2066,8 @@ async function syncSource(params: {
       try {
         /* Before the files: a later sync leaves an existing restricted skill's sharing alone,
            so one this import cannot finish or roll back would stay hidden from admins. */
-        if (source.sharePublicly === false) {
-          await ensureSourceSharing(deps, skill._id, source, upserted.created);
+        if (source.sharePublicly === false && upserted.created) {
+          await grantInitialAccess(deps, skill._id, PrincipalType.ROLE);
         }
         const fileCounts = await syncSkillFiles({
           deps,
@@ -2058,9 +2078,7 @@ async function syncSource(params: {
           discovered,
           assertNotCancelled,
         });
-        if (source.sharePublicly !== false) {
-          await ensureSourceSharing(deps, skill._id, source, upserted.created);
-        }
+        await ensureSourceSharing(deps, skill._id, source, discovered.rootPath);
         logSkillWarnings(skill.name, upserted.warnings);
         counts.syncedSkillCount++;
         counts.syncedFileCount += fileCounts.syncedFileCount;
