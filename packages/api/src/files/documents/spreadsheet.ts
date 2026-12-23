@@ -32,7 +32,7 @@ export function createSpreadsheetParser(
             '--max-semi-space-size=8',
             '--stack-size=1024',
           ],
-          env: { ...process.env, NODE_OPTIONS: '' },
+          env: {},
           serialization: 'advanced',
           stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         });
