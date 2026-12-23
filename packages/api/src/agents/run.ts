@@ -170,6 +170,12 @@ import {
   resolveRecursionLimit,
 } from '~/agents/config';
 import {
+  createProductModelCallback,
+  createProductRemoteModelHandlers,
+  observeProductRun,
+  observeProductRunSetup,
+} from './product';
+import {
   isSteeringSupported,
   isSteerPreemptSupported,
   isSteerTerminalContinuationSupported,
@@ -215,7 +221,6 @@ import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
-import { observeProductRun, observeProductRunSetup } from './product';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getProviderConfig } from '~/endpoints/config/providers';
@@ -2232,6 +2237,9 @@ type RunModelCallback =
   | OverflowSignalCallback
   | NonNullable<ReturnType<AgentUsage['callback']>>;
 
+/** What a run installs on its model clients: the caller's callbacks and its own observers. */
+type ClientModelCallback = RunModelCallback | CallbackHandlerMethods;
+
 /**
  * Installs run-stable callbacks on the model client itself. Subagent child
  * graphs intentionally replace invocation callbacks with their own event
@@ -2240,7 +2248,7 @@ type RunModelCallback =
  */
 function withModelCallbacks<T extends object>(
   options: T,
-  modelCallbacks: readonly RunModelCallback[] | undefined,
+  modelCallbacks: readonly ClientModelCallback[] | undefined,
 ): T {
   if (!modelCallbacks?.length) {
     return options;
@@ -3739,22 +3747,55 @@ async function buildRun({
             pressure: pressureFor(agent.id, budget),
           })
         : undefined;
-    let agentCallbacks =
-      overflowSignal == null ? modelCallbacks : [...(modelCallbacks ?? []), overflowSignal];
+    const productContext = {
+      runId: isSubagent ? undefined : resolvedRunId,
+      conversationId: conversationId ?? requestBody?.conversationId,
+      agentId: agent.id,
+      model: selfModel,
+      provider: String(provider),
+      usage_type: isSubagent ? ('subagent' as const) : undefined,
+    };
+    const productModelCallback = createProductModelCallback(
+      productTrackingRequest,
+      productContext,
+      signal,
+    );
+    const productSummaryCallback = createProductModelCallback(
+      productTrackingRequest,
+      {
+        ...productContext,
+        usage_type: 'summarization',
+      },
+      signal,
+    );
+    const runtimeCallbacks = [
+      ...(modelCallbacks ?? []),
+      ...(overflowSignal == null ? [] : [overflowSignal]),
+    ];
+    let agentCallbacks: readonly ClientModelCallback[] | undefined =
+      overflowSignal == null && productModelCallback == null
+        ? modelCallbacks
+        : [...runtimeCallbacks, ...(productModelCallback == null ? [] : [productModelCallback])];
+    const summaryCallbacks =
+      productSummaryCallback == null
+        ? agentCallbacks
+        : [...runtimeCallbacks, productSummaryCallback];
     /** A summarizer on the agent's provider inherits the client callbacks; parameters that carry
-     *  their own replace them, so those carry every callback, the overflow signal included. */
-    const summarization = modelCallbacks?.length
-      ? {
-          ...shapedSummarization,
-          config: {
-            ...shapedSummarization.config,
-            parameters: withModelCallbacks(
-              { ...(shapedSummarization.config.parameters ?? {}) },
-              agentCallbacks,
-            ),
-          },
-        }
-      : shapedSummarization;
+     *  their own replace them, so those carry every callback, the overflow signal included, and
+     *  label product usage as summarization. */
+    const summarization =
+      modelCallbacks?.length || productSummaryCallback != null
+        ? {
+            ...shapedSummarization,
+            config: {
+              ...shapedSummarization.config,
+              parameters: withModelCallbacks(
+                { ...(shapedSummarization.config.parameters ?? {}) },
+                summaryCallbacks,
+              ),
+            },
+          }
+        : shapedSummarization;
 
     // Isolated children receive their own skill instructions. Graph construction alone
     // does not mean a member ran, so count them on its first non-summary model call.
@@ -4665,12 +4706,26 @@ async function buildRun({
       },
     };
   }
+  const productHandlerContext = {
+    runId: resolvedRunId,
+    conversationId: conversationId ?? requestBody?.conversationId,
+    agentId: agents[0]?.id,
+    model: agents[0]?.model_parameters?.model ?? agents[0]?.model ?? undefined,
+    provider: agents[0]?.provider,
+  };
   const runConfig = {
     claimQueuedCompaction,
     runId: resolvedRunId,
     graphConfig,
     tokenCounter,
-    customHandlers: runHandlers,
+    customHandlers:
+      registration?.remote && !registration.remote.hostModel
+        ? createProductRemoteModelHandlers(
+            runHandlers,
+            productTrackingRequest,
+            productHandlerContext,
+          )
+        : runHandlers,
     ...(protection != null && { providerTextProtection: protection }),
     ...(toolProtection != null && { toolResultProtection: toolProtection }),
     initialSessions,

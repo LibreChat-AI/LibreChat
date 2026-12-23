@@ -14,6 +14,7 @@ import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getAgentRegion } from '~/endpoints/bedrock/initialize';
 import { createSafeAgent, createSafeUser } from '~/utils/env';
 import { resolveRequestTenantId } from '~/middleware/tenant';
+import { withProductModelCallbacks } from '~/agents/product';
 import { prepareTitleClientOptions } from '~/agents/client';
 import { resolveConfigHeaders } from '~/utils/headers';
 import { createUsageCollector } from '~/agents/usage';
@@ -145,7 +146,19 @@ export async function generateRunTitle(
       chainOptions: {
         runName: 'TitleRun',
         signal,
-        callbacks: [{ handleLLMEnd }],
+        callbacks: withProductModelCallbacks(
+          [{ handleLLMEnd }],
+          req,
+          {
+            runId: ids.messageId,
+            conversationId: ids.conversationId,
+            agentId: agent.id,
+            model: clientOptions.model as string | undefined,
+            provider,
+            usage_type: 'title',
+          },
+          signal,
+        ),
         configurable: { thread_id: ids.conversationId, user_id: userId ?? req.user?.id },
       },
     });
