@@ -53,7 +53,8 @@
 
 - Unified Automations workspace, with opt-in schedules that continue an existing chat
 - Agent Channels (beta) adds live Slack replies, Slack file reading, a workspace routing table, and Discord slash commands
-- Marketplace v2 for prompts, skills, MCP servers, and agents
+- Run an agent on a remote agent that speaks the A2A protocol
+- Marketplace v2 for prompts, skills, MCP servers, and agents, with agent categories set in `librechat.yaml`
 - Opt-in Artifact Library with editing, saved versions, and optional public links and React artifacts
 - Install skills from public GitHub repositories, or opt in to skills that agents improve under review
 - Projects open beside chat, with opt-in sharing of projects and read-only chats; My Files adds Trash and restore
@@ -61,10 +62,13 @@
 - Conversation Playground edits chat history without calling a model
 - Session rail for Subagents and background work, grouped approval cards, and opt-in session handoffs
 - Redesigned Insights with opt-in item usage, full-page prompt editors, and an Integrations tab
-- GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Carbon and Neon, Gemini Helium, plus Claude Fable on Bedrock and Vertex AI
-- Agent API adds file inputs, stored completions, and background Responses on standalone MongoDB
+- Opt-in Content Credentials (C2PA) and visible watermarks for generated images
+- Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Carbon and Neon, Gemini Helium, plus Claude Fable on Bedrock and Vertex AI
+- Agent API adds file inputs, downloads of generated files, stored completions, and background Responses on standalone MongoDB
 - Experimental SDK Agents gain host model and file adapters; highly experimental BYOM adds linked worktree tools
 - Embeddable React chat panel, transcript recovery, and tool rendering in `@librechat/chat`
+
+Before upgrading, read which settings saved in the admin panel now need an entry in `librechat.yaml`: [Config v1.3.20](https://www.librechat.ai/changelog/config_v1.3.20#settings-saved-in-the-admin-panel).
 
 Read the [full v0.9.0-rc1 changelog](https://www.librechat.ai/changelog/v0.9.0-rc1).
 
