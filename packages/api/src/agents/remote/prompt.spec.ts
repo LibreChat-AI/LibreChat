@@ -366,6 +366,71 @@ describe('prepareResponseRunPrompt', () => {
     expect(handoffAgent.instructions).toBe('Handoff specialist.\n\nAnswer in German.');
   });
 
+  it.each([
+    [undefined, undefined, true, true],
+    [undefined, false, true, false],
+    [false, undefined, false, false],
+  ])(
+    'tells a handoff agent what a caller adds only if both allow it (%s, %s)',
+    (first, second, firstTold, secondTold) => {
+      const primaryConfig: RemotePromptAgent = {
+        id: 'agent_1',
+        instructions: 'Primary.',
+        allow_caller_instructions: first,
+      };
+      const handoffAgent: RemotePromptAgent = {
+        id: 'agent_2',
+        instructions: 'Specialist.',
+        allow_caller_instructions: second,
+      };
+      const submitted: Array<{ role: 'system' | 'user'; content: string }> = [
+        { role: 'system', content: 'Answer in German.' },
+        { role: 'user', content: 'Hello' },
+        { role: 'system', content: 'Be brief.' },
+      ];
+      const formatResponseMessages = jest.fn().mockReturnValue({ messages: [] });
+      const formatAgentMessages = jest.fn().mockReturnValue({ messages: [] });
+      const agents = { primaryConfig, handoffAgents: [handoffAgent] };
+      /** All agents read the same history, so one that is closed decides for a later message. */
+      const shared = [
+        expect.objectContaining({ role: 'user', content: 'Hello' }),
+        expect.objectContaining({
+          role: first !== false && second !== false ? 'system' : 'user',
+          content: 'Be brief.',
+        }),
+      ];
+      const history =
+        first !== false ? shared : [expect.objectContaining({ role: 'user' }), ...shared];
+
+      prepareOpenAIRunPrompt(
+        { ...agents, messages: submitted },
+        { formatAgentMessages, buildRunToolSet: jest.fn().mockReturnValue(new Set()) },
+      );
+      expect(formatAgentMessages.mock.calls[0][0]).toEqual(history);
+
+      prepareResponseRunPrompt(
+        {
+          ...agents,
+          modelBoundAgents: [primaryConfig, handoffAgent],
+          previousMessages: [],
+          submitted,
+          inputMessages: submitted,
+        },
+        {
+          buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+          formatResponseMessages: formatResponseMessages as never,
+          collectModelBoundAgentFiles: jest.fn().mockReturnValue([]),
+          assertModelBoundContent: jest.fn() as never,
+        },
+      );
+      expect(formatResponseMessages.mock.calls[0][0]).toEqual(history);
+
+      const added = '\n\nAnswer in German.';
+      expect(primaryConfig.instructions).toBe(`Primary.${firstTold ? added : ''}`);
+      expect(handoffAgent.instructions).toBe(`Specialist.${secondTold ? added : ''}`);
+    },
+  );
+
   it('uses the mixed skill base directory when Responses handoff agents span attached and sandbox routes', () => {
     const primaryConfig: RemotePromptAgent = {
       id: 'agent-1',

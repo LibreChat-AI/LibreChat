@@ -76,6 +76,8 @@ export type AgentPayload = {
   recursion_limit?: number;
   hide_sequential_outputs?: boolean;
   end_after_tools?: boolean;
+  allow_parameter_overrides?: boolean;
+  allow_caller_instructions?: boolean;
   /** Marketplace MCP servers the tools use, by the name the author's tool keys carry. */
   mcpServers: Array<{ name: string; listingId: string; minVersion: number }>;
   skills: Array<{ listingId: string; minVersion: number }>;
@@ -149,6 +151,8 @@ export const createAgentSchema = (bounds: AgentBounds = AGENT_DEFAULTS): z.ZodTy
       recursion_limit: z.number().int().min(1).max(10_000).optional(),
       hide_sequential_outputs: z.boolean().optional(),
       end_after_tools: z.boolean().optional(),
+      allow_parameter_overrides: z.boolean().optional(),
+      allow_caller_instructions: z.boolean().optional(),
       mcpServers: z
         .array(referenceSchema.extend({ name: z.string().min(1).max(256) }).strict())
         .max(bounds.maxDependencies),
@@ -234,6 +238,8 @@ export interface AgentDoc {
   recursion_limit?: number;
   hide_sequential_outputs?: boolean;
   end_after_tools?: boolean;
+  allow_parameter_overrides?: boolean | null;
+  allow_caller_instructions?: boolean | null;
   edges?: unknown[];
   agent_ids?: string[];
   subagents?: {
@@ -411,6 +417,12 @@ export function projectAgent(source: AgentSource, bounds?: AgentBounds): KindRes
       hide_sequential_outputs: agent.hide_sequential_outputs,
     }),
     ...(agent.end_after_tools != null && { end_after_tools: agent.end_after_tools }),
+    ...(agent.allow_parameter_overrides != null && {
+      allow_parameter_overrides: agent.allow_parameter_overrides,
+    }),
+    ...(agent.allow_caller_instructions != null && {
+      allow_caller_instructions: agent.allow_caller_instructions,
+    }),
     mcpServers,
     skills,
     actions,

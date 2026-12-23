@@ -364,7 +364,7 @@ function createServices(): RemoteAgentServices {
     canCreateSkill: async () => false,
     primeSkills: async () => ({}),
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
-    resolveReasoning: async () => undefined,
+    resolveParameters: async () => undefined,
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => null,
     loadTools: unused,
@@ -631,6 +631,16 @@ describe('what a Responses caller asks of the model', () => {
       .post('/responses')
       .send({ model, input: 'Hi', store: false, ...payload });
   const system = () => asked.map(({ messages }) => messages[0].content);
+  /** What the owner of the agent allows, until the end of the test. */
+  const close = (switches: object) =>
+    mongoose.models.Agent.updateOne({ id: 'agent_plain' }, { $set: switches });
+
+  afterEach(() =>
+    mongoose.models.Agent.updateOne(
+      { id: 'agent_plain' },
+      { $unset: { allow_parameter_overrides: 1, allow_caller_instructions: 1 } },
+    ),
+  );
 
   beforeAll(() =>
     runAsSystem(() =>
@@ -713,21 +723,87 @@ describe('what a Responses caller asks of the model', () => {
     }
   });
 
-  it('reports the settings that the agent used, not those that the caller sent', async () => {
+  it('uses the parameters of the caller, but no higher limit, and reports what was used', async () => {
     await mongoose.models.Agent.updateOne(
       { id: 'agent_plain' },
       { $set: { model_parameters: { temperature: 0.2, max_tokens: 500 } } },
     );
     try {
-      const { body } = await ask({ temperature: 0.9, top_p: 0.5 }).expect(200);
-      expect(sent).toEqual([expect.objectContaining({ temperature: 0.2 })]);
-      expect(body).toMatchObject({ temperature: 0.2, top_p: 1, max_output_tokens: 500 });
+      const asks = { temperature: 0.9, top_p: 0.5, max_output_tokens: 900 };
+      const used = { temperature: 0.9, top_p: 0.5, max_output_tokens: 500 };
+      expect((await ask(asks).expect(200)).body).toMatchObject(used);
+
+      await close({ allow_parameter_overrides: false });
+      const own = { temperature: 0.2, top_p: 1, max_output_tokens: 500 };
+      expect((await ask(asks).expect(200)).body).toMatchObject(own);
+      expect(sent).toEqual([
+        expect.objectContaining({ temperature: 0.9, top_p: 0.5, max_tokens: 500 }),
+        expect.objectContaining({ temperature: 0.2, max_tokens: 500 }),
+      ]);
+      expect(sent[1]).not.toHaveProperty('top_p');
     } finally {
       await mongoose.models.Agent.updateOne(
         { id: 'agent_plain' },
         { $unset: { model_parameters: 1 } },
       );
     }
+  });
+
+  describe('of an agent that takes no instructions of others', () => {
+    const input = [
+      { type: 'message', role: 'system', content: 'Use capitals.' },
+      { type: 'message', role: 'user', content: 'Hi' },
+      { type: 'message', role: 'developer', content: 'Use rhymes.' },
+      { type: 'message', role: 'user', content: 'Go' },
+    ];
+    const roles = (messages: { role: string }[]) => messages.map(({ role }) => role);
+
+    beforeEach(() => close({ allow_caller_instructions: false }));
+
+    it('leaves them out, says so, and reads system messages as those of the person', async () => {
+      const { body } = await ask({ instructions: 'Answer in French.', input }).expect(200);
+      expect(body.instructions).toBeNull();
+      const [{ messages }] = asked;
+      expect(messages[0].content).toBe('Answer briefly.');
+      expect(roles(messages)).not.toContain('developer');
+      expect(roles(messages).lastIndexOf('system')).toBe(0);
+      expect(JSON.stringify(messages.slice(1))).toMatch(/Use capitals.*Hi.*Use rhymes.*Go/);
+    });
+
+    it('does the same with a system message that an earlier response stored', async () => {
+      await close({ allow_caller_instructions: true });
+      const first = await ask({ input, store: true }).expect(200);
+      await close({ allow_caller_instructions: false });
+      await ask({ previous_response_id: first.body.id, store: true }).expect(200);
+      expect(system()).toEqual(['Answer briefly.\n\nUse capitals.', 'Answer briefly.']);
+      expect(roles(asked[1].messages).lastIndexOf('system')).toBe(0);
+      expect(JSON.stringify(asked[1].messages)).toContain('Use capitals.');
+    });
+
+    it('does the same in Chat Completions', async () => {
+      const messages = input.map(({ role, content }) => ({ role, content }));
+      await request(createApp()).post('/chat').send({ model: 'agent_plain', messages }).expect(200);
+      expect(system()).toEqual(['Answer briefly.']);
+      expect(roles(asked[0].messages).lastIndexOf('system')).toBe(0);
+      expect(JSON.stringify(asked[0].messages)).toMatch(/Use capitals.*Hi.*Use rhymes.*Go/);
+    });
+  });
+
+  it('applies the parameters of a Chat Completions caller, the lower limit of two', async () => {
+    const send = (model: string, asks: object) =>
+      request(createApp())
+        .post('/chat')
+        .send({ model, messages: [{ role: 'user', content: 'Hi' }], ...asks });
+    await send('agent_plain', {
+      temperature: 0.9,
+      max_tokens: 90,
+      max_completion_tokens: 80,
+    }).expect(200);
+    await send('agent_thinker', { reasoning_effort: 'high' }).expect(200);
+    expect(sent).toEqual([
+      expect.objectContaining({ temperature: 0.9, max_tokens: 80 }),
+      expect.objectContaining({ reasoning_effort: 'high' }),
+    ]);
   });
 });
 

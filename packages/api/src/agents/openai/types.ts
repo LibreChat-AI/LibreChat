@@ -85,16 +85,20 @@ export interface ChatCompletionRequest {
   messages: ChatMessage[];
   /** Whether to stream the response */
   stream?: boolean;
-  /** Maximum tokens to generate */
-  max_tokens?: number;
+  /** The older name of `max_completion_tokens`; the lower one counts when both are sent. */
+  max_tokens?: number | null;
+  /** The most tokens the model may write in one call */
+  max_completion_tokens?: number | null;
+  /** How much the model reasons, in place of the agent's own level */
+  reasoning_effort?: string | null;
   /** Temperature for sampling */
-  temperature?: number;
+  temperature?: number | null;
   /** Top-p sampling */
-  top_p?: number;
+  top_p?: number | null;
   /** Frequency penalty */
-  frequency_penalty?: number;
+  frequency_penalty?: number | null;
   /** Presence penalty */
-  presence_penalty?: number;
+  presence_penalty?: number | null;
   /** Stop sequences */
   stop?: string | string[];
   /** User identifier */

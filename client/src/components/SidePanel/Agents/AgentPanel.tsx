@@ -239,6 +239,8 @@ export function composeAgentUpdatePayload(
     skills_scope,
     memory_scope,
     text_only,
+    allow_parameter_overrides,
+    allow_caller_instructions,
     avatar_action: avatarActionState,
   } = data;
 
@@ -333,6 +335,8 @@ export function composeAgentUpdatePayload(
       skill_authoring_enabled,
       skills_scope,
       text_only,
+      allow_parameter_overrides,
+      allow_caller_instructions,
       /** A hidden stale 'agent' scope must not survive disabling memory —
        *  runtime partitioning keys off memory_scope alone. */
       memory_scope: data.memory === true ? memory_scope : MemoryScope.user,

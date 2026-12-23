@@ -48,9 +48,9 @@ import { buildAgentScopedContext } from '../attachments';
 import { withRefusedMCP } from '../authority/readiness';
 import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
+import { resolveCallerParameters } from './parameters';
 import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
-import { resolveRemoteReasoning } from './reasoning';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
@@ -268,8 +268,9 @@ function bindServices(
     primeSkills: (params) =>
       helpers.primeInvokedSkillsForProfiles({ ...wiring.getSkillToolDeps(), ...params, req }),
     getEndpointModels: (...args) => wiring.getEndpointModels(req, ...args),
-    resolveReasoning: (params) =>
-      resolveRemoteReasoning(params, {
+    resolveParameters: (params) =>
+      resolveCallerParameters(params, {
+        appConfig: req.config,
         loadEndpointConfig: (name) => loadChatEndpointConfig(req, name, wiring.getEndpointsConfig),
         loadReasoningCapabilities: (name) => getReasoningCapabilities(req.config, name),
       }),

@@ -1520,6 +1520,10 @@ describe('nullable numeric request controls', () => {
     ['temperature', true],
     ['temperature', {}],
     ['temperature', []],
+    ['top_p', 1.1],
+    ['top_p', '1'],
+    ['presence_penalty', -2.1],
+    ['frequency_penalty', 2.1],
     ['reasoning', { effort: 'enormous' }],
     ['reasoning', { effort: 3 }],
   ])('rejects malformed %s=%p', (field, value) => {

@@ -377,9 +377,25 @@ export async function runRemoteChat(
         parentMessageId: mcpParentMessageId,
       });
 
+      const { temperature, top_p, presence_penalty, frequency_penalty } = request;
+      const limits = [request.max_completion_tokens, request.max_tokens].filter(
+        (limit) => limit != null,
+      );
+      const modelParameters = await services.resolveParameters({
+        agent,
+        caller: {
+          top_p,
+          temperature,
+          presence_penalty,
+          frequency_penalty,
+          max_tokens: limits.length > 0 ? Math.min(...limits) : undefined,
+          effort: request.reasoning_effort,
+        },
+      });
       const setup = await helpers.setUpRemoteAgentRun(
         {
           agent,
+          modelParameters,
           runtime,
           envelope,
           executionContext,

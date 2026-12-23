@@ -1216,6 +1216,11 @@ export type Agent = {
   /** Treats the agent's model as unable to read images, so the run gives it a short text note
    *  in place of each image. Off leaves the decision to librechat.yaml. */
   text_only?: boolean;
+  /** Whether a caller's model parameters count for this agent. Read it with `callerMay`. */
+  allow_parameter_overrides?: boolean | null;
+  /** Whether a caller's or a project's instructions are added after this agent's own. Read it
+   *  with `callerMay`. */
+  allow_caller_instructions?: boolean | null;
   /** Per-agent opt-in for stateful code sessions (requires the app-level capability). */
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
@@ -1313,6 +1318,8 @@ export type AgentCreateParams = {
   | 'subagents'
   | 'memory_scope'
   | 'text_only'
+  | 'allow_parameter_overrides'
+  | 'allow_caller_instructions'
 >;
 
 export type AgentUpdateParams = {
@@ -1356,6 +1363,8 @@ export type AgentUpdateParams = {
   | 'subagents'
   | 'memory_scope'
   | 'text_only'
+  | 'allow_parameter_overrides'
+  | 'allow_caller_instructions'
 >;
 
 /**

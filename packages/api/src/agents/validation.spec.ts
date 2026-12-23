@@ -678,6 +678,21 @@ describe('agent text-only switch', () => {
   });
 });
 
+describe('what callers of an agent may change', () => {
+  it.each(['allow_parameter_overrides', 'allow_caller_instructions'])(
+    'takes %s as on, off or not set',
+    (field) => {
+      for (const value of [true, false, null]) {
+        expect(agentUpdateSchema.parse({ [field]: value })).toEqual({ [field]: value });
+        expect(
+          agentCreateSchema.parse({ provider: 'openAI', model: 'gpt-4o-mini', [field]: value }),
+        ).toMatchObject({ [field]: value });
+      }
+      expect(agentUpdateSchema.safeParse({ [field]: 'yes' }).success).toBe(false);
+    },
+  );
+});
+
 describe('agentUpdateSchema with subagents', () => {
   it('accepts a partial update with only the disabled flag set', () => {
     const result = agentUpdateSchema.safeParse({

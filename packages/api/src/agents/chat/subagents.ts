@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  callerMay,
   ResourceType,
   PermissionBits,
   EModelEndpoint,
@@ -126,6 +127,7 @@ function createChatHost<TToolContext extends WorkspaceAttachmentToolContext>(
       const accessibleSkillIds = connected.computeAccessibleSkillIds?.(agent);
       return deps.initializeAgent({
         agent,
+        useProjectInstructions: callerMay(primaryConfig, 'instructions'),
         signal,
         requestBody,
         accessibleSkillIds,

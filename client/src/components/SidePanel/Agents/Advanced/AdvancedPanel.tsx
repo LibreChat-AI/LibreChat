@@ -11,6 +11,7 @@ import { groupHeadingClass } from './ui';
 import AgentChain from './AgentChain';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
+import Callers from './Callers';
 import { cn } from '~/utils';
 
 export default function AdvancedPanel({
@@ -65,6 +66,8 @@ export default function AdvancedPanel({
             render={({ field }) => <AgentChain field={field} currentAgentId={currentAgentId} />}
           />
         )}
+
+        {!remote && <Callers />}
 
         <SupportContact />
 

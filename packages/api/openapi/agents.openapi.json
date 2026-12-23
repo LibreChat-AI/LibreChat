@@ -2800,6 +2800,18 @@
           "text_only": {
             "type": "boolean"
           },
+          "allow_parameter_overrides": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "memory_scope": {
             "type": "string",
             "enum": [
@@ -3302,6 +3314,18 @@
           },
           "text_only": {
             "type": "boolean"
+          },
+          "allow_parameter_overrides": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "memory_scope": {
             "type": "string",
@@ -3843,6 +3867,18 @@
           },
           "text_only": {
             "type": "boolean"
+          },
+          "allow_parameter_overrides": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "memory_scope": {
             "type": "string",

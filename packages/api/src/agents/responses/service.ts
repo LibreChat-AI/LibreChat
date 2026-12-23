@@ -1,5 +1,6 @@
 import type { DocumentBlock } from '~/types';
 import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
+import { describeInvalidParameter } from '../remote/ranges';
 /**
  * Open Responses API Service
  *
@@ -7,7 +8,7 @@ import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
  * Handles input conversion, message formatting, and request validation.
  */
 import { createHash } from 'node:crypto';
-import { ContentTypes, ReasoningEffort } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
 import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
@@ -123,9 +124,6 @@ function accumulateResponseUsage(
  * REQUEST VALIDATION
  * ============================================================================= */
 
-/** The efforts a caller may name. Whether one is applied depends on the agent's model. */
-const EFFORTS: string[] = Object.values(ReasoningEffort).filter(Boolean);
-
 /**
  * Validate a request body
  */
@@ -186,29 +184,18 @@ export function validateResponseRequest(
         'Stored Responses require document URLs without query strings, credentials or fragments.',
     };
   }
-  if (request.temperature != null) {
-    const temp = request.temperature;
-    if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
-      return { valid: false, error: 'temperature must be a number between 0 and 2' };
-    }
-  }
-
   const { reasoning } = request;
-  const effort =
-    reasoning != null && typeof reasoning === 'object' ? Reflect.get(reasoning, 'effort') : null;
-  if (effort != null && !EFFORTS.includes(effort)) {
-    return { valid: false, error: `reasoning.effort must be one of ${EFFORTS.join(', ')}` };
-  }
-
-  if (request.max_output_tokens != null) {
-    if (
-      typeof request.max_output_tokens !== 'number' ||
-      !Number.isInteger(request.max_output_tokens) ||
-      request.max_output_tokens < 1
-    ) {
-      return { valid: false, error: 'max_output_tokens must be a positive integer or null' };
-    }
-  }
+  const parameterError = describeInvalidParameter(request, {
+    limits: ['max_output_tokens'],
+    effort: {
+      name: 'reasoning.effort',
+      value:
+        reasoning != null && typeof reasoning === 'object'
+          ? Reflect.get(reasoning, 'effort')
+          : undefined,
+    },
+  });
+  if (parameterError) return { valid: false, error: parameterError };
 
   if (
     request.previous_response_id !== undefined &&

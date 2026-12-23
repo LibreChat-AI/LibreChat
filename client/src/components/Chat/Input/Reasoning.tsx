@@ -3,6 +3,7 @@ import { useAtom, useStore, useAtomValue } from 'jotai';
 import { submissionByIndex } from '@librechat/chat/react';
 import { getReasoningStateKey, pendingReasoningOverrideFamily } from '@librechat/chat/react';
 import {
+  callerMay,
   Constants,
   ReasoningParameterFormat,
   getEndpointField,
@@ -166,6 +167,7 @@ export function useComposerReasoning({
   const explicitlyUnavailable =
     enabled === false ||
     hasAddedConversation ||
+    (isAgent && agent != null && !callerMay(agent, 'parameters')) ||
     endpointsConfig[provider]?.customParams?.reasoningFormat === ReasoningParameterFormat.disabled;
   const available =
     enabled === true &&

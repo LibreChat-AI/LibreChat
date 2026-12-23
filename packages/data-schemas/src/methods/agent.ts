@@ -3455,6 +3455,8 @@ export function createAgentMethods(
       'skills_scope',
       'skill_authoring_enabled',
       'text_only',
+      'allow_parameter_overrides',
+      'allow_caller_instructions',
     ]) {
       if (!Object.prototype.hasOwnProperty.call(revertToVersion, field)) {
         unsetOnRestore[field] = 1;
