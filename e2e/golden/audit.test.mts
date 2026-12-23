@@ -22,6 +22,7 @@ const DECISIONS = [
   ['background', 'rejected'],
   ['background', 'approved'],
   ['background', 'approved'],
+  ['background', 'approved'],
 ];
 
 test('each decision that took effect is in the audit log', async () => {

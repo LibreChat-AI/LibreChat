@@ -79,6 +79,10 @@ const receiptSchema = z.object({
     .enum(['queued', 'in_progress', 'completed', 'failed', 'incomplete', 'cancelled'])
     .optional(),
   background: z.boolean().optional(),
+  incompleteDetails: z
+    .object({ reason: z.enum(['max_output_tokens', 'max_tool_calls', 'content_filter', 'other']) })
+    .optional()
+    .catch(undefined),
   error: z
     .object({
       type: z.enum([
@@ -394,6 +398,7 @@ export function createStoredForegroundResponseReader(
       if (receipt.success) {
         response.status = receipt.data.status ?? response.status;
         response.error = receipt.data.error ?? null;
+        response.incomplete_details = receipt.data.incompleteDetails ?? null;
       }
       response.previous_response_id = receipt.success ? receipt.data.previousResponseId : null;
       response.created_at = receipt.success

@@ -208,6 +208,9 @@ export interface ChannelRunSummary {
 }
 
 /** This is a safe projection, not the Agent transcript or private reasoning. */
+/** Why a completed run's answer is not whole. */
+export type ChannelRunIncomplete = 'max_output_tokens' | 'max_tool_calls' | 'content_filter';
+
 export interface ChannelRunSnapshot {
   recovery?: 'execution_state_unavailable';
   responseId?: string;
@@ -215,6 +218,7 @@ export interface ChannelRunSnapshot {
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
   /** Stable machine-readable failure code mapped to user-safe copy by the channel renderer. */
   failureCode?: ChannelRunFailureCode;
+  incomplete?: ChannelRunIncomplete;
   /** True when a failed run hit a transient error and may be retried by its actor. */
   retryable?: boolean;
   elapsedMs: number;

@@ -22,6 +22,7 @@ import type {
   InputContent,
   ModelContent,
   InputItem,
+  ItemStatus,
   Response,
   ResponseAccounting,
   ResponseError,
@@ -908,7 +909,12 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   handlers: Record<string, { handle: (event: string, data: unknown, metadata?: unknown) => void }>;
   state: StreamState;
   finalizeStream: (usage?: Usage, accounting?: ResponseAccounting, response?: Response) => void;
-  prepareStreamResponse: (usage?: Usage, accounting?: ResponseAccounting) => Response;
+  /** `openItems`: how the items that are still open end, `completed` when left out. */
+  prepareStreamResponse: (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    openItems?: ItemStatus,
+  ) => Response;
   failStream: (failure: ResponseStreamFailure) => void;
   emitClientToolDeferral: (callId: string, output: string) => void;
 } {
@@ -1079,7 +1085,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   /**
    * Close any open content streams
    */
-  const closeOpenStreams = (): void => {
+  const closeOpenStreams = (status?: ItemStatus): void => {
     // Close message content if open
     if (state.messageContentStarted) {
       for (const [index, part] of config.tracker.currentMessage!.content.entries()) {
@@ -1095,7 +1101,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
     // Close message item if open
     if (state.messageStarted) {
-      emitMessageItemDone(config);
+      emitMessageItemDone(config, status);
       state.messageStarted = false;
     }
 
@@ -1108,7 +1114,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
     // Close reasoning item if open
     if (state.reasoningStarted) {
-      emitReasoningItemDone(config);
+      emitReasoningItemDone(config, status);
       state.reasoningStarted = false;
     }
   };
@@ -1323,8 +1329,12 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   /**
    * Finalize the stream - close open items and emit completed
    */
-  const prepareStreamResponse = (usage?: Usage, accounting?: ResponseAccounting): Response => {
-    closeOpenStreams();
+  const prepareStreamResponse = (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    openItems?: ItemStatus,
+  ): Response => {
+    closeOpenStreams(openItems);
     for (const [callId, output] of pendingClientToolDeferrals ?? []) {
       deliverClientToolDeferral(callId, output);
     }

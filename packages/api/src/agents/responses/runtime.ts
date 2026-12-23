@@ -528,13 +528,18 @@ export function createResponseExecutionRuntime(
               ...result,
               ...(paused && { output: pausedOutput(paused.partialResponseJSON) }),
               status: 'cancelled',
+              incomplete_details: null,
               completed_at: Math.floor(Date.now() / 1000),
               error: null,
             };
-          else if ((error || identity.outcome === 'error') && result.status === 'completed')
+          else if (
+            (error || identity.outcome === 'error') &&
+            (result.status === 'completed' || result.status === 'incomplete')
+          )
             final = {
               ...result,
               status: 'failed',
+              incomplete_details: null,
               completed_at: Math.floor(Date.now() / 1000),
               error: {
                 type: 'server_error',

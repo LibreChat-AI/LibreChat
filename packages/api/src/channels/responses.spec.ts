@@ -563,6 +563,35 @@ describe('the answer so far', () => {
       expect(readJob).not.toHaveBeenCalled();
     }));
 
+  it.each([
+    ['max_output_tokens', 'completed'],
+    ['max_tool_calls', 'completed'],
+    ['content_filter', 'completed'],
+    ['other', 'failed'],
+  ] as const)('answers with what a run wrote until it ended early (%s)', (reason, status) =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'incomplete',
+        completed_at: null,
+        incomplete_details: { reason },
+        output: [
+          {
+            id: 'message',
+            type: 'message',
+            role: 'assistant',
+            status: 'incomplete',
+            content: [{ type: 'output_text', text: 'Half an', annotations: [], logprobs: [] }],
+          },
+        ],
+      });
+      const { snapshot } = await fixture(jest.fn(async () => job())).project(run);
+      expect(snapshot).toMatchObject({ status, text: 'Half an' });
+      expect(snapshot.incomplete).toBe(status === 'completed' ? reason : undefined);
+      expect(snapshot.retryable).toBe(status === 'failed' ? true : undefined);
+    }),
+  );
+
   it('shows nothing while a cancellation is requested', () =>
     scoped(async () => {
       await running();

@@ -42,6 +42,7 @@ import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
+import { storedFinishReason } from './segments';
 
 /** Names the conversation of an agent that has no name. */
 export const UNTITLED_RESPONSE = 'Open Responses Conversation';
@@ -295,6 +296,7 @@ export function projectStoredResponseMessage(
   metadata: {
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       toolsJson?: string;
+      incompleteDetails?: Response['incomplete_details'];
       previousResponseId: Response['previous_response_id'];
       createdAt: number;
       completedAt: number | null;
@@ -343,6 +345,7 @@ export function projectStoredResponseMessage(
         ...(response.accounting && { accounting: response.accounting }),
         status: response.status,
         error: response.error,
+        ...(response.incomplete_details && { incompleteDetails: response.incomplete_details }),
         background: response.background,
         usage: response.usage,
         previousResponseId: response.previous_response_id,
@@ -940,7 +943,7 @@ export function createResponsePersistence(
             sender: 'Agent',
             endpoint: EModelEndpoint.agents,
             model: agentId,
-            finish_reason: result.status === 'completed' ? 'stop' : result.status,
+            finish_reason: storedFinishReason(result),
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
             ...(attachments && { attachments }),
           },

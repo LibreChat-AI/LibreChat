@@ -23,6 +23,7 @@ import type {
 } from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
+import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
@@ -43,6 +44,7 @@ import { resolveRecursionLimit } from '../config';
 import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
 import { isA2AAgent } from '../a2a/context';
+import { createRunEnding } from './ending';
 import { createRunLoop } from '../loop';
 import { createRun } from '../run';
 
@@ -235,8 +237,9 @@ export interface RemoteRunParams
 
 export interface RemoteRun {
   run: RunLoop['run'];
-  /** Runs the model and its tools to the end, then settles what the run used. */
-  execute: () => Promise<void>;
+  /** Runs the model and its tools to the end, then settles what the run used. Returns why the run
+   *  ended early, for one that reached a limit: what it wrote until then is its answer. */
+  execute: () => Promise<EarlyEnding | undefined>;
 }
 
 interface RunHelpers {
@@ -247,6 +250,8 @@ interface RunHelpers {
   createSubagentUsageSink: typeof createSubagentUsageSink;
   createCachedTokenCounter: typeof createCachedTokenCounter;
 }
+
+type ModelEnd = { output?: ModelOutput };
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
 
@@ -269,7 +274,11 @@ const ANSWER_EVENTS = [
 
 /** Keeps what a run answers beside the handlers that send it, with the web chat's aggregator, so
  *  that both count the same, and hands it to the preview when the run has one. */
-function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPreview) {
+function collectAnswer(
+  handlers: RunParams['customHandlers'],
+  ending: RunEnding,
+  preview?: AnswerPreview,
+) {
   const { contentParts, stepMap, aggregateContent } = createContentAggregator();
   const collecting: RunParams['customHandlers'] = { ...handlers };
   for (const event of ANSWER_EVENTS) {
@@ -285,6 +294,13 @@ function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPr
       },
     };
   }
+  const modelEnd = handlers?.[GraphEvents.CHAT_MODEL_END];
+  collecting[GraphEvents.CHAT_MODEL_END] = {
+    handle: (name, data: ModelEnd | undefined, metadata, ...rest) => {
+      ending.record(data?.output, metadata);
+      return modelEnd?.handle(name, data, metadata, ...rest);
+    },
+  };
   const closedHandler = handlers?.[GraphEvents.ON_RUN_STEP_CLOSED];
   collecting[GraphEvents.ON_RUN_STEP_CLOSED] = {
     handle: (name, data, ...rest) => {
@@ -397,7 +413,8 @@ export async function createRemoteRun(
     encoding,
     appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
   );
-  const answer = collectAnswer(handlers, preview);
+  const ending = createRunEnding();
+  const answer = collectAnswer(handlers, ending, preview);
   const graph: RunParams = {
     messages,
     ...options,
@@ -463,27 +480,34 @@ export async function createRemoteRun(
       encoding,
     ),
   });
-  const execute = async (): Promise<void> => {
+  const execute = async (): Promise<EarlyEnding | undefined> => {
     /** A run stopped before it starts has sent the provider nothing. */
     const started = !signal.aborted;
     await loop.execute(
-      (run) =>
-        processRun(run, { messages }, config, {
-          callbacks: {
-            [Callback.TOOL_ERROR]: (_graph, error, toolId) => {
-              logger.error(
-                `${logPrefix} Tool Error "${toolId}"`,
-                helpers.getSafeErrorMetadata(error),
-              );
+      async (run) => {
+        try {
+          await processRun(run, { messages }, config, {
+            callbacks: {
+              [Callback.TOOL_ERROR]: (_graph, error, toolId) => {
+                logger.error(
+                  `${logPrefix} Tool Error "${toolId}"`,
+                  helpers.getSafeErrorMetadata(error),
+                );
+              },
             },
-          },
-        }),
+          });
+        } catch (error) {
+          if (signal.aborted || !ending.accept(error)) throw error;
+          logger.warn(`${logPrefix} Response ${runId} reached a limit (${ending.read()})`);
+        }
+      },
       (outcome) => {
         preview?.close();
         const estimable = started && (!resumed || answer.contentParts.length > 0);
         execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
       },
     );
+    return ending.read();
   };
   return { run: loop.run, execute };
 }
