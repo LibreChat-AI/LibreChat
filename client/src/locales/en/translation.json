@@ -1389,6 +1389,7 @@
   "com_error_expired_user_key": "Your {{0}} API key expired on {{1}}.",
   "com_error_expired_user_key_generic": "Your API key expired on {{0}}.",
   "com_error_file_upload_limit": "You have reached the upload limit of {{0}} files per {{1}}.",
+  "com_error_files_code_not_configured": "Code Interpreter is not set up on this server, so the file was not uploaded. Ask your administrator to configure it.",
   "com_error_files_dupe": "Duplicate file detected.",
   "com_error_files_empty": "Empty files are not allowed.",
   "com_error_files_limit_one": "File limit reached: {{count}} file",

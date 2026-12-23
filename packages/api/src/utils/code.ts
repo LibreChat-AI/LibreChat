@@ -494,10 +494,17 @@ function disposeCodeApiUploadSource(source: unknown): void {
       disposeCodeApiUploadSource((source as { stream?: unknown }).stream);
       return;
     }
-    const destroy = (source as { destroy?: unknown }).destroy;
-    if (typeof destroy === 'function') {
-      destroy.call(source);
+    const { destroy, once } = source as { destroy?: unknown; once?: unknown };
+    if (typeof destroy !== 'function') {
+      return;
     }
+    /* A file stream opens after this turn, so destroying one that no upload consumed can
+     * still emit the failed open, and callers delete the stored file at this point. Without
+     * a listener that error ends the process; the upload error already reports the failure. */
+    if (typeof once === 'function') {
+      once.call(source, 'error', () => undefined);
+    }
+    destroy.call(source);
   } catch {
     /* Cleanup must not replace the upload or cancellation error being propagated. */
   }
