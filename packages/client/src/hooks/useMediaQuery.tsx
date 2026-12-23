@@ -26,14 +26,16 @@ export default function useMediaQuery(query: string): boolean {
     }
     /** A print lays the page out at the paper's width, which is not the reader's viewport:
      *  following it would close a sidebar or dock a panel behind the print dialog. A real
-     *  change made meanwhile is read once the print is over. */
+     *  change made meanwhile is read once the print is over. Listening for that only when a
+     *  change was held keeps the many callers of this hook off the window. */
     const listener = () => {
-      if (!window.matchMedia('print').matches) {
-        setMatches(media.matches);
+      if (window.matchMedia('print').matches) {
+        window.addEventListener('afterprint', listener, { once: true });
+        return;
       }
+      setMatches(media.matches);
     };
     media.addEventListener('change', listener);
-    window.addEventListener('afterprint', listener);
     return () => {
       media.removeEventListener('change', listener);
       window.removeEventListener('afterprint', listener);

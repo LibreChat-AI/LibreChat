@@ -473,68 +473,18 @@
   }
 }
 
-/* Printing (Ctrl/Cmd+P, "Save as PDF"). The thread sits inside fixed-height scroll boxes, which
-   reach paper as the one screenful they show, so on paper the page is the thread alone in normal
-   flow. `data-print-thread` marks it, and a page without one prints as it always has.
+/* Printing. `data-print-thread` marks the thread; laying out the page around it is the host's job.
+   These reach what would otherwise stay cut off inside it. */
+@media print {
+  /* Rows the browser was skipping as too far from the screen. */
+  [data-print-thread] .message-render {
+    content-visibility: visible !important;
+  }
 
-   Hand-written because no utility reaches every ancestor of an element and everything beside them.
-   In the base layer because `!important` in an earlier layer outranks the utilities it undoes. */
-@layer base {
-  @media print {
-    /* The sidebar, the header, the composer, the side panels and any dialog. */
-    :has([data-print-thread]) > :not([data-print-thread], :has([data-print-thread])) {
-      display: none !important;
-    }
-
-    :has([data-print-thread]) {
-      position: static !important;
-      display: block !important;
-      width: auto !important;
-      max-width: none !important;
-      height: auto !important;
-      min-height: 0 !important;
-      max-height: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      overflow: visible !important;
-      transform: none !important;
-    }
-
-    /* A theme or a row changing as the print starts must not be caught part way. */
-    :has([data-print-thread]),
-    [data-print-thread] * {
-      animation-duration: 0s !important;
-      animation-delay: 0s !important;
-      transition: none !important;
-    }
-
-    [data-print-thread] {
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-
-    /* Rows the browser was skipping as too far from the screen. */
-    [data-print-thread] .message-render {
-      content-visibility: visible !important;
-    }
-
-    /* Paper cannot be scrolled. */
-    [data-print-thread]
-      :is(pre, .overflow-auto, .overflow-x-auto, .overflow-y-auto, .markdown-table-wrapper) {
-      max-height: none !important;
-      overflow: visible !important;
-    }
-
-    /* Anywhere, in cells too: a table wider than the page loses its last columns. */
-    [data-print-thread] :is(pre, pre code, th, td) {
-      white-space: pre-wrap !important;
-      overflow-wrap: anywhere !important;
-    }
-
-    [data-print-thread] img {
-      max-width: 100%;
-      object-fit: contain;
-      break-inside: avoid;
-    }
+  /* Paper cannot be scrolled. */
+  [data-print-thread]
+    :is(.overflow-auto, .overflow-x-auto, .overflow-y-auto, .markdown-table-wrapper) {
+    max-height: none !important;
+    overflow: visible !important;
   }
 }
