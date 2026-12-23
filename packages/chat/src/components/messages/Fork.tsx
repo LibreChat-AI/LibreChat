@@ -1,4 +1,4 @@
-import React, { memo, useId, useState } from 'react';
+import React, { memo, useId, useLayoutEffect, useState } from 'react';
 import { GitFork } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
 import { ForkOptions } from 'librechat-data-provider';
@@ -44,6 +44,21 @@ const CompactCheckbox: React.FC<CompactCheckboxProps> = ({ id, checked, onToggle
     </Label>
   </div>
 );
+
+/**
+ * Gives the first focus to the panel it is in. The fork panel has no menu items, and without a
+ * first item Ariakit can pick the first button, whose info box opens on focus and covers the options.
+ */
+function PanelFocus() {
+  const panel = Ariakit.useMenuContext();
+  const target = Ariakit.useStoreState(panel, 'initialFocus');
+  useLayoutEffect(() => {
+    if (target !== 'container') {
+      panel?.setInitialFocus('container');
+    }
+  }, [panel, target]);
+  return null;
+}
 
 type ForkProps = {
   messageId: string;
@@ -194,6 +209,7 @@ function Fork({
 
   return (
     <Flyout label={localize('com_ui_fork')} icon={icon} className="w-[min(22rem,92vw)]">
+      <PanelFocus />
       <form
         className="flex flex-col gap-3 p-2"
         onSubmit={(event) => {

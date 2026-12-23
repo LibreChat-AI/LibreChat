@@ -111,21 +111,21 @@ test.beforeAll(async () => {
       ...Object.fromEntries(
         RETURNS.map(({ script }, i) => [
           `return-${i}`,
-          { ...page(''), files: returnFiles(script, listener.url), live: { links: [] } },
+          { ...page(''), files: returnFiles(script, listener), live: { links: [] } },
         ]),
       ),
       children: { ...page(''), files: childFiles, live: { links: [] } },
       ...Object.fromEntries(
         ROUTES.map((route) => [
           `live-${route}`,
-          { ...page(''), files: leakFiles(route, listener.url), live: { links: [] } },
+          { ...page(''), files: leakFiles(route, listener), live: { links: [] } },
         ]),
       ),
       top: page(`<script>try { top.location = '${listener.url}/hit/top'; } catch {}</script>`),
       ...Object.fromEntries(
         ROUTES.map((route) => [
           `leak-${route}`,
-          { ...page(''), files: { 'index.html': leakPage(route, listener.url) } },
+          { ...page(''), files: { 'index.html': leakPage(route, listener) } },
         ]),
       ),
     },
@@ -245,7 +245,8 @@ test('has no origin, storage, cookies or access to the pages around it', async (
 
 test.describe('another server', () => {
   for (const route of ROUTES) {
-    test(`is not reached by ${route}`, async ({ page: tab, context }, { project }) => {
+    const tag = route === 'peer' ? '@chrome' : [];
+    test(`is not reached by ${route}`, { tag }, async ({ page: tab, context }, { project }) => {
       test.skip(route === 'peer' && project.name !== 'chrome', 'Needs Connection-Allowlist');
       /** In a tab of its own, which may still be on its way to the other server when we go on. */
       const control = await context.newPage();
@@ -273,13 +274,17 @@ test.describe('another server', () => {
 
 test.describe('a live page', () => {
   for (const route of ROUTES) {
-    test(`reaches no other server by ${route}`, async ({ page: tab }) => {
-      listener.take();
-      await open(tab, `live-${route}`);
-      await expect(state(tab)).not.toHaveText('loading');
-      await tab.waitForTimeout(SETTLE_MS);
-      expect(listener.take()).toEqual([]);
-    });
+    test(
+      `reaches no other server by ${route}`,
+      { tag: route === 'peer' ? '@chrome' : [] },
+      async ({ page: tab }) => {
+        listener.take();
+        await open(tab, `live-${route}`);
+        await expect(state(tab)).not.toHaveText('loading');
+        await tab.waitForTimeout(SETTLE_MS);
+        expect(listener.take()).toEqual([]);
+      },
+    );
   }
 
   for (const [i, { name }] of RETURNS.entries()) {
@@ -291,7 +296,7 @@ test.describe('a live page', () => {
     });
   }
 
-  test('cannot use the window of a child frame', async ({ page: tab }) => {
+  test('cannot use the window of a child frame', { tag: '@chrome' }, async ({ page: tab }) => {
     const artifact = await open(tab, 'children');
     const found = artifact.locator('output');
     await expect(found).not.toBeEmpty({ timeout: 15_000 });

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The fork panel opened with the keyboard keeps its options in reach when `@ariakit/react` 0.4.45 is installed. Its info box opened by itself and covered them.
+
 ## 0.1.0-next.23
 
 - In browser windows narrower than 640 px, `ChatPanel`'s messages sit 12 px from the panel's sides, in line with the composer. They touched the edge.

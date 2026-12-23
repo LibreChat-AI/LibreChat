@@ -9,7 +9,7 @@ about 20 seconds; restart the server after a change.
 | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `npm run e2e:exhibit:serve`            | Gallery on `http://localhost:4280`, artifacts on `http://artifacts.localhost:4280`               |
 | `npm run e2e:exhibit:capture [folder]` | One screenshot per case, light and dark, and `run.json`. Default folder: `e2e/exhibit/.captures` |
-| `npm run e2e:exhibit`                  | Isolation tests in Chromium, Firefox and WebKit, and one in Chrome                               |
+| `npm run e2e:exhibit`                  | Isolation tests in Chromium, Firefox and WebKit, and the ones with `@chrome` in Chrome           |
 
 `EXHIBIT_PORT` changes the port. The tests need `npx playwright install chromium firefox webkit`
 and an installed Chrome.
